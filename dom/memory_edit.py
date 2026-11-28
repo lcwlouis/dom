@@ -1,8 +1,10 @@
 """Owner-DM-only memory self-edit proposals (opt-in via `memory_self_edit = true`).
 
 Dom proposes a note edit as a unified diff with a one-line reason on an approval card.
-Nothing is written until the owner approves, and approval refuses if the file changed
-since the proposal was created.
+Nothing is written until the owner approves. If the file changed since the proposal was
+created, approval rebases the proposal's hunks onto the file as it is now (a three-way merge by
+line), so several edits to one note can be approved one after another; it refuses only when
+the file changed in the very lines the proposal touches.
 """
 
 from __future__ import annotations
@@ -254,6 +256,38 @@ def prepare_proposal(config: Config, home: Home, body: dict) -> tuple[str, dict]
     return title, normalized
 
 
+def _hunks(base: list[str], other: list[str]) -> list[tuple[int, int, list[str]]]:
+    """The changes from `base` to `other` as (start, end, replacement) over base line indexes."""
+    matcher = SequenceMatcher(None, base, other, autojunk=False)
+    return [(i1, i2, other[j1:j2]) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal"]
+
+
+def rebase_edit(base: str, proposed: str, current: str) -> str | None:
+    """Replay the change `base` -> `proposed` onto `current`, which also changed from `base` since.
+
+    Hunks that touch different base lines merge; a hunk already present in `current` (same lines, same
+    result) is applied once. Returns None when both sides changed the same lines differently."""
+    base_lines, proposed_lines, current_lines = base.splitlines(), proposed.splitlines(), current.splitlines()
+    ours = _hunks(base_lines, current_lines)
+    theirs = []
+    for start, end, lines in _hunks(base_lines, proposed_lines):
+        twin = next((o for o in ours if o[:2] == (start, end)), None)
+        if twin is not None and twin[2] == lines:
+            continue  # already in the file
+        if any(start < o_end and o_start < end for o_start, o_end, _ in ours):
+            return None
+        theirs.append((start, end, lines))
+    merged: list[str] = []
+    position = 0
+    for start, end, lines in sorted([*ours, *theirs], key=lambda hunk: hunk[:2]):  # stable: the file's hunk first on a tie
+        merged += base_lines[position:start] + lines
+        position = end
+    merged += base_lines[position:]
+    changed = current != base
+    trailing_newline = current.endswith("\n") if changed else proposed.endswith("\n")
+    return "\n".join(merged) + ("\n" if trailing_newline and merged else "")
+
+
 def apply_proposal(config: Config, home: Home, body: dict) -> None:
     """Apply an approved `memory_edit` proposal after re-checking path, version, privacy and bounds."""
     if not config.memory_self_edit:
@@ -265,13 +299,18 @@ def apply_proposal(config: Config, home: Home, body: dict) -> None:
     if not isinstance(old, str) or not isinstance(new, str) or not isinstance(version, str):
         raise ValueError("Malformed memory edit proposal.")
     current = read_regular_note(home, rel)
-    if content_version(current) != version:
-        raise ValueError(f"{rel} changed since this proposal was created.")
+    current_version = content_version(current)
+    if current_version != version:
+        new = rebase_edit(old, new, current)
+        if new is None:
+            raise ValueError(f"{rel} changed since this proposal was created.")
+        if new == current:
+            return  # every hunk is already in the file
     check_size_bounds(rel, current, new)
     check_no_private_to_public(config, home, rel, current, new)
     scoped = home.scoped(allow_private=rel.startswith("private/"))
     try:
-        result = scoped.save_memory(rel, new, version, pin=False)  # an approved proposal is not a hand edit
+        result = scoped.save_memory(rel, new, current_version, pin=False)  # an approved proposal is not a hand edit
     except PrivateAccessError:
         raise ValueError(f"{rel} is a link; notes must be regular files") from None
     if not result.ok:

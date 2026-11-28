@@ -148,6 +148,12 @@ PROPOSAL_KINDS = {
 }
 
 
+# What the dashboard's "Approve all" accepts. The page shows each of these in full (a memory edit as its whole diff),
+# and approving one writes a note at most. A soul edit, skill, plugin, LAN address or message to another chat
+# changes who Dom is, what he runs or who he talks to, so each keeps its own decision.
+APPROVE_ALL_KINDS = ("memory_edit", "memory_fact")
+
+
 def buttons(proposal_id: int, *, numbered: bool = False) -> list[InlineKeyboardButton]:
     suffix = f" #{proposal_id}" if numbered else ""
     return [
@@ -553,6 +559,30 @@ class Proposals:
         outcome = await self._decide(proposal_id, approve)
         await self.settle_cards()
         return outcome
+
+    async def approve_batch(self, ids: list[int]) -> dict:
+        """Approve the pending proposals the owner was looking at, oldest first so edits to one note rebase in the order
+        they were proposed. Only `APPROVE_ALL_KINDS` are approved here; each goes through its own decision, so a refusal
+        stays pending without stopping the rest. Answers `{approved: [id], failed: [{id, message}],
+        skipped: [{id, reason}]}`, where skipped is a proposal that is not pending or needs its own approval."""
+        pending = {row["id"]: row for row in await self.app.store.pending_proposals()}
+        approved: list[int] = []
+        failed: list[dict] = []
+        skipped: list[dict] = []
+        for proposal_id in sorted(set(ids)):
+            row = pending.get(proposal_id)
+            if row is None:
+                skipped.append({"id": proposal_id, "reason": "already handled"})
+            elif row["kind"] not in APPROVE_ALL_KINDS:
+                skipped.append({"id": proposal_id, "reason": "needs its own approval"})
+            elif (outcome := await self._decide(proposal_id, True)) == "Approved":
+                approved.append(proposal_id)
+            elif outcome == "already handled":
+                skipped.append({"id": proposal_id, "reason": outcome})
+            else:
+                failed.append({"id": proposal_id, "message": outcome})
+        await self.settle_cards()
+        return {"approved": approved, "failed": failed, "skipped": skipped}
 
     async def _decide(self, proposal_id: int, approve: bool) -> str:
         app = self.app
