@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 import sqlite3
 import threading
 import uuid
@@ -81,6 +82,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (39, "0038_subscription_usage.sql"),
     (40, "0039_bookings.sql"),
     (41, "0040_guest_desktop.sql"),
+    (42, "0041_guest_artifact_token.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -2583,9 +2585,9 @@ class Store:
             if chat_id != self.owner_id:
                 return None
             row = self._conn.execute(
-                "INSERT INTO desktop_tasks (chat_id, brief, status, created_at, container, guest_chat_id, guest_chat_title, guest_asker) "
-                "VALUES (?, ?, 'queued', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id",
-                (chat_id, brief, _now(), container, *(guest or (None, None, None))),
+                "INSERT INTO desktop_tasks (chat_id, brief, status, created_at, container, guest_chat_id, guest_chat_title, guest_asker, "
+                "artifact_token) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id",
+                (chat_id, brief, _now(), container, *(guest or (None, None, None)), secrets.token_hex(8) if guest else None),
             ).fetchone()
             return row["id"] if row else None
 
@@ -2613,6 +2615,18 @@ class Store:
                 return None
             row = self._conn.execute(
                 "SELECT * FROM desktop_tasks WHERE id = ? AND chat_id = ?", (task_id, chat_id),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def desktop_task_by_token(self, chat_id: int, token: str) -> dict[str, Any] | None:
+        """The guest task whose kept screenshots carry this token, if its row still exists."""
+        def select() -> dict[str, Any] | None:
+            if chat_id != self.owner_id:
+                return None
+            row = self._conn.execute(
+                "SELECT * FROM desktop_tasks WHERE artifact_token = ? AND chat_id = ?", (token, chat_id),
             ).fetchone()
             return dict(row) if row is not None else None
 

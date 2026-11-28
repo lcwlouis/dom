@@ -612,22 +612,9 @@ class DesktopWorker:
                 settled = await store.update_desktop_task(
                     task_id, chat_id, ("running",), "done", result=redact_secrets(result, self.app.config, extra=progress.redactions),
                 )
-            if settled:
-                if files and settled["status"] == "done":
-                    await self._keep_artifacts(task_id, files)
+            if settled:  # the chat is told first; what it received is then kept for the owner (GuestDesktop.report)
                 await self._report(settled, files)
         return False
-
-    async def _keep_artifacts(self, task_id: int, files: tuple[SendFile, ...]) -> None:
-        """Keep the screenshots the chat is about to get where the owner can look at them (Work, Files, Guest desktop).
-        A failure only costs the owner that view: the chat still gets its answer."""
-        try:
-            await asyncio.to_thread(
-                guest_files.save, self.app.home.root, task_id, files,
-                keep_days=self.app.config.desktop.guest.keep_artifacts_days,
-            )
-        except (OSError, guest_files.GuestFileError) as exc:
-            log.warning("could not keep the screenshots of guest task %s (%s)", task_id, type(exc).__name__)
 
     async def _work_guest(self, row: dict, progress: Progress) -> tuple[str, tuple[SendFile, ...]]:
         """One guest task on this container: no logins and no files of the owner's, the read-only browser, the guest
@@ -670,8 +657,10 @@ class DesktopWorker:
                 if not allow_shots:
                     files = ()
                 else:
-                    # Strictly keep only PNG screenshots captured by save_screenshot during this run (max 2).
-                    files = tuple(f for f in files if f.filename.lower().endswith(".png"))[:2]
+                    # Strictly keep only PNG screenshots captured by save_screenshot during this run (max 2), and
+                    # only real pictures: what is sent to the chat is what the owner can later look at.
+                    pngs = [f for f in files if f.filename.lower().endswith(".png")][:2]
+                    files = tuple([f for f in pngs if await asyncio.to_thread(guest_files.valid_png, f.data)])
                 return result, files
         finally:
             # However it ended (an answer, a failure, the time limit, a cancel or a crash) the container is removed or

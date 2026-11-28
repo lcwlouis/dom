@@ -468,11 +468,12 @@ async def seed(app: handlers.App) -> None:
     store._conn.execute("UPDATE desktop_tasks SET created_at = ?, finished_at = ? WHERE id = ?", (
         (now - timedelta(hours=5, minutes=2)).isoformat(), (now - timedelta(hours=5)).isoformat(), asked,
     ))
+    token = (await store.get_desktop_task(OWNER, asked))["artifact_token"]
     guest_files.save(
-        app.home.root, asked, [SendFile("harbour forecast.png", screenshot()), SendFile("tide table.png", _fictional_photo())], keep_days=14,
+        app.home.root, token, [SendFile("harbour forecast.png", screenshot()), SendFile("tide table.png", _fictional_photo())], keep_days=14,
     )
     stamp = (now - timedelta(hours=5)).timestamp()  # the files' own time, so the view's date never changes
-    for path in (guest_files.root(app.home.root) / f"task-{asked}").iterdir():
+    for path in (guest_files.root(app.home.root) / token).iterdir():
         os.utime(path, (stamp, stamp))
     await app.dispatch.presence.wake(OWNER, read_habits(app.home), minutes=180)
 

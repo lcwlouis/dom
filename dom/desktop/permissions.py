@@ -493,8 +493,10 @@ class DesktopPermissions:
         timeout_seconds: float = APPROVAL_TIMEOUT,
         lines: Sequence[str] = (),
         dashboard_only: bool = False,
+        offer_session: bool = True,
     ) -> str:
-        """Send an owner-DM approval card (Reject / Allow once / Allow always) and wait for the decision.
+        """Send an owner-DM approval card (Reject / Allow once / Allow always) and wait for the decision. A guest desktop
+        card also offers a timed session unless `offer_session` is False.
 
         Returns one of: 'allowed_once', 'allowed_always', 'rejected', 'expired', 'cancelled'.
         """
@@ -509,18 +511,20 @@ class DesktopPermissions:
             action=action, site=site, detail=detail, task_id=task_id, self_task_id=self_task_id,
             dashboard_only=dashboard_only,
         )
-        return await self.ask(request, action, site, detail, container, lines, timeout_seconds, dashboard_only)
+        return await self.ask(request, action, site, detail, container, lines, timeout_seconds, dashboard_only, offer_session)
 
     async def ask(
         self, request: _Request, action: DesktopAction, site: str, detail: str, container: str,
-        lines: Sequence[str], timeout_seconds: float, dashboard_only: bool,
+        lines: Sequence[str], timeout_seconds: float, dashboard_only: bool, offer_session: bool = True,
     ) -> str:
         """Send the card of a registered request and wait for its decision."""
         app, request_id = self.app, request.id
         try:
             if request.future.done():  # cancelled between registering and here: no card for a request that is over
                 return request.future.result()
-            sent = await self._send_card(request_id, action, site, detail, request.token, container, lines, dashboard_only)
+            sent = await self._send_card(
+                request_id, action, site, detail, request.token, container, lines, dashboard_only, offer_session,
+            )
             if not sent:
                 row = await app.store.decide_desktop_permission_request(request_id, "expired", "timeout", self._now())
                 if row:
@@ -563,6 +567,7 @@ class DesktopPermissions:
         container: str,
         lines: Sequence[str] = (),
         dashboard_only: bool = False,
+        offer_session: bool = True,
     ) -> bool:
         app = self.app
         assert app.owner_id is not None
@@ -579,9 +584,10 @@ class DesktopPermissions:
         if not dashboard_only:  # a card that cannot show everything can only be rejected here
             buttons.append(InlineKeyboardButton(text="Allow once", callback_data=f"dperm:once:{request_id}:{token}"))
             if action == "guest_desktop":
-                hours = app.config.desktop.guest.session_hours
-                label = f"Allow {hours:g}h + screenshots"
-                buttons.append(InlineKeyboardButton(text=label, callback_data=f"dperm:session:{request_id}:{token}"))
+                if offer_session:
+                    hours = app.config.desktop.guest.session_hours
+                    label = f"Allow {hours:g}h + screenshots"
+                    buttons.append(InlineKeyboardButton(text=label, callback_data=f"dperm:session:{request_id}:{token}"))
             elif action not in NO_ALLOW_ALWAYS and (action in GLOBAL_ACTIONS or normalize_site(site) is not None):
                 buttons.append(InlineKeyboardButton(text="Allow always", callback_data=f"dperm:always:{request_id}:{token}"))
         buttons.append(InlineKeyboardButton(text="Reject", callback_data=f"dperm:reject:{request_id}:{token}"))

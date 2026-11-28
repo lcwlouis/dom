@@ -12,15 +12,15 @@
 
   // GET /api/guest-files/list, /raw; POST /delete (dom/web/api_guest_files.py). Its own folder, never the workspace.
   type Shot = { name: string; size: number };
-  type Task = { task: number; chat: string | null; asker: string | null; brief: string | null; status: string | null; when: string; files: Shot[] };
+  type Task = { token: string; task: number | null; chat: string | null; asker: string | null; brief: string | null; status: string | null; when: string; files: Shot[] };
   type Listing = { keep_days: number; bytes: number; tasks: Task[] };
 
   let listing = $state<Listing | null>(null);
   let failed = $state("");
   let busy = $state(false);
-  let deleting = $state<{ task: number; name: string | null } | null>(null);
+  let deleting = $state<{ token: string; task: number | null; name: string | null } | null>(null);
 
-  const raw = (task: number, name: string, download = false) => `/api/guest-files/raw?task=${task}&name=${encodeURIComponent(name)}${download ? "&download=true" : ""}`;
+  const raw = (token: string, name: string, download = false) => `/api/guest-files/raw?token=${token}&name=${encodeURIComponent(name)}${download ? "&download=true" : ""}`;
   const size = (bytes: number) => (bytes < 1000 ? `${bytes} B` : bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
   const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const count = (tasks: Task[]) => tasks.reduce((sum, item) => sum + item.files.length, 0);
@@ -36,10 +36,13 @@
     }
   }
 
-  async function remove(task: number, name: string | null) {
+  // What the owner calls a task: its number, or a plain word when its row is gone and only the pictures are left.
+  const called = (task: number | null) => (task === null ? "a task no longer listed" : `task ${task}`);
+
+  async function remove(token: string, name: string | null) {
     busy = true;
     try {
-      const done = await send<{ message: string }>("/api/guest-files/delete", name === null ? { task } : { task, name });
+      const done = await send<{ message: string }>("/api/guest-files/delete", name === null ? { token } : { token, name });
       toast.show("ok", done.message);
     } catch {
       // send() already showed why
@@ -71,7 +74,7 @@
     {listing.keep_days > 0 ? `Removed after ${listing.keep_days} days.` : "New ones are not kept."}
   </p>
   <ul class="grid gap-3" aria-label="Guest desktop tasks with screenshots">
-    {#each listing.tasks as item (item.task)}
+    {#each listing.tasks as item (item.token)}
       <li>
         <Card.Root>
           <Card.Header class="gap-1">
@@ -79,34 +82,34 @@
               <div class="min-w-0 flex-1">
                 <Card.Title class="truncate text-base">{item.chat ?? "A chat"}</Card.Title>
                 <Card.Description>
-                  {#if item.status}<a href={`/app/work?task=${item.task}`} class="font-medium text-signal-strong underline underline-offset-2">Task #{item.task}</a>{:else}Task #{item.task} (no longer listed){/if}
+                  {#if item.task !== null && item.status}<a href={`/app/work?task=${item.task}`} class="font-medium text-signal-strong underline underline-offset-2">Task #{item.task}</a>{:else if item.task !== null}Task #{item.task} (no longer listed){:else}Task no longer listed{/if}
                   {#if item.asker} · asked by {item.asker}{/if} · {when(item.when)}
                 </Card.Description>
               </div>
               <IconButton
-                label={`Delete all screenshots of task ${item.task}`}
+                label={`Delete all screenshots of ${called(item.task)}`}
                 icon={Trash2}
                 variant="destructive"
                 disabled={busy}
-                onclick={() => (deleting = { task: item.task, name: null })}
+                onclick={() => (deleting = { token: item.token, task: item.task, name: null })}
               />
             </div>
             {#if item.brief}<p class="line-clamp-2 text-sm text-muted-foreground">{item.brief}</p>{/if}
           </Card.Header>
           <Card.Content>
-            <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label={`Screenshots of task ${item.task}`}>
+            <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label={`Screenshots of ${called(item.task)}`}>
               {#each item.files as file (file.name)}
                 <li class="flex flex-col gap-2">
-                  <a href={raw(item.task, file.name)} target="_blank" rel="noopener" class="block overflow-hidden rounded-lg border bg-raised focus-visible:ring-3" aria-label={`Open ${shown(file.name)} in a new tab`}>
-                    <img src={raw(item.task, file.name)} alt={`Screenshot ${shown(file.name)}`} loading="lazy" class="aspect-video w-full object-cover object-top" />
+                  <a href={raw(item.token, file.name)} target="_blank" rel="noopener" class="block overflow-hidden rounded-lg border bg-raised focus-visible:ring-3" aria-label={`Open ${shown(file.name)} in a new tab`}>
+                    <img src={raw(item.token, file.name)} alt={`Screenshot ${shown(file.name)}`} loading="lazy" class="aspect-video w-full object-cover object-top" />
                   </a>
                   <div class="flex items-center gap-2">
                     <span class="min-w-0 flex-1">
                       <span class="block truncate text-sm font-medium">{shown(file.name)}</span>
                       <span class="block text-meta text-muted-foreground">{size(file.size)}</span>
                     </span>
-                    <IconButton label={`Download ${shown(file.name)}`} icon={Download} variant="outline" href={raw(item.task, file.name, true)} download={file.name} />
-                    <IconButton label={`Delete ${shown(file.name)}`} icon={Trash2} variant="destructive" disabled={busy} onclick={() => (deleting = { task: item.task, name: file.name })} />
+                    <IconButton label={`Download ${shown(file.name)}`} icon={Download} variant="outline" href={raw(item.token, file.name, true)} download={file.name} />
+                    <IconButton label={`Delete ${shown(file.name)}`} icon={Trash2} variant="destructive" disabled={busy} onclick={() => (deleting = { token: item.token, task: item.task, name: file.name })} />
                   </div>
                 </li>
               {/each}
@@ -120,9 +123,9 @@
 
 <Confirm
   bind:open={() => deleting !== null, (open) => !open && (deleting = null)}
-  title={deleting?.name ? `Delete ${shown(deleting.name)}?` : `Delete the screenshots of task ${deleting?.task}?`}
+  title={deleting?.name ? `Delete ${shown(deleting.name)}?` : `Delete the screenshots of ${called(deleting?.task ?? null)}?`}
   description="It is removed from this view for good. The chat keeps the copy it was sent in Telegram, and the task itself stays on the Tasks page."
   keep="Keep it"
   action="Delete"
-  onconfirm={() => deleting && remove(deleting.task, deleting.name)}
+  onconfirm={() => deleting && remove(deleting.token, deleting.name)}
 />

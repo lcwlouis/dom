@@ -307,7 +307,7 @@ test.describe("interactions under the CSP", () => {
     expect(deleted).toEqual([]);
     await page.getByRole("button", { name: "Delete tide table" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click();
-    await expect.poll(() => deleted).toEqual([{ task: expect.any(Number), name: "2-tide_table.png" }]);
+    await expect.poll(() => deleted).toEqual([{ token: expect.stringMatching(/^[0-9a-f]{16}$/), name: "2-tide_table.png" }]);
     expect(problems).toEqual([]);
   });
 

@@ -413,19 +413,29 @@ Never another file, page text or the browser's history; web addresses are stripp
 private notes before it is sent. If it cannot be written the chat gets a plain "couldn't get you a good answer". **You** see the whole task on
 Work → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that uses its steps before it is done asks you first, as one of yours does: a card in your DM with **Keep going** (adds the starting budget again, up to three times it in all) and **Wrap up now**; no answer wraps up with what it found.
 
-**Starting one yourself.** In your DM, Dom's `guest_desktop_access` tool has a `run` action: he queues a task for a named
-group or friend's chat from a brief written from what was said there. It needs no card (you are asking), but it has the same
-brief checks, limits and one-at-a-time rule, and it always runs on the guest container, never on yours. Use it to retry a
-guest task from your DM; `start_desktop_task` is for your own desktop. The answer goes to that chat.
+**Starting one yourself.** In your DM, Dom's `guest_desktop_access` tool has a `run` action: he proposes a task for a named
+group or friend's chat from a brief he writes. The brief goes through the same checks as one a chat asked for, and then
+**you get a card** in your DM showing the chat and the exact brief, with **Allow once** and **Reject** (no timed session):
+the brief goes to a public web search, so a private detail must not ride along unseen. Only a brief you allow is queued,
+exactly as written on the card; a rejected or unanswered card queues nothing and the chat is told nothing. The same limits
+and one-at-a-time rule apply, and it always runs on the guest container, never on yours. Use it to retry a guest task from
+your DM; `start_desktop_task` is for your own desktop. The answer goes to that chat.
 
-**Guest desktop files.** A guest task's container is removed when it ends, so the screenshots it sent are copied, before
-the chat is told, to `guest-desktop/` **beside** the instance home, one folder per task. That folder is never inside the
-workspace, never mounted into any container and not in `dom backup`; only PNG files that code captured are kept. Under Work,
-then Files, then **Guest desktop** you see each task's chat, who asked, the request and its pictures, and can open, download
-or delete a picture, or all of a task's. They expire after `[desktop.guest] keep_artifacts_days` (14; zero keeps none), and the
-oldest tasks go first when the folder passes 200 MB. Deleting the task on the Tasks page moves its pictures into the same
-undoable deletion archive as the task. The view's API (`/api/guest-files`) is separate from the workspace's (`/api/files`),
-so neither can reach the other's files.
+**Guest desktop files.** A guest task's container is removed when it ends, so the screenshots it sent are kept for you,
+but only after the chat actually received them (a picture whose Telegram send failed is never listed as sent). They go to
+`guest-desktop/` **beside** the instance home, in a folder of this instance (homes that sit side by side never share
+one), and one folder per task named by a random token stored with the task's row, never by its number. That folder is
+never inside the workspace, never mounted into any container and not in `dom backup`. Only PNG files that decode, with a
+sane size, are kept (a valid header and signature are not enough), and a task you delete while its pictures are being
+saved leaves no folder behind. Every folder is opened without following links and read, written and deleted relative to
+that open folder, so a link planted in the store cannot lead out of it. Under Work, then Files, then **Guest desktop** you
+see each task's chat, who asked, the request and its pictures, and can open, download or delete a picture, or all of a
+task's. They expire after `[desktop.guest] keep_artifacts_days` (14; zero keeps none): a picture past that is refused even
+before it is swept, and a daily job sweeps them, so the limit holds when nobody opens the page. The oldest tasks go first
+when the folder passes 200 MB. Deleting the task on the Tasks page moves its pictures into `.deleted/` inside the same
+store (not into the deletion archive under `backups/`, which would keep them longer), where they leave the view at once and
+expire on the same schedule. The view's API (`/api/guest-files`) is separate from the workspace's (`/api/files`), so
+neither can reach the other's files.
 
 **Pages drawn on a `<canvas>`** (maps, charts, games) have no text to read. Your own tasks are told to call `look` or
 `save_screenshot` once instead of spending steps on `read_page`; a guest task has no `look`, so it says plainly that it could

@@ -494,8 +494,7 @@ async def delete_desktop_task(app: App, task_id: int, expected_created_at: str) 
         return False, STALE_MESSAGE
     try:
         inbox_dir = desktop_files._inbox(app.home.root) / f"task-{task_id}"
-        guest_dir = guest_files.root(app.home.root) / f"task-{task_id}"  # the screenshots a guest task sent, if any
-        if inbox_dir.is_symlink() or guest_dir.is_symlink():
+        if inbox_dir.is_symlink():
             raise ValueError("Task inbox path cannot be a symlink.")
     except ValueError as error:
         return False, str(error)
@@ -511,7 +510,7 @@ async def delete_desktop_task(app: App, task_id: int, expected_created_at: str) 
             event_text=event_text,
             event_at=event_at,
             rows={"desktop_task": row},
-            sources=[path for path in (inbox_dir, guest_dir) if path.exists()],
+            sources=[inbox_dir] if inbox_dir.exists() else [],
         )
         await asyncio.to_thread(archive.move_in)
     except (OSError, ValueError) as error:
@@ -519,14 +518,20 @@ async def delete_desktop_task(app: App, task_id: int, expected_created_at: str) 
             await asyncio.to_thread(archive.rollback)
         log.warning("could not archive desktop task %s: %s", task_id, type(error).__name__)
         return False, "Could not archive desktop task before deleting."
-    try:
-        result = await app.store.delete_desktop_task(
-            app.owner_id, task_id, expected_created_at, event_text, event_at,
-        )
-    except sqlite3.Error as error:
-        log.warning("could not delete desktop task %s: %s", task_id, type(error).__name__)
-        await asyncio.to_thread(archive.rollback)
-        return False, "Could not delete desktop task."
+    # The screenshots a guest task sent are not archived with the task: they would outlive the guest retention under
+    # backups/. They are set aside inside the guest store instead, and expire there. The lock makes a task that is still
+    # saving its pictures finish first, so none are written after the row is gone.
+    async with app.guest_desktop.artifacts_lock:
+        try:
+            result = await app.store.delete_desktop_task(
+                app.owner_id, task_id, expected_created_at, event_text, event_at,
+            )
+        except sqlite3.Error as error:
+            log.warning("could not delete desktop task %s: %s", task_id, type(error).__name__)
+            await asyncio.to_thread(archive.rollback)
+            return False, "Could not delete desktop task."
+        if result == "deleted" and row.get("artifact_token"):
+            await asyncio.to_thread(guest_files.retire, app.home.root, row["artifact_token"])
     if result != "deleted":
         await asyncio.to_thread(archive.rollback)
         if result == "stale":

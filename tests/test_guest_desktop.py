@@ -22,7 +22,7 @@ from dom.usage import UsageRecorder
 from test_desktop_sandbox import FakeDocker, local_config
 from test_desktop_worker import Model, call
 from test_selfwork import Box, guard_reply  # noqa: F401  (guard_reply: the fake's network guard answer)
-from tghelpers import FRIEND, GROUP, OWNER
+from tghelpers import FRIEND, GROUP, OWNER, png
 
 BRIEF = "find the opening hours of the botanic garden"
 SAY = {"content": json.dumps({"no_response": False, "bubbles": [{"text": "It opens at 9, closes at 6."}]})}
@@ -47,7 +47,7 @@ class Container(Box):
         return super().__getattribute__(name)
 
     async def screenshot(self) -> bytes:
-        return b"\x89PNG\r\n\x1a\nfake-screenshot-bytes"
+        return png()
 
     async def upload_file(self, path: str, data: bytes) -> dict:
         self._outbox[path] = data
@@ -993,18 +993,58 @@ async def run_tool(app, chat="Book club", brief=BRIEF):
     return await GUEST_DESKTOP_ACCESS.handler({"action": "run", "chat": chat, "brief": brief}, owner_ask(app))
 
 
-async def test_the_owner_queues_a_guest_task_for_a_group_and_it_never_runs_on_his_lane(make_app):
+async def test_the_owner_run_asks_on_a_card_with_the_exact_brief_and_queues_nothing_before_he_allows(make_app):
     app = guest_app(make_app, call("finish", result="Opens at 9."), SAY)
     await approve(app)
     answer = await run_tool(app)
-    assert "Queued guest desktop task" in answer and "Book club" in answer
+    assert "Sent the owner a card" in answer and "Queued" not in answer
+    pending = await cards(app)
+    [(_, owner, text, kwargs)] = app.bot.of("send", OWNER)
+    assert owner == OWNER and not app.bot.of("send", GROUP)  # the chat asked nothing and hears nothing
+    assert "Chat: Book club" in text and BRIEF in text and "exactly what will run" in text
+    buttons = [button.text for row in kwargs["reply_markup"].inline_keyboard for button in row]
+    assert buttons == ["Allow once", "Reject"]  # no timed session, no allow always
+    assert await app.store.desktop_tasks(OWNER) == []  # nothing is queued until Allow once
+    assert "already a card" in await run_tool(app)  # one card per chat
+    assert await app.desktop_permissions.decide(pending["id"], "once", via="dashboard") == (True, "✅ Allowed once")
     row = await guest_task(app)
-    assert (row["container"], row["guest_chat_id"], row["guest_chat_title"], row["guest_asker"]) == (
-        GUEST, GROUP, "Book club", "the owner",
+    assert (row["container"], row["guest_chat_id"], row["guest_chat_title"], row["guest_asker"], row["brief"]) == (
+        GUEST, GROUP, "Book club", "the owner", BRIEF,  # the brief on the card, as written
     )
     await finished(app, row["id"])
     assert await settled(app) == ["It opens at 9, closes at 6."]  # the answer went to the group
     assert row["container"] != DEFAULT
+
+
+async def test_a_rejected_or_unanswered_owner_run_queues_nothing_and_the_chat_is_never_told(make_app):
+    app = guest_app(make_app, SAY)
+    await approve(app)
+    await run_tool(app)
+    await app.desktop_permissions.decide((await cards(app))["id"], "reject", via="dashboard")
+    await asyncio.sleep(0.05)
+    assert await app.store.desktop_tasks(OWNER) == [] and app.bot.of("send", GROUP) == []
+
+    expired = guest_app(make_app, SAY)
+    await approve(expired)
+    guest_desktop.APPROVAL_TIMEOUT, original = 0.05, guest_desktop.APPROVAL_TIMEOUT
+    try:
+        await run_tool(expired)
+        await asyncio.sleep(0.3)
+    finally:
+        guest_desktop.APPROVAL_TIMEOUT = original
+    assert await expired.store.desktop_tasks(OWNER) == [] and expired.bot.of("send", GROUP) == []
+    assert await expired.store.pending_desktop_permission_requests() == []
+    assert "already a card" not in await run_tool(expired)  # the chat can be asked about again
+
+
+async def test_an_owner_run_card_brief_that_repeats_something_private_gets_no_card(make_app):
+    app = guest_app(make_app, SAY)
+    await approve(app)
+    private = app.home.root / "private"
+    private.mkdir(exist_ok=True)
+    (private / "USER.md").write_text("The owner has a lighthouse tattoo on the left shoulder\n")
+    assert "repeats something private" in await run_tool(app, brief="find shops that do the owner has a lighthouse tattoo on the left shoulder")
+    assert app.bot.of("send", OWNER) == [] and await app.store.pending_desktop_permission_requests() == []
 
 
 async def test_the_guest_run_tool_refuses_what_the_card_flow_refuses(make_app):
@@ -1027,7 +1067,9 @@ async def test_the_guest_run_tool_refuses_what_the_card_flow_refuses(make_app):
 async def test_the_guest_run_tool_waits_for_a_busy_guest_desktop_and_a_used_up_day(make_app):
     app = guest_app(make_app, call("finish", result="Opens at 9."), SAY)
     await approve(app)
-    assert "Queued" in await run_tool(app)
+    assert "Sent the owner a card" in await run_tool(app)
+    await app.desktop_permissions.decide((await cards(app))["id"], "once", via="dashboard")
+    await guest_task(app)
     assert "already on a task for someone else" in await run_tool(app)  # one guest task at a time
 
 
