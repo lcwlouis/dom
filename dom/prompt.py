@@ -84,9 +84,14 @@ def report_messages(home: Home, sliders: dict[str, float], note: str) -> list[di
 def _read_note(home: Home, rel: str, chat_id: int | None = None, *, everything: bool = False) -> str:
     """A note as a prompt shows it: source tags and core marks stripped, and lines tagged to a chat other than
     `chat_id` left out in code. `chat_id=None` is the shared context, which holds no chat-tagged line."""
+    return note_lines.for_chat(_read_raw(home, rel), chat_id, everything=everything)
+
+
+def _read_raw(home: Home, rel: str) -> str:
+    """A file's text, or "" when the home refuses it (e.g. a link into private/): leave it out, never fail the turn."""
     try:
-        return note_lines.for_chat(home.read(rel), chat_id, everything=everything)
-    except (PrivateAccessError, ValueError):  # e.g. a link into private/: leave the file out, never fail the turn
+        return home.read(rel)
+    except (PrivateAccessError, ValueError):
         return ""
 
 
@@ -112,7 +117,7 @@ def _read_chat_notes(
     notes[chat_rel] = _read_note(public, chat_rel, chat_id, everything=everything)
     # MEMORY.md in the shared system prefix holds only untagged/{any} lines so it stays cache-stable across chats.
     # Surface any chat-tagged lines from MEMORY.md here, in the per-chat notes, so they are not lost in every chat.
-    raw_memory = public.read("memory/MEMORY.md")
+    raw_memory = _read_raw(public, "memory/MEMORY.md")
     scoped_memory = "\n".join(
         note_lines.parse_line(line).body
         for line in raw_memory.split("\n")

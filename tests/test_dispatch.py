@@ -393,6 +393,30 @@ async def test_owner_wake_command_only_in_owner_dm(setup_dispatch):
     assert (await dispatch.presence.state(FRIEND, parse_habits("")))[0] == "asleep"
 
 
+async def test_awake_is_per_chat_whoever_summons_dom(setup_dispatch):
+    """Summoned in one chat at night (an urgent DM, the owner's /wake, a group's pull), Dom is awake only there."""
+    jev = FakeJev(urgency=3, kapoh=2.0)
+    app, dispatch, clock = await setup_dispatch(jev, chat_id=OWNER)
+    await app.store.set_chat_auth_status(GROUP, "approved")
+    await app.store.set_chat_auth_status(FRIEND, "approved")
+    clock.at = clock.at.replace(hour=2)
+    habits = parse_habits("")
+
+    async def states():
+        return {chat: (await dispatch.presence.state(chat, habits))[0] for chat in (OWNER, GROUP, FRIEND)}
+
+    assert await states() == {OWNER: "asleep", GROUP: "asleep", FRIEND: "asleep"}
+    await deliver(app, chat_id=OWNER, sender=OWNER, text="Please check this now.")  # urgent enough to wake the DM
+    assert await states() == {OWNER: "online", GROUP: "asleep", FRIEND: "asleep"}
+    await deliver(app, 2, chat_id=OWNER, sender=OWNER, text=f"/wake {GROUP}")
+    assert await states() == {OWNER: "online", GROUP: "online", FRIEND: "asleep"}
+    await deliver(app, 3, chat_id=OWNER, sender=OWNER, text=f"/sleep {OWNER}")
+    assert await states() == {OWNER: "asleep", GROUP: "online", FRIEND: "asleep"}
+    clock.advance(minutes=45)  # the group's session runs out and the schedule's sleep takes it, the DM stays as it was
+    assert (await dispatch.presence.state(GROUP, habits))[0] == "asleep"
+    assert await states() == {OWNER: "asleep", GROUP: "asleep", FRIEND: "asleep"}
+
+
 async def test_expired_offline_session_is_caught_up_on_tick(setup_dispatch):
     app, dispatch, clock = await setup_dispatch()
     habits = parse_habits("")

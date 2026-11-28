@@ -69,6 +69,7 @@ All in `src/app.css`, for both themes; every text pair is checked for WCAG AA by
   underlined row under the page's own tabs. Settings and Access share it.
 - **`MessageBubble`** (`components/`): one message the Talk page's way, Dom's left and the owner's right at a readable
   width, with its time, the dashboard glyph and, on Dom's, an (i) with the turn that sent it. Talk and Chats → Your DM.
+  `named` shows who wrote it, for another chat opened on Talk.
 - **`StripList`**: a newest-first list of one-line strips (status glyph, title, optional meta, relative time,
   trailing action glyphs). Clicking a strip, or Enter or Space on it, opens its details beside the list on a wide
   screen (1024 px and up) or in a bottom sheet on a phone. Focus moves to the details' title and back to the strip on
@@ -105,7 +106,13 @@ All in `src/app.css`, for both themes; every text pair is checked for WCAG AA by
   `$lib/highlight` only once opened, with a copy button. The Talk page and the Turn log's trace page
   (`/app/system/turns/<id>`) both use them.
 - **`AppPicker`**: the app's own combobox for a choice from a list, with a visible label and type-to-filter, in
-  place of a native `<select>`.
+  place of a native `<select>`. `compact` lets it fit a bar on a phone (Talk's Chat picker).
+- **`NativeSelect`**: a native `<select>` for a short filter or form choice (Waiting's Kind and Source, Access's
+  filters), with the app's own chevron inset from the border instead of the browser's arrow on it.
+- **`PinnedWorkspace`**: a page's working area under its header (Memory's files, Files, Talk). On a wide screen it is
+  one screen tall and ends the page: scrolling moves the header away, then its bar pins at the top and the panes fill
+  the rest. Panes take `pinScroll`, so they scroll on their own only once pinned and the page always scrolls first;
+  scrolling a pane up past its top brings the header back. On a phone it is the page as usual.
 
 ### The glyph rule (E80)
 

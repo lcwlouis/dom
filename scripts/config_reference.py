@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator, Set
 
 from pydantic import BaseModel
 
-from dom.config import AcpAgent, AssistantConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
+from dom.config import AcpAgent, AssistantConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
@@ -61,7 +61,7 @@ def render() -> str:
         "Regenerate this file from the checkout after changing an option.",
         "```sh\nuv run python scripts/config_reference.py > docs/configuration.md\n```",
         "## Top-level keys",
-        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update"})),
+        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "stt", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update"})),
         "## Models",
         table((f"models.{key}", default, meaning) for key, (default, meaning) in MODEL_ROLES.items()),
         "Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud providers. "
@@ -129,8 +129,8 @@ def render() -> str:
         "### Desktop tasks for groups and friends",
         "A group or a friend may ask Dom for a web lookup that needs the desktop. Each one waits for your Allow once on a "
         "card in your DM (there is no Allow always, and Never in System → Access turns it off). Each one runs in a "
-        "fresh guest container on the local host, with no saved logins and none of your files, that Dom removes when it ends. "
-        "A remote host never runs one, and `guest = true` on a host is refused. "
+        "fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. "
+        "A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. "
         "See [Desktop](desktop.md#desktop-tasks-for-groups-and-friends).",
         table(fields(GuestDesktopConfig, "desktop.guest.")),
         "## Studio",
@@ -218,9 +218,18 @@ def render() -> str:
         "Nothing runs after a turn's final answer, so a bubble that says Dom is about to do something (\"i'll add it\", "
         "\"let me check\", \"on it\") on a turn that called no tool is put back to the model once, with the tools still on "
         "offer, to call the tool or reword. A second answer is sent as it stands. The Turn log shows `Action promise put "
-        "back`. Openers, noticings, tool-free turns and the bot exit are not checked.",
+        "back`. An offer that waits for you (\"say the word and i'll add it\") or for something else to finish (\"the moment "
+        "it's done, i'll add it\") is not a promise to act now and is not put back. Openers, noticings, tool-free turns and "
+        "the bot exit are not checked.",
         "## Presence",
+        "Awake is per chat. Each chat has its own state (online, offline or asleep) and its own session: Dom woken in a "
+        "group by a mention, by the owner's `/wake <chat>` or by the Wake button is awake in that group and nowhere else, "
+        "and an urgent DM at night wakes the DM alone. Only the sleep hours are shared, since they are the same clock for "
+        "every chat. The dashboard's Home page shows Dom across all of his chats; Talk shows the owner's DM alone.",
         table(fields(PresenceConfig, "presence.")),
+        "## Speech-to-text",
+        table(fields(SttConfig, "stt.")),
+        "Editable and testable in **Settings → Models → Local speech-to-text**. The server must be on your own network (a Tailscale address counts).",
         "## Workspace",
         table(fields(WorkspaceConfig, "workspace.")),
         "See [The shared workspace](desktop.md#the-shared-workspace) for what the folder is and who reaches it.",

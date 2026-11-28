@@ -11,11 +11,13 @@
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import IconButton from "$lib/components/kit/IconButton.svelte";
+  import PinnedWorkspace, { pinScroll } from "$lib/components/kit/PinnedWorkspace.svelte";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
   import Confirm from "$lib/components/work/Confirm.svelte";
   import type { Destination, Tab } from "$lib/nav";
   import { toast } from "$lib/toast.svelte";
+  import { cn } from "$lib/utils";
 
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
@@ -147,37 +149,32 @@
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb} />
 <PageTabs {destination} {tab} />
 
-<div class="mb-4 flex flex-wrap items-center gap-2" role="group" aria-label="Which files">
-  {#each AREAS as item (item.id)}
-    <Button variant={area === item.id ? "secondary" : "outline"} size="sm" aria-pressed={area === item.id} onclick={() => area !== item.id && switchArea(item.id)}>
-      {item.label}
-    </Button>
-  {/each}
-  <p class="basis-full text-sm text-muted-foreground sm:ml-2 sm:basis-auto">{AREAS.find((item) => item.id === area)?.blurb}</p>
-</div>
+{#if listing?.mount_problem}
+  <StatusNote
+    tone="error"
+    title="The desktop can't use the workspace"
+    detail={`${listing.mount_problem}. Dom's desktop runs without it. Run the desktop container as the same user as Dom, or change the owner of the workspace folder.`}
+  />
+{/if}
+{#if listing?.full}
+  <StatusNote
+    tone="error"
+    title="The workspace is full"
+    detail="Dom's desktop has stopped and Dom can't save files until you delete some. Uploads are refused too."
+  />
+{/if}
 
-{#if listing === null && failed}
-  <StatusNote tone="error" title="Couldn't load the files" detail={`Dom's dashboard answered: ${failed}.`}>
-    <Button variant="outline" onclick={() => load()}>Try again</Button>
-  </StatusNote>
-{:else if listing === null}
-  <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
-{:else}
-  {#if listing.mount_problem}
-    <StatusNote
-      tone="error"
-      title="The desktop can't use the workspace"
-      detail={`${listing.mount_problem}. Dom's desktop runs without it. Run the desktop container as the same user as Dom, or change the owner of the workspace folder.`}
-    />
-  {/if}
-  {#if listing.full}
-    <StatusNote
-      tone="error"
-      title="The workspace is full"
-      detail="Dom's desktop has stopped and Dom can't save files until you delete some. Uploads are refused too."
-    />
-  {/if}
-  <div class="mb-3 flex flex-wrap items-center gap-2">
+<!-- Which files and where in them: the bar pins once the header has scrolled away, over the list and the preview. -->
+{#snippet bar()}
+  <div class="flex basis-full flex-wrap items-center gap-2" role="group" aria-label="Which files">
+    {#each AREAS as item (item.id)}
+      <Button variant={area === item.id ? "secondary" : "outline"} size="sm" aria-pressed={area === item.id} onclick={() => area !== item.id && switchArea(item.id)}>
+        {item.label}
+      </Button>
+    {/each}
+    <p class="basis-full text-sm text-muted-foreground sm:ml-2 sm:basis-auto">{AREAS.find((item) => item.id === area)?.blurb}</p>
+  </div>
+  {#if listing}
     <nav aria-label="Folder" class="min-w-0 flex-1">
       <ol class="flex flex-wrap items-center gap-1 text-sm">
         <li>
@@ -199,86 +196,104 @@
         <Upload aria-hidden="true" /> Upload here
       </Button>
     {/if}
-  </div>
+  {/if}
+{/snippet}
 
-  {#if listing.entries.length === 0}
-    <StatusNote
-      title={path ? "This folder is empty" : area === "workspace" ? "Nothing in the workspace yet" : "Nothing to show yet"}
-      detail={area === "workspace"
-        ? "Documents you send Dom in your DM land in inbox/, and files he or his desktop saves appear here."
-        : "Notes, kept media, briefs and skills show up here as Dom makes them."}
-    />
+<PinnedWorkspace {bar} active={listing !== null}>
+  {#if listing === null && failed}
+    <StatusNote tone="error" title="Couldn't load the files" detail={`Dom's dashboard answered: ${failed}.`}>
+      <Button variant="outline" onclick={() => load()}>Try again</Button>
+    </StatusNote>
+  {:else if listing === null}
+    <div class="h-40 animate-pulse rounded-xl border bg-surface" aria-hidden="true"></div>
   {:else}
-    <ul class="grid gap-2" aria-label="Files and folders">
-      {#each listing.entries as entry, index (entry.name)}
-        {@const rel = join(entry.name)}
-        <li>
-          <Card.Root class={selected === rel ? "border-signal/45" : ""}>
-            <Card.Content class="flex items-center gap-3 py-2.5">
-              <button
-                type="button"
-                class="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:ring-3"
-                aria-label={entry.kind === "dir" ? `${entry.name}, folder` : entry.name}
-                aria-describedby={`file-meta-${index}`}
-                onclick={() => open(entry)}
-              >
-                <span class="grid size-8 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true">
-                  {#if entry.kind === "dir"}<Folder class="size-4" />{:else}<FileIcon class="size-4" />{/if}
-                </span>
-                <span class="min-w-0">
-                  <span class="block truncate font-medium">{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
-                  <span id={`file-meta-${index}`} class="block text-sm text-muted-foreground">{entry.kind === "file" ? `${size(entry.size)} · ` : ""}{when(entry.modified)}</span>
-                </span>
-              </button>
-              {#if entry.kind === "file"}
-                <IconButton label={`Download ${entry.name}`} icon={Download} variant="outline" href={raw(rel, true)} download={entry.name} />
+    <!-- On a wide screen the list and the preview sit side by side, each filling the workspace and scrolling inside. -->
+    <div class="grid gap-6 lg:h-full lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:grid-rows-[minmax(0,1fr)] lg:gap-5">
+      <div class={cn("min-w-0 lg:h-full lg:pr-1", pinScroll)}>
+        {#if listing.entries.length === 0}
+          <StatusNote
+            title={path ? "This folder is empty" : area === "workspace" ? "Nothing in the workspace yet" : "Nothing to show yet"}
+            detail={area === "workspace"
+              ? "Documents you send Dom in your DM land in inbox/, and files he or his desktop saves appear here."
+              : "Notes, kept media, briefs and skills show up here as Dom makes them."}
+          />
+        {:else}
+          <ul class="grid gap-2" aria-label="Files and folders">
+            {#each listing.entries as entry, index (entry.name)}
+              {@const rel = join(entry.name)}
+              <li>
+                <Card.Root class={selected === rel ? "border-signal/45" : ""}>
+                  <Card.Content class="flex items-center gap-3 py-2.5">
+                    <button
+                      type="button"
+                      class="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:ring-3"
+                      aria-label={entry.kind === "dir" ? `${entry.name}, folder` : entry.name}
+                      aria-describedby={`file-meta-${index}`}
+                      aria-current={selected === rel ? "true" : undefined}
+                      onclick={() => open(entry)}
+                    >
+                      <span class="grid size-8 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true">
+                        {#if entry.kind === "dir"}<Folder class="size-4" />{:else}<FileIcon class="size-4" />{/if}
+                      </span>
+                      <span class="min-w-0">
+                        <span class="block truncate font-medium">{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
+                        <span id={`file-meta-${index}`} class="block text-sm text-muted-foreground">{entry.kind === "file" ? `${size(entry.size)} · ` : ""}{when(entry.modified)}</span>
+                      </span>
+                    </button>
+                    {#if entry.kind === "file"}
+                      <IconButton label={`Download ${entry.name}`} icon={Download} variant="outline" href={raw(rel, true)} download={entry.name} />
+                    {/if}
+                    {#if listing.writable}
+                      <IconButton label={`Delete ${entry.name}`} icon={Trash2} variant="destructive" disabled={busy} onclick={() => (deleting = rel)} />
+                    {/if}
+                  </Card.Content>
+                </Card.Root>
+              </li>
+            {/each}
+          </ul>
+          {#if listing.truncated}
+            <p class="mt-2 text-sm text-muted-foreground" role="status">Only the first {listing.entries.length} are shown. Open a folder to see the rest.</p>
+          {/if}
+        {/if}
+      </div>
+
+      {#if selected !== null}
+        <section class="min-w-0 lg:flex lg:h-full lg:flex-col lg:*:min-h-0" aria-label={`Preview of ${selected}`} aria-live="polite">
+          <Card.Root class="lg:max-h-full">
+            <Card.Header>
+              <Card.Title class="break-all text-base">{selected.split("/").pop()}</Card.Title>
+              {#if preview}
+                <Card.Description>
+                  {#if preview.kind !== "text"}{size(preview.size)} · {when(preview.modified)}{:else}Text preview{/if}
+                </Card.Description>
               {/if}
-              {#if listing.writable}
-                <IconButton label={`Delete ${entry.name}`} icon={Trash2} variant="destructive" disabled={busy} onclick={() => (deleting = rel)} />
+            </Card.Header>
+            <Card.Content class={pinScroll}>
+              {#if previewFailed}
+                <p class="text-sm text-coral" role="alert">Couldn't open this file: {previewFailed}.</p>
+              {:else if preview === null}
+                <div class="h-24 animate-pulse rounded-lg bg-raised" aria-hidden="true"></div>
+              {:else if preview.kind === "image"}
+                <img src={raw(selected)} alt={`Preview of ${preview.name}`} class="max-h-[32rem] max-w-full rounded-lg border bg-raised object-contain" />
+              {:else if preview.kind === "text"}
+                <!-- Focusable so a keyboard can scroll a long text. -->
+                <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                <pre class="max-h-[32rem] overflow-auto rounded-lg border bg-canvas/50 p-3 text-sm break-words whitespace-pre-wrap" tabindex="0">{preview.text}</pre>
+                {#if preview.next_offset !== null}
+                  <Button class="mt-3" variant="outline" size="sm" onclick={() => selected && preview?.kind === "text" && show(selected, preview.next_offset ?? 0)}>Show more</Button>
+                {/if}
+              {:else}
+                <p class="text-sm text-muted-foreground">No preview for this kind of file. Download it to open it.</p>
               {/if}
             </Card.Content>
           </Card.Root>
-        </li>
-      {/each}
-    </ul>
-    {#if listing.truncated}
-      <p class="mt-2 text-sm text-muted-foreground" role="status">Only the first {listing.entries.length} are shown. Open a folder to see the rest.</p>
-    {/if}
+        </section>
+      {:else}
+        <p class="hidden rounded-xl border border-dashed px-4 py-6 text-center text-sm text-muted-foreground lg:block lg:self-start">Choose a file to preview it here.</p>
+      {/if}
+    </div>
   {/if}
-
-  {#if selected !== null}
-    <section class="mt-6" aria-label={`Preview of ${selected}`} aria-live="polite">
-      <Card.Root>
-        <Card.Header>
-          <Card.Title class="break-all text-base">{selected.split("/").pop()}</Card.Title>
-          {#if preview}
-            <Card.Description>
-              {#if preview.kind !== "text"}{size(preview.size)} · {when(preview.modified)}{:else}Text preview{/if}
-            </Card.Description>
-          {/if}
-        </Card.Header>
-        <Card.Content>
-          {#if previewFailed}
-            <p class="text-sm text-coral" role="alert">Couldn't open this file: {previewFailed}.</p>
-          {:else if preview === null}
-            <div class="h-24 animate-pulse rounded-lg bg-raised" aria-hidden="true"></div>
-          {:else if preview.kind === "image"}
-            <img src={raw(selected)} alt={`Preview of ${preview.name}`} class="max-h-[32rem] max-w-full rounded-lg border bg-raised object-contain" />
-          {:else if preview.kind === "text"}
-            <!-- Focusable so a keyboard can scroll a long text. -->
-            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-            <pre class="max-h-[32rem] overflow-auto rounded-lg border bg-canvas/50 p-3 text-sm break-words whitespace-pre-wrap" tabindex="0">{preview.text}</pre>
-            {#if preview.next_offset !== null}
-              <Button class="mt-3" variant="outline" size="sm" onclick={() => selected && preview?.kind === "text" && show(selected, preview.next_offset ?? 0)}>Show more</Button>
-            {/if}
-          {:else}
-            <p class="text-sm text-muted-foreground">No preview for this kind of file. Download it to open it.</p>
-          {/if}
-        </Card.Content>
-      </Card.Root>
-    </section>
-  {/if}
-{/if}
+</PinnedWorkspace>
 
 <Confirm
   bind:open={() => deleting !== null, (open) => !open && (deleting = null)}

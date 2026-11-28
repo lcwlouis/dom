@@ -118,9 +118,13 @@ async def _search(args: dict, ctx: TurnCtx) -> str:
             query, str(ctx.chat_id), limit,
             keep_days=await asyncio.to_thread(ctx.home.scoped(allow_private=False).core_days),
         )
-    # One entry per message: the history row carries the sender, the index hit the score, and both are kept.
+    # One entry per message: the history row carries the sender, the index hit the score, and both are kept. An event
+    # (a note for Dom in this chat's history, such as the owner's from the dashboard) keeps the window's framing: an
+    # `event`, never a message with a sender, so a participant's line that copies its wording can't pass for one.
     found = {
-        row["id"]: {k: row[k] for k in ("chat_id", "msg_id", "sender_name", "text", "created_at")} for row in recent
+        row["id"]: {"event": row["text"], "created_at": row["created_at"]} if row["role"] == "event"
+        else {k: row[k] for k in ("chat_id", "msg_id", "sender_name", "text", "created_at")}
+        for row in recent
     }
     extra: list[dict] = []
     for hit in indexed:
@@ -140,7 +144,8 @@ SEARCH_TOOL = Tool(
         "Full-text search of older messages beyond the chat window, to recall what was said earlier. "
         "In a group or a friend's DM it searches this chat's history and the note lines this chat may see (MEMORY.md, "
         "this chat's own note, notes on the people here, and place, project and goal lines tagged for this chat or "
-        "any chat), never private notes or other chats; in the owner's DM it searches everything you hold: every "
+        "any chat), never private notes or other chats (a note for you in its history comes as an event, not a "
+        "message); in the owner's DM it searches everything you hold: every "
         "chat, memory files, briefs, reminders, desktop tasks, skills and plugins. Keyword is the fast default; use meaning when exact "
         "words miss, or entity to retrieve facts and linked people, places, projects and goals."
     ),
