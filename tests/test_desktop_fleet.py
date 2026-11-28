@@ -492,14 +492,14 @@ async def test_recover_fails_a_task_whose_container_has_no_host_now(make_app):
 # ---- reports to the owner ---------------------------------------------------------------------------------
 
 async def test_capabilities_and_self_inspect_report_containers_and_limits(make_app):
-    from dom.capabilities import describe, desktop_hosts, desktop_status
+    from dom.capabilities import desktop_hosts, desktop_status, live
 
     app = make_app()
     fleet = fleet_for(app)
     assert desktop_status(app, "owner_dm") == "available (starts on use)"  # one container: as before
     await fleet.enqueue(OWNER, "look", "shop")
     assert desktop_status(app, "owner_dm") == "available (starts on use); other containers: shop stopped"
-    assert "desktop: available (starts on use); other containers: shop" in describe(app, "owner_dm")
+    assert "desktop now: available (starts on use); other containers: shop" in await live(app, "owner_dm", OWNER, tools=[])
     assert desktop_status(app, "group") == "off"
     (host,) = desktop_hosts(app)
     assert host["name"] == "pi" and host["max_containers"] == 2 and host["min_free_memory_mb"] == 512

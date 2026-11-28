@@ -140,6 +140,19 @@ class NativeMedia:
         self.last = frozenset(kind for kind in (chosen or ()) if limits.get(kind, 0) > 0)
         return self.last
 
+    async def described_by_media_model(self) -> frozenset[str] | None:
+        """The types (image, audio, video) the media route's first usable model takes in, or None when there is no
+        media model or nothing has told yet what it takes. A model found only by probe was tested with an image alone,
+        so its audio and video are not known and are left out."""
+        describer = self.d.app.media_describer
+        for provider in _providers(getattr(describer, "client", None)):
+            if provider.available:
+                found = await self.modalities.lookup(provider.endpoint)
+                if found is not None and provider.endpoint.input is None and (await self.modalities.explain(provider.endpoint))["source"] == "probe":
+                    return found | {"audio", "video"}
+                return found
+        return None
+
     async def takes(self, media: dict | None) -> bool:
         """Whether this attachment would go to the chat model itself: its type is accepted and it fits the limits."""
         if not media:

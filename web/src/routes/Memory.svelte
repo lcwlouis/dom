@@ -20,6 +20,7 @@
   import { onMount, tick } from "svelte";
   import { getJSON, send, ApiError, type CoreMemories, type CoreMemory, type MemoryFile, type MemoryIndex, type MemoryWaiting } from "$lib/api";
   import IconButton from "$lib/components/kit/IconButton.svelte";
+  import PinnedWorkspace, { pinScroll } from "$lib/components/kit/PinnedWorkspace.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import * as Sheet from "$lib/components/ui/sheet";
   import { setMemoryTags, stripTags } from "$lib/memory-tags";
@@ -238,6 +239,29 @@
 
   // The soul conversation lives here, so closing the panel and coming back keeps it.
   let soulTurns = $state<SoulTurn[]>([]);
+  // An edit Dom proposed in the conversation is decided there: while it shows, Waiting for you doesn't repeat it.
+  const inConversation = $derived(new Set(talking ? soulTurns.flatMap((turn) => (turn.proposal ? [turn.proposal.id] : [])) : []));
+  const edits = $derived(index?.edits.filter((edit) => !inConversation.has(edit.id)) ?? []);
+
+  // Groups in the file list fold, each remembered on this device; a filter opens every group with a match.
+  const FOLDED_KEY = "dom-memory-folded";
+  let folded = $state<Record<string, boolean>>(readFolded());
+  function readFolded(): Record<string, boolean> {
+    try {
+      const saved = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "{}");
+      return saved && typeof saved === "object" ? saved : {};
+    } catch {
+      return {};
+    }
+  }
+  function fold(heading: string) {
+    folded = { ...folded, [heading]: !folded[heading] };
+    try {
+      localStorage.setItem(FOLDED_KEY, JSON.stringify(folded));
+    } catch {
+      // private mode or blocked storage: the fold still holds while the page is open
+    }
+  }
 
   // Waiting for you: imports and edits to review.
   let deciding = $state(false);
@@ -312,23 +336,29 @@
   const count = (n: number) => n.toLocaleString("en-US");
 </script>
 
-<PageHeader kicker="Destination" title="Memory" subtitle={destination.blurb}>
-  {#snippet aside()}
-    <a href="/api/memory/export" download class={buttonVariants({ variant: "outline" })}>
-      <Download aria-hidden="true" /> Export memory
-    </a>
-    <Button variant="outline" onclick={() => (importOpen = true)}><Upload aria-hidden="true" /> Import memories</Button>
-    <Button
-      variant={talking ? "default" : "secondary"}
-      aria-pressed={talking}
-      onclick={() => (talking ? stopTalking() : talk(open === "memory/WORLD.md" ? "WORLD.md" : "SOUL.md"))}
-    >
-      <Sparkles aria-hidden="true" /> Talk to Dom about his soul and world
-    </Button>
-  {/snippet}
-</PageHeader>
-<PageTabs {destination} {tab} />
+<PageHeader kicker="Destination" title="Memory" subtitle={destination.blurb} />
 
+{#snippet actions()}
+  <PageTabs {destination} {tab} class="mr-auto" />
+  <div class="flex flex-wrap items-center gap-2">
+  <a href="/api/memory/export" download class={buttonVariants({ variant: "outline", size: "sm" })}>
+    <Download aria-hidden="true" /> Export memory
+  </a>
+  <Button variant="outline" size="sm" onclick={() => (importOpen = true)}><Upload aria-hidden="true" /> Import memories</Button>
+  <Button
+    variant={talking ? "default" : "secondary"}
+    size="sm"
+    aria-pressed={talking}
+    onclick={() => (talking ? stopTalking() : talk(open === "memory/WORLD.md" ? "WORLD.md" : "SOUL.md"))}
+  >
+    <Sparkles aria-hidden="true" /> Talk to Dom about his soul and world
+  </Button>
+  </div>
+{/snippet}
+
+{#if index === null}
+  <div class="mb-4 flex flex-wrap items-center gap-2">{@render actions()}</div>
+{/if}
 {#if index === null && failed}
   <StatusNote tone="error" title="Couldn't load memory" detail={`Dom's dashboard answered: ${failed}.`}>
     <Button variant="secondary" onclick={load}>Retry</Button>
@@ -341,11 +371,11 @@
   </div>
 {:else}
   {@const memory = index}
-  {#if memory.imports.length || memory.edits.length}
+  {#if memory.imports.length || edits.length}
     <section aria-labelledby="waiting-title" class="mb-6">
       <h2 id="waiting-title" class="kicker mb-3">Waiting for you</h2>
       <div class="grid gap-4 lg:grid-cols-2">
-        {#each memory.edits as edit (edit.id)}
+        {#each edits as edit (edit.id)}
           <Card.Root>
             <Card.Header>
               <Card.Title class="text-base">{edit.label}</Card.Title>
@@ -402,16 +432,18 @@
     </section>
   {/if}
 
+  <!-- The header scrolls away, then the bar pins and the list and the open file fill the screen (PinnedWorkspace). -->
+  <PinnedWorkspace bar={actions} active={!talking}>
   {#if talking}
     <SoulChat index={memory} bind:turns={soulTurns} file={talkAbout} back={fromWorld ? "World" : "Files"} onwaiting={waiting} onclose={stopTalking} />
   {:else}
-  <div class="grid items-start gap-5 lg:grid-cols-[17rem_minmax(0,1fr)]">
+  <div class="grid items-start gap-5 lg:h-full lg:grid-cols-[17rem_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
     <!-- On a phone the file list is a screen of its own, and a file opens full width with a way back. -->
-    <!-- On a wide screen the list and the open file each fit the viewport and scroll on their own, so a file deep in
-         the list opens beside it without scrolling back up. -->
+    <!-- On a wide screen the list and the open file each fill the workspace and scroll on their own, so a file deep
+         in the list opens beside it without scrolling back up. -->
     <nav
       aria-label="Memory files"
-      class={cn("rounded-xl border bg-surface pb-2 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto lg:overscroll-contain", open !== null && "max-lg:hidden")}
+      class={cn("rounded-xl border bg-surface pb-2 lg:h-full", pinScroll, open !== null && "max-lg:hidden")}
     >
       <!-- The filter stays at the top of the list, and each group's heading sticks under it while its files scroll. -->
       <div class="sticky top-0 z-10 rounded-t-xl bg-surface px-2 pt-2 pb-1.5">
@@ -477,11 +509,31 @@
             {@render entries(section.files, id)}
           </details>
         {:else}
-          <h2 {id} class="sticky top-[3.125rem] z-[5] flex items-center gap-2 border-b border-line/60 bg-surface/95 px-4 pt-2.5 pb-1.5 backdrop-blur-sm">
-            <span class="kicker">{section.heading}</span>
-            <span class="ml-auto text-caption text-muted-foreground tabular-nums">{section.files.length}</span>
+          {@const shut = !needle && folded[section.heading] === true}
+          <!-- Each group folds by its heading, which sticks under the filter while its files scroll. While a filter shows
+               every match the heading is only a heading (no fold to work), its label where it was. -->
+          <h2 {id} class="sticky top-[3.125rem] z-[5] border-b border-line/60 bg-surface/95 backdrop-blur-sm">
+            {#if needle}
+              <span class="flex min-h-9 w-full items-center gap-1.5 px-4 pt-2.5 pb-1.5">
+                <span class="size-3.5 shrink-0" aria-hidden="true"></span>
+                <span class="kicker">{section.heading}</span>
+                <span class="ml-auto text-caption text-muted-foreground tabular-nums">{section.files.length}</span>
+              </span>
+            {:else}
+              <button
+                type="button"
+                aria-expanded={!shut}
+                aria-controls={`${id}-files`}
+                onclick={() => fold(section.heading)}
+                class="flex min-h-9 w-full items-center gap-1.5 px-4 pt-2.5 pb-1.5 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+              >
+                <ChevronRight class={cn("size-3.5 shrink-0 text-muted-foreground transition-transform duration-(--motion-quick)", !shut && "rotate-90")} aria-hidden="true" />
+                <span class="kicker">{section.heading}</span>
+                <span class="ml-auto text-caption text-muted-foreground tabular-nums">{section.files.length}</span>
+              </button>
+            {/if}
           </h2>
-          <div class="pt-1 pb-1.5">{@render entries(section.files, id)}</div>
+          <div id={`${id}-files`} class="pt-1 pb-1.5" hidden={shut}>{@render entries(section.files, id)}</div>
         {/if}
       {/each}
       {#if needle && shownCount === 0 && !"core memories".includes(needle)}
@@ -491,7 +543,7 @@
 
     <div
       bind:this={pane}
-      class={cn("min-w-0 scroll-mt-4 lg:sticky lg:top-4 lg:flex lg:max-h-[calc(100dvh-2rem)] lg:flex-col lg:*:min-h-0", open === null && "max-lg:hidden")}
+      class={cn("min-w-0 scroll-mt-4 lg:flex lg:max-h-full lg:flex-col lg:*:min-h-0", open === null && "max-lg:hidden")}
     >
       {#if open === CORE}
         <Card.Root aria-labelledby="core-title">
@@ -508,7 +560,7 @@
               {#if core}<span class="ml-auto text-meta text-muted-foreground tabular-nums">{core.items.length} of {core.cap}</span>{/if}
             </div>
           </Card.Header>
-          <Card.Content class="lg:overflow-y-auto">
+          <Card.Content class={pinScroll}>
             {#if coreError}
               <StatusNote tone="error" title="Couldn't load core memories" detail={coreError}>
                 <Button variant="secondary" onclick={openCore}>Retry</Button>
@@ -579,7 +631,7 @@
               </Card.Action>
             {/if}
           </Card.Header>
-          <Card.Content class="grid gap-3 lg:overflow-y-auto">
+          <Card.Content class={cn("grid gap-3", pinScroll)}>
             <Tabs.Root bind:value={view}>
               <Tabs.List class="mb-1 w-fit">
                 <Tabs.Trigger value="preview" class="px-3"><Eye aria-hidden="true" /> Preview</Tabs.Trigger>
@@ -588,7 +640,7 @@
               <Tabs.Content value="preview">
                 {#if draft.trim()}
                   <div class="min-h-[22rem] rounded-[0.65rem] border bg-canvas/50 px-4 py-3.5 sm:px-5 lg:min-h-[28rem]">
-                    <Markdown text={draft} breaks={journal(file.file)} />
+                    <Markdown file text={draft} breaks={journal(file.file)} />
                   </div>
                 {:else}
                   <StatusNote title="Nothing here yet" detail={locked ? "Dom fills this in as he goes." : "Open Edit to write the first lines."} />
@@ -636,8 +688,8 @@
       {/if}
     </div>
   </div>
-
   {/if}
+  </PinnedWorkspace>
 
   <!-- Import: a .txt or .md export from another assistant; its facts wait above for review. -->
   <Sheet.Root bind:open={importOpen}>

@@ -11,6 +11,8 @@ from dom.web.auth import Auth
 from test_usage import usage_rows
 from test_web_auth import ORIGIN, POST_HEADERS, TOKEN
 
+FAKE_ANTHROPIC_KEY = "sk-" + "ant-" + "test" * 6  # built from parts so it reads as no real key
+
 API = "/api/models"
 PRIMARY = {"base_url": "http://localhost:8000/v1", "model": "chat-model"}
 BACKUP = {"base_url": "https://fallback.example.test/v1", "model": "backup-model", "api_key_env": "BACKUP_KEY"}
@@ -37,6 +39,8 @@ stuff = [{ keep = true }] # Keep this comment.
 
 
 @pytest.fixture
+
+
 def dashboard(make_app, tmp_path, monkeypatch):
     monkeypatch.setenv("DOM_TEST_TOKEN", TOKEN)
     path = tmp_path / "config.toml"
@@ -84,7 +88,7 @@ async def test_save_backs_up_config_and_applies_new_routes_without_restart(dashb
         initial = (await client.get(API)).json()
         assert set(initial["roles"]) == {"chat", "fallback", "media", "drafting", "search", "escalation", "embedding", "triage"}
         assert initial["roles"]["search"] == {"primary": None, "fallbacks": []}
-        assert {item["id"] for item in initial["search_providers"]} == {"searxng", "openrouter", "deepseek", "tavily"}
+        assert {item["id"] for item in initial["search_providers"]} == {"searxng", "openrouter", "deepseek", "tavily", "firecrawl"}
         assert initial["roles"]["fallback"]["primary"]["key_set"] is True
         assert initial["roles"]["chat"]["primary"]["kind"] == "local"
         assert initial["roles"]["fallback"]["primary"]["kind"] == "cloud"
@@ -804,7 +808,7 @@ async def test_permission_save_writes_config_and_applies_without_restart(dashboa
     async with browser() as client:
         initial = (await client.get(PERMISSIONS)).json()
         assert {item["id"]: item["enabled"] for item in initial["items"]} == {
-            "memory_self_edit": False, "openers": False, "assistant": False, "openers_groups": False, "openers_friends": False,
+            "memory_self_edit": False, "cross_chat_auto_send": False, "openers": False, "assistant": False, "openers_groups": False, "openers_friends": False,
             "ephemeral_replies": False, "bot_media": False, "workspace_share": False, "leak_check": True,
             "studio_voice": False, "studio_video": False, "studio_images": False, "studio_special": False,
             "studio_profile": False, "acp_codex": False, "acp_claude": False, "acp_antigravity": False,
@@ -1021,7 +1025,7 @@ async def test_local_stt_save_and_clear_updates_config_and_live_client(dashboard
                 "model": "whisper-1", "language": "", "api_key_env": "",
             },
             {
-                "revision": initial["revision"], "base_url": "http://192.168.68.24:8000/v1",
+                "revision": initial["revision"], "base_url": "http://192.0.2.24:8000/v1",
                 "model": "whisper-1", "language": "", "api_key_env": "TELEGRAM_BOT_TOKEN",
             },
         ):
@@ -1033,12 +1037,12 @@ async def test_local_stt_save_and_clear_updates_config_and_live_client(dashboard
         })
         assert bad_test.status_code == 422
         saved = await client.post(STT_PATH, headers=ORIGIN_HEADER, json={
-            "revision": initial["revision"], "base_url": "http://192.168.68.24:8000/v1",
+            "revision": initial["revision"], "base_url": "http://192.0.2.24:8000/v1",
             "model": "mlx-community/whisper-large-v3-turbo", "language": "", "api_key_env": "",
         })
         assert saved.status_code == 200, saved.text
         body = saved.json()
-        assert body["base_url"] == "http://192.168.68.24:8000/v1"
+        assert body["base_url"] == "http://192.0.2.24:8000/v1"
         assert app.stt is not None and app.stt.model == "mlx-community/whisper-large-v3-turbo"
         assert app.media_describer is not None and app.media_describer.stt is app.stt
         cleared = await client.post(STT_PATH, headers=ORIGIN_HEADER, json={
@@ -1061,15 +1065,15 @@ async def test_env_keys_endpoint_is_write_only_and_protects_system_credentials(d
         })
         assert bad.status_code == 422
         saved = await client.post(ENV_KEYS_PATH, headers=ORIGIN_HEADER, json={
-            "name": "ANTHROPIC_API_KEY", "value": "sk-ant-secret-value-12345",
+            "name": "ANTHROPIC_API_KEY", "value": FAKE_ANTHROPIC_KEY,
         })
         assert saved.status_code == 200, saved.text
         body = saved.json()
-        assert "sk-ant-secret-value-12345" not in saved.text
+        assert FAKE_ANTHROPIC_KEY not in saved.text
         assert {"name": "ANTHROPIC_API_KEY", "set": True, "in_dotenv": True} in body["keys"]
         listed = await client.get(ENV_KEYS_PATH)
-        assert listed.status_code == 200 and "sk-ant-secret-value-12345" not in listed.text
-    assert app.config.secret("ANTHROPIC_API_KEY") == "sk-ant-secret-value-12345"
+        assert listed.status_code == 200 and FAKE_ANTHROPIC_KEY not in listed.text
+    assert app.config.secret("ANTHROPIC_API_KEY") == FAKE_ANTHROPIC_KEY
 
 
 async def test_save_says_when_the_provider_budget_is_spent(dashboard, monkeypatch):

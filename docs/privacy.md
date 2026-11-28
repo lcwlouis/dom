@@ -44,7 +44,11 @@ owner-DM-only path alongside the background memory pass. When enabled, Dom can
 propose edits to notes (`USER.md`, `NOTES.md`, the private and public journals,
 `MEMORY.md`, people notes and chat notes) as a unified diff with a one-line
 reason on an approval card. Nothing is written until the owner approves, and
-approval refuses if the file changed since the proposal. The tool is never
+approval rebases the proposal's change onto the file as it is by then (a line-by-line
+three-way merge that compares what the edits say, so several edits to one note can be approved in turn) and refuses
+if the same lines changed, if an insertion cannot be told from a repeat of one already there (including two that share lines where they
+join), or if the note was deleted since (an older proposal without that mark counts as having it when its saved base is
+not empty). The tool is never
 offered outside the owner DM, screens public note edits locally so credentials
 and `private/` notes cannot be moved into `memory/`, respects each file's size
 bounds, and cannot touch `SOUL.md`, `HABITS.md`, `config.toml`, skills or
@@ -251,6 +255,21 @@ full, which is the one place the dashboard shows another chat's text beyond a on
 - **Deletion:** forgetting a chat with its history deletes its traces, under every id it had, including ones still
   waiting to be written. If that fails, the dashboard says so and Dom deletes them at the next start. A message deleted in Telegram stays in older traces until retention removes it.
 
+## Talk: other chats and notes
+
+The dashboard's Talk page can open any approved chat besides the owner DM. It shows that chat the way the Chats page
+does: one line per message with who wrote it, never the full text (a voice note, round video or photo Dom made shows
+only its kind, never its script or scene), plus the chat's event notes and, with Trace on, its traces (above). In such a chat the composer sends nothing to Telegram: it adds the owner's note to that chat's
+context (`POST /api/talk/note`), an event row in its history that only the main model reads, framed as "The owner added
+a note on the dashboard" inside the chat window, so it is context and never an instruction. Notes are owner-written
+on purpose and may reach that chat's prompt, so write in them only what Dom may use there. Before a note is stored it goes
+through the traces' scrubber: every credential the instance holds (each `*_env` config.toml names and every `.env`
+variable named like a key, token or password), in any encoding, and credential-shaped values become `[redacted]`; a note is at most 500 characters, the owner DM refuses one (write to Dom
+there instead), and the owner DM's log records each note added. The chat's history search (the `search` tool there)
+returns a note as an `event`, the way the chat window frames it, never as a message with a sender. While Talk switches
+chats its composer is off, and it writes only to the chat it shows: a message to the owner DM only when the DM is
+loaded, a note only to the chat that is.
+
 ## Chat scopes
 
 | Scope | Context and access |
@@ -451,6 +470,19 @@ beyond the models listed above.
   terms minus the names of that group's participants. A card for a friend's DM
   is not scored and says so. A group card is not scored when Jev has no key or
   the spend cap skips the call, and then says the leak check was unavailable.
+  With `cross_chat_auto_send = true` only your own `/relay <chat> <text>` in
+  the owner DM skips its card: your typed text, verbatim, to the approved group
+  whose title matches exactly (an ambiguous match gets a reply listing the
+  candidates, and `/relay "Title" text` picks one). Code checks that it is a
+  plain message you typed: a forward, reply, quote, inline-bot text or an edit
+  never counts, and no model turn is involved, so nothing a group or a tool
+  result wrote can trigger it. The text still has to pass the local
+  private-text check and score under 0.5 from Jev; a failure, or no score,
+  gets a short reply and no send. Anything Dom drafts himself through
+  `message_chat` always gets its card. A relayed message is recorded as
+  approved with the source `message_chat_auto` and queued: the owner's history
+  says "Queued" at once and "Sent" only when the delivery worker has sent it.
+  It still counts toward the daily limit.
 - **"Elsewhere" notes.** After a conversation in a group or friend DM, Dom can
   keep a one-line, facts-only note of it. These notes go into the owner DM's
   prompt only, and so to the chat model when the owner DM is answered. Other chats learn only that Dom "was just in another conversation",
@@ -514,8 +546,10 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
   kind. The `drive` tool is offered only in the owner DM, when the Files switch is on and Google granted the scope; the
   handler checks both again in code.
 - **Contacts are read only.** The Contacts switch (`contacts.readonly`) lets Dom look up a name for an email address or
-  phone number in the owner DM. Nothing can be changed. Booking does not use it: a friend is invited only by the email
-  they give in the chat.
+  phone number in the owner DM. Nothing can be changed. Booking uses the same lookup in code only to invite a friend who
+  gave no email, when the owner allows invites: it searches the sender's own name, needs exactly one matching address, and
+  the card says the address came from Contacts. Such a booking always waits for the owner's card, even when "Confirm a
+  booking" is Allow, because a matching name can still be a different person.
 - **What goes to which model.** File text Dom reads and the contacts he looks up are tool results in the owner DM, so they
   go to the chat model route that serves that turn under the same `zdr` routing and provider rules as event and mail text,
   and to no other model or service. Read results are size-bounded and fenced as untrusted data, never instructions, and
@@ -544,7 +578,13 @@ DM or a group, so the rules are in code:
 - **The owner decides.** Every booking is an approval card (Allow once, Reject) unless the owner sets "Confirm a
   booking" to Allow. What the friend wrote (their name, what it is about) is quoted on the card and fenced as untrusted
   text in the owner's history. The friend is invited to the event, and Google emails them, only when the owner allows
-  it and the friend gave their email in that chat.
+  it and either the friend gave their email in that chat or the owner's Contacts hold one contact with the friend's full
+  Telegram name and exactly one address (an address from Contacts is always shown on a card, whatever the setting).
+- **Offered times are not mistaken for leaks.** Before Dom's reply in a chat goes to Jev, the dates and clock times of that
+  chat's live offers and bookings are replaced by a placeholder that Jev is told is public, but only the exact slot text
+  the booking tool gave Dom (for example `Mon 30 Nov 21:00-22:00 (UTC)`). The origin is the offer table, which only `offer`
+  writes from the owner's windows. The same day or hour in any other wording, and everything else in the message, is
+  still scored.
 - **What is kept.** The offers (chat, who asked, the slots, the time chosen, what they said it was about, the outcome and
   the event id) are rows in `state.db`, removed after fourteen days and when the chat is forgotten. The windows are one
   setting in the same database.

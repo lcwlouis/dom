@@ -22,6 +22,7 @@ from aiogram.types import Document
 
 from dom import notes
 from dom.agent import unfence
+from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.home import LIMITS
 from dom.notice import send_notice
 from dom.proposals import MEMORY_FILES
@@ -53,7 +54,7 @@ _ORGANIZE_SYSTEM = (
     "Put project, goal, or place specifics into entity notes (kind: projects, goals, or places; lowercase kebab-case slug). "
     "If a fact clearly describes a future dated reminder or recurring scheduled standup/check-in with a specific time, "
     "include it in reminders with a future ISO-8601 local timestamp (YYYY-MM-DDTHH:MM) and optional repeat (daily, weekdays, weekly). "
-    "Do not invent facts or duplicate existing lines. "
+    "Do not invent facts or duplicate existing lines. " + NO_CAPABILITY_NOTES + " "
     "Return ONLY valid JSON with keys: "
     '{"user_md": string or null, "notes_add": [string], '
     '"entities": [{"kind": "projects"|"goals"|"places", "slug": "kebab-case", "lines": [string]}], '
@@ -171,6 +172,16 @@ def _clean_bullet(raw: object) -> str:
     if text.startswith("- "):
         text = text[2:].strip()
     return text[:MAX_FACT_LENGTH]
+
+
+def _clean_note(raw: object) -> str:
+    """A bullet for a note file: empty when it says what Dom himself can or cannot do (the capability sheet holds that,
+    so a saved line only goes stale), whatever the organizer was told."""
+    bullet = _clean_bullet(raw)
+    if bullet and states_own_capability(bullet):
+        log.info("import organizer line dropped: it states Dom's own capability")
+        return ""
+    return bullet
 
 
 def _existing_keys(text: str) -> set[str]:
@@ -357,7 +368,8 @@ class MemoryImport:
         # 1. private/USER.md (preserve pinned core memories, enforce 1,375-char cap)
         new_user = plan.get("user_md")
         if isinstance(new_user, str) and new_user.strip():
-            if self._update_user_md(home, new_user.strip()):
+            kept = "\n".join(line for line in new_user.splitlines() if not states_own_capability(line))
+            if kept.strip() and self._update_user_md(home, kept.strip()):
                 updated.add("private/USER.md")
 
         # 2. private/NOTES.md
@@ -365,7 +377,7 @@ class MemoryImport:
         raw_notes = plan.get("notes_add")
         if isinstance(raw_notes, list):
             for entry in raw_notes:
-                bullet = _clean_bullet(entry)
+                bullet = _clean_note(entry)
                 if not bullet or _key(bullet) in notes_seen:
                     continue
                 res = home.memory_write("private/NOTES.md", "add", bullet)
@@ -389,7 +401,7 @@ class MemoryImport:
                 rel = f"memory/{kind}/{slug}.md"
                 seen = _existing_keys(home.read(rel))
                 for entry in lines:
-                    bullet = _clean_bullet(entry)
+                    bullet = _clean_note(entry)
                     if not bullet or _key(bullet) in seen:
                         continue
                     res = home.memory_write(rel, "add", bullet)
@@ -420,10 +432,10 @@ class MemoryImport:
                     reminders_created += 1
                 except ValueError:
                     # Past or non-ISO schedule: keep it as a note instead of dropping it
-                    if _key(text) not in notes_seen:
-                        res = home.memory_write("private/NOTES.md", "add", text)
+                    if (note := _clean_note(text)) and _key(note) not in notes_seen:
+                        res = home.memory_write("private/NOTES.md", "add", note)
                         if res.ok:
-                            notes_seen.add(_key(text))
+                            notes_seen.add(_key(note))
                             updated.add("private/NOTES.md")
 
         return updated, reminders_created

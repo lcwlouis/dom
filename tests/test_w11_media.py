@@ -640,8 +640,28 @@ async def test_a_clip_with_no_slot_keeps_its_note_when_the_description_is_late_a
     monkeypatch.setattr("dom.dispatch.MEDIA_WAIT_SECONDS", 0.05)
     hold = asyncio.Event()
     scribe = Scribe("hi", strip_reply="A man waves.", hold=hold)
-    asyncio.get_running_loop().call_later(0.4, hold.set)  # the media model answers well after the turn stopped waiting
-    app = await clip_losing_its_slot(make_app, monkeypatch, scribe)  # returns once the background job has finished too
+    callers = []
+    from dom.native_media import NativeMedia
+
+    real_summarise = NativeMedia.summarise
+
+    async def counting(self, *args, **kwargs):
+        callers.append(1)  # joins the running summary (or starts it) before the first await, so this counts askers
+        return await real_summarise(self, *args, **kwargs)
+
+    monkeypatch.setattr(NativeMedia, "summarise", counting)
+
+    async def answer_once_the_aged_media_pass_has_asked_too():
+        # Two askers want this clip: the one at arrival, and the pass that describes media after Dom has answered. The
+        # second asks only after the reply went out, so the media model answers late however slow the machine is, and
+        # the second asker must join the job still running. No wall-clock race with the turn's short catch-up wait.
+        while len(callers) < 2:
+            await asyncio.sleep(0.01)
+        hold.set()
+
+    releaser = asyncio.create_task(answer_once_the_aged_media_pass_has_asked_too())
+    app = await asyncio.wait_for(clip_losing_its_slot(make_app, monkeypatch, scribe), 60)  # returns once the background job has finished too
+    await releaser
     seen = json.dumps(turn_requests(app)[0]["messages"][-1]["content"])
     assert "its frames don't fit this turn's images" in seen and 'Heard: \\"hi\\"' in seen  # the note stands
     assert "A man waves." not in seen  # the turn went ahead without waiting longer

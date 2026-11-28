@@ -84,9 +84,14 @@ def report_messages(home: Home, sliders: dict[str, float], note: str) -> list[di
 def _read_note(home: Home, rel: str, chat_id: int | None = None, *, everything: bool = False) -> str:
     """A note as a prompt shows it: source tags and core marks stripped, and lines tagged to a chat other than
     `chat_id` left out in code. `chat_id=None` is the shared context, which holds no chat-tagged line."""
+    return note_lines.for_chat(_read_raw(home, rel), chat_id, everything=everything)
+
+
+def _read_raw(home: Home, rel: str) -> str:
+    """A file's text, or "" when the home refuses it (e.g. a link into private/): leave it out, never fail the turn."""
     try:
-        return note_lines.for_chat(home.read(rel), chat_id, everything=everything)
-    except (PrivateAccessError, ValueError):  # e.g. a link into private/: leave the file out, never fail the turn
+        return home.read(rel)
+    except (PrivateAccessError, ValueError):
         return ""
 
 
@@ -112,7 +117,7 @@ def _read_chat_notes(
     notes[chat_rel] = _read_note(public, chat_rel, chat_id, everything=everything)
     # MEMORY.md in the shared system prefix holds only untagged/{any} lines so it stays cache-stable across chats.
     # Surface any chat-tagged lines from MEMORY.md here, in the per-chat notes, so they are not lost in every chat.
-    raw_memory = public.read("memory/MEMORY.md")
+    raw_memory = _read_raw(public, "memory/MEMORY.md")
     scoped_memory = "\n".join(
         note_lines.parse_line(line).body
         for line in raw_memory.split("\n")
@@ -179,6 +184,16 @@ class PromptCache:
             if key[0] == chat_id:
                 del self._notes[key]
 
+    def loaded(self, chat_id: int, scope: Scope) -> tuple[str | None, dict[str, str], datetime | None]:
+        """What this chat's prompt carries now, without refreshing anything: the cached MEMORY.md text (None before a
+        first turn), the chat's note files and when they were captured."""
+        snap = self._notes.get((chat_id, scope))
+        return (
+            self._memory.content if self._memory is not None else None,
+            dict(snap.files) if snap is not None else {},
+            snap.captured_at if snap is not None else None,
+        )
+
     def memory_text(self, home: Home, now: datetime) -> tuple[str, datetime | None]:
         """Cached MEMORY.md text plus the snapshot timestamp if disk has newer content, else None."""
         live = _read_note(home.scoped(allow_private=False), "memory/MEMORY.md")
@@ -223,6 +238,29 @@ class PromptCache:
         return PromptSnapshot(mem_text, list(rendered), min(stale_times) if stale_times else None)
 
 
+def prefix_blocks(
+    home: Home, memory_text: str | None = None, capabilities: str = "", *, soul_body: str | None = None,
+) -> list[tuple[str, str]]:
+    """The system message's parts in order, each named: the frame, then what changes more and more rarely the later it
+    sits. The dashboard measures these same parts, so what it shows is what the model is sent. A caller that has
+    already read SOUL.md passes its body."""
+    home = home.scoped(allow_private=False)
+    if soul_body is None:
+        _, soul_body = home.soul()
+    memory = _file(home, "memory/MEMORY.md") if memory_text is None else _format_file("memory/MEMORY.md", memory_text)
+    blocks = [
+        ("Frame", FRAME),
+        ("SOUL.md", f'<file path="SOUL.md">\n{soul_body.strip()}\n</file>'),
+        ("MEMORY.md", memory),
+        ("HABITS.md", _file(home, "memory/HABITS.md")),
+    ]
+    if skills := prompt_block(home):  # changes only when the owner approves a skill, like memory
+        blocks.append(("Skills", skills))
+    if capabilities:
+        blocks.append(("Capabilities", capabilities))
+    return blocks
+
+
 def build_messages(
     home: Home,
     scope: Scope,
@@ -235,10 +273,12 @@ def build_messages(
     preset: Preset | None = None,
     memory_text: str | None = None,
     notes_blocks: list[str] | None = None,
+    capabilities: str = "",
 ) -> list[dict]:
     """OpenAI chat messages for one turn.
 
-    Message 0 holds shared context. Message 1 starts with this chat's and its participants' notes,
+    Message 0 holds shared context, ending with the scope's capability sheet: it changes only on an update or a
+    settings change, and being last it leaves the prefix shared by every chat cacheable up to it. Message 1 starts with this chat's and its participants' notes,
     then the chat window. The owner's DM gets the "recent life" block (journal summaries, refreshed about
     weekly) after the window, and live persona and turn context follow, so none of them can invalidate
     the cached prefix.
@@ -249,11 +289,7 @@ def build_messages(
     if sliders is None:
         sliders = normalise(meta.get("traits", {}))
 
-    memory_block = _file(home, "memory/MEMORY.md") if memory_text is None else _format_file("memory/MEMORY.md", memory_text)
-    prefix = [FRAME, f'<file path="SOUL.md">\n{soul_body.strip()}\n</file>']
-    prefix += [memory_block, _file(home, "memory/HABITS.md")]
-    if skills := prompt_block(home):  # changes only when the owner approves a skill, like memory
-        prefix.append(skills)
+    prefix = [text for _, text in prefix_blocks(home, memory_text, capabilities, soul_body=soul_body)]
 
     persona = ["Personality sliders (0 to 1): " + ", ".join(f"{k}={v}" for k, v in sliders.items())]
     if preset is not None:

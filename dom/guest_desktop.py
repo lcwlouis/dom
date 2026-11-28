@@ -88,6 +88,11 @@ class GuestDesktop:
         fleet = self.app.desktop_worker
         return self.settings.enabled and self.app.owner_id is not None and fleet is not None and fleet.has_guest_host()
 
+    async def offered(self) -> bool:
+        """Whether guests can be given a desktop at all: a host can run one and the owner's policy for it is not `never`.
+        The one answer for the tool list, the capability sheet and the turn's note."""
+        return self.available() and await self.app.desktop_permissions.resolve("guest_desktop") != "never"
+
     # ---- timed session grants --------------------------------------------------------------------------------------
 
     @staticmethod

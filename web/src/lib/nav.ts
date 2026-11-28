@@ -1,5 +1,6 @@
 import type { Component } from "svelte";
 import Bell from "@lucide/svelte/icons/bell";
+import Brain from "@lucide/svelte/icons/brain";
 import FileText from "@lucide/svelte/icons/file-text";
 import FolderOpen from "@lucide/svelte/icons/folder-open";
 import Gauge from "@lucide/svelte/icons/gauge";
@@ -70,6 +71,7 @@ export const destinations: Destination[] = [
       { id: "plugins", label: "Plugins", href: "/app/system/plugins", icon: Puzzle, blurb: "Plugins Dom drafted, their reviews and panels." },
       { id: "spend", label: "Spend", href: "/app/system/spend", icon: PiggyBank, blurb: "Today and this month against your caps, by area, and the caps themselves." },
       { id: "usage", label: "Usage", href: "/app/system/usage", icon: Gauge, blurb: "Spend by day, model and kind, against the daily cap." },
+      { id: "context", label: "Context", href: "/app/system/context", icon: Brain, blurb: "What Dom is told he can do, and what each chat's prompt holds: its window against the budget, the notes loaded and how the prompt cache held." },
       { id: "turns", label: "Turn log", href: "/app/system/turns", icon: ScrollText, blurb: "Every turn: what Dom did, how long it took and which model ran." },
     ],
   },

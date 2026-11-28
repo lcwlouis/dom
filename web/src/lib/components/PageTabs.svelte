@@ -9,7 +9,8 @@
   import { cn } from "$lib/utils";
 
   // A destination's pages (System: Settings, Plugins, Usage, Turn log), as links under the page header.
-  let { destination, tab }: { destination: Destination; tab?: Tab } = $props();
+  // `class` replaces the strip's own bottom margin, for a strip that sits in a bar (Memory's pinned bar).
+  let { destination, tab, class: className = "mb-6" }: { destination: Destination; tab?: Tab; class?: string } = $props();
 
   // Each page mounts its own strip. Before it paints, start it where the last one was and bring the current tab
   // into view if it isn't: set directly, so it never animates or shifts after the page appears.
@@ -43,7 +44,7 @@
 </script>
 
 {#if destination.tabs}
-  <nav aria-label={`${destination.label} pages`} class="mb-6">
+  <nav aria-label={`${destination.label} pages`} class={className}>
     <!-- The pill itself scrolls on a narrow screen, so no scrollbar shows outside it. -->
     <ul bind:this={pill} onscroll={remember} class="no-scrollbar relative [scroll-behavior:auto] flex w-fit max-w-full gap-1 overflow-x-auto rounded-xl border bg-surface p-1 [&>li]:shrink-0">
       {#each destination.tabs as item (item.id)}

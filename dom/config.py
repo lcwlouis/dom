@@ -375,7 +375,7 @@ class SttConfig(BaseModel):
         "",
         description=(
             "Base URL of a local OpenAI-compatible speech-to-text server on your own network (such as whisper-server, "
-            "mlx-audio or faster-whisper-server, e.g. `http://192.168.68.24:8000/v1`). Voice notes, audio files and "
+            "mlx-audio or faster-whisper-server, e.g. `http://192.0.2.24:8000/v1`). Voice notes, audio files and "
             "video-note soundtracks try this server first when the chat model does not accept audio natively, and fall "
             "back to `[models.media]` if it is unreachable or fails. Empty disables local STT."
         ),
@@ -1096,6 +1096,7 @@ class Config(BaseModel):
     acp: AcpConfig = Field(default_factory=AcpConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
     ephemeral_replies: bool = Field(False, description="Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group; Dom knows whether he is one; where he is not, a private reply goes straight to the owner's DM, with a note saying why.")
+    cross_chat_auto_send: bool = Field(False, description="Let the owner's own /relay <chat> <text> in his DM send a message to an approved group without an approval card: his typed text, verbatim, to the group whose title matches exactly. Forwards, replies, quotes, inline-bot text and edits never count, and the private-text check and the Jev leak score (under 0.5) still apply. Anything Dom drafts himself always waits for the owner's Approve or Reject.")
     memory_self_edit: bool = Field(False, description="Allow Dom to propose edits to his notes in the owner's DM. Each proposal appears on an approval card with a unified diff and a one-line reason; nothing changes until the owner approves.")
     core_memory_cap: int = Field(30, ge=1, description="Most core memories (pinned note lines) across all of Dom's notes, the owner's pins included. Core memories never fade and the memory pass never rewrites them. At the cap Dom must unpin one of his own to pin another.")
     media_input_images: int = Field(

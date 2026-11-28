@@ -24,6 +24,7 @@ uv run python scripts/config_reference.py > docs/configuration.md
 | `cap_owner_dm` | `false` | Make the owner's DM obey both spend caps. Off (the default), the owner's own chat is never paused by a cap, though what it spends still counts toward them. A cap is checked before each paid call and the cost counts once it returns, so calls already in flight (one per lane, the owner DM's included, plus background work) can finish past it by their own cost. |
 | `area_spend_caps_usd` | `{}` | Optional monthly USD limit per area (`chat`, `media`, `search`, `desktop`, `memory`), as a `[area_spend_caps_usd]` table. An area at its limit pauses that kind of work for the rest of the month while the others go on. An area left out, or set to zero, has no limit of its own. |
 | `ephemeral_replies` | `false` | Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group; Dom knows whether he is one; where he is not, a private reply goes straight to the owner's DM, with a note saying why. |
+| `cross_chat_auto_send` | `false` | Let the owner's own /relay <chat> <text> in his DM send a message to an approved group without an approval card: his typed text, verbatim, to the group whose title matches exactly. Forwards, replies, quotes, inline-bot text and edits never count, and the private-text check and the Jev leak score (under 0.5) still apply. Anything Dom drafts himself always waits for the owner's Approve or Reject. |
 | `memory_self_edit` | `false` | Allow Dom to propose edits to his notes in the owner's DM. Each proposal appears on an approval card with a unified diff and a one-line reason; nothing changes until the owner approves. |
 | `core_memory_cap` | `30` | Most core memories (pinned note lines) across all of Dom's notes, the owner's pins included. Core memories never fade and the memory pass never rewrites them. At the cap Dom must unpin one of his own to pin another. |
 | `media_input_images` | `2` | Most images (photos, stickers, and the frame strips of a clip) Dom is shown as the real picture in one prompt, newest first, when his chat model accepts images; a clip with fewer free slots than strips is shown as fewer, combined images. Older media stays as its tag in the window. Zero turns image input off. |
@@ -148,21 +149,24 @@ Add one `[[desktop.hosts]]` table per host. A local host runs Docker containers 
 | `desktop.hosts[].url` | `""` | Sandbox API base URL of a remote host. |
 | `desktop.hosts[].api_key_env` | `"SANDBOX_API_KEY"` | Secret variable for a remote host's sandbox API key. |
 | `desktop.hosts[].remote_isolation_confirmed` | `false` | Set after verifying the remote host cannot reach your LAN or Dom host. |
+| `desktop.hosts[].guest` | `false` | Keep this remote desktop host exclusively for guest tasks (groups and friends). Requires mode = 'remote' and remote_isolation_confirmed = true. |
 | `desktop.hosts[].max_containers` | `1` | Most containers that may run at once on a local host. A remote host runs one. |
 | `desktop.hosts[].min_free_memory_mb` | Unset | Memory the host must still have free after a container's own limit. Dom refuses to start a container that would breach it. Unset means 512 for a local host and 0 (unchecked) for a remote one. |
 
 ### Desktop tasks for groups and friends
 
-A group or a friend may ask Dom for a web lookup that needs the desktop. Each one waits for your Allow once on a card in your DM (there is no Allow always, and Never in System → Access turns it off). Each one runs in a fresh guest container on the local host, with no saved logins and none of your files, that Dom removes when it ends. A remote host never runs one, and `guest = true` on a host is refused. See [Desktop](desktop.md#desktop-tasks-for-groups-and-friends).
+A group or a friend may ask Dom for a web lookup that needs the desktop. Each one waits for your Allow once on a card in your DM (there is no Allow always, and Never in System → Access turns it off). Each one runs in a fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. See [Desktop](desktop.md#desktop-tasks-for-groups-and-friends).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `desktop.guest.enabled` | `true` | Let Dom offer a desktop task to a group or a friend's DM. Each one still waits for your Allow once; there is no Allow always. Inert without a desktop host with room for another container. |
-| `desktop.guest.max_steps` | Unset | Step budget (tool calls and model turns) of one guest task. Unset: the same as `desktop.max_steps`. When a task is about to run out, you may extend it, up to three times this budget in all. |
+| `desktop.guest.max_steps` | Unset | Step budget (tool calls and model turns) of one guest task. Unset: the same as desktop.max_steps. When a task is about to run out, you may extend it, up to three times this budget in all. |
 | `desktop.guest.max_minutes` | `5` | Working-time limit of one guest task, in minutes. |
 | `desktop.guest.task_cost_cap_usd` | `0.25` | Per-guest-task USD limit, counting its model calls and the reply. Zero disables this limit. |
 | `desktop.guest.daily_cost_cap_usd` | `1.0` | USD a chat's guest tasks may cost in one day. Zero disables this limit. |
 | `desktop.guest.queue_minutes` | `10` | Minutes an approved guest task waits for the desktop (an owner task, or memory) before it gives up. |
+| `desktop.guest.allow_screenshots` | `false` | Allow approved guest desktop tasks to take and send browser screenshots to the asking chat. Even when off, you can grant screenshots for a timed session. |
+| `desktop.guest.session_hours` | `3.0` | Default hours a timed guest desktop session approval lasts (including screenshots). |
 | `desktop.guest.keep_artifacts_days` | `14` | Days Dom keeps the screenshots a guest task sent to its chat, for you to look at under Work, then Files, then Guest desktop. They are kept apart from the workspace. Zero keeps none. |
 
 ## Studio
@@ -185,6 +189,7 @@ A group or a friend may ask Dom for a web lookup that needs the desktop. Each on
 | `studio.look_group` | `false` | The same look before sending, in groups. |
 | `studio.video_scenes` | `true` | Start each video note from a fresh still of Dom in a scene that fits the moment, made by the image model with the outfit's approved portrait as the identity reference, instead of animating the portrait itself. The still counts toward the studio-wide daily total and its cost (when a cloud image backup makes it) is recorded and capped like any photo; it does not use the chat's photo allowance. If the still can't be made, the note uses the portrait. |
 | `studio.spontaneity` | `"sometimes"` | How readily Dom adds a voice note, video note or photo on his own, in replies and when he writes first: rarely (the prompt says to keep them for when they matter, and the per-chat limits are halved and the gaps doubled), sometimes (the default) or often (the prompt invites them, the per-chat limits double and the gaps halve). It never passes the global daily total, the spend caps or the switches above. The level is your own baseline: an event day can only raise a limit, and its ceiling (`event_day_max_multiplier`) bounds only what the day adds, so when the level already puts a limit above the ceiling the day adds nothing. |
+| `studio.local_exempt_from_budget` | `false` | When on, media generated on your local Studio does not count against the global daily budget cap, while still obeying per-chat frequency limits, spontaneity and cooldown gaps. |
 | `studio.event_day_max_multiplier` | `2` | The most Dom can raise his own media limits on a special day in his life (a trip, a concert, his birthday): every per-chat limit and the studio-wide daily total are multiplied by up to this. Each item beyond the normal limit must also fit the month's unused budget under `monthly_spend_cap_usd`. Zero turns event days off. |
 | `studio.event_days_per_week` | `1` | Most event days Dom may declare within any rolling week (a cancelled one doesn't count). |
 | `studio.voice_fallbacks` | `[]` | Ordered cloud backups for voice notes. |
@@ -311,6 +316,11 @@ With `news` on (the default), a place or a country, and a web search route, Dom 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `dispatch.fast_lane` | `true` | Give the owner's DM a compose lane of its own, so his turns (and the turns his approval cards start) never wait for a turn in another chat. Off, every chat's turns compose one at a time, owner first. |
+| `dispatch.triage_confidence` | `0.35` | Minimum Jev confidence (0 to 1) to act on a stay-quiet or react-only triage verdict without calling the chat model. Lower values let Dom stay silent or react-only more readily; 1 almost always lets the chat model decide. |
+| `dispatch.bot_depth_limit` | `3` | How many consecutive bot-only turns Dom replies to before sending one short closing message and stopping until a human speaks. Zero makes the very first bot-only turn the closing message. |
+| `dispatch.bot_reply_interval_seconds` | `10` | Minimum seconds between Dom's replies to the same bot in one chat; faster messages from that bot are dropped quietly. |
+| `dispatch.bot_media` | `false` | Let Dom see and hear photos, stickers, voice notes and videos sent by other bots (never documents). Off by default so other bots cannot spend media budget. |
+| `dispatch.sticker_cooldown_seconds` | `180` | Minimum seconds between stickers Dom sends in one chat when he also sends text bubbles. Zero disables the cooldown. |
 
 With the fast lane on, Dom composes the owner's DM turns apart from every other chat's: each turn is still composed one at a time within its lane, and one chat's turns stay in order, but the owner's never wait behind a long turn in a group or a friend's DM. The lanes share the prompt prefix, the spend caps and the Turn log, which shows each turn's lane and queue wait. Changes apply at the next start.
 
@@ -318,13 +328,26 @@ With the fast lane on, Dom composes the owner's DM turns apart from every other 
 
 Nothing here is configurable. One bubble is Dom's normal reply, two when there are two thoughts, and four is the most in one answer (any extra bubbles join the fourth). The prompt asks him to match the energy of the moment: a short or flat message gets a short reply.
 
-Nothing runs after a turn's final answer, so a bubble that says Dom is about to do something ("i'll add it", "let me check", "on it") on a turn that called no tool is put back to the model once, with the tools still on offer, to call the tool or reword. A second answer is sent as it stands. The Turn log shows `Action promise put back`. Openers, noticings, tool-free turns and the bot exit are not checked.
+Nothing runs after a turn's final answer, so a bubble that says Dom is about to do something ("i'll add it", "let me check", "on it") on a turn that called no tool is put back to the model once, with the tools still on offer, to call the tool or reword. A second answer is sent as it stands. The Turn log shows `Action promise put back`. An offer that waits for you ("say the word and i'll add it") or for something else to finish ("the moment it's done, i'll add it") is not a promise to act now and is not put back. Openers, noticings, tool-free turns and the bot exit are not checked.
 
 ## Presence
+
+Awake is per chat. Each chat has its own state (online, offline or asleep) and its own session: Dom woken in a group by a mention, by the owner's `/wake <chat>` or by the Wake button is awake in that group and nowhere else, and an urgent DM at night wakes the DM alone. Only the sleep hours are shared, since they are the same clock for every chat. The dashboard's Home page shows Dom across all of his chats; Talk shows the owner's DM alone.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `presence.seen_reaction` | `true` | While a DM is online, react 👀 to the newest message Dom read when he answers with nothing (never in groups). It stands in for a read receipt and is never sent while he is asleep or offline. |
+
+## Speech-to-text
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `stt.base_url` | `""` | Base URL of a local OpenAI-compatible speech-to-text server on your own network (such as whisper-server, mlx-audio or faster-whisper-server, e.g. `http://192.0.2.24:8000/v1`). Voice notes, audio files and video-note soundtracks try this server first when the chat model does not accept audio natively, and fall back to `[models.media]` if it is unreachable or fails. Empty disables local STT. |
+| `stt.model` | `"whisper-1"` | Model name sent to `/audio/transcriptions` (e.g. `mlx-community/whisper-large-v3-turbo` or `whisper-1`). |
+| `stt.api_key_env` | `""` | Optional `STT_*` environment variable holding a bearer token for the local STT server (for example `STT_API_KEY`). Leave empty if none is needed. |
+| `stt.language` | `""` | Optional ISO-639-1 language hint (for example `en`); empty lets the model auto-detect (best for mixed languages). |
+
+Editable and testable in **Settings → Models → Local speech-to-text**. The server must be on your own network (a Tailscale address counts).
 
 ## Workspace
 

@@ -401,7 +401,7 @@ def coding_tool(name, description, required, optional=()):
     return Tool(name, description, {
         "type": "object", "properties": {key: {"type": "string"} for key in (*required, *optional)},
         "required": list(required), "additionalProperties": False,
-    }, handler, {"owner_dm"})
+    }, handler, {"owner_dm"}, live=True)
 
 
 TOOLS = [

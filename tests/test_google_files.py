@@ -468,16 +468,17 @@ async def test_a_contact_lookup_returns_name_email_and_phone_fenced(setup):
 async def test_contact_email_returns_one_address_and_never_guesses(setup):
     app, fake, client = await ready(setup, "contacts_read")
     fake.contacts = [
-        person("Sam Lee", "sam@example.org"), person("Sam Lim", "sam.lim@example.org"), person("Pat Lee", "pat@example.org", "pat2@example.org"),
-        person("No Mail Nell", phones=["1"]),
+        person("Sam Lee", "sam@example.org"), person("Samuel Tan", "samuel@example.org"), person("Pat Lee", "pat@example.org", "pat2@example.org"),
+        person("Kim Ng", "kim@example.org"), person("Kim NG", "kim.two@example.org"), person("No Mail Nell", phones=["1"]),
     ]
-    assert await contact_email(app.google, "pat") == "pat@example.org"
-    assert await contact_email(app.google, "sam") is None  # two people: ambiguous
-    assert await contact_email(app.google, "Sam Lee") == "sam@example.org"
-    assert await contact_email(app.google, "nell") is None and await contact_email(app.google, "zed") is None
+    assert await contact_email(app.google, "Sam Lee") == "sam@example.org" and await contact_email(app.google, " sam  LEE ") == "sam@example.org"
+    assert await contact_email(app.google, "sam") is None  # a first name is not a full name
+    assert await contact_email(app.google, "Pat Lee") is None  # two addresses: none is picked
+    assert await contact_email(app.google, "Kim Ng") is None  # two people by that name
+    assert await contact_email(app.google, "No Mail Nell") is None and await contact_email(app.google, "zed") is None
     await app.google.set_switch("contacts_read", False)
     before = len(fake.requests)
-    assert await contact_email(app.google, "pat") is None and len(fake.requests) == before  # off: Google is not even asked
+    assert await contact_email(app.google, "Sam Lee") is None and len(fake.requests) == before  # off: Google is not even asked
 
 
 async def test_the_scope_names_are_exactly_the_narrow_ones(setup):

@@ -8,6 +8,7 @@
     return "Gmail";
   }
 
+  import NativeSelect from "$lib/components/kit/NativeSelect.svelte";
   import Code from "$lib/components/code/Code.svelte";
   import { onMount } from "svelte";
   import { send, type WaitingData, type WaitingCard } from "$lib/api";
@@ -69,7 +70,6 @@
   const filter = () => ({ kind, source });
   const reload = () => page.load(`?${new URLSearchParams({ kind, source })}`);
   const chosen = (card: Extract<WaitingCard, { type: "import" }>) => card.facts.filter((fact) => picked[fact.id] !== false).map((fact) => fact.id);
-  const select = "h-10 rounded-lg border border-input bg-transparent px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
   async function decideDesktopPermission(id: number, decision: "once" | "always" | "session" | "reject") {
     try {
@@ -110,17 +110,17 @@
     <div class="mb-5 flex flex-wrap gap-4" role="group" aria-label="Filter what's waiting">
       <div class="grid gap-1.5">
         <Label for="waiting-kind">Kind</Label>
-        <select id="waiting-kind" class={select} bind:value={kind} onchange={reload}>
+        <NativeSelect id="waiting-kind" bind:value={kind} onchange={reload}>
           <option value="">All kinds</option>
           {#each data.kinds as item (item)}<option value={item}>{KINDS[item] ?? item}</option>{/each}
-        </select>
+        </NativeSelect>
       </div>
       <div class="grid gap-1.5">
         <Label for="waiting-source">Source</Label>
-        <select id="waiting-source" class={select} bind:value={source} onchange={reload}>
+        <NativeSelect id="waiting-source" bind:value={source} onchange={reload}>
           <option value="">All sources</option>
           {#each data.sources as item (item)}<option value={item}>{item}</option>{/each}
-        </select>
+        </NativeSelect>
       </div>
     </div>
   {/if}

@@ -8,7 +8,11 @@ export type HomeData =
       setup: false;
       now: { greeting: string; date: string; clock: string; iso: string };
       presence: { state: "online" | "asleep" | "offline"; title: string; detail: string };
+      /** Dom in the owner's DM alone: awake is per chat, and `presence` is his state across all of them. */
+      dm_presence: { state: "online" | "asleep" | "offline"; title: string; detail: string };
       activity: Activity;
+      /** `activity` for the owner's DM alone, to read beside `dm_presence`. */
+      dm_activity: Activity;
       provider_budget: string | null;
       vibe: { mode: "auto" | "locked" | "none"; title: string; description: string; reason: string; since: string };
       waiting: { count: number; items: { label: string; detail: string }[]; href: string };
@@ -571,11 +575,25 @@ export type AccessData = {
   pending_secret_requests: PendingSecretRequest[];
 };
 
+/**
+ * POST /api/waiting/approve-all { ids: number[1..200], kind?, source? } approves the listed pending proposals whose kind
+ * is in WaitingData.approve_all_kinds, oldest first, each through its own decision (a memory edit rebases onto the note
+ * as it is). Send the ids the page is showing: anything newer is left alone. The answer is { ok, message, approved,
+ * failed, skipped, ...WaitingData }: `ok` means none failed; `failed` ({ id, message }) are still pending and
+ * `skipped` ({ id, reason: "already handled" | "needs its own approval" | "decided in the import review" }) were not touched.
+ */
+export type ApproveAllResult = {
+  approved: number[];
+  failed: { id: number; message: string }[];
+  skipped: { id: number; reason: string }[];
+};
 export type WaitingData = {
   count: number;
   kind: string;
   source: string;
   kinds: string[];
+  /** The proposal kinds POST /api/waiting/approve-all accepts (memory_edit, memory_fact). */
+  approve_all_kinds?: string[];
   sources: string[];
   chats: { id: number; label: string; title: string; detail: string; first: string }[];
   cards: WaitingCard[];
@@ -692,6 +710,45 @@ export type TurnsData = {
   turns: Turn[];
   /** Reactions Telegram refused over the last `days` days, and the newest reasons. */
   reactions: { days: number; rejected: number; latest: { at: string; chat_id: string; reason: string }[] };
+};
+
+/** GET /api/system/context (dom/context_view.py): each scope's capability sheet and each chat's real context. */
+export type CachePoint = {
+  at: string;
+  input_tokens: number | null;
+  cached_tokens: number | null;
+  cached_percent: number | null;
+  system_hash: string | null;
+  tools_hash: string | null;
+  /** The system message or the tools differ from the turn before: the provider had to read the prompt again from there. */
+  system_moved: boolean;
+  tools_moved: boolean;
+};
+export type ChatContext = {
+  chat_id: string;
+  title: string;
+  scope: "owner_dm" | "friend_dm" | "group";
+  /** The chat's window, or for a forum chat one per topic (`thread_id`, named by `label`; the chat's own is "General"). */
+  windows: {
+    thread_id: number | null;
+    label: string | null;
+    messages: number;
+    events: number;
+    first_at: string | null;
+    last_at: string | null;
+    tokens: number;
+    fixed_tokens: number;
+    trims: number;
+    percent: number | null;
+  }[];
+  prefix: { chars: number; hash: string; matches_last_turn: boolean; parts: { name: string; chars: number }[] };
+  notes: { captured_at: string | null; files: { name: string; chars: number }[] };
+  cache: { turns: number; system_moves: number; tools_moves: number; moved_turns: number; cached_percent: number | null; series: CachePoint[] };
+};
+export type ContextData = {
+  budget: { budget_tokens: number; keep_tokens: number; max_messages: number };
+  capabilities: { scope: ChatContext["scope"]; label: string; text: string; chars: number }[];
+  chats: ChatContext[];
 };
 
 /** GET /api/health (dom/web/api_system.py): `boot` is new in every process, so a restarted Dom answers with another. */
@@ -903,6 +960,8 @@ export type WorldData = {
 export type TalkMessage = {
   id: number;
   msg_id: number | null;
+  /** "event": a note in the chat's history that Dom reads (another chat's only; the owner's own notes among them). */
+  kind?: "message" | "event";
   mine: boolean;
   who: string;
   text: string;
@@ -916,7 +975,15 @@ export type TalkMessage = {
 /** One stored trace part (a turn, the work after it, or background work), as listed beside the messages. */
 export type TraceSummary = { id: number; turn_id: number | null; kind: string; label: string; at: string; outcome: string; size: number };
 
+/** A chat the Talk page can open: the owner's DM first, then every approved chat. */
+export type TalkChat = { id: number; title: string; scope: string };
+
 export type TalkData = {
+  chat_id: number;
+  /** The owner's DM, in full; any other chat is one line per message, with who wrote it. */
+  full: boolean;
+  /** On the first page only. */
+  chats?: TalkChat[];
   messages: TalkMessage[];
   has_more: boolean;
   typing: boolean;

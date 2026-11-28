@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from studio_service.config import Config, GIB, MIB, read_token
-from studio_service.http import create_app
+from studio_service.http import VERSION, create_app
 from studio_service.memory import Reading, parse_vm_stat
 from studio_service.process import WorkerError
 from studio_service.service import DEADLINES, LowMemory, Studio
@@ -168,7 +168,7 @@ async def test_generate(studio, path, payload, mime):
         assert health["workers"]
         assert health["queue_depth"] == 0
         assert health["available_memory_bytes"] == 64 * GIB
-        assert health["version"] == "0.8.7"
+        assert health["version"] == VERSION  # the package reports its own version
         assert health["video_still"] is True
 
 

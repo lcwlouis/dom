@@ -167,7 +167,7 @@
             {visibleLength(draft).toLocaleString("en-US")} of {world.sheet.limit?.toLocaleString("en-US")} characters, not counting tags.
           </p>
         {:else if world.sheet.content.trim()}
-          <Markdown text={world.sheet.content} class="text-[0.95rem]" />
+          <Markdown file text={world.sheet.content} class="text-[0.95rem]" />
         {:else}
           <p class="text-sm text-muted-foreground">Nothing yet. Edit it to give Dom a place to live, or wait for him to write his own.</p>
         {/if}

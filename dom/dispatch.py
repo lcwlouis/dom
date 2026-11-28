@@ -8,7 +8,7 @@ import logging
 import re
 from collections import Counter, deque
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from datetime import datetime, timedelta
 from time import monotonic
@@ -33,7 +33,7 @@ from dom.desktop.sandbox import DEFAULT
 from dom.desktop.tools import untrusted
 from dom.escalation import MODEL_FAILURES, Escalation, EscalationTurn, RetryTask
 from dom.gifs import GIF_NOTE
-from dom.capabilities import describe
+from dom.capabilities import live as live_capabilities, sheet as capability_sheet
 from dom.jev import JevClient, JevUnavailable
 from dom.jobs import DailyJobs
 from dom.llm import ChatBudgetExhausted
@@ -1963,7 +1963,7 @@ class Dispatcher:
             if actions.sticker and actions.bubbles and sticker_cooldown > 0:
                 last_sticker = self._last_sticker.get(chat_id)
                 if last_sticker is not None and (self.now() - last_sticker).total_seconds() < sticker_cooldown:
-                    actions = replace(actions, sticker=None)
+                    actions = actions.model_copy(update={"sticker": None})  # Actions is a pydantic model
 
             sent = await executor.perform(
                 app.bot, app.store, chat_id, newest.msg_id, actions, sleep=app.sleep,
@@ -2135,7 +2135,9 @@ class Dispatcher:
                 terms = await asyncio.to_thread(guard.private_terms, app.home, people)
                 recent_msgs, _ = await app.store.get_recent_chat_messages(chat_id, 8)
                 recent = guard.format_recent_chat(reversed(recent_msgs))
-                score = await guard.leak_score(self.jev, terms, text, recent_chat=recent)
+                # Times Dom offered this chat on the owner's behalf are public here; the rest of the text is scored.
+                scored = await app.booking.mask_offers(chat_id, text)
+                score = await guard.leak_score(self.jev, terms, scored, recent_chat=recent)
         except ModelCallSkipped:
             if not await app.store.is_chat_approved(chat_id):
                 raise
@@ -2443,13 +2445,17 @@ class Dispatcher:
         minutes = max(0, (until - now).total_seconds() / 60)
         title = live.chat_title if live else ""
         where = f'chat "{title}"' if title else ("a group" if scope == "group" else "a direct message")
-        tools = [] if tool_free else await enabled_tools(app, scope)
-        await self.native.accepted()  # so the capability note below knows what his chat model takes as it is
+        offered_tools = await enabled_tools(app, scope)
+        tools = [] if tool_free else offered_tools
+        await self.native.accepted()  # so the capability sheet below knows what his chat model takes as it is
+        sheet = await capability_sheet(app, scope, offered_tools)  # what the scope offers even on a tool-free turn, so the cached prefix holds
         note = (
             f"It is {now:%A %Y-%m-%d %H:%M} ({app.config.timezone}). You are in {where} ({scope}).\n"
             f"state: online\n"
-            f"messages that arrived while away: {away_count}\n{describe(app, scope, tools)}"
+            f"messages that arrived while away: {away_count}"
         )
+        if grants := await live_capabilities(app, scope, chat_id, tools=offered_tools, tool_free=tool_free):
+            note += f"\n{grants}"
         if world := app.world.block(app.home, scope, chat_id, window, now):  # files and a cached forecast: no waiting
             note += f"\n{world}"
         if not tool_free and (
@@ -2596,6 +2602,7 @@ class Dispatcher:
             app.home, scope, chat_id, participants,
             app.store.format_chat_window_xml(chat_id, window, self.presence.tz, media_notes), note,
             sliders=sliders, preset=preset, memory_text=snap.memory_text, notes_blocks=snap.notes_blocks,
+            capabilities=sheet,
         )
         if attachments:
             messages[-1]["attachments"] = attachments
