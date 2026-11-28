@@ -67,6 +67,8 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   // The shared workspace (W3): the folder Dom and his desktop share, browsed and previewed.
   { name: "work-files", path: "/app/work/files", heading: "Files" },
   { name: "work-files-preview", path: "/app/work/files", heading: "Files", click: "notes.md" },
+  // Guest desktop (E111): the screenshots a task for a group sent to its chat, kept apart from the workspace.
+  { name: "work-files-guest", path: "/app/work/files", heading: "Files", click: "Guest desktop" },
   // System and Waiting: plugins with their panel, a plugin's code review, spend, the turn log and what waits for the owner.
   { name: "system-plugins", path: "/app/system/plugins", heading: "Plugins" },
   { name: "system-plugin-review", path: "/app/system/plugins", heading: "Plugins", link: "Review code of trip_planner" },
@@ -290,6 +292,39 @@ for (const scheme of ["dark", "light"] as const) {
 
 test.describe("interactions under the CSP", () => {
   test.use({ viewport: viewports.desktop, colorScheme: "dark" });
+
+  test("files: guest desktop lists a task's screenshots, loads them, and deletes one only after a confirm", async ({ page }) => {
+    const problems = await watch(page);
+    const deleted: unknown[] = [];
+    await page.route("**/api/guest-files/delete", async (route) => {
+      deleted.push(route.request().postDataJSON());
+      await route.fulfill({ json: { ok: true, message: "Deleted the screenshot 2-tide_table.png." } });
+    });
+    await page.goto("/app/work/files");
+    await page.getByRole("button", { name: "Guest desktop", exact: true }).click();
+    const list = page.getByRole("list", { name: /^Guest desktop tasks with screenshots/ });
+    await expect(list.getByText("Weekend crew")).toBeVisible();
+    await expect(list.getByText(/asked by Sam/)).toBeVisible();
+    const pictures = list.getByRole("img");
+    await expect(pictures).toHaveCount(2);
+    for (const picture of await pictures.all()) {
+      await expect.poll(() => picture.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    }
+    // The workspace's own listing is not where these live.
+    await page.getByRole("button", { name: "Workspace", exact: true }).click();
+    await expect(page.getByText("notes.md")).toBeVisible();
+    await expect(page.getByText("Weekend crew")).toHaveCount(0);
+    await page.getByRole("button", { name: "Guest desktop", exact: true }).click();
+    await page.getByRole("button", { name: "Delete tide table" }).click();
+    await expect(page.getByRole("alertdialog")).toBeVisible();
+    expect(deleted).toEqual([]);
+    await page.getByRole("button", { name: "Keep it" }).click();
+    expect(deleted).toEqual([]);
+    await page.getByRole("button", { name: "Delete tide table" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click();
+    await expect.poll(() => deleted).toEqual([{ token: expect.stringMatching(/^[0-9a-f]{16}$/), name: "2-tide_table.png" }]);
+    expect(problems).toEqual([]);
+  });
 
   test("talk: work after a turn that is written later appears in the open trace", async ({ page }) => {
     const problems = await watch(page);

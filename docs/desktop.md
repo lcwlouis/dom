@@ -261,13 +261,14 @@ container and a remote desktop host never do. The browser profile stays outside 
   names what was skipped; a file over 20 MB is skipped too. Only a regular file named exactly like the half-written files
   the workspace stages (`.incoming-` and twelve hex digits) is left out; any other `.incoming-...` file or folder is
   yours and is archived.
-- **The container's user.** A bind mount shows the host's file owner, so the desktop's user must be the folder's
-  owner. At each start Dom runs a throwaway container as the desktop's user to read its uid and write and delete a file
-  in `/workspace`. If the uid differs from the folder's owner, or the write fails, the desktop starts **without** the
+- **The container's user.** A bind mount shows the host's file owner, so the desktop's own user must be the folder's
+  owner. The image starts as root but runs the browser and its file tools as its `gem` user (uid 1000 by default), so
+  that is the user Dom checks: at each start a throwaway container reads `gem`'s uid and, as `gem`, writes and deletes a
+  file in `/workspace`. If that uid differs from the folder's owner, or the write fails, the desktop starts **without** the
   workspace and still works; the reason is logged, shown by `dom doctor` and on the Files page ("the desktop can't write
-  to the workspace: its user is uid X, the folder belongs to uid Y"). Fix it by running the sandbox container as the host
-  user (the same uid as Dom) or by changing the owner of `<home>/workspace` to the container's uid; the folder stays mode
-  0700. A Linux host with Dom at user 1000 normally matches; Docker Desktop on a Mac usually does not.
+  to the workspace: its user is uid X, the folder belongs to uid Y"). A Linux host with Dom at user 1000 matches. Where it
+  does not (Dom at another user, or Docker Desktop on a Mac), change the owner of `<home>/workspace` to the desktop's uid;
+  the folder stays mode 0700.
 - **A slow document.** A turn with a document in it waits up to the 60-second download limit for the file to land. If it
   has not, Dom is told "the file is still arriving"; when it lands he gets an event, and the message gets a normal turn
   once, after any turn still running has replied: the original request and the history before it, a note saying where the
@@ -403,16 +404,45 @@ scrolling keys, and reads pages as text (no screenshots or `look`). It has no sh
 page action, so a link or a redirect to one ends in a refusal and a closed page, and the model never reads its text. Ask counts as Never
 for a guest task: it never raises a card.
 
-**Limits.** `[desktop.guest]`: `max_steps` (default 15, never extended), `max_minutes` (5), `task_cost_cap_usd` (0.25) and
+**Limits.** `[desktop.guest]`: `max_steps` (unset: the same as your desktop's `max_steps`, set it to give guest tasks their own), `max_minutes` (5), `task_cost_cap_usd` (0.25) and
 `daily_cost_cap_usd` (1.0, per chat), plus `queue_minutes` and `enabled`. Spend is recorded under kind `desktop` for the
 asking chat and counts toward `daily_spend_cap_usd`, `monthly_spend_cap_usd` and the `desktop` area limit; when any is
 reached the task stops, and what Dom says about it (the answer, or a kind failure) is held to the same limits: at a cap the chat gets a fixed line and no model call is made. A chat can have one request waiting at a time and six a day, and three cards can wait for you at
 once. The limits show on the Desktop hosts line of Settings.
 
-**What comes back.** Only a final answer that Dom writes from the task's result, as text, in the chat. Never a screenshot,
-a file, page text or the browser's history; web addresses are stripped from the answer, and it is checked against your
+**What comes back.** Only a final answer that Dom writes from the task's result, as text, in the chat, and at most two PNG
+screenshots of a public page when the chat has them allowed (`allow_screenshots`, or a timed session with screenshots).
+Never another file, page text or the browser's history; web addresses are stripped from the answer, and it is checked against your
 private notes before it is sent. If it cannot be written the chat gets a plain "couldn't get you a good answer". **You** see the whole task on
-Work → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends.
+Work → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that uses its steps before it is done asks you first, as one of yours does: a card in your DM with **Keep going** (adds the starting budget again, up to three times it in all) and **Wrap up now**; no answer wraps up with what it found.
+
+**Starting one yourself.** In your DM, Dom's `guest_desktop_access` tool has a `run` action: he proposes a task for a named
+group or friend's chat from a brief he writes. The brief goes through the same checks as one a chat asked for, and then
+**you get a card** in your DM showing the chat and the exact brief, with **Allow once** and **Reject** (no timed session):
+the brief goes to a public web search, so a private detail must not ride along unseen. Only a brief you allow is queued,
+exactly as written on the card; a rejected or unanswered card queues nothing and the chat is told nothing. The same limits
+and one-at-a-time rule apply, and it always runs on the guest container, never on yours. Use it to retry a guest task from
+your DM; `start_desktop_task` is for your own desktop. The answer goes to that chat.
+
+**Guest desktop files.** A guest task's container is removed when it ends, so the screenshots it sent are kept for you,
+but only after the chat actually received them (a picture whose Telegram send failed is never listed as sent). They go to
+`guest-desktop/` **beside** the instance home, in a folder of this instance (homes that sit side by side never share
+one), and one folder per task named by a random token stored with the task's row, never by its number. That folder is
+never inside the workspace, never mounted into any container and not in `dom backup`. Only PNG files that decode, with a
+sane size, are kept (a valid header and signature are not enough), and a task you delete while its pictures are being
+saved leaves no folder behind. Every folder is opened without following links and read, written and deleted relative to
+that open folder, so a link planted in the store cannot lead out of it. Under Work, then Files, then **Guest desktop** you
+see each task's chat, who asked, the request and its pictures, and can open, download or delete a picture, or all of a
+task's. They expire after `[desktop.guest] keep_artifacts_days` (14; zero keeps none): a picture past that is refused even
+before it is swept, and a daily job sweeps them, so the limit holds when nobody opens the page. The oldest tasks go first
+when the folder passes 200 MB. Deleting the task on the Tasks page moves its pictures into `.deleted/` inside the same
+store (not into the deletion archive under `backups/`, which would keep them longer), where they leave the view at once and
+expire on the same schedule. The view's API (`/api/guest-files`) is separate from the workspace's (`/api/files`), so
+neither can reach the other's files.
+
+**Pages drawn on a `<canvas>`** (maps, charts, games) have no text to read. Your own tasks are told to call `look` or
+`save_screenshot` once instead of spending steps on `read_page`; a guest task has no `look`, so it says plainly that it could
+not read the page.
 
 **Privacy, in code.** The brief is what the model wrote in that chat's turn, at most 300 characters. That turn's prompt holds only what code
 scopes to the chat (notes by their chat tag, never `private/`, your DM or your journal), so there is nothing of yours for a brief to restate; Dom
