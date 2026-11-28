@@ -312,11 +312,19 @@ async def test_video_note_encode_refuses_garbage():
 async def test_a_job_past_the_deadline_is_reconciled_in_the_background(make_app, cloud_server, clip, monkeypatch):
     monkeypatch.setattr(cloud, "RECONCILE_POLL_SECONDS", 0.01)
     app = make_app()
-    timeouts = app.config.studio.timeouts.model_copy(update={"video_notes": 0.2})
-    configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(VIDEO,), timeouts=timeouts)
+    configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(VIDEO,))
     portrait(app)
-    serve_video(cloud_server, clip, polls=10**6)
-    assert await render(app, "video_note", "Hi", "casual") is None
+    state = serve_video(cloud_server, clip, polls=10**6)
+    # The deadline is shared with the voice line and its ffmpeg decode, so a wall-clock deadline short enough to
+    # test can pass before the job is even accepted (a loaded machine) and then nothing is billed. End the deadline
+    # at the moment under test instead: once the accepted job is being polled, as a deadline there would.
+    attempt = asyncio.ensure_future(render(app, "video_note", "Hi", "casual"))
+    async with asyncio.timeout(30):
+        while not state["polls"]:
+            await asyncio.sleep(0.01)
+    attempt.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await attempt
     assert [row[6] for row in usage_rows(app) if row[0] == "studio_video"] == [ESTIMATE]
     cloud_server[2]["/api/v1/videos/job-1"] = _finished
     await asyncio.wait_for(asyncio.gather(*app.cloud_studio._reconciling), 5)
