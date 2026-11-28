@@ -375,7 +375,7 @@ class SttConfig(BaseModel):
         "",
         description=(
             "Base URL of a local OpenAI-compatible speech-to-text server on your own network (such as whisper-server, "
-            "mlx-audio or faster-whisper-server, e.g. `http://192.168.68.24:8000/v1`). Voice notes, audio files and "
+            "mlx-audio or faster-whisper-server, e.g. `http://192.0.2.24:8000/v1`). Voice notes, audio files and "
             "video-note soundtracks try this server first when the chat model does not accept audio natively, and fall "
             "back to `[models.media]` if it is unreachable or fails. Empty disables local STT."
         ),

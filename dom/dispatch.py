@@ -8,7 +8,7 @@ import logging
 import re
 from collections import Counter, deque
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from datetime import datetime, timedelta
 from time import monotonic
@@ -1963,7 +1963,7 @@ class Dispatcher:
             if actions.sticker and actions.bubbles and sticker_cooldown > 0:
                 last_sticker = self._last_sticker.get(chat_id)
                 if last_sticker is not None and (self.now() - last_sticker).total_seconds() < sticker_cooldown:
-                    actions = replace(actions, sticker=None)
+                    actions = actions.model_copy(update={"sticker": None})  # Actions is a pydantic model
 
             sent = await executor.perform(
                 app.bot, app.store, chat_id, newest.msg_id, actions, sleep=app.sleep,
