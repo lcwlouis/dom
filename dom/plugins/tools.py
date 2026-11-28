@@ -122,7 +122,7 @@ def _tool(app: App, plugin: Plugin, tool: ToolManifest) -> Tool:
             return "error: plugin could not run with these arguments"
         return untrusted(result, limit=WRAPPED_OUTPUT_LIMIT)
 
-    return Tool(plugin.tool_name(tool), tool.description, tool.parameters, call, set(tool.scopes))
+    return Tool(plugin.tool_name(tool), tool.description, tool.parameters, call, set(tool.scopes), live=True)
 
 
 async def offered(app: App, scope: Scope) -> list[Tool]:

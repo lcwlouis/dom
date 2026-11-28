@@ -33,7 +33,10 @@ async def test_elsewhere_rides_on_the_final_reply_and_leaves_the_cache_prefix_st
     await handle_message(app, tg(chat_id=OWNER, sender=OWNER, msg_id=2))
     await drain_dispatch(app.dispatch)
     before, group, after = turn_requests(app)
-    assert before["messages"][0] == group["messages"][0] == after["messages"][0]
+    assert before["messages"][0] == after["messages"][0]  # the owner's DM, before and after a turn elsewhere
+    # A group's prefix is the same up to the scope's capability sheet, which ends it.
+    shared = before["messages"][0]["content"].split("<capabilities>")[0]
+    assert group["messages"][0]["content"].startswith(shared) and "<capabilities>" in group["messages"][0]["content"]
     assert json.dumps(before["tools"]) == json.dumps(after["tools"])
     assert FACT_INSTRUCTION in group["messages"][-1]["content"]
     assert fact not in before["messages"][-1]["content"]

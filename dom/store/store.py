@@ -2494,6 +2494,23 @@ class Store:
             )
         ])
 
+    async def chat_turns(self, chat_id: str, *, limit: int) -> list[dict[str, Any]]:
+        """One chat's latest turns, newest first, straight from the (chat_id, at) index."""
+        return await self._run(lambda: [
+            dict(row) for row in self._conn.execute(
+                "SELECT * FROM turns WHERE chat_id = ? ORDER BY at DESC, id DESC LIMIT ?", (chat_id, max(1, min(limit, 200))),
+            )
+        ])
+
+    async def chat_topics(self, chat_id: int | str) -> list[int]:
+        """The forum topics a chat has messages in, in id order."""
+        return await self._run(lambda: [
+            row[0] for row in self._conn.execute(
+                "SELECT DISTINCT thread_id FROM messages WHERE chat_id = ? AND thread_id IS NOT NULL ORDER BY thread_id",
+                (str(chat_id),),
+            )
+        ])
+
     async def turns_with_step(self, prefix: str, since: datetime) -> list[dict[str, Any]]:
         """Turns since `since`, newest first, whose steps include one that starts with `prefix` (no SQL wildcards in it): just
         their time, chat and steps."""

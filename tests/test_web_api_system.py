@@ -1,6 +1,7 @@
 """The Waiting and System JSON APIs: auth, same-origin, validation and writes through to the store and the registry."""
 
 import json
+from types import SimpleNamespace
 from datetime import timedelta
 
 import pytest
@@ -23,7 +24,7 @@ WRITES = [
     ("/api/system/plugins/delete", {"name": "convert", "expected": HASH}),
     ("/api/system/plugins/panel", {"name": "convert", "panel_id": "summary"}),
 ]
-READS = ["/api/waiting", "/api/system/plugins", "/api/system/usage", "/api/system/turns"]
+READS = ["/api/waiting", "/api/system/plugins", "/api/system/usage", "/api/system/turns", "/api/system/context"]
 
 
 @pytest.mark.parametrize(("path", "body"), WRITES)
@@ -317,3 +318,138 @@ async def test_the_turn_log_filters_by_chat_and_keeps_to_what_the_old_page_showe
         assert {"label": "Model", "ms": 1200} in turn["timing"] and {"label": "Typing", "ms": 4200} in turn["timing"]
         assert [segment["stage"] for segment in turn["segments"]] == ["model", "typing"] and shown["chat"] == str(GROUP)
         assert "trace" not in turn and "model_calls" in turn
+
+
+# --- context -------------------------------------------------------------------------------------------------------
+
+
+async def test_the_context_page_shows_each_scopes_sheet_and_each_chats_real_window(make_app, browser):
+    from test_usage import deliver, online
+    from tghelpers import tg
+
+    app = make_app(contents=tuple('{"no_response": false, "react": null, "bubbles": [{"text": "ok"}]}' for _ in range(3)))
+    await online(app)
+    for n in (1, 2, 3):
+        await deliver(app, tg(text=f"message {n}", msg_id=n))
+        app.dispatch.now.advance(minutes=1)
+        await online(app)
+    async with browser(app) as client:
+        data = (await client.get("/api/system/context")).json()
+    assert [sheet["scope"] for sheet in data["capabilities"]] == ["owner_dm", "friend_dm", "group"]
+    assert all(sheet["text"].startswith("<capabilities>") for sheet in data["capabilities"])
+    assert "propose_memory_edit" not in data["capabilities"][2]["text"] and "tell_owner" in data["capabilities"][2]["text"]
+    assert data["budget"] == {"budget_tokens": 32000, "keep_tokens": 20000, "max_messages": 500}
+    chat = next(item for item in data["chats"] if item["chat_id"] == str(GROUP))
+    assert chat["title"] == "The Group" and chat["scope"] == "group"
+    [window] = chat["windows"]  # a chat with no forum topics has the one window
+    assert window["thread_id"] is None and window["label"] is None
+    assert window["messages"] >= 3 and window["first_at"] <= window["last_at"] and window["tokens"] > window["fixed_tokens"] > 0
+    assert window["percent"] == round(100 * window["tokens"] / 32000, 1)
+    assert [part["name"] for part in chat["prefix"]["parts"]][-1] == "Capabilities"
+    assert chat["prefix"]["chars"] == sum(part["chars"] for part in chat["prefix"]["parts"]) + 2 * (len(chat["prefix"]["parts"]) - 1)
+    assert chat["notes"]["captured_at"] is not None and f"memory/chats/{GROUP}.md" in [item["name"] for item in chat["notes"]["files"]]
+    cache = chat["cache"]
+    assert cache["turns"] == 3 and cache["system_moves"] == 0 and cache["tools_moves"] == 0  # the prefix held byte for byte
+    assert chat["prefix"]["matches_last_turn"] is True
+
+
+async def test_a_settings_change_shows_as_one_prefix_move_in_the_cache_series(make_app, browser):
+    from test_usage import deliver, online
+    from tghelpers import tg
+
+    app = make_app(contents=tuple('{"no_response": false, "react": null, "bubbles": [{"text": "ok"}]}' for _ in range(3)))
+    await online(app)
+    for n in (1, 2, 3):
+        if n == 3:
+            app.media_describer = SimpleNamespace(client=object(), stt=None)  # a media model was switched on
+        await deliver(app, tg(text=f"message {n}", msg_id=n))
+        app.dispatch.now.advance(minutes=1)
+        await online(app)
+    async with browser(app) as client:
+        chat = next(item for item in (await client.get("/api/system/context")).json()["chats"] if item["chat_id"] == str(GROUP))
+    assert chat["cache"]["system_moves"] == 1
+    assert [point["system_moved"] for point in chat["cache"]["series"]] == [False, False, True]
+
+
+async def test_the_context_read_never_moves_a_window(make_app, browser):
+    from test_usage import online
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"window_budget_tokens": 2000, "window_keep_tokens": 1000})
+    await online(app)
+    from dom.models import StoredMessage
+
+    for n in range(1, 30):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), msg_id=n, sender_user_id=1, role="user", visibility_scope=app.store.visibility_for(GROUP),
+            text="x" * 400, created_at=f"2026-01-01T10:00:{n:02d}+00:00",
+        ))
+    async with browser(app) as client:
+        first = (await client.get("/api/system/context")).json()
+        second = (await client.get("/api/system/context")).json()
+    [window] = next(item for item in first["chats"] if item["chat_id"] == str(GROUP))["windows"]
+    assert window["percent"] > 100 and window["trims"] == 0 and window["messages"] == 29  # over budget, and left as it was
+    assert first["chats"] == second["chats"]
+
+
+async def test_a_forum_chat_shows_each_topics_own_window_labelled_with_its_topic(make_app, browser):
+    from dom import window as chat_window
+    from dom.models import StoredMessage
+    from test_usage import online
+
+    app = make_app()
+    await online(app)
+
+    async def say(msg_id, thread_id, text="x" * 300):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), msg_id=msg_id, sender_user_id=1, role="user", visibility_scope=app.store.visibility_for(GROUP),
+            text=text, thread_id=thread_id, created_at=f"2026-01-01T10:00:{msg_id:02d}+00:00",
+        ))
+
+    for msg_id, thread_id in ((1, None), (2, 7), (3, 7), (4, 7), (5, 9)):
+        await say(msg_id, thread_id)
+    rows = await app.store.get_window_from(GROUP, None, 10, thread_id=9, filter_thread=True)
+    await chat_window.measure(app.store, GROUP, rows, 9000, thread_id=9)  # topic 9 was measured at 9000 tokens in a real turn
+    async with browser(app) as client:
+        chat = next(item for item in (await client.get("/api/system/context")).json()["chats"] if item["chat_id"] == str(GROUP))
+    by_topic = {window["thread_id"]: window for window in chat["windows"]}
+    assert set(by_topic) == {None, 7, 9}
+    assert [by_topic[topic]["messages"] for topic in (None, 7, 9)] == [1, 3, 1]  # each window holds only its own topic's messages
+    assert by_topic[7]["label"] == "Topic 7" and by_topic[9]["label"] == "Topic 9" and by_topic[None]["label"] == "General"
+    assert by_topic[9]["fixed_tokens"] > by_topic[7]["fixed_tokens"] == chat_window.DEFAULT_FIXED  # topic 9's own measurement
+
+
+async def test_the_context_query_reads_a_chats_turns_through_its_index(make_app):
+    from datetime import datetime, timedelta, timezone
+
+    from tghelpers import FRIEND
+
+    app = make_app()
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    for n in range(6):
+        await app.store.record_turn(start + timedelta(minutes=n), GROUP if n % 2 else FRIEND, "group", 1, [], "m", False, 1, "Replied")
+    statements = []
+    app.store._conn.set_trace_callback(statements.append)
+    rows = await app.store.chat_turns(str(GROUP), limit=2)
+    app.store._conn.set_trace_callback(None)
+    assert [row["chat_id"] for row in rows] == [str(GROUP)] * 2 and rows[0]["at"] > rows[1]["at"]  # newest first, only this chat
+    [query] = [text for text in statements if "FROM turns" in text]
+    plan = " ".join(row[3] for row in app.store._conn.execute("EXPLAIN QUERY PLAN " + query))
+    assert "idx_turns_chat_at" in plan and "SCAN" not in plan
+
+
+def test_a_turn_where_both_the_system_message_and_the_tools_moved_counts_once():
+    import json
+
+    from dom.context_view import cache_series
+
+    def row(at, system, tools):
+        call = {"kind": "chat", "system_hash": system, "tools_hash": tools, "input_tokens": 10, "cached_tokens": 5}
+        return {"at": at, "model_calls": json.dumps([call])}
+
+    rows = [row("2026-01-01T10:03", "b", "y"), row("2026-01-01T10:02", "b", "x"), row("2026-01-01T10:01", "a", "x")]  # newest first
+    cache = cache_series(rows)
+    assert (cache["system_moves"], cache["tools_moves"]) == (1, 1) and cache["turns"] == 3
+    assert cache["moved_turns"] == 2  # turn two moved the system message, turn three the tools; none moved both
+    both = cache_series([row("2026-01-01T10:02", "b", "y"), row("2026-01-01T10:01", "a", "x")])
+    assert (both["system_moves"], both["tools_moves"], both["moved_turns"]) == (1, 1, 1)  # one turn, both hashes: counted once

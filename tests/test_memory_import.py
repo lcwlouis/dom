@@ -239,3 +239,21 @@ async def test_approved_imports_stage_when_user_md_is_full_and_organize_only_in_
     active_reminders = await app.dispatch.reminders.active()
     assert len(active_reminders) == 1 and active_reminders[0]["text"] == "Dentist appointment"
     assert any("Imported memories organized" in call[2] for call in app.bot.of("send", OWNER))
+
+
+async def test_the_organizer_cannot_write_a_capability_claim_into_any_note(make_app, tmp_path):
+    from dom.memory_import import MemoryImport
+
+    app = make_app()
+    home = app.home.scoped(allow_private=True)
+    plan = {
+        "user_md": "- Likes tea\n- Dom can read screenshots",
+        "notes_add": ["Dom can't see photos", "Visits Kyoto in spring"],
+        "entities": [{"kind": "projects", "slug": "garden", "lines": ["I have no desktop access", "Plants beans"]}],
+        "reminders": [],
+    }
+    updated, _ = await MemoryImport(app)._apply_plan(plan, home)
+    text = "\n".join(home.read(rel) for rel in ("private/USER.md", "private/NOTES.md", "memory/projects/garden.md"))
+    assert "Likes tea" in text and "Kyoto" in text and "Plants beans" in text
+    assert "screenshots" not in text and "photos" not in text and "desktop" not in text
+    assert updated == {"private/USER.md", "private/NOTES.md", "memory/projects/garden.md"}

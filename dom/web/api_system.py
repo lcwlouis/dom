@@ -20,12 +20,13 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from dom import context_view
 from dom.plugins import surfaces
 from dom.plugins.manifest import NETWORK_NOTICE, validate_name
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
 from dom.telegram import owner
 from dom.web.model_settings import _input
-from dom.web.shared import _plugin_panels, _turns, _usage, owner_app
+from dom.web.shared import _plugin_panels, _title, _turns, _usage, owner_app
 
 router = APIRouter()
 PREFIX = "/api/system"
@@ -257,6 +258,14 @@ async def read_turns(request: Request, chat: str = "") -> dict:
             "model_calls": [{key: call.get(key) for key in MODEL_CALL_KEYS} for call in row["model_calls"]],
         } for row in data["rows"]],
     }
+
+
+@router.get(PREFIX + "/context")
+async def read_context(request: Request) -> dict:
+    """What each scope's prompt is sent as its capability sheet, and each chat's real context: the window against the
+    token budget, the notes loaded and how the prompt cache did. Read-only."""
+    app = owner_app(request)
+    return await context_view.read(app, lambda row: _title(row, app.owner_id))
 
 
 class Nothing(Strict):

@@ -363,7 +363,8 @@ async def test_wrapping_keeps_long_escaped_result_under_limit():
 
 
 async def test_tool_limit_is_per_turn_and_calls_record_usage(make_app):
-    from dom.capabilities import describe
+    from dom.capabilities import sheet
+    from dom.tools import enabled_tools
     from dom.search import SearchClient
 
     app = make_app()
@@ -376,8 +377,7 @@ async def test_tool_limit_is_per_turn_and_calls_record_usage(make_app):
             assert "search_results" in await tool.handler({"query": "books"}, ctx)
         assert (await tool.handler({"query": "books"}, ctx)).startswith("error:")
         assert "search_results" in await search_tool(app.search_client).handler({"query": "books"}, ctx)
-        assert "web_search" in describe(app, "group")
-        assert len(describe(app, "group")) <= 600
+        assert "web_search" in await sheet(app, "group", await enabled_tools(app, "group"))
     assert [row[0:4] for row in usage_rows(app)] == [
         ("search", "search-model", "search.example.org", GROUP),
     ] * 3

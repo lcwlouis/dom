@@ -25,6 +25,7 @@
   import TracePage from "./routes/TracePage.svelte";
   import Turns from "./routes/Turns.svelte";
   import Usage from "./routes/Usage.svelte";
+  import Context from "./routes/Context.svelte";
   import Spend from "./routes/Spend.svelte";
   import Library from "./routes/Library.svelte";
   import Waiting from "./routes/Waiting.svelte";
@@ -139,6 +140,8 @@
           <Spend destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "usage"}
           <Usage destination={where.destination} tab={where.tab} />
+        {:else if where.tab?.id === "context"}
+          <Context destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "turns" && traced !== null}
           <TracePage destination={where.destination} tab={where.tab} turnId={traced} />
         {:else if where.tab?.id === "turns"}

@@ -798,7 +798,7 @@ async def offered(app: App, scope: Scope) -> list[Tool]:
                 },
                 "required": ["action"], "additionalProperties": False,
             },
-            handler=_calendar, scopes={"owner_dm"},
+            handler=_calendar, scopes={"owner_dm"}, live=True,  # follows the sign-in, which can lapse: the sheet leaves it to the turn's note
         ))
     if mail or drafts:
         actions = [*(("search", "read") if mail else ()), *(("draft",) if drafts else ())]
@@ -821,6 +821,6 @@ async def offered(app: App, scope: Scope) -> list[Tool]:
                 },
                 "required": ["action"], "additionalProperties": False,
             },
-            handler=_gmail, scopes={"owner_dm"},
+            handler=_gmail, scopes={"owner_dm"}, live=True,
         ))
     return tools
