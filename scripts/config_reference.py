@@ -72,6 +72,9 @@ def render() -> str:
         "Add a `[[models.<role>.fallbacks]]` table for each additional provider. It takes the same provider keys. "
         "Triage's fallbacks are other Decisions endpoints, asked when the one before is down, times out or refuses its key "
         "(not after a bad request, which they would refuse too); their calls are recorded as fallback calls. "
+        "Each endpoint has 8 seconds to answer and the whole chain 11, after which Dom carries on as when triage is unavailable. "
+        "An endpoint that timed out, failed to connect or returned a 5xx is passed over for 60 seconds while a later one "
+        "can answer; the last one is always asked. "
         "A legacy `[models.fallback]` (or `[models.chat_fallback]`) table is read as chat's last fallbacks, so the chain "
         "is unchanged; the file keeps it until a dashboard save writes it into `[models.chat]`.",
         "The owner can save and test model roles and providers from **Settings** in the dashboard, including triage. "

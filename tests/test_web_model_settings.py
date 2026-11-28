@@ -571,7 +571,7 @@ LIVE_SHAPE = """\
 # Instance options.
 [models.chat]
 base_url = "http://localhost:8000/v1"
-model = "chat-model"
+model = "chat-model"  # Chat comment.
 
 [models.chat_fallback]
 base_url = "https://fallback.example.test/v1"
@@ -642,6 +642,7 @@ def test_saving_any_role_survives_tables_split_by_another_section(tmp_path, role
     if role != "search":
         assert models["search"]["model"] == "search-model"
     assert ("# Keep this comment." in saved.text) == (role != "media")  # replacing a role rewrites its own table
+    assert ("# Chat comment." in saved.text) == (role != "chat")  # folding the legacy role keeps chat's own table
     assert "# Instance options." in saved.text
     assert tomllib.loads(saved.text)["desktop"] == {"enabled": False} and tomllib.loads(saved.text)["t3"] == {"note": "kept"}
     assert (tmp_path / "config.toml").read_text() == saved.text
@@ -1182,3 +1183,32 @@ async def test_an_agent_whose_tools_cannot_be_turned_off_cannot_be_switched_on(d
             "revision": data["revision"], "id": f"acp_{name}", "enabled": True})
         assert refused.status_code == 409 and reason in refused.json()["detail"]
         assert not getattr(app.config.acp, name).enabled and "acp" not in tomllib.loads(path.read_text())
+
+
+def test_folding_the_legacy_role_appends_to_chat_fallbacks_and_keeps_their_comments():
+    import tomlkit
+
+    from dom.config import ProviderEndpoint
+    from dom.web.model_settings import set_role
+
+    document = tomlkit.parse("""\
+[models.chat]
+base_url = "http://localhost:8000/v1"
+model = "chat-model"  # Chat comment.
+
+[[models.chat.fallbacks]]
+base_url = "http://localhost:8003/v1"
+model = "own-backup"  # Own backup comment.
+
+[models.fallback]
+base_url = "https://fallback.example.test/v1"
+model = "backup-model"
+api_key_env = "BACKUP_KEY"
+""")
+    set_role(document, "media", [ProviderEndpoint(base_url="http://localhost:8001/v1", model="media-model")])
+    text = tomlkit.dumps(document)
+    models = tomllib.loads(text)["models"]
+    assert "fallback" not in models
+    assert [item["model"] for item in models["chat"]["fallbacks"]] == ["own-backup", "backup-model"]
+    assert "# Chat comment." in text and "# Own backup comment." in text
+    assert models["media"]["model"] == "media-model"

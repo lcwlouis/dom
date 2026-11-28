@@ -28,7 +28,8 @@ SEARCH_PROVIDERS = get_args(SearchProvider)
 
 ModelRole = Literal["chat", "media", "drafting", "search", "escalation", "embedding"]
 # Roles edited by Settings → Models: every routed role. Embedding serves meaning search (dom/knowledge.py). The backup
-# chat role of earlier versions ([models.fallback]) is read as chat's own fallbacks (validate_config).
+# chat role of earlier versions ([models.fallback]) is read as chat's own fallbacks by fold_legacy_fallback, which
+# Config's `models` validator runs on every load and the dashboard's writer (dom.web.model_settings.set_role) on save.
 MODEL_ROLES = ("chat", "media", "drafting", "search", "escalation", "embedding")
 MODEL_ROUTE_ROLES = get_args(ModelRole)
 # Endpoints that may list fallbacks: every routed role, and triage (the Decisions API), which tries its own in order.
@@ -1392,15 +1393,21 @@ def fold_legacy_fallback(models: dict) -> dict:
     """Read the backup chat role of earlier versions (`[models.fallback]`, before that `[models.chat_fallback]`) as
     the last fallbacks of chat: chat always tried its own providers, then that role's primary and fallbacks, so the
     chain is unchanged. Without a chat table the backup role is the chat chain. `models` is not changed."""
-    models = dict(models)
-    older = models.pop("chat_fallback", None)  # the older name, read only when the newer table is absent
-    legacy = _table(models.pop("fallback", older))
-    if not isinstance(legacy, dict):
+    name = "fallback" if "fallback" in models else "chat_fallback"  # the older name counts only without the newer
+    if name not in models:
         return models
-    chat = _table(models.get("chat"))
-    if not isinstance(chat, dict):
+    legacy = _table(models[name])
+    if not isinstance(legacy, dict):
+        raise ValueError(f"models.{name} must be a table: the backup chat model, with base_url and model")
+    if not isinstance(legacy.get("fallbacks", ()), list | tuple):
+        raise ValueError(f"models.{name}.fallbacks must be a list of tables")
+    models = {key: value for key, value in models.items() if key not in ("fallback", "chat_fallback")}
+    if models.get("chat") is None:
         models["chat"] = legacy
         return models
+    chat = _table(models["chat"])
+    if not isinstance(chat, dict) or not isinstance(chat.get("fallbacks", ()), list | tuple):
+        return {**models, name: legacy}  # unfolded, so validation names chat's own mistake
     backups = [{key: value for key, value in legacy.items() if key != "fallbacks"}, *legacy.get("fallbacks", ())]
     models["chat"] = {**chat, "fallbacks": [*chat.get("fallbacks", ()), *backups]}
     return models

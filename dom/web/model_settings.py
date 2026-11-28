@@ -546,6 +546,15 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
         if role == "chat":
             for name in legacy:
                 kept = _kept_inputs(plain[name]) | kept
+        elif "chat" in plain:
+            # Append the folded backups to chat's own table, so its comments and layout stay as the owner wrote them.
+            added = fold_legacy_fallback(plain)["chat"]["fallbacks"][len(plain["chat"].get("fallbacks", ())):]
+            chat = models()["chat"]
+            if "fallbacks" in chat:
+                for backup in added:
+                    chat["fallbacks"].append(tomlkit.item(backup))
+            else:
+                chat["fallbacks"] = tomlkit.item(added)
         else:
             models()["chat"] = fold_legacy_fallback(plain)["chat"]
     slots = [

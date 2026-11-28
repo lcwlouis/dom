@@ -384,6 +384,15 @@
   {/if}
 {/snippet}
 
+<!-- A slot's host and effort under its model: the line breaks between model and host, and a host too long for the card
+     ends in an ellipsis with the full value in its tooltip, so the effort always shows. -->
+{#snippet hostLine(url: string, effort: string | null | undefined, extra: string)}
+  <p class={["flex min-w-0 items-baseline text-muted-foreground", extra]}>
+    <span class="min-w-0 truncate" title={host(url)}>{host(url)}</span>
+    {#if effort}<span class="shrink-0 whitespace-pre">{` · ${effort} effort`}</span>{/if}
+  </p>
+{/snippet}
+
 {#snippet slotTest(role: SettingsRole, index: number, name: string)}
   <Button variant="ghost" size="xs" onclick={() => test(role, index)} disabled={tests[`${role}:${index}`] === "running"}>
     <Activity data-icon="inline-start" aria-hidden="true" /> Test <span class="sr-only">{name}</span>
@@ -488,12 +497,10 @@
           {@const primary = route.primary}
           <div class="rounded-xl border bg-raised/40 p-3.5">
             <div class="flex items-start justify-between gap-2">
-              <p class="min-w-0 font-mono text-sm break-all text-signal-strong">{slotName(settings, primary)}</p>
+              <p class="min-w-0 font-mono text-sm break-words text-signal-strong">{slotName(settings, primary)}</p>
               <Badge variant={primary.kind === "local" ? "default" : "outline"}>{primary.kind === "local" ? "Local" : "Cloud"}</Badge>
             </div>
-            <p class="mt-1 text-sm break-all text-muted-foreground">
-              {host(primary.base_url)}{primary.reasoning_effort ? ` · ${primary.reasoning_effort} effort` : ""}
-            </p>
+            {@render hostLine(primary.base_url, primary.reasoning_effort, "mt-1 text-sm")}
             <RoutePrivacy url={primary.base_url} local={primary.kind === "local"} class="mt-2" />
             {#if primary.api_key_env && !primary.key_set}
               <p class="mt-2 text-sm text-coral">
@@ -514,7 +521,10 @@
                   <li class="text-sm">
                     <div class="flex items-start gap-2">
                       <span class="font-mono text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</span>
-                      <span class="min-w-0 flex-1 font-mono break-all">{slotName(settings, fallback)} · {host(fallback.base_url)}{fallback.reasoning_effort ? ` · ${fallback.reasoning_effort} effort` : ""}</span>
+                      <div class="min-w-0 flex-1">
+                        <p class="font-mono break-words">{slotName(settings, fallback)}</p>
+                        {@render hostLine(fallback.base_url, fallback.reasoning_effort, "text-xs")}
+                      </div>
                     </div>
                     <div class="ml-6 flex flex-wrap items-center gap-1">
                       {@render slotTest(role, index + 1, `${info.label} fallback ${index + 1}`)}

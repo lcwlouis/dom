@@ -371,6 +371,36 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("turn log: a triage backup is its own marker, and Fallback stays the reply model's", async ({ page }) => {
+    const problems = await watch(page);
+    let backupOnly = true;
+    await page.route("**/api/system/turns*", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const turn = data.turns.find((row: { outcome: string }) => row.outcome === "Replied in 2 bubbles");
+      const call = turn.model_calls[0];
+      turn.fallback = !backupOnly;
+      turn.model_calls = [
+        { ...call, kind: "triage", model: "acme/decider", host: "decide.example.test", fallback: true },
+        { ...call, fallback: !backupOnly },
+      ];
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/system/turns");
+    await page.getByRole("button", { name: /^Replied in 2 bubbles/ }).click();
+    const details = page.locator("[data-turn-backups]");
+    await expect(details).toHaveText("Triage backup");
+    await expect(page.getByText("Fallback", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("list", { name: "Model calls" })).toContainText("acme/decider on decide.example.test, fallback");
+    // When chat itself fell back, the turn reads Fallback as well.
+    backupOnly = false;
+    await page.reload();
+    await page.getByRole("button", { name: /^Replied in 2 bubbles/ }).click();
+    await expect(page.getByText("Fallback", { exact: true })).toHaveCount(1);
+    await expect(details).toHaveText("Triage backup");
+    expect(problems).toEqual([]);
+  });
+
   test("turn log: with no rejected reaction there is no count and no chip", async ({ page }) => {
     await page.route("**/api/system/turns*", async (route) => {
       const response = await route.fetch();
@@ -829,6 +859,22 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("the SearXNG preset, which leaves the address to you, still names itself on the menu", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/system");
+    await page.getByRole("tab", { name: "Providers" }).click();
+    await page.getByRole("button", { name: "Add provider", exact: true }).first().click();
+    const picker = page.getByRole("combobox", { name: "Start from a preset" });
+    await expect(picker).toHaveText("Choose a provider");
+    await picker.click();
+    await page.getByRole("option", { name: /^SearXNG/ }).click();
+    await expect(picker).toHaveText("SearXNG");
+    await page.getByLabel("Base URL").fill("http://search.example.test:8080");
+    await expect(picker).toHaveText("SearXNG");  // its own address keeps the preset's name
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(problems).toEqual([]);
+  });
+
   test("DeepSeek preset recommends ZDR and suggests a model for a chat role", async ({ page }) => {
     const problems = await watch(page);
     await page.goto("/app/system");
@@ -1036,6 +1082,36 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("settings: the phone's column picker in Media limits is not an edit", async ({ page }) => {
+    const problems = await watch(page);
+    await page.setViewportSize(viewports.phone);
+    // After the first load, the limits come back with another daily total, as if another client saved them.
+    let loads = 0;
+    await page.route("**/api/studio/limits", async (route) => {
+      if (route.request().method() !== "GET" || loads++ === 0) return route.continue();
+      const response = await route.fetch();
+      const data = await response.json();
+      data.limits.daily = 99;
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/system");
+    await page.getByRole("tab", { name: "What Dom may do" }).click();
+    const limits = page.getByRole("region", { name: "Media limits" });
+    const daily = limits.getByRole("spinbutton", { name: "All chats" });
+    await expect(daily).not.toHaveValue("99");
+    await limits.getByRole("radiogroup", { name: "Limits for" }).getByText("Groups").click();
+    await expect(limits.locator('[data-row="voice"] td[data-scope="group"]')).toBeVisible();
+    await expect(limits.getByRole("button", { name: "Save media limits" })).toBeDisabled();
+    // Another save on the page moves the revision: with no edit, the limits load again and show the new total.
+    const groups = page.getByRole("switch", { name: "Private replies in groups" });
+    await groups.click();
+    await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: on." })).toBeVisible();
+    await expect(daily).toHaveValue("99");
+    await groups.click();
+    await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: off." })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
   test("settings: providers are added, tested and removed; a role picks a model from the fetched list", async ({ page }) => {
     const problems = await watch(page);
     await page.goto("/app/system");
@@ -1089,6 +1165,10 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: "Save chat" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Saved." }).last()).toBeVisible();
     await expect(page.getByText("llm.example.org · high effort")).toBeVisible();
+    // A fallback's model and host sit on lines of their own; a host too long for the card ends in an ellipsis and its
+    // tooltip holds the whole of it.
+    const fallbackHost = page.getByRole("tabpanel", { name: "Models" }).locator('ol span[title="llm.example.org"]').first();
+    await expect(fallbackHost).toHaveCSS("text-overflow", "ellipsis");
 
     // Move up: the first fallback becomes the primary, without opening the editor.
     await page.getByRole("button", { name: "Move up Chat fallback 1, making it the primary" }).click();

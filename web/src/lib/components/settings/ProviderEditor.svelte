@@ -34,9 +34,10 @@
   // A new provider starts with an empty key variable: the owner names one (PR #11's rule).
   let keyEnv = $state(start?.api_key_env ?? "");
   // The preset that matches what the form holds now, so the menu names it whether it was picked or the service and
-  // address were chosen below; an address of the owner's own reads "Custom".
+  // address were chosen below; an address of the owner's own reads "Custom". A preset that leaves the address to the
+  // owner (SearXNG) matches its service and type at any address.
   const matchedPreset = $derived(settings.provider_presets.find((item) =>
-    item.kind === kind && item.type === type && item.base_url === baseUrl.trim().replace(/\/+$/, "") && !!item.base_url));
+    item.kind === kind && item.type === type && (item.base_url ? item.base_url === baseUrl.trim().replace(/\/+$/, "") : true)));
   const presetLabel = $derived(matchedPreset?.name ?? (baseUrl.trim() ? "Custom" : "Choose a provider"));
   const suggestedModel = $derived(settings.provider_presets.find((item) =>
     item.base_url === baseUrl.trim().replace(/\/+$/, "") && item.kind === kind && item.type === type)?.model);

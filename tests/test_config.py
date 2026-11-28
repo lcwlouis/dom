@@ -232,6 +232,24 @@ def test_a_fallback_role_without_chat_is_the_chat_chain():
     assert [item["model"] for item in built["chat"]["fallbacks"]] == ["b"]  # an endpoint built in code folds too
 
 
+@pytest.mark.parametrize(("extra", "message"), [
+    ('[models]\nfallback = "some/model"\n', "models.fallback must be a table"),
+    ('[models]\nchat_fallback = 3\n', "models.chat_fallback must be a table"),
+    ('[models.fallback]\nbase_url = "https://b.test/v1"\nmodel = "b"\nfallbacks = "x"\n', "models.fallback.fallbacks must be a list"),
+])
+def test_a_legacy_fallback_that_is_not_a_table_fails_validation(tmp_path, extra, message):
+    write(tmp_path, extra + MINIMAL)
+    with pytest.raises(ValueError, match=message):
+        load_config(tmp_path)
+
+
+def test_a_malformed_chat_is_reported_rather_than_replaced_by_the_legacy_role():
+    from dom.config import fold_legacy_fallback
+
+    legacy = {"base_url": "https://b.test/v1", "model": "b"}
+    assert fold_legacy_fallback({"chat": "oops", "fallback": legacy}) == {"chat": "oops", "fallback": legacy}
+
+
 def test_triage_may_list_fallbacks_but_other_tables_may_not(tmp_path):
     write(tmp_path, MINIMAL + """
 [models.triage]

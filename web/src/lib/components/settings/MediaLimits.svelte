@@ -55,6 +55,11 @@
   // Any edit since the limits were last shown, valid or not: a reload must never overwrite it.
   let edited = $state(false);
 
+  // The phone's column picker only changes what is shown, so it never counts as an edit.
+  const markEdited = (event: Event) => {
+    if (!(event.target instanceof Element && event.target.closest("[data-view-only]"))) edited = true;
+  };
+
   const toDraft = (tier: StudioTier): Draft => ({
     voice: tier.voice_daily,
     video: tier.video_daily ?? tier.video_weekly, videoWeek: tier.video_daily === null,
@@ -247,7 +252,7 @@
   title="Media limits"
   description="How many voice notes, video notes and photos Dom may send, in each kind of chat."
   info="The gap is the least time between two media in one chat; a kind can have a gap of its own. Every limit also stays inside the daily total across all chats."
-  form={view && drafts ? { onsubmit: save, oninput: () => (edited = true), onchange: () => (edited = true) } : undefined}
+  form={view && drafts ? { onsubmit: save, oninput: markEdited, onchange: markEdited } : undefined}
   footer={view && drafts ? footer : undefined}
 >
   {#if failed && !view}
@@ -259,57 +264,65 @@
   {:else}
     {@const owner = view.owner}
     <div class="@container/limits grid gap-4">
-      <div class="grid gap-3 @3xl/limits:grid-cols-2">
-        <fieldset class="grid content-start gap-2.5 rounded-xl border bg-raised/30 p-4" data-spontaneity>
-          <legend class="float-left mb-1 flex w-full items-center gap-1 font-medium">
+      <!-- The pace and the daily total, one row each over the full width, so neither box runs short beside the other.
+           On a wide card each row's name sits in a column of its own, the controls beside it. -->
+      <div class="divide-y rounded-xl border bg-raised/30">
+        <fieldset class="grid items-center gap-x-4 gap-y-2.5 p-4 @3xl/limits:grid-cols-[14rem_1fr]" data-spontaneity>
+          <legend class="float-left flex w-full items-center gap-1 font-medium">
             How readily Dom adds media
             <InfoGlyph label="About spontaneity">How often he adds a voice note, video note or photo on his own, in replies and when he writes first. It scales every per-chat limit and gap below and never passes the daily total.</InfoGlyph>
           </legend>
-          <div class="grid w-full grid-cols-3 rounded-lg border bg-raised p-0.5">
-            {#each SPONTANEITY as option (option.value)}
-              <label
-                class="cursor-pointer rounded-md px-3 py-1.5 text-center text-sm transition-colors has-[:checked]:bg-surface has-[:checked]:font-medium has-[:checked]:text-signal-strong has-[:checked]:shadow-xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
-                title={option.hint}
-              >
-                <input type="radio" class="sr-only" name="spontaneity" value={option.value} bind:group={spontaneity} aria-label={`${option.label}: ${option.hint}`} />
-                {option.label}
-              </label>
-            {/each}
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div class="grid w-full max-w-sm grid-cols-3 rounded-lg border bg-raised p-0.5">
+              {#each SPONTANEITY as option (option.value)}
+                <label
+                  class="cursor-pointer rounded-md px-3 py-1.5 text-center text-sm transition-colors has-[:checked]:bg-surface has-[:checked]:font-medium has-[:checked]:text-signal-strong has-[:checked]:shadow-xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+                  title={option.hint}
+                >
+                  <input type="radio" class="sr-only" name="spontaneity" value={option.value} bind:group={spontaneity} aria-label={`${option.label}: ${option.hint}`} />
+                  {option.label}
+                </label>
+              {/each}
+            </div>
+            <p class="min-w-48 flex-1 text-sm text-muted-foreground" aria-live="polite">{SPONTANEITY.find((option) => option.value === spontaneity)?.hint}</p>
           </div>
-          <p class="text-sm text-muted-foreground" aria-live="polite">{SPONTANEITY.find((option) => option.value === spontaneity)?.hint}</p>
         </fieldset>
-        <fieldset class="grid content-start gap-2.5 rounded-xl border bg-raised/30 p-4">
-          <legend class="float-left mb-1 w-full font-medium">Global limits</legend>
-          <div class="flex items-center gap-2">
-            <label for="limit-daily" class="mr-auto text-sm">All chats</label>
-            <Input
-              id="limit-daily" class="h-9 w-20" type="number" inputmode="numeric" min="0" step="1" required
-              aria-invalid={!whole(daily) || undefined} bind:value={daily}
-            />
-            {@render unit("per day")}
+        <fieldset class="grid items-center gap-x-4 gap-y-2.5 p-4 @3xl/limits:grid-cols-[14rem_1fr]">
+          <legend class="float-left w-full font-medium">Global limits</legend>
+          <div class="grid gap-2.5">
+            <div class="flex flex-wrap items-center gap-x-6 gap-y-2.5">
+              <div class="flex items-center gap-2">
+                <label for="limit-daily" class="text-sm">All chats</label>
+                <Input
+                  id="limit-daily" class="h-9 w-20" type="number" inputmode="numeric" min="0" step="1" required
+                  aria-invalid={!whole(daily) || undefined} bind:value={daily}
+                />
+                {@render unit("per day")}
+              </div>
+              <label class="flex items-start gap-2 text-sm">
+                <input type="checkbox" class="mt-0.5 accent-(--signal)" bind:checked={localExempt} />
+                <span>
+                  <span class="font-medium">Local studio doesn't count toward it</span>
+                  <span class="block text-xs text-muted-foreground">Per-chat limits, spontaneity and gaps still apply.</span>
+                </span>
+              </label>
+            </div>
+            <p class="text-sm text-muted-foreground">
+              {#if owner.daily_left > 0}<span class="font-mono">{owner.daily_left}</span> left today across all chats.{:else}All chats have used today's total.{/if}
+              {#if mediaSpend}
+                <span class="block" data-media-spend>
+                  Cloud media this month: <span class="font-mono">{money(mediaSpend.spent)}</span>{#if mediaSpend.cap !== null}{" "}of
+                  <span class="font-mono">{money(mediaSpend.cap)}</span> (<span class="font-mono">{money(mediaSpend.left ?? 0)}</span>{" "}left){:else}, no limit{/if}.
+                </span>
+              {/if}
+            </p>
           </div>
-          <label class="flex items-start gap-2 text-sm">
-            <input type="checkbox" class="mt-0.5 accent-(--signal)" bind:checked={localExempt} />
-            <span>
-              <span class="font-medium">Local studio doesn't count toward it</span>
-              <span class="block text-xs text-muted-foreground">Per-chat limits, spontaneity and gaps still apply.</span>
-            </span>
-          </label>
-          <p class="text-sm text-muted-foreground">
-            {#if owner.daily_left > 0}<span class="font-mono">{owner.daily_left}</span> left today across all chats.{:else}All chats have used today's total.{/if}
-            {#if mediaSpend}
-              <span class="block" data-media-spend>
-                Cloud media this month: <span class="font-mono">{money(mediaSpend.spent)}</span>{#if mediaSpend.cap !== null}{" "}of
-                <span class="font-mono">{money(mediaSpend.cap)}</span> (<span class="font-mono">{money(mediaSpend.left ?? 0)}</span>{" "}left){:else}, no limit{/if}.
-              </span>
-            {/if}
-          </p>
         </fieldset>
       </div>
 
       <div class="grid gap-2">
         <!-- A narrow card shows one kind of chat at a time; a wide one shows them side by side. -->
-        <div class="grid grid-cols-3 rounded-lg border bg-raised p-0.5 @3xl/limits:hidden" role="radiogroup" aria-label="Limits for">
+        <div class="grid grid-cols-3 rounded-lg border bg-raised p-0.5 @3xl/limits:hidden" role="radiogroup" aria-label="Limits for" data-view-only>
           {#each SCOPES as scope (scope.id)}
             <label class="cursor-pointer rounded-md px-2 py-1.5 text-center text-sm transition-colors has-[:checked]:bg-surface has-[:checked]:font-medium has-[:checked]:text-signal-strong has-[:checked]:shadow-xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
               <input type="radio" class="sr-only" name="limits-scope" value={scope.id} bind:group={shown} />
