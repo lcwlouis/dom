@@ -55,13 +55,15 @@ LABELS = {
     "sent": "Sent",
     "asleep": "Waiting: Dom is asleep",
     "busy": "Waiting: you wrote while it was being written",
+    "waiting": "Waiting: you have an unanswered message, and Dom's reply to it comes first",
+    "occupied": "Waiting: Dom is busy in your conversation, and the plan goes after it",
     "blocked": "Not sent: a spend cap or the chat's approval stopped it",
     "nothing": "Nothing worth saying",
     "late": "Skipped: it could not go out within three hours of its time (Dom asleep, or you were chatting)",
     "failed": "Not sent: the model or Telegram failed",
     "off": "Not sent: assistant mode was turned off while it was being written",
 }
-WAITING = ("asleep", "busy")  # the states that wait for a later tick inside the window
+WAITING = ("asleep", "busy", "waiting", "occupied")  # the states that wait for a later tick inside the window
 KEEP_CLAIMS = timedelta(days=7)
 INSTRUCTIONS: dict[Kind, str] = {
     "morning": (
@@ -157,9 +159,13 @@ class Assistant:
             return
         owner = self._owner()
         dispatch = app.dispatch
-        if dispatch.turn_running(owner) or app.locks[owner].locked() or (await app.store.get_unread(owner))[0] > 0:
-            # The owner is mid-conversation, or wrote something Dom has not answered yet (still in its debounce):
-            # try again on the next tick, still inside the window, so the plan never lands ahead of that reply.
+        # The owner is mid-conversation, or wrote something Dom has not answered yet (still in its debounce): try again
+        # on the next tick, still inside the window, so the plan never lands ahead of that reply. The slot is read before
+        # the unread count, which can yield; an unanswered message is the more telling reason when both hold.
+        occupied = dispatch.turn_running(owner) or app.locks[owner].locked()
+        unread = (await app.store.get_unread(owner))[0] > 0
+        if unread or occupied:
+            await self._record(kind, day, "waiting" if unread else "occupied", now)
             return
         habits = read_habits(app.home)
         state, _ = dispatch.presence.peek(await app.store.get_presence(owner), habits)

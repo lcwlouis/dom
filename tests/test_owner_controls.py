@@ -107,6 +107,7 @@ def test_owner_commands():
         ("ownwork", "List, cancel and delete self-directed tasks"),
         ("assistant", "Assistant mode: /assistant on, off or status"),
         ("stickers", "Add or remove a sticker set"),
+        ("relay", "Send a group your own words: /relay <chat> <text> (needs the setting)"),
         ("import", "Bring memories from another assistant"),
         ("export", "Get a zip of everything Dom remembers"),
         ("update", "Check for and install a new release"),

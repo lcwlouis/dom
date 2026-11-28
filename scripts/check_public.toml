@@ -16,11 +16,16 @@ generic_cidrs = [
     "198.18.0.0/15",
     "224.0.0.0/3",
     "172.30.0.0/24",
+    "100.64.0.0", # Tailscale's CGNAT range (100.64.0.0/10), as written in docs
+    "100.64.0.10", # a generic Tailscale address in tests
 ]
+
+# Tailscale's published IPv6 ULA prefix (fd7a:115c:a1e0::/48), not anyone's network.
+generic_ipv6_prefixes = ["fd7a:115c:a1e0:"]
 
 # Vendored licence authors if their licence is included outside the vendor trees.
 emails = []
 
 # The documented header placeholder and exact fake authorization values in tests.
 bearer_placeholders = ["token"]
-test_bearer_tokens = ["fake", "fake-key", "incorrect", "k", "sandbox-key", "secret-key"]
+test_bearer_tokens = ["fake", "fake-key", "fc-key", "incorrect", "k", "sandbox-key", "secret-key", "tok-123"]

@@ -130,7 +130,8 @@ def categories(
         yield "Telegram handle"
     if any(is_private_address(match.group(), allow["generic_cidrs"]) for match in IPV4.finditer(line)):
         yield "private IPv4"
-    if any(is_private_ipv6(match.group()) for match in IPV6.finditer(line)):
+    if any(is_private_ipv6(match.group()) and not match.group().lower().startswith(tuple(allow["generic_ipv6_prefixes"]))
+           for match in IPV6.finditer(line)):
         yield "private IPv6"
     if PRIVATE_HOST.search(line):
         yield "private hostname"

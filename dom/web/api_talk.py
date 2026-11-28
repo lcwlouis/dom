@@ -1,7 +1,10 @@
 """JSON API for the Talk page (the owner DM, written to from the dashboard) and the debug traces it shows.
 
 `GET /api/talk` is the page's poll: the newest messages on the first call, then only those after the cursor, plus
-whether Dom is composing. `POST /api/talk/send` sends one message through dom.talk: text, with a photo or a file as
+whether Dom is composing. `chat` opens another approved chat the way the Chats page shows it (one line per message,
+with who wrote it, and the chat's event notes); the first page lists the chats to pick from. `POST /api/talk/note`
+adds the owner's note to another chat's context: an event in that chat's history, which Dom reads on his next turn
+there and nobody in the chat sees. `POST /api/talk/send` sends one message through dom.talk: text, with a photo or a file as
 base64, the body bounded to what the largest file needs. The trace reads (`/api/traces/...`)
 serve what dom.tracer stored for any chat: the dashboard is the owner's, and E102 makes traces full everywhere. Every
 read here is same-site only (GUARDED_GETS, GUARDED_PREFIX), and the POST sits in JSON_POSTS.
@@ -9,6 +12,7 @@ read here is same-site only (GUARDED_GETS, GUARDED_PREFIX), and the POST sits in
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
@@ -19,18 +23,21 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from dom import talk
+from dom.tracer import redact_text
+from dom.web.api import GENERATED_MEDIA, _line
 from dom.web.model_settings import _input
-from dom.web.shared import owner_app
+from dom.web.shared import WHO, _title, owner_app
 
 router = APIRouter()
 log = logging.getLogger("dom.web")
 
 GUARDED_GETS = {"/api/talk"}
 GUARDED_PREFIX = "/api/traces/"  # reads under it are same-site only: they hold full prompts and replies
-JSON_POSTS = {"/api/talk/send"}
+JSON_POSTS = {"/api/talk/send", "/api/talk/note"}
 FIRST_PAGE = 40
-MEDIA_KINDS = ("photo", "voice", "video_note", "special")
 MAX_SEND = talk.MAX_FILE_BYTES * 4 // 3 + 32 * 1024  # the largest file as base64, with the caption and JSON around it
+MAX_NOTE = 500
+NOTE_PREFIX = "The owner added a note on the dashboard: "
 
 
 class Send(BaseModel):
@@ -42,6 +49,12 @@ class Send(BaseModel):
     name: str | None = Field(None, max_length=255)  # the file's name
 
 
+class Note(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    chat_id: int
+    text: str = Field(max_length=MAX_NOTE)
+
+
 def _media(row) -> dict | None:
     try:
         media = json.loads(row.media_json) if row.media_json else None
@@ -49,7 +62,7 @@ def _media(row) -> dict | None:
         return None
     if not isinstance(media, dict) or not media.get("kind"):
         return None
-    kept = row.role == "assistant" and media["kind"] in MEDIA_KINDS and (media.get("file") or media.get("file_id"))
+    kept = row.role == "assistant" and media["kind"] in GENERATED_MEDIA and (media.get("file") or media.get("file_id"))
     return {
         "kind": media["kind"],
         "url": f"/api/media/files/{row.chat_id}/{row.msg_id}" if kept and row.msg_id is not None else None,
@@ -57,47 +70,89 @@ def _media(row) -> dict | None:
     }
 
 
-def _message(row) -> dict:
+def _message(row, full: bool = True) -> dict:
+    """One row as the page shows it. The owner's DM in full; any other chat one line per message with who wrote it,
+    as the Chats page shows it (the dashboard is not a place to read friends' chats), and its event notes whole: they
+    are Dom's own context, not what anyone wrote."""
+    if row.role == "event":
+        return {
+            "id": row.id, "msg_id": None, "kind": "event", "mine": False, "who": "Note", "text": row.text,
+            "at": row.created_at, "origin": None, "edited": False, "media": None,
+        }
+    mine = row.role == "assistant"
+    media = _media(row)
+    if media and not full:  # another chat: what kind of media it was, never the file, its description or script
+        media = {"kind": media["kind"], "url": None, "description": None}
     return {
-        "id": row.id, "msg_id": row.msg_id, "mine": row.role == "assistant",
-        "who": "Dom" if row.role == "assistant" else "You", "text": row.text, "at": row.created_at,
-        "origin": row.origin, "edited": row.is_edited, "media": _media(row),
+        "id": row.id, "msg_id": row.msg_id, "kind": "message", "mine": mine,
+        "who": "Dom" if mine else "You" if full else (row.sender_name or "Someone"),
+        "text": row.text if full else _line(row), "at": row.created_at,
+        "origin": row.origin, "edited": row.is_edited, "media": media,
     }
+
+
+async def _approved(app) -> list[dict]:
+    """The approved chats to pick from, the owner's DM first."""
+    rows = await app.store.list_approved_chats()
+    chats = [{
+        "id": int(row["chat_id"]), "title": _title(row, app.owner_id),
+        "scope": app.store.scope_for(int(row["chat_id"]), "group" if int(row["chat_id"]) < 0 else "private"),
+    } for row in rows]
+    owner = [chat for chat in chats if chat["id"] == app.owner_id] or [{"id": app.owner_id, "title": "Your DM", "scope": "owner_dm"}]
+    return owner + [chat for chat in chats if chat["id"] != app.owner_id]
+
+
+async def _chat(app, chat: int | None) -> dict:
+    """The chat asked for (the owner's DM when none is), which must be an approved one; 404 otherwise."""
+    if chat is None or chat == app.owner_id:
+        return {"id": app.owner_id, "title": "Your DM", "scope": "owner_dm"}
+    resolved = int(await app.store.resolve_chat_id(chat))
+    found = next((row for row in await _approved(app) if row["id"] == resolved), None)
+    if found is None:
+        raise HTTPException(404, "Unknown chat.")
+    return found
 
 
 @router.get("/api/talk")
 async def read_talk(
     request: Request,
+    chat: int | None = Query(None),
     after: int | None = Query(None, ge=0),
     before: int | None = Query(None, ge=1),
     trace: bool = False,
     trace_after: int | None = Query(None, ge=0),
 ) -> dict:
-    """The owner DM. No cursor: the newest page. `after`: what came since (the poll). `before`: an older page.
-    With `trace`, the trace parts beside them: from the oldest message shown, or after `trace_after`, the page's own
-    trace cursor, so a part written long after its messages still arrives."""
+    """The owner DM, or another approved chat with `chat`. No cursor: the newest page, with the chats to pick from.
+    `after`: what came since (the poll). `before`: an older page. With `trace`, the trace parts beside them: from the
+    oldest message shown, or after `trace_after`, the page's own trace cursor, so a part written long after its
+    messages still arrives."""
     app = owner_app(request)
-    owner = app.owner_id
+    shown = await _chat(app, chat)
+    chat_id, full = shown["id"], shown["scope"] == "owner_dm"
     has_more = False
     if after is not None:
-        rows = await app.store.get_chat_messages_after(owner, after)
+        rows = await app.store.get_chat_messages_after(chat_id, after, include_events=not full)
     else:
-        newest, cursor = await app.store.get_recent_chat_messages(owner, FIRST_PAGE, before_id=before)
+        newest, cursor = await app.store.get_recent_chat_messages(chat_id, FIRST_PAGE, before_id=before, include_events=not full)
         rows, has_more = list(reversed(newest)), cursor is not None
     data: dict = {
-        "messages": [_message(row) for row in rows],
+        "chat_id": chat_id,
+        "full": full,
+        "messages": [_message(row, full) for row in rows],
         "has_more": has_more,
-        "typing": app.dispatch.turn_running(owner),
+        "typing": app.dispatch.turn_running(chat_id),
         "traced": app.traces is not None,
     }
+    if after is None and before is None:
+        data["chats"] = await _approved(app)
     if trace and app.traces is not None:
         if trace_after is not None:
-            data["turns"] = await app.traces.store.summaries(owner, after_id=trace_after)
+            data["turns"] = await app.traces.store.summaries(chat_id, after_id=trace_after)
         else:
             since = datetime.fromisoformat(rows[0].created_at) - timedelta(minutes=5) if rows else (
                 datetime.now(timezone.utc) - timedelta(minutes=5)
             )
-            data["turns"] = await app.traces.store.summaries(owner, since)
+            data["turns"] = await app.traces.store.summaries(chat_id, since)
     return data
 
 
@@ -125,6 +180,35 @@ async def send(request: Request) -> dict:
         log.warning("could not send the owner's dashboard message (%s)", type(exc).__name__, exc_info=True)
         raise HTTPException(502, "Telegram didn't take the message. Try again in a moment.") from None
     return {"msg_id": msg_id}
+
+
+@router.post("/api/talk/note")
+async def add_note(request: Request) -> dict:
+    """The owner's note for Dom in another chat: an event in that chat's history, which only the main model reads,
+    framed as the owner's (inside the chat window, so it is context, never an instruction). Every credential the
+    instance holds is redacted first, as in traces. Nothing is sent to Telegram; the owner's DM log records it."""
+    app = owner_app(request)
+    body = await _input(request, Note)
+    shown = await _chat(app, body.chat_id)
+    if shown["scope"] == "owner_dm":
+        raise HTTPException(400, "In your DM, write to Dom directly.")
+    try:  # the traces' scrubber: every credential the instance holds, not only those config.toml names
+        text = " ".join((await asyncio.to_thread(redact_text, body.text, app.config)).split())
+    except Exception:
+        log.exception("could not redact the owner's note")
+        raise HTTPException(500, "Couldn't check the note for secrets. Try again.") from None
+    if not text:
+        raise HTTPException(400, "Write the note first.")
+    try:
+        row_id = await app.store.record_chat_event(shown["id"], NOTE_PREFIX + text)
+    except Exception as exc:
+        log.warning("could not add the owner's note to chat %s (%s)", shown["id"], type(exc).__name__, exc_info=True)
+        raise HTTPException(500, "Couldn't save the note. Try again.") from None
+    try:
+        await app.store.record_owner_event(f"{WHO} added a note for Dom in {shown['title']}")
+    except Exception:
+        log.exception("could not record the owner's note event")
+    return {"message": f"Dom will see that note on his next turn in {shown['title']}.", "id": row_id}
 
 
 def _traces(request: Request):

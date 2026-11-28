@@ -53,20 +53,17 @@
 {:else}
   <div class="mb-4 flex items-center gap-1.5">
     <h2 class="text-lg font-semibold">Services</h2>
+    <!-- One glyph: what services are, then any note that comes with them (the ZDR recommendation). -->
     <InfoGlyph label="About services">
-      Keys and addresses Dom uses outside the model roles. Secret values go to .env and are never shown here.
+      <span class="grid gap-2">
+        <span>Keys and addresses Dom uses outside the model roles. Secret values go to .env and are never shown here.</span>
+        {#each view.notices as notice (notice.id)}<span>{notice.text}</span>{/each}
+      </span>
     </InfoGlyph>
-    {#each view.notices as notice (notice.id)}
-      <InfoGlyph label={notice.id === "zdr" ? "Zero data retention" : "Note"}>{notice.text}</InfoGlyph>
-    {/each}
   </div>
   <div class="grid gap-4 lg:grid-cols-2">
     {#each view.services as service (service.id)}
-      <Card.Root class="py-5">
-        <Card.Content>
-          <ServiceCard {service} revision={view.revision} onsaved={saved} />
-        </Card.Content>
-      </Card.Root>
+      <ServiceCard {service} revision={view.revision} onsaved={saved} />
     {/each}
     <Card.Root class="py-5">
       <Card.Content><GoogleCard /></Card.Content>

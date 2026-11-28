@@ -11,7 +11,7 @@ from dom.google import GoogleError
 from dom.presence import parse_habits
 from dom.telegram import owner as owner_commands
 from test_usage import online, usage_rows
-from tghelpers import FRIEND, GROUP, OWNER, turn_requests
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, turn_requests
 
 PLAN = json.dumps({"no_response": False, "react": None, "bubbles": [{"text": "morning! here's your day"}]})
 NO_RESPONSE = '{"no_response": true}'
@@ -786,6 +786,7 @@ async def test_falling_asleep_mid_generation_defers_and_a_later_tick_sends_once(
     app.dispatch._compose_turn = type(app.dispatch)._compose_turn.__get__(app.dispatch)
     app.dispatch.now.advance(minutes=30)
     await app.dispatch.presence.go_online(OWNER, parse_habits(""))
+    await drain_dispatch(app.dispatch)  # work that waking up started is done, so the DM isn't busy when the tick looks
     await app.assistant.tick(app.dispatch.now())
     assert len(sent(app)) == 1 and await claim(app) == "sent"
     for _ in range(2):  # and never again
@@ -984,6 +985,44 @@ async def test_a_plan_waits_while_a_message_of_the_owners_is_still_unanswered(ma
     monkeypatch.setattr(app.store, "get_unread", one_unread)
     await app.assistant.tick(app.dispatch.now())
     assert sent(app) == [] and app.script.requests == []  # no claim spent, no model call
+    # The dashboard says it is waiting, and why, instead of showing yesterday's outcome or nothing.
+    held = await last(app)
+    assert held["state"] == "waiting" and held["day"] == "2026-01-01"
+    shown = (await app.assistant.view())["messages"][0]["last"]
+    assert shown["label"].startswith("Waiting:") and "unanswered" in shown["label"]
     monkeypatch.setattr(app.store, "get_unread", real)
     await app.assistant.tick(app.dispatch.now())
     assert len(sent(app)) == 1
+    assert (await last(app))["state"] == "sent"
+
+
+async def test_a_plan_held_on_an_occupied_dm_slot_says_dom_is_busy_not_that_a_message_is_unanswered(make_app):
+    """A turn in flight with nothing unread (a tool call, a reply being delivered) is not an unanswered message."""
+    app = await ready(make_app, PLAN)
+    await remind(app)
+    async with app.dispatch._turn_slot(app.owner_id):
+        await app.assistant.tick(app.dispatch.now())
+        assert sent(app) == [] and app.script.requests == []
+        held = await last(app)
+        shown = (await app.assistant.view())["messages"][0]["last"]
+    assert held["state"] == "occupied"
+    assert shown["label"].startswith("Waiting:") and "unanswered" not in shown["label"] and "busy" in shown["label"]
+    await app.assistant.tick(app.dispatch.now())
+    assert len(sent(app)) == 1 and (await last(app))["state"] == "sent"
+
+
+async def test_a_plan_held_on_unread_messages_until_its_window_ends_is_marked_late(make_app, monkeypatch):
+    app = await ready(make_app, PLAN)
+    await remind(app)
+    real = app.store.get_unread
+
+    async def one_unread(chat_id, *args, **kwargs):
+        found = await real(chat_id, *args, **kwargs)
+        return (1, *found[1:])
+
+    monkeypatch.setattr(app.store, "get_unread", one_unread)
+    await app.assistant.tick(app.dispatch.now())
+    assert (await last(app))["state"] == "waiting"
+    app.dispatch.now.advance(hours=3, minutes=5)
+    await app.assistant.tick(app.dispatch.now())
+    assert sent(app) == [] and (await last(app))["state"] == "late"

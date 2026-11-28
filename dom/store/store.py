@@ -39,6 +39,7 @@ log = logging.getLogger("dom.store")
 T = TypeVar("T")
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
+AUTO_SENT_SOURCE = "message_chat_auto"  # a proposal source: a message to another chat that went out without a card
 # (target PRAGMA user_version, file). 0001-0003 are the V2 migrations, unchanged so existing
 # databases keep working; each file sets its own version.
 MIGRATIONS: list[tuple[int, str]] = [
@@ -90,6 +91,13 @@ _CHAT_AUTH_COLUMNS = "chat_id, authorization_status, title, invited_by_handle, a
 # Visibility labels that mark owner-only rows ("admin_private" comes from V2 databases).
 _PRIVATE_SCOPES = (VISIBILITY_OWNER_PRIVATE, "admin_private")
 _PRIVATE_SCOPES_SQL = "(" + ", ".join(f"'{s}'" for s in _PRIVATE_SCOPES) + ")"
+
+
+def _roles(include_events: bool) -> str:
+    """The message roles a dashboard read shows: what people and Dom wrote, plus the chat's event notes if asked."""
+    return "('user', 'assistant', 'event')" if include_events else "('user', 'assistant')"
+
+
 _ADD_COLUMN_RE = re.compile(
     r"^\s*ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+(\w+)", re.IGNORECASE
 )
@@ -2077,7 +2085,7 @@ class Store:
         """Dom's latest sent reply in each approved chat, newest first, for the dashboard's Home."""
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
-                "SELECT m.chat_id, m.text, m.created_at FROM messages m "
+                "SELECT m.chat_id, m.text, m.created_at, m.role, m.media_json FROM messages m "
                 "JOIN chats c ON c.chat_id = m.chat_id AND c.authorization_status = 'approved' "
                 "WHERE m.id IN (SELECT MAX(id) FROM messages WHERE role = 'assistant' AND is_deleted = 0 "
                 "AND msg_id IS NOT NULL GROUP BY chat_id) ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
@@ -2092,18 +2100,18 @@ class Store:
         return await self._run(self._get_recent_chat_window, str(chat_id), limit, through_id, thread_id, filter_thread)
 
     async def get_recent_chat_messages(
-        self, chat_id: int | str, limit: int = 20, *, before_id: int | None = None,
+        self, chat_id: int | str, limit: int = 20, *, before_id: int | None = None, include_events: bool = False,
     ) -> tuple[list[StoredMessage], int | None]:
         """Visible user/assistant messages in a chat, newest first, with a cursor (the oldest returned row id)
-        when more older messages exist."""
-        return await self._run(self._get_recent_chat_messages, str(chat_id), limit, before_id)
+        when more older messages exist. `include_events` adds the chat's event notes (what Dom reads beside them)."""
+        return await self._run(self._get_recent_chat_messages, str(chat_id), limit, before_id, include_events)
 
     def _get_recent_chat_messages(
-        self, chat_id: str, limit: int, before_id: int | None,
+        self, chat_id: str, limit: int, before_id: int | None, include_events: bool = False,
     ) -> tuple[list[StoredMessage], int | None]:
         limit = max(1, min(limit, 100))
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
-        where = f"chat_id = ? AND is_deleted = 0 AND role IN ('user', 'assistant'){hide}"
+        where = f"chat_id = ? AND is_deleted = 0 AND role IN {_roles(include_events)}{hide}"
         args: list[Any] = [chat_id]
         if before_id is not None:
             where += " AND id < ?"
@@ -2118,17 +2126,20 @@ class Store:
         return page, next_before
 
     async def get_chat_messages_after(
-        self, chat_id: int | str, after_id: int, limit: int = 100,
+        self, chat_id: int | str, after_id: int, limit: int = 100, *, include_events: bool = False,
     ) -> list[StoredMessage]:
-        """Visible user/assistant messages newer than a row id, oldest first: the dashboard Talk page's poll."""
-        return await self._run(self._get_chat_messages_after, str(chat_id), after_id, limit)
+        """Visible user/assistant messages newer than a row id, oldest first: the dashboard Talk page's poll.
+        `include_events` adds the chat's event notes."""
+        return await self._run(self._get_chat_messages_after, str(chat_id), after_id, limit, include_events)
 
-    def _get_chat_messages_after(self, chat_id: str, after_id: int, limit: int) -> list[StoredMessage]:
+    def _get_chat_messages_after(
+        self, chat_id: str, after_id: int, limit: int, include_events: bool = False,
+    ) -> list[StoredMessage]:
         limit = max(1, min(limit, 200))
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         rows = self._conn.execute(
             f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND id > ? AND is_deleted = 0 "
-            f"AND role IN ('user', 'assistant'){hide} ORDER BY id LIMIT ?",
+            f"AND role IN {_roles(include_events)}{hide} ORDER BY id LIMIT ?",
             (chat_id, after_id, limit),
         ).fetchall()
         return [_row_to_message(r) for r in rows]
@@ -3057,7 +3068,10 @@ class Store:
             (day_start, day_start),
         ).fetchone()[0]
 
-    async def create_cross_chat_card(self, body: dict, at: str, day_start: str) -> None:
+    async def create_cross_chat_card(self, body: dict, at: str, day_start: str, *, auto_approved: bool = False) -> None:
+        """File a message for another chat with the owner. `auto_approved` files it already approved and queued, with
+        its own source so the Waiting page shows it went out without a card (the owner asked, and the checks were clean).
+        The history says "Queued": only the delivery worker's `sent` transition says it reached the chat."""
         def create() -> None:
             source, target = body["source_chat_id"], body["target_chat_id"]
             with self._tx() as conn:
@@ -3073,21 +3087,24 @@ class Store:
                     raise ValueError("There are already three messages waiting for the owner's OK.")
                 if self._cross_chat_send_count(day_start) >= 10:
                     raise ValueError("The daily limit for messages to other chats has been reached.")
+                status = "queued" if auto_approved else "awaiting_approval"
                 body["item_id"] = conn.execute(
                     "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, status, "
-                    "created_at, updated_at, status_history) VALUES ('message', ?, ?, ?, ?, 'awaiting_approval', ?, ?, "
-                    "json_array(json_object('status', 'awaiting_approval', 'at', ?))) RETURNING id",
-                    (source, target, body["text"], body["reason"], at, at, at),
+                    "created_at, updated_at, status_history) VALUES ('message', ?, ?, ?, ?, ?, ?, ?, "
+                    "json_array(json_object('status', ?, 'at', ?))) RETURNING id",
+                    (source, target, body["text"], body["reason"], status, at, at, status, at),
                 ).fetchone()[0]
                 kind_label = "video note" if body.get("video_note") else "voice note" if body.get("voice") else "message"
                 title = f'Send a {kind_label} to "{body["target_title"]}"'
                 proposal_id = conn.execute(
-                    "INSERT INTO proposals (kind, title, body_json, source, created_at) "
-                    "VALUES ('cross_chat', ?, ?, 'message_chat', ?) RETURNING id",
-                    (title, json.dumps(body), at),
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at, status, decided_at) "
+                    "VALUES ('cross_chat', ?, ?, ?, ?, ?, ?) RETURNING id",
+                    (title, json.dumps(body), AUTO_SENT_SOURCE if auto_approved else "message_chat", at,
+                     "approved" if auto_approved else "pending", at if auto_approved else None),
                 ).fetchone()[0]
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
-                event = f"Proposed #{proposal_id}: {title}"
+                # Auto-approved only means queued: the worker's own `sent` transition says when it was delivered.
+                event = f"Queued #{proposal_id} without a card: {title}" if auto_approved else f"Proposed #{proposal_id}: {title}"
                 self._insert_owner_event(conn, event, at)
             self._append_owner_event_transcript(event, at)
 
@@ -4616,13 +4633,15 @@ class Store:
         return await self._run(read)
 
     @staticmethod
-    def _held_booking_slots(conn: sqlite3.Connection, at: str) -> list[tuple[datetime, int]]:
+    def _held_booking_slots(conn: sqlite3.Connection, at: str, chat_id: int | None = None) -> list[tuple[datetime, int]]:
         """(start, minutes) of every slot not to be offered again: those in an open offer, and the one slot picked in an
         offer that is awaiting the owner, being booked or booked (a booked slot stays held until it is over, because
-        Google's free/busy can lag behind the event just made)."""
+        Google's free/busy can lag behind the event just made). With `chat_id`, only that chat's."""
         now, held = datetime.fromisoformat(at), []
         for slots, minutes, picked, state, expires_at in conn.execute(
-            "SELECT slots, minutes, picked, state, expires_at FROM booking_offers WHERE state IN ('offered', 'awaiting', 'booking', 'booked')",
+            "SELECT slots, minutes, picked, state, expires_at FROM booking_offers "
+            "WHERE state IN ('offered', 'awaiting', 'booking', 'booked') AND (? IS NULL OR chat_id = ?)",
+            (chat_id, chat_id),
         ).fetchall():
             if state == "offered":
                 starts = json.loads(slots) if datetime.fromisoformat(expires_at) > now else []
@@ -4634,15 +4653,22 @@ class Store:
                     held.append((start, minutes))
         return held
 
+    async def chat_booking_slots(self, chat_id: int, at: str) -> list[tuple[datetime, int]]:
+        """The meeting times Dom offered this chat that are still live: what a friend there may be told."""
+        return await self._run(lambda: self._held_booking_slots(self._conn, at, chat_id))
+
     async def booking_offers_in(self, state: str) -> list[dict[str, Any]]:
         def read() -> list[dict[str, Any]]:
             return [dict(row) for row in self._conn.execute("SELECT * FROM booking_offers WHERE state = ? ORDER BY id", (state,)).fetchall()]
 
         return await self._run(read)
 
-    async def move_booking_offer(self, offer_id: int, expect: str, state: str, at: str, **fields: Any) -> bool:
+    async def move_booking_offer(
+        self, offer_id: int, expect: str, state: str, at: str, *, unexpired_at: str | None = None, **fields: Any,
+    ) -> bool:
         """Change an offer's state only while it is in `expect` (the check and the write are one statement, so of two
-        picks at once exactly one wins). `fields` may set picked, email, event_id, friend and sender_id."""
+        picks at once exactly one wins), and with `unexpired_at` only while it is still open at that time. `fields` may
+        set picked, email, event_id, friend and sender_id."""
         if not set(fields) <= {"picked", "email", "event_id", "friend", "sender_id"}:
             raise ValueError("unknown booking field")
         columns = "".join(f", {name} = ?" for name in fields)
@@ -4651,8 +4677,9 @@ class Store:
         def update() -> bool:
             with self._tx() as conn:
                 return conn.execute(
-                    f"UPDATE booking_offers SET state = ?{columns}{', settled_at = ?' if settled else ''} WHERE id = ? AND state = ?",
-                    (state, *fields.values(), *([at] if settled else []), offer_id, expect),
+                    f"UPDATE booking_offers SET state = ?{columns}{', settled_at = ?' if settled else ''} WHERE id = ? AND state = ?"
+                    f"{' AND expires_at > ?' if unexpired_at else ''}",
+                    (state, *fields.values(), *([at] if settled else []), offer_id, expect, *([unexpired_at] if unexpired_at else [])),
                 ).rowcount == 1
 
         return await self._run(update)

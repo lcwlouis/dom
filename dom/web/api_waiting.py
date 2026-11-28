@@ -1,6 +1,6 @@
 """JSON API for the "Waiting for you" page: every pending proposal, chat approval and import, and the settled ones.
 
-Every read and decision lives in dom/web/shared.py: the same proposals store decides, a
+Approve all takes the ids on screen and approves only memory edits and facts. Every read and decision lives in dom/web/shared.py: the same proposals store decides, a
 stranger's chat is approved or ignored through dom.telegram.owner, an import is decided in batches, and a settled
 proposal is deleted only with its created-at stamp. Every POST sits in JSON_POSTS, so it needs the dashboard's auth, a
 same-origin Origin and a JSON body. Each write answers `{ok, message, ...fresh page data}`; the page filter
@@ -12,18 +12,18 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from dom.plugins.manifest import NETWORK_NOTICE
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
-from dom.proposals import soul_edit_lines
+from dom.proposals import APPROVE_ALL_KINDS, soul_edit_lines
 from dom.telegram import owner
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, _proposals, decide_import_batch, owner_app
 
 router = APIRouter()
 PREFIX = "/api/waiting"
-JSON_POSTS = {f"{PREFIX}/decide", f"{PREFIX}/chat", f"{PREFIX}/import", f"{PREFIX}/delete"}
+JSON_POSTS = {f"{PREFIX}/decide", f"{PREFIX}/approve-all", f"{PREFIX}/chat", f"{PREFIX}/import", f"{PREFIX}/delete"}
 ID = Field(gt=0, lt=2**63)
 KINDS = ("soul_edit", "skill", "plugin", "memory_fact", "memory_edit", "lan_address", "cross_chat", "chat_approval")
 
@@ -40,6 +40,17 @@ class Filtered(Strict):
 class Decide(Filtered):
     id: int = ID
     decision: Literal["approve", "reject"]
+
+
+class ApproveAll(Filtered):
+    ids: list[int] = Field(min_length=1, max_length=200)  # the proposals on screen; anything newer is left alone
+
+    @field_validator("ids")
+    @classmethod
+    def _ids(cls, ids: list[int]) -> list[int]:
+        if any(not 0 < item < 2**63 for item in ids):
+            raise ValueError("ids must be proposal ids")
+        return ids
 
 
 class ChatDecision(Filtered):
@@ -105,7 +116,8 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
     secret_requests = await app.secret_requests.pending_list() if not kind and not source else []
     return {
         "count": data["count"] + len(desktop_permissions) + len(secret_requests),
-        "kind": kind, "source": source, "kinds": list(KINDS), "sources": data["sources"],
+        "kind": kind, "source": source, "kinds": list(KINDS), "approve_all_kinds": list(APPROVE_ALL_KINDS),
+        "sources": data["sources"],
         "chats": data["pending_chats"], "cards": cards,
         "desktop_permissions": desktop_permissions,
         "secret_requests": secret_requests,
@@ -131,6 +143,21 @@ async def decide(request: Request) -> dict:
     update = await _input(request, Decide)
     message = await app.proposals.decide(update.id, update.decision == "approve")
     return {"ok": message in ("Approved", "Rejected"), "message": message, **await _view(app, update.kind, update.source)}
+
+
+@router.post(PREFIX + "/approve-all")
+async def approve_all(request: Request) -> dict:
+    """Approve the listed memory edits and facts (`approve_all_kinds`) in one request, oldest first. The answer lists
+    `approved` ids, `failed` ({id, message}: still pending) and `skipped` ({id, reason}); `ok` means none failed."""
+    app = owner_app(request)
+    update = await _input(request, ApproveAll)
+    result = await app.proposals.approve_batch(update.ids)
+    message = f"Approved {len(result['approved'])}."
+    if result["skipped"]:
+        message += f" {len(result['skipped'])} skipped."
+    if result["failed"]:
+        message += f" {len(result['failed'])} still pending: {result['failed'][0]['message']}"
+    return {"ok": not result["failed"], "message": message, **result, **await _view(app, update.kind, update.source)}
 
 
 @router.post(PREFIX + "/chat")

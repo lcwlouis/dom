@@ -22,6 +22,7 @@
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import { Badge } from "$lib/components/ui/badge";
   import { Button } from "$lib/components/ui/button";
+  import * as Card from "$lib/components/ui/card";
   import { Input } from "$lib/components/ui/input";
   import { Switch } from "$lib/components/ui/switch";
   import { toast } from "$lib/toast.svelte";
@@ -30,6 +31,10 @@
 
   // One service (E81): its state, a line of detail, its fields and Test. A secret field is write-only: the page
   // only knows whether it is set, sends a new value when one is typed, and empties the box after every save.
+  // Every top-level service is the same card: a header (state, name, its (i), state word and, when the service has
+  // one, the switch that turns it on), the fields, then one action bar at the bottom (Save, Test and the test's
+  // answer). Cards in a row are as tall as each other and their bars sit level. A desktop host is a smaller card
+  // inside its parent, with its own Save.
   let {
     service,
     revision,
@@ -105,13 +110,22 @@
   }
 
   const value = (name: string, saved: Value) => (name in drafts ? drafts[name] : saved);
+  // The switch that turns the whole service on sits in the header, beside its state, on every card that has one.
+  const toggle = $derived(nested ? undefined : service.fields.find((field) => field.kind === "bool" && field.name === "enabled"));
+  const fields = $derived(service.fields.filter((field) => field !== toggle));
+  const dirty = $derived(Object.keys(drafts).length > 0 || Object.keys(clearing).length > 0);
 </script>
 
-<section
-  aria-labelledby={`${id}-title`}
-  class={cn("flex flex-col gap-3", nested ? "rounded-xl border bg-raised/30 p-3.5" : "")}
->
-  <div class="flex flex-wrap items-start gap-x-3 gap-y-1">
+{#snippet boolField(field: Service["fields"][number], fid: string)}
+  <Switch
+    id={fid}
+    disabled={!field.editable || saving}
+    bind:checked={() => Boolean(value(field.name, field.value)), (checked) => (drafts[field.name] = checked)}
+  />
+{/snippet}
+
+{#snippet heading()}
+  <div class="flex min-w-0 items-start gap-x-3">
     <span class={cn("mt-0.5 inline-flex items-center gap-1.5", look.tone)} data-state={service.state}>
       <look.icon class="size-4" aria-hidden="true" />
       <span class="sr-only">{look.label}:</span>
@@ -129,7 +143,9 @@
       </p>
     </div>
   </div>
+{/snippet}
 
+{#snippet body()}
   {#if service.restart_required && !nested}
     <p class="text-sm text-coral">
       Saved, but Dom uses it only after a restart.
@@ -141,11 +157,15 @@
   {/if}
 
   {#if service.permissions.length}
-    <ul class="grid gap-1 text-sm">
-      {#each service.permissions as permission (permission.id)}
-        <li><span class="font-medium">{permission.label}:</span> <span class="text-muted-foreground">{permission.detail}</span></li>
-      {/each}
-    </ul>
+    <!-- What it may do is reference, not setup: folded, so the cards keep one shape. -->
+    <details class="group rounded-lg border bg-raised/30 px-3 py-2 text-sm">
+      <summary class="cursor-pointer font-medium marker:text-muted-foreground">What {service.label} may do</summary>
+      <ul class="mt-2 grid gap-1">
+        {#each service.permissions as permission (permission.id)}
+          <li><span class="font-medium">{permission.label}:</span> <span class="text-muted-foreground">{permission.detail}</span></li>
+        {/each}
+      </ul>
+    </details>
   {/if}
 
   {#if service.links.length}
@@ -156,9 +176,9 @@
     </ul>
   {/if}
 
-  {#if service.fields.length}
-    <form onsubmit={save} class="grid gap-3">
-      {#each service.fields as field (field.name)}
+  {#if fields.length}
+    <form id={`${id}-form`} onsubmit={save} class="grid gap-3">
+      {#each fields as field (field.name)}
         {@const fid = `${id}-${field.name}`}
         {#if field.kind === "bool"}
           <div class="flex items-center justify-between gap-3">
@@ -166,11 +186,7 @@
               <label for={fid} class="text-sm">{field.label}</label>
               {#if field.help}<InfoGlyph label={`About ${field.label}`}>{field.help}</InfoGlyph>{/if}
             </span>
-            <Switch
-              id={fid}
-              disabled={!field.editable || saving}
-              bind:checked={() => Boolean(value(field.name, field.value)), (checked) => (drafts[field.name] = checked)}
-            />
+            {@render boolField(field, fid)}
           </div>
         {:else}
           <div class="grid gap-1.5">
@@ -228,28 +244,33 @@
         {/if}
       {/each}
       {#if invalid}<p role="alert" class="text-sm text-coral">Enter a whole number in the allowed range.</p>{/if}
-      <div class="flex flex-wrap items-center gap-2">
-        <Button type="submit" size="sm" disabled={saving || invalid || Object.keys(changes).length === 0}>
-          {#if saving}<LoaderCircle class="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…{:else}Save <span class="sr-only">{service.label}</span>{/if}
-        </Button>
-        {#if Object.keys(drafts).length || Object.keys(clearing).length}
-          <Button type="button" variant="ghost" size="sm" onclick={reset} disabled={saving}>Undo changes</Button>
-        {/if}
-        {#if service.can_test}
-          <Button type="button" variant="ghost" size="sm" onclick={test} disabled={testing}>
-            <Activity data-icon="inline-start" aria-hidden="true" /> Test <span class="sr-only">{service.label}</span>
-          </Button>
-        {/if}
-      </div>
     </form>
-  {:else if service.can_test}
-    <div>
-      <Button type="button" variant="ghost" size="sm" onclick={test} disabled={testing}>
-        <Activity data-icon="inline-start" aria-hidden="true" /> Test <span class="sr-only">{service.label}</span>
-      </Button>
-    </div>
+  {:else if toggle}
+    <!-- The switch alone: a form for Save to submit, with nothing else in it. -->
+    <form id={`${id}-form`} onsubmit={save} class="hidden"></form>
   {/if}
-  <p class="min-h-5 text-sm empty:min-h-0" aria-live="polite">
+{/snippet}
+
+{#snippet actions()}
+  {#if service.fields.length}
+    <Button type="submit" form={`${id}-form`} size="sm" disabled={saving || invalid || Object.keys(changes).length === 0}>
+      {#if saving}<LoaderCircle class="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…{:else}Save <span class="sr-only">{service.label}</span>{/if}
+    </Button>
+    {#if dirty}
+      <Button type="button" variant="ghost" size="sm" onclick={reset} disabled={saving}>Undo changes</Button>
+    {/if}
+  {/if}
+  {#if service.can_test}
+    <Button type="button" variant="ghost" size="sm" onclick={test} disabled={testing}>
+      <Activity data-icon="inline-start" aria-hidden="true" /> Test <span class="sr-only">{service.label}</span>
+    </Button>
+  {/if}
+  {#if !service.fields.length && !service.can_test}
+    <p class="text-sm text-muted-foreground">{service.children.length ? "Each host saves on its own." : "Nothing to save here yet."}</p>
+  {/if}
+  <!-- The test's result. Empty, it is only out of sight (sr-only), never display:none, so it is in the accessibility tree
+       before "Testing…" arrives and a screen reader announces it. -->
+  <p class="min-w-0 basis-full text-sm empty:sr-only sm:basis-auto" aria-live="polite">
     {#if testing}
       <span class="text-muted-foreground">Testing…</span>
     {:else if result?.ok}
@@ -258,8 +279,31 @@
       <span class="text-coral">{result.detail}</span>
     {/if}
   </p>
+{/snippet}
 
-  {#each service.children as child (child.id)}
-    <Self service={child} {revision} {onsaved} nested />
-  {/each}
-</section>
+{#if nested}
+  <section aria-labelledby={`${id}-title`} class="flex flex-col gap-3 rounded-xl border bg-raised/30 p-3.5">
+    {@render heading()}
+    {@render body()}
+    <div class="flex flex-wrap items-center gap-2">{@render actions()}</div>
+  </section>
+{:else}
+  <Card.Root role="region" aria-labelledby={`${id}-title`} class="h-full" data-service-card>
+    <Card.Header data-service-head>
+      {@render heading()}
+      {#if toggle}
+        <Card.Action class="flex items-center gap-2">
+          <label for={`${id}-${toggle.name}`} class="sr-only">{toggle.label}</label>
+          {@render boolField(toggle, `${id}-${toggle.name}`)}
+        </Card.Action>
+      {/if}
+    </Card.Header>
+    <Card.Content class="flex flex-1 flex-col gap-3">
+      {@render body()}
+      {#each service.children as child (child.id)}
+        <Self service={child} {revision} {onsaved} nested />
+      {/each}
+    </Card.Content>
+    <Card.Footer class="mt-auto flex-wrap gap-2" data-service-actions>{@render actions()}</Card.Footer>
+  </Card.Root>
+{/if}

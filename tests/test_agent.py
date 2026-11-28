@@ -699,6 +699,13 @@ async def test_a_media_promise_is_recorded_in_the_turn_log(env):
     "I'll add it to your calendar", "i'm gonna set a reminder", "on it", "ok on it!", "doing it now",
     "Let me search for that", "i will schedule it", "imma put it in", "i’ll book it now",
     "hmm. i'll delete the old one and redo it",
+    # Seen live (paraphrased): promises that a tool call keeps.
+    "i'll set the reminders", "on it \u2014 desktop's waking up, opening the page in the background", "on it \u2014 fresh run queued.",
+    "let me check with her and get back to u", "ok. say less, i'll add it now", "i'll delete the second one",
+    # "the second" as a noun is not a condition; a first promise that waits on someone never hides an independent later one.
+    "I'll add the second you sent now", "i'll update the second one i mean",
+    "I'll ask Mia and I'll check the calendar now", "i'll ask her tomorrow and i'll add it to the calendar now",
+    "if she says yes i'll book it, and i'll check the calendar now",
 ])
 def test_a_promise_to_act_now_is_found(text):
     from dom.actions import promised_action
@@ -713,6 +720,13 @@ def test_a_promise_to_act_now_is_found(text):
     'he said "i\'ll add it"', "she told me she'll book it", "“let me check” is what he wrote",
     "i can add it if you like", "i added it", "i'll try to be better", "once i'm home i'll set it up",
     "i'll find out on monday", "i'll write to you in the morning",
+    # Seen live (paraphrased): an offer that waits for the reader's word, and a step that waits for another to finish.
+    "i'm about to head off tho, so say the word and i'll fire the last run before i go, then we rest",
+    "the moment that task finishes, i'll fire the featured one off",
+    "just say go and i'll set it up", "lmk and i'll book it", "tell me which one and i'll add it",
+    "ping me and i'll check", "ask and i'll look it up", "as soon as it lands i'll add it",
+    "the second it's done i'll update the note", "the second i'm home i'll add it", "i'll add it the second it's done",
+    "mia said she'd come, so say the word and i'll book it", "say the word and i'll check, then i'll add it",
 ])
 def test_a_deferral_a_question_a_negation_or_reported_words_is_not_a_promise_to_act(text):
     from dom.actions import promised_action

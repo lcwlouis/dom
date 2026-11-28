@@ -21,13 +21,17 @@ import logging
 import re
 import secrets
 from dataclasses import dataclass
+from functools import partial
 from datetime import date, datetime, time as dtime, timedelta, timezone
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from dom.actions import Actions, Bubble
 from dom.desktop.tools import untrusted
 from dom.google import FOREGROUND_SECONDS, GoogleError, GoogleNotFound, Ticket, allows
+from dom.google_contacts import contact_email
+from dom.guard import OFFERED_TIME
 from dom.google_tools import (
     BUSY_PAGES, PAGE_SIZE, TIMES_ONLY, Card, _ADDRESS, _as_dt, _create_calendar, _events, _events_url, _google_time, _merge_busy,
     _own_calendar, _zone, insert_event, parse_when,
@@ -248,6 +252,17 @@ def _when(start: datetime, minutes: int, zone: ZoneInfo, *, tz: bool = True) -> 
     return f"{local.strftime('%a %d %b %H:%M')}-{end.strftime('%H:%M')}" + (f" ({zone.key})" if tz else "")
 
 
+def mask_offered(text: str, slots: list[tuple[datetime, int]], zone: ZoneInfo) -> str:
+    """`text` with the slot strings `_when` rendered for the given (start, minutes) offers replaced by one placeholder.
+    The leak check scores the result, so a time the booking tool handed Dom to offer is not mistaken for a leaked fact.
+    Only that exact text is masked (with and without the zone): the same day or hour in any other wording is not what
+    booking produced, so it is still scored."""
+    for start, minutes in slots:
+        for tz in (True, False):
+            text = text.replace(_when(start, minutes, zone, tz=tz), OFFERED_TIME)
+    return text
+
+
 # ---- the booking flow ------------------------------------------------------------------------------------------------
 
 
@@ -257,6 +272,13 @@ class Booking:
 
     def now(self) -> datetime:
         return self.app.dispatch.now()
+
+    async def mask_offers(self, chat_id: int, text: str) -> str:
+        """`text` for the leak check: the times of this chat's live offers and bookings become a placeholder. The origin
+        is the offer table itself, written only by `offer` from the owner's windows and a free calendar. Only the slot
+        text `offer` rendered is masked."""
+        slots = await self.app.store.chat_booking_slots(chat_id, self.now().isoformat())
+        return mask_offered(text, slots, _zone(self.app)) if slots else text
 
     async def rules(self) -> Rules:
         raw = await self.app.store.kv_get(KEY)
@@ -420,7 +442,7 @@ class Booking:
         return shorten(" ".join(name.split()), 60) or "a friend"
 
     async def _pick(self, args: dict, ctx: TurnCtx) -> str:
-        g, zone, store, now = self.app.google, _zone(self.app), self.app.store, self.now()
+        zone, store, now = _zone(self.app), self.app.store, self.now()
         offer = await store.get_booking_offer(args["offer"]) if type(args.get("offer")) is int else None
         # Another chat's offer is not found at all: an offer id says nothing outside the chat that holds it.
         if offer is None or offer["chat_id"] != ctx.chat_id or offer["state"] != "offered" or datetime.fromisoformat(offer["expires_at"]) <= now:
@@ -436,23 +458,61 @@ class Booking:
         email = str(args.get("email") or "").strip()
         if email and not _ADDRESS.fullmatch(email):
             return "error: that email address does not look right. Ask the friend for it again, or leave it out."
-        invite = email if rules.invite_friends and email else ""
         if (calendar := await self._calendar()) is None:
             return UNAVAILABLE
         perms = self.app.desktop_permissions
-        if await perms.resolve("booking_confirm") == "never":
+        policy = await perms.resolve("booking_confirm")
+        if policy == "never":  # nothing is looked up or asked: the friend is simply told it does not work
             await store.move_booking_offer(offer["id"], "offered", "declined", now.isoformat())
             return SAY.format(line=FRIEND_DECLINED)
         friend = await self._name(ctx.chat_id, ctx.sender_id)
         context = shorten(" ".join(str(args.get("context") or offer["context"]).split()), 150)
+        invite = email if rules.invite_friends and email else ""
+        from_contacts = rules.invite_friends and not email  # the friend gave none: Contacts may hold one
+        # An offer past its time cannot be claimed, even if it ran out while the checks above were made.
         if not await store.move_booking_offer(
-            offer["id"], "offered", "awaiting", now.isoformat(), picked=start.isoformat(), email=invite, friend=friend, sender_id=ctx.sender_id,
+            offer["id"], "offered", "awaiting", now.isoformat(), picked=start.isoformat(), email=invite, friend=friend,
+            sender_id=ctx.sender_id, unexpired_at=self.now().isoformat(),
         ):
-            return "That offer is already being checked. Tell the friend you are still checking."
+            return "That offer is not open any more, or it is already being checked. Offer times again if the friend still wants to meet."
+
+        async def ask(inline: bool) -> str:
+            """Ask the owner (or book at once under Allow). `inline` is whether the friend's turn waits for the answer;
+            when it does not, whatever settles the offer here tells the friend itself."""
+            try:
+                return await self._ask(offer, ctx, calendar, friend, context, start, invite, from_contacts, inline)
+            except BaseException:  # nothing ran: the offer is open again, never left awaiting a card that was not sent
+                await store.move_booking_offer(offer["id"], "awaiting", "offered", self.now().isoformat())
+                raise
+
+        asked = "Asked the owner. Tell the friend, in a line, that you will check and get back to them. Say nothing else about it."
+        if from_contacts:
+            # Contacts is looked up after the reply, not before it. Whatever the lookup finds, nothing is said to the
+            # friend by this turn: the card, or the booking under Allow when nothing was found, tells them later.
+            self.app.dispatch._spawn(self._ask_later(partial(ask, False), friend))
+            return asked
+        result = await ask(True)
+        return asked if result.startswith("Asked the owner") else result
+
+    async def _ask(
+        self, offer: dict[str, Any], ctx: TurnCtx, calendar: dict[str, str], friend: str, context: str, start: datetime,
+        invite: str, from_contacts: bool, inline: bool,
+    ) -> str:
+        g, store, zone, perms, minutes = self.app.google, self.app.store, _zone(self.app), self.app.desktop_permissions, offer["minutes"]
+        known = from_contacts and await self._contact_email(ctx)
+        if known:
+            invite = known
+            await store.move_booking_offer(offer["id"], "awaiting", "awaiting", self.now().isoformat(), email=invite)
+        # Time passed while Contacts was read: ask the owner only about a pick that can still be booked.
+        current = await store.get_booking_offer(offer["id"])
+        if current is None or current["state"] != "awaiting" or start <= self.now() or not in_window(await self.rules(), start, minutes, zone):
+            if await store.move_booking_offer(offer["id"], "awaiting", "declined", self.now().isoformat()) and not inline:
+                await self._tell(ctx.chat_id, FRIEND_DECLINED)
+            return SAY.format(line=FRIEND_DECLINED)
         where = f"group “{await self._title(ctx.chat_id)}”" if ctx.scope == "group" else "their DM"
         card = Card([
             f"Book {minutes} min with: “{friend}”", f"In: {where}", f"When: {_when(start, minutes, zone)}", f"On: {calendar['name']}",
-            f"Invite: {invite} (Google emails them)" if invite else "Invite: nobody, it goes on your calendar only",
+            f"Invite: {invite} ({'from your contacts, matched by the friend’s name only; ' if known else ''}Google emails them)" if invite else "Invite: nobody, it goes on your calendar only",
             *([f"About: “{context}”"] if context else []),
         ], headline=f"Book {minutes} min with “{friend}”")
         ticket = await g.ticket("calendar_write")
@@ -465,28 +525,41 @@ class Booking:
             if background:  # the owner tapped later: Dom tells the friend himself, and the owner's history gets the outcome
                 await self._tell(ctx.chat_id, said)
                 return owner_text
-            # Policy Allow, inside the friend's turn: the reply tells the friend, so the model is given the line to say.
             await store.record_owner_event(f"Booking for {untrusted(friend, limit=80)}: {owner_text}"[:600])
+            if not inline:  # Allow, but no turn waits for the reply (the policy changed, or Contacts was read first)
+                await self._tell(ctx.chat_id, said)
+                return owner_text
+            # Policy Allow, inside the friend's turn: the reply tells the friend, so the model is given the line to say.
             return SAY.format(line=said)
 
         async def declined() -> None:
             if await store.move_booking_offer(offer["id"], "awaiting", "declined", self.now().isoformat()):
                 await self._tell(ctx.chat_id, FRIEND_DECLINED)
 
-        try:
-            result = await perms.run_governed(
-                "booking_confirm", detail=card.detail(), lines=card.telegram(), dashboard_only=not card.fits(),
-                perform=run, guard=lambda: g.permits(ticket), tag=calendar["id"], declined=declined,
-            )
-        except BaseException:
-            await store.move_booking_offer(offer["id"], "awaiting", "offered", now.isoformat())
-            raise
+        result = await perms.run_governed(
+            "booking_confirm", detail=card.detail(), lines=card.telegram(), dashboard_only=not card.fits(),
+            perform=run, guard=lambda: g.permits(ticket), tag=calendar["id"], declined=declined,
+            always_ask=bool(known),  # a name match is not proof of the person: an address from Contacts is always the owner's call
+        )
         if result.startswith("error"):  # nothing was asked and nothing ran: the offer stays open
-            await store.move_booking_offer(offer["id"], "awaiting", "offered", now.isoformat())
+            await store.move_booking_offer(offer["id"], "awaiting", "offered", self.now().isoformat())
             return UNAVAILABLE
-        if result.startswith("Asked the owner"):
-            return "Asked the owner. Tell the friend, in a line, that you will check and get back to them. Say nothing else about it."
         return result
+
+    async def _ask_later(self, ask: Callable[[], Awaitable[str]], friend: str) -> None:
+        try:
+            result = await ask()
+        except Exception:
+            log.exception("booking: the approval card could not be sent")
+            result = UNAVAILABLE
+        if result == UNAVAILABLE:  # the friend was told Dom will check: the owner's history says why nothing came
+            await self.app.store.record_owner_event(f"Booking for {untrusted(friend, limit=80)}: I could not send you the approval card, so the time is not booked.")
+
+    async def _contact_email(self, ctx: TurnCtx) -> str | None:
+        """The one email the owner's Contacts hold for the person who is asking, or None. Only the sender's own name is
+        searched (never a chat title), and `contact_email` refuses a match that is not a single person."""
+        name = await self.app.store.latest_sender_name(ctx.chat_id, ctx.sender_id) if ctx.sender_id is not None else ""
+        return await contact_email(self.app.google, name) if name else None
 
     async def _title(self, chat_id: int) -> str:
         return shorten(" ".join(str((await self.app.store.get_chat_auth_status(str(chat_id))).get("title") or "").split()), 60) or str(chat_id)

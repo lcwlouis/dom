@@ -212,7 +212,13 @@ PREVIEW_AVATAR_MODELS = {"data": [
 ]}
 
 
-SOUL = """# Dom
+SOUL = """---
+name: Dom
+traits:
+  humor: 0.6
+  warmth: 0.7
+---
+# Dom
 
 Dom likes quiet evenings.
 

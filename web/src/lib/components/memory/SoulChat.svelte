@@ -9,6 +9,7 @@
   };
   export type SoulFile = "SOUL.md" | "WORLD.md";
   const PATHS: Record<SoulFile, string> = { "SOUL.md": "SOUL.md", "WORLD.md": "memory/WORLD.md" };
+  const FILES: SoulFile[] = ["SOUL.md", "WORLD.md"];
 
   // Outlives the panel, like the transcript: closing and reopening while Dom is thinking must not allow a second send.
   export const soulRequest = $state({ thinking: false });
@@ -27,6 +28,7 @@
   import StatusNote from "$lib/components/StatusNote.svelte";
   import { Button } from "$lib/components/ui/button";
   import { Label } from "$lib/components/ui/label";
+  import * as Tabs from "$lib/components/ui/tabs";
   import { toast } from "$lib/toast.svelte";
   import { cn } from "$lib/utils";
 
@@ -57,7 +59,6 @@
   let shown = $state<SoulFile>(file); // the file beside the conversation; a proposal to the other one switches to it
   let files = $state<Partial<Record<SoulFile, MemoryFile>>>({});
   let fileError = $state("");
-  const soul = $derived(files[shown] ?? null);
   const soulError = $derived(fileError);
   let log = $state<HTMLOListElement | null>(null);
 
@@ -162,16 +163,33 @@
   }
 </script>
 
-{#snippet switcher(name: string)}
-  <!-- Which file shows: both are part of the conversation. -->
-  <div role="radiogroup" aria-label="File shown" class="inline-flex rounded-lg bg-raised p-0.5">
-    {#each ["SOUL.md", "WORLD.md"] as const as which (which)}
-      <label class={cn("cursor-pointer rounded-md px-2.5 py-1 font-mono text-xs font-semibold text-muted-foreground transition-colors has-checked:bg-surface has-checked:text-foreground has-checked:shadow-sm has-focus-visible:ring-3 has-focus-visible:ring-ring/50")}>
-        <input type="radio" class="sr-only" {name} value={which} checked={shown === which} onchange={() => show(which)} />
-        {which}
-      </label>
+{#snippet files_(scroll: string)}
+  <!-- Which file shows beside the conversation, as tabs: both are part of it, and a proposal to one opens its tab. -->
+  <Tabs.Root value={shown} onValueChange={(value) => show(value as SoulFile)} class="gap-0">
+    <div class="flex items-end justify-between gap-2 border-b px-4 lg:px-5">
+      <Tabs.List variant="line" aria-label="File shown" class="h-auto! gap-5">
+        {#each FILES as which (which)}
+          <Tabs.Trigger value={which} class="flex-none px-0 py-2.5 font-mono text-xs data-active:text-signal-strong">{which}</Tabs.Trigger>
+        {/each}
+      </Tabs.List>
+      <span class="pb-2.5 text-xs text-muted-foreground">As it is now</span>
+    </div>
+    {#each FILES as which (which)}
+      {@const content = files[which]}
+      <Tabs.Content value={which} class={cn("px-4 py-4 lg:px-5", scroll)}>
+        {#if content}
+          <Markdown file text={content.content} class="text-sm" />
+        {:else if soulError}
+          <StatusNote tone="error" title={`Couldn't load ${which}`} detail={soulError}>
+            <Button variant="secondary" onclick={() => loadSoul(which)}>Retry</Button>
+          </StatusNote>
+        {:else}
+          <p class="sr-only" role="status">Loading {which}…</p>
+          <div class="h-40 animate-pulse rounded-lg bg-raised" aria-hidden="true"></div>
+        {/if}
+      </Tabs.Content>
     {/each}
-  </div>
+  </Tabs.Root>
 {/snippet}
 
 <section aria-labelledby="soul-title" class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,25rem)]">
@@ -190,12 +208,9 @@
     </header>
 
     <!-- On a phone the files fold above the conversation; on a desktop they sit beside it. -->
-    <details class="group border-b px-4 py-3 lg:hidden">
-      <summary class="cursor-pointer text-sm font-medium">{shown} as it is now</summary>
-      <div class="mt-3">{@render switcher("soul-file-phone")}</div>
-      <div class="mt-3 max-h-80 overflow-y-auto">
-        {#if soul}<Markdown text={soul.content} class="text-sm" />{:else if soulError}<p class="text-sm text-coral">{soulError}</p>{:else}<p class="text-sm text-muted-foreground">Loading {shown}…</p>{/if}
-      </div>
+    <details class="group border-b lg:hidden">
+      <summary class="cursor-pointer px-4 py-3 text-sm font-medium">{shown} as it is now</summary>
+      {@render files_("max-h-80 overflow-y-auto")}
     </details>
 
     <ol bind:this={log} aria-label="Conversation" class="grid min-h-48 content-start gap-4 px-4 py-5 sm:px-5 lg:max-h-[34rem] lg:overflow-y-auto">
@@ -273,23 +288,7 @@
     </form>
   </div>
 
-  <aside aria-labelledby="soul-preview-title" class="hidden rounded-xl border bg-surface lg:sticky lg:top-4 lg:block">
-    <header class="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3">
-      <h3 id="soul-preview-title" class="sr-only">{shown} as it is now</h3>
-      {@render switcher("soul-file")}
-      <span class="text-xs text-muted-foreground">As it is now</span>
-    </header>
-    <div class="max-h-[38rem] overflow-y-auto px-5 py-4">
-      {#if soul}
-        <Markdown text={soul.content} class="text-sm" />
-      {:else if soulError}
-        <StatusNote tone="error" title={`Couldn't load ${shown}`} detail={soulError}>
-          <Button variant="secondary" onclick={() => loadSoul()}>Retry</Button>
-        </StatusNote>
-      {:else}
-        <p class="sr-only" role="status">Loading {shown}…</p>
-        <div class="h-64 animate-pulse rounded-lg bg-raised" aria-hidden="true"></div>
-      {/if}
-    </div>
+  <aside aria-label={`${shown} as it is now`} class="hidden overflow-hidden rounded-xl border bg-surface lg:sticky lg:top-4 lg:block">
+    {@render files_("max-h-[38rem] overflow-y-auto")}
   </aside>
 </section>

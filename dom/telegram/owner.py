@@ -71,6 +71,7 @@ OWNER_COMMANDS = [
     BotCommand(command="ownwork", description="List, cancel and delete self-directed tasks"),
     BotCommand(command="assistant", description="Assistant mode: /assistant on, off or status"),
     BotCommand(command="stickers", description="Add or remove a sticker set"),
+    BotCommand(command="relay", description="Send a group your own words: /relay <chat> <text> (needs the setting)"),
     BotCommand(command="import", description="Bring memories from another assistant"),
     BotCommand(command="export", description="Get a zip of everything Dom remembers"),
     BotCommand(command="update", description="Check for and install a new release"),
