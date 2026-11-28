@@ -3,16 +3,19 @@
   import ImagePlus from "@lucide/svelte/icons/image-plus";
   import Paperclip from "@lucide/svelte/icons/paperclip";
   import Monitor from "@lucide/svelte/icons/monitor";
+  import NotebookPen from "@lucide/svelte/icons/notebook-pen";
   import PanelRight from "@lucide/svelte/icons/panel-right";
   import SendIcon from "@lucide/svelte/icons/send";
   import X from "@lucide/svelte/icons/x";
   import { onMount, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
-  import { getJSON, send, type HomeData, type TalkData, type TalkMessage, type TraceSummary } from "$lib/api";
+  import { getJSON, send, type HomeData, type TalkChat, type TalkData, type TalkMessage, type TraceSummary } from "$lib/api";
   import { ACTIVITY_LABELS } from "$lib/components/Orbit.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
+  import AppPicker from "$lib/components/kit/AppPicker.svelte";
   import IconButton from "$lib/components/kit/IconButton.svelte";
+  import PinnedWorkspace, { pinScroll } from "$lib/components/kit/PinnedWorkspace.svelte";
   import MessageBubble from "$lib/components/MessageBubble.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import TraceLoader from "$lib/components/trace/TraceLoader.svelte";
@@ -20,17 +23,27 @@
   import { Label } from "$lib/components/ui/label";
   import * as Sheet from "$lib/components/ui/sheet";
   import { Switch } from "$lib/components/ui/switch";
+  import { toast } from "$lib/toast.svelte";
   import { cn } from "$lib/utils";
 
   // The owner DM, written to from the dashboard (dom/talk.py): the same conversation as Telegram. The page polls
   // /api/talk with a cursor, every second while Dom is composing and every few seconds otherwise, and not at all
   // while the tab is hidden. The Trace switch lays each turn's full audit (dom/tracer.py) between the messages.
+  // The Chat picker opens any other approved chat the way the Chats page shows it (one line per message, with who
+  // wrote it, and the chat's event notes), with its traces; there the composer adds a note to that chat's context,
+  // which Dom reads on his next turn there and nobody in the chat sees (POST /api/talk/note).
   const FAST_MS = 1000;
   const SLOW_MS = 4000;
   const PANEL_MS = 15_000;
 
   const params = new URLSearchParams(location.search);
   let tracing = $state(params.get("trace") === "1");
+  // The chat shown: null is the owner's DM.
+  let chatId = $state<number | null>(params.get("chat") && /^-?\d+$/.test(params.get("chat")!) ? Number(params.get("chat")) : null);
+  let chats = $state<TalkChat[]>([]);
+  let full = $state(true); // the owner's DM: in full, with the message composer
+
+  const chatParam = () => (chatId === null ? "" : `chat=${chatId}&`);
   let openTurn = $state<number | null>(params.get("turn") ? Number(params.get("turn")) : null);
 
   let messages = $state<TalkMessage[]>([]);
@@ -39,6 +52,13 @@
   let typing = $state(false);
   let traced = $state(true);
   let loaded = $state(false);
+  // The chat the page holds now (chatId's value when it loaded; undefined before the first load). While another chat
+  // loads, both composers are off, and each writes only to the chat it was loaded for.
+  let loadedFor = $state<number | null | undefined>(undefined);
+  const ready = $derived(loaded && loadedFor === chatId);
+  // Named after the chat the page holds, like `full`: while another loads, the composer still says where it writes.
+  const held = $derived(chats.find((chat) => chat.id === loadedFor) ?? (loadedFor === null ? chats[0] : undefined));
+  const title = $derived(full ? "Dom" : (held?.title ?? "this chat"));
   let failed = $state("");
   let home = $state<HomeData | null>(null);
   let panelOpen = $state(false);
@@ -90,9 +110,15 @@
     scroller?.scrollTo({ top: scroller.scrollHeight });
   }
 
+  let opening = true; // the first load, which on a wide screen scrolls to the conversation
   async function load() {
+    const asked = chatId;
     try {
-      const data = await getJSON<TalkData>(`/api/talk${tracing ? "?trace=1" : ""}`, abort.signal);
+      const data = await getJSON<TalkData>(`/api/talk?${chatParam()}${tracing ? "trace=1" : ""}`, abort.signal);
+      if (asked !== chatId) return; // another chat was picked while this one loaded
+      if (data.chats) chats = data.chats;
+      full = data.full;
+      loadedFor = asked;
       messages = [];
       merge(data.messages);
       turns = new Map();
@@ -103,6 +129,10 @@
       settleUntil = Date.now() + 5000;
       await toBottom(true);
       if (openTurn !== null) document.getElementById(`turn-${openTurn}`)?.scrollIntoView({ block: "start" });
+      // A wide screen opens on the conversation: the header scrolled just out of view, the card filling the screen
+      // with its composer in reach. Scrolling up brings the header back (PinnedWorkspace).
+      if (opening && wide.current && openTurn === null) window.scrollTo({ top: document.documentElement.scrollHeight });
+      opening = false;
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
     }
@@ -110,9 +140,11 @@
 
   async function poll() {
     if (disposed || !loaded || document.visibilityState !== "visible") return;
+    const asked = chatId;
     try {
       const stick = nearBottom();
-      const data = await getJSON<TalkData>(`/api/talk?after=${lastId()}${tracing ? `&trace=1&trace_after=${lastTrace()}` : ""}`, abort.signal);
+      const data = await getJSON<TalkData>(`/api/talk?${chatParam()}after=${lastId()}${tracing ? `&trace=1&trace_after=${lastTrace()}` : ""}`, abort.signal);
+      if (asked !== chatId) return;
       const added = merge(data.messages);
       mergeTurns(data.turns);
       typing = data.typing;
@@ -126,7 +158,9 @@
     const first = messages[0]?.id;
     if (!first) return;
     const height = scroller?.scrollHeight ?? 0;
-    const data = await getJSON<TalkData>(`/api/talk?before=${first}${tracing ? "&trace=1" : ""}`, abort.signal);
+    const asked = chatId;
+    const data = await getJSON<TalkData>(`/api/talk?${chatParam()}before=${first}${tracing ? "&trace=1" : ""}`, abort.signal);
+    if (asked !== chatId) return;
     merge(data.messages, true);
     mergeTurns(data.turns);
     hasMore = data.has_more;
@@ -163,6 +197,47 @@
     };
   });
 
+  /** Open another chat (or the DM again): its messages, its traces, and its own composer. */
+  function pickChat(value: string) {
+    const next = Number(value);
+    const picked = next === chats[0]?.id ? null : next;
+    if (picked === chatId) return;
+    chatId = picked;
+    const url = new URL(location.href);
+    if (picked === null) url.searchParams.delete("chat");
+    else url.searchParams.set("chat", String(picked));
+    url.searchParams.delete("turn");
+    openTurn = null;
+    history.replaceState(history.state, "", url);
+    loaded = false;
+    messages = [];
+    turns = new Map();
+    typing = false;
+    note = "";
+    load();
+  }
+
+  // A note for Dom in another chat: an event in that chat's history, which only he reads.
+  let note = $state("");
+  async function addNote() {
+    const text = note.trim();
+    // Only to the other chat on screen, never while the page is switching (or the DM is what it holds).
+    const target = loadedFor;
+    if (!text || sending || !ready || full || target == null) return;
+    sending = true;
+    try {
+      const done = await send<{ message: string }>("/api/talk/note", { chat_id: target, text });
+      note = "";
+      toast.show("ok", done.message);
+      await poll();
+      await toBottom(true);
+    } catch {
+      // send() showed the server's reason; the note stays so nothing is lost
+    } finally {
+      sending = false;
+    }
+  }
+
   function setTracing(value: boolean) {
     tracing = value;
     const url = new URL(location.href);
@@ -178,7 +253,8 @@
 
   async function submit() {
     const text = draft.trim();
-    if ((!text && !attachment) || sending || reading) return;
+    // To the owner's Telegram DM only when the DM is the chat the page holds, never while another one loads.
+    if ((!text && !attachment) || sending || reading || !ready || !full) return;
     sending = true;
     try {
       const body =
@@ -290,7 +366,7 @@
     const done = () => {
       window.removeEventListener("pointerup", done);
       window.removeEventListener("pointercancel", done);
-      setTimeout(() => (composing = document.activeElement?.id === "talk-draft"));
+      setTimeout(() => (composing = ["talk-draft", "talk-note"].includes(document.activeElement?.id ?? "")));
     };
     window.addEventListener("pointerup", done);
     window.addEventListener("pointercancel", done);
@@ -383,25 +459,45 @@
   {/if}
 {/snippet}
 
-<PageHeader kicker="Talk" title="Dom" subtitle="The same conversation as your Telegram DM. What you write here goes there too." />
+<!-- On a phone the page's header gives its room to the conversation: the card's own bar names the chat. The heading
+     stays for screen readers and for the router, which moves focus to it. -->
+<div class="max-lg:sr-only">
+  <PageHeader kicker="Talk" title="Dom" subtitle="The same conversation as your Telegram DM. What you write here goes there too. Pick another chat to read it and its traces, or to leave Dom a note there." />
+</div>
 
 {#if !loaded && failed}
   <StatusNote tone="error" title="Couldn't load the conversation" detail={`Dom's dashboard answered: ${failed}.`}>
     <Button variant="outline" onclick={load}>Try again</Button>
   </StatusNote>
 {:else}
-  <div class="grid gap-6 max-lg:min-h-0 max-lg:flex-1 max-lg:grid-rows-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_17rem]">
-    <!-- On a phone the card fills the screen below the header, and the whole visible height above the keyboard while
-         writing, so the composer sits on the keyboard and the conversation above it. -->
-    <div bind:this={card} style:height={cardHeight} class="relative flex min-w-0 flex-col overflow-hidden rounded-xl border bg-surface">
-      <!-- The card's own bar keeps Trace (and, on a phone, Dom right now) in reach while the page is scrolled to it. -->
-      <div class="flex min-h-11 items-center gap-2 border-b px-3 py-1.5 sm:px-4">
-        <Switch id="talk-trace" checked={tracing} onCheckedChange={setTracing} disabled={!traced} />
-        <Label for="talk-trace">Trace</Label>
-        <InfoGlyph label="About Trace">Shows every turn's full audit between the messages: triage, the exact prompt, each model call with its request and response, tools, checks, delivery and what ran after. Secrets are redacted.</InfoGlyph>
+  <!-- On a wide screen the header scrolls away and the card and the panel fill the screen (PinnedWorkspace). -->
+  <PinnedWorkspace class="max-lg:flex max-lg:min-h-0 max-lg:flex-1 max-lg:flex-col" bodyClass="max-lg:flex max-lg:min-h-0 max-lg:flex-1 max-lg:flex-col">
+  <div class="grid gap-6 max-lg:min-h-0 max-lg:flex-1 grid-rows-[minmax(0,1fr)] lg:h-full lg:grid-cols-[minmax(0,1fr)_17rem]">
+    <!-- On a phone the card fills the screen below the shell's slim bar, and the whole visible height above the keyboard
+         while writing, so the composer sits on the keyboard and the conversation above it. -->
+    <div bind:this={card} style:height={cardHeight} data-talk-card class="relative flex min-w-0 flex-col overflow-hidden rounded-xl border bg-surface lg:h-full">
+      <!-- The card's own bar: which chat, Trace, and on a phone Dom right now. It is the page's bar once pinned. -->
+      <div class="flex min-h-12 items-center gap-2 border-b px-2.5 py-1.5 sm:px-4">
+        {#if chats.length > 1}
+          <AppPicker
+            label="Chat"
+            compact
+            options={chats.map((chat) => ({ value: String(chat.id), label: chat.title, detail: chat.scope === "owner_dm" ? "Everything, and you can write" : chat.scope === "group" ? "Group: one line a message, notes" : "Friend's DM: one line a message, notes" }))}
+            value={String(chatId ?? chats[0].id)}
+            onchange={pickChat}
+            class="min-w-0 flex-1 sm:max-w-64 [&>label]:sr-only"
+          />
+        {:else}
+          <span class="min-w-0 flex-1 truncate font-medium">Dom</span>
+        {/if}
+        <span class="flex shrink-0 items-center gap-1.5 sm:ml-2">
+          <Switch id="talk-trace" checked={tracing} onCheckedChange={setTracing} disabled={!traced} />
+          <Label for="talk-trace">Trace</Label>
+          <InfoGlyph label="About Trace">Shows every turn's full audit between the messages: triage, the exact prompt, each model call with its request and response, tools, checks, delivery and what ran after. Secrets are redacted.</InfoGlyph>
+        </span>
         <Sheet.Root bind:open={panelOpen}>
-          <Sheet.Trigger class={cn(buttonVariants({ variant: "ghost", size: "sm" }), "ml-auto lg:hidden")}>
-            <PanelRight aria-hidden="true" />Dom right now
+          <Sheet.Trigger>
+            {#snippet child({ props })}<IconButton {...props} label="Dom right now" icon={PanelRight} variant="ghost" class="ml-auto shrink-0 lg:hidden" />{/snippet}
           </Sheet.Trigger>
           <Sheet.Content onswipe={() => (panelOpen = false)}>
             <div class="flex items-center justify-between px-4 pt-4 pb-2">
@@ -414,7 +510,16 @@
       </div>
       <!-- Positioned, so what is placed inside it (screen-reader text) scrolls with it and never stretches the page. -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div bind:this={scroller} onloadcapture={settle} onloadedmetadatacapture={settle} tabindex="0" role="log" aria-label="Conversation with Dom" aria-live="polite" class="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-5 lg:h-[calc(100dvh-22rem)] lg:flex-none">
+      <div
+        bind:this={scroller}
+        onloadcapture={settle}
+        onloadedmetadatacapture={settle}
+        tabindex="0"
+        role="log"
+        aria-label={full ? "Conversation with Dom" : `Conversation in ${title}`}
+        aria-live="polite"
+        class={cn("relative min-h-0 flex-1 overflow-y-auto px-3 max-lg:overscroll-contain py-4 sm:px-5", pinScroll)}
+      >
         {#if !loaded}
           <div class="grid gap-3" aria-hidden="true">
             {#each [0, 1, 2] as index (index)}<div class="h-12 w-2/3 animate-pulse rounded-2xl bg-raised {index % 2 ? 'ml-auto' : ''}"></div>{/each}
@@ -424,16 +529,28 @@
             <div class="mb-4 text-center"><Button variant="outline" size="sm" onclick={older}>Load earlier messages</Button></div>
           {/if}
           {#if !items.length}
-            <StatusNote title="Nothing here yet" detail="Say hi: Dom answers here and in Telegram." />
+            <StatusNote title="Nothing here yet" detail={full ? "Say hi: Dom answers here and in Telegram." : "No messages in this chat yet."} />
+          {/if}
+          {#if !full}
+            <p class="mb-3 text-center text-caption text-muted-foreground">One line a message, as on the Chats page. Notes you add here only Dom sees.</p>
           {/if}
           <ol class="grid grid-cols-[minmax(0,1fr)] gap-1.5" aria-label="Messages and turns">
             {#each items as item, index (item.key)}
               {#if newDay(index)}
                 <li class="my-3 text-center text-caption text-muted-foreground" aria-hidden="true">{day(item.at)}</li>
               {/if}
-              {#if item.kind === "message"}
+              {#if item.kind === "message" && item.message.kind === "event"}
+                <!-- A note in the chat's history: what Dom reads there besides the messages. -->
+                <li class="my-1.5 flex justify-center">
+                  <p class="flex max-w-[min(90%,36rem)] items-start gap-2 rounded-xl border border-dashed bg-canvas/60 px-3 py-2 text-meta text-muted-foreground">
+                    <NotebookPen class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                    <span class="min-w-0 break-words"><span class="sr-only">Note for Dom: </span>{item.message.text}</span>
+                    <time datetime={item.message.at} class="shrink-0 text-caption">{time(item.message.at)}</time>
+                  </p>
+                </li>
+              {:else if item.kind === "message"}
                 {@const message = item.message}
-                <li><MessageBubble {message} time={time(message.at)} /></li>
+                <li><MessageBubble {message} time={time(message.at)} named={!full} /></li>
               {:else}
                 {@const turn = item.turn}
                 <li id={`turn-${turn.turn_id ?? turn.id}`} class="my-1.5 min-w-0">
@@ -472,50 +589,83 @@
         {/if}
       </div>
 
-      <form
-        class={cn("border-t p-2.5 sm:p-3", !composing && "pb-[max(0.625rem,env(safe-area-inset-bottom))]")}
-        onsubmit={(event) => {
-          event.preventDefault();
-          submit();
-        }}
-      >
-        {#if attachment}
-          {@const Icon = attachment.kind === "photo" ? ImagePlus : Paperclip}
-          <div class="mb-2 flex items-center gap-2">
-            <!-- No thumbnail: Dom's CSP allows images from its own address only, not blob: or data: URLs. -->
-            <Icon class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span class="min-w-0 flex-1 truncate text-meta text-muted-foreground">Attached {attachment.name}</span>
-            <IconButton label={`Remove the ${attachment.kind}`} icon={X} onclick={clearAttachment} />
-          </div>
-        {/if}
-        {#if failedAttach}<p class="mb-2 text-meta text-status-failed" role="alert">{failedAttach}</p>{/if}
-        <div class="flex items-end gap-1 sm:gap-2">
-          <input bind:this={photoInput} type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" id="talk-photo" tabindex="-1" aria-label="Photo to send" onchange={(event) => pick("photo", event)} />
-          <input bind:this={fileInput} type="file" class="sr-only" id="talk-file" tabindex="-1" aria-label="File to send" onchange={(event) => pick("file", event)} />
-          <IconButton label="Attach a photo" icon={ImagePlus} onclick={() => photoInput?.click()} variant="ghost" size="icon" />
-          <IconButton label="Attach a file" icon={Paperclip} onclick={() => fileInput?.click()} variant="ghost" size="icon" />
-          <label for="talk-draft" class="sr-only">Message to Dom</label>
-          <textarea
-            id="talk-draft"
-            bind:value={draft}
-            onkeydown={onKey}
-            onfocus={startComposing}
-            onblur={stopComposing}
-            rows="1"
-            maxlength="4000"
-            placeholder="Message Dom"
-            class="field-sizing-content max-h-40 min-h-10 min-w-0 flex-1 resize-none rounded-lg border bg-raised px-3 py-2 text-body outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-          ></textarea>
-          <!-- Pressing Send keeps the draft's focus, so a phone's keyboard stays up and the card doesn't resize under the tap. -->
-          <IconButton label={sending ? "Sending…" : "Send"} shortcut="Enter" icon={SendIcon} type="submit" onmousedown={(event: MouseEvent) => event.preventDefault()} disabled={sending || reading || (!draft.trim() && !attachment)} variant="default" size="icon" />
-        </div>
-      </form>
+      {#if full}
+        <form
+          class={cn("border-t p-2.5 sm:p-3", !composing && "pb-[max(0.625rem,env(safe-area-inset-bottom))]")}
+          onsubmit={(event) => {
+            event.preventDefault();
+            submit();
+          }}
+        >
+          {#if attachment}
+            {@const Icon = attachment.kind === "photo" ? ImagePlus : Paperclip}
+            <div class="mb-2 flex items-center gap-2">
+              <!-- No thumbnail: Dom's CSP allows images from its own address only, not blob: or data: URLs. -->
+              <Icon class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span class="min-w-0 flex-1 truncate text-meta text-muted-foreground">Attached {attachment.name}</span>
+              <IconButton label={`Remove the ${attachment.kind}`} icon={X} onclick={clearAttachment} />
+            </div>
+          {/if}
+          {#if failedAttach}<p class="mb-2 text-meta text-status-failed" role="alert">{failedAttach}</p>{/if}
+          <fieldset disabled={!ready} class="flex min-w-0 items-end gap-1 sm:gap-2">
+            <input bind:this={photoInput} type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" id="talk-photo" tabindex="-1" aria-label="Photo to send" onchange={(event) => pick("photo", event)} />
+            <input bind:this={fileInput} type="file" class="sr-only" id="talk-file" tabindex="-1" aria-label="File to send" onchange={(event) => pick("file", event)} />
+            <IconButton label="Attach a photo" icon={ImagePlus} onclick={() => photoInput?.click()} variant="ghost" size="icon" />
+            <IconButton label="Attach a file" icon={Paperclip} onclick={() => fileInput?.click()} variant="ghost" size="icon" />
+            <label for="talk-draft" class="sr-only">Message to Dom</label>
+            <textarea
+              id="talk-draft"
+              bind:value={draft}
+              onkeydown={onKey}
+              onfocus={startComposing}
+              onblur={stopComposing}
+              rows="1"
+              maxlength="4000"
+              placeholder="Message Dom"
+              class="field-sizing-content max-h-40 min-h-10 min-w-0 flex-1 resize-none rounded-lg border bg-raised px-3 py-2 text-body outline-none disabled:cursor-not-allowed disabled:opacity-60 placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            ></textarea>
+            <!-- Pressing Send keeps the draft's focus, so a phone's keyboard stays up and the card doesn't resize under the tap. -->
+            <IconButton label={sending ? "Sending…" : "Send"} shortcut="Enter" icon={SendIcon} type="submit" onmousedown={(event: MouseEvent) => event.preventDefault()} disabled={!ready || sending || reading || (!draft.trim() && !attachment)} variant="default" size="icon" />
+          </fieldset>
+        </form>
+      {:else}
+        <!-- Another chat: no message goes there from here. A note joins its context for Dom's next turn there. -->
+        <form
+          class={cn("border-t p-2.5 sm:p-3", !composing && "pb-[max(0.625rem,env(safe-area-inset-bottom))]")}
+          onsubmit={(event) => {
+            event.preventDefault();
+            addNote();
+          }}
+        >
+          <fieldset disabled={!ready} class="flex min-w-0 items-end gap-1 sm:gap-2">
+            <label for="talk-note" class="sr-only">Note for Dom in {title}</label>
+            <textarea
+              id="talk-note"
+              bind:value={note}
+              onkeydown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+                  event.preventDefault();
+                  addNote();
+                }
+              }}
+              onfocus={startComposing}
+              onblur={stopComposing}
+              rows="1"
+              maxlength="500"
+              placeholder="A note only Dom sees"
+              class="field-sizing-content max-h-40 min-h-10 min-w-0 flex-1 resize-none rounded-lg border border-dashed bg-raised px-3 py-2 text-body outline-none disabled:cursor-not-allowed disabled:opacity-60 placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            ></textarea>
+            <IconButton label={sending ? "Adding…" : "Add the note"} shortcut="Enter" icon={NotebookPen} type="submit" onmousedown={(event: MouseEvent) => event.preventDefault()} disabled={!ready || sending || !note.trim()} variant="default" size="icon" />
+          </fieldset>
+        </form>
+      {/if}
     </div>
 
-    <aside class="hidden lg:block" aria-label="Dom right now">
-      <div class="sticky top-4 rounded-xl border bg-surface p-4">{@render panel()}</div>
+    <aside class="hidden lg:block lg:min-h-0 lg:overflow-y-auto" aria-label="Dom right now">
+      <div class="rounded-xl border bg-surface p-4">{@render panel()}</div>
     </aside>
   </div>
+  </PinnedWorkspace>
 {/if}
 
 <style>

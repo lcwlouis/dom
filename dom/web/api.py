@@ -4,6 +4,8 @@ middleware in app.py; each other page has its own api_*.py."""
 from __future__ import annotations
 
 import asyncio
+import json
+from types import SimpleNamespace
 import subprocess
 import tomllib
 from datetime import datetime, time, timedelta
@@ -119,7 +121,9 @@ async def home(app: App) -> dict:
             } if reminders else None,
         },
         "recent": [
-            {"chat": titles[row["chat_id"]], "text": _preview(row["text"]), "at": _when(_local(row["created_at"], tz), now)}
+            {"chat": titles[row["chat_id"]], "at": _when(_local(row["created_at"], tz), now),
+             # the owner's DM in full; another chat's media Dom made as its kind only, never its script (as Chats and Talk)
+             "text": _preview(row["text"]) if row["chat_id"] == str(app.owner_id) else _line(SimpleNamespace(**row))}
             for row in await app.store.recent_replies(3) if row["chat_id"] in titles
         ],
         "desktop": {
@@ -144,6 +148,27 @@ def _preview(text: str, limit: int = 120) -> str:
     """One line of a reply, enough to recognise it: the dashboard is not a place to read friends' chats."""
     line = " ".join((text or "").split())
     return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+
+
+GENERATED_MEDIA = ("photo", "voice", "video_note", "special")  # what Dom makes himself (the studio, the media models)
+
+
+def generated_media_kind(row) -> str | None:
+    """The kind of media Dom made and sent in this message, if he did: its text holds the spoken script or the scene."""
+    if row.role != "assistant" or not row.media_json:
+        return None
+    try:
+        kind = json.loads(row.media_json).get("kind")
+    except (ValueError, AttributeError):
+        return None
+    return kind if kind in GENERATED_MEDIA else None
+
+
+def _line(row) -> str:
+    """A message in a chat that isn't the owner's DM, as one line (Chats, and Talk opened on another chat). Media Dom
+    made shows only its kind (`[voice]`), never its script or scene."""
+    kind = generated_media_kind(row)
+    return f"[{kind}]" if kind else _preview(row.text)
 
 
 @router.get("/api/home")

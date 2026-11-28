@@ -119,6 +119,13 @@ def instance_secrets(config: Any) -> Secrets:
     )
 
 
+def redact_text(text: str, config: Any) -> str:
+    """One piece of text cleaned the way traces are: every secret `instance_secrets` finds, in each encoding, and
+    credential-shaped values become [redacted]. For text the dashboard writes into Dom's context (the owner's notes).
+    Reads files: call it off the event loop."""
+    return _Cleaner(instance_secrets(config)).redact(text)
+
+
 def _base64_forms(secret: bytes) -> set[str]:
     """The secret's base64 wherever it sits in an encoded string: at each of the three byte alignments, standard and
     URL-safe, without the edge characters that also carry the neighbouring bytes."""
