@@ -916,6 +916,9 @@ ACP_DESCRIPTION = (
 PERMISSIONS = (
     Permission("memory_self_edit", ("memory_self_edit",), "Let Dom edit his own memory",
                "Dom proposes each change to his notes in your DM; nothing changes until you approve it."),
+    Permission("cross_chat_auto_send", ("cross_chat_auto_send",), "Send what you ask for in groups without a card",
+               "When you ask Dom in your DM to tell a group something, he sends it at once if it passes the private-text "
+               "check and the leak scan. Friends’ DMs, his own ideas and anything the scan flags still wait for your Approve."),
     Permission("openers", ("openers", "enabled"), "Start conversations in your DM",
                "Dom may message you first a few times a day."),
     Permission("assistant", ("assistant", "enabled"), "Assistant mode",
@@ -964,7 +967,7 @@ STUDIO_NEEDS = {
     "profile_photo_follows_preset": "Set up the local studio first: the profile photo uses its portraits.",
 }
 PermissionId = Literal[
-    "memory_self_edit", "openers", "assistant", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
+    "memory_self_edit", "cross_chat_auto_send", "openers", "assistant", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
     "workspace_share", "leak_check", "studio_voice", "studio_video", "studio_images", "studio_special", "studio_profile",
     "acp_codex", "acp_claude", "acp_antigravity",
 ]

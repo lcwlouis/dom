@@ -892,6 +892,7 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
         voice=bool(args.get("voice")),
         video_note=bool(args.get("video_note")),
         scene=str(args.get("scene") or ""),
+        owner_turn=ctx.sender_id == ctx.owner_id,  # the turn answers a message from the owner, not Dom's own idea
     )
 
 

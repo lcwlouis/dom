@@ -39,6 +39,7 @@ log = logging.getLogger("dom.store")
 T = TypeVar("T")
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
+AUTO_SENT_SOURCE = "message_chat_auto"  # a proposal source: a message to another chat that went out without a card
 # (target PRAGMA user_version, file). 0001-0003 are the V2 migrations, unchanged so existing
 # databases keep working; each file sets its own version.
 MIGRATIONS: list[tuple[int, str]] = [
@@ -3057,7 +3058,9 @@ class Store:
             (day_start, day_start),
         ).fetchone()[0]
 
-    async def create_cross_chat_card(self, body: dict, at: str, day_start: str) -> None:
+    async def create_cross_chat_card(self, body: dict, at: str, day_start: str, *, auto_approved: bool = False) -> None:
+        """File a message for another chat with the owner. `auto_approved` files it already approved and queued, with
+        its own source so the Waiting page shows it was sent without a card (the owner asked, and the checks were clean)."""
         def create() -> None:
             source, target = body["source_chat_id"], body["target_chat_id"]
             with self._tx() as conn:
@@ -3073,21 +3076,23 @@ class Store:
                     raise ValueError("There are already three messages waiting for the owner's OK.")
                 if self._cross_chat_send_count(day_start) >= 10:
                     raise ValueError("The daily limit for messages to other chats has been reached.")
+                status = "queued" if auto_approved else "awaiting_approval"
                 body["item_id"] = conn.execute(
                     "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, status, "
-                    "created_at, updated_at, status_history) VALUES ('message', ?, ?, ?, ?, 'awaiting_approval', ?, ?, "
-                    "json_array(json_object('status', 'awaiting_approval', 'at', ?))) RETURNING id",
-                    (source, target, body["text"], body["reason"], at, at, at),
+                    "created_at, updated_at, status_history) VALUES ('message', ?, ?, ?, ?, ?, ?, ?, "
+                    "json_array(json_object('status', ?, 'at', ?))) RETURNING id",
+                    (source, target, body["text"], body["reason"], status, at, at, status, at),
                 ).fetchone()[0]
                 kind_label = "video note" if body.get("video_note") else "voice note" if body.get("voice") else "message"
                 title = f'Send a {kind_label} to "{body["target_title"]}"'
                 proposal_id = conn.execute(
-                    "INSERT INTO proposals (kind, title, body_json, source, created_at) "
-                    "VALUES ('cross_chat', ?, ?, 'message_chat', ?) RETURNING id",
-                    (title, json.dumps(body), at),
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at, status, decided_at) "
+                    "VALUES ('cross_chat', ?, ?, ?, ?, ?, ?) RETURNING id",
+                    (title, json.dumps(body), AUTO_SENT_SOURCE if auto_approved else "message_chat", at,
+                     "approved" if auto_approved else "pending", at if auto_approved else None),
                 ).fetchone()[0]
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
-                event = f"Proposed #{proposal_id}: {title}"
+                event = f"Sent #{proposal_id} without a card: {title}" if auto_approved else f"Proposed #{proposal_id}: {title}"
                 self._insert_owner_event(conn, event, at)
             self._append_owner_event_transcript(event, at)
 

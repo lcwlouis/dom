@@ -1085,6 +1085,7 @@ class Config(BaseModel):
     acp: AcpConfig = Field(default_factory=AcpConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
     ephemeral_replies: bool = Field(False, description="Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group; Dom knows whether he is one; where he is not, a private reply goes straight to the owner's DM, with a note saying why.")
+    cross_chat_auto_send: bool = Field(False, description="Send a message to a group without an approval card when the owner just asked for it in his DM, the local private-text check passes and the Jev leak score is low (under 0.5). Anything else, such as a friend's DM, a message Dom thought of himself, or a higher or missing leak score, still waits for the owner's Approve or Reject.")
     memory_self_edit: bool = Field(False, description="Allow Dom to propose edits to his notes in the owner's DM. Each proposal appears on an approval card with a unified diff and a one-line reason; nothing changes until the owner approves.")
     core_memory_cap: int = Field(30, ge=1, description="Most core memories (pinned note lines) across all of Dom's notes, the owner's pins included. Core memories never fade and the memory pass never rewrites them. At the cap Dom must unpin one of his own to pin another.")
     media_input_images: int = Field(

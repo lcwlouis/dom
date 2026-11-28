@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 CARD_LIFETIME = timedelta(hours=2)
 MAX_TEXT = 1000
 MAX_REASON = 300
+AUTO_SEND_MAX_LEAK = 0.5  # a Jev leak score under this is "nothing private": a relay the owner asked for may skip its card
 CHAT_GONE = re.compile(r"chat not found|kicked|not a member|not enough rights|have no rights", re.IGNORECASE)
 
 
@@ -102,8 +103,12 @@ class CrossChat:
 
     async def message_chat(
         self, source: int, chat: object, text: object, reason: object, *,
-        voice: bool = False, video_note: bool = False, scene: str = "",
+        voice: bool = False, video_note: bool = False, scene: str = "", owner_turn: bool = False,
     ) -> str:
+        """File a message for another chat. It waits for the owner's Approve, except under `cross_chat_auto_send`: a
+        group message that answers the owner's own DM message (`owner_turn`), has passed the local private-text check
+        and has a Jev score under AUTO_SEND_MAX_LEAK goes straight to delivery. A friend's DM is never scored, so it
+        always keeps its card."""
         if source != self.app.owner_id:
             raise ValueError("Only the owner can publish messages to other chats.")
         if voice and video_note:
@@ -138,8 +143,14 @@ class CrossChat:
             body["video_note"] = True
             if clean_scene:
                 body["scene"] = clean_scene
-        await self.store.create_cross_chat_card(body, at.isoformat(), self.day_start(at))
+        auto = (
+            owner_turn and self.app.config.cross_chat_auto_send and target < 0
+            and score is not None and score < AUTO_SEND_MAX_LEAK
+        )
+        await self.store.create_cross_chat_card(body, at.isoformat(), self.day_start(at), auto_approved=auto)
         self._wake.set()
+        if auto:
+            return "Queued: the owner asked for this and it passed the leak check, so it goes out without an approval card."
         return "Waiting for the owner's OK on a card; it goes out once approved."
 
     async def approved(self, item_id: int) -> None:
