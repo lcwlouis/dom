@@ -422,7 +422,7 @@
     <div class="grid gap-5">
       <section aria-labelledby="talk-profile">
         <!-- Dom's state is his DM's: with another chat open the heading says so, so it never reads as that chat's. -->
-        <h2 id="talk-profile" class="text-meta font-semibold text-muted-foreground">Dom{#if !full}<span class="font-normal"> · in your DM</span>{/if}</h2>
+        <h2 id="talk-profile" class="text-meta font-semibold text-muted-foreground">Dom{#if !full}<span class="font-normal">{" · in your DM"}</span>{/if}</h2>
         <p class="mt-1.5 flex items-center gap-2 font-medium">
           <span class="size-2 rounded-full {home.dm_presence.state === 'online' ? 'bg-status-done' : home.dm_presence.state === 'asleep' ? 'bg-status-paused' : 'bg-muted-foreground'}" aria-hidden="true"></span>
           {stateWord[home.dm_presence.state]}

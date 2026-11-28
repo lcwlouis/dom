@@ -574,6 +574,8 @@ export type PendingPermission = {
   detail: string;
   created_at: string;
   can_allow_always?: boolean;
+  // A guest desktop request that may be allowed for a timed session; an owner-started run may not.
+  can_allow_session?: boolean;
   dashboard_only?: boolean;
 };
 export type PermissionHistoryRow = {

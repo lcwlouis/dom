@@ -362,11 +362,11 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: "Dom's files", exact: true }).click();
     const entries = page.getByRole("list", { name: "Files and folders" });
     await expect(page.getByRole("navigation", { name: "Folder" }).getByRole("button", { name: "Dom's files" })).toBeVisible();
-    await expect(entries.getByRole("button", { name: "SOUL.md", exact: true })).toBeVisible();
+    await expect(entries.getByRole("button", { name: "memory, folder" })).toBeVisible();
     releaseAgain();
     await expect.poll(() => landedAgain).toBe(true);
     await page.waitForTimeout(100);
-    await expect(entries.getByRole("button", { name: "SOUL.md", exact: true })).toBeVisible();
+    await expect(entries.getByRole("button", { name: "memory, folder" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Upload here" })).toHaveCount(0);
     await expect(page.getByText("notes.md")).toHaveCount(0);
     expect(problems).toEqual([]);
