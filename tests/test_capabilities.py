@@ -7,6 +7,7 @@ from dom import capabilities
 from dom._version import VERSION
 from dom.tools import Tool, enabled_tools
 from test_usage import deliver, online
+from test_google import setup  # noqa: F401  (a fixture)
 from tghelpers import GROUP, OWNER, tg, turn_requests
 from types import SimpleNamespace
 
@@ -219,6 +220,10 @@ async def test_a_guest_desktop_the_owner_disabled_is_not_advertised(make_app, mo
     "Dom lost access to the calendar",
     "Lou doesn't let me see photos",
     "Dominic will be able to search the web soon",
+    "Dom no longer has web search",
+    "Dom doesn't support voice notes",
+    "Dom only understands text",
+    "Dom hasn't got a desktop",
 ])
 def test_paraphrased_claims_about_dom_are_caught(line):
     assert capabilities.states_own_capability(line)
@@ -232,6 +237,11 @@ def test_paraphrased_claims_about_dom_are_caught(line):
     "Lou can read screenshots on his phone",
     "Dom gave Sam a lift to the studio",
     "Lou lets me know about photos",
+    "Lou said I can send the photos later",
+    "I can take a photo of the menu tomorrow",
+    "Lou: I can't access the web at work",
+    "Lou's camera broke; I can check photos later",
+    "I have no idea what pictures she meant",
 ])
 def test_ordinary_lines_that_share_words_with_a_claim_are_kept(line):
     assert not capabilities.states_own_capability(line)
@@ -247,3 +257,57 @@ async def test_building_a_prompt_reads_soul_once(make_app, monkeypatch):
     monkeypatch.setattr(Home, "soul", lambda self: reads.append(1) or original(self))
     build_messages(app.home, "owner_dm", OWNER, [OWNER], "<chat_window></chat_window>", "note")
     assert len(reads) == 1
+
+
+# --- a lapsed Google sign-in and the media model's own limits -------------------------------------------------------
+
+
+async def test_a_lapsed_google_sign_in_leaves_the_cached_sheet_byte_identical(setup):
+    from dom.google import GoogleError
+    from test_google import CALENDAR_API, ready
+
+    app, fake, _ = await ready(setup, "calendar_read", "calendar_write", "gmail_read", "drive_files", "contacts_read")
+    scopes = ("owner_dm", "friend_dm", "group")
+
+    async def state():
+        tools = {scope: await enabled_tools(app, scope) for scope in scopes}
+        sheets = {scope: await capabilities.sheet(app, scope, tools[scope]) for scope in scopes}
+        tails = {scope: await capabilities.live(app, scope, OWNER, tools=tools[scope]) for scope in scopes}
+        return sheets, tails
+
+    before, tail_before = await state()
+    assert all(name in tail_before["owner_dm"] for name in ("calendar", "gmail", "drive", "contacts"))
+    assert "booking" in tail_before["friend_dm"] and "booking" in tail_before["group"]  # told with the turn, not cached
+    assert not any(name in sheet.split("tools:")[1].split("\n")[0] for sheet in before.values() for name in ("calendar", "gmail", "drive", "contacts"))
+
+    now = app.google.wall()
+    app.google.wall = lambda: now + 7200
+    fake.revoked = True
+    with pytest.raises(GoogleError):
+        await app.google.call("GET", f"{CALENDAR_API}/calendars/primary/events")
+    after, tail_after = await state()
+    assert [sheet.encode() for sheet in after.values()] == [sheet.encode() for sheet in before.values()]
+    assert "calendar" not in tail_after["owner_dm"] and "booking" not in tail_after["friend_dm"]
+
+
+async def test_a_media_model_that_does_not_see_images_is_said_so_in_the_tail_not_the_sheet(make_app, monkeypatch):
+    import httpx
+
+    from dom.config import ModelEndpoint
+    from dom.llm import ChatClient
+
+    app = make_app()
+    endpoint = ModelEndpoint(base_url="https://media.test/v1", model="m", api_key_env=None, input=("text",))
+    app.media_describer = describer(client=ChatClient(endpoint, None, httpx.AsyncClient()), stt=None)
+    sheet = await capabilities.sheet(app, "owner_dm", [])
+    assert "understands: text, photos, GIFs, video, voice" in sheet  # configured, so the cached sheet says so
+    tail = await capabilities.live(app, "owner_dm", OWNER, tools=[])
+    assert "media model" in tail and all(word in tail for word in ("photos", "GIFs", "video", "voice"))
+
+    app.media_describer = describer(client=ChatClient(endpoint.model_copy(update={"input": ("text", "image")}), None, httpx.AsyncClient()), stt=None)
+    tail = await capabilities.live(app, "owner_dm", OWNER, tools=[])
+    assert "photos" not in tail and "voice" in tail  # sees images, still no audio
+
+    app.media_describer = describer(client=ChatClient(endpoint, None, httpx.AsyncClient()), stt=object())
+    tail = await capabilities.live(app, "owner_dm", OWNER, tools=[])
+    assert "voice" not in tail  # speech-to-text hears it

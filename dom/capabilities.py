@@ -68,7 +68,8 @@ _VERB = (
     r"(?:see|read|view|watch|hear|listen to|send|receive|get|take|use|access|browse|search|open|run|check|look at|look up"
     r"|understand|make|post|share|play|write|speak|control|click|operate|generate|create|decode|do|have)(?:s|es)?"
 )
-_SUBJECT = r"\b(?:dom(?:inic)?|the bot|i)\b"
+_DOM = r"\b(?:dom(?:inic)?|the bot)\b"
+_ME = r"\bi\b"
 _MODAL = (
     r"(?:\bcan(?:'|’)?t\b|\bcannot\b|\bcan not\b|\bcan\b|\bcould(?:n(?:'|’)t| not)?\b|\bunable\b|\bno longer\b"
     r"|\b(?:is|am|are|was|isn(?:'|’)t|aren(?:'|’)t|wasn(?:'|’)t)(?: not| now| no longer)* (?:able|allowed|permitted)\b"
@@ -77,22 +78,49 @@ _MODAL = (
 _LINK = r"(?:\s+(?:to|now|also|still|even|really|actually|just|only|soon))*"
 _FILL = r"(?:\s+[\w'’-]+){0,3}?"
 _HAS = (
-    r"(?:\b(?:does|do)(?:n(?:'|’)t| not) have\b|\b(?:has|have) no\b|\blacks?\b|\bno (?:longer )?access\b"
+    r"(?:\b(?:does|do)(?:n(?:'|’)t| not) (?:have|support|handle|understand|offer)\b|\b(?:has|have) no\b|\blacks?\b"
+    r"|\bno (?:longer )?access\b|\bno longer (?:has|have|got|supports?|understands?)\b|\b(?:has|have)(?:n(?:'|’)t| not) (?:got|any)\b"
     r"|\b(?:now )?(?:has|have|gained|got|lost|loses|lose) (?:access|the ability|a tool)\b)"
 )
 _GRANT = r"\b(?:(?:do|does|did)(?:n(?:'|’)t| not) )?(?:lets?|allows?|allowed|permits?|gives?|gave|giving) (?:dom(?:inic)?|me)\b(?: to)?"
-_CLAIM = re.compile(
-    rf"{_SUBJECT}[^.;,\n]{{0,25}}?{_MODAL}{_LINK}\s+{_VERB}{_FILL}\s+\b(?:{_ABILITY})\b"
-    rf"|{_SUBJECT}[^.;,\n]{{0,25}}?{_HAS}(?:\s+[\w'’-]+){{0,5}}?\s+\b(?:{_ABILITY})\b"
-    rf"|{_GRANT}\s+{_VERB}{_FILL}\s+\b(?:{_ABILITY})\b"
+# Words that point at one thing ("a photo", "the photos") rather than a kind of thing: "I can take a photo of the menu"
+# is an errand, not a statement of what Dom can do. They break a first-person claim, never a claim that names Dom.
+_POINTER = r"(?:a|an|the|my|this|that|these|those|some|her|his|their|our)"
+_FILL_BARE = rf"(?:\s+(?!{_POINTER}\b)[\w'’-]+){{0,3}}?"
+_HAS_FILL_BARE = rf"(?:\s+(?!{_POINTER}\b)[\w'’-]+){{0,5}}?"
+_ONLY = r"\s+only\s+" + _VERB + r"\s+(?:text\b|{ability})"
+
+
+def _stated_by(subject: str, fill: str, has_fill: str) -> str:
+    return (
+        rf"{subject}[^.;,\n]{{0,25}}?{_MODAL}{_LINK}\s+{_VERB}{fill}\s+\b(?:{_ABILITY})\b"
+        rf"|{subject}[^.;,\n]{{0,25}}?{_HAS}{has_fill}\s+\b(?:{_ABILITY})\b"
+        rf"|{subject}" + _ONLY.format(ability=_ABILITY)
+    )
+
+
+_CLAIM_ABOUT_DOM = re.compile(
+    _stated_by(_DOM, _FILL, r"(?:\s+[\w'’-]+){0,5}?")
+    + rf"|{_GRANT}\s+{_VERB}{_FILL}\s+\b(?:{_ABILITY})\b"
     r"|\b(?:dom(?:inic)?|the bot)(?:'|’)s (?:own )?(?:tools|abilities|capabilities|limits|limitations|permissions)\b",
     re.IGNORECASE,
 )
+_CLAIM_ABOUT_ME = re.compile(_stated_by(_ME, _FILL_BARE, _HAS_FILL_BARE), re.IGNORECASE)
+# "I" or "me" is Dom only on a line that is his alone: not someone's words ("Lou said I can...", "Lou: I can't..."),
+# not in quotation marks, and with no one else named or pointed at ("Lou's camera broke; I can check photos").
+_REPORTED = re.compile(
+    r"\b(?:said|says|told|tells|asked|asks|wrote|writes|thinks?|thought|mentioned|claims?|reckons?)\b|[\"“”]"
+    r"|^\s*[\w'’ -]{1,30}:\s"
+)
+_NAMED = re.compile(r"(?<=\S\s)(?!(?:Dom|Dominic)\b)[A-Z][a-z]|^[A-Z][a-z]+(?:'|’)s\b")  # a capitalised word that isn't his
+_POINTED_AT = re.compile(r"\b(?:he|she|they|him|them|we|you|us)\b", re.IGNORECASE)
 
 
 def states_own_capability(text: str) -> bool:
     """Whether a note line is about what Dom himself can or cannot do. Notes never hold one: the capability sheet does."""
-    return _CLAIM.search(text) is not None
+    if _CLAIM_ABOUT_DOM.search(text):
+        return True
+    return not any(guard.search(text) for guard in (_REPORTED, _NAMED, _POINTED_AT)) and _CLAIM_ABOUT_ME.search(text) is not None
 
 
 def understands(app: App) -> str:
@@ -104,6 +132,22 @@ def understands(app: App) -> str:
     speech = getattr(describer, "stt", None) is not None
     kinds = [*(("photos", "GIFs", "video") if media_model else ()), *(("voice",) if media_model or speech else ())]
     return ", ".join(["text", *kinds])
+
+
+async def media_model_gaps(app: App) -> list[str]:
+    """What the media model is set up to describe but its own input types say it cannot. The sheet claims each kind from
+    the settings alone; what a model takes comes from its probe or model list, which move, so the correction goes in
+    the turn note and the cached prefix stays put. Nothing is said while that is unknown."""
+    native = getattr(getattr(app, "dispatch", None), "native", None)
+    takes = await native.described_by_media_model() if native is not None else None
+    if takes is None:
+        return []
+    speech = getattr(app.media_describer, "stt", None) is not None
+    return [
+        *(("photos",) if "image" not in takes else ()),
+        *(("GIFs", "video") if not takes & {"image", "video"} else ()),
+        *(("voice",) if "audio" not in takes and not speech else ()),
+    ]
 
 
 NATIVE_NAMES = {"image": "photos", "audio": "voice", "video": "video"}
@@ -145,6 +189,8 @@ async def live(app: App, scope: Scope, chat_id: int, *, tools: list[Tool], tool_
     native = getattr(getattr(getattr(app, "dispatch", None), "native", None), "last", None) or ()
     if seen := [name for kind, name in NATIVE_NAMES.items() if kind in native]:
         lines.append("his chat model takes as it is, without a description: " + ", ".join(seen))
+    if (missing := await media_model_gaps(app)):
+        lines.append("his media model cannot describe: " + ", ".join(missing) + " (the understands line above counts them as set up)")
     if scope == "owner_dm":
         if app.config.desktop_mode != "off":
             lines.append(f"desktop now: {desktop_status(app, scope)}")

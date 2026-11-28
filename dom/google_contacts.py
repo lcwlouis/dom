@@ -102,5 +102,5 @@ def contacts_tool() -> Tool:
             "properties": {"action": {"type": "string", "enum": ["lookup"]}, "name": {"type": "string", "maxLength": QUERY_CAP}},
             "required": ["action", "name"], "additionalProperties": False,
         },
-        handler=_contacts, scopes={"owner_dm"},
+        handler=_contacts, scopes={"owner_dm"}, live=True,
     )

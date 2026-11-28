@@ -695,5 +695,5 @@ async def offered(app: App, scope: Scope) -> list[Tool]:
             },
             "required": ["action"], "additionalProperties": False,
         },
-        handler=_booking, scopes={"friend_dm", "group"},
+        handler=_booking, scopes={"friend_dm", "group"}, live=True,  # follows the sign-in, which can lapse: the sheet leaves it to the turn's note
     )]
