@@ -852,13 +852,12 @@ test.describe("interactions under the CSP", () => {
 
     // The desktop step budget: out of range is refused before saving; a valid one saves and moves the revision.
     const steps = page.getByLabel("Step budget");
+    const stepsForm = page.locator("form").filter({ has: steps });
     await steps.fill("500");
     await expect(page.getByText("Enter a whole number from 10 to 100.")).toBeVisible();
-    // The Save beside it: other cards on the tab have their own.
-    const saveSteps = steps.locator("xpath=ancestor::form[1]").getByRole("button", { name: "Save", exact: true });
-    await expect(saveSteps).toBeDisabled();
+    await expect(stepsForm.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
     await steps.fill("40");
-    await saveSteps.click();
+    await stepsForm.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: "Desktop tasks now start with 40 steps." })).toBeVisible();
     await leaks.click();  // the next save uses the revision that one returned
     await expect(page.getByRole("status").filter({ hasText: "Check replies for leaks: on." })).toBeVisible();
@@ -2647,6 +2646,33 @@ test.describe("interactions under the CSP", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewports.phone.width);
     await page.getByRole("button", { name: "Dom right now" }).click();
     await expect(page.getByRole("dialog", { name: "Dom right now" })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test("talk: Dom right now pairs the DM's presence with the DM's own activity, never another chat's", async ({ page }) => {
+    const problems = await watch(page);
+    // Dom asleep in the DM while a turn runs in a group: the global activity is "replying", the DM's is "asleep".
+    await page.route("**/api/home", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.dm_presence = { ...data.dm_presence, state: "asleep" };
+      data.activity = "replying";
+      data.dm_activity = "asleep";
+      await route.fulfill({ response, json: data });
+    });
+    for (const viewport of [viewports.phone, viewports.desktop]) {
+      await page.setViewportSize(viewport);
+      await page.goto("/app/talk");
+      let panel = page.getByRole("complementary", { name: "Dom right now" });
+      if (viewport === viewports.phone) {
+        await page.getByRole("button", { name: "Dom right now" }).click();
+        panel = page.getByRole("dialog", { name: "Dom right now" });
+      }
+      await expect(panel.getByText("Asleep", { exact: true })).toHaveCount(2);
+      await expect(panel.getByText("Idle", { exact: true })).toHaveCount(0);
+      await expect(panel.getByText("Thinking or replying", { exact: true })).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    }
     expect(problems).toEqual([]);
   });
 

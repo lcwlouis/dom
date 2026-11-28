@@ -423,11 +423,11 @@
       <section aria-labelledby="talk-profile">
         <h2 id="talk-profile" class="text-meta font-semibold text-muted-foreground">Dom</h2>
         <p class="mt-1.5 flex items-center gap-2 font-medium">
-          <span class="size-2 rounded-full {home.presence.state === 'online' ? 'bg-status-done' : home.presence.state === 'asleep' ? 'bg-status-paused' : 'bg-muted-foreground'}" aria-hidden="true"></span>
-          {stateWord[home.presence.state]}
+          <span class="size-2 rounded-full {home.dm_presence.state === 'online' ? 'bg-status-done' : home.dm_presence.state === 'asleep' ? 'bg-status-paused' : 'bg-muted-foreground'}" aria-hidden="true"></span>
+          {stateWord[home.dm_presence.state]}
         </p>
-        <p class="mt-0.5 text-meta text-muted-foreground">{home.presence.detail}</p>
-        <p class="mt-1.5 text-meta">{ACTIVITY_LABELS[home.activity]}</p>
+        <p class="mt-0.5 text-meta text-muted-foreground">{home.dm_presence.detail}</p>
+        <p class="mt-1.5 text-meta">{ACTIVITY_LABELS[home.dm_activity]}</p>
         {#if home.vibe.mode !== "none"}<p class="mt-1.5 text-meta text-muted-foreground">Vibe: {home.vibe.title}</p>{/if}
       </section>
       <section aria-labelledby="talk-waiting">

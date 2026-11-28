@@ -138,7 +138,7 @@ class MediaDescriber:
             if part_type is None:
                 return None
             mime, data = await download(self.bot, media)
-            # A callable factory (not an AsyncContextManager instance, since @asynccontextmanager is also callable as
+            # A callable factory (not an AsyncContextManager instance, since an asynccontextmanager-decorated function is also callable as
             # a ContextDecorator) yields a fresh context per attempt; an AsyncContextManager instance is entered once
             # around both STT and its cloud fallback so a failed STT attempt never consumes it before fallback.
             if callable(request) and not hasattr(request, "__aenter__"):

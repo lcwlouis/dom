@@ -384,9 +384,12 @@ Only after Allow once does the task run, one at a time: a guest task waits behin
   one chat's cookies and sessions never reach the next), **no saved logins**, **no workspace** (the shared folder is not
   mounted even with `share_with_chats` on) and none of your sessions. The same firewall probe runs before it starts, and
   the network guard of self-directed work runs from inside it. Your own tasks can't use the name `guest`.
-- A remote host never runs a guest task: Dom cannot reset a remote sandbox's browser between chats, only the container
-  he starts and destroys himself is clean. A `[[desktop.hosts]]` entry with `guest = true` is refused when the
-  configuration loads. Without a local host there are no guest tasks.
+- A remote host runs a guest task only when it is a dedicated guest host: a `[[desktop.hosts]]` entry with
+  `guest = true`, which also needs `remote_isolation_confirmed = true` (you have checked it cannot reach your LAN or the
+  Dom host). Such a host never runs your own tasks, and Dom resets it (`about:blank`, browser storage and cookies,
+  clipboard and temp files) before and after every guest task, because he cannot recreate a remote sandbox's browser.
+  An ordinary remote host never runs a guest task, and `guest = true` on a local host is refused when the configuration
+  loads.
 - It shares the desktop bridge, so it starts only while every other local container is stopped, and nothing starts beside
   it. On the Pi (one container at a time) a guest task **waits** behind your own task for up to
   `[desktop.guest] queue_minutes` and then gives up; an idle container of yours (no task) is stopped to make room. While a guest task waits

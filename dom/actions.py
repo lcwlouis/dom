@@ -170,8 +170,9 @@ _ACTION_VERB = (
     r"search|google|find|add|create|schedule|book|set|fire|put|delete|remove|cancel|save|update|pull\s+up|open|run|"
     r"note|remind|write|log|record\s+it|fix|re-?add|redo|try\s+(?:adding|creating|setting|again))"
 )
+_FIRST_PERSON = r"(?:i'll|ill|i\s+will|i'm\s+going\s+to|i\s+am\s+going\s+to|i'm\s+gonna|im\s+gonna|gonna|imma|i'ma|let\s+me|lemme)"
 _ACTION_PROMISE = re.compile(
-    rf"\b(?:i'll|ill|i\s+will|i'm\s+going\s+to|i\s+am\s+going\s+to|i'm\s+gonna|im\s+gonna|gonna|imma|i'ma|let\s+me|lemme)\s+"
+    rf"\b{_FIRST_PERSON}\s+"
     rf"(?:just\s+|quickly\s+|go\s+(?:and\s+)?|now\s+|also\s+)?{_ACTION_VERB}\b"
     # "on it" only as the whole of what is said (not "on it like a car bonnet"), "doing it now", and "adding it now"
     rf"|^[\s,]*(?:(?:ok|okay|yep|yeah|sure|aight|alright|fine|k)[\s,!.]+)*(?:on\s+it(?=[\s,]*(?:[^\w\s]|$))|doing\s+(?:it|that|this)\s+now\b)"
@@ -192,23 +193,62 @@ _NOT_AN_ACTION = re.compile(
     r"next|once|after|before\s+you|when|whenever|until|till|while|because|so\s+that|"
     r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|in\s+the\s+(?:morning|evening)|"
     r"sometime|some\s+time|soon|one\s+day|at\s+some\s+point|"
+    # waiting on something else to happen first: "i'll add it the moment that task finishes", "the second it's done i'll ...";
+    # a leading "the second ..." is handled in promised_action: after the promise it is a noun ("the second you sent")
+    r"the\s+moment|the\s+instant|the\s+second\s+(?:it|that|this)\b|"
     r"said|says|told|asked|wrote|texted|replied|quoted|goes|want|wanna|should|would|could|can|did|does)\b|https?://",
     re.IGNORECASE,
 )
+# A condition addressed to the reader ("say the word", "lmk", "tell me which one"): the offer waits for their word, so
+# nothing is due now. Only a clause that says this counts; a bare "ask" or "say" elsewhere ("i'll ask mia") is no condition.
+_ON_YOUR_WORD = re.compile(
+    r"\b(?:say|tell\s+me|text\s+me|ping\s+me|nudge\s+me|ask(?:\s+me)?|lmk|give\s+me\s+the\s+(?:word|go|nod))\b",
+    re.IGNORECASE,
+)
+_FIRST_PERSON_CLAUSE = re.compile(rf"\b{_FIRST_PERSON}\b", re.IGNORECASE)
+_AHEAD_OF_THE_PROMISE = re.compile(r"\bthe\s+second\b", re.IGNORECASE)  # "the second i'm home i'll ...": a time, not a noun
+_CLAUSE_BREAK = re.compile(r"\s*[,;:\u2014\u2013]\s*|\s+-+\s+|\s+(?:and|then|but)\s+", re.IGNORECASE)
 _QUOTE_CHARS = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d')
 ACTION_QUOTE_MAX = 160
 
 
+def _waits(words: str, promise: re.Match[str]) -> bool:
+    """Whether one promise in a sentence is not due now: its own clause defers it, or a clause before it that makes no
+    promise of its own says what it waits for. Each promise is judged alone, so "i'll ask mia tomorrow and i'll check the
+    calendar now" still promises the second half."""
+    breaks = list(_CLAUSE_BREAK.finditer(words))
+    start = max((b.end() for b in breaks if b.end() <= promise.start()), default=0)
+    end = min((b.start() for b in breaks if b.start() >= promise.end()), default=len(words))
+    own = _FOR_A_TIME.sub(" ", words[start:end])  # what the thing is for, taken out before looking for a deferral
+    if _NOT_AN_ACTION.search(own) or _AHEAD_OF_THE_PROMISE.search(words[start:promise.start()]):
+        return True
+    before, begin = [], 0
+    for b in breaks:
+        if b.end() > start:
+            break
+        before.append((words[begin:b.start()], b.group().strip().lower()))
+        begin = b.end()
+    return any(
+        not _FIRST_PERSON_CLAUSE.search(clause)
+        and (
+            _NOT_AN_ACTION.search(clause) or _AHEAD_OF_THE_PROMISE.search(clause)
+            # "say the word and i'll ...", but not the idiom "say less, i'll ..."
+            or (joiner in ("and", "then") and _ON_YOUR_WORD.search(clause))
+        )
+        for clause, joiner in before
+    )
+
+
 def promised_action(text: str) -> str | None:
     """The first sentence of a bubble that promises Dom is about to do something now, as written, else None. Quoted
-    words and questions are not looked at; a negation, a deferral or reported speech rules a sentence out."""
+    words and questions are not looked at; a negation, a deferral or reported speech rules a promise out."""
     masked = _QUOTE_CHARS.sub(lambda quoted: " " * len(quoted.group()), text.replace("\u2019", "'"))
     for sentence in _SENTENCE.finditer(masked):
         words = sentence.group()
-        timing = _FOR_A_TIME.sub(" ", words)  # what the thing is for, taken out before looking for a deferral
-        if words.rstrip().endswith("?") or _NOT_AN_ACTION.search(timing) or not _ACTION_PROMISE.search(words):
+        if words.rstrip().endswith("?"):
             continue
-        return text[sentence.start():sentence.end()].strip()[:ACTION_QUOTE_MAX]
+        if any(not _waits(words, promise) for promise in _ACTION_PROMISE.finditer(words)):
+            return text[sentence.start():sentence.end()].strip()[:ACTION_QUOTE_MAX]
     return None
 
 
