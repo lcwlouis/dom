@@ -7,7 +7,7 @@ from dom.models import StoredMessage
 from dom.presence import read_habits
 from dom.web.api import APP_INDEX, activity
 
-from tghelpers import FRIEND, GROUP
+from tghelpers import FRIEND, GROUP, OWNER
 
 
 async def reply(app, chat_id, text, msg_id, at):
@@ -59,6 +59,8 @@ async def test_home_api_reads_presence_vibe_waiting_today_and_recent_replies(mak
     assert body["setup"] is False
     assert body["presence"]["state"] == "online"
     assert body["presence"]["title"] == "Online in Book Club"
+    # Awake in one chat is not awake in the DM: Talk, which is the DM, reads its own presence.
+    assert body["dm_presence"]["state"] != "online" and "Book Club" not in body["dm_presence"]["title"]
     assert body["activity"] == "idle"
     assert body["vibe"]["mode"] in ("auto", "none", "locked")
     assert body["waiting"]["count"] == 1
@@ -135,3 +137,40 @@ async def test_a_missing_file_under_app_is_a_404_not_the_page(make_app, browser)
         head = await client.head("/app/gallery")
     assert missing.status_code == 404
     assert head.status_code == 200
+
+
+async def test_home_api_reports_the_dm_awake_only_when_dom_is_awake_in_the_dm(make_app, browser):
+    app = make_app()
+    app.home.write_habits_line(time(23), time(7))
+    habits = read_habits(app.home)
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
+    await app.dispatch.presence.wake(GROUP, habits)
+    async with browser(app) as client:
+        body = (await client.get("/api/home")).json()
+    assert body["presence"]["state"] == "online" and body["dm_presence"]["state"] != "online"
+    await app.dispatch.presence.sleep(GROUP, habits)
+    await app.dispatch.presence.wake(OWNER, habits)
+    async with browser(app) as client:
+        body = (await client.get("/api/home")).json()
+    assert body["dm_presence"]["state"] == "online" and body["dm_presence"]["title"] == "Online in your DM"
+
+
+async def test_home_api_reads_the_dm_activity_from_the_dm_alone(make_app, browser):
+    """Talk is the owner's DM: a turn running in a group, or Dom awake there, says nothing about the DM's own activity."""
+    app = make_app()
+    app.home.write_habits_line(time(23), time(7))
+    habits = read_habits(app.home)
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
+    await app.dispatch.presence.sleep(OWNER, habits)
+    await app.dispatch.presence.wake(GROUP, habits)
+    async with app.dispatch._turn_slot(GROUP):
+        async with browser(app) as client:
+            body = (await client.get("/api/home")).json()
+        assert body["activity"] == "replying" and body["dm_activity"] == "asleep"
+    async with app.dispatch._turn_slot(OWNER):
+        async with browser(app) as client:
+            body = (await client.get("/api/home")).json()
+        assert body["dm_activity"] == "replying"
+    async with browser(app) as client:
+        body = (await client.get("/api/home")).json()
+    assert body["dm_activity"] == "asleep" and body["activity"] == "idle"

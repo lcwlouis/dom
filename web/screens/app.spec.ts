@@ -2626,6 +2626,33 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("talk: Dom right now pairs the DM's presence with the DM's own activity, never another chat's", async ({ page }) => {
+    const problems = await watch(page);
+    // Dom asleep in the DM while a turn runs in a group: the global activity is "replying", the DM's is "asleep".
+    await page.route("**/api/home", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.dm_presence = { ...data.dm_presence, state: "asleep" };
+      data.activity = "replying";
+      data.dm_activity = "asleep";
+      await route.fulfill({ response, json: data });
+    });
+    for (const viewport of [viewports.phone, viewports.desktop]) {
+      await page.setViewportSize(viewport);
+      await page.goto("/app/talk");
+      let panel = page.getByRole("complementary", { name: "Dom right now" });
+      if (viewport === viewports.phone) {
+        await page.getByRole("button", { name: "Dom right now" }).click();
+        panel = page.getByRole("dialog", { name: "Dom right now" });
+      }
+      await expect(panel.getByText("Asleep", { exact: true })).toHaveCount(2);
+      await expect(panel.getByText("Idle", { exact: true })).toHaveCount(0);
+      await expect(panel.getByText("Thinking or replying", { exact: true })).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    }
+    expect(problems).toEqual([]);
+  });
+
   test("phone: Talk is exactly the visible height, the page never scrolls and the composer stays at the bottom", async ({ page }) => {
     const problems = await watch(page);
     // The phone at rest, then the height it has left with the keyboard up.
