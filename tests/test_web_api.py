@@ -153,3 +153,24 @@ async def test_home_api_reports_the_dm_awake_only_when_dom_is_awake_in_the_dm(ma
     async with browser(app) as client:
         body = (await client.get("/api/home")).json()
     assert body["dm_presence"]["state"] == "online" and body["dm_presence"]["title"] == "Online in your DM"
+
+
+async def test_home_api_reads_the_dm_activity_from_the_dm_alone(make_app, browser):
+    """Talk is the owner's DM: a turn running in a group, or Dom awake there, says nothing about the DM's own activity."""
+    app = make_app()
+    app.home.write_habits_line(time(23), time(7))
+    habits = read_habits(app.home)
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
+    await app.dispatch.presence.sleep(OWNER, habits)
+    await app.dispatch.presence.wake(GROUP, habits)
+    async with app.dispatch._turn_slot(GROUP):
+        async with browser(app) as client:
+            body = (await client.get("/api/home")).json()
+        assert body["activity"] == "replying" and body["dm_activity"] == "asleep"
+    async with app.dispatch._turn_slot(OWNER):
+        async with browser(app) as client:
+            body = (await client.get("/api/home")).json()
+        assert body["dm_activity"] == "replying"
+    async with browser(app) as client:
+        body = (await client.get("/api/home")).json()
+    assert body["dm_activity"] == "asleep" and body["activity"] == "idle"

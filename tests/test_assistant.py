@@ -995,6 +995,21 @@ async def test_a_plan_waits_while_a_message_of_the_owners_is_still_unanswered(ma
     assert (await last(app))["state"] == "sent"
 
 
+async def test_a_plan_held_on_an_occupied_dm_slot_says_dom_is_busy_not_that_a_message_is_unanswered(make_app):
+    """A turn in flight with nothing unread (a tool call, a reply being delivered) is not an unanswered message."""
+    app = await ready(make_app, PLAN)
+    await remind(app)
+    async with app.dispatch._turn_slot(app.owner_id):
+        await app.assistant.tick(app.dispatch.now())
+        assert sent(app) == [] and app.script.requests == []
+        held = await last(app)
+        shown = (await app.assistant.view())["messages"][0]["last"]
+    assert held["state"] == "occupied"
+    assert shown["label"].startswith("Waiting:") and "unanswered" not in shown["label"] and "busy" in shown["label"]
+    await app.assistant.tick(app.dispatch.now())
+    assert len(sent(app)) == 1 and (await last(app))["state"] == "sent"
+
+
 async def test_a_plan_held_on_unread_messages_until_its_window_ends_is_marked_late(make_app, monkeypatch):
     app = await ready(make_app, PLAN)
     await remind(app)

@@ -312,19 +312,31 @@ async def test_video_note_encode_refuses_garbage():
 async def test_a_job_past_the_deadline_is_reconciled_in_the_background(make_app, cloud_server, clip, monkeypatch):
     monkeypatch.setattr(cloud, "RECONCILE_POLL_SECONDS", 0.01)
     app = make_app()
-    configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(VIDEO,))
     portrait(app)
     state = serve_video(cloud_server, clip, polls=10**6)
-    # The deadline is shared with the voice line and its ffmpeg decode, so a wall-clock deadline short enough to
-    # test can pass before the job is even accepted (a loaded machine) and then nothing is billed. End the deadline
-    # at the moment under test instead: once the accepted job is being polled, as a deadline there would.
+    # The production deadline is shared with the voice line and its ffmpeg decode, so one short enough to test can pass
+    # before the job is even accepted on a loaded machine, and then nothing is billed. Keep the real, long deadline and
+    # bring it forward to the moment under test instead: the first poll of the accepted job, where it would end the render.
+    deadline_seconds = 601.5
+    timeouts = app.config.studio.timeouts.model_copy(update={"video_notes": deadline_seconds})
+    configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(VIDEO,), timeouts=timeouts)
+    deadlines = []
+    real_timeout = asyncio.timeout
+
+    def recording_timeout(delay):
+        deadline = real_timeout(delay)
+        if delay == deadline_seconds:
+            deadlines.append(deadline)
+        return deadline
+
+    monkeypatch.setattr(asyncio, "timeout", recording_timeout)
     attempt = asyncio.ensure_future(render(app, "video_note", "Hi", "casual"))
-    async with asyncio.timeout(30):
+    async with real_timeout(30):
         while not state["polls"]:
             await asyncio.sleep(0.01)
-    attempt.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await attempt
+    assert len(deadlines) == 1  # the render runs under the configured video deadline
+    deadlines[0].reschedule(asyncio.get_running_loop().time())
+    assert await asyncio.wait_for(attempt, 30) is None
     assert [row[6] for row in usage_rows(app) if row[0] == "studio_video"] == [ESTIMATE]
     cloud_server[2]["/api/v1/videos/job-1"] = _finished
     await asyncio.wait_for(asyncio.gather(*app.cloud_studio._reconciling), 5)

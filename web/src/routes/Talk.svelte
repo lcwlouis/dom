@@ -351,7 +351,7 @@
           {stateWord[home.dm_presence.state]}
         </p>
         <p class="mt-0.5 text-meta text-muted-foreground">{home.dm_presence.detail}</p>
-        <p class="mt-1.5 text-meta">{ACTIVITY_LABELS[home.activity]}</p>
+        <p class="mt-1.5 text-meta">{ACTIVITY_LABELS[home.dm_activity]}</p>
         {#if home.vibe.mode !== "none"}<p class="mt-1.5 text-meta text-muted-foreground">Vibe: {home.vibe.title}</p>{/if}
       </section>
       <section aria-labelledby="talk-waiting">

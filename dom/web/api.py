@@ -94,6 +94,11 @@ async def home(app: App) -> dict:
         "dm_presence": {"state": dm_state, "title": dm_title, "detail": dm_detail},
         "provider_budget": await app.dispatch.provider_budget_status(),
         "activity": activity(replying=app.dispatch.turn_running(), desktop_task=bool(desktop_tasks), presence=state),
+        # The DM's own, to sit beside dm_presence: a turn running in a group is not Dom replying to the owner. The desktop
+        # tasks are the owner's, so they count here too.
+        "dm_activity": activity(
+            replying=app.dispatch.turn_running(app.owner_id), desktop_task=bool(desktop_tasks), presence=dm_state,
+        ),
         "vibe": {
             "mode": vibe.mode,
             "title": vibe.preset.title if vibe.preset else "",

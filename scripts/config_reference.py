@@ -218,8 +218,14 @@ def render() -> str:
         "Nothing runs after a turn's final answer, so a bubble that says Dom is about to do something (\"i'll add it\", "
         "\"let me check\", \"on it\") on a turn that called no tool is put back to the model once, with the tools still on "
         "offer, to call the tool or reword. A second answer is sent as it stands. The Turn log shows `Action promise put "
-        "back`. Openers, noticings, tool-free turns and the bot exit are not checked.",
+        "back`. An offer that waits for you (\"say the word and i'll add it\") or for something else to finish (\"the moment "
+        "it's done, i'll add it\") is not a promise to act now and is not put back. Openers, noticings, tool-free turns and "
+        "the bot exit are not checked.",
         "## Presence",
+        "Awake is per chat. Each chat has its own state (online, offline or asleep) and its own session: Dom woken in a "
+        "group by a mention, by the owner's `/wake <chat>` or by the Wake button is awake in that group and nowhere else, "
+        "and an urgent DM at night wakes the DM alone. Only the sleep hours are shared, since they are the same clock for "
+        "every chat. The dashboard's Home page shows Dom across all of his chats; Talk shows the owner's DM alone.",
         table(fields(PresenceConfig, "presence.")),
         "## Workspace",
         table(fields(WorkspaceConfig, "workspace.")),

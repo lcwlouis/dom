@@ -11,6 +11,8 @@ export type HomeData =
       /** Dom in the owner's DM alone: awake is per chat, and `presence` is his state across all of them. */
       dm_presence: { state: "online" | "asleep" | "offline"; title: string; detail: string };
       activity: Activity;
+      /** `activity` for the owner's DM alone, to read beside `dm_presence`. */
+      dm_activity: Activity;
       provider_budget: string | null;
       vibe: { mode: "auto" | "locked" | "none"; title: string; description: string; reason: string; since: string };
       waiting: { count: number; items: { label: string; detail: string }[]; href: string };
