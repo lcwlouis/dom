@@ -72,6 +72,29 @@ async def test_routes_need_owner_auth_same_origin_and_json(dashboard):
     assert path.read_text() == START
 
 
+async def test_spend_view_flags_an_estimate_where_it_is_part_of_the_figure(dashboard):
+    app, _, browser = dashboard
+    usage = app.dispatch.usage
+    await usage.record("chat", "m", "h", {"cost": 0.25}, chat_id=OWNER)
+    app.dispatch.now.at = NOW - timedelta(days=3)  # an estimate earlier this month: in the month, not in today
+    await usage.record("search", "m", "h", {"cost": 0.4}, estimated=True)
+    app.dispatch.now.at = NOW - timedelta(days=20)  # an estimate last month counts nowhere on this page's figures
+    await usage.record("desktop", "m", "h", {"cost": 2.0}, estimated=True)
+    app.dispatch.now.at = NOW
+    async with browser() as client:
+        view = (await client.get("/api/spend")).json()
+        assert view["today"]["estimated"] is False and view["month"]["estimated"] is True
+        assert {item["area"]: item["estimated"] for item in view["areas"]} == {
+            "chat": False, "media": False, "search": True, "desktop": False, "memory": False,
+        }
+        await usage.record("memory", "m", "h", {"cost": 0.1}, estimated=True)
+        view = (await client.get("/api/spend")).json()
+    assert view["today"]["estimated"] is True and view["today"]["spent"] == 0.35
+    assert {item["area"] for item in view["areas"] if item["estimated"]} == {"search", "memory"}
+    # The caps read the same numbers, estimate included.
+    assert view["month"]["spent"] == pytest.approx(0.75)
+
+
 async def test_spend_view_shows_today_the_month_each_area_and_a_30_day_series(dashboard):
     app, _, browser = dashboard
     usage = app.dispatch.usage
@@ -84,13 +107,14 @@ async def test_spend_view_shows_today_the_month_each_area_and_a_30_day_series(da
     app.dispatch.now.at = NOW
     async with browser() as client:
         view = (await client.get("/api/spend")).json()
-    assert view["today"] == {"spent": 0.35, "cap": 1.0, "left": 0.65}
+    assert view["today"] == {"spent": 0.35, "estimated": False, "cap": 1.0, "left": 0.65}
     assert view["month_label"] == "2026-01" and view["month_ends"] == "2026-02-01"
-    assert view["month"] == {"spent": 0.75, "cap": 30.0, "left": 29.25}
+    assert view["month"] == {"spent": 0.75, "estimated": False, "cap": 30.0, "left": 29.25}
     areas = {item["area"]: item for item in view["areas"]}
     assert list(areas) == ["chat", "media", "search", "desktop", "memory"]
     assert (areas["chat"]["spent"], areas["media"]["spent"], areas["search"]["spent"]) == (0.25, 0.1, 0.4)
     assert areas["desktop"]["spent"] == 0 and areas["chat"]["cap"] is None and areas["chat"]["label"]
+    assert not any(item["estimated"] for item in areas.values())
     daily = view["daily"]
     assert len(daily) == 30 and daily[-1]["date"] == "2026-01-15" and daily[-1]["spent"] == 0.35
     assert daily[-4]["areas"]["search"] == 0.4 and daily[-21]["areas"]["desktop"] == 2.0

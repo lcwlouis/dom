@@ -114,7 +114,7 @@ async def home(app: App) -> dict:
             await app.secret_requests.pending_list(),
         ),
         "today": {
-            "turns": turns, "replies": replies, "spend": round(spent, 4), "cap": app.config.daily_spend_cap_usd,
+            "turns": turns, "replies": replies, "spend": round(spent, 4), "spend_estimated": await app.dispatch.usage.today_estimated(tz), "cap": app.config.daily_spend_cap_usd,
             "hourly": await app.store.hourly_message_counts(tz=tz, now=now),
             "next_reminder": {
                 "when": _when(_local(reminders[0]["due_at"], tz), now), "text": reminders[0]["text"],

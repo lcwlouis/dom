@@ -369,6 +369,13 @@ class Usage(UsageRecorder):
             start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat(),
         )
 
+    async def today_estimated(self, tz: ZoneInfo) -> bool:
+        """Whether any of today's cost is an estimate. `today` stays a bare number for the caps."""
+        start, end = self._day_bounds(tz)
+        return bool(await self.store.usage_estimated_kinds(
+            start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat(),
+        ))
+
     async def last_30_days(self, tz: ZoneInfo) -> tuple[list[str], list[dict]]:
         today, _ = self._day_bounds(tz)
         dates = [today + timedelta(days=offset) for offset in range(-29, 2)]
@@ -397,6 +404,14 @@ class Usage(UsageRecorder):
         for kind, cost in (await self.month_by_kind(tz)).items():
             areas[area_of(kind)] += cost
         return areas
+
+    async def month_estimated_areas(self, tz: ZoneInfo) -> set[SpendArea]:
+        """The areas whose spend this month includes an estimate. `month_by_area` stays bare numbers for the caps."""
+        start, end = self.month_bounds(tz)
+        kinds = await self.store.usage_estimated_kinds(
+            start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat(),
+        )
+        return {area_of(kind) for kind in kinds}
 
     async def one_off_room(self, config: Config, area: SpendArea | None = None) -> float | None:
         """What a one-off (an event day) may still spend: the month's unused budget under the monthly cap and, when

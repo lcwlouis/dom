@@ -171,6 +171,18 @@ async def test_the_month_turns_over_at_midnight_in_the_owners_timezone(make_app)
     assert len(owner_notices(app)) == 2  # the new month gets its own notice
 
 
+async def test_an_estimated_cost_counts_toward_the_caps_and_the_totals_stay_numbers(make_app):
+    app = make_app()
+    configure(app, daily_spend_cap_usd=0, monthly_spend_cap_usd=5.0)
+    usage, tz = app.dispatch.usage, ZoneInfo("UTC")
+    await spend(app, "chat", 4.0)
+    await usage.record("memory", "mock", "example.org", {"cost": 1.0}, estimated=True)
+    assert await over(app)
+    assert (await usage.today(tz))[1] == pytest.approx(5.0)
+    assert (await usage.month_by_area(tz))["memory"] == pytest.approx(1.0)
+    assert await usage.today_estimated(tz) and await usage.month_estimated_areas(tz) == {"memory"}
+
+
 async def test_a_cost_reported_late_counts_once_it_arrives(make_app):
     app = make_app()
     app.dispatch.now.at = CLOCK_START

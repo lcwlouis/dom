@@ -20,6 +20,8 @@ export type HomeData =
         turns: number;
         replies: number;
         spend: number;
+        /** Some of it is an estimate (a model Dom has no price for): show the ≈. */
+        spend_estimated: boolean;
         cap: number;
         hourly: number[];
         next_reminder: { when: string; text: string } | null;
@@ -776,7 +778,7 @@ export type RestartResult = { ok: boolean; message: string; boot: string };
 
 /** GET /api/spend and POST /api/spend/caps (dom/web/spend_settings.py). A null cap means none is set. */
 export type SpendArea = "chat" | "media" | "search" | "desktop" | "memory";
-export type Money = { spent: number; cap: number | null; left: number | null };
+export type Money = { spent: number; estimated: boolean; cap: number | null; left: number | null };
 export type SpendView = {
   revision: string;
   timezone: string;

@@ -60,7 +60,7 @@ has no price in the table is stored with a conservative estimate: its tokens at 
 (`UNPRICED_INPUT_PER_MILLION`, `UNPRICED_OUTPUT_PER_MILLION`) in `cost_usd`, with `cost_estimated` set to 1 on the usage
 row, and logged once per model. The estimate counts toward the daily and monthly caps and the area limits like any other
 cost, so a model nobody priced cannot run past them, and the dashboard marks a figure that includes one with a "≈"
-(Usage, and the (i) on a message's turn): add the model's rates to the table and its new calls are priced exactly, with
+(Usage, Spend, Home's today figure, and the (i) on a message's turn): add the model's rates to the table and its new calls are priced exactly, with
 the flag clear. A price from the table, or a cost the provider reports, has the flag clear. Claude called through
 OpenRouter keeps the cost OpenRouter reports. Earlier Anthropic rows, recorded before this table existed, stay at $0.
 

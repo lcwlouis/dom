@@ -3606,6 +3606,14 @@ class Store:
             )
         })
 
+    async def usage_estimated_kinds(self, start: str, end: str) -> set[str]:
+        """Kinds of call in [start, end) with a row whose cost is an estimate (a model Dom has no price for)."""
+        return await self._run(lambda: {
+            kind for (kind,) in self._conn.execute(
+                "SELECT DISTINCT kind FROM usage WHERE at >= ? AND at < ? AND cost_estimated = 1", (start, end),
+            )
+        })
+
     async def usage_cost(
         self, kind: str, chat_id: int, since: str, fallback_per_1k: float = 0.0, free_hosts: tuple[str, ...] = (),
     ) -> float:
