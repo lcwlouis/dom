@@ -190,9 +190,11 @@ one address, or `None` unless exactly one contact has that whole name and holds 
 "Sam" is not "Samuel Tan", and the first of several addresses is not taken), or when the switch is off.
 Booking calls it: when you allow inviting friends and a friend picks a time without giving an email, Dom looks up the
 full name Telegram shows for the person asking (never a chat title) and invites them only if your Contacts hold one
-contact by that name, case and spacing aside, with one address. The lookup happens after Dom has replied to the friend,
-only when the card will be asked (never with "Confirm a booking" on Never). The card says "from your contacts" so you can
-see where the address came from; an email the friend gives in the chat wins over the contact.
+contact by that name, case and spacing aside, with one address. The lookup happens after Dom has replied to the friend
+(never with "Confirm a booking" on Never). A matching name can still be a different person, so an address that comes from
+Contacts always gets your approval card, even with "Confirm a booking" set to Allow; the card names the address and says it
+came from your contacts. With Allow and no contact found, Dom books and tells the friend himself. An email the friend gives
+in the chat wins over the contact and keeps the setting's behaviour.
 
 ## What Dom can and cannot see
 

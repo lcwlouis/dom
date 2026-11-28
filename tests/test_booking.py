@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from test_google import HEADERS, event, names, owner_ctx, pending, pending_ids, ready, settle, setup, tap  # noqa: F401  (setup is a fixture)
+from test_owner_events import events
 from tghelpers import FRIEND, GROUP, OWNER
 
 from dom import booking as booking_module
@@ -1006,10 +1007,108 @@ async def test_the_contact_lookup_runs_after_the_reply_not_before_it(setup):
     assert fake.searches
 
 
-async def test_an_allow_policy_still_invites_from_contacts_inside_the_turn(setup):
+async def test_a_contacts_address_always_needs_the_owners_card_even_when_booking_is_allowed(setup):
     app, fake, client = await invite_setup(setup, [contact("Sam Lee", "sam@example.org")], policy="allow")
-    await offer_and_pick(app)
+    text, result = await offer_and_pick(app)
+    assert "Asked the owner" in result  # the lookup runs after the reply, so the friend's turn only says Dom will check
+    shown = (await card(app))[2]
+    assert "sam@example.org" in shown and "from your contacts" in shown
+    assert not inserts(fake) and not sent(app, FRIEND)  # nothing is booked or said before the owner taps
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "awaiting"
+    await tap(app, "once")
     assert json.loads(inserts(fake)[-1].content)["attendees"] == [{"email": "sam@example.org"}]
+    assert sent(app, FRIEND) == [FRIEND_BOOKED.format(when=stamps(text)[0])]
+
+
+async def test_a_friends_own_address_still_books_without_a_card_when_booking_is_allowed(setup):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "other@example.org")], policy="allow")
+    text, result = await offer_and_pick(app, email="sam.work@example.org")
+    assert not app.bot.of("send", OWNER) and FRIEND_BOOKED.format(when=stamps(text)[0]) in result
+    assert json.loads(inserts(fake)[-1].content)["attendees"] == [{"email": "sam.work@example.org"}]
+
+
+async def test_allowed_booking_with_no_contact_found_books_after_the_reply_and_tells_the_friend(setup):
+    app, fake, client = await invite_setup(setup, [], policy="allow")
+    text, result = await offer_and_pick(app)
+    assert "Asked the owner" in result
+    await settle(app)
+    assert not app.bot.of("send", OWNER) and len(inserts(fake)) == 1
+    assert sent(app, FRIEND) == [FRIEND_BOOKED.format(when=stamps(text)[0])]  # no turn is waiting, so Dom tells the friend
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "booked"
+
+
+async def test_a_policy_changed_to_allow_during_the_lookup_still_tells_the_friend(setup, monkeypatch):
+    app, fake, client = await invite_setup(setup, [])  # Ask when the friend picks
+
+    async def lookup(ctx):
+        await app.desktop_permissions.set_policy("booking_confirm", "allow")  # the owner flips it while Contacts is read
+        return None
+
+    monkeypatch.setattr(app.booking, "_contact_email", lookup)
+    text, result = await offer_and_pick(app)
+    assert "Asked the owner" in result
+    await settle(app)
+    assert not app.bot.of("send", OWNER) and len(inserts(fake)) == 1
+    assert sent(app, FRIEND) == [FRIEND_BOOKED.format(when=stamps(text)[0])]
+    assert "Booked" in [row["text"] for row in await events(app)][-1]
+
+
+async def test_an_offer_that_expires_while_the_pick_is_checked_is_not_claimed(setup, monkeypatch):
+    app, fake, client = await make(setup)
+    text = await _booking({"action": "offer", "minutes": 60}, friend_ctx(app))
+    real = app.booking._calendar
+
+    async def slow():
+        app.dispatch.now.at = MON + timedelta(hours=booking_module.OFFER_HOURS, minutes=1)  # it runs out mid-pick
+        return await real()
+
+    monkeypatch.setattr(app.booking, "_calendar", slow)
+    result = await _booking({"action": "pick", "offer": offer_id(text), "slot": 1}, friend_ctx(app))
+    assert "not open" in result and not app.bot.of("send", OWNER)
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "offered"
+
+
+async def test_a_pick_whose_time_went_away_during_the_lookup_is_declined_before_any_card(setup):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "sam@example.org")])
+    original = app.booking._contact_email
+
+    async def lookup(ctx):
+        await app.booking.set_rules({"windows": []})  # the owner took his windows away meanwhile
+        return await original(ctx)
+
+    app.booking._contact_email = lookup
+    text, result = await offer_and_pick(app)
+    await settle(app)
+    assert not app.bot.of("send", OWNER) and not inserts(fake)
+    assert sent(app, FRIEND) == [FRIEND_DECLINED]
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "declined"
+
+
+async def test_a_failure_before_the_card_settles_the_offer_instead_of_leaving_it_awaiting(setup, monkeypatch):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "sam@example.org")])
+
+    async def broken(ctx):
+        raise RuntimeError("contacts exploded")
+
+    monkeypatch.setattr(app.booking, "_contact_email", broken)
+    text, _ = await offer_and_pick(app)
+    await settle(app)
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "offered"
+    assert not app.bot.of("send", OWNER) and not inserts(fake)
+    assert "could not send you the approval card" in [row["text"] for row in await events(app)][-1]
+
+
+async def test_a_failure_before_the_card_inside_the_turn_also_reopens_the_offer(setup, monkeypatch):
+    app, fake, client = await make(setup)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("no ticket")
+
+    monkeypatch.setattr(app.google, "ticket", broken)
+    text = await _booking({"action": "offer", "minutes": 60}, friend_ctx(app))
+    with pytest.raises(RuntimeError):
+        await _booking({"action": "pick", "offer": offer_id(text), "slot": 1}, friend_ctx(app))
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "offered"
 
 
 async def test_a_card_that_could_not_be_filed_after_the_lookup_reopens_the_offer(setup, monkeypatch):

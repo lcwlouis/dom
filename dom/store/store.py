@@ -4653,9 +4653,12 @@ class Store:
 
         return await self._run(read)
 
-    async def move_booking_offer(self, offer_id: int, expect: str, state: str, at: str, **fields: Any) -> bool:
+    async def move_booking_offer(
+        self, offer_id: int, expect: str, state: str, at: str, *, unexpired_at: str | None = None, **fields: Any,
+    ) -> bool:
         """Change an offer's state only while it is in `expect` (the check and the write are one statement, so of two
-        picks at once exactly one wins). `fields` may set picked, email, event_id, friend and sender_id."""
+        picks at once exactly one wins), and with `unexpired_at` only while it is still open at that time. `fields` may
+        set picked, email, event_id, friend and sender_id."""
         if not set(fields) <= {"picked", "email", "event_id", "friend", "sender_id"}:
             raise ValueError("unknown booking field")
         columns = "".join(f", {name} = ?" for name in fields)
@@ -4664,8 +4667,9 @@ class Store:
         def update() -> bool:
             with self._tx() as conn:
                 return conn.execute(
-                    f"UPDATE booking_offers SET state = ?{columns}{', settled_at = ?' if settled else ''} WHERE id = ? AND state = ?",
-                    (state, *fields.values(), *([at] if settled else []), offer_id, expect),
+                    f"UPDATE booking_offers SET state = ?{columns}{', settled_at = ?' if settled else ''} WHERE id = ? AND state = ?"
+                    f"{' AND expires_at > ?' if unexpired_at else ''}",
+                    (state, *fields.values(), *([at] if settled else []), offer_id, expect, *([unexpired_at] if unexpired_at else [])),
                 ).rowcount == 1
 
         return await self._run(update)

@@ -532,7 +532,8 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
 - **Contacts are read only.** The Contacts switch (`contacts.readonly`) lets Dom look up a name for an email address or
   phone number in the owner DM. Nothing can be changed. Booking uses the same lookup in code only to invite a friend who
   gave no email, when the owner allows invites: it searches the sender's own name, needs exactly one matching address, and
-  the card says the address came from Contacts.
+  the card says the address came from Contacts. Such a booking always waits for the owner's card, even when "Confirm a
+  booking" is Allow, because a matching name can still be a different person.
 - **What goes to which model.** File text Dom reads and the contacts he looks up are tool results in the owner DM, so they
   go to the chat model route that serves that turn under the same `zdr` routing and provider rules as event and mail text,
   and to no other model or service. Read results are size-bounded and fenced as untrusted data, never instructions, and
@@ -562,7 +563,7 @@ DM or a group, so the rules are in code:
   booking" to Allow. What the friend wrote (their name, what it is about) is quoted on the card and fenced as untrusted
   text in the owner's history. The friend is invited to the event, and Google emails them, only when the owner allows
   it and either the friend gave their email in that chat or the owner's Contacts hold one contact with the friend's full
-  Telegram name and exactly one address.
+  Telegram name and exactly one address (an address from Contacts is always shown on a card, whatever the setting).
 - **Offered times are not mistaken for leaks.** Before Dom's reply in a chat goes to Jev, the dates and clock times of that
   chat's live offers and bookings are replaced by a placeholder that Jev is told is public, but only the exact slot text
   the booking tool gave Dom (for example `Mon 30 Nov 21:00-22:00 (UTC)`). The origin is the offer table, which only `offer`
