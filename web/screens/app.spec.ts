@@ -1109,6 +1109,8 @@ test.describe("interactions under the CSP", () => {
     await expect(daily).toHaveValue("99");
     await groups.click();
     await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: off." })).toBeVisible();
+    // That second save loads the limits once more: let the rewritten answer finish before the page closes.
+    await page.unrouteAll({ behavior: "wait" });
     expect(problems).toEqual([]);
   });
 

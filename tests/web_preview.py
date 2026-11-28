@@ -417,6 +417,10 @@ async def seed(app: handlers.App) -> None:
     (workspace / "inbox" / "train-times.csv").write_text("station,first,last\nCentral,05:40,23:55\nHarbour,05:52,23:41\n")
     (workspace / "notes.md").write_text("# Saturday trip\n\n- Meet at Central at 9.\n- Bring the blue bag.\n")
     (workspace / "harbour.png").write_bytes(_fictional_photo())
+    # The files' own time, so the list's dates (and how they wrap) don't follow the clock the screens run at.
+    listed = (now - timedelta(hours=26)).timestamp()
+    for path in (workspace / "inbox" / "train-times.csv", workspace / "inbox", workspace / "notes.md", workspace / "harbour.png"):
+        os.utime(path, (listed, listed))
     app.home._write_regular("stickers.toml", 'sets = ["example_set_by_examplebot"]\n')
     await app.proposals.create(
         "memory_edit", "", {"file": "memory/MEMORY.md", "op": "add", "text": "- Check weekend times too.", "reason": "The next trip is on Saturday."},
