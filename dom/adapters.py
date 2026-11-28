@@ -1,0 +1,309 @@
+"""Provider adapters: what each chat service takes, says and returns.
+
+A saved provider is one of a few wire protocols. The adapter owns everything that differs between them, so no other
+module branches on a host name:
+
+- how a chat request is built (URL, headers, body, reasoning parameters) and how its reply becomes an OpenAI-style
+  assistant message;
+- how one entry of the service's `/models` list is read (does the model reason, at which levels, what input it takes);
+- which controls the service supports at all (`Capabilities`), which the dashboard offers and nothing else.
+
+`adapter_for(base_url)` picks the adapter from the address, as the request path always has. A service Dom has no
+adapter for is a generic OpenAI-compatible server: it gets the plain request and no reasoning control, because such
+a server does not say whether its model reasons.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import httpx
+
+from dom import anthropic_api
+from dom.config import DEEPSEEK_EFFORT_ERROR, DEEPSEEK_EFFORTS, EFFORT_PATTERN, deepseek_chat_host
+
+# Offered when a model reasons but its provider names no levels.
+DEFAULT_EFFORTS = ("low", "medium", "high")
+# Every level a provider is known to take, in order from none to most. A provider lists each model's own subset.
+KNOWN_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_INPUT_NAMES = ("text", "image", "audio", "video")
+# Message keys only one adapter understands. Every other adapter drops them from the history it sends.
+PRIVATE_MESSAGE_KEYS = (anthropic_api.CONTENT_KEY,)
+
+
+def openrouter_host(host: str) -> bool:
+    host = host.rstrip(".")
+    return host == "openrouter.ai" or host.endswith(".openrouter.ai")
+
+
+def openai_host(host: str | None) -> bool:
+    return bool(host) and host.rstrip(".").lower() == "api.openai.com"
+
+
+@dataclass(frozen=True)
+class ListedModel:
+    id: str
+    name: str
+    reasoning: bool | None  # None: the provider doesn't say
+    efforts: tuple[str, ...]
+    default_effort: str | None = None  # what the provider uses when Dom sends no effort; "none" when it doesn't reason by default
+    input: tuple[str, ...] | None = None  # input types the provider lists (text, image, audio, video); None: it doesn't say
+
+
+class WithheldTools(list):
+    """The tool definitions of a request that must not call any. A provider whose signed thinking is bound to the
+    request prefix (Anthropic) still gets them, with calling forbidden; every other provider gets none. dom.acp drops
+    them from its prompt too."""
+
+
+@dataclass(frozen=True)
+class WireRequest:
+    url: str
+    headers: dict[str, str]
+    body: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    """The controls a service supports, as the dashboard and `/api/models` show them.
+
+    `effort` is how the reasoning-effort control works: `per_model` (offer it for a model whose list entry says it
+    reasons, with that entry's levels; a server whose list says nothing about reasoning never gets it, though a level
+    already in config.toml is still sent), `fixed` (the service always takes `efforts`) or `unsupported` (never
+    offered). `default_effort` is what the service does when no effort is sent: "none" means thinking stays off.
+    `listing` says whether the service has a model list to fetch."""
+
+    effort: Literal["per_model", "fixed", "unsupported"]
+    efforts: tuple[str, ...] = ()
+    default_effort: str | None = None
+    listing: bool = True
+
+
+def effort_name(value: object) -> str | None:
+    return value if isinstance(value, str) and re.fullmatch(EFFORT_PATTERN, value) else None
+
+
+def sorted_efforts(names) -> tuple[str, ...]:
+    rank = {name: index for index, name in enumerate(KNOWN_EFFORTS)}
+    unique = dict.fromkeys(name for item in names if (name := effort_name(item)))
+    return tuple(sorted(unique, key=lambda name: rank.get(name, len(rank))))
+
+
+def _input_types(entry: dict) -> tuple[str, ...] | None:
+    """The input types OpenRouter lists as `architecture.input_modalities`."""
+    architecture = entry.get("architecture")
+    listed = architecture.get("input_modalities") if isinstance(architecture, dict) else None
+    if isinstance(listed, list):
+        return tuple(name for name in _INPUT_NAMES if name in listed)
+    return None
+
+
+class Adapter:
+    """A generic OpenAI-compatible server: `/chat/completions` with an Authorization header, and a `/models` list of IDs."""
+
+    name = "openai"
+    kind = "openai"  # the saved-provider kind (dom.config.ProviderKind) a chat provider at this address is
+    capabilities = Capabilities("per_model")
+
+    # --- chat ---------------------------------------------------------------------------------------------------
+    def request(
+        self, base_url: str, model: str, effort: str | None, wire: list[dict], tools: list[dict], api_key: str | None,
+        max_tokens: int | None,
+    ) -> WireRequest:
+        body: dict[str, Any] = {"model": model, "messages": self.messages(wire)}
+        if tools and not isinstance(tools, WithheldTools):
+            body["tools"] = tools
+        if max_tokens is not None:
+            body["max_tokens"] = max_tokens
+        self.reasoning(body, effort)
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        return WireRequest(f"{base_url.rstrip('/')}/chat/completions", headers, body)
+
+    def messages(self, wire: list[dict]) -> list[dict]:
+        return [
+            {key: value for key, value in message.items() if key not in PRIVATE_MESSAGE_KEYS}
+            if any(key in message for key in PRIVATE_MESSAGE_KEYS) else message
+            for message in wire
+        ]
+
+    def reasoning(self, body: dict[str, Any], effort: str | None) -> None:
+        if effort is not None:
+            body["reasoning_effort"] = effort
+
+    def parse(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
+        return payload["choices"][0]["message"]
+
+    def probe_reply(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
+        """What a health probe accepts as an answer; `parse` already refuses a payload without a message."""
+        return self.parse(payload, model)
+
+    # --- model list ---------------------------------------------------------------------------------------------
+    list_path = "/models"
+
+    def list_headers(self, key: str | None) -> dict[str, str]:
+        return {"Authorization": f"Bearer {key}"} if key else {}
+
+    def listed(self, entry: dict, model_id: str, name: str) -> ListedModel:
+        """One `/models` entry. OpenRouter says whether a model reasons (`supported_parameters`) and at which levels
+        (`reasoning`); a server that says neither leaves `reasoning` unknown, with no levels to offer."""
+        params = entry.get("supported_parameters")
+        reasoning = bool({"reasoning", "reasoning_effort", "include_reasoning"} & set(params)) if isinstance(params, list) else None
+        efforts, default = self._levels(entry, reasoning)
+        if reasoning is None:
+            reasoning, efforts = self.model_reasoning(model_id)
+        return ListedModel(model_id, name, reasoning, efforts, default, _input_types(entry))
+
+    def serves(self, model_id: str) -> bool:
+        """Whether Dom's chat endpoint can talk to a listed model; one it can't is left out of the list."""
+        return True
+
+    def model_reasoning(self, model_id: str) -> tuple[bool | None, tuple[str, ...]]:
+        """What the adapter knows about a model whose list entry says nothing."""
+        return None, ()
+
+    @staticmethod
+    def _levels(entry: dict, reasoning: bool | None) -> tuple[tuple[str, ...], str | None]:
+        """OpenRouter's `reasoning` object: {"supported_efforts": [...], "default_effort": "high", "default_enabled": true}."""
+        details = entry.get("reasoning")
+        details = details if isinstance(details, dict) else {}
+        listed = details.get("supported_efforts")
+        names = sorted_efforts(listed) if isinstance(listed, list) else ()
+        default = "none" if details.get("default_enabled") is False else effort_name(details.get("default_effort"))
+        if names:
+            return names, default
+        return (DEFAULT_EFFORTS if reasoning else ()), default
+
+
+class OpenAI(Adapter):
+    """api.openai.com. Its list names no capabilities, but its reasoning families (o-series, gpt-5 and later) take a
+    reasoning effort and its other models refuse the parameter."""
+
+    name = "openai"
+    capabilities = Capabilities("per_model")
+    _REASONING = re.compile(r"^(?:o\d|gpt-(?:[5-9]|\d{2,}))")
+    # OpenAI documents these as Responses API models (the -pro line, Codex, deep research, computer use): they answer
+    # /chat/completions with an error, so offering them or their reasoning efforts would only fail at the first call.
+    _RESPONSES_ONLY = re.compile(r"-pro(?:-|$)|codex|deep-research|computer-use")
+
+    def serves(self, model_id: str) -> bool:
+        return not self._RESPONSES_ONLY.search(model_id)
+
+    def model_reasoning(self, model_id: str) -> tuple[bool | None, tuple[str, ...]]:
+        return (True, DEFAULT_EFFORTS) if self._REASONING.match(model_id) else (None, ())
+
+
+class OpenRouter(Adapter):
+    name = kind = "openrouter"
+    capabilities = Capabilities("per_model")
+
+    def request(self, base_url, model, effort, wire, tools, api_key, max_tokens) -> WireRequest:
+        request = super().request(base_url, model, effort, wire, tools, api_key, max_tokens)
+        request.body["provider"] = {"zdr": True}
+        return request
+
+    def reasoning(self, body: dict[str, Any], effort: str | None) -> None:
+        if effort is not None:
+            body["reasoning"] = {"effort": effort}
+
+
+class DeepSeek(Adapter):
+    """api.deepseek.com: thinking stays off unless a route asks for one of its levels (api-docs.deepseek.com/guides/thinking_mode)."""
+
+    name = "deepseek"
+    capabilities = Capabilities("fixed", DEEPSEEK_EFFORTS, default_effort="none")
+
+    def reasoning(self, body: dict[str, Any], effort: str | None) -> None:
+        if effort is None:
+            body["thinking"] = {"type": "disabled"}
+        elif effort in DEEPSEEK_EFFORTS:
+            body["thinking"] = {"type": "enabled"}
+            body["reasoning_effort"] = effort
+            body["messages"] = self._with_reasoning_slots(body["messages"])
+        else:
+            raise ValueError(DEEPSEEK_EFFORT_ERROR)
+
+    @staticmethod
+    def _with_reasoning_slots(messages: list[dict]) -> list[dict]:
+        """DeepSeek's thinking mode answers 400 when an assistant tool call in the history has no `reasoning_content`
+        (verified live 2026-11-24). DeepSeek's own replies keep theirs, since the agent appends them verbatim; a step
+        made by another model (a fallback or an escalation mid-turn) gets an empty one, which DeepSeek accepts."""
+        return [
+            {**message, "reasoning_content": ""}
+            if message.get("role") == "assistant" and message.get("tool_calls") and "reasoning_content" not in message
+            else message
+            for message in messages
+        ]
+
+
+class Anthropic(Adapter):
+    """The native Messages API (dom.anthropic_api holds the message and tool conversion)."""
+
+    name = kind = "anthropic"
+    capabilities = Capabilities("per_model")
+    list_path = "/models?limit=1000"  # a page holds 20 models unless asked for more
+
+    def request(self, base_url, model, effort, wire, tools, api_key, max_tokens) -> WireRequest:
+        body = anthropic_api.build_request(
+            model, wire, tools, max_tokens=max_tokens, reasoning_effort=effort, tools_off=isinstance(tools, WithheldTools))
+        return WireRequest(f"{base_url.rstrip('/')}/messages", anthropic_api.headers(api_key), body)
+
+    def parse(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
+        return anthropic_api.parse_response(payload, model)
+
+    def probe_reply(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
+        """A health probe's answer must be a real Messages response: `parse` is lenient (`{}` is an empty reply)."""
+        if not isinstance(payload, dict) or payload.get("type") != "message" or not isinstance(payload.get("content"), list):
+            raise ValueError("not a Messages response")
+        return self.parse(payload, model)
+
+    def list_headers(self, key: str | None) -> dict[str, str]:
+        return anthropic_api.headers(key)
+
+    def listed(self, entry: dict, model_id: str, name: str) -> ListedModel:
+        """Anthropic's `capabilities`: `image_input`, `effort` (one `{supported}` per level) and `thinking`. A newer
+        model takes an effort through `effort`; an older one thinks on a budget that Dom maps from the same names."""
+        capabilities = entry.get("capabilities")
+        capabilities = capabilities if isinstance(capabilities, dict) else {}
+        image = capabilities.get("image_input")
+        inputs = None if not isinstance(image, dict) else ("text", "image") if image.get("supported") else ("text",)
+        effort, thinking = capabilities.get("effort"), capabilities.get("thinking")
+        if isinstance(effort, dict) and effort.get("supported"):
+            levels = sorted_efforts([
+                level for level, detail in effort.items() if isinstance(detail, dict) and detail.get("supported")
+            ])
+            return ListedModel(model_id, name, True, levels or anthropic_api.ADAPTIVE_EFFORTS, None, inputs)
+        if isinstance(thinking, dict) and thinking.get("supported"):
+            return ListedModel(model_id, name, True, anthropic_api.budget_levels(), None, inputs)
+        known = isinstance(effort, dict) or isinstance(thinking, dict)
+        return ListedModel(model_id, name, False if known else None, (), None, inputs)
+
+    def model_reasoning(self, model_id: str) -> tuple[bool | None, tuple[str, ...]]:
+        return True, (anthropic_api.ADAPTIVE_EFFORTS if anthropic_api.thinking_mode(model_id) == "adaptive"
+                      else anthropic_api.budget_levels())
+
+
+_GENERIC = Adapter()
+_OPENAI = OpenAI()
+_OPENROUTER = OpenRouter()
+_DEEPSEEK = DeepSeek()
+_ANTHROPIC = Anthropic()
+ADAPTERS = (_GENERIC, _OPENAI, _OPENROUTER, _DEEPSEEK, _ANTHROPIC)
+
+
+def adapter_for(base_url: str) -> Adapter:
+    """The adapter for an address, by its host."""
+    try:
+        host = httpx.URL(base_url).host
+    except httpx.InvalidURL:
+        return _GENERIC
+    if anthropic_api.anthropic_host(host):
+        return _ANTHROPIC
+    if openrouter_host(host):
+        return _OPENROUTER
+    if deepseek_chat_host(host):
+        return _DEEPSEEK
+    if openai_host(host):
+        return _OPENAI
+    return _GENERIC

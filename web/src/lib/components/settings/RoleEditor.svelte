@@ -3,7 +3,7 @@
   import Plus from "@lucide/svelte/icons/plus";
   import X from "@lucide/svelte/icons/x";
   import { untrack } from "svelte";
-  import { ApiError, send, type ModelSettings, type ProviderSetup, type ProviderType, type SearchProviderId, type SettingsRole } from "$lib/api";
+  import { ApiError, send, type Capabilities, type ModelSettings, type ProviderSetup, type ProviderType, type SearchProviderId, type SettingsRole } from "$lib/api";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
   import { Badge } from "$lib/components/ui/badge";
   import { Button } from "$lib/components/ui/button";
@@ -13,8 +13,8 @@
   import * as Select from "$lib/components/ui/select";
   import ModelPicker from "./ModelPicker.svelte";
   import RoutePrivacy from "./RoutePrivacy.svelte";
-  import { effortsFor, findModel } from "./modelLists.svelte";
-  import { CLEARABLE, KEY_PATTERN, KIND_INFO, MAX_SLOTS, ROLE_INFO, fitsRole, host, isDeepSeekChat, slotLabel, DEEPSEEK_EFFORTS } from "./roles";
+  import { effortsFor, findModel, lists, loadList } from "./modelLists.svelte";
+  import { CLEARABLE, KEY_PATTERN, KIND_INFO, MAX_SLOTS, ROLE_INFO, fitsRole, host, slotLabel } from "./roles";
 
   // Edits one role's chain: its primary, then its own fallbacks in order. Each slot picks a provider (from the
   // Providers tab) and a model from that provider's list, or a custom address. Nothing is written until Save, which
@@ -46,6 +46,8 @@
     effort: string; // "default" leaves it to the provider
     provider: SearchProviderId;
     key_set: boolean | null; // null for a slot added here, whose key the server has not looked at yet
+    caps: Capabilities | null; // what the slot's provider supports; null for an address the server hasn't described
+    capsUrl: string; // the address caps describe: a custom address edited here is a server nothing is known about
   };
 
   const search = $derived(role === "search");
@@ -81,6 +83,8 @@
       effort: item.reasoning_effort ?? "default",
       provider: item.provider ?? "openrouter",
       key_set: item.api_key_env ? item.key_set : null,
+      caps: item.capabilities,
+      capsUrl: item.base_url,
     })),
   );
   let errors = $state<Record<number, string>>({});
@@ -96,15 +100,46 @@
     return settings.provider_presets.find((item) => item.base_url === baseUrl.replace(/\/+$/, ""))?.model ?? "";
   }
 
+  // Whether a model reasons is in its provider's list, so the lists load as the editor opens: the effort menu waits for them.
+  $effect(() => {
+    if (search || triage || embedding) return;
+    for (const slot of slots) {
+      const name = slot.source;
+      if (chosen(slot)?.listable) untrack(() => loadList(name, revision));
+    }
+  });
+
+  const label = (value: string) => (value === "none" ? "None (no thinking)" : value[0].toUpperCase() + value.slice(1));
+
+  /** What the slot's provider supports: the saved provider's own, or the server's account of this address. */
+  function capsOf(slot: Slot): Capabilities | null {
+    return chosen(slot)?.capabilities ?? (slot.base_url === slot.capsUrl ? slot.caps : null);
+  }
+
+  /** The reasoning effort choices for a slot, or null when the provider takes none. A level already saved stays
+   *  listed, so it can be seen and cleared. */
   function effortOptions(slot: Slot) {
+    const caps = capsOf(slot);
     const model = findModel(slot.source === CUSTOM ? null : slot.source, slot.model.trim());
-    const deepseek = isDeepSeekChat(slot.base_url); // Dom keeps DeepSeek's thinking off unless a level is chosen
-    const listed = deepseek ? DEEPSEEK_EFFORTS : effortsFor(model);
+    const listed = caps?.effort === "fixed" ? caps.efforts : caps?.effort === "per_model" ? effortsFor(model) : [];
     const values = slot.effort !== "default" && !listed.includes(slot.effort) ? [...listed, slot.effort] : listed;
-    const label = (value: string) => (value === "none" ? "None (no thinking)" : value[0].toUpperCase() + value.slice(1));
-    const fallback = deepseek ? "Thinking off (default)"
+    if (!values.length) return null;
+    const off = caps?.default_effort === "none";
+    const fallback = off ? "Thinking off (default)"
       : model?.default_effort ? `Provider default (${label(model.default_effort)})` : "Provider default";
     return [{ value: "default", label: fallback }, ...values.map((value) => ({ value, label: label(value) }))];
+  }
+
+  /** Why a slot has no effort control, for the line shown in its place. */
+  function noEffort(slot: Slot): string {
+    if (capsOf(slot)?.effort === "unsupported") return "This provider takes no reasoning effort.";
+    const model = findModel(slot.source === CUSTOM ? null : slot.source, slot.model.trim());
+    if (!model) {
+      return lists[slot.source]?.state === "ready"
+        ? "This model isn't in the provider's list, so no effort is sent."
+        : "Refresh the list to see whether this model reasons.";
+    }
+    return model.reasoning === false ? "This model doesn't reason." : "This server doesn't say whether this model reasons, so no effort is sent.";
   }
 
   function edited() {
@@ -123,6 +158,8 @@
       effort: "default",
       provider: first ? searchKind(first.kind) : "searxng",
       key_set: first ? first.key_set : null,
+      caps: first?.capabilities ?? null,
+      capsUrl: first?.base_url ?? "",
     });
     edited();
     queueMicrotask(() => document.getElementById(`${role}-slot-${slots.at(-1)!.key}-first`)?.focus());
@@ -139,7 +176,11 @@
       if (!search && !triage && !embedding) {
         const model = suggestedModel(found.base_url);
         if (model) slot.model = model;
-        if (isDeepSeekChat(found.base_url) && !DEEPSEEK_EFFORTS.includes(slot.effort)) slot.effort = "default";
+        const caps = found.capabilities;
+        // A level this provider can't take is dropped; a per-model provider checks the level against the model's list on save.
+        if ((caps.effort === "fixed" && !caps.efforts.includes(slot.effort)) || caps.effort === "unsupported") {
+          slot.effort = "default";
+        }
       }
       if (search) slot.provider = searchKind(found.kind);
       if (search && !providerInfo(slot.provider).needs_model) slot.model = "";
@@ -337,7 +378,7 @@
                   </div>
                 {/if}
 
-                {#if !search && !triage && !embedding}
+                {#if !search && !triage && !embedding && efforts}
                   <div class="grid gap-1.5">
                     <Label id={`${id}-effort-label`}>Reasoning effort</Label>
                     <Select.Root type="single" bind:value={slot.effort} onValueChange={edited}>
@@ -350,10 +391,10 @@
                         {/each}
                       </Select.Content>
                     </Select.Root>
-                    <p id={`${id}-effort-hint`} class="text-xs text-muted-foreground">
-                      {efforts.length === 1 ? "This model doesn't reason." : "Higher effort takes longer and costs more."}
-                    </p>
+                    <p id={`${id}-effort-hint`} class="text-xs text-muted-foreground">Higher effort takes longer and costs more.</p>
                   </div>
+                {:else if !search && !triage && !embedding}
+                  <p class="self-end text-xs text-muted-foreground sm:pb-2.5">{noEffort(slot)}</p>
                 {:else if search}
                   <p class="self-end text-xs text-muted-foreground sm:pb-2.5">
                     {providerInfo(slot.provider).data_retention}

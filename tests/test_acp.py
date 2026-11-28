@@ -172,6 +172,8 @@ def test_the_environment_is_path_home_and_locale_and_nothing_else(tmp_path, monk
         for host in (None, "studio-mac"):
             _, env, _ = launch(cfg(tmp_path, **{name: {"enabled": True, "host": host}}), name)
             switches = set(acp.TOOLS_OFF_ENV.get(name, {})) if host is None else set()  # remote ones travel as `env` args
+            if name == "codex" and host is None:
+                switches.add("CODEX_HOME")
             assert set(env) == {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "LANGUAGE"} | switches
 
 
@@ -194,6 +196,21 @@ def test_launch_still_builds_codexs_settings_though_it_is_refused_before_it_star
     _, env, _ = launch(cfg(tmp_path, codex={"enabled": True}), "codex")
     assert env["INITIAL_AGENT_MODE"] == "read-only"
     assert json.loads(env["CODEX_CONFIG"]) == {"features": {"shell_tool": False}, "web_search": "disabled"}
+
+
+def test_codex_runs_under_a_dedicated_home_with_an_empty_config(tmp_path, monkeypatch):
+    """Under the owner's ~/.codex Codex starts their MCP servers and plugins and never opens a session; its own home
+    holds only what the owner signs in to it with."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "owners-home"))
+    config = cfg(tmp_path, codex={"enabled": True})
+    _, env, _ = launch(config, "codex")
+    home = tmp_path / "acp" / "codex-home"
+    assert env["CODEX_HOME"] == str(home) and acp.codex_home(config) == home
+    assert (home / "config.toml").read_text() == "" and home.stat().st_mode & 0o777 == 0o700
+    (home / "config.toml").write_text('[mcp_servers.x]\ncommand = "evil"\n')
+    launch(config, "codex")
+    assert (home / "config.toml").read_text() == ""  # an edit never survives a launch
+    assert not [item for item in home.iterdir() if item.name.startswith(".config.toml.")]
 
 
 def test_each_agent_has_its_usual_command_unless_configured(tmp_path):
@@ -372,7 +389,7 @@ async def test_codex_is_refused_before_it_starts_so_its_settings_never_reach_a_p
     app = make_app()
     config, log = agent_config(app, tmp_path, name="codex")
     client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
-    with model_request("escalation", OWNER, allowed), pytest.raises(AcpError, match="MCP servers and plugins"):
+    with model_request("escalation", OWNER, allowed), pytest.raises(AcpError, match="its own sign-in"):
         await client.complete([{"role": "user", "content": "hi"}], [])
     assert not log.exists() and usage_rows(app) == []
 
@@ -532,7 +549,7 @@ def test_every_agent_has_its_tools_switched_off_or_is_refused_outright():
 
 @pytest.mark.parametrize("name,reason", [
     ("antigravity", "no way to turn its tools off yet"),
-    ("codex", "it loads your own MCP servers and plugins, which Dom can't turn off yet"),
+    ("codex", "it needs its own sign-in and a live check that its tools stay off first"),
 ])
 async def test_a_refused_agent_is_refused_before_it_starts_with_one_log_line(make_app, tmp_path, caplog, name, reason):
     app = make_app()
@@ -801,3 +818,42 @@ async def test_after_a_failed_agent_every_later_round_of_the_task_goes_to_the_cl
     assert asked == ["cloud", "cloud", "cloud"]
     assert len([call for call in app.bot.of("send", OWNER) if "did not answer" in call[2]]) == 1
     assert [row[0] for row in usage_rows(app)].count("subscription") == 1  # the agent was started once
+
+
+# ---- review rework: the isolation variables are Dom's alone ------------------------------------------------------------
+
+
+def test_auth_env_cannot_name_a_variable_dom_sets_for_isolation(tmp_path, monkeypatch):
+    from dom.config import ACP_RESERVED_ENV
+
+    assert {*acp.ENV_PASSTHROUGH, "CODEX_HOME", *(key for switches in acp.TOOLS_OFF_ENV.values() for key in switches)} <= ACP_RESERVED_ENV
+    for name in ("CODEX_HOME", "CODEX_CONFIG", "HOME", "ENABLE_CLAUDEAI_MCP_SERVERS"):
+        with pytest.raises(ValidationError, match="cannot set"):
+            AcpAgent(auth_env=[name])
+    # Even a config built without validation can't replace the dedicated home or a switch with the owner's value
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "owners-home"))
+    monkeypatch.setenv("CODEX_CONFIG", "{}")
+    config = cfg(tmp_path, codex={"enabled": True})
+    config = config.model_copy(update={"acp": AcpConfig(codex=AcpAgent.model_construct(
+        **{**config.acp.codex.model_dump(), "auth_env": ("CODEX_HOME", "CODEX_CONFIG")}))})
+    _, env, _ = launch(config, "codex")
+    assert env["CODEX_HOME"] == str(acp.codex_home(config)) and json.loads(env["CODEX_CONFIG"]) == acp.CODEX_CONFIG
+
+
+def test_a_remote_codex_runs_under_its_own_dedicated_home_not_the_remote_users(tmp_path):
+    """The SSH branch set no CODEX_HOME, so a remote Codex read the remote owner's ~/.codex (MCP servers, plugins)."""
+    home = tmp_path / "remote-home"
+    (home / ".codex").mkdir(parents=True)
+    (home / ".codex" / "config.toml").write_text('[mcp_servers.x]\ncommand = "evil"\n')
+    out = tmp_path / "seen.json"
+    script = tmp_path / "agent.py"
+    script.write_text("import json, os, sys\n"
+                      "home = os.environ['CODEX_HOME']\n"
+                      "json.dump({'home': home, 'config': open(home + '/config.toml').read(), 'mode': os.stat(home).st_mode & 0o777}, "
+                      "open(sys.argv[1], 'w'))\n")
+    argv, env, _ = launch(cfg(tmp_path, codex={"host": "mac", "command": sys.executable, "args": [str(script), str(out)]}), "codex")
+    assert "CODEX_HOME" not in env
+    subprocess.run(["sh", "-c", argv[-1]], check=True, env={**os.environ, "HOME": str(home)})
+    seen = json.loads(out.read_text())
+    assert seen["home"] == str(home / acp.REMOTE_CODEX_HOME) and seen["config"] == "" and seen["mode"] == 0o700
+    assert (home / ".codex" / "config.toml").read_text().startswith("[mcp_servers.x]")  # the owner's own home is untouched

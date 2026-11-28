@@ -22,6 +22,7 @@ import re
 import tomllib
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Literal, TypeVar, get_args
@@ -49,6 +50,7 @@ from dom.config import (
     MIN_DESKTOP_STEPS,
     MIN_TRIAGE_CONFIDENCE,
     MODEL_ROLES,
+    SEARCH_KINDS,
     SEARCH_PROVIDERS,
     STUDIO_CHAINS,
     MEDIA_BASE_URLS,
@@ -65,7 +67,8 @@ from dom.config import (
     set_dotenv_many,
     validate_config,
 )
-from dom import anthropic_api, model_lists
+from dom import model_lists
+from dom.adapters import adapter_for
 from dom.doctor import _probe_hint, is_zdr_refusal
 from dom.embedding import EmbeddingProvider
 from dom.jev import DEFAULT_BASE_URL as DECISIONS_BASE_URL, JevClient, JevUnavailable
@@ -231,16 +234,45 @@ def _paired(config: Config) -> dict[str, set[str | None]]:
     return paired
 
 
+@cache
+def _preset_owners() -> dict[str, tuple[str, frozenset[str | None]]]:
+    """Each key variable a preset defines, with the preset's name and the addresses it ships at."""
+    owners: dict[str, tuple[str, frozenset[str | None]]] = {}
+    for preset in PROVIDER_PRESETS:
+        if preset.api_key_env and preset.base_url:
+            label, addresses = owners.get(preset.api_key_env, (preset.name, frozenset()))
+            owners[preset.api_key_env] = (label, addresses | {_address(preset.base_url)})
+    return owners
+
+
+def known_key_pairs() -> frozenset[tuple[str, str | None]]:
+    """The (key variable, address) pairs Dom ships as presets: a service's own variable name at the service's own
+    address. A variable that already holds a value may be bound to such an address, because the key is going to the
+    service that issued it."""
+    return frozenset((name, address) for name, (_, addresses) in _preset_owners().items() for address in addresses)
+
+
+def _check_preset_name(name: str | None, address: str | None) -> None:
+    """A preset's own key variable (OPENROUTER_API_KEY, GROQ_API_KEY, ...) goes only to that preset's hosts, whatever
+    .env holds, so a blank key variable that takes the starter's cannot leak it either."""
+    owner = _preset_owners().get(name or "")
+    if owner and address not in owner[1]:
+        raise KeyPairing(f"{name} belongs to {owner[0]}; use a different key variable for another host.")
+
+
 def _check_effective_keys(disk: Config, saved: Config) -> None:
     """The rule _check_keys applies to what the owner typed, applied to what the saved file will actually route:
     the starter defaults can fill in a key the owner left blank (an OpenRouter search table takes
-    OPENROUTER_API_KEY), so a key variable that holds a value must not reach a host config.toml doesn't pair it with."""
+    OPENROUTER_API_KEY), so a preset's variable must not reach a host that isn't the preset's, and a key variable
+    that holds a value must not reach a host config.toml doesn't pair it with. A hand-edited pairing that breaks
+    the first rule loads fine and refuses the save until the slot carrying it is replaced."""
     paired = _paired(disk)
     for endpoint in _keyed_routes(saved):
-        name = endpoint.api_key_env
-        if name and _address(endpoint.base_url) not in paired.get(name, ()) and disk.secret(name):
+        name, address = endpoint.api_key_env, _address(endpoint.base_url)
+        _check_preset_name(name, address)
+        if name and address not in paired.get(name, ()) and disk.secret(name) and (name, address) not in known_key_pairs():
             raise KeyPairing(
-                f"This change would send {name} to {_address(endpoint.base_url)}, which it isn't paired with "
+                f"This change would send {name} to {address}, which it isn't paired with "
                 "(a slot left without a key variable can take the starter's). Give that address its own key variable, "
                 "or edit config.toml by hand.")
 
@@ -248,16 +280,20 @@ def _check_effective_keys(disk: Config, saved: Config) -> None:
 def _check_keys(disk: Config, providers: list[ProviderEndpoint]) -> None:
     """A key variable may go only to the scheme://host:port that config.toml already pairs it with, in a model
     role or a saved `[providers.<name>]` table (so triage's
-    key is allowed on its paired host such as https://openrouter.ai, but not elsewhere). A new name may be used
+    key is allowed on its paired host such as https://openrouter.ai, but not elsewhere). A preset's own variable
+    goes only to that preset's hosts (`_check_preset_name`), and may always go there. Any other new name may be used
     for one host, unless it already holds a value, names a non-model instance credential (the bot token, desktop
-    keys, KLIPY_API_KEY, or an unpaired JEV_API_KEY), or belongs to another host. Pairing an existing key with a
-    new host stays a hand edit of config.toml."""
+    keys, KLIPY_API_KEY, or an unpaired JEV_API_KEY), or belongs to another host. Pairing an existing key with any
+    other new host stays a hand edit of config.toml."""
     paired = _paired(disk)
     instance = disk.model_copy(update={"models": {}, "provider_setups": {}}).secret_names()
     claimed: dict[str, set[str | None]] = {}
     for provider in providers:
         name, address = provider.api_key_env, _address(provider.base_url)
-        if not name or address in paired.get(name, ()):
+        if not name:
+            continue
+        _check_preset_name(name, address)
+        if address in paired.get(name, ()) or name in _preset_owners():
             continue
         if name in paired:
             raise KeyPairing(
@@ -288,9 +324,37 @@ class SearchProviderInfo(BaseModel):
     policy_label: str | None = None
 
 
+class CapabilitiesView(BaseModel):
+    """Which controls a provider supports (dom.adapters.Capabilities), so the dashboard offers nothing it can't use.
+
+    `effort` is `per_model` (offer the reasoning effort for a model whose list entry says it reasons, with that
+    entry's levels; a server whose list is silent never gets it), `fixed` (always `efforts`) or `unsupported` (never).
+    `default_effort` is what the provider does when no effort is sent; "none" means thinking stays off.
+    `listing` says whether the provider has a model list to fetch."""
+
+    effort: Literal["per_model", "fixed", "unsupported"]
+    efforts: list[str] = []
+    default_effort: str | None = None
+    listing: bool
+
+
+NO_EFFORT_ROLES = ("search", "embedding", *DECISION_ROLES)
+
+
+def capabilities_view(kind: ProviderKind, type_: ProviderType, base_url: str, role: str = "") -> CapabilitiesView:
+    """What the provider at an address supports, for a chat provider or a role slot. Only chat providers reason, and
+    not for the roles that take no effort (search, embedding, triage)."""
+    listing = model_lists.listable(kind, type_, base_url)
+    if type_ != "chat" or role in NO_EFFORT_ROLES:
+        return CapabilitiesView(effort="unsupported", listing=listing)
+    caps = adapter_for(base_url).capabilities
+    return CapabilitiesView(effort=caps.effort, efforts=list(caps.efforts), default_effort=caps.default_effort, listing=listing)
+
+
 class ProviderView(ProviderEndpoint):
     kind: Literal["local", "cloud"]
     key_set: bool
+    capabilities: CapabilitiesView | None = None
     data_retention: str | None = None
     policy_url: str | None = None
     policy_label: str | None = None
@@ -321,6 +385,7 @@ class ProviderSetupView(BaseModel):
     saved: bool
     listable: bool
     uses: list[ProviderUse]
+    capabilities: CapabilitiesView
 
 
 class StudioFallbackView(BaseModel):
@@ -344,34 +409,40 @@ class ProviderPreset(BaseModel):
     kind: ProviderKind = "openai"
     type: ProviderType = "chat"
     model: str | None = None
+    capabilities: CapabilitiesView
 
 
-# Chat presets use the OpenAI-compatible endpoint, including DeepSeek (the separate
-# "deepseek" kind in this editor is for search). OpenRouter comes once per type, each with its own key variable: a
-# media key may take a looser data policy, so it never serves chat.
+def _preset(name: str, base_url: str, api_key_env: str | None = None, kind: ProviderKind = "openai",
+            type: ProviderType = "chat", model: str | None = None) -> ProviderPreset:
+    return ProviderPreset(name=name, base_url=base_url, api_key_env=api_key_env, kind=kind, type=type, model=model,
+                          capabilities=capabilities_view(kind, type, base_url))
+
+
+# Chat presets use the OpenAI-compatible endpoint, including DeepSeek (the separate "deepseek" kind in this editor is
+# for search). OpenRouter comes once per type, each with its own key variable: a media key may take a looser data
+# policy, so it never serves chat. Each search service is a preset too, so the list covers every service the Service
+# menu offers. SearXNG is self-hosted, so its preset leaves the address for the owner.
 PROVIDER_PRESETS = (
-    ProviderPreset(name="OpenRouter", base_url="https://openrouter.ai/api/v1",
-                   api_key_env="OPENROUTER_API_KEY", kind="openrouter"),
-    ProviderPreset(name="OpenRouter media", base_url=MEDIA_BASE_URLS["openrouter"],
-                   api_key_env="OPENROUTER_MEDIA_API_KEY", kind="openrouter", type="media"),
-    ProviderPreset(name="OpenRouter decisions", base_url=DECISIONS_BASE_URL,
-                   api_key_env="OPENROUTER_API_KEY", kind="openrouter", type="decisions"),
-    ProviderPreset(name="Google Gemini media", base_url=MEDIA_BASE_URLS["gemini"],
-                   api_key_env="GEMINI_MEDIA_API_KEY", kind="gemini", type="media"),
-    ProviderPreset(name="OpenAI", base_url="https://api.openai.com/v1", api_key_env="OPENAI_API_KEY"),
-    ProviderPreset(name="Anthropic", base_url="https://api.anthropic.com/v1",
-                   api_key_env="ANTHROPIC_API_KEY", kind="anthropic"),
-    ProviderPreset(name="Google Gemini", base_url="https://generativelanguage.googleapis.com/v1beta/openai",
-                   api_key_env="GEMINI_API_KEY"),
-    ProviderPreset(name="Groq", base_url="https://api.groq.com/openai/v1", api_key_env="GROQ_API_KEY"),
-    ProviderPreset(name="DeepSeek", base_url="https://api.deepseek.com", api_key_env="DEEPSEEK_API_KEY", model="deepseek-flash"),
-    ProviderPreset(name="Mistral", base_url="https://api.mistral.ai/v1", api_key_env="MISTRAL_API_KEY"),
-    ProviderPreset(name="Together", base_url="https://api.together.ai/v1", api_key_env="TOGETHER_API_KEY"),
-    ProviderPreset(name="Fireworks", base_url="https://api.fireworks.ai/inference/v1", api_key_env="FIREWORKS_API_KEY"),
-    ProviderPreset(name="Ollama", base_url="http://localhost:11434/v1"),
-    ProviderPreset(name="LM Studio", base_url="http://localhost:1234/v1"),
-    ProviderPreset(name="llama.cpp", base_url="http://llama-server:8080/v1"),
-    ProviderPreset(name="vLLM", base_url="http://vllm:8000/v1"),
+    _preset("OpenRouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "openrouter"),
+    _preset("OpenRouter media", MEDIA_BASE_URLS["openrouter"], "OPENROUTER_MEDIA_API_KEY", "openrouter", "media"),
+    _preset("OpenRouter decisions", DECISIONS_BASE_URL, "OPENROUTER_API_KEY", "openrouter", "decisions"),
+    _preset("Google Gemini media", MEDIA_BASE_URLS["gemini"], "GEMINI_MEDIA_API_KEY", "gemini", "media"),
+    _preset("OpenAI", "https://api.openai.com/v1", "OPENAI_API_KEY"),
+    _preset("Anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", "anthropic"),
+    _preset("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
+    _preset("Groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
+    _preset("DeepSeek", "https://api.deepseek.com", "DEEPSEEK_API_KEY", model="deepseek-flash"),
+    _preset("Mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
+    _preset("Together", "https://api.together.ai/v1", "TOGETHER_API_KEY"),
+    _preset("Fireworks", "https://api.fireworks.ai/inference/v1", "FIREWORKS_API_KEY"),
+    _preset("Ollama", "http://localhost:11434/v1"),
+    _preset("LM Studio", "http://localhost:1234/v1"),
+    _preset("llama.cpp", "http://llama-server:8080/v1"),
+    _preset("vLLM", "http://vllm:8000/v1"),
+    *(
+        _preset(info.label.partition(" (")[0], info.default_base_url, info.default_api_key_env or None, info.id, "search")
+        for info in (PROVIDER_INFO[name] for name in SEARCH_KINDS)
+    ),
 )
 
 
@@ -611,6 +682,7 @@ def _provider_view(config: Config, endpoint: ProviderEndpoint, *, role: str = ""
         key_set=key_set,
         kind="local" if host and on_own_network(host) else "cloud",
         reasoning_effort=endpoint.reasoning_effort,
+        capabilities=capabilities_view(*slot_kind(role, endpoint), url, role) if url else None,
         provider=search_kind,
         data_retention=info.data_retention if info else None,
         policy_url=info.policy_url if info else None,
@@ -643,15 +715,7 @@ def slot_kind(role: SettingsRole, endpoint: ProviderEndpoint) -> tuple[ProviderK
     if role == "search":  # its provider is explicit: an OpenRouter search route on any host stays OpenRouter
         kind = search_provider_kind(endpoint)
         return kind, "chat" if kind == "openrouter" else "search"
-    try:
-        host = httpx.URL(endpoint.base_url).host
-        if openrouter_host(host):
-            return "openrouter", "chat"
-        if anthropic_api.anthropic_host(host):
-            return "anthropic", "chat"
-        return "openai", "chat"
-    except httpx.InvalidURL:
-        return "openai", "chat"
+    return adapter_for(endpoint.base_url).kind, "chat"
 
 
 TYPE_LABELS: dict[str, str] = {"chat": "", "media": "media", "decisions": "decisions", "search": ""}
@@ -694,16 +758,24 @@ def _uses(config: Config) -> Iterator[tuple[SettingsRole | StudioChain, int, Pro
             yield studio_chain, index, backup
 
 
+def _implied_kind(kind: ProviderKind, type_: ProviderType, base_url: str) -> ProviderKind:
+    """A chat provider saved as OpenAI-compatible at Anthropic's or OpenRouter's address is that service: Dom has
+    always spoken its own protocol to the address, so the dashboard names it by what it is."""
+    return adapter_for(base_url).kind if type_ == "chat" and kind == "openai" else kind
+
+
 def provider_catalog(config: Config) -> list[ProviderSetupView]:
     """Saved providers first, then each other address, key variable and type a role or studio backup uses, with every
     slot that uses it. One address and key is one provider per type (E70), and per search service."""
     found: dict[tuple[str, str | None, str, str | None], ProviderSetupView] = {}
     for name, setup in config.provider_setups.items():
         search_kind = setup.kind if setup.type == "search" else None
+        kind = _implied_kind(setup.kind, setup.type, setup.base_url)
         found.setdefault((setup.base_url.rstrip("/"), setup.api_key_env, setup.type, search_kind), ProviderSetupView(
-            name=name, kind=setup.kind, type=setup.type, base_url=setup.base_url, api_key_env=setup.api_key_env,
+            name=name, kind=kind, type=setup.type, base_url=setup.base_url, api_key_env=setup.api_key_env,
             key_set=_key_set(config, setup.api_key_env), is_local=_is_local(setup.base_url), saved=True,
-            listable=model_lists.listable(setup.kind, setup.type, setup.base_url), uses=[],
+            listable=model_lists.listable(kind, setup.type, setup.base_url), uses=[],
+            capabilities=capabilities_view(kind, setup.type, setup.base_url),
         ))
     names = {view.name.lower() for view in found.values()}
     for role, index, slot in _uses(config):
@@ -729,6 +801,7 @@ def provider_catalog(config: Config) -> list[ProviderSetupView]:
             found[key] = ProviderSetupView(
                 name=name, kind=kind, type=type_, base_url=base_url, api_key_env=variable, key_set=key_set,
                 is_local=_is_local(base_url), saved=False, listable=model_lists.listable(kind, type_, base_url), uses=[],
+                capabilities=capabilities_view(kind, type_, base_url),
             )
         found[key].uses.append(ProviderUse(role=role, index=index))
     return list(found.values())
