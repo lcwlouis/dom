@@ -14,6 +14,7 @@ from tghelpers import GROUP, OWNER
 HASH = "a" * 64
 WRITES = [
     ("/api/waiting/decide", {"id": 1, "decision": "approve"}),
+    ("/api/waiting/approve-all", {"ids": [1]}),
     ("/api/waiting/chat", {"chat_id": 5, "decision": "approve"}),
     ("/api/waiting/import", {"id": 1, "decision": "all"}),
     ("/api/waiting/delete", {"id": 1, "expected": "x"}),

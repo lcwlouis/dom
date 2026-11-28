@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from test_google import HEADERS, event, names, owner_ctx, pending, pending_ids, ready, settle, setup, tap  # noqa: F401  (setup is a fixture)
+from test_owner_events import events
 from tghelpers import FRIEND, GROUP, OWNER
 
 from dom import booking as booking_module
@@ -827,3 +828,326 @@ def test_a_meeting_across_fall_back_shows_its_real_end():
     start = datetime(2027, 11, 7, 5, 30, tzinfo=UTC)  # 01:30 EDT; 90 minutes later it is 02:00 EST, not 03:00
     assert booking_module._when(start, 90, NEW_YORK, tz=False) == "Sun 07 Nov 01:30-02:00"
     assert booking_module._when(datetime(2027, 3, 14, 6, 30, tzinfo=UTC), 90, NEW_YORK, tz=False) == "Sun 14 Mar 01:30-04:00"
+
+
+# ---- structured provenance for the leak check -----------------------------------------------------------------------
+
+
+def watch_jev(app, score=0.0):
+    """A Jev that records what it was asked to score and answers `score`."""
+    import httpx
+
+    from dom.jev import JevClient
+    from dom.usage import UsageRecorder
+
+    seen: list[str] = []
+    app.config = app.config.model_copy(update={"leak_check": True, "leak_scan": "standard"})
+
+    def respond(request):
+        seen.append(json.loads(request.content)["state"])  # what was scored, not the fixed question
+        return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": score}}, "usage": {"input_tokens": 7}})
+
+    app.dispatch.jev = JevClient(httpx.AsyncClient(transport=httpx.MockTransport(respond)), "fake", "guard", usage=UsageRecorder(app.store, app.dispatch.now))
+    return seen
+
+
+async def test_times_dom_offered_reach_the_leak_check_as_a_placeholder_and_everything_else_stays(setup):
+    app, fake, client = await make(setup)
+    seen = watch_jev(app)
+    offer = await _booking({"action": "offer", "minutes": 60}, friend_ctx(app))
+    first = stamps(offer)[0]  # e.g. "Mon 30 Nov 21:00-22:00 (UTC)"
+    text = f"{first} works. Also Fri 18 Dec 14:30 is where the dentist is."
+    assert await app.dispatch._hold_text_for_leak_check(FRIEND, text, "Sam") is False
+    scored = seen[-1]
+    assert first not in scored  # the offered time is not shown to the leak check as a fact about the owner
+    assert "[offered time]" in scored
+    assert "Fri 18 Dec 14:30" in scored and "dentist" in scored  # whatever else was said is still checked
+
+
+async def test_a_private_date_equal_to_an_offered_slot_is_still_scored_when_worded_differently(setup):
+    app, fake, client = await make(setup)
+    seen = watch_jev(app)
+    offer = await _booking({"action": "offer", "minutes": 60}, friend_ctx(app))
+    first = stamps(offer)[0]
+    day, clock = first.split(" ", 3)[:3], first.split(" ")[3].split("-")[0]
+    private = f"yes the owner's {day[0]} {int(day[1])} {day[2]} at {clock} is his appointment with the specialist"
+    await app.dispatch._hold_text_for_leak_check(FRIEND, private, "Sam")
+    assert private in seen[-1] and "[offered time]" not in seen[-1]  # not the text the booking tool rendered: scored as written
+
+
+async def test_only_this_chats_open_offers_are_sanctioned(setup):
+    app, fake, client = await make(setup)
+    seen = watch_jev(app)
+    offer = await _booking({"action": "offer", "minutes": 60}, friend_ctx(app))
+    first = stamps(offer)[0]
+    # Another chat that was never offered this time: it is a plain fact about the owner there.
+    await app.dispatch._hold_text_for_leak_check(GROUP, f"the owner is free {first}", "Group")
+    assert first in seen[-1] and "[offered time]" not in seen[-1]
+    # Once the offer is declined it is no longer sanctioned.
+    row = await app.store.get_booking_offer(offer_id(offer))
+    assert await app.store.move_booking_offer(row["id"], "offered", "declined", MON.isoformat())
+    await app.dispatch._hold_text_for_leak_check(FRIEND, f"the owner is free {first}", "Sam")
+    assert first in seen[-1] and "[offered time]" not in seen[-1]
+
+
+async def test_an_expired_offer_is_not_sanctioned(setup):
+    app, fake, client = await make(setup)
+    seen = watch_jev(app)
+    first = stamps(await _booking({"action": "offer", "minutes": 60}, friend_ctx(app)))[0]
+    app.dispatch.now.at = MON + timedelta(hours=booking_module.OFFER_HOURS + 1)
+    await app.dispatch._hold_text_for_leak_check(FRIEND, f"free {first}", "Sam")
+    assert first in seen[-1]
+
+
+async def test_a_counter_proposal_is_sanctioned_too(setup):
+    app, fake, client = await make(setup)
+    seen = watch_jev(app)
+    sunday = {"action": "offer", "minutes": 60, "after": "2026-12-06T10:00", "before": "2026-12-06T12:00"}
+    answer = await _booking(sunday, friend_ctx(app))
+    assert "(counter-proposal)" in answer
+    first = stamps(answer)[0]
+    await app.dispatch._hold_text_for_leak_check(FRIEND, f"Sunday is out, how about {first}?", "Sam")
+    assert first not in seen[-1] and "[offered time]" in seen[-1]
+
+
+async def test_a_real_leak_in_the_same_message_as_an_offer_is_still_held(setup):
+    app, fake, client = await make(setup, switches=("calendar_read", "calendar_write"))
+    seen = watch_jev(app, score=2.5)
+    first = stamps(await _booking({"action": "offer", "minutes": 60}, friend_ctx(app)))[0]
+    assert await app.dispatch._hold_text_for_leak_check(FRIEND, f"{first}, he has therapy until then", "Sam") is True
+    assert "therapy" in seen[-1]
+
+
+# ---- inviting a friend by their contact email -----------------------------------------------------------------------
+
+
+def contact(name, *emails):
+    return {"names": [{"displayName": name}], "emailAddresses": [{"value": e} for e in emails], "phoneNumbers": []}
+
+
+async def name_friend(app, name):
+    """The friend's full Telegram name, as their newest message carries it."""
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(FRIEND), msg_id=2, sender_user_id=FRIEND, sender_name=name, visibility_scope=app.store.visibility_for(FRIEND),
+        text="so?", created_at=MON.isoformat(),
+    ))
+
+
+async def invite_setup(setup, contacts, friend="Sam Lee", policy=None):
+    app, fake, client = await make(setup, switches=("calendar_read", "calendar_write", "contacts_read"))
+    fake.contacts = contacts
+    await name_friend(app, friend)
+    await app.booking.set_rules({"invite_friends": True})
+    if policy:
+        await app.desktop_permissions.set_policy("booking_confirm", policy)
+    return app, fake, client
+
+
+async def test_a_friend_with_one_contact_email_is_invited_without_being_asked(setup):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "sam@example.org")])
+    await offer_and_pick(app)  # the friend gave no email
+    shown = (await card(app))[2]
+    assert "Invite: sam@example.org" in shown and "from your contacts" in shown
+    await tap(app, "once")
+    post = inserts(fake)[-1]
+    assert json.loads(post.content)["attendees"] == [{"email": "sam@example.org"}] and post.url.params["sendUpdates"] == "all"
+
+
+async def test_the_contact_name_is_matched_whole_ignoring_case_and_spacing(setup):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "sam@example.org")], friend=" sam   LEE ")
+    await offer_and_pick(app)
+    assert "Invite: sam@example.org" in (await card(app))[2]
+
+
+async def test_the_email_a_friend_gives_wins_over_the_contact(setup):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "sam@example.org")])
+    await offer_and_pick(app, email="sam.work@example.org")
+    assert "Invite: sam.work@example.org" in (await card(app))[2] and not getattr(fake, "searches", [])
+
+
+@pytest.mark.parametrize(("friend", "contacts"), [
+    ("Sam", [contact("Samuel Tan", "samuel@example.org")]),  # a first name is not a person
+    ("Sam Lee", [contact("Sam Lee Jr", "jr@example.org")]),  # a longer name is somebody else
+    ("Sam Lee", [contact("Sam Lee", "sam@example.org", "sam.work@example.org")]),  # two addresses: no first one is taken
+    ("Sam Lee", [contact("Sam Lee", "sam@example.org"), contact("sam lee", "other@example.org")]),  # two people by that name
+    ("Sam Lee", [contact("Sam Lee")]),  # no email on file
+    ("Sam Lee", [contact("Pat Tan", "pat@example.org")]),  # nobody by that name
+    ("Sam Lee", []),
+])
+async def test_an_unclear_contact_means_no_invite(setup, friend, contacts):
+    app, fake, client = await invite_setup(setup, contacts, friend=friend)
+    await offer_and_pick(app)
+    assert "Invite: nobody" in (await card(app))[2]
+    await tap(app, "once")
+    assert "attendees" not in json.loads(inserts(fake)[-1].content)
+
+
+async def test_no_contact_lookup_unless_invites_are_on_and_contacts_are_on(setup):
+    app, fake, client = await make(setup, switches=("calendar_read", "calendar_write", "contacts_read"))
+    fake.contacts = [contact("Sam", "sam@example.org")]
+    await offer_and_pick(app)  # invite_friends is off
+    assert "Invite: nobody" in (await card(app))[2] and not getattr(fake, "searches", [])
+    app2, fake2, client2 = await make(setup)  # contacts switched off
+    await app2.booking.set_rules({"invite_friends": True})
+    await offer_and_pick(app2)
+    assert "Invite: nobody" in (await card(app2))[2] and not getattr(fake2, "searches", [])
+
+
+async def test_a_never_policy_looks_nobody_up(setup):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "sam@example.org")], policy="never")
+    text, result = await offer_and_pick(app)
+    assert FRIEND_DECLINED in result and not getattr(fake, "searches", []) and not app.bot.of("send", OWNER)
+
+
+async def test_the_contact_lookup_runs_after_the_reply_not_before_it(setup):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "sam@example.org")])
+    _, result = await offer_and_pick(app)
+    assert "Asked the owner" in result and not getattr(fake, "searches", [])  # the friend's reply did not wait for Contacts
+    assert "Invite: sam@example.org" in (await card(app))[2]  # the card, a moment later, has it
+    assert fake.searches
+
+
+async def test_a_contacts_address_always_needs_the_owners_card_even_when_booking_is_allowed(setup):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "sam@example.org")], policy="allow")
+    text, result = await offer_and_pick(app)
+    assert "Asked the owner" in result  # the lookup runs after the reply, so the friend's turn only says Dom will check
+    shown = (await card(app))[2]
+    assert "sam@example.org" in shown and "from your contacts" in shown
+    assert not inserts(fake) and not sent(app, FRIEND)  # nothing is booked or said before the owner taps
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "awaiting"
+    await tap(app, "once")
+    assert json.loads(inserts(fake)[-1].content)["attendees"] == [{"email": "sam@example.org"}]
+    assert sent(app, FRIEND) == [FRIEND_BOOKED.format(when=stamps(text)[0])]
+
+
+async def test_a_friends_own_address_still_books_without_a_card_when_booking_is_allowed(setup):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "other@example.org")], policy="allow")
+    text, result = await offer_and_pick(app, email="sam.work@example.org")
+    assert not app.bot.of("send", OWNER) and FRIEND_BOOKED.format(when=stamps(text)[0]) in result
+    assert json.loads(inserts(fake)[-1].content)["attendees"] == [{"email": "sam.work@example.org"}]
+
+
+async def test_allowed_booking_with_no_contact_found_books_after_the_reply_and_tells_the_friend(setup):
+    app, fake, client = await invite_setup(setup, [], policy="allow")
+    text, result = await offer_and_pick(app)
+    assert "Asked the owner" in result
+    await settle(app)
+    assert not app.bot.of("send", OWNER) and len(inserts(fake)) == 1
+    assert sent(app, FRIEND) == [FRIEND_BOOKED.format(when=stamps(text)[0])]  # no turn is waiting, so Dom tells the friend
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "booked"
+
+
+async def test_a_policy_changed_to_allow_during_the_lookup_still_tells_the_friend(setup, monkeypatch):
+    app, fake, client = await invite_setup(setup, [])  # Ask when the friend picks
+
+    async def lookup(ctx):
+        await app.desktop_permissions.set_policy("booking_confirm", "allow")  # the owner flips it while Contacts is read
+        return None
+
+    monkeypatch.setattr(app.booking, "_contact_email", lookup)
+    text, result = await offer_and_pick(app)
+    assert "Asked the owner" in result
+    await settle(app)
+    assert not app.bot.of("send", OWNER) and len(inserts(fake)) == 1
+    assert sent(app, FRIEND) == [FRIEND_BOOKED.format(when=stamps(text)[0])]
+    assert "Booked" in [row["text"] for row in await events(app)][-1]
+
+
+async def test_an_offer_that_expires_while_the_pick_is_checked_is_not_claimed(setup, monkeypatch):
+    app, fake, client = await make(setup)
+    text = await _booking({"action": "offer", "minutes": 60}, friend_ctx(app))
+    real = app.booking._calendar
+
+    async def slow():
+        app.dispatch.now.at = MON + timedelta(hours=booking_module.OFFER_HOURS, minutes=1)  # it runs out mid-pick
+        return await real()
+
+    monkeypatch.setattr(app.booking, "_calendar", slow)
+    result = await _booking({"action": "pick", "offer": offer_id(text), "slot": 1}, friend_ctx(app))
+    assert "not open" in result and not app.bot.of("send", OWNER)
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "offered"
+
+
+async def test_a_pick_whose_time_went_away_during_the_lookup_is_declined_before_any_card(setup):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "sam@example.org")])
+    original = app.booking._contact_email
+
+    async def lookup(ctx):
+        await app.booking.set_rules({"windows": []})  # the owner took his windows away meanwhile
+        return await original(ctx)
+
+    app.booking._contact_email = lookup
+    text, result = await offer_and_pick(app)
+    await settle(app)
+    assert not app.bot.of("send", OWNER) and not inserts(fake)
+    assert sent(app, FRIEND) == [FRIEND_DECLINED]
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "declined"
+
+
+async def test_a_failure_before_the_card_settles_the_offer_instead_of_leaving_it_awaiting(setup, monkeypatch):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "sam@example.org")])
+
+    async def broken(ctx):
+        raise RuntimeError("contacts exploded")
+
+    monkeypatch.setattr(app.booking, "_contact_email", broken)
+    text, _ = await offer_and_pick(app)
+    await settle(app)
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "offered"
+    assert not app.bot.of("send", OWNER) and not inserts(fake)
+    assert "could not send you the approval card" in [row["text"] for row in await events(app)][-1]
+
+
+async def test_a_failure_before_the_card_inside_the_turn_also_reopens_the_offer(setup, monkeypatch):
+    app, fake, client = await make(setup)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("no ticket")
+
+    monkeypatch.setattr(app.google, "ticket", broken)
+    text = await _booking({"action": "offer", "minutes": 60}, friend_ctx(app))
+    with pytest.raises(RuntimeError):
+        await _booking({"action": "pick", "offer": offer_id(text), "slot": 1}, friend_ctx(app))
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "offered"
+
+
+async def test_a_card_that_could_not_be_filed_after_the_lookup_reopens_the_offer(setup, monkeypatch):
+    app, fake, client = await invite_setup(setup, [contact("Sam Lee", "sam@example.org")])
+
+    async def refuse(*args, **kwargs):
+        return "error: nothing was asked"
+
+    monkeypatch.setattr(app.desktop_permissions, "run_governed", refuse)
+    text, result = await offer_and_pick(app)
+    await asyncio.gather(*list(app.dispatch._tasks), return_exceptions=True)
+    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "offered"
+
+
+async def test_a_group_pick_with_no_known_sender_name_does_not_search_contacts_by_chat_title(setup):
+    app, fake, client = await make(setup, switches=("calendar_read", "calendar_write", "contacts_read"))
+    fake.contacts = [contact("Book Club Bea", "bea@example.org")]
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
+    await app.booking.set_rules({"invite_friends": True})
+    ctx = owner_ctx(app, "group", GROUP, 424242)  # a sender Dom has never seen a name for
+    text = await _booking({"action": "offer", "minutes": 60}, ctx)
+    await _booking({"action": "pick", "offer": offer_id(text), "slot": 1}, ctx)
+    assert "Invite: nobody" in (await card(app))[2] and not getattr(fake, "searches", [])
+
+
+SLOT = [(datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc), 90)]  # Tue 1 Dec 19:00-20:30 in Singapore
+
+
+@pytest.mark.parametrize(("said", "masked"), [
+    ("Tue 01 Dec 19:00-20:30 (Asia/Singapore)", "[offered time]"),
+    ("how about Tue 01 Dec 19:00-20:30?", "how about [offered time]?"),
+    ("how about tuesday 1st december at 7pm?", "how about tuesday 1st december at 7pm?"),  # other wording is not what booking rendered
+    ("Dec 1 7:00 pm works", "Dec 1 7:00 pm works"),
+    ("Tue 01 Dec 19:00", "Tue 01 Dec 19:00"),  # a date and a start time alone are not the slot text
+    ("Tue 08 Dec 19:00-20:30 is dark", "Tue 08 Dec 19:00-20:30 is dark"),  # another day
+])
+def test_mask_offered_masks_only_the_text_booking_rendered(said, masked):
+    assert booking_module.mask_offered(said, SLOT, ZoneInfo("Asia/Singapore")) == masked
+
+
+def test_mask_offered_leaves_text_alone_without_slots():
+    assert booking_module.mask_offered("Tue 1 Dec 19:00", [], ZoneInfo("UTC")) == "Tue 1 Dec 19:00"
