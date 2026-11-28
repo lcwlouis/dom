@@ -218,7 +218,7 @@ model = "test-fallback"
     assert main(["doctor", str(home), "--online"]) == 0
     out = capsys.readouterr().out
     assert calls.count("completions") == 5 and calls.count("key") == 1
-    assert "ok models.fallback:" in out and "ok models.drafting:" in out
+    assert "ok models.chat.fallbacks[0]:" in out and "ok models.drafting:" in out
     assert {"getMe", "getMyCommands", "decisions"} <= set(calls)
     assert "warn Telegram privacy:" in out and "BotFather" in out
     assert "ok Telegram getMyCommands:" in out and "$3.25" in out

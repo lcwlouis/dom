@@ -74,7 +74,7 @@ async def test_settings_owner_auth_and_post_csrf(dashboard):
             assert (await client.post(route, headers=ORIGIN_HEADER, json={})).status_code == 422
             assert (await client.post(route, headers=ORIGIN_HEADER, data={})).status_code == 403  # a form is not a JSON write
         settings = (await client.get(API)).json()
-        assert settings["roles"]["fallback"]["primary"]["key_set"] is True and "drafting" in settings["roles"]
+        assert settings["roles"]["chat"]["fallbacks"][0]["key_set"] is True and "drafting" in settings["roles"]
         assert SECRET not in json.dumps(settings)
         app.store.owner_id = None
         assert (await client.get(API)).status_code == 409
@@ -86,12 +86,12 @@ async def test_save_backs_up_config_and_applies_new_routes_without_restart(dashb
     route = dict(PRIMARY, model="local-media")
     async with browser() as client:
         initial = (await client.get(API)).json()
-        assert set(initial["roles"]) == {"chat", "fallback", "media", "drafting", "search", "escalation", "embedding", "triage"}
+        assert set(initial["roles"]) == {"chat", "media", "drafting", "search", "escalation", "embedding", "triage"}
         assert initial["roles"]["search"] == {"primary": None, "fallbacks": []}
         assert {item["id"] for item in initial["search_providers"]} == {"searxng", "openrouter", "deepseek", "tavily", "firecrawl"}
-        assert initial["roles"]["fallback"]["primary"]["key_set"] is True
+        assert initial["roles"]["chat"]["fallbacks"][0]["key_set"] is True
         assert initial["roles"]["chat"]["primary"]["kind"] == "local"
-        assert initial["roles"]["fallback"]["primary"]["kind"] == "cloud"
+        assert initial["roles"]["chat"]["fallbacks"][0]["kind"] == "cloud"
         triage = initial["roles"]["triage"]
         assert triage["fallbacks"] == [] and {key: triage["primary"][key] for key in ("model", "base_url", "api_key_env", "key_set")} == {
             "model": "classifier", "base_url": "https://classifier.example.test/decisions", "api_key_env": None, "key_set": False,
@@ -111,8 +111,8 @@ async def test_save_backs_up_config_and_applies_new_routes_without_restart(dashb
 
     assert path.with_name("config.toml.bak").read_text() == START
     saved = tomllib.loads(path.read_text())
-    assert saved["models"]["fallback"] == BACKUP
-    assert "chat_fallback" not in saved["models"]
+    assert saved["models"]["chat"]["fallbacks"] == [BACKUP]  # the legacy backup role, folded into chat by any save
+    assert "chat_fallback" not in saved["models"] and "fallback" not in saved["models"]
     assert saved["models"]["triage"] == tomllib.loads(START)["models"]["triage"]
     assert "# Keep this comment." in path.read_text()
     assert not list(path.parent.glob(".config.toml.*"))
@@ -189,8 +189,8 @@ async def test_test_call_uses_only_saved_provider_and_blocks_redirects(dashboard
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True) as http, browser() as client:
         app.client = ChatClient(app.config.models["chat"], None, http)
         revision = (await client.get(API)).json()["revision"]
-        test = {"revision": revision, "role": "fallback", "index": 0}
-        for bad, status in ((dict(test, base_url="https://other.example.test"), 422), (dict(test, index=1), 404),
+        test = {"revision": revision, "role": "chat", "index": 1}  # the legacy backup role, read as chat's fallback
+        for bad, status in ((dict(test, base_url="https://other.example.test"), 422), (dict(test, index=2), 404),
                             (dict(test, revision="a" * 64), 409)):
             assert (await client.post(API + "/test", headers=ORIGIN_HEADER, json=bad)).status_code == status
         assert seen == []
@@ -251,7 +251,7 @@ async def test_probe_obeys_spend_cap_and_rejects_invalid_legacy_url(dashboard):
         app.client = ChatClient(app.config.models["chat"], None, http)
         async with browser() as client:
             revision = (await client.get(API)).json()["revision"]
-            test = {"revision": revision, "role": "fallback", "index": 0}
+            test = {"revision": revision, "role": "chat", "index": 1}
             result = (await client.post(API + "/test", headers=ORIGIN_HEADER, json=test)).json()
             assert result["error"] == "The daily spend cap has been reached."
 
@@ -280,15 +280,15 @@ async def test_provider_timeout_does_not_hold_config_for_another_request(dashboa
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http, browser() as client:
         app.client = ChatClient(app.config.models["chat"], None, http)
         revision = (await client.get(API)).json()["revision"]
-        test = {"revision": revision, "role": "fallback", "index": 0}
+        test = {"revision": revision, "role": "chat", "index": 1}
         request = asyncio.create_task(client.post(API + "/test", headers=ORIGIN_HEADER, json=test))
         await asyncio.wait_for(started.wait(), 0.5)
         try:
             result = await asyncio.wait_for(client.post(API, headers=ORIGIN_HEADER, json={
-                "revision": revision, "role": "fallback", "primary": None, "fallbacks": [],
+                "revision": revision, "role": "chat", "primary": PRIMARY, "fallbacks": [],
             }), timeout=0.5)
             assert result.status_code == 200
-            assert result.json()["roles"]["fallback"]["primary"] is None
+            assert result.json()["roles"]["chat"]["fallbacks"] == []
             assert not request.done()
         finally:
             unblock.set()
@@ -393,12 +393,14 @@ async def test_chain_is_capped_and_first_config_is_kept(dashboard):
     assert "m4" in path.with_name("config.toml.bak").read_text()
 
 
-def test_fallbacks_are_rejected_on_triage_and_allowed_on_search(tmp_path):
+def test_fallbacks_are_allowed_on_triage_and_search_but_not_other_tables(tmp_path):
     from dom.config import validate_config
 
     extra = {"base_url": "https://llm.example.test/v1", "model": "m", "fallbacks": [PRIMARY]}
     with pytest.raises(ValueError, match="cannot have fallbacks"):
-        validate_config(tmp_path, {"models": {"chat": PRIMARY, "triage": extra}})
+        validate_config(tmp_path, {"models": {"chat": PRIMARY, "custom": extra}})
+    assert [p.model for p in validate_config(tmp_path, {"models": {"chat": PRIMARY, "triage": extra}}).providers("triage")] == [
+        "m", "chat-model"]
     cfg = validate_config(tmp_path, {"models": {
         "chat": PRIMARY,
         "search": {
@@ -416,7 +418,7 @@ async def test_a_key_with_a_value_never_gains_a_host_even_after_its_slot_is_remo
     _, path, browser = dashboard
     monkeypatch.setenv("SOME_OTHER_SECRET", "unrelated-value")
     async with browser() as client:
-        assert (await _save(client, "fallback", None)).status_code == 200  # BACKUP_KEY's only slot is gone
+        assert (await _save(client, "chat", PRIMARY)).status_code == 200  # BACKUP_KEY's only slot is gone
         laundered = await _save(client, "media", dict(COLLECTOR, api_key_env="BACKUP_KEY"))
         assert laundered.status_code == 422 and "already holds a value" in laundered.text
         other = await _save(client, "media", dict(COLLECTOR, api_key_env="SOME_OTHER_SECRET"))
@@ -466,7 +468,7 @@ async def test_save_probes_only_changed_or_added_slots_and_refuses_on_failure(da
 
         # Removing the fallback needs no probe and saves immediately.
         seen.clear()
-        assert (await _save(client, "fallback", None)).status_code == 200
+        assert (await _save(client, "chat", PRIMARY)).status_code == 200
         assert seen == []
 
 
@@ -617,7 +619,7 @@ def _live_save(tmp_path, role, primary, fallbacks):
     return saved
 
 
-@pytest.mark.parametrize("role", ["chat", "fallback", "media", "drafting", "search", "escalation"])
+@pytest.mark.parametrize("role", ["chat", "media", "drafting", "search", "escalation"])
 @pytest.mark.parametrize("operation", ["set", "set_with_fallbacks", "reorder"])
 def test_saving_any_role_survives_tables_split_by_another_section(tmp_path, role, operation):
     # The live file has [desktop] between its [models.*] tables and still carries the legacy chat_fallback.
@@ -631,7 +633,9 @@ def test_saving_any_role_survives_tables_split_by_another_section(tmp_path, role
         primary, *fallbacks = [{"api_key_env": f"SEARCH_KEY_{n}", **slot} for n, slot in enumerate([primary, *fallbacks])]
     saved = _live_save(tmp_path, role, primary, fallbacks)
     models = tomllib.loads(saved.text)["models"]
-    assert "chat_fallback" not in models
+    assert "chat_fallback" not in models and "fallback" not in models
+    if role != "chat":  # any save writes the legacy backup role as chat's last fallback
+        assert models["chat"]["fallbacks"] == [BACKUP]
     assert models[role]["model"] == primary["model"]
     assert [item["model"] for item in models[role].get("fallbacks", [])] == [item["model"] for item in fallbacks]
     assert models["triage"]["model"] == "classifier"
@@ -643,12 +647,21 @@ def test_saving_any_role_survives_tables_split_by_another_section(tmp_path, role
     assert (tmp_path / "config.toml").read_text() == saved.text
 
 
-def test_clearing_the_fallback_role_removes_the_legacy_table_too(tmp_path):
-    saved = _live_save(tmp_path, "fallback", None, [])
-    models = tomllib.loads(saved.text)["models"]
+def test_a_chat_save_replaces_the_legacy_role_and_keeps_its_input_override(tmp_path):
+    shape = LIVE_SHAPE.replace('api_key_env = "BACKUP_KEY"\n', 'api_key_env = "BACKUP_KEY"\ninput = ["text", "image"]\n', 1)
+    assert shape != LIVE_SHAPE
+    from dom.config import validate_config
+    from dom.web.model_settings import ModelUpdate, Snapshot, _save
+
+    current = Snapshot(validate_config(tmp_path, tomllib.loads(shape)), shape)
+    assert [p.model for p in current.config.providers("chat")] == ["chat-model", "backup-model"]
+    update = ModelUpdate(revision=current.revision, role="chat", primary=PRIMARY, fallbacks=[BACKUP])
+    models = tomllib.loads(_save(current, update).text)["models"]
     assert "fallback" not in models and "chat_fallback" not in models
-    assert models["chat"]["model"] == "chat-model" and models["media"]["model"] == "media-model"
-    assert "# Keep this comment." in saved.text and tomllib.loads(saved.text)["web"] == {"port": 8080}
+    assert models["chat"]["fallbacks"] == [dict(BACKUP, input=["text", "image"])]
+    cleared = _save(current, ModelUpdate(revision=current.revision, role="chat", primary=PRIMARY, fallbacks=[]))
+    assert "fallbacks" not in tomllib.loads(cleared.text)["models"]["chat"]
+    assert "fallback" not in tomllib.loads(cleared.text)["models"]
 
 
 async def test_search_settings_round_trip_test_and_data_retention_display(dashboard):

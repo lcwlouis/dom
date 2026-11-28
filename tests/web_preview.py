@@ -75,11 +75,6 @@ base_url = "https://llm.example.org/v1"
 model = "example/chat-large"
 api_key_env = "EXAMPLE_LLM_KEY"
 
-[models.fallback]
-base_url = "https://llm.example.org/v1"
-model = "example/chat-large"
-api_key_env = "EXAMPLE_LLM_KEY"
-
 [models.media]
 base_url = "https://llm.example.org/v1"
 model = "example/vision-model"
@@ -129,6 +124,10 @@ provider = "openrouter_video"
 model = "heygen/heygen-avatar-6-turbo"
 api_key_env = "EXAMPLE_VOICE_KEY"
 data_policy = "no_training"
+
+[stt]
+base_url = "http://speechbox:8000/v1"
+model = "example/whisper-turbo"
 
 [providers."Spare box"]
 kind = "openai"

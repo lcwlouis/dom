@@ -400,7 +400,7 @@ async def test_codex_is_refused_before_it_starts_so_its_settings_never_reach_a_p
 def role_config(tmp_path, **agents):
     endpoint = ModelEndpoint(base_url="https://llm.test/v1", model="m", api_key_env=None)
     return Config(
-        home=tmp_path, owner_id=OWNER, models={role: endpoint for role in ("chat", "fallback", "media", "drafting", "escalation")},
+        home=tmp_path, owner_id=OWNER, models={role: endpoint for role in ("chat", "media", "drafting", "escalation")},
         acp=AcpConfig(**{name: AcpAgent(**value) for name, value in agents.items()}),
     )
 
@@ -413,7 +413,7 @@ async def test_every_agent_is_off_by_default_and_no_role_has_one(tmp_path):
     config = role_config(tmp_path)
     assert [getattr(config.acp, name).enabled for name in ("codex", "claude", "antigravity")] == [False, False, False]
     async with httpx.AsyncClient() as http:
-        for role in ("chat", "fallback", "media", "drafting", "escalation"):
+        for role in ("chat", "media", "drafting", "escalation"):
             assert "AcpClient" not in kinds(routed_client(config, role, http))
 
 
@@ -422,7 +422,7 @@ async def test_a_switched_on_agent_is_first_in_escalation_and_drafting_and_nowhe
     async with httpx.AsyncClient() as http:
         assert kinds(routed_client(config, "escalation", http)) == ["AcpClient", "ChatClient"]
         assert kinds(routed_client(config, "drafting", http))[0] == "AcpClient"
-        for role in ("chat", "fallback", "media"):
+        for role in ("chat", "media"):
             assert "AcpClient" not in kinds(routed_client(config, role, http))
 
 

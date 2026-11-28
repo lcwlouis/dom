@@ -26,10 +26,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 SearchProvider = Literal["searxng", "openrouter", "deepseek", "tavily", "firecrawl"]
 SEARCH_PROVIDERS = get_args(SearchProvider)
 
-ModelRole = Literal["chat", "fallback", "media", "drafting", "search", "escalation", "embedding"]
-# Roles edited by Settings → Models: every routed role. Embedding serves meaning search (dom/knowledge.py).
-MODEL_ROLES = ("chat", "fallback", "media", "drafting", "search", "escalation", "embedding")
+ModelRole = Literal["chat", "media", "drafting", "search", "escalation", "embedding"]
+# Roles edited by Settings → Models: every routed role. Embedding serves meaning search (dom/knowledge.py). The backup
+# chat role of earlier versions ([models.fallback]) is read as chat's own fallbacks (validate_config).
+MODEL_ROLES = ("chat", "media", "drafting", "search", "escalation", "embedding")
 MODEL_ROUTE_ROLES = get_args(ModelRole)
+# Endpoints that may list fallbacks: every routed role, and triage (the Decisions API), which tries its own in order.
+FALLBACK_ROLES = (*MODEL_ROUTE_ROLES, "triage")
 
 # The kinds of paid work a monthly limit can cover (dom/usage.py maps each usage kind to one).
 SpendArea = Literal["chat", "media", "search", "desktop", "memory"]
@@ -118,7 +121,7 @@ class ProviderEndpoint(BaseModel):
     base_url: str = Field(description="Provider API base URL, including its API version path.")
     model: str = Field(
         "",
-        description="Provider model ID. Required for chat, fallback, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily.",
+        description="Provider model ID. Required for chat, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily.",
     )
     api_key_env: str | None = Field(None, description="Secret variable name. Leave unset for a compatible endpoint without authentication.")
     reasoning_effort: str | None = Field(
@@ -1125,6 +1128,11 @@ class Config(BaseModel):
         description="Minutes after which Telegram menu cards (`/status`, `/chats`, `/preset`, `/plugins`, `/proposals`, `/reminders`) delete themselves, checked once a minute and at startup. Telegram cannot delete a message older than 48 hours, so a card that old only loses its buttons. Zero keeps cards until closed.",
     )
 
+    @field_validator("models", mode="before")
+    @classmethod
+    def _legacy_fallback_role(cls, value: object) -> object:
+        return fold_legacy_fallback(value) if isinstance(value, dict) else value
+
     @model_validator(mode="after")
     def _window_marks(self) -> Config:
         if self.window_keep_tokens >= self.window_budget_tokens:
@@ -1134,8 +1142,8 @@ class Config(BaseModel):
     @model_validator(mode="after")
     def _fallbacks_only_on_roles(self) -> Config:
         for name, endpoint in self.models.items():
-            if endpoint.fallbacks and name not in MODEL_ROUTE_ROLES:
-                raise ValueError(f"models.{name} cannot have fallbacks; supported roles: {', '.join(MODEL_ROUTE_ROLES)}")
+            if endpoint.fallbacks and name not in FALLBACK_ROLES:
+                raise ValueError(f"models.{name} cannot have fallbacks; supported roles: {', '.join(FALLBACK_ROLES)}")
             endpoints = (endpoint, *endpoint.fallbacks)
             if name != "search":
                 for item in endpoints:
@@ -1221,14 +1229,14 @@ class Config(BaseModel):
                 raise ValueError("Provider names use letters, digits, spaces, dots, dashes or underscores (at most 40).")
         return value
 
-    def providers(self, role: ModelRole) -> tuple[ProviderEndpoint, ...]:
+    def providers(self, role: ModelRole | Literal["triage"]) -> tuple[ProviderEndpoint, ...]:
         primary = self.models.get(role)
         return (primary, *primary.fallbacks) if primary is not None else ()
 
     def model_endpoints(self) -> Iterator[tuple[str, ProviderEndpoint]]:
         for name, endpoint in self.models.items():
             yield name, endpoint
-            if name in MODEL_ROUTE_ROLES:
+            if name in FALLBACK_ROLES:
                 for index, provider in enumerate(endpoint.fallbacks):
                     yield f"{name}.fallbacks[{index}]", provider
 
@@ -1364,13 +1372,34 @@ def load_config(home: Path) -> Config:
     return validate_config(home, tomllib.loads((home / "config.toml").read_text()))
 
 
+def _table(value: object) -> object:
+    """An endpoint as its table: built in code it is a model, read from config.toml a dict."""
+    return value.model_dump(exclude_none=True) if isinstance(value, BaseModel) else value
+
+
+def fold_legacy_fallback(models: dict) -> dict:
+    """Read the backup chat role of earlier versions (`[models.fallback]`, before that `[models.chat_fallback]`) as
+    the last fallbacks of chat: chat always tried its own providers, then that role's primary and fallbacks, so the
+    chain is unchanged. Without a chat table the backup role is the chat chain. `models` is not changed."""
+    models = dict(models)
+    older = models.pop("chat_fallback", None)  # the older name, read only when the newer table is absent
+    legacy = _table(models.pop("fallback", older))
+    if not isinstance(legacy, dict):
+        return models
+    chat = _table(models.get("chat"))
+    if not isinstance(chat, dict):
+        models["chat"] = legacy
+        return models
+    backups = [{key: value for key, value in legacy.items() if key != "fallbacks"}, *legacy.get("fallbacks", ())]
+    models["chat"] = {**chat, "fallbacks": [*chat.get("fallbacks", ()), *backups]}
+    return models
+
+
 def validate_config(home: Path, raw: dict) -> Config:
     """Apply starter defaults and validate an instance's parsed TOML table."""
     defaults = starter_config()["models"]
     models = {key: defaults[key] for key in ("triage", "media", "drafting")}
     models.update(raw.get("models", {}))
-    if "chat_fallback" in models:
-        models.setdefault("fallback", models.pop("chat_fallback"))
     if "search" in models and isinstance(models["search"], dict):
         search_raw = models["search"]
         # An OpenRouter search table (the only kind before v0.8.2) keeps taking omitted fields from the starter.

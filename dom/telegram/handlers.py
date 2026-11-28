@@ -35,7 +35,7 @@ from dom.secrets import SecretRequests, SecretStore
 from dom.embedding import EmbeddingRouter, routed_embedding_client
 from dom.t3.tools import Bridge
 from dom.home import Home
-from dom.jev import JevClient
+from dom.jev import JevClient, decisions_client
 from dom.knowledge import KnowledgeIndex
 from dom.chat_titles import ChatTitles
 from dom.place_photos import PlacePhotos
@@ -274,14 +274,14 @@ class App:
         self.jev = self.dispatch.jev = self._triage_client(self.config)
 
     def _triage_client(self, config: Config) -> JevClient | None:
-        """Triage's decisions client for `config`: the running one while its endpoint and key value are unchanged.
+        """Triage's decisions client for `config`: the running one while its endpoints and key values are unchanged.
         Without a key value triage, and the leak checks that use it, stay off, as at startup."""
-        triage = config.models["triage"]
-        key = config.secret(triage.api_key_env) if triage.api_key_env else None
-        if self.jev is not None and triage == self.config.models.get("triage") and key == self.jev.api_key:
-            return self.jev
         current = self.client.primary if isinstance(self.client, FallbackClient) else self.client
-        return JevClient(current.http, key, triage.model, triage.base_url, usage=current.usage) if key else None
+        fresh = decisions_client(config, current.http, current.usage)
+        if (self.jev is not None and fresh is not None and config.models["triage"] == self.config.models.get("triage")
+                and fresh.keys == self.jev.keys):
+            return self.jev
+        return fresh
 
 
 @dataclass(frozen=True)

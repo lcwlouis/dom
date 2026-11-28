@@ -3,7 +3,8 @@
 GET /api/models returns ModelSettings. POST /api/models replaces one ModelUpdate
 role and returns ModelSettings. POST /api/models/test takes ProviderTest and
 returns TestResult. Index 0 is the role's primary, followed by its own fallbacks. Triage (Jev, a decision model)
-is edited and tested like a role but has no fallbacks or effort; its test is a real decisions request.
+is edited and tested like a role, with fallbacks but no effort; its test is a real decisions request. The backup chat
+role of earlier versions is chat's own fallbacks now (dom.config.fold_legacy_fallback); a chat save writes it there.
 ModelSettings.providers lists the saved `[providers.<name>]` tables plus every other address the roles use;
 dom/web/provider_settings.py adds, edits, tests and removes them and fetches their model lists.
 For search, omitting index (null) tests the saved chain in order and reports
@@ -63,6 +64,7 @@ from dom.config import (
     StudioChain,
     StudioFallback,
     _replace_file,
+    fold_legacy_fallback,
     set_dotenv,
     set_dotenv_many,
     validate_config,
@@ -105,9 +107,11 @@ TEST_TIMEOUT = 8
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
 REVISION = r"^[a-f0-9]{64}$"
 CREDENTIAL_PATTERNS = (API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN)
-# Decision models (Jev's decisions API) edited beside the routing roles. Each has one endpoint: no fallbacks, no effort.
+# Decision models (Jev's decisions API) edited beside the routing roles: a primary and fallbacks, no effort.
 DECISION_ROLES = ("triage",)
-SettingsRole = Literal["chat", "fallback", "media", "drafting", "search", "escalation", "embedding", "triage"]
+SettingsRole = Literal["chat", "media", "drafting", "search", "escalation", "embedding", "triage"]
+# Roles that may be left unset; the others always have a primary.
+CLEARABLE_ROLES = ("search", "escalation", "embedding")
 SETTINGS_ROLES = get_args(SettingsRole)
 assert SETTINGS_ROLES == (*MODEL_ROLES, *DECISION_ROLES)
 
@@ -197,10 +201,8 @@ class ModelUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _validate_role_slots(self) -> ModelUpdate:
-        if self.role in DECISION_ROLES and (self.primary is None or self.fallbacks):
-            raise ValueError("Triage takes exactly one endpoint.")
-        if self.primary is None and (self.role not in ("fallback", "search", "escalation", "embedding") or self.fallbacks):
-            raise ValueError("Only fallback, search, escalation and embedding may be left empty.")
+        if self.primary is None and (self.role not in CLEARABLE_ROLES or self.fallbacks):
+            raise ValueError("Only search, escalation and embedding may be left empty.")
         if self.primary is not None:
             self.primary = _validate_slot_for_role(self.role, self.primary)
         self.fallbacks = [_validate_slot_for_role(self.role, provider) for provider in self.fallbacks]
@@ -448,7 +450,7 @@ PROVIDER_PRESETS = (
 
 class ModelSettings(BaseModel):
     revision: str
-    # Routing roles, then the decision roles (triage): triage has a primary and never fallbacks.
+    # Routing roles, then the decision roles (triage), each a primary and its fallbacks.
     roles: dict[SettingsRole, RoleView]
     providers: list[ProviderSetupView]
     provider_presets: tuple[ProviderPreset, ...] = PROVIDER_PRESETS
@@ -502,8 +504,8 @@ def _check_revision(current: Snapshot, revision: str) -> None:
 
 
 def chain(config: Config, role: SettingsRole) -> tuple[ProviderEndpoint, ...]:
-    """A role's saved endpoints in order; triage always has exactly one (the starter default when unset)."""
-    return (config.models["triage"],) if role in DECISION_ROLES else config.providers(role)
+    """A role's saved endpoints in order; triage always has a primary (the starter default when unset)."""
+    return config.providers(role)
 
 
 def _dump_slot(role: SettingsRole, provider: ProviderEndpoint) -> dict:
@@ -533,11 +535,19 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
         # after a write (it forgets a key it just inserted), so one view must never span two writes.
         return document["models"]
 
-    if "chat_fallback" in models():
-        legacy = models().pop("chat_fallback")
-        if role != "fallback" and "fallback" not in models():
-            models()["fallback"] = legacy
     kept = _kept_inputs(models().get(role))
+    legacy = [name for name in ("fallback", "chat_fallback") if name in models()]
+    if legacy:
+        # The backup chat role of earlier versions is read as chat's last fallbacks (fold_legacy_fallback), and any
+        # save writes it there. A chat save's chain already holds it, so only its `input` overrides are kept.
+        plain = {name: models()[name].unwrap() for name in ("chat", *legacy) if name in models()}
+        for name in legacy:
+            models().pop(name)
+        if role == "chat":
+            for name in legacy:
+                kept = _kept_inputs(plain[name]) | kept
+        else:
+            models()["chat"] = fold_legacy_fallback(plain)["chat"]
     slots = [
         slot.model_copy(update={"input": kept[(slot.base_url, slot.model)]})
         if slot.input is None and (slot.base_url, slot.model) in kept else slot

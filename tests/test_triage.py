@@ -178,3 +178,86 @@ def test_every_emoji_jev_may_pick_is_an_allowed_reaction():
     from dom.triage import _EMOJI_CRITERIA
 
     assert set(_EMOJI_CRITERIA) <= set(REACTIONS)
+
+
+ANSWER = {"answers": {"check": {"type": "choice", "choice": "yes"}}}
+
+
+def _chain(http, usage=None):
+    from dom.jev import JevClient
+
+    backup = JevClient(http, "backup-key", "acme/decider", "https://decide.example.test/alpha", usage=usage, fallback=True)
+    return JevClient(http, "fake-key", "~typesafe/jev-latest", usage=usage, backups=[backup])
+
+
+@pytest.mark.parametrize("failure", [503, 429, 401, 402, "timeout", "junk"])
+async def test_a_down_decisions_endpoint_falls_over_to_triage_backup(make_app, failure):
+    from test_usage import usage_rows
+
+    app = make_app()
+    hosts = []
+
+    def respond(request):
+        hosts.append(request.url.host)
+        if request.url.host == "decide.example.test":
+            assert request.headers["Authorization"].split() == ["Bearer", "backup-key"]
+            assert "provider" not in json.loads(request.content)  # ZDR routing is OpenRouter's
+            return httpx.Response(200, json=ANSWER)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(200, json={"no": "answers"}) if failure == "junk" else httpx.Response(failure)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        answers = await _chain(http, app.dispatch.usage).decide("state", {"check": {"type": "choice"}})
+    assert answers["check"]["choice"] == "yes"
+    assert hosts == ["openrouter.ai", "decide.example.test"]
+    rows = [(row[0], row[1], row[2], row[-1]) for row in usage_rows(app)]
+    if failure != "timeout":  # a transport failure has no response to record
+        assert rows[0] == ("triage", "~typesafe/jev-latest", "openrouter.ai", 0)
+    assert rows[-1] == ("triage", "acme/decider", "decide.example.test", 1)  # the backup's call is a fallback call
+
+
+async def test_a_bad_decisions_request_is_not_retried_on_the_backup():
+    hosts = []
+
+    def respond(request):
+        hosts.append(request.url.host)
+        return httpx.Response(400)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        with pytest.raises(JevUnavailable) as raised:
+            await _chain(http).decide("state", {})
+    assert hosts == ["openrouter.ai"] and raised.value.status == 400
+
+
+async def test_every_decisions_endpoint_down_raises_the_last_failure():
+    def respond(request):
+        return httpx.Response(503 if request.url.host == "openrouter.ai" else 502)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        with pytest.raises(JevUnavailable) as raised:
+            await _chain(http).decide("state", {})
+    assert raised.value.status == 502
+
+
+def test_decisions_client_takes_each_triage_endpoint_with_a_key_value_in_order(tmp_path, monkeypatch):
+    from dom.config import Config
+    from dom.jev import decisions_client
+
+    monkeypatch.setenv("FIRST_DECIDE", "one")
+    monkeypatch.setenv("THIRD_DECIDE", "three")
+    monkeypatch.delenv("SECOND_DECIDE", raising=False)
+    triage = {"base_url": "https://openrouter.ai/api/alpha", "model": "first", "api_key_env": "FIRST_DECIDE", "fallbacks": [
+        {"base_url": "https://two.example.test/alpha", "model": "second", "api_key_env": "SECOND_DECIDE"},
+        {"base_url": "https://three.example.test/alpha", "model": "third", "api_key_env": "THIRD_DECIDE"},
+    ]}
+    config = Config(home=tmp_path, models={"triage": triage})
+    client = decisions_client(config, httpx.AsyncClient())
+    assert (client.model, client.fallback) == ("first", False)
+    assert [(backup.model, backup.fallback) for backup in client.backups] == [("third", True)]
+    assert client.keys == ("one", "three")
+    monkeypatch.delenv("FIRST_DECIDE")
+    alone = decisions_client(config, httpx.AsyncClient())
+    assert (alone.model, alone.fallback, alone.backups) == ("third", True, ())  # a backup serving alone is still one
+    monkeypatch.delenv("THIRD_DECIDE")
+    assert decisions_client(config, httpx.AsyncClient()) is None

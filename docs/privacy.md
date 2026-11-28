@@ -445,7 +445,7 @@ To let images, speech and video use non-ZDR endpoints while chat keeps hard ZDR 
    request itself.
 3. Turn off the account-wide "ZDR endpoints only" privacy setting, because any layer that enforces ZDR wins. Keep
    member and workspace-default guardrails free of ZDR too: a member's guardrail applies to all of their keys.
-4. In Settings → Models → Studio cloud backups, add each backup with the media key variable, save, then add the key's
+4. In Settings → Models → Studio, add each backup with the media key variable, save, then add the key's
    value to `.env` and press Test.
 
 Chat then keeps ZDR three ways: Dom's requests, the chat key's guardrail, and the rule that the media key never serves

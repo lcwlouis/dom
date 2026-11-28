@@ -172,7 +172,7 @@ def test_mode_off_disables_listed_hosts(tmp_path):
     assert config.desktop_mode == "off" and config.desktop_hosts == []
 
 
-def test_legacy_chat_fallback_is_loaded_as_a_role_without_rewriting_the_file(tmp_path):
+def test_legacy_chat_fallback_is_read_as_chat_fallbacks_without_rewriting_the_file(tmp_path):
     text = MINIMAL + """
 [models.chat_fallback]
 base_url = "https://backup.example.test/v1"
@@ -181,12 +181,84 @@ api_key_env = "BACKUP_KEY"
 """
     write(tmp_path, text)
     cfg = load_config(tmp_path)
-    assert cfg.providers("chat")[0].model == "some/model"
-    assert cfg.providers("fallback")[0].model == "backup"
-    assert "chat_fallback" not in cfg.models
+    assert [endpoint.model for endpoint in cfg.providers("chat")] == ["some/model", "backup"]
+    assert "chat_fallback" not in cfg.models and "fallback" not in cfg.models
     assert cfg.providers("drafting")[0].model == "anthropic/claude-haiku-5.5"
     assert cfg.models["triage"].model == "~typesafe/jev-latest"
+    assert "BACKUP_KEY" in cfg.secret_names()
     assert (tmp_path / "config.toml").read_text() == text
+
+
+def test_the_fallback_role_becomes_chat_last_fallbacks_in_the_same_order(tmp_path):
+    """Chat always tried its own fallbacks, then the backup role's primary and fallbacks: the chain is unchanged."""
+    write(tmp_path, MINIMAL + """
+[[models.chat.fallbacks]]
+base_url = "https://one.example.test/v1"
+model = "chat-backup"
+
+[models.fallback]
+base_url = "https://two.example.test/v1"
+model = "role-primary"
+reasoning_effort = "low"
+input = ["text", "image"]
+
+[[models.fallback.fallbacks]]
+base_url = "https://three.example.test/v1"
+model = "role-backup"
+
+[models.chat_fallback]
+base_url = "https://ignored.example.test/v1"
+model = "older-name"
+""")
+    cfg = load_config(tmp_path)
+    chain = cfg.providers("chat")
+    assert [endpoint.model for endpoint in chain] == ["some/model", "chat-backup", "role-primary", "role-backup"]
+    assert chain[2].reasoning_effort == "low" and chain[2].input == ("text", "image")
+    assert set(cfg.models) == {"chat", "triage", "media", "drafting"}
+
+
+def test_a_fallback_role_without_chat_is_the_chat_chain():
+    from dom.config import fold_legacy_fallback
+
+    legacy = {"base_url": "https://two.example.test/v1", "model": "m", "fallbacks": [{"base_url": "https://x.test/v1", "model": "n"}]}
+    original = {"fallback": legacy}
+    assert fold_legacy_fallback(original) == {"chat": legacy}
+    assert original == {"fallback": legacy}  # the caller's table is left alone
+    assert fold_legacy_fallback({"chat": {"model": "a"}}) == {"chat": {"model": "a"}}
+    from dom.config import ModelEndpoint
+
+    built = fold_legacy_fallback({"chat": ModelEndpoint(base_url="https://a.test/v1", model="a"),
+                                  "fallback": ModelEndpoint(base_url="https://b.test/v1", model="b")})
+    assert [item["model"] for item in built["chat"]["fallbacks"]] == ["b"]  # an endpoint built in code folds too
+
+
+def test_triage_may_list_fallbacks_but_other_tables_may_not(tmp_path):
+    write(tmp_path, MINIMAL + """
+[models.triage]
+base_url = "https://openrouter.ai/api/alpha"
+model = "~typesafe/jev-latest"
+api_key_env = "OPENROUTER_API_KEY"
+
+[[models.triage.fallbacks]]
+base_url = "https://decide.example.test/api/alpha"
+model = "decider"
+api_key_env = "DECIDE_KEY"
+""")
+    cfg = load_config(tmp_path)
+    assert [endpoint.model for endpoint in cfg.providers("triage")] == ["~typesafe/jev-latest", "decider"]
+    assert "DECIDE_KEY" in cfg.secret_names()
+    assert ("triage.fallbacks[0]", cfg.models["triage"].fallbacks[0]) in list(cfg.model_endpoints())
+    write(tmp_path, MINIMAL + """
+[models.other]
+base_url = "https://x.example.test/v1"
+model = "x"
+
+[[models.other.fallbacks]]
+base_url = "https://y.example.test/v1"
+model = "y"
+""")
+    with pytest.raises(ValueError, match="cannot have fallbacks"):
+        load_config(tmp_path)
 
 
 def test_nested_fallback_secrets_and_addresses_are_discovered(tmp_path):
