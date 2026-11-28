@@ -6,6 +6,12 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Talk opens any chat, with its traces, and takes notes for Dom.** A Chat picker in the Talk card's bar opens any approved chat the way the Chats page shows it (one line per message with who wrote it, plus that chat's event notes), with Trace working there too; in a chat other than your DM the composer adds a note to that chat's context (`POST /api/talk/note`), which Dom reads on his next turn there, nobody in the chat sees, and your DM's log records.
+- **Pages that fit the screen.** On a phone, Talk's page header gives its room to the conversation (the card's own bar names the chat). On a wide screen Memory, Files and Talk scroll their header away, then pin their bar and fill the screen with panes that scroll on their own; Files shows the preview beside the list, and Memory's file groups fold.
+- **Soul and world conversation fixes.** A soul or world edit Dom proposes in the conversation no longer shows a second time in Waiting for you above it, SOUL.md and WORLD.md are real tabs, and file previews hide YAML frontmatter (the source keeps it).
+- **Settings → Services in one shape.** Each service card has the same header (state, name, (i), state word and its on switch), its fields, and one action bar at the bottom, level across a row; what T3 Code may do folds away, and the zero-data-retention note joins the one (i) by the heading instead of a second glyph.
+- **Native selects leave room for their chevron.** The Waiting and Access filters use a shared `NativeSelect` that draws its own chevron, inset from the border.
+
 ## [0.8.13] - 2026-11-28
 
 - **Firecrawl search provider & SearXNG circuit breaker.** Added **Firecrawl** (`provider = "firecrawl"`, `FIRECRAWL_API_KEY`) as a web search provider in config and **Settings → Models → Web search**. `SearchRouter` now also cools off SearXNG for 5 minutes after 3 consecutive failures when a fallback provider is configured (with a last-resort retry if all fallbacks fail).

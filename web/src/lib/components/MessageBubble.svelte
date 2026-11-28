@@ -12,11 +12,14 @@
     message,
     time,
     turn = null,
+    named = false,
   }: {
     message: Pick<TalkMessage, "mine" | "who" | "text" | "origin" | "edited" | "media"> & { at: string };
     /** The time as shown under the text; `message.at` is the exact one, for the time element. */
     time: string;
     turn?: MessageTurn | null;
+    /** Show who wrote it above the text: in a group or a friend's chat, where it isn't always the owner. */
+    named?: boolean;
   } = $props();
 
   const count = new Intl.NumberFormat();
@@ -28,7 +31,11 @@
 
 <div class={cn("flex", message.mine ? "justify-start" : "justify-end")}>
   <div class={cn("bubble max-w-[min(85%,36rem)] min-w-0 rounded-2xl px-3.5 py-2", message.mine ? "rounded-bl-md bg-raised" : "rounded-br-md bg-tint")}>
-    <span class="sr-only">{message.who}{message.origin === "dashboard" ? ", from the dashboard" : ""}:</span>
+    {#if named && !message.mine}
+      <p class="text-meta font-medium text-signal-strong">{message.who}<span class="sr-only">:</span></p>
+    {:else}
+      <span class="sr-only">{message.who}{message.origin === "dashboard" ? ", from the dashboard" : ""}:</span>
+    {/if}
     {#if message.media?.url && message.media.kind === "photo"}
       <img src={message.media.url} alt={message.media.description ?? "A photo Dom sent"} class="mb-1.5 max-h-72 rounded-lg" loading="lazy" />
     {:else if message.media?.url && message.media.kind === "voice"}

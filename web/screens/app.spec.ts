@@ -168,7 +168,7 @@ for (const scheme of ["dark", "light"] as const) {
         await page.getByRole("option", { name: "OpenRouter", exact: true }).click();
         await expect(page.getByLabel("Name", { exact: true })).toHaveValue("OpenRouter");
         await expect(page.getByLabel("Base URL")).toHaveValue("https://openrouter.ai/api/v1");
-        await expect(page.getByLabel("Key variable")).toHaveValue("OPENROUTER_API_KEY");
+        await expect(page.getByLabel("Key variable", { exact: true })).toHaveValue("OPENROUTER_API_KEY");
         await expect(page.getByText("OpenRouter chat uses zero data retention.")).toBeVisible();
 
         // OpenRouter comes once per type: media has a fixed address and its own key; decisions is the alpha API.
@@ -177,7 +177,7 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(page.getByRole("combobox", { name: "Type" })).toHaveText("Media");
         await expect(page.getByLabel("Base URL")).toHaveValue("https://openrouter.ai/api/v1");
         await expect(page.getByLabel("Base URL")).toHaveAttribute("readonly", "");
-        await expect(page.getByLabel("Key variable")).toHaveValue("OPENROUTER_MEDIA_API_KEY");
+        await expect(page.getByLabel("Key variable", { exact: true })).toHaveValue("OPENROUTER_MEDIA_API_KEY");
         await picker.click();
         await page.getByRole("option", { name: "OpenRouter decisions", exact: true }).click();
         await expect(page.getByRole("combobox", { name: "Type" })).toHaveText("Decisions");
@@ -187,7 +187,7 @@ for (const scheme of ["dark", "light"] as const) {
         await picker.click();
         await page.getByRole("option", { name: "Ollama", exact: true }).click();
         await expect(page.getByLabel("Base URL")).toHaveValue("http://localhost:11434/v1");
-        await expect(page.getByLabel("Key variable")).toHaveValue("");
+        await expect(page.getByLabel("Key variable", { exact: true })).toHaveValue("");
         await expect(page.getByText("OpenRouter chat uses zero data retention.")).toHaveCount(0);
         await page.getByLabel("Base URL").fill("http://ollama:11434/v1");
         await expect(page.getByLabel("Base URL")).toHaveValue("http://ollama:11434/v1");
@@ -775,7 +775,7 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("combobox", { name: "Start from a preset" }).click();
     await page.getByRole("option", { name: "DeepSeek", exact: true }).click();
     await expect(page.getByLabel("Base URL")).toHaveValue("https://api.deepseek.com");
-    await expect(page.getByLabel("Key variable")).toHaveValue("DEEPSEEK_API_KEY");
+    await expect(page.getByLabel("Key variable", { exact: true })).toHaveValue("DEEPSEEK_API_KEY");
     await expect(page.getByText(/Selecting this provider for a model role starts with deepseek-flash/)).toBeVisible();
     await expect(page.getByText(/DeepSeek keeps inputs in China.*Zero data retention is recommended/)).toBeVisible();
     await page.getByRole("button", { name: "Add provider", exact: true }).last().click();
@@ -854,9 +854,11 @@ test.describe("interactions under the CSP", () => {
     const steps = page.getByLabel("Step budget");
     await steps.fill("500");
     await expect(page.getByText("Enter a whole number from 10 to 100.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    // The Save beside it: other cards on the tab have their own.
+    const saveSteps = steps.locator("xpath=ancestor::form[1]").getByRole("button", { name: "Save", exact: true });
+    await expect(saveSteps).toBeDisabled();
     await steps.fill("40");
-    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await saveSteps.click();
     await expect(page.getByRole("status").filter({ hasText: "Desktop tasks now start with 40 steps." })).toBeVisible();
     await leaks.click();  // the next save uses the revision that one returned
     await expect(page.getByRole("status").filter({ hasText: "Check replies for leaks: on." })).toBeVisible();
@@ -1034,7 +1036,7 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: "Move up Voice notes backup 2" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Voice notes: order saved." })).toBeVisible();
     await page.getByRole("button", { name: "Add backup for video notes" }).click();
-    await page.getByLabel("Model", { exact: true }).fill("heygen/heygen-avatar-6-turbo");
+    await page.locator("#studio-video-editor-model").fill("heygen/heygen-avatar-6-turbo");
     // The key comes from the media provider the voice backups already use.
     await expect(page.getByRole("combobox", { name: "Media provider" })).toHaveText("OpenRouter media");
     await page.getByRole("button", { name: "Add backup", exact: true }).click();
@@ -1203,11 +1205,14 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("tabpanel").getByText("about: Alex Example", { exact: true })).toBeVisible();
     await expect(page.getByRole("tabpanel").getByText("about: The coast", { exact: true })).toBeVisible();
     await page.unroute("**/api/memory/file?*");
-    // Desktop: the list and the open file are each bound to the viewport and scroll on their own.
+    // Desktop: once the header has scrolled away, the list and the open file are each bound to the viewport and
+    // scroll on their own; before that the page scrolls first.
     const list = page.getByRole("navigation", { name: "Memory files" });
-    const bound = await list.evaluate((node) => ({ overflow: getComputedStyle(node).overflowY, height: node.getBoundingClientRect().height }));
-    expect(bound.overflow).toBe("auto");
-    expect(bound.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+    expect(await list.evaluate((node) => getComputedStyle(node).overflowY)).toBe("hidden");
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await expect.poll(() => list.evaluate((node) => getComputedStyle(node).overflowY)).toBe("auto");
+    const bound = await list.evaluate((node) => node.getBoundingClientRect().height);
+    expect(bound).toBeLessThanOrEqual(page.viewportSize()!.height);
     // Phone: the list is a page of its own; a file opened from far down it comes into view at the top.
     await page.setViewportSize(viewports.phone);
     await page.goto("/app/memory");
@@ -2642,10 +2647,10 @@ test.describe("interactions under the CSP", () => {
       await page.mouse.wheel(0, 3000);
       expect(await page.evaluate(() => window.scrollY)).toBe(0);
       await expect(composer).toBeInViewport();
-      // Writing and stopping leaves the page as it was: the header back in view and nothing below the composer.
+      // Writing and stopping leaves the page as it was: the card's bar back in view and nothing below the composer.
       await composer.focus();
       await composer.blur();
-      await expect(page.getByRole("heading", { name: "Dom", level: 1 })).toBeInViewport();
+      await expect(page.getByRole("switch", { name: "Trace" })).toBeInViewport();
       expect(await fits()).toBeLessThanOrEqual(1);
     }
     expect(problems).toEqual([]);
@@ -2702,16 +2707,204 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("link", { name: "Talk to Dom about his world" }).click();
     await expect(page).toHaveURL(/\/app\/memory\?talk=world&from=world$/);
     await expect(page.getByRole("heading", { name: "Talk to Dom about his soul and world" })).toBeVisible();
-    await expect(page.getByRole("radio", { name: "WORLD.md" }).first()).toBeChecked();
+    await expect(page.getByRole("tab", { name: "WORLD.md" })).toHaveAttribute("aria-selected", "true");
     await page.getByRole("button", { name: "World", exact: true }).click();
     await expect(page.getByRole("heading", { level: 1, name: "World" })).toBeVisible();
     // From the files themselves.
     for (const [file, path] of [["SOUL.md", "SOUL.md"], ["WORLD.md", "memory/WORLD.md"]] as const) {
       await page.goto(`/app/memory?file=${path}`);
       await page.getByRole("button", { name: "Talk it over with Dom" }).click();
-      await expect(page.getByRole("radio", { name: file }).first()).toBeChecked();
+      await expect(page.getByRole("tab", { name: file })).toHaveAttribute("aria-selected", "true");
       await expect(page.getByRole("button", { name: "Files", exact: true })).toBeVisible();
     }
+    expect(problems).toEqual([]);
+  });
+
+  test("v0.9.0: a native select leaves room for its chevron inside the box", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/waiting");
+    for (const name of ["Kind", "Source"]) {
+      const select = page.getByRole("combobox", { name, exact: true });
+      await expect(select).toBeVisible();
+      // The browser's own arrow sits on the border; the app draws its own, inset like a picker's.
+      await expect(select).toHaveCSS("appearance", "none");
+      const box = (await select.boundingBox())!;
+      const chevron = (await select.locator("xpath=following-sibling::*[local-name()='svg'][1]").boundingBox())!;
+      expect(box.x + box.width - (chevron.x + chevron.width)).toBeGreaterThanOrEqual(10);
+      const padding = await select.evaluate((el) => parseFloat(getComputedStyle(el).paddingRight));
+      expect(padding).toBeGreaterThanOrEqual(chevron.width + 12);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("v0.9.0: Services has one (i) by its heading, and every card ends in the same action bar", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/system");
+    await page.getByRole("tab", { name: "Services" }).click();
+    const heading = page.getByRole("heading", { name: "Services", level: 2 });
+    await expect(heading).toBeVisible();
+    await expect(heading.locator("xpath=..").getByRole("button")).toHaveCount(1);
+    const about = heading.locator("xpath=..").getByRole("button", { name: "About services" });
+    await about.click();
+    // The zero-data-retention note lives in that one glyph.
+    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Zero data retention is recommended");
+    await page.keyboard.press("Escape");
+    // Each card: its actions in a bar at the bottom, the cards in a row as tall as each other.
+    const cards = page.locator("[data-service-card]");
+    expect(await cards.count()).toBeGreaterThanOrEqual(4);
+    const bottoms: number[] = [];
+    for (const card of await cards.all()) {
+      const bar = card.locator(":scope > [data-service-actions]");
+      await expect(bar).toHaveCount(1);
+      const cardBox = (await card.boundingBox())!;
+      const barBox = (await bar.boundingBox())!;
+      expect(Math.abs(cardBox.y + cardBox.height - (barBox.y + barBox.height))).toBeLessThanOrEqual(1);
+      bottoms.push(Math.round(cardBox.y + cardBox.height));
+    }
+    // The first row (KLIPY and Local studio) ends level.
+    expect(Math.abs(bottoms[0] - bottoms[1])).toBeLessThanOrEqual(1);
+    // A switch that turns a service on sits in the card's header, right of its title, on every card that has one.
+    const studio = cards.filter({ has: page.getByRole("heading", { name: "Local studio" }) });
+    await expect(studio.locator("[data-service-head]").getByRole("switch", { name: "Use the studio" })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test("v0.9.0: the soul conversation shows Dom's edit once, the files are tabs and the frontmatter is hidden", async ({ page }) => {
+    const problems = await watch(page);
+    await cannedSoulReply(page);
+    await page.goto("/app/memory");
+    await page.getByRole("button", { name: "Talk to Dom about his soul and world" }).first().click();
+    const tabs = page.getByRole("tablist", { name: "File shown" });
+    await expect(tabs.getByRole("tab", { name: "SOUL.md" })).toHaveAttribute("aria-selected", "true");
+    const panel = page.getByRole("tabpanel", { name: "SOUL.md" });
+    await expect(panel.getByRole("heading", { name: "How he talks" })).toBeVisible();
+    await expect(panel).not.toContainText("traits:");
+    await page.getByRole("textbox", { name: "Message to Dom" }).fill("Would you mention board games?");
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Proposed change to SOUL.md")).toBeVisible();
+    // The edit is decided in the conversation; the Waiting list above doesn't repeat it.
+    await expect(page.getByRole("group", { name: "Proposed changes" }).filter({ hasText: "quiet evenings and board games" })).toHaveCount(1);
+    await tabs.getByRole("tab", { name: "WORLD.md" }).click();
+    await expect(tabs.getByRole("tab", { name: "WORLD.md" })).toHaveAttribute("aria-selected", "true");
+    // Back on the files, the waiting edit is listed again.
+    await page.getByRole("button", { name: "Files", exact: true }).click();
+    await expect(page.getByRole("group", { name: "Proposed changes" }).filter({ hasText: "quiet evenings and board games" })).toHaveCount(1);
+    // A file's own preview hides the frontmatter too; its source keeps it.
+    await page.goto("/app/memory?file=SOUL.md");
+    await expect(page.getByRole("tabpanel")).toContainText("Dom likes quiet evenings");
+    await expect(page.getByRole("tabpanel")).not.toContainText("traits:");
+    await page.getByRole("tab", { name: "Edit" }).click();
+    await expect(page.getByRole("textbox", { name: "SOUL.md" })).toHaveValue(/^---\nname: Dom\ntraits:/);
+    expect(problems).toEqual([]);
+  });
+
+  test("v0.9.0: Memory's sidebar groups fold, and stay folded while the page is open", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/memory");
+    const list = page.getByRole("navigation", { name: "Memory files" });
+    const people = list.getByRole("button", { name: /^People/ });
+    await expect(people).toHaveAttribute("aria-expanded", "true");
+    await expect(list.getByRole("button", { name: "river", exact: true })).toBeVisible();
+    await people.click();
+    await expect(people).toHaveAttribute("aria-expanded", "false");
+    await expect(list.getByRole("button", { name: "river", exact: true })).toBeHidden();
+    // Filtering opens every group with a match; clearing it folds the group back.
+    await list.getByRole("searchbox", { name: "Filter memory files" }).fill("river");
+    await expect(list.getByRole("button", { name: "river", exact: true })).toBeVisible();
+    await list.getByRole("searchbox", { name: "Filter memory files" }).fill("");
+    await expect(list.getByRole("button", { name: "river", exact: true })).toBeHidden();
+    await people.click();
+    await expect(list.getByRole("button", { name: "river", exact: true })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test("v0.9.0 desktop: Memory's header scrolls away, then its bar pins and the panes fill the screen", async ({ page }) => {
+    // A short screen, so the file list is longer than its pane.
+    await page.setViewportSize({ width: 1280, height: 640 });
+    const problems = await watch(page);
+    await page.goto("/app/memory");
+    const bar = page.locator("[data-pinned-bar]");
+    await expect(bar.getByRole("link", { name: "World" })).toBeVisible();
+    await expect(bar.getByRole("button", { name: "Import memories" })).toBeVisible();
+    const list = page.getByRole("navigation", { name: "Memory files" });
+    // At first the panes can't scroll on their own: a wheel over the list moves the page, and the header goes.
+    await list.hover();
+    await page.mouse.wheel(0, 2000);
+    await expect.poll(async () => Math.abs(Math.round((await bar.boundingBox())!.y))).toBe(0);
+    await expect(page.getByRole("heading", { level: 1, name: "Memory" })).not.toBeInViewport();
+    // Pinned: the list reaches the bottom of the screen and scrolls inside; the page goes no further.
+    const box = (await list.boundingBox())!;
+    expect(Math.round(box.y + box.height)).toBeLessThanOrEqual(640);
+    expect(Math.round(box.y + box.height)).toBeGreaterThan(600);
+    const pageY = await page.evaluate(() => window.scrollY);
+    await page.mouse.wheel(0, 400);
+    await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    expect(await page.evaluate(() => window.scrollY)).toBe(pageY);
+    // Back up: the list scrolls to its top, then the header comes back.
+    await page.mouse.wheel(0, -4000);
+    await page.mouse.wheel(0, -4000);
+    await expect(page.getByRole("heading", { level: 1, name: "Memory" })).toBeInViewport();
+    expect(problems).toEqual([]);
+  });
+
+  test("v0.9.0 desktop: Files pins its folder bar and shows the preview beside the list", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/work/files");
+    const bar = page.locator("[data-pinned-bar]");
+    await expect(bar.getByRole("navigation", { name: "Folder" })).toBeVisible();
+    await page.getByRole("button", { name: "notes.md", exact: true }).click();
+    const list = page.getByRole("list", { name: "Files and folders" });
+    const preview = page.getByRole("region", { name: /^Preview of/ });
+    const [a, b] = [(await list.boundingBox())!, (await preview.boundingBox())!];
+    expect(b.x).toBeGreaterThan(a.x + a.width - 1);
+    await page.mouse.move(a.x + 10, a.y + 10);
+    await page.mouse.wheel(0, 2000);
+    await expect.poll(async () => Math.abs(Math.round((await bar.boundingBox())!.y))).toBe(0);
+    expect(problems).toEqual([]);
+  });
+
+  test("v0.9.0 phone: Talk gives the conversation the screen: no page header above the card", async ({ page }) => {
+    await page.setViewportSize(viewports.phone);
+    const problems = await watch(page);
+    await page.goto("/app/talk");
+    const card = page.locator("[data-talk-card]");
+    await expect(card).toBeVisible();
+    // Under the shell's one slim line, the card starts: the title lives in the card's own bar.
+    expect((await card.boundingBox())!.y).toBeLessThanOrEqual(64);
+    await expect(card.getByRole("combobox", { name: "Chat" })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test("v0.9.0: Talk opens another chat as lines, with its traces, and adds a note to its context", async ({ page }) => {
+    const problems = await watch(page);
+    const notes: Record<string, unknown>[] = [];
+    await page.route("**/api/talk/note", async (route) => {
+      notes.push(route.request().postDataJSON());
+      await route.continue();
+    });
+    await page.goto("/app/talk");
+    const picker = page.getByRole("combobox", { name: "Chat" });
+    await picker.click();
+    await page.getByRole("option", { name: /Weekend crew/ }).click();
+    await expect(page).toHaveURL(/chat=-?\d+/);
+    const log = page.getByRole("log", { name: "Conversation in Weekend crew" });
+    await expect(log).toBeVisible();
+    // Not the DM: no message composer, a note composer instead.
+    await expect(page.getByRole("textbox", { name: "Message to Dom" })).toHaveCount(0);
+    const note = page.getByRole("textbox", { name: "Note for Dom in Weekend crew" });
+    await note.fill("Alex's birthday is on Friday.");
+    await page.getByRole("button", { name: "Add the note" }).click();
+    await expect.poll(() => notes.length).toBe(1);
+    await expect(log.getByText("The owner added a note on the dashboard: Alex's birthday is on Friday.")).toBeVisible();
+    await expect(note).toHaveValue("");
+    // Trace works for this chat too.
+    await page.getByRole("switch", { name: "Trace" }).click();
+    await expect(page).toHaveURL(/trace=1/);
+    // Back to the DM: the composer returns.
+    await picker.click();
+    await page.getByRole("option", { name: "Your DM" }).click();
+    await expect(page.getByRole("textbox", { name: "Message to Dom" })).toBeVisible();
+    await expect(page.getByRole("log", { name: "Conversation with Dom" })).toBeVisible();
     expect(problems).toEqual([]);
   });
 

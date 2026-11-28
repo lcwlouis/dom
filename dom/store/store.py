@@ -90,6 +90,13 @@ _CHAT_AUTH_COLUMNS = "chat_id, authorization_status, title, invited_by_handle, a
 # Visibility labels that mark owner-only rows ("admin_private" comes from V2 databases).
 _PRIVATE_SCOPES = (VISIBILITY_OWNER_PRIVATE, "admin_private")
 _PRIVATE_SCOPES_SQL = "(" + ", ".join(f"'{s}'" for s in _PRIVATE_SCOPES) + ")"
+
+
+def _roles(include_events: bool) -> str:
+    """The message roles a dashboard read shows: what people and Dom wrote, plus the chat's event notes if asked."""
+    return "('user', 'assistant', 'event')" if include_events else "('user', 'assistant')"
+
+
 _ADD_COLUMN_RE = re.compile(
     r"^\s*ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+(\w+)", re.IGNORECASE
 )
@@ -2092,18 +2099,18 @@ class Store:
         return await self._run(self._get_recent_chat_window, str(chat_id), limit, through_id, thread_id, filter_thread)
 
     async def get_recent_chat_messages(
-        self, chat_id: int | str, limit: int = 20, *, before_id: int | None = None,
+        self, chat_id: int | str, limit: int = 20, *, before_id: int | None = None, include_events: bool = False,
     ) -> tuple[list[StoredMessage], int | None]:
         """Visible user/assistant messages in a chat, newest first, with a cursor (the oldest returned row id)
-        when more older messages exist."""
-        return await self._run(self._get_recent_chat_messages, str(chat_id), limit, before_id)
+        when more older messages exist. `include_events` adds the chat's event notes (what Dom reads beside them)."""
+        return await self._run(self._get_recent_chat_messages, str(chat_id), limit, before_id, include_events)
 
     def _get_recent_chat_messages(
-        self, chat_id: str, limit: int, before_id: int | None,
+        self, chat_id: str, limit: int, before_id: int | None, include_events: bool = False,
     ) -> tuple[list[StoredMessage], int | None]:
         limit = max(1, min(limit, 100))
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
-        where = f"chat_id = ? AND is_deleted = 0 AND role IN ('user', 'assistant'){hide}"
+        where = f"chat_id = ? AND is_deleted = 0 AND role IN {_roles(include_events)}{hide}"
         args: list[Any] = [chat_id]
         if before_id is not None:
             where += " AND id < ?"
@@ -2118,17 +2125,20 @@ class Store:
         return page, next_before
 
     async def get_chat_messages_after(
-        self, chat_id: int | str, after_id: int, limit: int = 100,
+        self, chat_id: int | str, after_id: int, limit: int = 100, *, include_events: bool = False,
     ) -> list[StoredMessage]:
-        """Visible user/assistant messages newer than a row id, oldest first: the dashboard Talk page's poll."""
-        return await self._run(self._get_chat_messages_after, str(chat_id), after_id, limit)
+        """Visible user/assistant messages newer than a row id, oldest first: the dashboard Talk page's poll.
+        `include_events` adds the chat's event notes."""
+        return await self._run(self._get_chat_messages_after, str(chat_id), after_id, limit, include_events)
 
-    def _get_chat_messages_after(self, chat_id: str, after_id: int, limit: int) -> list[StoredMessage]:
+    def _get_chat_messages_after(
+        self, chat_id: str, after_id: int, limit: int, include_events: bool = False,
+    ) -> list[StoredMessage]:
         limit = max(1, min(limit, 200))
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         rows = self._conn.execute(
             f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND id > ? AND is_deleted = 0 "
-            f"AND role IN ('user', 'assistant'){hide} ORDER BY id LIMIT ?",
+            f"AND role IN {_roles(include_events)}{hide} ORDER BY id LIMIT ?",
             (chat_id, after_id, limit),
         ).fetchall()
         return [_row_to_message(r) for r in rows]

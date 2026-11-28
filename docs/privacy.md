@@ -251,6 +251,17 @@ full, which is the one place the dashboard shows another chat's text beyond a on
 - **Deletion:** forgetting a chat with its history deletes its traces, under every id it had, including ones still
   waiting to be written. If that fails, the dashboard says so and Dom deletes them at the next start. A message deleted in Telegram stays in older traces until retention removes it.
 
+## Talk: other chats and notes
+
+The dashboard's Talk page can open any approved chat besides the owner DM. It shows that chat the way the Chats page
+does: one line per message with who wrote it, never the full text, plus the chat's event notes and, with Trace on,
+its traces (above). In such a chat the composer sends nothing to Telegram: it adds the owner's note to that chat's
+context (`POST /api/talk/note`), an event row in its history that only the main model reads, framed as "The owner added
+a note on the dashboard" inside the chat window, so it is context and never an instruction. Notes are owner-written
+on purpose and may reach that chat's prompt, so write in them only what Dom may use there. Secrets the instance holds
+are redacted from a note before it is stored, a note is at most 500 characters, the owner DM refuses one (write to Dom
+there instead), and the owner DM's log records each note added.
+
 ## Chat scopes
 
 | Scope | Context and access |

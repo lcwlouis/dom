@@ -1,4 +1,5 @@
 <script lang="ts">
+  import NativeSelect from "$lib/components/kit/NativeSelect.svelte";
   import Eye from "@lucide/svelte/icons/eye";
   import EyeOff from "@lucide/svelte/icons/eye-off";
   import KeyRound from "@lucide/svelte/icons/key-round";
@@ -85,8 +86,6 @@
     blocked: "Blocked",
     expired: "Expired",
   };
-  const selectClass =
-    "h-10 rounded-lg border border-input bg-transparent px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
   async function load(query = "") {
     try {
@@ -464,15 +463,15 @@
             </div>
             <div class="grid gap-1.5">
               <Label for="rule-action">Action</Label>
-              <select id="rule-action" class={selectClass} bind:value={ruleAction}>
+              <NativeSelect id="rule-action" bind:value={ruleAction}>
                 {#each SITE_ACTIONS as item (item.value)}<option value={item.value}>{item.label}</option>{/each}
-              </select>
+              </NativeSelect>
             </div>
             <div class="grid gap-1.5">
               <Label for="rule-policy">Rule</Label>
-              <select id="rule-policy" class={selectClass} bind:value={rulePolicy}>
+              <NativeSelect id="rule-policy" bind:value={rulePolicy}>
                 {#each POLICY_OPTIONS as opt (opt.value)}<option value={opt.value}>{opt.label}</option>{/each}
-              </select>
+              </NativeSelect>
             </div>
             <Button type="submit" disabled={busy}>Add rule</Button>
           </form>
@@ -532,17 +531,17 @@
           <div class="flex flex-wrap gap-3" role="group" aria-label="Filter approvals history">
             <div class="grid gap-1">
               <Label for="hist-action">Action</Label>
-              <select id="hist-action" class={selectClass} bind:value={filterAction} onchange={reloadHistory}>
+              <NativeSelect id="hist-action" bind:value={filterAction} onchange={reloadHistory}>
                 <option value="">All actions</option>
                 {#each data.actions as item (item.id)}<option value={item.id}>{item.label}</option>{/each}
-              </select>
+              </NativeSelect>
             </div>
             <div class="grid gap-1">
               <Label for="hist-status">Outcome</Label>
-              <select id="hist-status" class={selectClass} bind:value={filterStatus} onchange={reloadHistory}>
+              <NativeSelect id="hist-status" bind:value={filterStatus} onchange={reloadHistory}>
                 <option value="">All outcomes</option>
                 {#each Object.entries(STATUS_LABELS) as [key, label] (key)}<option value={key}>{label}</option>{/each}
-              </select>
+              </NativeSelect>
             </div>
           </div>
 

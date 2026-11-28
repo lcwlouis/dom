@@ -11,6 +11,17 @@ export function tokens(text: string, breaks = false): TokensList {
   return new Lexer({ gfm: true, breaks }).lex(text);
 }
 
+// A file's YAML frontmatter (SOUL.md's name and traits) is metadata for Dom, not text for a person: a preview leaves
+// it out, while the file's source keeps it. Only a block that opens the file, closes on its own `---` line and holds
+// `key:` lines counts, so a note that merely starts with a rule stays as written.
+const FRONTMATTER = /^---[ \t]*\r?\n((?:[A-Za-z_][\w-]*:.*|[ \t]+.*|[ \t]*|#.*)\r?\n)*?---[ \t]*(?:\r?\n|$)/;
+
+/** `text` without the YAML frontmatter that opens it, if any. */
+export function withoutFrontmatter(text: string): string {
+  const match = FRONTMATTER.exec(text);
+  return match && /^[A-Za-z_][\w-]*:/m.test(match[0].slice(3)) ? text.slice(match[0].length) : text;
+}
+
 const SAFE = new Set(["http:", "https:", "mailto:"]);
 
 /** `href` when it is an absolute http(s) or mailto address; anything else (javascript:, data:, relative) is null. */
