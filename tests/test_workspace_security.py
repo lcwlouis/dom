@@ -537,7 +537,9 @@ async def test_an_unusable_mount_is_left_out_and_explained(tmp_path, caplog, pro
     assert sandbox.status() == "ready"  # the desktop still works, without the workspace
     problem = workspace.mount_problem(config.home)
     assert problem and expected in problem and "can't write to the workspace" in problem
-    assert "can't write to the workspace" in caplog.text and "chown" in caplog.text
+    assert "can't write to the workspace" in caplog.text
+    # The same advice as the docs and the doctor: the folder's owner to the desktop's uid, or Dom as that user.
+    assert "change the folder's owner to the desktop's uid" in caplog.text and "run Dom as that user" in caplog.text
     await sandbox.close()
 
 

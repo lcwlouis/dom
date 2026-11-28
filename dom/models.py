@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Literal
 
@@ -12,6 +13,26 @@ Scope = Literal["owner_dm", "friend_dm", "group"]
 # Values for messages.visibility_scope. Per-chat rows use f"chat:{chat_id}".
 VISIBILITY_OWNER_PRIVATE = "owner_private"
 VISIBILITY_PUBLIC = "global_public"
+
+GENERATED_MEDIA = ("photo", "voice", "video_note", "special")  # what Dom makes himself (the studio, the media models)
+
+
+def generated_media_kind(role: str, media_json: str | None) -> str | None:
+    """The kind of media Dom made and sent in a message, if he did: its text holds the spoken script or the scene."""
+    if role != "assistant" or not media_json:
+        return None
+    try:
+        kind = json.loads(media_json).get("kind")
+    except (ValueError, AttributeError):
+        return None
+    return kind if kind in GENERATED_MEDIA else None
+
+
+def media_label(role: str, media_json: str | None) -> str | None:
+    """How a message outside the owner's DM shows on the dashboard when Dom made media in it: only its kind
+    (`[voice]`), never its script or scene. None for any other message, which shows its own text."""
+    kind = generated_media_kind(role, media_json)
+    return f"[{kind}]" if kind else None
 
 
 class StoredMessage(BaseModel):

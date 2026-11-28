@@ -326,6 +326,52 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("files: a workspace listing that lands after switching area is dropped, so Upload never shows for the wrong place", async ({ page }) => {
+    const problems = await watch(page);
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let landed = false;
+    await page.route("**/api/files/list?area=workspace*", async (route) => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+      landed = true;
+    });
+    await page.goto("/app/work/files");
+    await page.getByRole("button", { name: "Guest desktop", exact: true }).click();
+    await expect(page.getByRole("list", { name: /^Guest desktop tasks with screenshots/ })).toBeVisible();
+    release();
+    await expect.poll(() => landed).toBe(true);
+    await page.waitForTimeout(100); // give the late answer every chance to be (wrongly) used
+    await expect(page.getByRole("button", { name: "Guest desktop", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "Upload here" })).toHaveCount(0);
+    await expect(page.getByText("notes.md")).toHaveCount(0);
+
+    // The same for a folder: Dom's files answers first, the held workspace answer after, and Dom's files stays.
+    await page.unroute("**/api/files/list?area=workspace*");
+    let releaseAgain: () => void = () => {};
+    const heldAgain = new Promise<void>((resolve) => (releaseAgain = resolve));
+    let landedAgain = false;
+    await page.route("**/api/files/list?area=workspace*", async (route) => {
+      const response = await route.fetch();
+      await heldAgain;
+      await route.fulfill({ response });
+      landedAgain = true;
+    });
+    await page.getByRole("button", { name: "Workspace", exact: true }).click();
+    await page.getByRole("button", { name: "Dom's files", exact: true }).click();
+    const entries = page.getByRole("list", { name: "Files and folders" });
+    await expect(page.getByRole("navigation", { name: "Folder" }).getByRole("button", { name: "Dom's files" })).toBeVisible();
+    await expect(entries.getByRole("button", { name: "SOUL.md", exact: true })).toBeVisible();
+    releaseAgain();
+    await expect.poll(() => landedAgain).toBe(true);
+    await page.waitForTimeout(100);
+    await expect(entries.getByRole("button", { name: "SOUL.md", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upload here" })).toHaveCount(0);
+    await expect(page.getByText("notes.md")).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+
   test("talk: work after a turn that is written later appears in the open trace", async ({ page }) => {
     const problems = await watch(page);
     let late = false; // set once a poll has brought the studio job's part
@@ -398,6 +444,22 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: /^Replied in 2 bubbles/ }).click();
     await expect(page.getByText("Fallback", { exact: true })).toHaveCount(1);
     await expect(details).toHaveText("Triage backup");
+    expect(problems).toEqual([]);
+  });
+
+  test("turn log: a leak-check backup is named as one, not as triage", async ({ page }) => {
+    const problems = await watch(page);
+    await page.route("**/api/system/turns*", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const turn = data.turns.find((row: { outcome: string }) => row.outcome === "Replied in 2 bubbles");
+      const call = turn.model_calls[0];
+      turn.model_calls = [{ ...call, kind: "guard", model: "acme/guard", host: "decide.example.test", fallback: true }, call];
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/system/turns");
+    await page.getByRole("button", { name: /^Replied in 2 bubbles/ }).click();
+    await expect(page.locator("[data-turn-backups]")).toHaveText("Leak-check backup");
     expect(problems).toEqual([]);
   });
 
@@ -3036,6 +3098,30 @@ test.describe("interactions under the CSP", () => {
       await expect(panel.getByText("Asleep", { exact: true })).toHaveCount(2);
       await expect(panel.getByText("Idle", { exact: true })).toHaveCount(0);
       await expect(panel.getByText("Thinking or replying", { exact: true })).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("talk: with another chat open, Dom's status says it is his DM's and the view's note is an (i)", async ({ page }) => {
+    const problems = await watch(page);
+    for (const viewport of [viewports.phone, viewports.desktop]) {
+      await page.setViewportSize(viewport);
+      await page.goto("/app/talk");
+      await page.getByRole("combobox", { name: "Chat" }).click();
+      await page.getByRole("option", { name: /Weekend crew/ }).click();
+      await expect(page.getByRole("textbox", { name: "Note for Dom in Weekend crew" })).toBeEnabled();
+      const about = page.getByRole("button", { name: "About this chat on Talk" });
+      await expect(about).toBeVisible();
+      await expect(page.getByText("Notes you add here only Dom sees.")).toHaveCount(0);  // folded into the glyph
+      await about.focus();
+      await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: "Notes you add here only Dom sees." })).toBeVisible();
+      let panel = page.getByRole("complementary", { name: "Dom right now" });
+      if (viewport === viewports.phone) {
+        await page.getByRole("button", { name: "Dom right now" }).click();
+        panel = page.getByRole("dialog", { name: "Dom right now" });
+      }
+      await expect(panel.getByRole("heading", { name: "Dom · in your DM" })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
     }
     expect(problems).toEqual([]);

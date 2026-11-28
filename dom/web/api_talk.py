@@ -23,8 +23,9 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from dom import talk
+from dom.models import GENERATED_MEDIA
 from dom.tracer import redact_text
-from dom.web.api import GENERATED_MEDIA, _line
+from dom.web.api import _line
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, _title, owner_app
 

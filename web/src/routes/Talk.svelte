@@ -421,7 +421,8 @@
   {#if home && !home.setup}
     <div class="grid gap-5">
       <section aria-labelledby="talk-profile">
-        <h2 id="talk-profile" class="text-meta font-semibold text-muted-foreground">Dom</h2>
+        <!-- Dom's state is his DM's: with another chat open the heading says so, so it never reads as that chat's. -->
+        <h2 id="talk-profile" class="text-meta font-semibold text-muted-foreground">Dom{#if !full}<span class="font-normal"> · in your DM</span>{/if}</h2>
         <p class="mt-1.5 flex items-center gap-2 font-medium">
           <span class="size-2 rounded-full {home.dm_presence.state === 'online' ? 'bg-status-done' : home.dm_presence.state === 'asleep' ? 'bg-status-paused' : 'bg-muted-foreground'}" aria-hidden="true"></span>
           {stateWord[home.dm_presence.state]}
@@ -487,6 +488,9 @@
             onchange={pickChat}
             class="min-w-0 flex-1 sm:max-w-64 [&>label]:sr-only"
           />
+          {#if !full}
+            <InfoGlyph label="About this chat on Talk">One line a message, as on the Chats page. Notes you add here only Dom sees.</InfoGlyph>
+          {/if}
         {:else}
           <span class="min-w-0 flex-1 truncate font-medium">Dom</span>
         {/if}
@@ -530,9 +534,6 @@
           {/if}
           {#if !items.length}
             <StatusNote title="Nothing here yet" detail={full ? "Say hi: Dom answers here and in Telegram." : "No messages in this chat yet."} />
-          {/if}
-          {#if !full}
-            <p class="mb-3 text-center text-caption text-muted-foreground">One line a message, as on the Chats page. Notes you add here only Dom sees.</p>
           {/if}
           <ol class="grid grid-cols-[minmax(0,1fr)] gap-1.5" aria-label="Messages and turns">
             {#each items as item, index (item.key)}

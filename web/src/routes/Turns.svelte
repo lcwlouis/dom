@@ -54,7 +54,7 @@
   const words = (text: string) => text.replaceAll("_", " ").replace(/^./, (first) => first.toUpperCase());
   // Backups that answered for something other than the reply (triage, the leak check, media, search). The turn's own
   // Fallback badge is the reply model's; these get their own plainly named marker.
-  const backupNames: Record<string, string> = { triage: "Triage backup", guard: "Triage backup", media: "Media backup", search: "Search backup" };
+  const backupNames: Record<string, string> = { triage: "Triage backup", guard: "Leak-check backup", media: "Media backup", search: "Search backup" };
   const replyKinds = new Set(["chat", "escalation", "assistant"]);
   const backups = (turn: Turn) => [
     ...new Set(turn.model_calls.filter((call) => call.fallback && !replyKinds.has(call.kind)).map((call) => backupNames[call.kind] ?? `${words(call.kind)} backup`)),

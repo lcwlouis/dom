@@ -3286,6 +3286,16 @@ class Store:
 
         return await self._run(select)
 
+    async def message_media(self, ids: list[int]) -> dict[int, tuple[str, str | None]]:
+        """Each message's role and media, by row id: what a dashboard line needs to show media Dom made as its kind."""
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        return await self._run(lambda: {
+            row["id"]: (row["role"], row["media_json"])
+            for row in self._conn.execute(f"SELECT id, role, media_json FROM messages WHERE id IN ({marks})", ids)
+        })
+
     async def proposal_statuses(self, ids: list[int]) -> dict[int, str]:
         if not ids:
             return {}
@@ -3701,7 +3711,7 @@ class Store:
             return []
         sql = (
             "SELECT m.id, m.chat_id, m.msg_id, m.sender_handle, m.sender_name, m.role, "
-            "m.visibility_scope, m.text, m.created_at "
+            "m.visibility_scope, m.text, m.created_at, m.media_json "
             "FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid "
             "WHERE messages_fts MATCH ? AND m.is_deleted = 0"
         )
