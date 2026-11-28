@@ -146,7 +146,7 @@ def _workspace(home: Path) -> Check:
     if used > cap:
         return Check("fail", "workspace", f"{size}: over its cap, so the desktop refuses new work. Delete files in Work > Files.")
     if problem := workspace.mount_problem(home):
-        return Check("warn", "workspace", f"{size}. {problem} The desktop runs without the workspace; run the sandbox as the host user or chown the folder (docs/desktop.md).")
+        return Check("warn", "workspace", f"{size}. {problem} The desktop runs without the workspace; chown the folder to the desktop's uid, or run Dom as that user (docs/desktop.md).")
     return Check("warn" if used > cap * 0.8 else "ok", "workspace", f"{size}.")
 
 

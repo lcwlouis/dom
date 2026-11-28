@@ -31,8 +31,13 @@ SELF_WORK = "self-work"
 # The container of tasks that groups and friends ask for. It has no browser profile on disk (the profile lives in the
 # container and goes with it), none of the owner's mounts, and no logins; the owner's own tasks never run in it.
 GUEST = "guest"
-# Run in a throwaway container with the workspace mounted: the user's id, then a write and a delete in the folder.
-WORKSPACE_PROBE = 'id -u; f=/workspace/.dom-probe-$$; : > "$f" && rm -f "$f"'
+# Run in a throwaway container with the workspace mounted: the id of the desktop's own user, then a write and a delete in
+# the folder made as that user. The image starts as root but runs the browser and its file tools as `$USER` (gem), so
+# root's id is not the one the folder's owner has to match.
+WORKSPACE_PROBE = (
+    'u="${USER:-gem}"; id -u "$u" || exit 1; '
+    'su -s /bin/sh "$u" -c \'f=/workspace/.dom-probe-$$; : > "$f" && rm -f "$f"\''
+)
 CONTAINER_MEMORY_MB = 1600  # the --memory limit of a local container
 SECCOMP_PROFILE = Path(__file__).resolve().with_name("seccomp-chromium.json")
 LAN_REACHABLE = "LAN reachable from the sandbox — run dom desktop-setup"

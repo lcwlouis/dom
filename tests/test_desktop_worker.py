@@ -694,3 +694,12 @@ async def test_recover_reports_and_settles_cards_without_holding_the_control_loc
     await worker.recover()
     assert held == [("report", False), ("settle", False)]
     assert (await task_row(app, task_id))["status"] == "failed"
+
+
+def test_the_worker_prompts_say_what_to_do_on_a_canvas_page():
+    from dom.desktop.worker import GUEST_SYSTEM_PROMPT
+
+    # A map, chart or game drawn on a <canvas> has no text to read: an owner task looks once, a guest task says so.
+    assert "<canvas>" in WORKER_SYSTEM_PROMPT and "call look" in WORKER_SYSTEM_PROMPT
+    assert "instead of" in WORKER_SYSTEM_PROMPT.split("<canvas>")[1]
+    assert "<canvas>" in GUEST_SYSTEM_PROMPT and "look" not in GUEST_SYSTEM_PROMPT.lower().split("<canvas>")[1].split(".")[0]
