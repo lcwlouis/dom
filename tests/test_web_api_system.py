@@ -290,14 +290,21 @@ async def test_usage_reports_spend_by_kind_and_model(make_app, browser):
     async with browser(app) as client:
         data = (await client.get("/api/system/usage")).json()
         assert data["spent"] == pytest.approx(0.8) and data["cap"] == app.config.daily_spend_cap_usd and data["fallbacks"] == 1
-        assert data["today_kinds"] == [{"name": "chat", "calls": 1, "spend": pytest.approx(0.8)}]
+        assert data["today_kinds"] == [{"name": "chat", "calls": 1, "spend": pytest.approx(0.8), "estimated": False}]
+        assert data["estimated"] is False and data["bars"][-1]["estimated"] is False
         assert {row["name"] for row in data["month_models"]} == {"example-model", "search-model"}
         assert len(data["bars"]) == 30 and data["bars"][-1]["fallbacks"] == 1 and data["bars"][-1]["parts"][0]["kind"] == "chat"
         assert data["kinds"]["chat"] == "Replies"
         # A bar segment carries what a tap on it shows: that kind's calls, spend and tokens, by model.
         part = data["bars"][-1]["parts"][0]
         assert (part["calls"], part["spend"], part["input_tokens"], part["output_tokens"]) == (1, pytest.approx(0.8), 2, 3)
-        assert part["models"] == [{"model": "example-model", "calls": 1, "spend": pytest.approx(0.8), "input_tokens": 2, "output_tokens": 3}]
+        assert part["models"] == [{"model": "example-model", "calls": 1, "spend": pytest.approx(0.8), "estimated": False, "input_tokens": 2, "output_tokens": 3}]
+        # A call priced by guess is flagged on the figures it is part of, and only those.
+        await app.store.record_usage(now.isoformat(), "memory", "unpriced-model", "api.anthropic.com", GROUP, 2, 3, 0.3, 0, True)
+        data = (await client.get("/api/system/usage")).json()
+        assert data["estimated"] is True and data["bars"][-1]["estimated"] is True and data["bars"][-2]["estimated"] is False
+        assert {row["name"]: row["estimated"] for row in data["today_kinds"]} == {"chat": False, "memory": True}
+        assert {row["name"]: row["estimated"] for row in data["today_models"]} == {"example-model": False, "unpriced-model": True}
 
 
 async def test_the_turn_log_filters_by_chat_and_keeps_to_what_the_old_page_showed(make_app, browser):

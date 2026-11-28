@@ -1546,8 +1546,10 @@ test.describe("interactions under the CSP", () => {
 
     // A usage segment shows its breakdown on click and from the keyboard.
     await page.goto("/app/system/usage");
-    const segment = page.getByRole("button", { name: /Replies: \$/ }).last();
+    const segment = page.getByRole("button", { name: /Replies: ≈?\$/ }).last();
     await segment.focus();
+    // A figure that includes a guessed cost wears a ≈ that says why.
+    await expect(page.locator("abbr[title^='Estimated']").first()).toBeVisible();
     await page.keyboard.press("Enter");
     const detail = page.getByRole("region", { name: "Segment breakdown" });
     await expect(detail.getByRole("rowheader", { name: "example/chat-model" })).toBeVisible();

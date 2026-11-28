@@ -31,7 +31,6 @@ from dom.models import (
     Scope,
     StoredMessage,
 )
-from dom.usage import UNPRICED_INPUT_PER_MILLION, UNPRICED_OUTPUT_PER_MILLION
 
 try:
     import sqlite_vec
@@ -42,12 +41,6 @@ log = logging.getLogger("dom.store")
 T = TypeVar("T")
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
-# A usage row's cost for the spend caps: its own, or, for a call with no price (NULL: a model dom.usage has no rates
-# for), its tokens at the dearest rate known, so a model nobody priced can't run past the cap for free.
-_COST_SQL = (
-    f"COALESCE(cost_usd, (input_tokens * {UNPRICED_INPUT_PER_MILLION!r} + output_tokens * {UNPRICED_OUTPUT_PER_MILLION!r})"
-    " / 1000000.0)"
-)
 AUTO_SENT_SOURCE = "message_chat_auto"  # a proposal source: a message to another chat that went out without a card
 # (target PRAGMA user_version, file). 0001-0003 are the V2 migrations, unchanged so existing
 # databases keep working; each file sets its own version.
@@ -2603,19 +2596,20 @@ class Store:
                 ).fetchone()
                 found.append(dict(row) if row is not None else None)
             ids = sorted({row["id"] for row in found if row is not None})
-            costs: dict[int, tuple[float, int]] = {}
+            costs: dict[int, tuple[float, int, float]] = {}
             for at in range(0, len(ids), 500):
                 chunk = ids[at:at + 500]
                 costs.update(
-                    (turn, (total, count)) for turn, total, count in self._conn.execute(
-                        f"SELECT turn_id, TOTAL({_COST_SQL}), COUNT(*) FROM usage WHERE turn_id IN ({','.join('?' * len(chunk))}) "
+                    (turn, (total, count, estimated)) for turn, total, count, estimated in self._conn.execute(
+                        f"SELECT turn_id, TOTAL(cost_usd), COUNT(*), TOTAL(cost_estimated) FROM usage WHERE turn_id IN ({','.join('?' * len(chunk))}) "
                         "GROUP BY turn_id", chunk,
                     )
                 )
             for row in found:
                 if row is not None:
-                    total, count = costs.get(row["id"], (0.0, 0))
+                    total, count, estimated = costs.get(row["id"], (0.0, 0, 0))
                     row["cost_usd"] = total if count else None
+                    row["cost_estimated"] = bool(estimated)
             return found
 
         return await self._run(match)
@@ -3531,7 +3525,7 @@ class Store:
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
                 f"WITH days(day, start_at, end_at) AS (VALUES {values}) "
-                f"SELECT day, kind, model, COUNT(*) AS calls, TOTAL({_COST_SQL}) AS cost, SUM(fallback) AS fallbacks, "
+                f"SELECT day, kind, model, COUNT(*) AS calls, TOTAL(cost_usd) AS cost, SUM(cost_estimated) AS estimated, SUM(fallback) AS fallbacks, "
                 "SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens "
                 "FROM days JOIN usage ON at >= start_at AND at < end_at GROUP BY day, kind, model "
                 "ORDER BY day, kind, model",
@@ -3541,13 +3535,15 @@ class Store:
 
     async def record_usage(
         self, at: str, kind: str, model: str, host: str, chat_id: int | None,
-        input_tokens: int, output_tokens: int, cost_usd: float | None, fallback: int,
+        input_tokens: int, output_tokens: int, cost_usd: float, fallback: int, estimated: bool = False,
     ) -> int:
+        """Store one call. `estimated` says `cost_usd` is a guess (a model with no price), not a price from the table or
+        a cost the provider reported."""
         cursor = await self._run(
             self._conn.execute,
-            "INSERT INTO usage (at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (at, kind, model, host, chat_id, input_tokens, output_tokens, cost_usd, fallback),
+            "INSERT INTO usage (at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback, "
+            "cost_estimated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (at, kind, model, host, chat_id, input_tokens, output_tokens, cost_usd, fallback, int(estimated)),
         )
         return cursor.lastrowid
 
@@ -3557,7 +3553,7 @@ class Store:
         """Set the reported cost and any token counts that arrived after the call."""
         await self._run(
             self._conn.execute,
-            "UPDATE usage SET cost_usd = ?, settled = 1, input_tokens = COALESCE(?, input_tokens), "
+            "UPDATE usage SET cost_usd = ?, cost_estimated = 0, settled = 1, input_tokens = COALESCE(?, input_tokens), "
             "output_tokens = COALESCE(?, output_tokens) WHERE id = ?",
             (cost_usd, input_tokens, output_tokens, usage_id),
         )
@@ -3574,8 +3570,7 @@ class Store:
             for row in self._conn.execute(
                 f"SELECT id, cost_usd, settled FROM usage WHERE id IN ({','.join('?' * len(chunk))})", chunk,
             ):
-                cost = row["cost_usd"]  # None too while a call has no price
-                found[row["id"]] = cost if cost is not None and (cost > 0 or row["settled"]) else None
+                found[row["id"]] = row["cost_usd"] if row["cost_usd"] > 0 or row["settled"] else None
         return found
 
     async def delete_usage(self, usage_id: int) -> None:
@@ -3599,7 +3594,7 @@ class Store:
 
     def _usage_totals(self, start: str, end: str) -> tuple[int, float]:
         count, cost = self._conn.execute(
-            f"SELECT COUNT(*), TOTAL({_COST_SQL}) FROM usage WHERE at >= ? AND at < ?", (start, end),
+            "SELECT COUNT(*), TOTAL(cost_usd) FROM usage WHERE at >= ? AND at < ?", (start, end),
         ).fetchone()
         return count, cost
 
@@ -3607,7 +3602,7 @@ class Store:
         """Cost per kind of call in [start, end), for kinds with any spend."""
         return await self._run(lambda: {
             kind: cost for kind, cost in self._conn.execute(
-                f"SELECT kind, TOTAL({_COST_SQL}) FROM usage WHERE at >= ? AND at < ? GROUP BY kind", (start, end),
+                "SELECT kind, TOTAL(cost_usd) FROM usage WHERE at >= ? AND at < ? GROUP BY kind", (start, end),
             )
         })
 
@@ -3621,7 +3616,6 @@ class Store:
         def total() -> float:
             return self._conn.execute(
                 "SELECT TOTAL(CASE WHEN cost_usd > 0 THEN cost_usd "
-                f"WHEN cost_usd IS NULL THEN {_COST_SQL} "
                 f"WHEN endpoint_host IN ({free}) THEN 0 "
                 "ELSE (input_tokens + output_tokens) * ? / 1000.0 END) "
                 "FROM usage WHERE kind = ? AND chat_id = ? AND at >= ?",

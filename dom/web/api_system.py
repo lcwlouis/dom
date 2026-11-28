@@ -201,20 +201,20 @@ async def plugin_panel(request: Request) -> dict:
 # --- usage ------------------------------------------------------------------------------------------------------
 
 
-def _breakdown(rows: list[tuple[str, int, float]]) -> list[dict]:
-    return [{"name": name, "calls": calls, "spend": spend} for name, calls, spend in rows]
+def _breakdown(rows: list[tuple[str, int, float, bool]]) -> list[dict]:
+    return [{"name": name, "calls": calls, "spend": spend, "estimated": estimated} for name, calls, spend, estimated in rows]
 
 
 @router.get(PREFIX + "/usage")
 async def read_usage(request: Request) -> dict:
     data = await _usage(owner_app(request))
     return {
-        "spent": data["spent"], "cap": data["cap"], "ratio": data["ratio"], "tone": data["tone"], "kinds": data["kinds"],
+        "spent": data["spent"], "estimated": data["estimated"], "cap": data["cap"], "ratio": data["ratio"], "tone": data["tone"], "kinds": data["kinds"],
         "fallbacks": data["fallbacks"],
         "today_kinds": _breakdown(data["today_kinds"]), "today_models": _breakdown(data["today_models"]),
         "month_kinds": _breakdown(data["month_kinds"]), "month_models": _breakdown(data["month_models"]),
         "bars": [{
-            "date": bar["date"], "spent": bar["spent"], "fallbacks": bar["fallbacks"],
+            "date": bar["date"], "spent": bar["spent"], "estimated": bar["estimated"], "fallbacks": bar["fallbacks"],
             "parts": bar["parts"],
         } for bar in data["bars"]],
     }

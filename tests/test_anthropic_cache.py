@@ -45,7 +45,7 @@ def home(tmp_path):
 def stored(chat_id, count, start=1):
     return [
         StoredMessage(
-            chat_id=str(chat_id), msg_id=n, sender_handle="@friend", sender_name="Friend", role="user",
+            chat_id=str(chat_id), msg_id=n, sender_handle="@newbie", sender_name="Friend", role="user",
             visibility_scope=f"chat:{chat_id}", text=f"message number {n} " + "words " * 20,
             created_at=f"2026-11-29T10:{n % 60:02d}:00+00:00",
         )
@@ -203,18 +203,20 @@ def test_cost_of_a_call_with_cache_reads_and_writes():
         "output_tokens": 500,
     }
     # Sonnet 5.5: $2 in, $2.50 cache write, $0.10 cache read, $10 out per million tokens.
-    assert anthropic_cost("claude-sonnet-5-5", usage) == pytest.approx((1000 * 2 + 2000 * 2.5 + 10_000 * 0.10 + 500 * 10) / 1e6)
+    assert anthropic_cost("claude-sonnet-5-5", usage) == (pytest.approx((1000 * 2 + 2000 * 2.5 + 10_000 * 0.10 + 500 * 10) / 1e6), False)
     assert anthropic_cost("claude-sonnet-5-5-20261101", usage) == anthropic_cost("claude-sonnet-5-5", usage)
-    assert anthropic_cost("claude-opus-5-5", usage) == pytest.approx((1000 * 4 + 2000 * 5 + 10_000 * 0.20 + 500 * 20) / 1e6)
+    assert anthropic_cost("claude-opus-5-5", usage) == (pytest.approx((1000 * 4 + 2000 * 5 + 10_000 * 0.20 + 500 * 20) / 1e6), False)
     # The prompt count includes the cache: 13,000, while the stored input_tokens is the fresh 1,000.
     assert token_counts(usage) == (13_000, 500, 10_000)
     # Haiku 5.5 prices a whole prompt over 100,000 tokens at the higher rates.
     big = {"input_tokens": 1000, "cache_read_input_tokens": 100_000, "output_tokens": 1000}
-    assert anthropic_cost("claude-haiku-5-5", big) == pytest.approx((1000 * 0.50 + 100_000 * 0.05 + 1000 * 2.50) / 1e6)
+    assert anthropic_cost("claude-haiku-5-5", big)[0] == pytest.approx((1000 * 0.50 + 100_000 * 0.05 + 1000 * 2.50) / 1e6)
     small = {"input_tokens": 1000, "cache_read_input_tokens": 90_000, "output_tokens": 1000}
-    assert anthropic_cost("claude-haiku-5-5", small) == pytest.approx((1000 * 0.10 + 90_000 * 0.01 + 1000 * 0.50) / 1e6)
-    assert anthropic_cost("claude-future-9", {}) == 0.0  # no tokens, nothing to price
-    assert anthropic_cost("claude-future-9", usage) is None
+    assert anthropic_cost("claude-haiku-5-5", small)[0] == pytest.approx((1000 * 0.10 + 90_000 * 0.01 + 1000 * 0.50) / 1e6)
+    assert anthropic_cost("claude-future-9", {}) == (0.0, False)  # no tokens, nothing to price
+    # A model with no price is counted at the dearest known rate, every prompt token as input, and flagged as a guess.
+    guessed, estimated = anthropic_cost("claude-future-9", usage)
+    assert estimated and guessed == pytest.approx((13_000 * UNPRICED_INPUT_PER_MILLION + 500 * UNPRICED_OUTPUT_PER_MILLION) / 1e6)
 
 
 def anthropic_client(http, app, model):
@@ -230,7 +232,7 @@ def reply(usage):
 
 def rows(app):
     with sqlite3.connect(app.store.db_path) as conn:
-        return conn.execute("SELECT model, endpoint_host, input_tokens, output_tokens, cost_usd FROM usage ORDER BY id").fetchall()
+        return conn.execute("SELECT model, endpoint_host, input_tokens, output_tokens, cost_usd, cost_estimated FROM usage ORDER BY id").fetchall()
 
 
 async def test_an_anthropic_call_is_priced_from_its_usage_and_stores_the_whole_prompt(make_app):
@@ -238,12 +240,12 @@ async def test_an_anthropic_call_is_priced_from_its_usage_and_stores_the_whole_p
     usage = {"input_tokens": 1_000, "cache_creation_input_tokens": 2_000, "cache_read_input_tokens": 10_000, "output_tokens": 500}
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: reply(usage))) as http:
         await anthropic_client(http, app, MODEL).complete([{"role": "user", "content": "hi"}], [])
-    [(model, host, input_tokens, output_tokens, cost)] = rows(app)
-    assert (model, host, input_tokens, output_tokens) == (MODEL, "api.anthropic.com", 13_000, 500)
-    assert cost == pytest.approx(0.013)
+    [(model, host, input_tokens, output_tokens, cost, estimated)] = rows(app)
+    assert (model, host, input_tokens, output_tokens, estimated) == (MODEL, "api.anthropic.com", 13_000, 500, 0)
+    assert cost == pytest.approx(0.013)  # a price from the table is not an estimate
 
 
-async def test_an_unpriced_model_is_stored_without_a_cost_and_still_counts_toward_the_cap(make_app, caplog):
+async def test_an_unpriced_model_stores_an_estimate_with_the_flag_and_counts_toward_the_cap(make_app, caplog):
     from dom.usage import _anthropic_prices
     from tghelpers import no_sleep
 
@@ -258,46 +260,64 @@ async def test_an_unpriced_model_is_stored_without_a_cost_and_still_counts_towar
         await client.complete([{"role": "user", "content": "hi"}], [])
         assert not await app.dispatch.usage.over_cap(app.config, app.bot, sleep=no_sleep)
         await client.complete([{"role": "user", "content": "hi"}], [])
-    assert [row[4] for row in rows(app)] == [None, None]  # unpriced, not $0
+    assert [row[4:] for row in rows(app)] == [(pytest.approx(estimate), 1)] * 2  # an estimate, flagged, not $0
     assert caplog.text.count("No USD price is configured for Anthropic model claude-future-9") == 1
     _, spent = await app.store.usage_totals("2000-01-01T00:00:00+00:00", "2100-01-01T00:00:00+00:00")
     assert spent == pytest.approx(2 * estimate)
     assert await app.dispatch.usage.over_cap(app.config, app.bot, sleep=no_sleep)
 
 
-async def test_the_unpriced_estimate_reaches_every_cost_reader(make_app):
+async def test_the_api_reports_the_estimate_flag_of_a_day_a_model_and_a_turn(make_app):
+    from dom.web.shared import _usage
+
     app = make_app()
     usage = {"input_tokens": 1_000, "output_tokens": 100}
     estimate = (1_000 * UNPRICED_INPUT_PER_MILLION + 100 * UNPRICED_OUTPUT_PER_MILLION) / 1e6
+    table = anthropic_cost(MODEL, usage)[0]
+    start = app.dispatch.now()
+    turn = await app.store.record_turn(start, 5, "owner_dm", 1, [], MODEL, False, 5000, "Replied")
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: reply(usage))) as http:
+        await anthropic_client(http, app, MODEL).complete([{"role": "user", "content": "hi"}], [])
+        priced = (await app.store.last_usage_id())
         await anthropic_client(http, app, "claude-future-9").complete([{"role": "user", "content": "hi"}], [])
+    guessed = await app.store.last_usage_id()
     assert await app.store.usage_cost("chat", 0, "2000-01-01", 0.0) == 0.0  # a chat that made no call
     by_kind = await app.store.usage_cost_by_kind("2000-01-01T00:00:00+00:00", "2100-01-01T00:00:00+00:00")
-    assert by_kind == {"chat": pytest.approx(estimate)}
-    # A row still waiting for its cost (None) reads as unknown, never as a number or an error.
-    assert await app.store.usage_costs([1]) == {1: None}
+    assert by_kind["chat"] == pytest.approx(estimate + table)  # the table's price plus the estimate
+    shown = await _usage(app)
+    assert shown["estimated"] and shown["bars"][-1]["estimated"] and not shown["bars"][-2]["estimated"]
+    models = {name: (spend, flag) for name, _, spend, flag in shown["today_models"]}
+    assert models[MODEL][1] is False and models["claude-future-9"] == (pytest.approx(estimate), True)
+    [part] = shown["bars"][-1]["parts"]
+    assert part["estimated"] and {m["model"]: m["estimated"] for m in part["models"]} == {MODEL: False, "claude-future-9": True}
+    # A turn's cost carries the flag when any call linked to it was a guess.
+    await app.store.link_usage_to_turn(turn, [priced])
+    [only_priced] = await app.store.turns_for_messages(5, [start.isoformat()])
+    assert only_priced["cost_estimated"] is False
+    await app.store.link_usage_to_turn(turn, [priced, guessed])
+    [mixed] = await app.store.turns_for_messages(5, [start.isoformat()])
+    assert mixed["cost_estimated"] is True and mixed["cost_usd"] == pytest.approx(estimate + table)
+    # A cost the provider settles later replaces the guess.
+    await app.store.set_usage_cost(guessed, 0.5)
+    [settled] = await app.store.turns_for_messages(5, [start.isoformat()])
+    assert settled["cost_estimated"] is False
 
 
-def test_the_migration_keeps_every_usage_row_and_allows_no_cost(tmp_path):
+def test_the_migration_adds_the_flag_keeps_every_row_and_runs_twice(tmp_path):
     db = tmp_path / "dom.db"
     assert migrate_database(db) == TARGET_VERSION
     earlier = [version for version, _ in MIGRATIONS if version < 43][-1]
     with sqlite3.connect(db) as conn:  # the table as it was before this migration
         conn.executescript(
-            "ALTER TABLE usage RENAME TO usage_new;"
-            "CREATE TABLE usage (id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, model TEXT NOT NULL, "
-            "endpoint_host TEXT NOT NULL, chat_id INTEGER, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, "
-            "cost_usd REAL NOT NULL, fallback INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0, turn_id INTEGER);"
-            "DROP TABLE usage_new;"
+            "ALTER TABLE usage DROP COLUMN cost_estimated;"
             "INSERT INTO usage (at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback, "
             "settled, turn_id) VALUES ('t', 'chat', 'm', 'h', 5, 10, 2, 0.25, 0, 1, 7);"
             f"PRAGMA user_version = {earlier};"
         )
     assert migrate_database(db) == TARGET_VERSION
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT cost_usd, settled, turn_id, chat_id FROM usage").fetchall() == [(0.25, 1, 7, 5)]
-        conn.execute(
-            "INSERT INTO usage (at, kind, model, endpoint_host, input_tokens, output_tokens, cost_usd, fallback) "
-            "VALUES ('t', 'chat', 'm', 'h', 1, 1, NULL, 0)"
-        )
-        assert conn.execute("SELECT cost_usd FROM usage ORDER BY id").fetchall() == [(0.25,), (None,)]
+        assert conn.execute("SELECT cost_usd, settled, turn_id, chat_id, cost_estimated FROM usage").fetchall() == [(0.25, 1, 7, 5, 0)]
+        conn.execute("UPDATE usage SET cost_estimated = 1")
+    assert migrate_database(db) == TARGET_VERSION  # nothing to do the second time, and nothing reset
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT cost_usd, cost_estimated FROM usage").fetchall() == [(0.25, 1)]

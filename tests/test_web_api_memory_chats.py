@@ -405,7 +405,7 @@ async def test_owner_dm_messages_carry_the_turn_that_sent_them(make_app, browser
         theirs = (await client.get(f"/api/chats/{GROUP}/messages")).json()["messages"]
     assert reply["turn"] == {
         "id": turn, "model": "example/chat", "fallback": False, "calls": 3,
-        "input_tokens": 2300, "cached_tokens": 1500, "output_tokens": 85, "cost_usd": 0.0021,
+        "input_tokens": 2300, "cached_tokens": 1500, "output_tokens": 85, "cost_usd": 0.0021, "cost_estimated": False,
         "duration_ms": 4000, "first_bubble_ms": 2500, "lane": "fast",
     }
     assert reply["iso"] == at(3) and reply["origin"] is None and reply["edited"] is False and reply["media"] is None

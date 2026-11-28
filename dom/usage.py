@@ -257,23 +257,26 @@ def _anthropic_prices(model: str) -> tuple[float, float, float, float] | None:
     return prices
 
 
-def anthropic_cost(model: str, usage: dict) -> float | None:
-    """What a call to Anthropic's API cost, from its usage block; None when the model has no price in the table (a call
-    that reported no tokens at all cost nothing, whatever the model)."""
+def anthropic_cost(model: str, usage: dict) -> tuple[float, bool]:
+    """What a call to Anthropic's API cost, from its usage block, and whether that is an estimate: a model with no price
+    in the table is counted at the dearest known rate (every prompt token as input), a call that reported no tokens at
+    all cost nothing whatever the model."""
     fresh, written, read, output = (
         _tokens(usage.get(key)) or 0
         for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
     )
     if not (fresh or written or read or output):
-        return 0.0
+        return 0.0, False
     prices = _anthropic_prices(model)
     if prices is None:
-        return None
+        return (
+            (fresh + written + read) * UNPRICED_INPUT_PER_MILLION + output * UNPRICED_OUTPUT_PER_MILLION
+        ) / 1e6, True
     threshold, long_prices = _ANTHROPIC_LONG_PROMPT.get(canonical_model(model), (None, None))
     if threshold is not None and fresh + written + read > threshold:
         prices = long_prices
     rate_in, rate_write, rate_read, rate_out = prices
-    return (fresh * rate_in + written * rate_write + read * rate_read + output * rate_out) / 1e6
+    return (fresh * rate_in + written * rate_write + read * rate_read + output * rate_out) / 1e6, False
 
 
 def _deepseek_cost(model: str, usage: dict, started_at: datetime) -> float:
@@ -299,10 +302,10 @@ class UsageRecorder:
 
     async def record(
         self, kind: Kind, model: str, host: str, usage: dict | None,
-        chat_id: int | None = None, fallback: bool = False, unpriced: bool = False,
+        chat_id: int | None = None, fallback: bool = False, estimated: bool = False,
     ) -> int | None:
-        """Record one call; returns its usage row ID, or None when recording failed. `unpriced` says the model has no
-        price, so the call is stored with no cost (not $0) and the spend caps count it at the dearest known rate."""
+        """Record one call; returns its usage row ID, or None when recording failed. `estimated` says the cost in
+        `usage` is a guess (a model with no price), kept as such beside the estimate the spend caps count."""
         try:
             data = usage if isinstance(usage, dict) else {}
             input_tokens, output_tokens, _ = token_counts(data)
@@ -312,7 +315,7 @@ class UsageRecorder:
             row = await self.store.record_usage(
                 self.now().astimezone(timezone.utc).isoformat(), kind, model, host, chat_id,
                 input_tokens or 0, output_tokens or 0,
-                None if unpriced else _cost(data.get("cost")), int(fallback),
+                _cost(data.get("cost")), int(fallback), estimated,
             )
             if kind.startswith("studio_"):  # a media job in progress links the row, so its cost can be read back
                 provenance.note(kind, model, host, row)
@@ -338,10 +341,9 @@ class UsageRecorder:
             usage = {**usage, "cost": _deepseek_cost(model, usage, deepseek_started_at) if usage else 0.0}
         elif default_cost and "cost" not in usage:
             usage = {**usage, "cost": default_cost}
-        unpriced = False
+        estimated = False
         if anthropic:  # Anthropic's reply carries tokens, never a cost
-            cost = anthropic_cost(model, usage)
-            unpriced = cost is None
+            cost, estimated = anthropic_cost(model, usage)
             usage = {**usage, "cost": cost}
         if kind == "chat" and usage:
             input_tokens, output_tokens, cached_tokens = token_counts(usage)
@@ -352,7 +354,7 @@ class UsageRecorder:
         await self.record(
             request_kind(kind), model, host,
             usage,
-            chat_id=request.chat_id if request else None, fallback=fallback, unpriced=unpriced,
+            chat_id=request.chat_id if request else None, fallback=fallback, estimated=estimated,
         )
 
 

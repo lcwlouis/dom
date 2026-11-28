@@ -35,13 +35,34 @@ Only the Anthropic adapter reads it, and it splits the text into blocks that joi
 adapter drops the key, so their requests are unchanged. A breakpoint is left off a prefix too short for the model to
 cache (`min_cache_tokens`: 512 to 4,096 tokens by model) and the request never holds more than four.
 
+**Where the window cache misses.** Anthropic looks back at most 20 content blocks from a breakpoint for an earlier cache
+write to reuse, and Dom's window is one block per message. A turn therefore finds the previous turn's end of window only
+when fewer than about 19 new messages have arrived since (the new ones, plus the closing tag and the blocks around it,
+must fit inside that lookback). In a chat where more than about 19 messages arrive between Dom's turns, the window
+misses: the system, tools and notes still hit their own breakpoints, but the whole window is written again at the
+cache-write rate (1.25 times the input rate for the 5-minute cache) instead of read at the cache-read rate. A busy group
+can do this on many turns; the design stays as it is until the share of such turns on a real instance is measured
+(compare `cached_tokens` with `input_tokens` of each chat turn on the Dev instance against the number of messages since
+the previous turn).
+
+**Resets Dom cannot avoid.** Anthropic keeps the cache per prefix of tools, system and messages, and these change that
+prefix whatever Dom does with the breakpoints, so the call after them starts cold:
+
+- a change of `tool_choice`: the withheld-tools final retry after the step limit sends `tool_choice: none`, which
+  invalidates the cached tool and message prefix, and the next ordinary turn writes it again;
+- images appearing or disappearing: a turn that carries a native photo changes the message blocks before the window's
+  cached text, and so does the turn after it, in which the photo has dropped out of the window.
+
 Anthropic's reply has no cost, so `dom/usage.py` prices it from the usage block (fresh input, 5-minute cache writes,
 cache reads and output) with a table of the Claude models Dom offers, read from Anthropic's pricing on 2026-11-29. The
 usage row's input count is the whole prompt (fresh plus cached plus written), as for every other provider. A model that
-has no price in the table is stored with no cost (not $0), logged once, and counted toward the daily and monthly caps and
-the area limits at the dearest known rate (`UNPRICED_INPUT_PER_MILLION`, `UNPRICED_OUTPUT_PER_MILLION`); add its rates to
-the table and its new calls are priced exactly. Claude called through OpenRouter keeps the cost OpenRouter reports.
-Earlier Anthropic rows, recorded before this table existed, stay at $0.
+has no price in the table is stored with a conservative estimate: its tokens at the dearest known rate
+(`UNPRICED_INPUT_PER_MILLION`, `UNPRICED_OUTPUT_PER_MILLION`) in `cost_usd`, with `cost_estimated` set to 1 on the usage
+row, and logged once per model. The estimate counts toward the daily and monthly caps and the area limits like any other
+cost, so a model nobody priced cannot run past them, and the dashboard marks a figure that includes one with a "≈"
+(Usage, and the (i) on a message's turn): add the model's rates to the table and its new calls are priced exactly, with
+the flag clear. A price from the table, or a cost the provider reports, has the flag clear. Claude called through
+OpenRouter keeps the cost OpenRouter reports. Earlier Anthropic rows, recorded before this table existed, stay at $0.
 
 ## Capabilities
 
