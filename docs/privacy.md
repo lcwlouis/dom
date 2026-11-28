@@ -45,8 +45,9 @@ propose edits to notes (`USER.md`, `NOTES.md`, the private and public journals,
 `MEMORY.md`, people notes and chat notes) as a unified diff with a one-line
 reason on an approval card. Nothing is written until the owner approves, and
 approval rebases the proposal's change onto the file as it is by then (a line-by-line
-three-way merge, so several edits to one note can be approved in turn) and refuses
-only if the same lines changed. The tool is never
+three-way merge that compares what the edits say, so several edits to one note can be approved in turn) and refuses
+if the same lines changed, if an insertion cannot be told from a repeat of one already there, or if the note was
+deleted since. The tool is never
 offered outside the owner DM, screens public note edits locally so credentials
 and `private/` notes cannot be moved into `memory/`, respects each file's size
 bounds, and cannot touch `SOUL.md`, `HABITS.md`, `config.toml`, skills or
@@ -454,11 +455,16 @@ beyond the models listed above.
   is not scored and says so. A group card is not scored when Jev has no key or
   the spend cap skips the call, and then says the leak check was unavailable.
   With `cross_chat_auto_send = true` a group message skips its card only when
-  it answers a message the owner just sent in the DM, passes the local
-  private-text check and scores under 0.5 from Jev; a friend's DM, a message
-  Dom thought of himself, a noticing follow-up and a missing or higher score
-  all keep the card. Such a message is recorded as approved with the source
-  `message_chat_auto`, and still counts toward the daily limit.
+  the turn was triggered by the owner's own typed text (no forward, document or
+  other media, reply or quote) that names the group by its title, no result from
+  the web, files, calendar, mail or desktop came into the turn, and the text
+  passes the local private-text check and scores under 0.5 from Jev. Code
+  checks all of that, not the prompt; a friend's DM, a message Dom thought of
+  himself, a noticing follow-up and a missing or higher score all keep the
+  card. Such a message is recorded as approved with the source
+  `message_chat_auto` and queued: the owner's history says "Queued" at once and
+  "Sent" only when the delivery worker has sent it. It still counts toward the
+  daily limit.
 - **"Elsewhere" notes.** After a conversation in a group or friend DM, Dom can
   keep a one-line, facts-only note of it. These notes go into the owner DM's
   prompt only, and so to the chat model when the owner DM is answered. Other chats learn only that Dom "was just in another conversation",
@@ -553,10 +559,13 @@ DM or a group, so the rules are in code:
 - **The owner decides.** Every booking is an approval card (Allow once, Reject) unless the owner sets "Confirm a
   booking" to Allow. What the friend wrote (their name, what it is about) is quoted on the card and fenced as untrusted
   text in the owner's history. The friend is invited to the event, and Google emails them, only when the owner allows
-  it and either the friend gave their email in that chat or the owner's Contacts hold exactly one address for them.
+  it and either the friend gave their email in that chat or the owner's Contacts hold one contact with the friend's full
+  Telegram name and exactly one address.
 - **Offered times are not mistaken for leaks.** Before Dom's reply in a chat goes to Jev, the dates and clock times of that
-  chat's live offers and bookings are replaced by a placeholder that Jev is told is public. The origin is the offer table,
-  which only `offer` writes from the owner's windows. Everything else in the message is still scored.
+  chat's live offers and bookings are replaced by a placeholder that Jev is told is public, but only the exact slot text
+  the booking tool gave Dom (for example `Mon 30 Nov 21:00-22:00 (UTC)`). The origin is the offer table, which only `offer`
+  writes from the owner's windows. The same day or hour in any other wording, and everything else in the message, is
+  still scored.
 - **What is kept.** The offers (chat, who asked, the slots, the time chosen, what they said it was about, the outcome and
   the event id) are rows in `state.db`, removed after fourteen days and when the chat is forgotten. The windows are one
   setting in the same database.

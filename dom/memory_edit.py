@@ -81,14 +81,19 @@ def _normalize_newlines(text: str) -> str:
 
 
 def read_regular_note(home: Home, rel: str) -> str:
-    """Read an editable note strictly as a regular, non-linked file within its Home scope."""
+    """The note's text, "" when it does not exist."""
+    return _read_note(home, rel) or ""
+
+
+def _read_note(home: Home, rel: str) -> str | None:
+    """Read an editable note strictly as a regular, non-linked file within its Home scope; None when it does not exist."""
     scoped = home.scoped(allow_private=rel.startswith("private/"))
     try:
         path = scoped._regular_path(rel)
     except PrivateAccessError:
         raise ValueError(f"{rel} is a link; notes must be regular files") from None
     if not path.exists():
-        return ""
+        return None
     if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
         raise ValueError(f"{rel} must be a regular file")
     return path.read_text(encoding="utf-8")
@@ -226,7 +231,8 @@ def prepare_proposal(config: Config, home: Home, body: dict) -> tuple[str, dict]
     """Validate a `memory_edit` proposal and build its normalized title and body."""
     rel = resolve_note_path(body.get("file"))
     reason = clean_reason(body.get("reason"))
-    current = read_regular_note(home, rel)
+    existing = _read_note(home, rel)
+    current = existing or ""
     if "op" in body:
         new = apply_edit_op(rel, current, body.get("op"), body.get("text", ""), body.get("old"))
     elif isinstance(body.get("new"), str):
@@ -251,29 +257,48 @@ def prepare_proposal(config: Config, home: Home, body: dict) -> tuple[str, dict]
         "old": current,
         "new": new,
         "version": content_version(current),
+        "existed": existing is not None,  # a note deleted since is not brought back by a stale edit
         "diff": diff,
     }
     return title, normalized
 
 
 def _hunks(base: list[str], other: list[str]) -> list[tuple[int, int, list[str]]]:
-    """The changes from `base` to `other` as (start, end, replacement) over base line indexes."""
+    """The changes from `base` to `other` as (start, end, replacement) over base line indexes. A replacement of n lines
+    by n lines is n one-line edits, so a neighbour's change to the next line never hides that this line is done."""
     matcher = SequenceMatcher(None, base, other, autojunk=False)
-    return [(i1, i2, other[j1:j2]) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal"]
+    hunks: list[tuple[int, int, list[str]]] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "replace" and i2 - i1 == j2 - j1:
+            hunks += [(i1 + k, i1 + k + 1, other[j1 + k:j1 + k + 1]) for k in range(i2 - i1)]
+        else:
+            hunks.append((i1, i2, other[j1:j2]))
+    return hunks
+
+
+def _contains(lines: list[str], part: list[str]) -> bool:
+    return any(lines[i:i + len(part)] == part for i in range(len(lines) - len(part) + 1))
 
 
 def rebase_edit(base: str, proposed: str, current: str) -> str | None:
     """Replay the change `base` -> `proposed` onto `current`, which also changed from `base` since.
 
-    Hunks that touch different base lines merge; a hunk already present in `current` (same lines, same
-    result) is applied once. Returns None when both sides changed the same lines differently."""
+    Edits are compared by what they say, not where the diff put their boundaries. Hunks that touch different base lines
+    merge. A hunk whose lines the file already holds is applied once. Two insertions at one place keep both, the file's
+    first, unless one reads as a part of the other: whether that is the same edit or a repeat cannot be told, so the
+    proposal is refused. Returns None when both sides changed the same lines differently."""
     base_lines, proposed_lines, current_lines = base.splitlines(), proposed.splitlines(), current.splitlines()
     ours = _hunks(base_lines, current_lines)
     theirs = []
     for start, end, lines in _hunks(base_lines, proposed_lines):
-        twin = next((o for o in ours if o[:2] == (start, end)), None)
-        if twin is not None and twin[2] == lines:
+        if any(o[:2] == (start, end) and o[2] == lines for o in ours):
             continue  # already in the file
+        if start == end:
+            here = [o[2] for o in ours if o[0] == o[1] == start]
+            if any(_contains(held, lines) or _contains(lines, held) for held in here):
+                return None  # ambiguous: the same insertion, or a repeat of part of one
         if any(start < o_end and o_start < end for o_start, o_end, _ in ours):
             return None
         theirs.append((start, end, lines))
@@ -298,7 +323,10 @@ def apply_proposal(config: Config, home: Home, body: dict) -> None:
     version = body.get("version")
     if not isinstance(old, str) or not isinstance(new, str) or not isinstance(version, str):
         raise ValueError("Malformed memory edit proposal.")
-    current = read_regular_note(home, rel)
+    existing = _read_note(home, rel)
+    if existing is None and body.get("existed"):
+        raise ValueError(f"{rel} was deleted since this proposal was created.")
+    current = existing or ""
     current_version = content_version(current)
     if current_version != version:
         new = rebase_edit(old, new, current)

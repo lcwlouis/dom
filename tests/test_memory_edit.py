@@ -678,12 +678,12 @@ async def test_review_fixes_card_is_inert_off_means_off_ids_are_ascii_and_diffs_
 # ---- rebase on approval: separate edits to one file do not invalidate each other ----------------------------
 
 
-NOTES = "# Notes\n\n- Lou likes tea.\n- Lou runs on Sundays.\n- Lou lives in the city.\n- Lou reads at night.\n"
+NOTES = "# Notes\n\n- Pat likes tea.\n- Pat runs on Sundays.\n- Pat lives in the city.\n- Pat reads at night.\n"
 
 
 async def _propose_replace(app, old: str, text: str, file: str = "private/NOTES.md") -> int:
     raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
-        {"file": file, "op": "replace", "old": old, "text": text, "reason": "Lou -> Louis"}, _ctx(app),
+        {"file": file, "op": "replace", "old": old, "text": text, "reason": "Pat -> Patricia"}, _ctx(app),
     )
     return json.loads(raw)["id"]
 
@@ -693,14 +693,14 @@ async def test_sequential_approvals_of_separate_edits_to_one_file_all_apply(make
     _enable_self_edit(app)
     put(app.home, "private/NOTES.md", NOTES)
     ids = [
-        await _propose_replace(app, "Lou likes", "Louis likes"),
-        await _propose_replace(app, "Lou runs", "Louis runs"),
-        await _propose_replace(app, "Lou reads", "Louis reads"),
+        await _propose_replace(app, "Pat likes", "Patricia likes"),
+        await _propose_replace(app, "Pat runs", "Patricia runs"),
+        await _propose_replace(app, "Pat reads", "Patricia reads"),
     ]
     for proposal_id in ids:
         assert await app.proposals.decide(proposal_id, True) == "Approved"
-    assert app.home.scoped(allow_private=True).read("private/NOTES.md") == NOTES.replace("Lou ", "Louis ").replace(
-        "Louis lives", "Lou lives",
+    assert app.home.scoped(allow_private=True).read("private/NOTES.md") == NOTES.replace("Pat ", "Patricia ").replace(
+        "Patricia lives", "Pat lives",
     )
     assert await app.proposals.pending() == []
 
@@ -709,12 +709,12 @@ async def test_rebase_still_refuses_when_the_same_lines_changed(make_app):
     app = make_app()
     _enable_self_edit(app)
     put(app.home, "private/NOTES.md", NOTES)
-    first = await _propose_replace(app, "Lou likes tea", "Louis likes tea")
-    second = await _propose_replace(app, "Lou likes tea", "Lou likes green tea")
+    first = await _propose_replace(app, "Pat likes tea", "Patricia likes tea")
+    second = await _propose_replace(app, "Pat likes tea", "Pat likes green tea")
     assert await app.proposals.decide(first, True) == "Approved"
     outcome = await app.proposals.decide(second, True)
     assert "changed since this proposal" in outcome
-    assert "Louis likes tea" in app.home.scoped(allow_private=True).read("private/NOTES.md")
+    assert "Patricia likes tea" in app.home.scoped(allow_private=True).read("private/NOTES.md")
     assert [row["id"] for row in await app.proposals.pending()] == [second]
 
 
@@ -722,11 +722,11 @@ async def test_an_identical_edit_proposed_twice_is_a_no_op_the_second_time(make_
     app = make_app()
     _enable_self_edit(app)
     put(app.home, "private/NOTES.md", NOTES)
-    first = await _propose_replace(app, "Lou likes tea", "Louis likes tea")
-    second = await _propose_replace(app, "Lou likes tea", "Louis likes tea")
+    first = await _propose_replace(app, "Pat likes tea", "Patricia likes tea")
+    second = await _propose_replace(app, "Pat likes tea", "Patricia likes tea")
     assert await app.proposals.decide(first, True) == "Approved"
     assert await app.proposals.decide(second, True) == "Approved"
-    assert app.home.scoped(allow_private=True).read("private/NOTES.md").count("Louis likes tea") == 1
+    assert app.home.scoped(allow_private=True).read("private/NOTES.md").count("Patricia likes tea") == 1
 
 
 async def test_two_appended_entries_both_land_after_sequential_approval(make_app):
@@ -759,6 +759,79 @@ def test_rebase_edit_three_way_merges_line_hunks():
     assert rebase_edit(base, "a\nb\nc\n", "a\nb\nc\nd\nd2\n") == "a\nb\nc\nd2\n"
 
 
+def test_rebase_compares_the_content_of_overlapping_edits_not_hunk_boundaries():
+    from dom.memory_edit import rebase_edit
+
+    # An insertion the file already holds, inside a bigger insertion at the same place: ambiguous, so refused.
+    assert rebase_edit("a\nc\n", "a\nb\nc\n", "a\nb\nd\nc\n") is None
+    assert rebase_edit("a\nc\n", "a\nb\nd\nc\n", "a\nb\nc\n") is None  # and the other way round
+    assert rebase_edit("a\nc\n", "a\nb\nc\n", "a\nb\nc\n") == "a\nb\nc\n"  # the very same insertion is applied once
+    assert rebase_edit("a\nc\n", "a\nb\nc\n", "a\nd\nc\n") == "a\nd\nb\nc\n"  # different content at one place: both stay, the file's first
+    # A replacement already in the file, grouped with a neighbouring replacement in the proposal: only the rest applies.
+    assert rebase_edit("a\nb\nc\n", "A\nB\nc\n", "A\nb\nc\n") == "A\nB\nc\n"
+    assert rebase_edit("a\nb\nc\n", "A\nB\nc\n", "a\nB\nc\n") == "A\nB\nc\n"
+    assert rebase_edit("a\nb\nc\n", "A\nb\nc\n", "A\nB\nc\n") == "A\nB\nc\n"  # and the file's edit grouped instead
+    assert rebase_edit("a\nb\nc\n", "A\nB\nc\n", "Z\nb\nc\n") is None  # the same line, differently, still refuses
+
+
+async def test_a_stale_append_does_not_recreate_a_note_deleted_since(make_app):
+    app = make_app()
+    _enable_self_edit(app)
+    put(app.home, "private/NOTES.md", NOTES)
+    raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
+        {"file": "private/NOTES.md", "op": "add", "text": "Drinks oolong", "reason": "New fact"}, _ctx(app),
+    )
+    proposal = json.loads(raw)["id"]
+    (app.home.root / "private" / "NOTES.md").unlink()  # deleted since the proposal was made
+    outcome = await app.proposals.decide(proposal, True)
+    assert "deleted since this proposal" in outcome
+    assert not (app.home.root / "private" / "NOTES.md").exists()
+    assert [row["id"] for row in await app.proposals.pending()] == [proposal]
+
+
+async def test_an_append_to_a_note_that_never_existed_still_creates_it(make_app):
+    app = make_app()
+    _enable_self_edit(app)
+    raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
+        {"file": "private/NOTES.md", "op": "add", "text": "Drinks oolong", "reason": "New fact"}, _ctx(app),
+    )
+    assert await app.proposals.decide(json.loads(raw)["id"], True) == "Approved"
+    assert "Drinks oolong" in app.home.scoped(allow_private=True).read("private/NOTES.md")
+
+
+async def test_approve_all_leaves_imported_facts_to_the_import_review(make_app, browser):
+    app = make_app()
+    imported = await app.proposals.create(
+        "memory_fact", "Likes tea", {"file": "USER.md", "text": "Likes tea", "import_batch": "b1"}, "import:other", notify=False,
+    )
+    plain = await app.proposals.create("memory_fact", "Likes jazz", {"file": "NOTES.md", "text": "Likes jazz"}, "example")
+    async with browser(app) as client:
+        data = (await client.post("/api/waiting/approve-all", json={"ids": [imported, plain]}, headers=POST_HEADERS)).json()
+    assert data["approved"] == [plain]
+    assert data["skipped"] == [{"id": imported, "reason": "decided in the import review"}]
+    assert imported in [row["id"] for row in await app.proposals.pending()]  # still pending, nothing staged
+    assert await app.memory_import.staged() == []
+
+
+async def test_a_decision_that_blows_up_is_reported_for_its_id_and_the_batch_goes_on(make_app, monkeypatch):
+    app = make_app()
+    _enable_self_edit(app)
+    put(app.home, "private/NOTES.md", NOTES)
+    first = await _propose_replace(app, "Pat likes", "Patricia likes")
+    second = await _propose_replace(app, "Pat runs", "Patricia runs")
+    real = app.proposals._decide
+
+    async def flaky(proposal_id, approve):
+        if proposal_id == first:
+            raise RuntimeError("disk exploded")
+        return await real(proposal_id, approve)
+
+    monkeypatch.setattr(app.proposals, "_decide", flaky)
+    result = await app.proposals.approve_batch([first, second])
+    assert result["approved"] == [second]
+    assert [item["id"] for item in result["failed"]] == [first] and "disk exploded" not in result["failed"][0]["message"]
+
+
 # ---- approve all (dashboard): the contract the Waiting page uses -------------------------------------------
 
 
@@ -766,7 +839,7 @@ async def test_approve_all_applies_the_named_memory_edits_in_order_and_reports_e
     app = make_app()
     _enable_self_edit(app)
     put(app.home, "private/NOTES.md", NOTES)
-    ids = [await _propose_replace(app, f"Lou {word}", f"Louis {word}") for word in ("likes", "runs", "lives", "reads")]
+    ids = [await _propose_replace(app, f"Pat {word}", f"Patricia {word}") for word in ("likes", "runs", "lives", "reads")]
     skipped = await app.proposals.create("memory_fact", "Likes tea", {"file": "NOTES.md", "text": "Likes tea"}, "example")
     soul = await app.proposals.create("lan_address", "", {"old": "192.0.2.1", "new": "192.0.2.2", "places": ["a"]}, "example")
 
@@ -783,7 +856,7 @@ async def test_approve_all_applies_the_named_memory_edits_in_order_and_reports_e
         soul: "needs its own approval", 999999: "already handled",
     }
     assert data["message"] == "Approved 4. 2 skipped."
-    assert app.home.scoped(allow_private=True).read("private/NOTES.md") == NOTES.replace("Lou ", "Louis ")
+    assert app.home.scoped(allow_private=True).read("private/NOTES.md") == NOTES.replace("Pat ", "Patricia ")
     assert [row["id"] for row in await app.proposals.pending()] == [skipped, soul]  # the page's own cards left untouched
     assert [card["id"] for card in data["cards"]] == [skipped, soul]
 
@@ -792,8 +865,8 @@ async def test_approve_all_only_touches_the_ids_it_was_given(make_app, browser):
     app = make_app()
     _enable_self_edit(app)
     put(app.home, "private/NOTES.md", NOTES)
-    first = await _propose_replace(app, "Lou likes", "Louis likes")
-    unseen = await _propose_replace(app, "Lou runs", "Louis runs")  # arrived after the page rendered
+    first = await _propose_replace(app, "Pat likes", "Patricia likes")
+    unseen = await _propose_replace(app, "Pat runs", "Patricia runs")  # arrived after the page rendered
     async with browser(app) as client:
         data = (await client.post("/api/waiting/approve-all", json={"ids": [first]}, headers=POST_HEADERS)).json()
     assert data["approved"] == [first]
@@ -804,9 +877,9 @@ async def test_approve_all_reports_a_refused_edit_and_keeps_it_pending(make_app,
     app = make_app()
     _enable_self_edit(app)
     put(app.home, "private/NOTES.md", NOTES)
-    first = await _propose_replace(app, "Lou likes tea", "Louis likes tea")
-    clash = await _propose_replace(app, "Lou likes tea", "Lou likes green tea")
-    last = await _propose_replace(app, "Lou reads", "Louis reads")
+    first = await _propose_replace(app, "Pat likes tea", "Patricia likes tea")
+    clash = await _propose_replace(app, "Pat likes tea", "Pat likes green tea")
+    last = await _propose_replace(app, "Pat reads", "Patricia reads")
     async with browser(app) as client:
         data = (await client.post("/api/waiting/approve-all", json={"ids": [first, clash, last]}, headers=POST_HEADERS)).json()
     assert data["ok"] is False

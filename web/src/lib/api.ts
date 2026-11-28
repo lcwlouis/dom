@@ -576,7 +576,7 @@ export type AccessData = {
  * is in WaitingData.approve_all_kinds, oldest first, each through its own decision (a memory edit rebases onto the note
  * as it is). Send the ids the page is showing: anything newer is left alone. The answer is { ok, message, approved,
  * failed, skipped, ...WaitingData }: `ok` means none failed; `failed` ({ id, message }) are still pending and
- * `skipped` ({ id, reason: "already handled" | "needs its own approval" }) were not touched.
+ * `skipped` ({ id, reason: "already handled" | "needs its own approval" | "decided in the import review" }) were not touched.
  */
 export type ApproveAllResult = {
   approved: number[];

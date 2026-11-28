@@ -186,11 +186,13 @@ most five matches. Google's People API wants one empty search before the first r
 once.
 
 The same lookup is available to Dom's own code as `contact_email(google, name)` in `dom/google_contacts.py`: it returns
-one address, or `None` when nothing matches, when two people could be meant (it never guesses) or when the switch is off.
+one address, or `None` unless exactly one contact has that whole name and holds exactly one address (it never guesses:
+"Sam" is not "Samuel Tan", and the first of several addresses is not taken), or when the switch is off.
 Booking calls it: when you allow inviting friends and a friend picks a time without giving an email, Dom looks up the
-name Telegram shows for the person asking (never a chat title) and invites them only if your Contacts hold exactly one
-address for them. The card says "from your contacts" so you can see where the address came from; an email the friend
-gives in the chat wins over the contact.
+full name Telegram shows for the person asking (never a chat title) and invites them only if your Contacts hold one
+contact by that name, case and spacing aside, with one address. The lookup happens after Dom has replied to the friend,
+only when the card will be asked (never with "Confirm a booking" on Never). The card says "from your contacts" so you can
+see where the address came from; an email the friend gives in the chat wins over the contact.
 
 ## What Dom can and cannot see
 

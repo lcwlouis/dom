@@ -564,7 +564,8 @@ class Proposals:
         """Approve the pending proposals the owner was looking at, oldest first so edits to one note rebase in the order
         they were proposed. Only `APPROVE_ALL_KINDS` are approved here; each goes through its own decision, so a refusal
         stays pending without stopping the rest. Answers `{approved: [id], failed: [{id, message}],
-        skipped: [{id, reason}]}`, where skipped is a proposal that is not pending or needs its own approval."""
+        skipped: [{id, reason}]}`, where skipped is a proposal that is not pending, needs its own approval or is an imported
+        fact (decided in the import review). An unexpected failure is reported under its own id too."""
         pending = {row["id"]: row for row in await self.app.store.pending_proposals()}
         approved: list[int] = []
         failed: list[dict] = []
@@ -575,12 +576,22 @@ class Proposals:
                 skipped.append({"id": proposal_id, "reason": "already handled"})
             elif row["kind"] not in APPROVE_ALL_KINDS:
                 skipped.append({"id": proposal_id, "reason": "needs its own approval"})
-            elif (outcome := await self._decide(proposal_id, True)) == "Approved":
-                approved.append(proposal_id)
-            elif outcome == "already handled":
-                skipped.append({"id": proposal_id, "reason": outcome})
+            elif row["kind"] == "memory_fact" and json.loads(row["body_json"]).get("import_batch"):
+                # Approving one marks it approved and then stages it for the downtime organizer: those two steps can fail
+                # apart, so imported facts are decided in the import review, which settles a batch as one.
+                skipped.append({"id": proposal_id, "reason": "decided in the import review"})
             else:
-                failed.append({"id": proposal_id, "message": outcome})
+                try:
+                    outcome = await self._decide(proposal_id, True)
+                except Exception:  # one proposal never stops the rest of the batch: it is reported under its own id
+                    log.exception("could not approve proposal #%s in a batch", proposal_id)
+                    outcome = "Could not approve it. It is still pending."
+                if outcome == "Approved":
+                    approved.append(proposal_id)
+                elif outcome == "already handled":
+                    skipped.append({"id": proposal_id, "reason": outcome})
+                else:
+                    failed.append({"id": proposal_id, "message": outcome})
         await self.settle_cards()
         return {"approved": approved, "failed": failed, "skipped": skipped}
 
