@@ -168,7 +168,7 @@ for (const scheme of ["dark", "light"] as const) {
         await page.getByRole("option", { name: "OpenRouter", exact: true }).click();
         await expect(page.getByLabel("Name", { exact: true })).toHaveValue("OpenRouter");
         await expect(page.getByLabel("Base URL")).toHaveValue("https://openrouter.ai/api/v1");
-        await expect(page.getByLabel("Key variable")).toHaveValue("OPENROUTER_API_KEY");
+        await expect(page.getByLabel("Key variable", { exact: true })).toHaveValue("OPENROUTER_API_KEY");
         await expect(page.getByText("OpenRouter chat uses zero data retention.")).toBeVisible();
 
         // OpenRouter comes once per type: media has a fixed address and its own key; decisions is the alpha API.
@@ -177,7 +177,7 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(page.getByRole("combobox", { name: "Type" })).toHaveText("Media");
         await expect(page.getByLabel("Base URL")).toHaveValue("https://openrouter.ai/api/v1");
         await expect(page.getByLabel("Base URL")).toHaveAttribute("readonly", "");
-        await expect(page.getByLabel("Key variable")).toHaveValue("OPENROUTER_MEDIA_API_KEY");
+        await expect(page.getByLabel("Key variable", { exact: true })).toHaveValue("OPENROUTER_MEDIA_API_KEY");
         await picker.click();
         await page.getByRole("option", { name: "OpenRouter decisions", exact: true }).click();
         await expect(page.getByRole("combobox", { name: "Type" })).toHaveText("Decisions");
@@ -187,7 +187,7 @@ for (const scheme of ["dark", "light"] as const) {
         await picker.click();
         await page.getByRole("option", { name: "Ollama", exact: true }).click();
         await expect(page.getByLabel("Base URL")).toHaveValue("http://localhost:11434/v1");
-        await expect(page.getByLabel("Key variable")).toHaveValue("");
+        await expect(page.getByLabel("Key variable", { exact: true })).toHaveValue("");
         await expect(page.getByText("OpenRouter chat uses zero data retention.")).toHaveCount(0);
         await page.getByLabel("Base URL").fill("http://ollama:11434/v1");
         await expect(page.getByLabel("Base URL")).toHaveValue("http://ollama:11434/v1");
@@ -775,7 +775,7 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("combobox", { name: "Start from a preset" }).click();
     await page.getByRole("option", { name: "DeepSeek", exact: true }).click();
     await expect(page.getByLabel("Base URL")).toHaveValue("https://api.deepseek.com");
-    await expect(page.getByLabel("Key variable")).toHaveValue("DEEPSEEK_API_KEY");
+    await expect(page.getByLabel("Key variable", { exact: true })).toHaveValue("DEEPSEEK_API_KEY");
     await expect(page.getByText(/Selecting this provider for a model role starts with deepseek-flash/)).toBeVisible();
     await expect(page.getByText(/DeepSeek keeps inputs in China.*Zero data retention is recommended/)).toBeVisible();
     await page.getByRole("button", { name: "Add provider", exact: true }).last().click();
@@ -852,11 +852,12 @@ test.describe("interactions under the CSP", () => {
 
     // The desktop step budget: out of range is refused before saving; a valid one saves and moves the revision.
     const steps = page.getByLabel("Step budget");
+    const stepsForm = page.locator("form").filter({ has: steps });
     await steps.fill("500");
     await expect(page.getByText("Enter a whole number from 10 to 100.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await expect(stepsForm.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
     await steps.fill("40");
-    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await stepsForm.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: "Desktop tasks now start with 40 steps." })).toBeVisible();
     await leaks.click();  // the next save uses the revision that one returned
     await expect(page.getByRole("status").filter({ hasText: "Check replies for leaks: on." })).toBeVisible();
@@ -1034,7 +1035,9 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: "Move up Voice notes backup 2" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Voice notes: order saved." })).toBeVisible();
     await page.getByRole("button", { name: "Add backup for video notes" }).click();
-    await page.getByLabel("Model", { exact: true }).fill("heygen/heygen-avatar-6-turbo");
+    // The local speech-to-text card has a Model field too: scope to the backup form.
+    const backupForm = page.locator("form").filter({ has: page.getByRole("combobox", { name: "Media provider" }) });
+    await backupForm.getByLabel("Model", { exact: true }).fill("heygen/heygen-avatar-6-turbo");
     // The key comes from the media provider the voice backups already use.
     await expect(page.getByRole("combobox", { name: "Media provider" })).toHaveText("OpenRouter media");
     await page.getByRole("button", { name: "Add backup", exact: true }).click();

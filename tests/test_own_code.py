@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -189,8 +190,10 @@ async def test_tool_reports_bad_arguments(make_app):
 async def test_self_inspect_reports_version_and_latest_release(make_app):
     app = make_app()
     found = json.loads(await SELF_INSPECT_TOOL.handler({}, ctx(app)))
-    assert found["version"] and found["changelog_latest"]["title"] == "[0.8.6] - 2026-11-27"
-    assert len(found["changelog_latest"]["highlights"]) == 3
+    changelog = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text()
+    newest = next(line[3:] for line in changelog.splitlines() if line.startswith("## ") and "Unreleased" not in line)
+    assert found["version"] and found["changelog_latest"]["title"] == newest
+    assert 1 <= len(found["changelog_latest"]["highlights"]) <= 3
 
 
 async def test_self_inspect_reports_the_public_repository_url(make_app):
