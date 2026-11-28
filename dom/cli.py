@@ -199,6 +199,7 @@ async def run(home: Path) -> bool:
             # Noticings and goal progress run once nightly in the same reflection window (at most one small call).
             app.dispatch.jobs.register("noticings", reflection.due, app.noticings.reflect)
             app.dispatch.jobs.register("memory-upkeep", journal_archive.due, partial(journal_archive.run, app))
+            app.dispatch.jobs.register("guest-artifacts", journal_archive.due, app.guest_desktop.prune_artifacts)
             app.dispatch._spawn(app.knowledge.run_background())
             dispatcher = Dispatcher()
             dispatcher.include_router(build_router(app))

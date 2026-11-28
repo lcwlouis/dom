@@ -12,6 +12,7 @@
   import StatusNote from "$lib/components/StatusNote.svelte";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import PinnedWorkspace, { pinScroll } from "$lib/components/kit/PinnedWorkspace.svelte";
+  import GuestFiles from "$lib/components/work/GuestFiles.svelte";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
   import Confirm from "$lib/components/work/Confirm.svelte";
@@ -22,7 +23,8 @@
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   // GET /api/files/list, /preview (dom/web/api_files.py).
-  type Area = "workspace" | "home";
+  // "guest" is not a folder of the workspace's API: tasks for groups and friends keep their own (GuestFiles).
+  type Area = "workspace" | "home" | "guest";
   type Entry = { name: string; kind: "dir" | "file"; size: number | null; modified: string };
   type Listing = { area: Area; path: string; writable: boolean; entries: Entry[]; truncated: boolean; mount_problem: string | null; full: boolean };
   type Preview =
@@ -33,6 +35,7 @@
   const AREAS: { id: Area; label: string; blurb: string }[] = [
     { id: "workspace", label: "Workspace", blurb: "Shared with Dom and his desktop (it is /workspace there)." },
     { id: "home", label: "Dom's files", blurb: "What Dom may read: memory, media, briefs and skills. Read-only." },
+    { id: "guest", label: "Guest desktop", blurb: "Screenshots that tasks for groups and friends sent to their chats. Apart from the workspace." },
   ];
 
   let area = $state<Area>("workspace");
@@ -70,7 +73,7 @@
     listing = null;
     selected = null;
     preview = null;
-    load("");
+    if (next !== "guest") load("");
   }
 
   function open(entry: Entry) {
@@ -153,7 +156,7 @@
   <StatusNote
     tone="error"
     title="The desktop can't use the workspace"
-    detail={`${listing.mount_problem}. Dom's desktop runs without it. Run the desktop container as the same user as Dom, or change the owner of the workspace folder.`}
+    detail={`${listing.mount_problem}. Dom's desktop runs without it. Change the owner of the workspace folder to the desktop's uid (named above), or run Dom as that user.`}
   />
 {/if}
 {#if listing?.full}
@@ -199,8 +202,10 @@
   {/if}
 {/snippet}
 
-<PinnedWorkspace {bar} active={listing !== null}>
-  {#if listing === null && failed}
+<PinnedWorkspace {bar} active={area !== "guest" && listing !== null}>
+  {#if area === "guest"}
+    <GuestFiles />
+  {:else if listing === null && failed}
     <StatusNote tone="error" title="Couldn't load the files" detail={`Dom's dashboard answered: ${failed}.`}>
       <Button variant="outline" onclick={() => load()}>Try again</Button>
     </StatusNote>

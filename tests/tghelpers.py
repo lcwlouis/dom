@@ -1,6 +1,7 @@
 """Shared helpers for the Telegram-facing tests: a fake bot, a scripted model, aiogram message builders."""
 
 import asyncio
+import io
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -11,6 +12,17 @@ from aiogram.types import Chat, Message, User
 OWNER, FRIEND, GROUP = 111, 222, -1009
 BOT_USER = User(id=999, is_bot=True, first_name="Dom", username="dombot")
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def png(width: int = 8, height: int = 6, shade: int = 0) -> bytes:
+    """A small real PNG: what a screenshot looks like to the guest picture store."""
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), (shade % 256, 90, 160)).save(out, "PNG")
+    return out.getvalue()
+
+
 FINAL = json.dumps({"no_response": False, "react": None, "bubbles": [{"text": "hey"}]})
 
 

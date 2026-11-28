@@ -582,9 +582,10 @@ class GuestDesktopConfig(BaseModel):
         description="Let Dom offer a desktop task to a group or a friend's DM. Each one still waits for your Allow once; "
         "there is no Allow always. Inert without a desktop host with room for another container.",
     )
-    max_steps: int = Field(
-        15, ge=5, le=MAX_DESKTOP_STEPS,
-        description="Step budget (tool calls and model turns) of one guest task. It is never extended.",
+    max_steps: int | None = Field(
+        None, ge=5, le=MAX_DESKTOP_STEPS,
+        description="Step budget (tool calls and model turns) of one guest task. Unset: the same as desktop.max_steps. "
+        "When a task is about to run out, you may extend it, up to three times this budget in all.",
     )
     max_minutes: int = Field(5, ge=1, le=30, description="Working-time limit of one guest task, in minutes.")
     task_cost_cap_usd: float = Field(
@@ -603,6 +604,11 @@ class GuestDesktopConfig(BaseModel):
     session_hours: float = Field(
         3.0, gt=0, le=24, allow_inf_nan=False,
         description="Default hours a timed guest desktop session approval lasts (including screenshots).",
+    )
+    keep_artifacts_days: int = Field(
+        14, ge=0, le=365,
+        description="Days Dom keeps the screenshots a guest task sent to its chat, for you to look at under Work, then "
+        "Files, then Guest desktop. They are kept apart from the workspace. Zero keeps none.",
     )
 
 
@@ -633,6 +639,11 @@ class DesktopConfig(BaseModel):
     fallback_usd_per_1k_tokens: float = Field(0.002, ge=0, allow_inf_nan=False, description="USD per 1,000 tokens when a desktop call reports no cost. Used for the task limit only.")
     hosts: list[DesktopHost] = Field([], description="Desktop hosts, as [[desktop.hosts]] tables. Empty means one host built from desktop.mode and the keys above.")
     guest: GuestDesktopConfig = Field(default_factory=GuestDesktopConfig, description="Desktop tasks for groups and friends.")
+
+    @property
+    def guest_max_steps(self) -> int:
+        """The step budget of a guest task: its own setting, or the owner's desktop budget when that is unset."""
+        return self.guest.max_steps if self.guest.max_steps is not None else self.max_steps
 
     @field_validator("hosts")
     @classmethod
