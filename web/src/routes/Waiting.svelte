@@ -277,9 +277,9 @@
                   {/if}
                   {#snippet actions()}
                     <Button disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "once")}>Allow once</Button>
-                    {#if perm.action === "guest_desktop"}
+                    {#if perm.can_allow_session}
                       <Button variant="secondary" disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "session")}>Allow 3h + screenshots</Button>
-                    {:else if perm.can_allow_always !== false}
+                    {:else if perm.action !== "guest_desktop" && perm.can_allow_always !== false}
                       <Button variant="secondary" disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "always")}>Allow always</Button>
                     {/if}
                     <Button variant="destructive" disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "reject")}>Reject</Button>

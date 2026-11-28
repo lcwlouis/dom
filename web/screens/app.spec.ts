@@ -2605,6 +2605,42 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("waiting and access: an owner-started guest run offers no session, a guest's own request does", async ({ page }) => {
+    const problems = await watch(page);
+    const card = { task_id: null, self_task_id: null, site: "", google: false, created_at: "2026-11-22T20:00:00+00:00", can_allow_always: false, dashboard_only: false, action: "guest_desktop" };
+    const perms = [
+      { ...card, id: 7101, action_label: "Guest asked for the desktop", detail: "Book club: compare two library apps", can_allow_session: true },
+      { ...card, id: 7102, action_label: "Owner-started guest run", detail: "Book club: find the venue's hours", can_allow_session: false },
+    ];
+    await page.route("**/api/waiting", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.desktop_permissions = perms;
+      data.count += 2;
+      await route.fulfill({ response, json: data });
+    });
+    await page.route("**/api/access", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.pending_permissions = perms;
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/waiting");
+    const guest = page.getByRole("group", { name: "Guest asked for the desktop" });
+    const owner = page.getByRole("group", { name: "Owner-started guest run" });
+    await expect(guest.getByRole("button", { name: /^Allow .*screenshots$/ })).toBeVisible();
+    await expect(owner.getByRole("button", { name: "Allow once" })).toBeVisible();
+    await expect(owner.getByRole("button", { name: /^Allow .*screenshots$/ })).toHaveCount(0);
+    await expect(owner.getByRole("button", { name: "Allow always" })).toHaveCount(0);
+
+    await page.goto("/app/system/access");
+    const pending = page.getByText("Pending approvals (2)").locator("xpath=ancestor::*[@data-slot='card'][1]");
+    await expect(pending.getByRole("button", { name: /^Allow .*screenshots$/ })).toHaveCount(1);
+    await expect(pending.getByRole("button", { name: "Allow once" })).toHaveCount(2);
+    await expect(pending.getByRole("button", { name: "Allow always" })).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+
   test("waiting: edits to one note are one group, and Approve all says what became of each, in place too", async ({ page }) => {
     const problems = await watch(page);
     const before = await (await page.request.get("/api/waiting")).json();
