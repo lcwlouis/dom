@@ -40,6 +40,7 @@ MAX_FACT_LENGTH = 300
 MAX_DOCUMENT_BYTES = 1024 * 1024
 DOCUMENT_LIMIT_ERROR = "Import documents must be 1 MB or smaller."
 STAGED_KEY = "import:staged"
+LEFT_OUT_KEY = "import:left_out"  # lines the organizer would not save, reported with the "organized" notice
 BATCH_SIZE = 20
 RETRY_BACKOFF_SECONDS = 300
 ENTITY_KINDS = ("projects", "goals", "places")
@@ -201,14 +202,9 @@ def _clean_bullet(raw: object) -> str:
     return text[:MAX_FACT_LENGTH]
 
 
-def _clean_note(raw: object) -> str:
-    """A bullet for a note file: empty when it says what Dom himself can or cannot do (the capability sheet holds that,
-    so a saved line only goes stale), whatever the organizer was told."""
-    bullet = _clean_bullet(raw)
-    if bullet and states_own_capability(bullet):
-        log.info("import organizer line dropped: it states Dom's own capability")
-        return ""
-    return bullet
+def _states_own_capability(bullet: str) -> bool:
+    """Whether an imported line says what Dom himself can or cannot do. In an import "I" and "me" are the owner."""
+    return states_own_capability(bullet, first_person=False)
 
 
 def _existing_keys(text: str) -> set[str]:
@@ -391,11 +387,31 @@ class MemoryImport:
     async def _apply_plan(self, plan: dict[str, Any], home) -> tuple[set[str], int]:
         updated: set[str] = set()
         reminders_created = 0
+        left_out: list[str] = []
 
-        # 1. private/USER.md (preserve pinned core memories, enforce 1,375-char cap)
+        def clean_note(raw: object) -> str:
+            """A bullet for a note file: empty when it says what Dom himself can or cannot do (the capability sheet
+            holds that, so a saved line only goes stale), whatever the organizer was told. Each one is kept for the
+            owner's notice, so nothing approved disappears unseen."""
+            bullet = _clean_bullet(raw)
+            if bullet and _states_own_capability(bullet):
+                log.info("import organizer line left out: it states Dom's own capability")
+                left_out.append(bullet)
+                return ""
+            return bullet
+
+        # 1. private/USER.md (preserve pinned core memories, enforce 1,375-char cap). A line already in the file stays
+        # whatever it says; only a new one that states Dom's own capability is refused.
         new_user = plan.get("user_md")
         if isinstance(new_user, str) and new_user.strip():
-            kept = "\n".join(line for line in new_user.splitlines() if not states_own_capability(line))
+            present = _existing_keys(home.read("private/USER.md"))
+            kept_lines = []
+            for line in new_user.splitlines():
+                bullet = _clean_bullet(line)
+                if bullet and _key(bullet) not in present and clean_note(bullet) == "":
+                    continue
+                kept_lines.append(line)
+            kept = "\n".join(kept_lines)
             if kept.strip() and self._update_user_md(home, kept.strip()):
                 updated.add("private/USER.md")
 
@@ -404,7 +420,7 @@ class MemoryImport:
         raw_notes = plan.get("notes_add")
         if isinstance(raw_notes, list):
             for entry in raw_notes:
-                bullet = _clean_note(entry)
+                bullet = clean_note(entry)
                 if not bullet or _key(bullet) in notes_seen:
                     continue
                 res = home.memory_write("private/NOTES.md", "add", bullet)
@@ -428,7 +444,7 @@ class MemoryImport:
                 rel = f"memory/{kind}/{slug}.md"
                 seen = _existing_keys(home.read(rel))
                 for entry in lines:
-                    bullet = _clean_note(entry)
+                    bullet = clean_note(entry)
                     if not bullet or _key(bullet) in seen:
                         continue
                     res = home.memory_write(rel, "add", bullet)
@@ -459,13 +475,32 @@ class MemoryImport:
                     reminders_created += 1
                 except ValueError:
                     # Past or non-ISO schedule: keep it as a note instead of dropping it
-                    if (note := _clean_note(text)) and _key(note) not in notes_seen:
+                    if (note := clean_note(text)) and _key(note) not in notes_seen:
                         res = home.memory_write("private/NOTES.md", "add", note)
                         if res.ok:
                             notes_seen.add(_key(note))
                             updated.add("private/NOTES.md")
 
+        if left_out:
+            await self._remember_left_out(left_out)
         return updated, reminders_created
+
+    async def _remember_left_out(self, lines: list[str]) -> None:
+        """Keep what the organizer left out until the "organized" notice reports it: batches can span several downtimes
+        and a restart, so it is stored, not held in memory."""
+        async with self._lock:
+            known = await self._left_out()
+            seen = {_key(line) for line in known}
+            known += [line for line in lines if _key(line) not in seen and not seen.add(_key(line))]
+            await self.app.store.kv_set(LEFT_OUT_KEY, json.dumps(known))
+
+    async def _left_out(self) -> list[str]:
+        raw = await self.app.store.kv_get(LEFT_OUT_KEY)
+        try:
+            items = json.loads(raw) if raw else []
+        except ValueError:
+            return []
+        return [item for item in items if isinstance(item, str)] if isinstance(items, list) else []
 
     @staticmethod
     def _update_user_md(home, proposed: str) -> bool:
@@ -517,6 +552,14 @@ class MemoryImport:
             parts.append(f"Updated: {', '.join(files[:6])}" + ("…" if len(files) > 6 else "") + ".")
         if reminders:
             parts.append(f"Scheduled {reminders} reminder{'s' if reminders != 1 else ''}.")
+        left_out = await self._left_out()
+        notice = list(parts)
+        if left_out:
+            count = f"{len(left_out)} line{'s' if len(left_out) != 1 else ''}"
+            # Dom's own record has every line; the Telegram notice is short, so it names the first and the count.
+            parts.append(f"Left out {count} about what Dom can or cannot do, which his settings state instead: "
+                         + "; ".join(left_out) + ".")
+            notice.insert(1, f"Left out {count} about Dom's own abilities: {left_out[0]}")
         summary_line = " ".join(parts)
         try:
             await app.store.record_owner_event(summary_line)
@@ -525,10 +568,13 @@ class MemoryImport:
         try:
             await send_notice(
                 app, owner, "Imported memories organized",
-                parts, path="/app/memory",
+                notice, path="/app/memory", max_lines=len(notice),
             )
         except Exception:
             log.exception("could not notify owner after downtime memory import")
+            return
+        if left_out:
+            await self.app.store.kv_delete(LEFT_OUT_KEY)
 
     async def _known(self) -> set[str]:
         """Every fact an import must not repeat: the pending imported facts, the staged ones and the memory files' lines.

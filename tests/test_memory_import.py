@@ -301,12 +301,61 @@ async def test_the_organizer_cannot_write_a_capability_claim_into_any_note(make_
     home = app.home.scoped(allow_private=True)
     plan = {
         "user_md": "- Likes tea\n- Dom can read screenshots",
-        "notes_add": ["Dom can't see photos", "Visits Kyoto in spring"],
-        "entities": [{"kind": "projects", "slug": "garden", "lines": ["I have no desktop access", "Plants beans"]}],
+        "notes_add": ["Dom can't see photos", "Visits Kyoto in spring", "Lou said Dom can't send stickers in the work group"],
+        "entities": [{"kind": "projects", "slug": "garden", "lines": ["Dom can browse the web", "Plants beans"]}],
         "reminders": [],
     }
     updated, _ = await MemoryImport(app)._apply_plan(plan, home)
     text = "\n".join(home.read(rel) for rel in ("private/USER.md", "private/NOTES.md", "memory/projects/garden.md"))
-    assert "Likes tea" in text and "Kyoto" in text and "Plants beans" in text
-    assert "screenshots" not in text and "photos" not in text and "desktop" not in text
+    assert "Likes tea" in text and "Kyoto" in text and "Plants beans" in text and "can't send stickers in the work group" in text
+    assert "screenshots" not in text and "see photos" not in text and "browse" not in text
     assert updated == {"private/USER.md", "private/NOTES.md", "memory/projects/garden.md"}
+
+
+async def test_in_an_import_i_and_me_are_the_owner(make_app):
+    from dom.memory_import import MemoryImport
+
+    app = make_app()
+    home = app.home.scoped(allow_private=True)
+    plan = {"user_md": "", "notes_add": ["I can't see photos without my glasses", "Lou lets me use the desktop at work"], "entities": [], "reminders": []}
+    await MemoryImport(app)._apply_plan(plan, home)
+    notes_md = home.read("private/NOTES.md")
+    assert "I can't see photos without my glasses" in notes_md and "Lou lets me use the desktop at work" in notes_md
+    assert await app.store.kv_get("import:left_out") is None
+
+
+async def test_the_user_md_rewrite_keeps_a_line_already_there_and_refuses_only_new_ones(make_app):
+    from dom.memory_import import MemoryImport
+
+    app = make_app()
+    put(app.home, "private/USER.md", "- Likes tea\n- Dom can read screenshots\n")
+    home = app.home.scoped(allow_private=True)
+    plan = {"user_md": "- Likes tea\n- Dom can read screenshots\n- Dom can browse the web\n- Reads mysteries", "notes_add": [], "entities": [], "reminders": []}
+    await MemoryImport(app)._apply_plan(plan, home)
+    user_md = home.read("private/USER.md")
+    assert "Dom can read screenshots" in user_md and "Reads mysteries" in user_md
+    assert "browse the web" not in user_md
+
+
+async def test_lines_the_organizer_left_out_are_reported_in_the_organized_notice(make_app):
+    from datetime import datetime, timedelta, timezone
+
+    app = make_app()
+    now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+    app.dispatch.now.at = now
+    assert await app.memory_import.stage("Likes tea", "import:claude")
+    await app.store.set_presence(
+        OWNER, is_sleeping=False, sleep_until=None, is_offline=True,
+        offline_until=(now + timedelta(hours=1)).isoformat(), online_until=None,
+    )
+    plan = {"user_md": "", "notes_add": ["Likes tea", "Dom can't see videos"], "entities": [], "reminders": []}
+    app.script.contents = [json.dumps(plan)]
+    await app.memory_import.tick()
+
+    (notice,) = [call[2] for call in app.bot.of("send", OWNER) if "Imported memories organized" in call[2]]
+    assert "Left out 1 line" in notice and "Dom can't see videos" in notice
+    assert any("Dom can't see videos" in event["text"] for event in await events(app))
+    assert await app.store.kv_get("import:left_out") is None  # reported once, then cleared
+    assert "Dom can't see videos" not in app.home.scoped(allow_private=True).read("private/NOTES.md")
+
+
