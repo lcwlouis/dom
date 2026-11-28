@@ -11,7 +11,7 @@ from dom.google import GoogleError
 from dom.presence import parse_habits
 from dom.telegram import owner as owner_commands
 from test_usage import online, usage_rows
-from tghelpers import FRIEND, GROUP, OWNER, turn_requests
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, turn_requests
 
 PLAN = json.dumps({"no_response": False, "react": None, "bubbles": [{"text": "morning! here's your day"}]})
 NO_RESPONSE = '{"no_response": true}'
@@ -786,6 +786,7 @@ async def test_falling_asleep_mid_generation_defers_and_a_later_tick_sends_once(
     app.dispatch._compose_turn = type(app.dispatch)._compose_turn.__get__(app.dispatch)
     app.dispatch.now.advance(minutes=30)
     await app.dispatch.presence.go_online(OWNER, parse_habits(""))
+    await drain_dispatch(app.dispatch)  # work that waking up started is done, so the DM isn't busy when the tick looks
     await app.assistant.tick(app.dispatch.now())
     assert len(sent(app)) == 1 and await claim(app) == "sent"
     for _ in range(2):  # and never again
