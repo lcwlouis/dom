@@ -28,6 +28,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from dom import traits  # noqa: E402
 from dom.config import load_config  # noqa: E402
 from dom.briefs import write_brief  # noqa: E402
+from dom.actions import SendFile  # noqa: E402
+from dom.desktop import guest_files  # noqa: E402
 from dom.desktop.fleet import DesktopFleet  # noqa: E402
 from dom.dispatch import Dispatcher  # noqa: E402
 from dom.home import Home  # noqa: E402
@@ -458,6 +460,20 @@ async def seed(app: handlers.App) -> None:
     write_brief(app.home, now.date(), title="Wake groups gently", problem="Dom wakes a group the moment anyone says his name, even at 3 am.",
                 proposal="- Wait for a second message\n- Skip the wake between 1 and 6 am\n\n```python\n"
                 "if 1 <= now.hour < 6 and not urgent:\n    return None  # wait for the morning\n```", acceptance="1. No wake at 3 am\n2. Still wakes at 9 am")
+    # A task for a group (Guest desktop under Files): it sent two screenshots to its chat, and the owner can look at them.
+    asked = await store.enqueue_desktop_task(
+        OWNER, "Show me the harbour forecast page and the tide table for Saturday.", "guest", guest=(CREW, "Weekend crew", "Sam"),
+    )
+    await store.update_desktop_task(asked, OWNER, ("queued",), "done", result="Saturday is clear; high tide at 14:10.")
+    store._conn.execute("UPDATE desktop_tasks SET created_at = ?, finished_at = ? WHERE id = ?", (
+        (now - timedelta(hours=5, minutes=2)).isoformat(), (now - timedelta(hours=5)).isoformat(), asked,
+    ))
+    guest_files.save(
+        app.home.root, asked, [SendFile("harbour forecast.png", screenshot()), SendFile("tide table.png", _fictional_photo())], keep_days=14,
+    )
+    stamp = (now - timedelta(hours=5)).timestamp()  # the files' own time, so the view's date never changes
+    for path in (guest_files.root(app.home.root) / f"task-{asked}").iterdir():
+        os.utime(path, (stamp, stamp))
     await app.dispatch.presence.wake(OWNER, read_habits(app.home), minutes=180)
 
 
@@ -680,7 +696,9 @@ async def seed_talk(app: handlers.App) -> None:
 async def main(port: int) -> None:
     os.environ[TOKEN_ENV] = TOKEN
     with tempfile.TemporaryDirectory() as tmp:
-        app = build(Path(tmp), port)
+        home = Path(tmp) / "dom-home"  # guest desktop pictures are kept beside the home: inside the temp folder, not beside it
+        home.mkdir()
+        app = build(home, port)
         await seed(app)
         await seed_system(app)
         await seed_talk(app)

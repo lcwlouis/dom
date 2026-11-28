@@ -158,11 +158,12 @@ A group or a friend may ask Dom for a web lookup that needs the desktop. Each on
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `desktop.guest.enabled` | `true` | Let Dom offer a desktop task to a group or a friend's DM. Each one still waits for your Allow once; there is no Allow always. Inert without a desktop host with room for another container. |
-| `desktop.guest.max_steps` | `15` | Step budget (tool calls and model turns) of one guest task. It is never extended. |
+| `desktop.guest.max_steps` | Unset | Step budget (tool calls and model turns) of one guest task. Unset: the same as `desktop.max_steps`. When a task is about to run out, you may extend it, up to three times this budget in all. |
 | `desktop.guest.max_minutes` | `5` | Working-time limit of one guest task, in minutes. |
 | `desktop.guest.task_cost_cap_usd` | `0.25` | Per-guest-task USD limit, counting its model calls and the reply. Zero disables this limit. |
 | `desktop.guest.daily_cost_cap_usd` | `1.0` | USD a chat's guest tasks may cost in one day. Zero disables this limit. |
 | `desktop.guest.queue_minutes` | `10` | Minutes an approved guest task waits for the desktop (an owner task, or memory) before it gives up. |
+| `desktop.guest.keep_artifacts_days` | `14` | Days Dom keeps the screenshots a guest task sent to its chat, for you to look at under Work, then Files, then Guest desktop. They are kept apart from the workspace. Zero keeps none. |
 
 ## Studio
 

@@ -38,7 +38,7 @@ from dom.deletion import (
     stamp_matches,
     stamp_token,
 )
-from dom.desktop import files as desktop_files
+from dom.desktop import files as desktop_files, guest_files
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE
 from dom.plugins import surfaces
 from dom.plugins.manifest import NETWORK_NOTICE, validate_name as validate_plugin_name
@@ -494,7 +494,8 @@ async def delete_desktop_task(app: App, task_id: int, expected_created_at: str) 
         return False, STALE_MESSAGE
     try:
         inbox_dir = desktop_files._inbox(app.home.root) / f"task-{task_id}"
-        if inbox_dir.is_symlink():
+        guest_dir = guest_files.root(app.home.root) / f"task-{task_id}"  # the screenshots a guest task sent, if any
+        if inbox_dir.is_symlink() or guest_dir.is_symlink():
             raise ValueError("Task inbox path cannot be a symlink.")
     except ValueError as error:
         return False, str(error)
@@ -510,7 +511,7 @@ async def delete_desktop_task(app: App, task_id: int, expected_created_at: str) 
             event_text=event_text,
             event_at=event_at,
             rows={"desktop_task": row},
-            sources=[inbox_dir] if inbox_dir.exists() else [],
+            sources=[path for path in (inbox_dir, guest_dir) if path.exists()],
         )
         await asyncio.to_thread(archive.move_in)
     except (OSError, ValueError) as error:

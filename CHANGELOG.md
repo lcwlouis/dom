@@ -6,6 +6,13 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Guest desktop tasks can be extended, and follow your step budget.** A guest task that runs out of steps now asks you with the same **Keep going** / **Wrap up now** card as your own tasks (up to three times its starting budget; no answer wraps up), naming the chat. `[desktop.guest] max_steps` is unset by default and then follows `[desktop] max_steps`; set it to give guest tasks their own budget.
+- **Start a guest task from your DM.** `guest_desktop_access` has a `run` action: Dom queues a desktop task for a named group or friend's chat on the guest desktop (same brief checks, limits and one-at-a-time rule, no card because you asked), so a retry from your DM never runs on your own lane.
+- **Desktop reports always reach you.** When the in-voice report of a finished, failed or timed-out desktop task cannot be sent (nothing delivered, or Telegram refused it), you now get the plain notice instead, and "Dom reported desktop task" is logged only when something was sent; if even the notice fails it is recorded in the owner events.
+- **Workspace mount check uses the desktop's own user.** The uid check read root (uid 0) from the image's entrypoint on a Pi where the browser runs as `gem` (uid 1000, the folder's owner) and left the workspace out. It now reads `gem`'s uid and writes as `gem`.
+- **Canvas pages.** The desktop prompts say what to do on a map, chart or game drawn on a `<canvas>`: your own tasks call `look` or `save_screenshot` once instead of reading the page's text for many steps; a guest task says plainly that it could not read it.
+- **Guest desktop files.** The screenshots a guest task sent to its chat are kept beside the instance home (never in the workspace, never mounted, not in backups) for `[desktop.guest] keep_artifacts_days` (14), and shown under **Work → Files → Guest desktop** with the chat, who asked and the request; open, download or delete one or a whole task. Deleting the task archives them with it.
+
 ## [0.8.13] - 2026-11-28
 
 - **Firecrawl search provider & SearXNG circuit breaker.** Added **Firecrawl** (`provider = "firecrawl"`, `FIRECRAWL_API_KEY`) as a web search provider in config and **Settings → Models → Web search**. `SearchRouter` now also cools off SearXNG for 5 minutes after 3 consecutive failures when a fallback provider is configured (with a last-resort retry if all fallbacks fail).

@@ -135,16 +135,10 @@ class GuestDesktop:
         grant = await self.session_grant(ctx.chat_id)
         if not self.available() or await app.desktop_permissions.resolve("guest_desktop") == "never":
             return "error: desktop tasks for this chat are off right now"
-        text = " ".join(brief.split()) if isinstance(brief, str) else ""
-        if not text or len(text) > MAX_BRIEF:
-            return f"error: the brief must be 1 to {MAX_BRIEF} characters"
-        try:  # nothing from the owner's private notes or credentials may ride along in the brief, whatever the prompt said
-            if redact_secrets(text, app.config) != text:
-                raise ValueError("a credential")
-            guard.check_local_private_text(app.config, app.home, [text])
-        except ValueError:
-            log.info("a guest desktop brief was refused: it matched private text")
-            return "error: the brief repeats something private; write it again from what was said in this chat only"
+        try:
+            text = self.clean_brief(brief)
+        except ValueError as exc:
+            return f"error: {exc}"
         if reason := await self._refuse(ctx.chat_id):
             return f"error: {reason}"
         chat = await app.store.get_chat_auth_status(str(ctx.chat_id))
@@ -164,6 +158,50 @@ class GuestDesktop:
         app.dispatch._spawn(self._ask(ctx.chat_id, ctx.scope, title, asker, text))
         return REQUEST_TOOL_NOTE
 
+    def clean_brief(self, brief: object) -> str:
+        """The brief as one line, or ValueError saying what is wrong with it. Nothing from the owner's private notes or
+        credentials may ride along in a brief, whatever the prompt said."""
+        app = self.app
+        text = " ".join(brief.split()) if isinstance(brief, str) else ""
+        if not text or len(text) > MAX_BRIEF:
+            raise ValueError(f"the brief must be 1 to {MAX_BRIEF} characters")
+        try:
+            if redact_secrets(text, app.config) != text:
+                raise ValueError("a credential")
+            guard.check_local_private_text(app.config, app.home, [text])
+        except ValueError:
+            log.info("a guest desktop brief was refused: it matched private text")
+            raise ValueError("the brief repeats something private; write it again from what was said in the chat only") from None
+        return text
+
+    async def run_for(self, ctx: TurnCtx, target: int, title: str, brief: object) -> str:
+        """The owner's own request, from his DM, to run a guest task for a group or a friend's chat: no card (he is
+        asking), but the same brief checks, limits and container as a task the chat asked for. It never runs on the
+        owner's desktop, so a retry from his DM cannot touch his logins or files."""
+        app = self.app
+        if not ctx.is_owner_dm() or ctx.app is not app:
+            return "error: only the owner can start a guest desktop task"
+        if not self.available() or await app.desktop_permissions.resolve("guest_desktop") == "never":
+            return "error: desktop tasks for chats are off right now"
+        try:
+            text = self.clean_brief(brief)
+        except ValueError as exc:
+            return f"error: {exc}"
+        if reason := await self._unavailable(target):
+            return f"error: {reason}"
+        title = " ".join(title.split())[:120]
+        try:
+            task_id = await app.desktop_worker.enqueue_guest(text, target, title, "the owner")
+        except ValueError as exc:
+            return f"error: {exc}"
+        await app.store.record_owner_event(
+            f"Started guest desktop task #{task_id} for {title} at the owner's request. {untrusted(f'{title}: {text}', limit=500)}",
+        )
+        return (
+            f"Queued guest desktop task #{task_id} for {title}. It runs on the guest desktop, never yours, and its answer "
+            "goes to that chat when it is ready."
+        )
+
     async def _refuse(self, chat_id: int) -> str | None:
         """Why this chat may not ask now, or None. One card per chat and a few at once; one task at a time."""
         asked = self._asked[chat_id]
@@ -175,6 +213,10 @@ class GuestDesktop:
             return "there are already a few desktop requests waiting; try again later"
         if len(asked) >= MAX_ASKS_PER_DAY:
             return "this chat has asked for a lot of desktop tasks today; try again tomorrow"
+        return await self._unavailable(chat_id)
+
+    async def _unavailable(self, chat_id: int) -> str | None:
+        """Why a guest task for this chat cannot start now, or None: the guest desktop is busy, or the chat's spend for the day is used."""
         fleet, store = self.app.desktop_worker, self.app.store
         lane = fleet.guest_lane() if fleet is not None else None
         if lane is None or lane.worker.busy() or await store.desktop_tasks(self.app.owner_id, active=True, container=lane.name):
@@ -202,7 +244,7 @@ class GuestDesktop:
                 f"Asked by: {asker}",
                 "Request, in their words (untrusted):",
                 *(f"> {part}" for part in textwrap.wrap(brief, 180)),
-                f"Limits: {settings.max_steps} steps, {settings.max_minutes} minutes, {cost}.",
+                f"Limits: {app.config.desktop.guest_max_steps} steps, {settings.max_minutes} minutes, {cost}.",
             ]
             outcome = await app.desktop_permissions.request_approval(
                 action="guest_desktop", site="", detail=f"{title}: {brief}", lines=lines, timeout_seconds=APPROVAL_TIMEOUT,
