@@ -692,6 +692,7 @@ class DesktopPermissions:
         dashboard_only: bool = False,
         tag: str = "",
         declined: Callable[[], Awaitable[None]] | None = None,
+        always_ask: bool = False,
     ) -> str:
         """Run an owner-DM tool action under its policy and return what the tool tells the model.
 
@@ -701,9 +702,12 @@ class DesktopPermissions:
         background, so the reply never blocks on the owner. On approval it runs and the outcome is written to the
         owner's DM history, where Dom sees it on his next turn; a refusal, expiry, cancellation or failure is written
         there too, so nothing is lost silently. `declined()` is awaited when a card ends without the action running (rejected,
-        expired, cancelled, or approved but no longer allowed), for an action somebody else is waiting on."""
+        expired, cancelled, or approved but no longer allowed), for an action somebody else is waiting on. `always_ask`
+        sends the card even under Allow (Never still refuses), for a case the owner's blanket Allow must not cover."""
         label = ACTION_META[action]["label"]
         policy = await self.resolve(action)
+        if always_ask and policy == "allow":
+            policy = "ask"
         if policy == "never":
             await self.record_decision(action=action, site="", detail=detail, status="blocked", decided_via="policy")
             return f"error: {label} is set to Never in the dashboard."

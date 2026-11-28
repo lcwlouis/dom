@@ -2135,7 +2135,9 @@ class Dispatcher:
                 terms = await asyncio.to_thread(guard.private_terms, app.home, people)
                 recent_msgs, _ = await app.store.get_recent_chat_messages(chat_id, 8)
                 recent = guard.format_recent_chat(reversed(recent_msgs))
-                score = await guard.leak_score(self.jev, terms, text, recent_chat=recent)
+                # Times Dom offered this chat on the owner's behalf are public here; the rest of the text is scored.
+                scored = await app.booking.mask_offers(chat_id, text)
+                score = await guard.leak_score(self.jev, terms, scored, recent_chat=recent)
         except ModelCallSkipped:
             if not await app.store.is_chat_approved(chat_id):
                 raise

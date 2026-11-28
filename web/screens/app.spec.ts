@@ -2344,7 +2344,8 @@ test.describe("interactions under the CSP", () => {
     for (const name of ["Messaging", "Assistant", "Media", "Desktop", "Memory", "Safety"]) {
       await expect(page.getByRole("heading", { level: 2, name, exact: true })).toBeVisible();
     }
-    await page.getByLabel("Find a setting").fill("leak");
+    // "scan level" names only the leak scan's level in Safety ("leak" alone also finds /relay's leak check in Messaging).
+    await page.getByLabel("Find a setting").fill("scan level");
     await expect(page.getByRole("heading", { level: 2, name: "Safety" })).toBeVisible();
     await expect(page.getByRole("heading", { level: 2, name: "Messaging" })).toHaveCount(0);
     await expect(page.getByRole("radio", { name: "Standard" })).toBeAttached();

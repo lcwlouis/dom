@@ -186,8 +186,15 @@ most five matches. Google's People API wants one empty search before the first r
 once.
 
 The same lookup is available to Dom's own code as `contact_email(google, name)` in `dom/google_contacts.py`: it returns
-one address, or `None` when nothing matches, when two people could be meant (it never guesses) or when the switch is off.
-Nothing calls it yet: booking invites a friend only by the email they give in the chat.
+one address, or `None` unless exactly one contact has that whole name and holds exactly one address (it never guesses:
+"Sam" is not "Samuel Tan", and the first of several addresses is not taken), or when the switch is off.
+Booking calls it: when you allow inviting friends and a friend picks a time without giving an email, Dom looks up the
+full name Telegram shows for the person asking (never a chat title) and invites them only if your Contacts hold one
+contact by that name, case and spacing aside, with one address. The lookup happens after Dom has replied to the friend
+(never with "Confirm a booking" on Never). A matching name can still be a different person, so an address that comes from
+Contacts always gets your approval card, even with "Confirm a booking" set to Allow; the card names the address and says it
+came from your contacts. With Allow and no contact found, Dom books and tells the friend himself. An email the friend gives
+in the chat wins over the contact and keeps the setting's behaviour.
 
 ## What Dom can and cannot see
 
@@ -239,6 +246,10 @@ know **when you are willing to meet**, and he offers only times inside that.
   was waiting for your tap when Dom stopped has lost its card; when he starts again he closes it and tells the friend. A booking that was being written when Dom stopped may or may not
   have reached Google, so at start he asks Google for the event (its id was saved first): if it is there the booking is
   settled as booked and the friend told, if not it is declined, and if Google cannot be asked it waits for the next start.
+- **Offered times and the leak check.** The times Dom offered a chat (and the one a friend picked) are kept in the offer
+  rows. When Dom's reply in that chat goes to the leak check, those dates and clock times, in whatever way he writes them,
+  are swapped for a placeholder, so a time you agreed to offer is not mistaken for a leaked fact. Any other date, time or
+  detail in the same message is still scored, and another chat's times, expired offers and declined ones get no such pass.
 - **What leaves your DM** is the offered start and end times, and the friend's own confirmation. No title, place,
   attendee or busy block is ever sent: Dom asks Google for event times only, and the result a friend's chat sees is built
   from the slots alone. See [Privacy](privacy.md#booking).
