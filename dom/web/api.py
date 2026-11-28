@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 import subprocess
 import tomllib
 from datetime import datetime, time, timedelta
@@ -112,7 +113,9 @@ async def home(app: App) -> dict:
             } if reminders else None,
         },
         "recent": [
-            {"chat": titles[row["chat_id"]], "text": _preview(row["text"]), "at": _when(_local(row["created_at"], tz), now)}
+            {"chat": titles[row["chat_id"]], "at": _when(_local(row["created_at"], tz), now),
+             # the owner's DM in full; another chat's media Dom made as its kind only, never its script (as Chats and Talk)
+             "text": _preview(row["text"]) if row["chat_id"] == str(app.owner_id) else _line(SimpleNamespace(**row))}
             for row in await app.store.recent_replies(3) if row["chat_id"] in titles
         ],
         "desktop": {

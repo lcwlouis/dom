@@ -2084,7 +2084,7 @@ class Store:
         """Dom's latest sent reply in each approved chat, newest first, for the dashboard's Home."""
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
-                "SELECT m.chat_id, m.text, m.created_at FROM messages m "
+                "SELECT m.chat_id, m.text, m.created_at, m.role, m.media_json FROM messages m "
                 "JOIN chats c ON c.chat_id = m.chat_id AND c.authorization_status = 'approved' "
                 "WHERE m.id IN (SELECT MAX(id) FROM messages WHERE role = 'assistant' AND is_deleted = 0 "
                 "AND msg_id IS NOT NULL GROUP BY chat_id) ORDER BY m.created_at DESC, m.id DESC LIMIT ?",

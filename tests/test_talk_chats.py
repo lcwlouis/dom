@@ -95,6 +95,19 @@ async def test_doms_generated_media_in_another_chat_shows_only_its_kind(chats, b
     assert talk[0]["who"] == "Dom" and dm[0]["text"] == "hi Dom"
 
 
+async def test_home_recent_replies_show_only_the_kind_of_media_dom_made_in_another_chat(chats, browser):
+    """Home's landing card is the last place a voice note's script could show for another chat."""
+    app, _ = chats
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(GROUP), role="assistant", text="[voice] The surprise is at the lake on Sunday", msg_id=6,
+        is_bot=True, created_at=app.dispatch.now().isoformat(), visibility_scope=app.store.visibility_for(GROUP),
+        media_json='{"kind": "voice", "file": "media/6.bin"}',
+    ))
+    async with browser(app) as client:
+        replies = (await client.get("/api/home", headers=SAME_SITE)).json()["recent"]
+    assert [r["text"] for r in replies if r["chat"] == "Weekend crew"] == ["[voice]"]
+
+
 async def test_your_dm_stays_in_full(chats, browser):
     app, _ = chats
     async with browser(app) as client:
