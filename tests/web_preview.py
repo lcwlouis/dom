@@ -366,6 +366,12 @@ async def seed(app: handlers.App) -> None:
     for minutes, text in ((60 * 49, "See you all at the next meeting."), (60 * 50, "Has everyone finished the book?")):
         await message(app, -4005, "user", text, msg_id, now - timedelta(minutes=minutes), ALEX)
         msg_id += 1
+    for thread_id, minutes, text in ((2, 60 * 30, "Which chapter is this week's?"), (2, 60 * 29, "Chapter six."), (5, 60 * 28, "Swap list is pinned.")):
+        await store.record_new_message(StoredMessage(  # a forum group: the Context page shows a window for each topic
+            chat_id=str(CREW), role="user", text=text, msg_id=msg_id, sender_user_id=ALEX, thread_id=thread_id,
+            created_at=(now - timedelta(minutes=minutes)).isoformat(), visibility_scope=store.visibility_for(CREW),
+        ))
+        msg_id += 1
 
     app.home._write_regular("SOUL.md", SOUL)
     app.home._write_regular("memory/MEMORY.md", "# Travel notes\n\n- Check weekday times.\n- Use Central as the default station.\n")

@@ -710,7 +710,10 @@ export type ChatContext = {
   chat_id: string;
   title: string;
   scope: "owner_dm" | "friend_dm" | "group";
-  window: {
+  /** The chat's window, or for a forum chat one per topic (`thread_id`, named by `label`; the chat's own is "General"). */
+  windows: {
+    thread_id: number | null;
+    label: string | null;
     messages: number;
     events: number;
     first_at: string | null;
@@ -719,10 +722,10 @@ export type ChatContext = {
     fixed_tokens: number;
     trims: number;
     percent: number | null;
-  };
+  }[];
   prefix: { chars: number; hash: string; matches_last_turn: boolean; parts: { name: string; chars: number }[] };
   notes: { captured_at: string | null; files: { name: string; chars: number }[] };
-  cache: { turns: number; system_moves: number; tools_moves: number; cached_percent: number | null; series: CachePoint[] };
+  cache: { turns: number; system_moves: number; tools_moves: number; moved_turns: number; cached_percent: number | null; series: CachePoint[] };
 };
 export type ContextData = {
   budget: { budget_tokens: number; keep_tokens: number; max_messages: number };

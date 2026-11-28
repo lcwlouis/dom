@@ -33,9 +33,8 @@
   }
   // What the prefix did over the chat's recent turns, in words (the dot colour is never the only cue).
   function held(chat: ChatContext): { tone: "ok" | "moved" | "none"; text: string } {
-    const { turns, system_moves, tools_moves } = chat.cache;
+    const { turns, moved_turns: moves } = chat.cache;
     if (!turns) return { tone: "none", text: "No turns yet" };
-    const moves = system_moves + tools_moves;
     if (!moves) return { tone: "ok", text: `Prefix held over ${turns} ${turns === 1 ? "turn" : "turns"}` };
     return { tone: "moved", text: `Prefix moved ${moves} ${moves === 1 ? "time" : "times"} in ${turns} turns` };
   }
@@ -75,7 +74,6 @@
       <div class="grid gap-4 xl:grid-cols-2">
         {#each data.chats as chat (chat.chat_id)}
           {@const state = held(chat)}
-          {@const over = (chat.window.percent ?? 0) >= 100}
           <Card.Root aria-labelledby={`context-${chat.chat_id}`}>
             <Card.Header class="flex flex-row flex-wrap items-start justify-between gap-2">
               <Card.Title id={`context-${chat.chat_id}`} class="min-w-0 text-lg break-words">{chat.title}</Card.Title>
@@ -84,36 +82,42 @@
               {/if}
             </Card.Header>
             <Card.Content class="grid gap-5">
-              <!-- The window against the budget: tokens as the model reported them, plus an estimate for new messages. -->
-              <section aria-label="Window" class="grid gap-2">
-                <div class="flex items-baseline justify-between gap-3">
-                  <p class="font-mono text-sm tabular-nums">{count(chat.window.tokens)} <span class="text-muted-foreground">of {count(data.budget.budget_tokens)} tokens</span></p>
-                  <p class="font-mono text-sm tabular-nums">{chat.window.percent ?? 0}%</p>
-                </div>
-                <Progress value={Math.min(chat.window.tokens, data.budget.budget_tokens)} max={data.budget.budget_tokens} aria-label={`${chat.title}: window against the token budget`} />
-                {#if over}<p class="text-meta text-status-held">Over the budget: it trims at the next turn.</p>{/if}
-                <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-                  <div>
-                    <dt class="text-meta text-muted-foreground">Messages</dt>
-                    <dd class="font-mono tabular-nums">{count(chat.window.messages)}{#if chat.window.events}<span class="ml-1 text-muted-foreground">+ {count(chat.window.events)} {chat.window.events === 1 ? "event" : "events"}</span>{/if}</dd>
+              <!-- The window against the budget: tokens as the model reported them, plus an estimate for new messages.
+                   A forum chat has one per topic, each labelled with its topic. -->
+              {#each chat.windows as win (win.thread_id ?? "chat")}
+                {@const over = (win.percent ?? 0) >= 100}
+                {@const name = win.label ? `${chat.title}, ${win.label}` : chat.title}
+                <section aria-label={win.label ? `Window, ${win.label}` : "Window"} class="grid gap-2">
+                  {#if win.label}<h3 class="font-semibold">{win.label}</h3>{/if}
+                  <div class="flex items-baseline justify-between gap-3">
+                    <p class="font-mono text-sm tabular-nums">{count(win.tokens)} <span class="text-muted-foreground">of {count(data.budget.budget_tokens)} tokens</span></p>
+                    <p class="font-mono text-sm tabular-nums">{win.percent ?? 0}%</p>
                   </div>
-                  <div>
-                    <dt class="text-meta text-muted-foreground">Reaches back</dt>
-                    <dd class="font-mono tabular-nums">{chat.window.first_at && chat.window.last_at ? span(chat.window.first_at, chat.window.last_at) : "—"}</dd>
-                  </div>
-                  <div>
-                    <dt class="text-meta text-muted-foreground">Oldest message</dt>
-                    <dd class="font-mono tabular-nums">{chat.window.first_at ? when(chat.window.first_at) : "—"}</dd>
-                  </div>
-                  <div>
-                    <dt class="flex items-center gap-1 text-meta text-muted-foreground">
-                      Besides messages
-                      <InfoGlyph label="About the fixed part">The system prompt, tools and notes: the part of the last real prompt that was not the window's messages. Trims so far: {chat.window.trims}.</InfoGlyph>
-                    </dt>
-                    <dd class="font-mono tabular-nums">{count(chat.window.fixed_tokens)} tokens</dd>
-                  </div>
-                </dl>
-              </section>
+                  <Progress value={Math.min(win.tokens, data.budget.budget_tokens)} max={data.budget.budget_tokens} aria-label={`${name}: window against the token budget`} />
+                  {#if over}<p class="text-meta text-status-held">Over the budget: it trims at the next turn.</p>{/if}
+                  <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                    <div>
+                      <dt class="text-meta text-muted-foreground">Messages</dt>
+                      <dd class="font-mono tabular-nums">{count(win.messages)}{#if win.events}<span class="ml-1 text-muted-foreground">+ {count(win.events)} {win.events === 1 ? "event" : "events"}</span>{/if}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-meta text-muted-foreground">Reaches back</dt>
+                      <dd class="font-mono tabular-nums">{win.first_at && win.last_at ? span(win.first_at, win.last_at) : "—"}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-meta text-muted-foreground">Oldest message</dt>
+                      <dd class="font-mono tabular-nums">{win.first_at ? when(win.first_at) : "—"}</dd>
+                    </div>
+                    <div>
+                      <dt class="flex items-center gap-1 text-meta text-muted-foreground">
+                        Besides messages
+                        <InfoGlyph label="About the fixed part">The system prompt, tools and notes: the part of the last real prompt that was not the window's messages. Trims so far: {win.trims}.</InfoGlyph>
+                      </dt>
+                      <dd class="font-mono tabular-nums">{count(win.fixed_tokens)} tokens</dd>
+                    </div>
+                  </dl>
+                </section>
+              {/each}
 
               <!-- What is loaded: the system message's parts, then the chat's notes. -->
               <section aria-label="Loaded" class="grid gap-3">

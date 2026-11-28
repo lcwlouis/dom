@@ -8,8 +8,15 @@ from dom._version import VERSION
 from dom.tools import Tool, enabled_tools
 from test_usage import deliver, online
 from tghelpers import GROUP, OWNER, tg, turn_requests
+from types import SimpleNamespace
 
 TAIL_MARKER = "</chat_window>"
+REPLY = '{"no_response": false, "react": null, "bubbles": [{"text": "x"}]}'
+
+
+def describer(*, client, stt):
+    """What the media settings leave on the app: a media model, a speech-to-text engine, both or neither."""
+    return SimpleNamespace(client=client, stt=stt)
 
 
 def _sheet(text: str) -> str:
@@ -21,7 +28,7 @@ async def test_the_sheet_is_generated_from_the_scope_version_and_settings(make_a
     app = make_app()
     owner_tool = Tool("example_tool", "Only here.", {}, None, {"owner_dm"})
     tools = [*await enabled_tools(app, scope), owner_tool]
-    sheet = capabilities.sheet(app, scope, tools)
+    sheet = await capabilities.sheet(app, scope, tools)
     assert sheet.startswith("<capabilities>") and sheet.endswith("</capabilities>")
     assert "source of truth" in sheet and f"version: {VERSION}" in sheet
     assert ("example_tool" in sheet) == (scope == "owner_dm")  # a tool another scope offers never names itself here
@@ -32,9 +39,9 @@ async def test_the_sheet_is_generated_from_the_scope_version_and_settings(make_a
     assert all(phrase in sheet for phrase in ("read receipts", "deleted messages", "chats he isn't in"))
     assert "never save it" in sheet
 
-    app.media_describer = object()
+    app.media_describer = describer(client=object(), stt=None)
     app.config = app.config.model_copy(update={"desktop_mode": "local"})
-    sheet = capabilities.sheet(app, scope, tools)
+    sheet = await capabilities.sheet(app, scope, tools)
     assert "understands: text, photos, GIFs, video, voice" in sheet
     assert ("desktop: on (local)" in sheet) == (scope == "owner_dm")
 
@@ -42,9 +49,9 @@ async def test_the_sheet_is_generated_from_the_scope_version_and_settings(make_a
 async def test_the_sheet_leaves_out_everything_that_moves_during_the_day(make_app):
     app = make_app()
     app.config = app.config.model_copy(update={"desktop_mode": "local"})
-    sheet = capabilities.sheet(app, "owner_dm", await enabled_tools(app, "owner_dm"))
+    sheet = await capabilities.sheet(app, "owner_dm", await enabled_tools(app, "owner_dm"))
     assert "unavailable" not in sheet and "reachable" not in sheet and "starts on use" not in sheet
-    assert "desktop now" in await capabilities.live(app, "owner_dm", OWNER)  # the state itself is in the tail
+    assert "desktop now" in await capabilities.live(app, "owner_dm", OWNER, tools=[])  # the state itself is in the tail
 
 
 async def test_the_sheet_is_in_the_cached_prefix_and_the_tail_has_only_what_moves(make_app):
@@ -57,12 +64,13 @@ async def test_the_sheet_is_in_the_cached_prefix_and_the_tail_has_only_what_move
     assert messages[0]["content"].rstrip().endswith("</capabilities>")  # last, so the prefix chats share stays shared
 
 
-async def test_the_prefix_stays_byte_stable_while_state_and_grants_move(make_app):
+async def test_the_prefix_stays_byte_stable_while_state_and_grants_move(make_app, monkeypatch):
     app = make_app(contents=(
         '{"no_response": false, "react": null, "bubbles": [{"text": "a"}]}',
         '{"no_response": false, "react": null, "bubbles": [{"text": "b"}]}',
         '{"no_response": false, "react": null, "bubbles": [{"text": "c"}]}',
     ))
+    monkeypatch.setattr(app.guest_desktop, "available", lambda: True)  # a host that can run a guest desktop
     await online(app)
     await deliver(app, tg(text="one", msg_id=1))
     app.dispatch.now.advance(minutes=2)
@@ -85,7 +93,7 @@ async def test_a_settings_change_changes_the_sheet_once(make_app):
     prefixes = []
     for n in (1, 2, 3):
         if n == 3:
-            app.media_describer = object()  # a setting changed between turns two and three
+            app.media_describer = describer(client=object(), stt=None)  # a setting changed between turns two and three
         await deliver(app, tg(text=str(n), msg_id=n))
         prefixes.append(turn_requests(app)[-1]["messages"][0]["content"])
         app.dispatch.now.advance(minutes=1)
@@ -97,9 +105,9 @@ async def test_a_settings_change_changes_the_sheet_once(make_app):
 async def test_the_owner_dm_tail_has_the_desktop_state_and_a_tool_free_turn_says_so(make_app):
     app = make_app()
     app.config = app.config.model_copy(update={"desktop_mode": "local"})
-    live = await capabilities.live(app, "owner_dm", OWNER, tool_free=True)
+    live = await capabilities.live(app, "owner_dm", OWNER, tools=[], tool_free=True)
     assert "tools this turn: none" in live and "desktop now: unavailable" in live
-    assert await capabilities.live(app, "group", GROUP) == ""  # nothing moving in a group with no grant
+    assert await capabilities.live(app, "group", GROUP, tools=[]) == ""  # nothing moving in a group with no grant
 
 
 @pytest.mark.parametrize("line", [
@@ -124,3 +132,118 @@ def test_notes_never_hold_what_dom_himself_can_or_cannot_do(line):
 ])
 def test_ordinary_facts_are_not_mistaken_for_capability_claims(line):
     assert not capabilities.states_own_capability(line)
+
+
+# --- the cached sheet holds only the version and settings --------------------------------------------------------
+
+
+async def test_a_probe_result_changing_between_turns_leaves_the_system_message_byte_identical(make_app, monkeypatch):
+    from dom.plugins import tools as plugin_tools
+
+    app = make_app(contents=(REPLY, REPLY, REPLY))
+    await online(app)
+    state = {"plugins": False}
+
+    async def offered(app, scope):
+        return [Tool("plugin_demo_run", "A plugin.", {}, None, {"owner_dm", "friend_dm", "group"}, live=True)] if state["plugins"] else []
+
+    monkeypatch.setattr(plugin_tools, "offered", offered)
+    taking = {"value": frozenset()}
+
+    async def lookup(endpoint):
+        return taking["value"]
+
+    monkeypatch.setattr(app.dispatch.native.modalities, "lookup", lookup)
+    await deliver(app, tg(text="one", msg_id=1))
+    app.dispatch.now.advance(minutes=1)
+    taking["value"], state["plugins"] = frozenset({"text", "image", "audio"}), True  # a media probe and a plugin probe came back
+    await deliver(app, tg(text="two", msg_id=2))
+    first, second = (request["messages"] for request in turn_requests(app))
+    assert first[0]["content"].encode() == second[0]["content"].encode()
+    tail = second[1]["content"].rsplit(TAIL_MARKER, 1)[1]
+    assert "plugin_demo_run" in tail and "photos" in tail  # live state is told with the turn
+    assert "plugin_demo_run" not in first[1]["content"].rsplit(TAIL_MARKER, 1)[1]
+
+
+@pytest.mark.parametrize(("client", "stt", "understood"), [
+    (None, None, "text"),
+    (object(), None, "text, photos, GIFs, video, voice"),
+    (None, object(), "text, voice"),  # speech-to-text alone hears voice and nothing else
+])
+async def test_each_advertised_kind_comes_from_its_own_path(make_app, client, stt, understood):
+    app = make_app()
+    app.media_describer = None if client is None and stt is None else describer(client=client, stt=stt)
+    sheet = await capabilities.sheet(app, "owner_dm", [])
+    assert f"understands: {understood}\n" in sheet
+
+
+async def test_the_chat_model_that_sees_images_adds_only_photos_in_the_tail(make_app, monkeypatch):
+    app = make_app()
+
+    async def lookup(endpoint):
+        return frozenset({"text", "image"})
+
+    monkeypatch.setattr(app.dispatch.native.modalities, "lookup", lookup)
+    await app.dispatch.native.accepted()
+    tail = await capabilities.live(app, "owner_dm", OWNER, tools=[])
+    assert "without a description: photos" in tail and "voice" not in tail and "video" not in tail
+
+
+@pytest.mark.parametrize("scope", ["friend_dm", "group"])
+async def test_a_guest_desktop_the_owner_disabled_is_not_advertised(make_app, monkeypatch, scope):
+    app = make_app()
+    monkeypatch.setattr(app.guest_desktop, "available", lambda: True)
+    assert "desktop: guest sessions" in await capabilities.sheet(app, scope, [])
+    await app.guest_desktop.grant_session(GROUP, 0.25, screenshots=True)
+    assert "guest desktop session granted" in await capabilities.live(app, "group", GROUP, tools=[])
+
+    async def never(action, site=None):
+        return "never"
+
+    monkeypatch.setattr(app.desktop_permissions, "resolve", never)
+    assert "desktop: off" in await capabilities.sheet(app, scope, [])
+    assert await capabilities.live(app, "group", GROUP, tools=[]) == ""
+
+
+# --- what counts as a claim about Dom himself ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("line", [
+    "Dom can read screenshots",
+    "Dom can now see photos",
+    "Dom is able to see images",
+    "I can send voice notes",
+    "Lou lets me read screenshots",
+    "Dom is allowed to use the desktop",
+    "Dom no longer sees photos",
+    "Dom lost access to the calendar",
+    "Lou doesn't let me see photos",
+    "Dominic will be able to search the web soon",
+])
+def test_paraphrased_claims_about_dom_are_caught(line):
+    assert capabilities.states_own_capability(line)
+
+
+@pytest.mark.parametrize("line", [
+    "Sam keeps his tools in the garage",
+    "Lou keeps my tools in the shed",
+    "Dom can make tea, and Lou likes photos",
+    "I can come at five and Lou will bring photos",
+    "Lou can read screenshots on his phone",
+    "Dom gave Sam a lift to the studio",
+    "Lou lets me know about photos",
+])
+def test_ordinary_lines_that_share_words_with_a_claim_are_kept(line):
+    assert not capabilities.states_own_capability(line)
+
+
+async def test_building_a_prompt_reads_soul_once(make_app, monkeypatch):
+    from dom.home import Home
+    from dom.prompt import build_messages
+
+    app = make_app()
+    reads = []
+    original = Home.soul
+    monkeypatch.setattr(Home, "soul", lambda self: reads.append(1) or original(self))
+    build_messages(app.home, "owner_dm", OWNER, [OWNER], "<chat_window></chat_window>", "note")
+    assert len(reads) == 1

@@ -147,10 +147,11 @@ async def _read(
     return rows, fixed + sum(estimate_tokens(message) for message in rows), fixed, trims
 
 
-async def peek(store: Store, chat_id: int, config: Config) -> tuple[Window, int]:
-    """The window as it stands, with its fixed part (everything in the prompt but the messages). Reads only: it never
-    trims, so the dashboard can show a chat's context without moving it."""
-    rows, tokens, fixed, trims = await _read(store, chat_id, config, None, None)
+async def peek(store: Store, chat_id: int, config: Config, thread_id: int | None = None) -> tuple[Window, int]:
+    """The window as it stands (a forum topic's own, or the chat's with no topic), with its fixed part (everything in
+    the prompt but the messages). Reads only: it never trims, so the dashboard can show a chat's context without
+    moving it."""
+    rows, tokens, fixed, trims = await _read(store, chat_id, config, None, thread_id)
     return Window(rows, tokens, trim_seq=trims), fixed
 
 

@@ -2420,13 +2420,13 @@ class Dispatcher:
         offered_tools = await enabled_tools(app, scope)
         tools = [] if tool_free else offered_tools
         await self.native.accepted()  # so the capability sheet below knows what his chat model takes as it is
-        sheet = capability_sheet(app, scope, offered_tools)  # what the scope offers even on a tool-free turn, so the cached prefix holds
+        sheet = await capability_sheet(app, scope, offered_tools)  # what the scope offers even on a tool-free turn, so the cached prefix holds
         note = (
             f"It is {now:%A %Y-%m-%d %H:%M} ({app.config.timezone}). You are in {where} ({scope}).\n"
             f"state: online\n"
             f"messages that arrived while away: {away_count}"
         )
-        if grants := await live_capabilities(app, scope, chat_id, tool_free=tool_free):
+        if grants := await live_capabilities(app, scope, chat_id, tools=offered_tools, tool_free=tool_free):
             note += f"\n{grants}"
         if world := app.world.block(app.home, scope, chat_id, window, now):  # files and a cached forecast: no waiting
             note += f"\n{world}"

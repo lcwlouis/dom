@@ -233,11 +233,15 @@ class PromptCache:
         return PromptSnapshot(mem_text, list(rendered), min(stale_times) if stale_times else None)
 
 
-def prefix_blocks(home: Home, memory_text: str | None = None, capabilities: str = "") -> list[tuple[str, str]]:
+def prefix_blocks(
+    home: Home, memory_text: str | None = None, capabilities: str = "", *, soul_body: str | None = None,
+) -> list[tuple[str, str]]:
     """The system message's parts in order, each named: the frame, then what changes more and more rarely the later it
-    sits. The dashboard measures these same parts, so what it shows is what the model is sent."""
+    sits. The dashboard measures these same parts, so what it shows is what the model is sent. A caller that has
+    already read SOUL.md passes its body."""
     home = home.scoped(allow_private=False)
-    _, soul_body = home.soul()
+    if soul_body is None:
+        _, soul_body = home.soul()
     memory = _file(home, "memory/MEMORY.md") if memory_text is None else _format_file("memory/MEMORY.md", memory_text)
     blocks = [
         ("Frame", FRAME),
@@ -276,11 +280,11 @@ def build_messages(
     The private/ boundary is enforced by Home: it refuses private reads unless opened for owner_dm.
     """
     home = home.scoped(allow_private=False)
-    meta, _ = home.soul()
+    meta, soul_body = home.soul()
     if sliders is None:
         sliders = normalise(meta.get("traits", {}))
 
-    prefix = [text for _, text in prefix_blocks(home, memory_text, capabilities)]
+    prefix = [text for _, text in prefix_blocks(home, memory_text, capabilities, soul_body=soul_body)]
 
     persona = ["Personality sliders (0 to 1): " + ", ".join(f"{k}={v}" for k, v in sliders.items())]
     if preset is not None:

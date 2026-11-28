@@ -42,8 +42,8 @@ Notes hold facts about people and Dom's life, never about what Dom himself can o
 can see, send or run, what a setting allows). Dom's code writes that fresh into every prompt as the `<capabilities>`
 sheet, and a note's copy would go stale the day a setting or an update changed it, then argue with the sheet. The
 memory pass, the memory import organizer and the journal summaries are all told so, and the memory pass also refuses,
-in code, an add, replace or pin whose text says Dom can't, can't any longer, has no or has gained something among his
-own abilities ("Dom can't see photos", "I have no desktop access", "his tools are limited"). Facts about other people
+in code, an add, replace or pin whose text says Dom (or "I", or "me") can, can't, can no longer, has no or has gained something among his
+own abilities ("Dom can't see photos", "Dom can read screenshots", "I have no desktop access", "Dom's tools are limited"). The import organizer's output goes through the same check before anything is written. Facts about other people
 ("Sam can't send photos while driving") are untouched. A line the owner types by hand is the owner's own.
 
 ## Entity files and the graph index

@@ -499,7 +499,7 @@ async def test_capabilities_and_self_inspect_report_containers_and_limits(make_a
     assert desktop_status(app, "owner_dm") == "available (starts on use)"  # one container: as before
     await fleet.enqueue(OWNER, "look", "shop")
     assert desktop_status(app, "owner_dm") == "available (starts on use); other containers: shop stopped"
-    assert "desktop now: available (starts on use); other containers: shop" in await live(app, "owner_dm", OWNER)
+    assert "desktop now: available (starts on use); other containers: shop" in await live(app, "owner_dm", OWNER, tools=[])
     assert desktop_status(app, "group") == "off"
     (host,) = desktop_hosts(app)
     assert host["name"] == "pi" and host["max_containers"] == 2 and host["min_free_memory_mb"] == 512

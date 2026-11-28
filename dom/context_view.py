@@ -53,6 +53,7 @@ def cache_series(rows: list[dict]) -> dict:
         "turns": len(series),
         "system_moves": sum(point["system_moved"] for point in series),
         "tools_moves": sum(point["tools_moved"] for point in series),
+        "moved_turns": sum(point["system_moved"] or point["tools_moved"] for point in series),  # a turn where both moved counts once
         "cached_percent": _percent(
             sum(point["cached_tokens"] for point in measured), sum(point["input_tokens"] for point in measured),
         ),
@@ -63,33 +64,49 @@ def cache_series(rows: list[dict]) -> dict:
 async def _sheets(app: App) -> list[dict]:
     sheets = []
     for scope in SCOPES:
-        text = capabilities.sheet(app, scope, await enabled_tools(app, scope))
+        text = await capabilities.sheet(app, scope, await enabled_tools(app, scope))
         sheets.append({"scope": scope, "label": SCOPE_LABELS[scope], "text": text, "chars": len(text)})
     return sheets
+
+
+async def _window(app: App, chat_id: int, thread_id: int | None, label: str | None) -> dict:
+    """One window the model reads: the chat's, or one forum topic's (each keeps its own start and measured fixed part)."""
+    config = app.config
+    view, fixed = await window.peek(app.store, chat_id, config, thread_id)
+    spoken = [m for m in view.rows if m.role != "event"]
+    return {
+        "thread_id": thread_id, "label": label,
+        "messages": len(spoken), "events": len(view.rows) - len(spoken),
+        "first_at": view.rows[0].created_at if view.rows else None,
+        "last_at": view.rows[-1].created_at if view.rows else None,
+        "tokens": view.tokens, "fixed_tokens": fixed, "trims": view.trim_seq,
+        "percent": _percent(view.tokens, config.window_budget_tokens),
+    }
+
+
+async def _windows(app: App, chat_id: int) -> list[dict]:
+    """The chat's window, then one per forum topic it has messages in. The chat's own window is named only when topics
+    exist, and left out when it is empty beside them (a forum's messages all sit in topics)."""
+    topics = await app.store.chat_topics(chat_id)
+    main = await _window(app, chat_id, None, "General" if topics else None)
+    return [*([main] if main["messages"] or main["events"] or not topics else []),
+            *[await _window(app, chat_id, topic, f"Topic {topic}") for topic in topics]]
 
 
 async def _chat(app: App, row: dict, sheets: dict[Scope, str], title: str) -> dict:
     chat_id = int(row["chat_id"])
     scope = app.store.scope_for(chat_id, "private" if chat_id > 0 else "group")
     config = app.config
-    view, fixed = await window.peek(app.store, chat_id, config)
-    spoken = [m for m in view.rows if m.role != "event"]
     memory, files, captured = app.dispatch.prompt_cache.loaded(chat_id, scope)
     blocks = prefix_blocks(app.home, memory, sheets[scope])
     prefix = "\n\n".join(text for _, text in blocks)
-    turns = await app.store.recent_turns(str(chat_id), limit=CACHE_TURNS)
+    turns = await app.store.chat_turns(str(chat_id), limit=CACHE_TURNS)
     cache = cache_series(turns)
     last = cache["series"][-1] if cache["series"] else None
     prefix_hash = prompt_hash([{"role": "system", "content": prefix}])  # the same hash the Turn log keeps per call
     return {
         "chat_id": str(chat_id), "title": title, "scope": scope,
-        "window": {
-            "messages": len(spoken), "events": len(view.rows) - len(spoken),
-            "first_at": view.rows[0].created_at if view.rows else None,
-            "last_at": view.rows[-1].created_at if view.rows else None,
-            "tokens": view.tokens, "fixed_tokens": fixed, "trims": view.trim_seq,
-            "percent": _percent(view.tokens, config.window_budget_tokens),
-        },
+        "windows": await _windows(app, chat_id),
         "prefix": {
             "chars": len(prefix),
             # What the model would be sent as its system message now; the last turn's hash tells whether it still is.

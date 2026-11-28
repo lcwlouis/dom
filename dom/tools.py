@@ -72,6 +72,7 @@ class Tool:
     schema: dict  # JSON schema of the arguments
     handler: Callable[[dict, TurnCtx], Awaitable[str]]
     scopes: set[Scope]
+    live: bool = False  # offered only while some runtime state holds (a probe, a host, a token): the capability sheet leaves it to the turn's note
 
     def openai_schema(self) -> dict:
         return {
@@ -395,7 +396,7 @@ START_DESKTOP_TASK = Tool(
         "brief": {"type": "string", "maxLength": 2000},
         "container": {"type": "string", "maxLength": 24},
     }, "required": ["brief"]},
-    handler=_start_desktop_task, scopes={"owner_dm"},
+    handler=_start_desktop_task, scopes={"owner_dm"}, live=True,
 )
 
 
@@ -947,7 +948,7 @@ REQUEST_GUEST_DESKTOP = Tool(
     ),
     schema={"type": "object", "properties": {"brief": {"type": "string", "maxLength": MAX_GUEST_BRIEF}}, "required": ["brief"]},
     handler=_request_guest_desktop,
-    scopes={"group", "friend_dm"},
+    scopes={"group", "friend_dm"}, live=True,
 )
 
 
@@ -1000,7 +1001,7 @@ GUEST_DESKTOP_ACCESS = Tool(
         "additionalProperties": False,
     },
     handler=_guest_desktop_access,
-    scopes={"owner_dm"},
+    scopes={"owner_dm"}, live=True,
 )
 TELL_OWNER = Tool(
     name="tell_owner",
@@ -1031,7 +1032,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     plugin_tools = sorted(await offered(app, scope), key=lambda tool: tool.name)
     shared.extend(tool for tool in plugin_tools if not _is_owner_only(tool))
     if scope != "owner_dm":
-        guest = [REQUEST_GUEST_DESKTOP] if app.guest_desktop.available() and await app.desktop_permissions.resolve("guest_desktop") != "never" else []
+        guest = [REQUEST_GUEST_DESKTOP] if await app.guest_desktop.offered() else []
         return [*shared, *await booking.offered(app, scope), *files_tools.offered(app, scope), TELL_OWNER, *guest]
 
     owner_only: list[Tool] = [

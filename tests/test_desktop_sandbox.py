@@ -270,10 +270,10 @@ async def test_remote_health_check(make_app, tmp_path):
     async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
         app.sandbox = RemoteSandbox("https://example.org", "fake", http=http, isolation_confirmed=True)
         adopt(app, DesktopWorker(app, app.sandbox))
-        assert "desktop now: available (starts on use)" in await live(app, "owner_dm", OWNER)
+        assert "desktop now: available (starts on use)" in await live(app, "owner_dm", OWNER, tools=[])
         await app.sandbox.ensure_running()
-        assert "desktop now: ready" in await live(app, "owner_dm", OWNER)
-        assert "desktop" not in await live(app, "group", GROUP)
+        assert "desktop now: ready" in await live(app, "owner_dm", OWNER, tools=[])
+        assert "desktop" not in await live(app, "group", GROUP, tools=[])
         assert seen == ["https://example.org/v1/sandbox"]
 
 

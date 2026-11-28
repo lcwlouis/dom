@@ -37,7 +37,7 @@ async def test_capabilities_and_self_inspect_show_skills(make_app):
 
     app = make_app()
     for scope in SCOPES:
-        assert "skills_list" in capabilities.sheet(app, scope, await enabled_tools(app, scope))
+        assert "skills_list" in await capabilities.sheet(app, scope, await enabled_tools(app, scope))
     found = json.loads(await SELF_INSPECT_TOOL.handler({}, ctx(app)))
     for scope in SCOPES:
         assert {"skills_list", "skill_view", "skill_manage"} <= set(found["tools"][scope])

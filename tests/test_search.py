@@ -377,7 +377,7 @@ async def test_tool_limit_is_per_turn_and_calls_record_usage(make_app):
             assert "search_results" in await tool.handler({"query": "books"}, ctx)
         assert (await tool.handler({"query": "books"}, ctx)).startswith("error:")
         assert "search_results" in await search_tool(app.search_client).handler({"query": "books"}, ctx)
-        assert "web_search" in sheet(app, "group", await enabled_tools(app, "group"))
+        assert "web_search" in await sheet(app, "group", await enabled_tools(app, "group"))
     assert [row[0:4] for row in usage_rows(app)] == [
         ("search", "search-model", "search.example.org", GROUP),
     ] * 3

@@ -56,19 +56,36 @@ NO_CAPABILITY_NOTES = (
 )
 SCOPE_NAMES = {"owner_dm": "the owner's DM", "friend_dm": "a friend's DM", "group": "a group"}
 
-# "Dom can't see photos", "I have no desktop", "his tools are limited": a line about what Dom himself can do.
+# What a line about Dom himself looks like. A claim needs Dom (by name, as "the bot", or as "I" / "me") and a capability
+# word tied to him by a word of ability or access, so "Sam keeps his tools in the garage" and "Dom likes the photos Lou
+# took" are ordinary notes while "Dom can read screenshots" and "Dom can't see photos" are not.
 _ABILITY = (
     r"photos?|images?|pictures?|voice(?: notes?| messages?)?|video(?: notes?)?s?|gifs?|stickers?|desktop|screenshots?"
-    r"|web search|search(?:ing)? the (?:web|internet)|brows\w+|internet|calendar|gmail|google drive|read receipts?"
+    r"|web search|(?:the )?web\b|search(?:ing)? the (?:web|internet)|brows\w+|internet|calendar|gmail|google drive|read receipts?"
     r"|studio|camera|tools?|abilit(?:y|ies)|capabilit(?:y|ies)|permissions?"
 )
+_VERB = (
+    r"(?:see|read|view|watch|hear|listen to|send|receive|get|take|use|access|browse|search|open|run|check|look at|look up"
+    r"|understand|make|post|share|play|write|speak|control|click|operate|generate|create|decode|do|have)(?:s|es)?"
+)
+_SUBJECT = r"\b(?:dom(?:inic)?|the bot|i)\b"
+_MODAL = (
+    r"(?:\bcan(?:'|’)?t\b|\bcannot\b|\bcan not\b|\bcan\b|\bcould(?:n(?:'|’)t| not)?\b|\bunable\b|\bno longer\b"
+    r"|\b(?:is|am|are|was|isn(?:'|’)t|aren(?:'|’)t|wasn(?:'|’)t)(?: not| now| no longer)* (?:able|allowed|permitted)\b"
+    r"|\bwill(?: not|n(?:'|’)t)? be able\b|\bnot able\b)"
+)
+_LINK = r"(?:\s+(?:to|now|also|still|even|really|actually|just|only|soon))*"
+_FILL = r"(?:\s+[\w'’-]+){0,3}?"
+_HAS = (
+    r"(?:\b(?:does|do)(?:n(?:'|’)t| not) have\b|\b(?:has|have) no\b|\blacks?\b|\bno (?:longer )?access\b"
+    r"|\b(?:now )?(?:has|have|gained|got|lost|loses|lose) (?:access|the ability|a tool)\b)"
+)
+_GRANT = r"\b(?:(?:do|does|did)(?:n(?:'|’)t| not) )?(?:lets?|allows?|allowed|permits?|gives?|gave|giving) (?:dom(?:inic)?|me)\b(?: to)?"
 _CLAIM = re.compile(
-    r"\b(?:dom(?:inic)?|the bot|i)\b[^.;\n]{0,40}?"
-    r"(?:\bcan(?:'|’)?t\b|\bcannot\b|\bcan not\b|\bcan now\b|\bcould(?:n't| not)\b|\bunable\b|\bnot able\b|\bisn(?:'|’)t able\b"
-    r"|\b(?:does|do)(?:n(?:'|’)t| not) have\b|\b(?:has|have) no\b|\bno (?:longer )?access\b|\b(?:now )?(?:has|have|gained|got) "
-    r"(?:access|the ability|a tool)\b|\blacks?\b)"
-    rf"[^.;\n]{{0,60}}?\b(?:{_ABILITY})\b"
-    rf"|\b(?:dom(?:inic)?(?:(?:'|’)s)?|his|my) (?:tools|abilities|capabilities|limits|limitations|permissions)\b",
+    rf"{_SUBJECT}[^.;,\n]{{0,25}}?{_MODAL}{_LINK}\s+{_VERB}{_FILL}\s+\b(?:{_ABILITY})\b"
+    rf"|{_SUBJECT}[^.;,\n]{{0,25}}?{_HAS}(?:\s+[\w'’-]+){{0,5}}?\s+\b(?:{_ABILITY})\b"
+    rf"|{_GRANT}\s+{_VERB}{_FILL}\s+\b(?:{_ABILITY})\b"
+    r"|\b(?:dom(?:inic)?|the bot)(?:'|’)s (?:own )?(?:tools|abilities|capabilities|limits|limitations|permissions)\b",
     re.IGNORECASE,
 )
 
@@ -79,28 +96,36 @@ def states_own_capability(text: str) -> bool:
 
 
 def understands(app: App) -> str:
-    seen = getattr(getattr(getattr(app, "dispatch", None), "native", None), "last", None)  # what his chat model takes as it is: those he sees himself, even with no media model
-    return "text" + (", photos, GIFs, video, voice" if app.media_describer is not None or seen else "")
+    """The kinds of message Dom can take in, from the media settings alone: each is claimed only when its own path is
+    there. A media model describes photos, GIFs, video and voice; a speech-to-text engine hears voice by itself. What
+    his chat model takes as it is comes and goes with its probe, so `live` tells it each turn."""
+    describer = app.media_describer
+    media_model = getattr(describer, "client", None) is not None
+    speech = getattr(describer, "stt", None) is not None
+    kinds = [*(("photos", "GIFs", "video") if media_model else ()), *(("voice",) if media_model or speech else ())]
+    return ", ".join(["text", *kinds])
 
 
-def _desktop_setting(app: App, scope: Scope) -> str:
-    if scope == "owner_dm":
-        return "off" if app.config.desktop_mode == "off" else f"on ({app.config.desktop_mode}); today's state comes with each turn"
-    return "guest sessions, only when the owner approves one" if app.guest_desktop.available() else "off"
+NATIVE_NAMES = {"image": "photos", "audio": "voice", "video": "video"}
 
 
-def sheet(app: App, scope: Scope, tools: list[Tool]) -> str:
+async def sheet(app: App, scope: Scope, tools: list[Tool]) -> str:
     """The static capability sheet for a scope: it comes from the version and settings alone, so it sits in the cached
     prompt prefix and changes only on an update or a settings change. Anything that moves turn to turn (a desktop's
-    state, a timed grant) is in `live`."""
+    state, a probe, a timed grant, the tools that depend on one) is in `live`."""
+    if scope == "owner_dm":
+        desktop = "off" if app.config.desktop_mode == "off" else f"on ({app.config.desktop_mode}); today's state comes with each turn"
+    else:
+        desktop = "guest sessions, only when the owner approves one" if await app.guest_desktop.offered() else "off"
     lines = [
         SOURCE_OF_TRUTH,
         f"version: {VERSION}",
         f"here: {SCOPE_NAMES[scope]}",
-        "tools: " + (", ".join(tool.name for tool in tools if scope in tool.scopes) or "none"),
+        "tools: " + (", ".join(tool.name for tool in tools if scope in tool.scopes and not tool.live) or "none")
+        + " (tools that come and go, such as plugins, desktop and T3, are named in each turn's note while they are there)",
         f"understands: {understands(app)}",
         f"GIFs: {'on' if app.gifs is not None else 'off'}",
-        f"desktop: {_desktop_setting(app, scope)}",
+        f"desktop: {desktop}",
     ]
     if scope == "owner_dm":
         lines.append(f"T3 bridge: {'off' if app.t3 is None else 'on'}")
@@ -108,12 +133,18 @@ def sheet(app: App, scope: Scope, tools: list[Tool]) -> str:
     return "<capabilities>\n" + "\n".join(lines) + "\n</capabilities>"
 
 
-async def live(app: App, scope: Scope, chat_id: int, *, tool_free: bool = False) -> str:
-    """What changes during the day and so stays in the turn note, after the cached prefix: the desktop's state, the
-    reachable T3 machines, this chat's timed grants."""
+async def live(app: App, scope: Scope, chat_id: int, *, tools: list[Tool], tool_free: bool = False) -> str:
+    """What changes during the day and so stays in the turn note, after the cached prefix: the tools that depend on
+    live state, what his chat model takes as it is, the desktop's state, the reachable T3 machines, this chat's timed
+    grants."""
     lines = []
     if tool_free:
         lines.append("tools this turn: none, so answer in words only")
+    elif here := [tool.name for tool in tools if scope in tool.scopes and tool.live]:
+        lines.append("tools available now besides those above: " + ", ".join(here))
+    native = getattr(getattr(getattr(app, "dispatch", None), "native", None), "last", None) or ()
+    if seen := [name for kind, name in NATIVE_NAMES.items() if kind in native]:
+        lines.append("his chat model takes as it is, without a description: " + ", ".join(seen))
     if scope == "owner_dm":
         if app.config.desktop_mode != "off":
             lines.append(f"desktop now: {desktop_status(app, scope)}")
@@ -121,7 +152,7 @@ async def live(app: App, scope: Scope, chat_id: int, *, tool_free: bool = False)
         if bridge is not None:
             count = bridge.reachable if bridge.reachable is not None else "unknown"
             lines.append(f"T3 bridge reachable machines: {count}")
-    elif (grant := await app.guest_desktop.session_grant(chat_id)) is not None:
+    elif await app.guest_desktop.offered() and (grant := await app.guest_desktop.session_grant(chat_id)) is not None:
         until = grant["until"].astimezone(ZoneInfo(app.config.timezone))
         shots = "screenshots allowed" if grant["screenshots"] else "no screenshots"
         lines.append(f"guest desktop session granted to this chat until {until:%H:%M} ({shots})")
