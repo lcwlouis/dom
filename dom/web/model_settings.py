@@ -270,7 +270,14 @@ def _check_keys(disk: Config, providers: list[ProviderEndpoint]) -> None:
     claimed: dict[str, set[str | None]] = {}
     for provider in providers:
         name, address = provider.api_key_env, _address(provider.base_url)
-        if not name or address in paired.get(name, ()) or (name, address) in known_key_pairs():
+        if not name:
+            continue
+        if (name, address) in known_key_pairs() and address not in paired.get(name, ()):
+            # a preset's pairing counts toward the one-host limit of a variable that isn't paired on disk yet
+            if name not in paired and len(claimed.setdefault(name, set()) | {address}) > 1:
+                raise KeyPairing("A new key variable can be used for one host only.")
+            claimed[name].add(address)
+        if address in paired.get(name, ()) or (name, address) in known_key_pairs():
             continue
         if name in paired:
             raise KeyPairing(

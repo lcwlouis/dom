@@ -88,7 +88,7 @@ def parse(payload: object, secrets: Collection[str] = (), adapter: Adapter | Non
     adapter = adapter or adapter_for("")
     models: dict[str, ListedModel] = {}
     for entry in data:
-        if not isinstance(entry, dict) or not _usable_id(entry.get("id")):
+        if not isinstance(entry, dict) or not _usable_id(entry.get("id")) or not adapter.serves(entry["id"]):
             continue
         name = entry.get("name") or entry.get("display_name")
         name = " ".join(name.split())[:MAX_NAME] if isinstance(name, str) and name.strip() else entry["id"]

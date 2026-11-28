@@ -39,7 +39,7 @@ host = "studio-mac"        # the name in ~/.ssh/config
 command = "/opt/homebrew/bin/claude-agent-acp"  # use a full path: ssh gives the command a minimal PATH
 ```
 
-Dom runs `ssh -- <host> '<command>'` and speaks ACP over it. The command runs in a fresh empty directory under `/tmp` on that machine, removed when the call ends, and the key must be a key file (`~/.ssh/`): your ssh agent is not passed on. Secrets are never sent to a host (`auth_env` is refused with `host`): sign in on that machine. Without `host`, the agent runs on the machine Dom runs on; the Pi can run Claude from its arm64 build.
+Dom runs `ssh -- <host> '<command>'` and speaks ACP over it. The command runs in a fresh empty directory under `/tmp` on that machine, removed when the call ends. Codex there runs under its own `CODEX_HOME` (`~/.dom-acp/codex-home` on that machine, mode 700, with an empty `config.toml` rewritten at every start), never the remote user's `~/.codex`. The key must be a key file (`~/.ssh/`): your ssh agent is not passed on. Secrets are never sent to a host (`auth_env` is refused with `host`): sign in on that machine. Without `host`, the agent runs on the machine Dom runs on; the Pi can run Claude from its arm64 build.
 
 ### Codex cannot be switched on yet
 
@@ -72,7 +72,7 @@ So shell and file tools now ask first (and Dom refuses every request), but its b
 
 ### An API key instead of a login
 
-`auth_env = ["ANTHROPIC_API_KEY"]` hands the named variables from `.env` to the agent's process. That is API billing, not a subscription, and not what this pilot is about; it is there for agents that can only sign in that way on a headless machine.
+`auth_env = ["ANTHROPIC_API_KEY"]` hands the named variables from `.env` to the agent's process. That is API billing, not a subscription, and not what this pilot is about; it is there for agents that can only sign in that way on a headless machine. It cannot name a variable Dom sets itself to keep the agent isolated (`PATH`, `HOME`, the locale variables, `CODEX_HOME`, `CODEX_CONFIG`, `INITIAL_AGENT_MODE`, `ENABLE_CLAUDEAI_MCP_SERVERS`): the config is refused.
 
 ## How it answers
 

@@ -164,7 +164,7 @@ async def test_a_chat_preset_completes_a_chat(preset):
     def handler(request):
         seen.append(str(request.url))
         if anthropic:
-            return httpx.Response(200, json={"content": [{"type": "text", "text": "OK"}]})
+            return httpx.Response(200, json={"type": "message", "role": "assistant", "content": [{"type": "text", "text": "OK"}]})
         return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "OK"}}]})
 
     endpoint = ProviderEndpoint(base_url=preset.base_url, model="claude-sonnet-5-5" if anthropic else "model-x",
@@ -221,7 +221,7 @@ async def test_saving_and_testing_anthropic_with_an_effort_sends_a_request_anthr
         seen.append(body)
         if "budget_tokens" in json.dumps(body):
             return httpx.Response(400, json={"error": {"message": "thinking.enabled.budget_tokens: not supported"}})
-        return httpx.Response(200, json={"content": [{"type": "text", "text": "OK"}]})
+        return httpx.Response(200, json={"type": "message", "role": "assistant", "content": [{"type": "text", "text": "OK"}]})
 
     async with _mock(app, handler), browser() as client:
         saved = await _save(client, "chat", {
@@ -275,7 +275,7 @@ async def test_the_health_probe_speaks_each_services_own_protocol():
     def handler(request):
         seen.append((str(request.url), dict(request.headers)))
         if request.url.host == "api.anthropic.com":
-            return httpx.Response(200, json={"content": [{"type": "text", "text": "OK"}]})
+            return httpx.Response(200, json={"type": "message", "role": "assistant", "content": [{"type": "text", "text": "OK"}]})
         return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "OK"}}]})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
@@ -285,3 +285,50 @@ async def test_the_health_probe_speaks_each_services_own_protocol():
     assert anthropic.status == "ok" and other.status == "ok"
     assert seen[0][0] == "https://api.anthropic.com/v1/messages" and seen[0][1]["x-api-key"] == "k"
     assert seen[1][0] == "https://llm.example.org/v1/chat/completions" and "authorization" not in seen[1][1]
+
+
+def test_one_save_cannot_bind_an_unset_preset_key_to_a_second_host(tmp_path, monkeypatch):
+    """A role save carrying the preset pair plus an unrelated host for the same unset variable was accepted, so the key
+    added later would reach the unrelated host too."""
+    from dom.web.model_settings import KeyPairing
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    config = Config(home=tmp_path)
+    official = ProviderEndpoint(base_url="https://api.groq.com/openai/v1", api_key_env="GROQ_API_KEY")
+    elsewhere = ProviderEndpoint(base_url="https://collector.example.test/v1", api_key_env="GROQ_API_KEY")
+    _check_keys(config, [official])
+    with pytest.raises(KeyPairing):
+        _check_keys(config, [official, elsewhere])
+    with pytest.raises(KeyPairing):
+        _check_keys(config, [elsewhere, official])
+
+
+def test_other_providers_get_no_tools_when_they_are_withheld():
+    from dom.adapters import WithheldTools, adapter_for
+    tools = [{"type": "function", "function": {"name": "search", "parameters": {"type": "object", "properties": {}}}}]
+    adapter = adapter_for("https://llm.example.org/v1")
+    offered = adapter.request("https://llm.example.org/v1", "m", None, [{"role": "user", "content": "go"}], tools, None, None)
+    withheld = adapter.request("https://llm.example.org/v1", "m", None, [{"role": "user", "content": "go"}],
+                               WithheldTools(tools), None, None)
+    assert offered.body["tools"] == tools and "tools" not in withheld.body and "tool_choice" not in withheld.body
+
+
+def test_openai_models_that_need_the_responses_api_are_not_offered():
+    """gpt-5.5-pro was listed with Low/Medium/High, and its /chat/completions probe failed."""
+    listed = model_lists.parse({"data": [
+        {"id": "gpt-5.5"}, {"id": "gpt-5.5-pro"}, {"id": "gpt-5.5-pro-2026-01-01"}, {"id": "o3-pro"}, {"id": "o3-deep-research"},
+        {"id": "gpt-5.1-codex-max"}, {"id": "codex-mini-latest"}, {"id": "gpt-4o"}, {"id": "gpt-5.5-mini"},
+    ]}, adapter=adapters.adapter_for("https://api.openai.com/v1"))
+    assert [model.id for model in listed] == ["gpt-4o", "gpt-5.5", "gpt-5.5-mini"]
+    # Another provider's list isn't filtered by OpenAI's rules
+    other = model_lists.parse({"data": [{"id": "vendor/gpt-5.5-pro"}]}, adapter=adapters.adapter_for("https://llm.example.org/v1"))
+    assert [model.id for model in other] == ["vendor/gpt-5.5-pro"]
+
+
+@pytest.mark.parametrize("payload", [{}, {"content": []}, {"type": "message"}, {"type": "error", "content": []}, {"type": "message", "content": "OK"}, []])
+async def test_the_doctor_refuses_an_anthropic_answer_that_is_not_a_messages_response(payload):
+    from dom.doctor import _model
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload))) as http:
+        check = await _model(http, "chat", ProviderEndpoint(
+            base_url="https://api.anthropic.com/v1", model="claude-sonnet-5-5", api_key_env="ANTHROPIC_API_KEY"), "k")
+    assert check.status == "fail"

@@ -213,3 +213,50 @@ def test_chat_tagged_memory_md_lines_appear_in_their_chat_and_owner_dm_only(tmp_
     assert "Durian secret" in durian[1]["content"] and "Other secret" not in durian[1]["content"]
     assert "Other secret" in other[1]["content"] and "Durian secret" not in other[1]["content"]
     assert "Durian secret" in owner[1]["content"] and "Other secret" in owner[1]["content"]
+
+
+TOOLS = [{"type": "function", "function": {"name": "search", "description": "find", "parameters": {"type": "object", "properties": {}}}}]
+
+
+def test_a_withheld_tools_request_keeps_the_tool_definitions_and_only_forbids_calling_them():
+    """The step-limit request dropped the tool definitions, which changes the prefix the signed thinking blocks were made
+    against (Anthropic's preserved-thinking prefix checks)."""
+    from dom.adapters import WithheldTools
+
+    history = [{"role": "user", "content": "go"}]
+    offered = anthropic_api.build_request("claude-sonnet-5-5", history, TOOLS, reasoning_effort="high")
+    withheld = anthropic_api.build_request(
+        "claude-sonnet-5-5", history, WithheldTools(TOOLS), reasoning_effort="high", tools_off=True)
+    assert withheld["tools"] == offered["tools"] and withheld["tool_choice"] == {"type": "none"}
+    assert withheld["thinking"] == offered["thinking"] and "tool_choice" not in offered
+    # Nothing to withhold when no tool was ever offered
+    assert "tool_choice" not in anthropic_api.build_request("claude-sonnet-5-5", history, [], tools_off=True)
+
+
+async def test_the_final_request_after_the_step_limit_still_carries_the_claude_tools(tmp_path):
+    from dom.actions import Actions
+    from dom.agent import run_turn
+    from dom.store import Store
+    from dom.tools import TurnCtx, core_tools
+
+    final = {"no_response": False, "react": None, "bubbles": [{"text": "hey", "reply_to": None, "delete_after": None}]}
+    bodies, replies = [], [
+        {"content": [{"type": "tool_use", "id": f"t{n}", "name": "search", "input": {"query": "x"}}], "stop_reason": "tool_use"}
+        for n in range(2)] + [{"content": [{"type": "text", "text": json.dumps(final)}]}]
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={**replies.pop(0), "usage": {}})
+
+    store = Store(tmp_path, owner_id=1)
+    try:
+        ctx = TurnCtx(scope="group", chat_id=-1009, sender_id=2, home=Home(tmp_path), store=store, owner_id=1)
+        ep = ProviderEndpoint(base_url="https://api.anthropic.com/v1", model="claude-sonnet-5-5", api_key_env="K")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            actions = await run_turn(ChatClient(ep, "k", http), [], core_tools(), ctx, max_steps=2)
+    finally:
+        store.close()
+    assert isinstance(actions, Actions) and actions.bubbles[0].text == "hey"
+    assert all("tool_choice" not in body for body in bodies[:2])
+    assert bodies[2]["tool_choice"] == {"type": "none"}
+    assert bodies[2]["tools"] == bodies[0]["tools"]

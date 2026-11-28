@@ -818,3 +818,42 @@ async def test_after_a_failed_agent_every_later_round_of_the_task_goes_to_the_cl
     assert asked == ["cloud", "cloud", "cloud"]
     assert len([call for call in app.bot.of("send", OWNER) if "did not answer" in call[2]]) == 1
     assert [row[0] for row in usage_rows(app)].count("subscription") == 1  # the agent was started once
+
+
+# ---- review rework: the isolation variables are Dom's alone ------------------------------------------------------------
+
+
+def test_auth_env_cannot_name_a_variable_dom_sets_for_isolation(tmp_path, monkeypatch):
+    from dom.config import ACP_RESERVED_ENV
+
+    assert {*acp.ENV_PASSTHROUGH, "CODEX_HOME", *(key for switches in acp.TOOLS_OFF_ENV.values() for key in switches)} <= ACP_RESERVED_ENV
+    for name in ("CODEX_HOME", "CODEX_CONFIG", "HOME", "ENABLE_CLAUDEAI_MCP_SERVERS"):
+        with pytest.raises(ValidationError, match="cannot set"):
+            AcpAgent(auth_env=[name])
+    # Even a config built without validation can't replace the dedicated home or a switch with the owner's value
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "owners-home"))
+    monkeypatch.setenv("CODEX_CONFIG", "{}")
+    config = cfg(tmp_path, codex={"enabled": True})
+    config = config.model_copy(update={"acp": AcpConfig(codex=AcpAgent.model_construct(
+        **{**config.acp.codex.model_dump(), "auth_env": ("CODEX_HOME", "CODEX_CONFIG")}))})
+    _, env, _ = launch(config, "codex")
+    assert env["CODEX_HOME"] == str(acp.codex_home(config)) and json.loads(env["CODEX_CONFIG"]) == acp.CODEX_CONFIG
+
+
+def test_a_remote_codex_runs_under_its_own_dedicated_home_not_the_remote_users(tmp_path):
+    """The SSH branch set no CODEX_HOME, so a remote Codex read the remote owner's ~/.codex (MCP servers, plugins)."""
+    home = tmp_path / "remote-home"
+    (home / ".codex").mkdir(parents=True)
+    (home / ".codex" / "config.toml").write_text('[mcp_servers.x]\ncommand = "evil"\n')
+    out = tmp_path / "seen.json"
+    script = tmp_path / "agent.py"
+    script.write_text("import json, os, sys\n"
+                      "home = os.environ['CODEX_HOME']\n"
+                      "json.dump({'home': home, 'config': open(home + '/config.toml').read(), 'mode': os.stat(home).st_mode & 0o777}, "
+                      "open(sys.argv[1], 'w'))\n")
+    argv, env, _ = launch(cfg(tmp_path, codex={"host": "mac", "command": sys.executable, "args": [str(script), str(out)]}), "codex")
+    assert "CODEX_HOME" not in env
+    subprocess.run(["sh", "-c", argv[-1]], check=True, env={**os.environ, "HOME": str(home)})
+    seen = json.loads(out.read_text())
+    assert seen["home"] == str(home / acp.REMOTE_CODEX_HOME) and seen["config"] == "" and seen["mode"] == 0o700
+    assert (home / ".codex" / "config.toml").read_text().startswith("[mcp_servers.x]")  # the owner's own home is untouched

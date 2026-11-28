@@ -33,6 +33,7 @@ from time import monotonic
 from uuid import uuid4
 
 from dom import modalities, turn_log
+from dom.adapters import WithheldTools
 from dom.config import ACP_COMMANDS, ACP_LABELS, ACP_NO_TOOLS_OFF, AcpAgent, AcpName, Config, ProviderEndpoint
 from dom.usage import UsageRecorder, check_model_allowed, request_chat_id, request_kind, request_unprompted
 
@@ -67,6 +68,9 @@ TOOLS_OFF_META: dict[str, dict] = {  # sent as `_meta` on session/new; an adapte
     "claude": {"claudeCode": {"options": {"tools": [], "strictMcpConfig": True, "mcpServers": {}, "settingSources": []}}},
 }
 
+
+
+REMOTE_CODEX_HOME = ".dom-acp/codex-home"  # under the remote user's HOME, with an empty config.toml
 
 
 def codex_home(config: Config) -> Path:
@@ -125,16 +129,22 @@ def launch(config: Config, name: AcpName) -> tuple[list[str], dict[str, str], st
     env = {key: os.environ[key] for key in ENV_PASSTHROUGH if key in os.environ}
     if agent.host:
         box = f"/tmp/dom-acp-{uuid4().hex[:16]}"
-        run = shlex.join(["env", *(f"{key}={value}" for key, value in switches.items()), *command])
-        remote = f"d={box}; mkdir -m 700 \"$d\" && trap 'cd /; rm -rf \"$d\"' EXIT && cd \"$d\" && {run}"
+        words = [shlex.quote(word) for word in command]
+        pairs = [shlex.quote(f"{key}={value}") for key, value in switches.items()]
+        prepare = ""
+        if name == "codex":  # the remote's own dedicated home, never its owner's ~/.codex
+            prepare = f'h="$HOME/{REMOTE_CODEX_HOME}"; mkdir -p "$h" && chmod 700 "$h" && : > "$h/config.toml" && '
+            pairs.append('CODEX_HOME="$h"')
+        run = " ".join(["env", *pairs, *words])
+        remote = (f"{prepare}d={box}; mkdir -m 700 \"$d\" && trap 'cd /; rm -rf \"$d\"' EXIT && cd \"$d\" && {run}")
         argv = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", agent.host, remote]
         return argv, env, box
+    for variable in agent.auth_env:  # first, so that nothing it names can replace a switch or the dedicated home
+        if value := config.secret(variable):
+            env[variable] = value
     env.update(switches)
     if name == "codex":
         env["CODEX_HOME"] = str(prepare_codex_home(config))
-    for variable in agent.auth_env:
-        if value := config.secret(variable):
-            env[variable] = value
     return command, env, ""
 
 
@@ -317,7 +327,7 @@ async def ask(label: str, argv: list[str], env: dict[str, str], prompt: str, *, 
 def render_prompt(messages: list[dict], tools: list[dict]) -> str:
     """The conversation as one text prompt, with Dom's tools described in it when there are any."""
     parts = [PLAIN_TEXT_NOTICE]
-    if tools:
+    if tools and not isinstance(tools, WithheldTools):
         parts.append(TOOLS_NOTICE + json.dumps([tool.get("function", tool) for tool in tools], ensure_ascii=False))
     for message in messages:
         role, content = message.get("role"), message.get("content")

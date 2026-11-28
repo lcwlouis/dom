@@ -182,8 +182,10 @@ def build_request(
     *,
     max_tokens: int | None = None,
     reasoning_effort: str | None = None,
+    tools_off: bool = False,
 ) -> dict[str, Any]:
-    """Convert OpenAI-style messages and tools into an Anthropic `/v1/messages` request body.
+    """Convert OpenAI-style messages and tools into an Anthropic `/v1/messages` request body. `tools_off` keeps the tool
+    definitions, which the signed thinking blocks of the history are bound to, and sets `tool_choice` to none.
 
     A reasoning effort turns thinking on: adaptively with `output_config.effort` on Claude 4.6 and later, on a token
     budget before that (see `thinking_mode`). Without one the request names no thinking, and the model does what it
@@ -252,6 +254,8 @@ def build_request(
         body["system"] = system_blocks
     if converted_tools := _convert_tools(tools):
         body["tools"] = converted_tools
+        if tools_off:
+            body["tool_choice"] = {"type": "none"}
     if thinking is not None:
         body["thinking"] = thinking
     if effort is not None:

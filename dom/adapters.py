@@ -52,6 +52,12 @@ class ListedModel:
     input: tuple[str, ...] | None = None  # input types the provider lists (text, image, audio, video); None: it doesn't say
 
 
+class WithheldTools(list):
+    """The tool definitions of a request that must not call any. A provider whose signed thinking is bound to the
+    request prefix (Anthropic) still gets them, with calling forbidden; every other provider gets none. dom.acp drops
+    them from its prompt too."""
+
+
 @dataclass(frozen=True)
 class WireRequest:
     url: str
@@ -107,7 +113,7 @@ class Adapter:
         max_tokens: int | None,
     ) -> WireRequest:
         body: dict[str, Any] = {"model": model, "messages": self.messages(wire)}
-        if tools:
+        if tools and not isinstance(tools, WithheldTools):
             body["tools"] = tools
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
@@ -129,6 +135,10 @@ class Adapter:
     def parse(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
         return payload["choices"][0]["message"]
 
+    def probe_reply(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
+        """What a health probe accepts as an answer; `parse` already refuses a payload without a message."""
+        return self.parse(payload, model)
+
     # --- model list ---------------------------------------------------------------------------------------------
     list_path = "/models"
 
@@ -144,6 +154,10 @@ class Adapter:
         if reasoning is None:
             reasoning, efforts = self.model_reasoning(model_id)
         return ListedModel(model_id, name, reasoning, efforts, default, _input_types(entry))
+
+    def serves(self, model_id: str) -> bool:
+        """Whether Dom's chat endpoint can talk to a listed model; one it can't is left out of the list."""
+        return True
 
     def model_reasoning(self, model_id: str) -> tuple[bool | None, tuple[str, ...]]:
         """What the adapter knows about a model whose list entry says nothing."""
@@ -169,6 +183,12 @@ class OpenAI(Adapter):
     name = "openai"
     capabilities = Capabilities("per_model")
     _REASONING = re.compile(r"^(?:o\d|gpt-(?:[5-9]|\d{2,}))")
+    # OpenAI documents these as Responses API models (the -pro line, Codex, deep research, computer use): they answer
+    # /chat/completions with an error, so offering them or their reasoning efforts would only fail at the first call.
+    _RESPONSES_ONLY = re.compile(r"-pro(?:-|$)|codex|deep-research|computer-use")
+
+    def serves(self, model_id: str) -> bool:
+        return not self._RESPONSES_ONLY.search(model_id)
 
     def model_reasoning(self, model_id: str) -> tuple[bool | None, tuple[str, ...]]:
         return (True, DEFAULT_EFFORTS) if self._REASONING.match(model_id) else (None, ())
@@ -225,11 +245,18 @@ class Anthropic(Adapter):
     list_path = "/models?limit=1000"  # a page holds 20 models unless asked for more
 
     def request(self, base_url, model, effort, wire, tools, api_key, max_tokens) -> WireRequest:
-        body = anthropic_api.build_request(model, wire, tools, max_tokens=max_tokens, reasoning_effort=effort)
+        body = anthropic_api.build_request(
+            model, wire, tools, max_tokens=max_tokens, reasoning_effort=effort, tools_off=isinstance(tools, WithheldTools))
         return WireRequest(f"{base_url.rstrip('/')}/messages", anthropic_api.headers(api_key), body)
 
     def parse(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
         return anthropic_api.parse_response(payload, model)
+
+    def probe_reply(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
+        """A health probe's answer must be a real Messages response: `parse` is lenient (`{}` is an empty reply)."""
+        if not isinstance(payload, dict) or payload.get("type") != "message" or not isinstance(payload.get("content"), list):
+            raise ValueError("not a Messages response")
+        return self.parse(payload, model)
 
     def list_headers(self, key: str | None) -> dict[str, str]:
         return anthropic_api.headers(key)

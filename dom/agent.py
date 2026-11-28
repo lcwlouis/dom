@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from dom import turn_log
+from dom.adapters import WithheldTools
 from dom.actions import Actions
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
@@ -281,7 +282,7 @@ async def run_turn(
         nudge = [*messages, {"role": "assistant", "content": (reply or {}).get("content") or ""},
                  {"role": "user", "content": media_promise_request(unkept, media_offered or frozenset())}]
         try:
-            fixed = _final(await complete(nudge, []))
+            fixed = _final(await complete(nudge, WithheldTools(schemas)))
         except (ModelCallSkipped, ChatBudgetExhausted):
             raise  # a spend or chat cap stops the turn, as it does in every other round
         except Exception as exc:  # the promise is a lesser fault than losing the reply
@@ -357,7 +358,7 @@ async def run_turn(
     # Ask again without tools: with them offered the model may call one more instead of answering.
     # The shape of what was wrong (keys and error kinds, never text) lets the model fix that instead of repeating it.
     request = f"{CORRECTION} What was wrong: {malformed_shape(reply)}." if reply is not None else FINAL_REQUEST
-    retry = await complete([*messages, {"role": "user", "content": request}], [])
+    retry = await complete([*messages, {"role": "user", "content": request}], WithheldTools(schemas))
     if (actions := _final(retry)) is not None:
         return await settle(actions, retry)
     trace.append("malformed")
@@ -370,7 +371,8 @@ async def run_turn(
     if has_fallback:
         turn_log.step("fallback")
         try:
-            reply = await complete([*settled, {"role": "user", "content": FINAL_REQUEST}], [], on_fallback=has_fallback)
+            reply = await complete(
+                [*settled, {"role": "user", "content": FINAL_REQUEST}], WithheldTools(schemas), on_fallback=has_fallback)
         except ModelCallSkipped:
             raise
         except Exception as exc:  # the last resort failing is reported below, not raised as a transport error

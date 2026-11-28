@@ -414,7 +414,7 @@ async def _model(http: httpx.AsyncClient, name: str, endpoint: ProviderEndpoint,
             )
             response = await http.post(wire.url, headers=wire.headers, json=wire.body, follow_redirects=False)
             response.raise_for_status()
-            if not isinstance(adapter.parse(response.json(), endpoint.model), dict):
+            if not isinstance(adapter.probe_reply(response.json(), endpoint.model), dict):
                 raise ValueError
     except MissingProviderKey:
         return Check("warn", label, "Set the search provider's secret to run its online probe.")
