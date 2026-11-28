@@ -28,7 +28,7 @@ from dom.reachability import check_reachability
 from dom.studio.client import StudioClient
 from dom.studio.cloud import CloudStudio
 from dom.importer import import_v2
-from dom.jev import JevClient
+from dom.jev import decisions_client
 from dom.knowledge import KnowledgeIndex
 from dom.llm import FallbackClient, routed_client
 from dom.media import MediaDescriber
@@ -160,9 +160,7 @@ async def run(home: Path) -> bool:
         async with httpx.AsyncClient() as http, httpx.AsyncClient(trust_env=False) as studio_http:
             usage = UsageRecorder(store)
             client = chat_client(config, http, usage)
-            triage = config.models["triage"]
-            triage_key = config.secret(triage.api_key_env) if triage.api_key_env else None
-            jev = JevClient(http, triage_key, triage.model, triage.base_url, usage=usage) if triage_key else None
+            jev = decisions_client(config, http, usage)
             media = routed_client(config, "media", http, usage)
             stt_cfg = config.stt
             stt_key = config.secret(stt_cfg.api_key_env) if stt_cfg.configured and stt_cfg.api_key_env else None

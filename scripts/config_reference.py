@@ -11,11 +11,11 @@ from dom.config import AcpAgent, AssistantConfig, Config, DesktopConfig, Dispatc
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
-    "fallback": ("Optional", "Backup chat role, tried after the chat role's own providers."),
-    "chat_fallback": ("Optional", "Legacy name for the backup chat role."),
-    "triage": ("Built in", "Jev Decisions endpoint for triage (whether, when and how urgently to reply), the outbound leak check on replies and online plugin calls, the rescue of a chat reply written as plain prose, and the `dom doctor --online` probe."),
+    "fallback": ("Optional", "Legacy backup chat role, read as the last fallbacks of `[models.chat]` (its primary, then its own fallbacks). A dashboard save writes it there."),
+    "chat_fallback": ("Optional", "Older name for the legacy backup chat role, read only when `[models.fallback]` is absent."),
+    "triage": ("Built in", "Jev Decisions endpoint (and its fallbacks) for triage (whether, when and how urgently to reply), the outbound leak check on replies and online plugin calls, the rescue of a chat reply written as plain prose, and the `dom doctor --online` probe."),
     "media": ("Built in", "Attachment descriptions and transcriptions for media the chat model can't take as it is (and for the triage model, which reads text only), desktop screenshot descriptions and previews of the sticker images in your listed sticker sets."),
-    "drafting": ("Built in", "Skill and plugin drafts. Tried after the drafting role's own providers fail or lack their key: the chat route (chat, then fallback) is the last resort."),
+    "drafting": ("Built in", "Skill and plugin drafts. Tried after the drafting role's own providers fail or lack their key: the chat route (chat and its fallbacks) is the last resort."),
     "search": ("Optional", "Web search role with ordered provider fallback: `searxng` (self-hosted JSON API), `openrouter` (OpenRouter web plugin with ZDR), `deepseek` (DeepSeek Search API) and `tavily` (Tavily Search API). If `[models.search]` omits `base_url` with no other provider set, it uses the starter OpenRouter search settings."),
     "escalation": ("Optional", "The bigger model offered on an owner-DM task card after two model rounds and more than 60 seconds (Switch / Keep local, or Retry after a failed task). Only the owner DM uses it, and only after the owner taps. Without `[models.escalation]` it uses the drafting role's providers."),
     "embedding": ("Optional", "Meaning-search embeddings through an OpenAI-compatible `/embeddings` endpoint. Indexing runs in background batches; each fallback keeps its own vector index."),
@@ -67,11 +67,16 @@ def render() -> str:
         "Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud providers. "
         "A local OpenAI-compatible provider can use an HTTP URL such as `http://localhost:8000/v1`.",
         table(fields(ProviderEndpoint, "models.<name>.")),
-        "Chat, fallback, media, drafting, search, escalation and embedding can also list additional providers. Escalation is the exception to failing over: the card pins the first provider whose key is set and calls only that one. A subscription agent is the one case that goes on: if the pinned agent fails (refused, not installed, signed out, timed out), the task goes once to the next provider and Dom tells you in your DM (see [Subscription agents](acp-agents.md)).",
+        "Chat, media, drafting, search, escalation, embedding and triage can also list additional providers. Escalation is the exception to failing over: the card pins the first provider whose key is set and calls only that one. A subscription agent is the one case that goes on: if the pinned agent fails (refused, not installed, signed out, timed out), the task goes once to the next provider and Dom tells you in your DM (see [Subscription agents](acp-agents.md)).",
         table(fields(ModelEndpoint, "models.<name>.", exclude=ProviderEndpoint.model_fields.keys())),
         "Add a `[[models.<role>.fallbacks]]` table for each additional provider. It takes the same provider keys. "
-        "Chat tries its own fallbacks first, then the primary and fallbacks of `[models.fallback]`. "
-        "An existing `[models.chat_fallback]` is read as `[models.fallback]` unless the new table is already present.",
+        "Triage's fallbacks are other Decisions endpoints, asked when the one before is down, times out or refuses its key "
+        "(not after a bad request, which they would refuse too); their calls are recorded as fallback calls. "
+        "Each endpoint has 8 seconds to answer and the whole chain 11, after which Dom carries on as when triage is unavailable. "
+        "An endpoint that timed out, failed to connect or returned a 5xx is passed over for 60 seconds while a later one "
+        "can answer; the last one is always asked. "
+        "A legacy `[models.fallback]` (or `[models.chat_fallback]`) table is read as chat's last fallbacks, so the chain "
+        "is unchanged; the file keeps it until a dashboard save writes it into `[models.chat]`.",
         "The owner can save and test model roles and providers from **Settings** in the dashboard, including triage. "
         "A save keeps the previous file in "
         "`config.toml.bak`. The test sends a short synthetic prompt to the selected saved provider. "
@@ -229,7 +234,7 @@ def render() -> str:
         table(fields(PresenceConfig, "presence.")),
         "## Speech-to-text",
         table(fields(SttConfig, "stt.")),
-        "Editable and testable in **Settings → Models → Local speech-to-text**. The server must be on your own network (a Tailscale address counts).",
+        "Editable and testable in **Settings → Providers → Speech-to-text**. The server must be on your own network (a Tailscale address counts).",
         "## Workspace",
         table(fields(WorkspaceConfig, "workspace.")),
         "See [The shared workspace](desktop.md#the-shared-workspace) for what the folder is and who reaches it.",

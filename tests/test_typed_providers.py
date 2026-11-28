@@ -362,5 +362,5 @@ async def test_a_provider_save_refuses_a_chat_route_that_would_share_a_live_back
     async with _mock(app, lambda request: httpx.Response(200, json={"data": []})), browser() as client:
         added = await _post(client, "/save", name="Lab", kind="openai", base_url="https://lab.example.test/v1")
         assert added.status_code == 409, added.text  # the running voice backup still uses VOICE_KEY
-    assert app.config.providers("fallback")[0].api_key_env == "BACKUP_KEY"
+    assert app.config.providers("chat")[-1].api_key_env == "BACKUP_KEY"
     assert app.config.studio.voice_fallbacks[0].api_key_env == "VOICE_KEY"

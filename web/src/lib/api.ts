@@ -96,7 +96,7 @@ function fail(error: ApiError, quiet: boolean): never {
 }
 
 /** GET/POST /api/models and /api/models/test (dom/web/model_settings.py). */
-export type Role = "chat" | "fallback" | "media" | "drafting" | "search" | "escalation" | "embedding";
+export type Role = "chat" | "media" | "drafting" | "search" | "escalation" | "embedding";
 /** The routing roles plus the decision roles (triage), which have one endpoint and no effort. */
 export type SettingsRole = Role | "triage";
 export type SearchProviderId = "searxng" | "openrouter" | "deepseek" | "tavily" | "firecrawl";

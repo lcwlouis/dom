@@ -163,7 +163,7 @@ async def test_chain_uses_saved_order_and_records_serving_provider(make_app):
     assert usage_rows(app)[2][:3] == ("chat", "third", "third.example.test")
 
 
-@pytest.mark.parametrize("role", ["chat", "fallback", "media", "drafting"])
+@pytest.mark.parametrize("role", ["chat", "media", "drafting"])
 async def test_role_chain_checks_spend_before_advancing(role, make_app):
     from dom.config import Config
     from dom.llm import routed_client

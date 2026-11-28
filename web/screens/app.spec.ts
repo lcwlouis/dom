@@ -371,6 +371,36 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("turn log: a triage backup is its own marker, and Fallback stays the reply model's", async ({ page }) => {
+    const problems = await watch(page);
+    let backupOnly = true;
+    await page.route("**/api/system/turns*", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const turn = data.turns.find((row: { outcome: string }) => row.outcome === "Replied in 2 bubbles");
+      const call = turn.model_calls[0];
+      turn.fallback = !backupOnly;
+      turn.model_calls = [
+        { ...call, kind: "triage", model: "acme/decider", host: "decide.example.test", fallback: true },
+        { ...call, fallback: !backupOnly },
+      ];
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/system/turns");
+    await page.getByRole("button", { name: /^Replied in 2 bubbles/ }).click();
+    const details = page.locator("[data-turn-backups]");
+    await expect(details).toHaveText("Triage backup");
+    await expect(page.getByText("Fallback", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("list", { name: "Model calls" })).toContainText("acme/decider on decide.example.test, fallback");
+    // When chat itself fell back, the turn reads Fallback as well.
+    backupOnly = false;
+    await page.reload();
+    await page.getByRole("button", { name: /^Replied in 2 bubbles/ }).click();
+    await expect(page.getByText("Fallback", { exact: true })).toHaveCount(1);
+    await expect(details).toHaveText("Triage backup");
+    expect(problems).toEqual([]);
+  });
+
   test("turn log: with no rejected reaction there is no count and no chip", async ({ page }) => {
     await page.route("**/api/system/turns*", async (route) => {
       const response = await route.fetch();
@@ -829,6 +859,22 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("the SearXNG preset, which leaves the address to you, still names itself on the menu", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/system");
+    await page.getByRole("tab", { name: "Providers" }).click();
+    await page.getByRole("button", { name: "Add provider", exact: true }).first().click();
+    const picker = page.getByRole("combobox", { name: "Start from a preset" });
+    await expect(picker).toHaveText("Choose a provider");
+    await picker.click();
+    await page.getByRole("option", { name: /^SearXNG/ }).click();
+    await expect(picker).toHaveText("SearXNG");
+    await page.getByLabel("Base URL").fill("http://search.example.test:8080");
+    await expect(picker).toHaveText("SearXNG");  // its own address keeps the preset's name
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(problems).toEqual([]);
+  });
+
   test("DeepSeek preset recommends ZDR and suggests a model for a chat role", async ({ page }) => {
     const problems = await watch(page);
     await page.goto("/app/system");
@@ -843,7 +889,7 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: "Add provider", exact: true }).last().click();
     await expect(page.getByRole("status").filter({ hasText: "Provider saved." })).toBeVisible();
     await page.getByRole("tab", { name: "Models" }).click();
-    await page.getByRole("button", { name: "Edit Fallback" }).click();
+    await page.getByRole("button", { name: "Edit Chat" }).click();
     await page.getByRole("combobox", { name: "Provider", exact: true }).first().click();
     await page.getByRole("option", { name: "DeepSeek · OpenAI-compatible", exact: true }).click();
     await expect(page.getByLabel("Model ID").first()).toHaveValue("deepseek-flash");
@@ -917,9 +963,9 @@ test.describe("interactions under the CSP", () => {
     const stepsForm = page.locator("form").filter({ has: steps });
     await steps.fill("500");
     await expect(page.getByText("Enter a whole number from 10 to 100.")).toBeVisible();
-    await expect(stepsForm.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await expect(stepsForm.getByRole("button", { name: "Save step budget" })).toBeDisabled();
     await steps.fill("40");
-    await stepsForm.getByRole("button", { name: "Save", exact: true }).click();
+    await stepsForm.getByRole("button", { name: "Save step budget" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Desktop tasks now start with 40 steps." })).toBeVisible();
     await leaks.click();  // the next save uses the revision that one returned
     await expect(page.getByRole("status").filter({ hasText: "Check replies for leaks: on." })).toBeVisible();
@@ -1008,7 +1054,7 @@ test.describe("interactions under the CSP", () => {
     await expect(limits.getByText("The gap is at most 10080 minutes", { exact: false })).toBeVisible();
     await expect(save).toBeDisabled();
     await gap.fill("0");
-    await limits.getByRole("combobox", { name: "Photos: per day or per week" }).first().click();
+    await limits.getByRole("combobox", { name: "Photos · Your DM: per day or per week" }).first().click();
     await page.getByRole("option", { name: "per week" }).click();
     await save.click();
     await expect(page.getByRole("status").filter({ hasText: "Media limits saved." })).toBeVisible();
@@ -1016,7 +1062,7 @@ test.describe("interactions under the CSP", () => {
     await page.reload();
     await page.getByRole("tab", { name: "What Dom may do" }).click();
     await expect(gap).toHaveValue("0");
-    await expect(limits.getByRole("combobox", { name: "Photos: per day or per week" }).first()).toHaveText("per week");
+    await expect(limits.getByRole("combobox", { name: "Photos · Your DM: per day or per week" }).first()).toHaveText("per week");
 
     // Another save on the page moves the revision; the limits load again and still save after it. A half-typed
     // (empty) field survives that reload.
@@ -1027,12 +1073,44 @@ test.describe("interactions under the CSP", () => {
     await expect(gap).toHaveValue("");
     // Back as it was.
     await gap.fill("30");
-    await limits.getByRole("combobox", { name: "Photos: per day or per week" }).first().click();
+    await limits.getByRole("combobox", { name: "Photos · Your DM: per day or per week" }).first().click();
     await page.getByRole("option", { name: "per day" }).click();
     await save.click();
     await expect(page.getByRole("status").filter({ hasText: "Media limits saved." })).toBeVisible();
     await groups.click();
     await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: off." })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test("settings: the phone's column picker in Media limits is not an edit", async ({ page }) => {
+    const problems = await watch(page);
+    await page.setViewportSize(viewports.phone);
+    // After the first load, the limits come back with another daily total, as if another client saved them.
+    let loads = 0;
+    await page.route("**/api/studio/limits", async (route) => {
+      if (route.request().method() !== "GET" || loads++ === 0) return route.continue();
+      const response = await route.fetch();
+      const data = await response.json();
+      data.limits.daily = 99;
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/system");
+    await page.getByRole("tab", { name: "What Dom may do" }).click();
+    const limits = page.getByRole("region", { name: "Media limits" });
+    const daily = limits.getByRole("spinbutton", { name: "All chats" });
+    await expect(daily).not.toHaveValue("99");
+    await limits.getByRole("radiogroup", { name: "Limits for" }).getByText("Groups").click();
+    await expect(limits.locator('[data-row="voice"] td[data-scope="group"]')).toBeVisible();
+    await expect(limits.getByRole("button", { name: "Save media limits" })).toBeDisabled();
+    // Another save on the page moves the revision: with no edit, the limits load again and show the new total.
+    const groups = page.getByRole("switch", { name: "Private replies in groups" });
+    await groups.click();
+    await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: on." })).toBeVisible();
+    await expect(daily).toHaveValue("99");
+    await groups.click();
+    await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: off." })).toBeVisible();
+    // That second save loads the limits once more: let the rewritten answer finish before the page closes.
+    await page.unrouteAll({ behavior: "wait" });
     expect(problems).toEqual([]);
   });
 
@@ -1069,15 +1147,16 @@ test.describe("interactions under the CSP", () => {
 
     // Models: the picker searches the provider's list; a reasoning model offers its own effort levels.
     await page.getByRole("tab", { name: "Models" }).click();
-    await page.getByRole("button", { name: "Edit Fallback" }).click();
-    const model = page.getByLabel("Model ID").first();
+    // The backup that once was its own Fallback role is Chat's first fallback.
+    await page.getByRole("button", { name: "Edit Chat" }).click();
+    const model = page.getByLabel("Model ID").nth(1);
     await model.fill("large");
     const options = page.getByRole("listbox").getByRole("option");
     await expect(options).toHaveCount(1);
     await model.press("ArrowDown");
     await model.press("Enter");
     await expect(model).toHaveValue("example/chat-large");
-    await page.getByLabel("Reasoning effort").first().click();
+    await page.getByLabel("Reasoning effort").first().click(); // the home lab (first slot) takes none
     await expect(page.getByRole("option", { name: "Xhigh" })).toBeVisible();
     await page.getByRole("option", { name: "High", exact: true }).click();
     await expect(page.getByText("Higher effort takes longer and costs more.").first()).toBeVisible();
@@ -1085,9 +1164,13 @@ test.describe("interactions under the CSP", () => {
     await model.fill("example/not-listed");
     await expect(options).toHaveCount(0);
     await model.fill("example/chat-large");
-    await page.getByRole("button", { name: "Save fallback" }).click();
+    await page.getByRole("button", { name: "Save chat" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Saved." }).last()).toBeVisible();
     await expect(page.getByText("llm.example.org · high effort")).toBeVisible();
+    // A fallback's model and host sit on lines of their own; a host too long for the card ends in an ellipsis and its
+    // tooltip holds the whole of it.
+    const fallbackHost = page.getByRole("tabpanel", { name: "Models" }).locator('ol span[title="llm.example.org"]').first();
+    await expect(fallbackHost).toHaveCSS("text-overflow", "ellipsis");
 
     // Move up: the first fallback becomes the primary, without opening the editor.
     await page.getByRole("button", { name: "Move up Chat fallback 1, making it the primary" }).click();
@@ -1123,6 +1206,39 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("status").filter({ hasText: "Saved." }).last()).toBeVisible();
     await page.getByRole("button", { name: "Test Triage", exact: true }).click();
     await expect(page.getByText("Decided: yes")).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test("settings: speech-to-text is a provider card, the studio shows what is in use, triage takes a backup", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/system");
+    // Models: no separate Fallback job; the studio's local server sits above its cloud backups.
+    await expect(page.getByRole("button", { name: "Edit Fallback" })).toHaveCount(0);
+    const voice = page.getByRole("tabpanel", { name: "Models" }).locator("[data-slot=card]").filter({ hasText: "Speaks Dom's voice notes." });
+    await expect(voice.getByText("Local studio")).toBeVisible();
+    await expect(voice.locator("[data-studio-state]")).toHaveAttribute("data-studio-state", "off");
+    await expect(voice.getByText("If it fails")).toBeVisible();
+    // Triage offers Add fallback like any job.
+    await page.getByRole("button", { name: "Edit Triage" }).click();
+    await expect(page.getByRole("button", { name: "Add fallback" })).toBeEnabled();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+
+    // Providers: speech-to-text is a card with Edit and Test, edited in place like a provider.
+    await page.getByRole("tab", { name: "Providers" }).click();
+    const stt = page.getByRole("tabpanel", { name: "Providers" }).locator("[data-slot=card]").filter({ hasText: "Speech-to-text" }).first();
+    await expect(stt.getByText("http://speechbox:8000/v1 · example/whisper-turbo")).toBeVisible();
+    await stt.getByRole("button", { name: /^Edit speech-to-text/ }).click();
+    await expect(page.locator("#provider-add-wait")).toHaveText("Finish editing speech-to-text first.");
+    await page.getByLabel("Model ID").fill("example/whisper-large");
+    await page.getByRole("button", { name: "Save speech-to-text" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Speech-to-text saved." })).toBeVisible();
+    await expect(page.getByText("http://speechbox:8000/v1 · example/whisper-large")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add provider", exact: true })).toBeEnabled();
+    // Back as it was.
+    await page.getByRole("button", { name: /^Edit speech-to-text/ }).click();
+    await page.getByLabel("Model ID").fill("example/whisper-turbo");
+    await page.getByRole("button", { name: "Save speech-to-text" }).click();
+    await expect(page.getByText("http://speechbox:8000/v1 · example/whisper-turbo")).toBeVisible();
     expect(problems).toEqual([]);
   });
 

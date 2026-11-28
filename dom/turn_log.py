@@ -305,7 +305,8 @@ def model_call(
     trace.calls += 1
     if kind in MODEL_KINDS or (not trace.model and kind == "triage"):
         trace.model = model
-    trace.fallback |= fallback
+    if kind in MODEL_KINDS:  # the turn's Fallback flag means the reply's model fell back; other backups show per call
+        trace.fallback |= fallback
     if kind in ("triage", "guard"):
         trace.steps.append(kind)
 

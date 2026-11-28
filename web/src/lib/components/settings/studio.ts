@@ -1,18 +1,24 @@
 import type { StudioChain, StudioProvider } from "$lib/api";
 
 /** The studio's cloud backup chains (dom/config.py CHAIN_PROVIDERS) and the providers each one takes. */
-export const CHAIN_INFO: Record<StudioChain, { label: string; noun: string; summary: string; providers: StudioProvider[] }> = {
+/** `job` is what the chain makes, `permission` the switch under What Dom may do that lets Dom send it. */
+export const CHAIN_INFO: Record<StudioChain, {
+  label: string; noun: string; summary: string; job: string; permission: string; providers: StudioProvider[];
+}> = {
   voice: {
     label: "Voice notes", noun: "speech", summary: "Tried in order when the local studio can't voice a note.",
+    job: "Speaks Dom's voice notes.", permission: "studio_voice",
     providers: ["openrouter_tts", "gemini_tts"],
   },
   image: {
     label: "Photos", noun: "image", summary: "Tried in order when the local studio can't make a photo.",
+    job: "Makes the photos Dom sends.", permission: "studio_images",
     providers: ["openrouter_image"],
   },
   video: {
     label: "Video notes", noun: "video",
     summary: "Tried in order when the local studio can't make a round video note, everyday or special.",
+    job: "Makes round video notes, everyday and special.", permission: "studio_video",
     providers: ["openrouter_video"],
   },
 };
