@@ -39,7 +39,7 @@ host = "studio-mac"        # the name in ~/.ssh/config
 command = "/opt/homebrew/bin/claude-agent-acp"  # use a full path: ssh gives the command a minimal PATH
 ```
 
-Dom runs `ssh -- <host> '<command>'` and speaks ACP over it. The command runs in a fresh empty directory under `/tmp` on that machine, removed when the call ends. Codex there runs under its own `CODEX_HOME` (`~/.dom-acp/codex-home` on that machine, mode 700, with an empty `config.toml` rewritten at every start), never the remote user's `~/.codex`. The key must be a key file (`~/.ssh/`): your ssh agent is not passed on. Secrets are never sent to a host (`auth_env` is refused with `host`): sign in on that machine. Without `host`, the agent runs on the machine Dom runs on; the Pi can run Claude from its arm64 build.
+Dom runs `ssh -- <host> '<command>'` and speaks ACP over it. The command runs in a fresh empty directory under `/tmp` on that machine, removed when the call ends. Codex there runs under its own `CODEX_HOME` (`~/.dom-acp/codex-home` on that machine, mode 700, with an empty `config.toml` rewritten at every start), never the remote user's `~/.codex`. The key must be a key file (`~/.ssh/`): your ssh agent is not passed on. Secrets are never sent to a host (`auth_env` is refused with `host`): sign in on that machine. For Codex that sign-in is `CODEX_HOME=~/.dom-acp/codex-home codex login --device-auth`, run on that machine (a device code you enter in any browser, so no browser is needed there), because the dedicated home starts without any login. Without `host`, the agent runs on the machine Dom runs on; the Pi can run Claude from its arm64 build.
 
 ### Codex cannot be switched on yet
 

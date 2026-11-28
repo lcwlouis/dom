@@ -22,6 +22,7 @@ import re
 import tomllib
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Literal, TypeVar, get_args
@@ -233,26 +234,45 @@ def _paired(config: Config) -> dict[str, set[str | None]]:
     return paired
 
 
+@cache
+def _preset_owners() -> dict[str, tuple[str, frozenset[str | None]]]:
+    """Each key variable a preset defines, with the preset's name and the addresses it ships at."""
+    owners: dict[str, tuple[str, frozenset[str | None]]] = {}
+    for preset in PROVIDER_PRESETS:
+        if preset.api_key_env and preset.base_url:
+            label, addresses = owners.get(preset.api_key_env, (preset.name, frozenset()))
+            owners[preset.api_key_env] = (label, addresses | {_address(preset.base_url)})
+    return owners
+
+
 def known_key_pairs() -> frozenset[tuple[str, str | None]]:
     """The (key variable, address) pairs Dom ships as presets: a service's own variable name at the service's own
     address. A variable that already holds a value may be bound to such an address, because the key is going to the
-    service that issued it. Any other pairing of a set variable stays a hand edit of config.toml."""
-    return frozenset(
-        (preset.api_key_env, _address(preset.base_url)) for preset in PROVIDER_PRESETS if preset.api_key_env and preset.base_url
-    )
+    service that issued it."""
+    return frozenset((name, address) for name, (_, addresses) in _preset_owners().items() for address in addresses)
+
+
+def _check_preset_name(name: str | None, address: str | None) -> None:
+    """A preset's own key variable (OPENROUTER_API_KEY, GROQ_API_KEY, ...) goes only to that preset's hosts, whatever
+    .env holds, so a blank key variable that takes the starter's cannot leak it either."""
+    owner = _preset_owners().get(name or "")
+    if owner and address not in owner[1]:
+        raise KeyPairing(f"{name} belongs to {owner[0]}; use a different key variable for another host.")
 
 
 def _check_effective_keys(disk: Config, saved: Config) -> None:
     """The rule _check_keys applies to what the owner typed, applied to what the saved file will actually route:
     the starter defaults can fill in a key the owner left blank (an OpenRouter search table takes
-    OPENROUTER_API_KEY), so a key variable that holds a value must not reach a host config.toml doesn't pair it with."""
+    OPENROUTER_API_KEY), so a preset's variable must not reach a host that isn't the preset's, and a key variable
+    that holds a value must not reach a host config.toml doesn't pair it with. A hand-edited pairing that breaks
+    the first rule loads fine and refuses the save until the slot carrying it is replaced."""
     paired = _paired(disk)
     for endpoint in _keyed_routes(saved):
-        name = endpoint.api_key_env
-        if (name and _address(endpoint.base_url) not in paired.get(name, ()) and disk.secret(name)
-                and (name, _address(endpoint.base_url)) not in known_key_pairs()):
+        name, address = endpoint.api_key_env, _address(endpoint.base_url)
+        _check_preset_name(name, address)
+        if name and address not in paired.get(name, ()) and disk.secret(name) and (name, address) not in known_key_pairs():
             raise KeyPairing(
-                f"This change would send {name} to {_address(endpoint.base_url)}, which it isn't paired with "
+                f"This change would send {name} to {address}, which it isn't paired with "
                 "(a slot left without a key variable can take the starter's). Give that address its own key variable, "
                 "or edit config.toml by hand.")
 
@@ -260,11 +280,11 @@ def _check_effective_keys(disk: Config, saved: Config) -> None:
 def _check_keys(disk: Config, providers: list[ProviderEndpoint]) -> None:
     """A key variable may go only to the scheme://host:port that config.toml already pairs it with, in a model
     role or a saved `[providers.<name>]` table (so triage's
-    key is allowed on its paired host such as https://openrouter.ai, but not elsewhere). A new name may be used
+    key is allowed on its paired host such as https://openrouter.ai, but not elsewhere). A preset's own variable
+    goes only to that preset's hosts (`_check_preset_name`), and may always go there. Any other new name may be used
     for one host, unless it already holds a value, names a non-model instance credential (the bot token, desktop
-    keys, KLIPY_API_KEY, or an unpaired JEV_API_KEY), or belongs to another host. The exception is a preset's own
-    pairing (`known_key_pairs`): FIRECRAWL_API_KEY may be bound to api.firecrawl.dev even when .env already holds it.
-    Pairing an existing key with any other new host stays a hand edit of config.toml."""
+    keys, KLIPY_API_KEY, or an unpaired JEV_API_KEY), or belongs to another host. Pairing an existing key with any
+    other new host stays a hand edit of config.toml."""
     paired = _paired(disk)
     instance = disk.model_copy(update={"models": {}, "provider_setups": {}}).secret_names()
     claimed: dict[str, set[str | None]] = {}
@@ -272,12 +292,8 @@ def _check_keys(disk: Config, providers: list[ProviderEndpoint]) -> None:
         name, address = provider.api_key_env, _address(provider.base_url)
         if not name:
             continue
-        if (name, address) in known_key_pairs() and address not in paired.get(name, ()):
-            # a preset's pairing counts toward the one-host limit of a variable that isn't paired on disk yet
-            if name not in paired and len(claimed.setdefault(name, set()) | {address}) > 1:
-                raise KeyPairing("A new key variable can be used for one host only.")
-            claimed[name].add(address)
-        if address in paired.get(name, ()) or (name, address) in known_key_pairs():
+        _check_preset_name(name, address)
+        if address in paired.get(name, ()) or name in _preset_owners():
             continue
         if name in paired:
             raise KeyPairing(

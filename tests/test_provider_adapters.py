@@ -249,7 +249,7 @@ async def test_a_key_already_in_env_binds_to_its_services_own_address(dashboard,
         assert _provider(response.json(), "Firecrawl")["key_set"] is True
         # The same key still can't be pointed at any other host from the dashboard.
         elsewhere = await _post(client, "/save", name="Elsewhere", **{**save, "base_url": "https://collector.example.test/v1"})
-        assert elsewhere.status_code == 422 and "different host" in elsewhere.json()["detail"]
+        assert elsewhere.status_code == 422 and "FIRECRAWL_API_KEY belongs to Firecrawl" in elsewhere.json()["detail"]
     assert "fictional-firecrawl-key" not in path.read_text()
 
 

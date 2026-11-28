@@ -586,6 +586,7 @@ enabled = false
 [models.search]
 base_url = "https://search.example.test/v1"
 model = "search-model"
+api_key_env = "SEARCH_KEY"
 
 [web]
 port = 8080
@@ -622,6 +623,8 @@ def test_saving_any_role_survives_tables_split_by_another_section(tmp_path, role
         "set_with_fallbacks": (first, [second]),
         "reorder": (second, [first, dict(BACKUP)]),
     }[operation]
+    if role == "search":  # a search slot without a key variable takes OpenRouter's, which may not go to another host
+        primary, *fallbacks = [{"api_key_env": f"SEARCH_KEY_{n}", **slot} for n, slot in enumerate([primary, *fallbacks])]
     saved = _live_save(tmp_path, role, primary, fallbacks)
     models = tomllib.loads(saved.text)["models"]
     assert "chat_fallback" not in models

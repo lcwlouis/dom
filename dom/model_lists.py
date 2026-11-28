@@ -51,7 +51,7 @@ class ModelList:
 def cache_key(base_url: str, api_key_env: str | None, type_: str = "chat") -> str:
     identity = f"{base_url}\n{api_key_env or ''}" + ("" if type_ == "chat" else f"\n{type_}")
     digest = hashlib.sha256(identity.encode()).hexdigest()
-    return f"model-list:v4:{digest}"  # v4: levels only where the provider says the model reasons; Anthropic capabilities
+    return f"model-list:v5:{digest}"  # v5: lists cached before models an adapter does not serve were filtered are dropped
 
 
 def secret_values(config: Config) -> frozenset[str]:
