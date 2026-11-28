@@ -822,16 +822,26 @@ async def soul_chat(app: App, turns: list[tuple[str, str]]) -> tuple[str, dict |
     return reply, edit, proposal_id
 
 
-async def run_memory_import(app: App, service: str, filename: str | None, raw: bytes) -> tuple[str, int]:
+def _import_text(filename: str | None, raw: bytes) -> str:
+    memory_import.validate_document_meta(filename, len(raw))
+    return memory_import.decode_document(raw)
+
+
+async def preview_memory_import(app: App, filename: str | None, raw: bytes) -> memory_import.ParsedFacts:
+    """What the dashboard's /import would file for this document, under the same document limits, filing nothing.
+    Raises ValueError with a sentence for the owner."""
+    return await app.memory_import.preview(_import_text(filename, raw))
+
+
+async def run_memory_import(app: App, service: str, filename: str | None, raw: bytes) -> tuple[str, memory_import.ParsedFacts]:
     """The dashboard's /import: the same MemoryImport.run and the same document limits as Telegram.
-    Returns the summary line and the number of facts filed. Raises ValueError with a sentence for the owner."""
+    Returns the summary line and what was filed and skipped. Raises ValueError with a sentence for the owner."""
     if service not in memory_import.SERVICES:
         raise ValueError("Choose ChatGPT, Claude, Muse or another assistant.")
-    memory_import.validate_document_meta(filename, len(raw))
-    parsed = await app.memory_import.run(service, memory_import.decode_document(raw))
+    parsed = await app.memory_import.run(service, _import_text(filename, raw))
     message = memory_import.summary(service, parsed)
     await owner.record_event(app, message)
-    return message, len(parsed.facts)
+    return message, parsed
 
 
 

@@ -978,3 +978,17 @@ async def test_approve_all_validates_its_input(make_app, browser):
 async def test_waiting_page_names_the_kinds_approve_all_accepts(make_app, browser):
     async with browser(make_app()) as client:
         assert (await client.get("/api/waiting")).json()["approve_all_kinds"] == ["memory_edit", "memory_fact"]
+
+
+async def test_waiting_cards_name_the_note_so_the_page_groups_edits_and_facts_to_one_note(make_app, browser):
+    app = make_app()
+    _enable_self_edit(app)
+    put(app.home, "private/NOTES.md", NOTES)
+    edits = [await _propose_replace(app, f"Pat {word}", f"Patricia {word}") for word in ("likes", "runs")]
+    fact = await app.proposals.create("memory_fact", "Likes tea", {"file": "NOTES.md", "text": "Likes tea"}, "example")
+    async with browser(app) as client:
+        data = (await client.get("/api/waiting")).json()
+    files = {card["id"]: card.get("file") for card in data["cards"]}
+    # A fact names its note by key (NOTES.md); the card names it by path, as the edits do.
+    assert files == {edits[0]: "private/NOTES.md", edits[1]: "private/NOTES.md", fact: "private/NOTES.md"}
+    assert data["approve_all_kinds"] == ["memory_edit", "memory_fact"]

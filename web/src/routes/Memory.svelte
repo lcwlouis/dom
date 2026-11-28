@@ -7,7 +7,6 @@
   import Pin from "@lucide/svelte/icons/pin";
   import Trash from "@lucide/svelte/icons/trash-2";
   import UserRound from "@lucide/svelte/icons/user-round";
-  import Copy from "@lucide/svelte/icons/copy";
   import Download from "@lucide/svelte/icons/download";
   import FileText from "@lucide/svelte/icons/file-text";
   import Lock from "@lucide/svelte/icons/lock";
@@ -17,14 +16,24 @@
   import PenLine from "@lucide/svelte/icons/pen-line";
   import Upload from "@lucide/svelte/icons/upload";
   import X from "@lucide/svelte/icons/x";
+  import Hourglass from "@lucide/svelte/icons/hourglass";
+  import NotebookPen from "@lucide/svelte/icons/notebook-pen";
   import { onMount, tick } from "svelte";
-  import { getJSON, send, ApiError, type CoreMemories, type CoreMemory, type MemoryFile, type MemoryIndex, type MemoryWaiting } from "$lib/api";
+  import { getJSON, send, ApiError, type ApproveAllResult, type CoreMemories, type CoreMemory, type MemoryFile, type MemoryIndex, type MemoryWaiting } from "$lib/api";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import PinnedWorkspace, { pinScroll } from "$lib/components/kit/PinnedWorkspace.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
-  import * as Sheet from "$lib/components/ui/sheet";
   import { setMemoryTags, stripTags } from "$lib/memory-tags";
   import DiffLines from "$lib/components/memory/DiffLines.svelte";
+  import ImportSheet from "$lib/components/memory/ImportSheet.svelte";
+  import ScrollRegion from "$lib/components/kit/ScrollRegion.svelte";
+  import ApproveResults from "$lib/components/waiting/ApproveResults.svelte";
+  import EditGroup from "$lib/components/waiting/EditGroup.svelte";
+  import ImportReview from "$lib/components/waiting/ImportReview.svelte";
+  import ReviewItem from "$lib/components/waiting/ReviewItem.svelte";
+  import { groupByNote, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
+  import { LINKED, reveal as revealItem } from "$lib/deep-link";
+  import { shell } from "$lib/shell.svelte";
   import SoulChat, { type SoulFile, type SoulTurn } from "$lib/components/memory/SoulChat.svelte";
   import { navigate } from "$lib/router.svelte";
   import Markdown from "$lib/components/markdown/Markdown.svelte";
@@ -36,10 +45,7 @@
   import { Badge } from "$lib/components/ui/badge";
   import { Button, buttonVariants } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
-  import { Checkbox } from "$lib/components/ui/checkbox";
-  import { Input } from "$lib/components/ui/input";
   import { Label } from "$lib/components/ui/label";
-  import * as Select from "$lib/components/ui/select";
   import type { Destination, Tab } from "$lib/nav";
   import { cn } from "$lib/utils";
   import { toast } from "$lib/toast.svelte";
@@ -49,7 +55,6 @@
   const SOUL = "SOUL.md";
   const CORE = "core"; // the Core memories view, opened like a file
   const FIRST = "memory/MEMORY.md";
-  const MAX_DOCUMENT_BYTES = 1024 * 1024;
   const field =
     "w-full rounded-[0.65rem] border border-input bg-canvas/50 px-3 py-2.5 text-sm outline-none transition-colors placeholder:text-muted-foreground hover:border-muted-foreground/60 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
@@ -100,7 +105,7 @@
   onMount(load);
 
   function waiting(result: MemoryWaiting) {
-    if (index) index = { ...index, imports: result.imports, edits: result.edits };
+    if (index) index = { ...index, imports: result.imports, edits: result.edits, organizing: result.organizing };
   }
 
   // The open file's pane. On a phone the list hides once a file opens, so the pane is brought to the top of the view
@@ -263,10 +268,10 @@
     }
   }
 
-  // Waiting for you: imports and edits to review.
+  // Waiting for you: imports and edits to review, the Waiting page's way (one column, edits to one note grouped).
   let deciding = $state(false);
-  let picked = $state<Record<number, boolean>>({}); // fact id -> unchecked; facts start checked
-  let rejecting = $state<number | null>(null); // an import card waiting on its reject-all confirm
+  let results = $state<Outcome[] | null>(null); // what Approve all did to a group, until dismissed
+  let pending = $state<Record<number, string>>({});
 
   async function decide<T extends MemoryWaiting & { message: string }>(path: string, body: object) {
     if (deciding) return;
@@ -275,6 +280,7 @@
       const result = await send<T>(path, body);
       waiting(result);
       toast.show("ok", result.message);
+      shell.refresh(); // the sidebar's Waiting for you count
     } catch {
       // the toast says why
     } finally {
@@ -282,57 +288,38 @@
     }
   }
 
-  const chosen = (card: MemoryWaiting["imports"][number]) => card.facts.filter((fact) => picked[fact.id] !== false).map((fact) => fact.id);
-
-  // Import: a .txt or .md export, sent as base64 so the server applies the same document checks as Telegram.
-  let service = $state("chatgpt");
-  let exportFile = $state<File | null>(null);
-  let importing = $state(false);
-  let importError = $state("");
-  let importResult = $state("");
-
-  async function base64(blob: Blob): Promise<string> {
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    let binary = "";
-    for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-    return btoa(binary);
-  }
-
-  async function runImport() {
-    if (!exportFile || importing) return;
-    importError = "";
-    importResult = "";
-    if (exportFile.size > MAX_DOCUMENT_BYTES) {
-      importError = "Import documents must be 1 MB or smaller.";
-      return;
-    }
-    importing = true;
+  /** A group's Approve all, through the Waiting page's API; the page's own lists are read again after it. */
+  async function approveAll(ids: number[]) {
+    if (deciding) return;
+    deciding = true;
+    const titles = new Map(edits.map((edit) => [edit.id, edit.title]));
     try {
-      const result = await send<{ message: string } & MemoryWaiting>(
-        "/api/memory/import",
-        { service, filename: exportFile.name, data: await base64(exportFile) },
-        { quiet: true },
-      );
-      importResult = result.message;
-      waiting(result);
-      exportFile = null;
-    } catch (error) {
-      importError = error instanceof ApiError ? error.message : "Couldn't read that file.";
-    } finally {
-      importing = false;
-    }
-  }
-
-  async function copyPrompt() {
-    try {
-      await navigator.clipboard.writeText(index?.export_prompt ?? "");
-      toast.show("ok", "Prompt copied.");
+      const answer = await send<ApproveAllResult & { ok: boolean; message: string }>("/api/waiting/approve-all", { ids });
+      toast.show(answer.ok ? "ok" : "error", answer.message);
+      results = outcomes(answer, titles);
+      pending = problems(answer);
+      waiting(await getJSON<MemoryIndex>("/api/memory"));
+      shell.refresh();
     } catch {
-      toast.show("error", "Couldn't copy. Open “Show the prompt” and copy it from there.");
+      // the toast says why
+    } finally {
+      deciding = false;
     }
   }
 
-  const serviceLabel = (id: string) => index?.services.find((item) => item.id === id)?.label ?? id;
+  const grouped = $derived(groupByNote(edits, (edit) => edit.kind === "memory_edit"));
+
+  /** After an import: close the sheet and bring the newest import's review into view. */
+  let revealed = $state<number | null>(null); // the import "Review them" brought into view, outlined
+  function reviewImport() {
+    importOpen = false;
+    const newest = index?.imports.reduce((last, card) => (card.id > last ? card.id : last), 0);
+    if (newest) {
+      revealed = newest;
+      revealItem(`memory-import-${newest}`);
+    }
+  }
+
   const count = (n: number) => n.toLocaleString("en-US");
 </script>
 
@@ -371,64 +358,62 @@
   </div>
 {:else}
   {@const memory = index}
-  {#if memory.imports.length || edits.length}
-    <section aria-labelledby="waiting-title" class="mb-6">
-      <h2 id="waiting-title" class="kicker mb-3">Waiting for you</h2>
-      <div class="grid gap-4 lg:grid-cols-2">
-        {#each edits as edit (edit.id)}
-          <Card.Root>
-            <Card.Header>
-              <Card.Title class="text-base">{edit.label}</Card.Title>
-              <Card.Description class="break-words">{edit.title}</Card.Description>
-            </Card.Header>
-            <Card.Content class="grid gap-4">
-              <DiffLines lines={edit.diff} language="markdown" />
-              <div class="flex flex-wrap gap-2">
-                <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: edit.id, decision: "approve" })}>Approve</Button>
-                <Button variant="outline" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: edit.id, decision: "reject" })}>Reject</Button>
-              </div>
-            </Card.Content>
-          </Card.Root>
-        {/each}
-        {#each memory.imports as card (card.id)}
-          {@const ids = chosen(card)}
-          <Card.Root>
-            <Card.Header>
-              <Card.Title class="text-base">
-                {count(card.facts.length)} {card.facts.length === 1 ? "memory" : "memories"} imported from {card.service}
-              </Card.Title>
-              <Card.Description>Tick the ones to keep. Dom will organize them into your notes during his downtime.</Card.Description>
-            </Card.Header>
-            <Card.Content class="grid gap-4">
-              <ul class="grid max-h-64 gap-2 overflow-y-auto">
-                {#each card.facts as fact (fact.id)}
-                  <li class="flex items-start gap-2.5">
-                    <Checkbox
-                      id={`fact-${fact.id}`}
-                      class="mt-0.5"
-                      checked={picked[fact.id] !== false}
-                      onCheckedChange={(value) => (picked[fact.id] = value)}
-                    />
-                    <Label for={`fact-${fact.id}`} class="items-start text-sm leading-snug font-normal break-words">{fact.text}</Label>
-                  </li>
-                {/each}
-              </ul>
-              <div class="flex flex-wrap gap-2">
-                <Button
-                  disabled={deciding || ids.length === 0}
-                  onclick={() => decide("/api/memory/import-review", { id: card.id, decision: "selected", selected: ids })}
+  {#if memory.imports.length || edits.length || memory.organizing || results}
+    <section aria-labelledby="waiting-title" class="mb-6 grid max-w-4xl gap-4">
+      <h2 id="waiting-title" class="kicker">Waiting for you</h2>
+      {#if results}<ApproveResults outcomes={results} ondismiss={() => ((results = null), (pending = {}))} />{/if}
+      {#if memory.organizing}
+        <p role="status" class="flex items-start gap-2.5 rounded-xl border bg-surface px-4 py-3 text-sm">
+          <Hourglass class="mt-0.5 size-4 shrink-0 text-status-waiting" aria-hidden="true" />
+          <span>
+            {count(memory.organizing)} approved {memory.organizing === 1 ? "fact waits" : "facts wait"} to be organized into your notes.
+            <span class="text-muted-foreground">Dom does it while he's offline or asleep.</span>
+          </span>
+        </p>
+      {/if}
+      {#if memory.imports.length || edits.length}
+        <ul class="grid gap-4" aria-labelledby="waiting-title">
+          {#each grouped as entry (entry.group ? `note:${entry.file}` : entry.item.id)}
+            <li>
+              {#if entry.group}
+                <EditGroup
+                  file={entry.file}
+                  items={entry.items}
+                  busy={deciding}
+                  problems={pending}
+                  ondecide={(id, approve) => decide("/api/memory/proposal", { id, decision: approve ? "approve" : "reject" })}
+                  onapproveall={approveAll}
+                />
+              {:else}
+                {@const edit = entry.item}
+                <ReviewItem
+                  kind={edit.kind === "soul_edit" ? "Soul edit" : "Memory edit"}
+                  title={edit.title}
+                  icon={edit.kind === "soul_edit" ? Sparkles : NotebookPen}
+                  id={edit.id}
+                  problem={pending[edit.id]}
                 >
-                  Approve selected
-                </Button>
-                <Button variant="secondary" disabled={deciding} onclick={() => decide("/api/memory/import-review", { id: card.id, decision: "all" })}>
-                  Approve all
-                </Button>
-                <Button variant="destructive" disabled={deciding} onclick={() => (rejecting = card.id)}>Reject all</Button>
-              </div>
-            </Card.Content>
-          </Card.Root>
-        {/each}
-      </div>
+                  {#if edit.label !== "Memory edit" && edit.label !== "Soul edit"}<p class="text-meta text-muted-foreground">{edit.label}</p>{/if}
+                  <ScrollRegion label={`Changes in #${edit.id}`}><DiffLines lines={edit.diff} language="markdown" /></ScrollRegion>
+                  {#snippet actions()}
+                    <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: edit.id, decision: "approve" })}>Approve</Button>
+                    <Button variant="destructive" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: edit.id, decision: "reject" })}>Reject</Button>
+                  {/snippet}
+                </ReviewItem>
+              {/if}
+            </li>
+          {/each}
+          {#each memory.imports as card (card.id)}
+            <li id={`memory-import-${card.id}`} tabindex="-1" class={revealed === card.id ? LINKED : "rounded-xl outline-none"}>
+              <ImportReview
+                {card}
+                busy={deciding}
+                ondecide={(decision, selected) => decide("/api/memory/import-review", { id: card.id, decision, selected })}
+              />
+            </li>
+          {/each}
+        </ul>
+      {/if}
     </section>
   {/if}
 
@@ -691,56 +676,15 @@
   {/if}
   </PinnedWorkspace>
 
-  <!-- Import: a .txt or .md export from another assistant; its facts wait above for review. -->
-  <Sheet.Root bind:open={importOpen}>
-    <Sheet.Content class="w-[min(30rem,100vw)] overflow-y-auto bg-overlay" onswipe={() => (importOpen = false)}>
-      <div class="sticky top-0 z-10 flex items-center gap-2 border-b bg-overlay px-4 py-3">
-        <Sheet.Title class="min-w-0 flex-1 text-title font-semibold">Import memories</Sheet.Title>
-        <Sheet.Close>
-          {#snippet child({ props })}<IconButton {...props} label="Close import" icon={X} />{/snippet}
-        </Sheet.Close>
-      </div>
-      <Sheet.Description class="px-4 pt-3 text-body text-muted-foreground">Bring in what another assistant knows about you. Its facts wait on this page for your review.</Sheet.Description>
-      <div class="grid gap-5 px-4 py-4">
-        <div class="grid gap-2">
-          <p class="text-sm">Paste this prompt into ChatGPT, Claude, Muse or any other assistant, and save its answer as a .txt or .md file.</p>
-          <div class="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" onclick={copyPrompt}><Copy aria-hidden="true" /> Copy prompt</Button>
-          </div>
-          <details class="rounded-lg border bg-canvas/50 px-3 py-2 text-sm">
-            <summary class="cursor-pointer font-medium">Show the prompt</summary>
-            <pre class="mt-2 max-h-64 overflow-auto font-mono text-[0.8rem] leading-relaxed break-words whitespace-pre-wrap">{memory.export_prompt}</pre>
-          </details>
-        </div>
-        <p class="text-sm">Then upload that file here.</p>
-        <form class="grid gap-4" onsubmit={(event) => (event.preventDefault(), runImport())}>
-          <div class="grid gap-1.5">
-            <Label id="import-service-label">Service</Label>
-            <Select.Root type="single" bind:value={service}>
-              <Select.Trigger class="h-9 w-full" aria-labelledby="import-service-label">{serviceLabel(service)}</Select.Trigger>
-              <Select.Content>
-                {#each memory.services as item (item.id)}
-                  <Select.Item value={item.id} label={item.label} />
-                {/each}
-              </Select.Content>
-            </Select.Root>
-          </div>
-          <div class="grid gap-1.5">
-            <Label for="import-file">Export file (.txt or .md)</Label>
-            <Input
-              id="import-file"
-              type="file"
-              accept=".txt,.md,text/plain,text/markdown"
-              onchange={(event) => (exportFile = event.currentTarget.files?.[0] ?? null)}
-            />
-          </div>
-          <Button type="submit" class="w-fit" disabled={!exportFile || importing}><Upload aria-hidden="true" /> {importing ? "Importing…" : "Import"}</Button>
-        </form>
-        {#if importError}<p role="alert" class="text-sm text-coral">{importError}</p>{/if}
-        {#if importResult}<p role="status" class="text-sm text-muted-foreground">{importResult}</p>{/if}
-      </div>
-    </Sheet.Content>
-  </Sheet.Root>
+  <!-- Import: another assistant's answer, checked before it is filed; its facts wait above for review. -->
+  <ImportSheet
+    bind:open={importOpen}
+    services={memory.services}
+    exportPrompt={memory.export_prompt}
+    limits={memory.import_limits}
+    onimported={(result) => (waiting(result), shell.refresh())}
+    onreview={reviewImport}
+  />
 {/if}
 
 <AlertDialog.Root open={leaving !== null} onOpenChange={(value) => !value && (leaving = null)}>
@@ -752,24 +696,6 @@
     <AlertDialog.Footer>
       <AlertDialog.Cancel variant="outline">Keep editing</AlertDialog.Cancel>
       <AlertDialog.Action variant="destructive-solid" onclick={() => { const go = leaving; leaving = null; go?.(); }}>Discard changes</AlertDialog.Action>
-    </AlertDialog.Footer>
-  </AlertDialog.Content>
-</AlertDialog.Root>
-
-<AlertDialog.Root open={rejecting !== null} onOpenChange={(value) => !value && (rejecting = null)}>
-  <AlertDialog.Content>
-    <AlertDialog.Header>
-      <AlertDialog.Title>Reject this whole import?</AlertDialog.Title>
-      <AlertDialog.Description>Dom drops every fact still waiting in it. You can import the file again later.</AlertDialog.Description>
-    </AlertDialog.Header>
-    <AlertDialog.Footer>
-      <AlertDialog.Cancel variant="outline">Keep them</AlertDialog.Cancel>
-      <AlertDialog.Action
-        variant="destructive-solid"
-        onclick={() => { const id = rejecting; rejecting = null; id !== null && decide("/api/memory/import-review", { id, decision: "reject" }); }}
-      >
-        Reject all
-      </AlertDialog.Action>
     </AlertDialog.Footer>
   </AlertDialog.Content>
 </AlertDialog.Root>

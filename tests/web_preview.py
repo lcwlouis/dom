@@ -421,6 +421,9 @@ async def seed(app: handlers.App) -> None:
         "memory_edit", "", {"file": "memory/MEMORY.md", "op": "add", "text": "- Check weekend times too.", "reason": "The next trip is on Saturday."},
         "chat", notify=False,
     )
+    # Two more edits to the same note, so Waiting for you shows them as one group with its own Approve all.
+    for text, reason in (("- Harbour trains run every 20 minutes.", "River checked the timetable."), ("- Bring snacks for the long ride.", "The crew asked for it.")):
+        await app.proposals.create("memory_edit", "", {"file": "memory/MEMORY.md", "op": "add", "text": text, "reason": reason}, "chat", notify=False)
     await app.proposals.create(
         "soul_edit", "Mention that Dom enjoys board games", {"old": "Dom likes quiet evenings.", "new": "Dom likes quiet evenings and board games."},
         "reflection",

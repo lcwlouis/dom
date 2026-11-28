@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from dom.plugins.manifest import NETWORK_NOTICE
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
-from dom.proposals import APPROVE_ALL_KINDS, soul_edit_lines
+from dom.proposals import APPROVE_ALL_KINDS, MEMORY_FILES, soul_edit_lines
 from dom.telegram import owner
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, _proposals, decide_import_batch, owner_app
@@ -99,9 +99,12 @@ def _card(row: dict) -> dict:
     elif kind == "cross_chat":
         card |= {"text": body["text"], "reason": body["reason"], "leak_score": body.get("leak_score")}
     elif kind == "memory_edit":
-        card["diff"] = row.get("changes", [])
+        card |= {"file": body["file"], "diff": row.get("changes", [])}
     else:
         card["text"] = f"{body.get('file', '')}: {body.get('text', '')}"
+        if kind == "memory_fact":
+            # The note's path, as a memory edit names it, so the page groups edits and facts to one note together.
+            card["file"] = MEMORY_FILES.get(body.get("file", ""), body.get("file", ""))
     return card
 
 

@@ -76,14 +76,24 @@ class ParsedFacts:
     facts: list[str]
     too_long: int = 0  # bullets over MAX_FACT_LENGTH
     duplicates: int = 0  # bullets already pending, already in a memory file or repeated in the export
+    ignored: int = 0  # non-blank lines that are not a "- fact" bullet (a heading, prose, an empty bullet)
+    over_limit: int = 0  # new facts past MAX_FACTS, left for another import
+
+    def counts(self) -> dict[str, int]:
+        """What an import (or its preview) skipped, by reason, for the dashboard."""
+        return {"duplicates": self.duplicates, "too_long": self.too_long, "ignored": self.ignored, "over_limit": self.over_limit}
 
 
 def parse_facts(text: str, *, existing: Iterable[str] = ()) -> ParsedFacts:
     seen = {_key(fact) for fact in existing}
-    facts, too_long, duplicates = [], 0, 0
+    facts: list[str] = []
+    too_long = duplicates = ignored = over_limit = 0
     for line in text.splitlines():
+        if not line.strip():
+            continue
         fact = _fact(line)
         if not fact:
+            ignored += 1
             continue
         if len(fact) > MAX_FACT_LENGTH:
             too_long += 1
@@ -93,22 +103,27 @@ def parse_facts(text: str, *, existing: Iterable[str] = ()) -> ParsedFacts:
             duplicates += 1
             continue
         seen.add(key)
-        facts.append(fact)
         if len(facts) >= MAX_FACTS:
-            break
-    return ParsedFacts(facts, too_long, duplicates)
+            over_limit += 1
+            continue
+        facts.append(fact)
+    return ParsedFacts(facts, too_long, duplicates, ignored, over_limit)
 
 
 def summary(service: str, parsed: ParsedFacts) -> str:
     """The owner's DM after an import: what was imported, what was skipped and how approved facts are organized."""
-    text = f"Imported {len(parsed.facts)} facts from {'another assistant' if service == 'other' else service}."
+    text = f"Imported {len(parsed.facts)} fact{'s' if len(parsed.facts) != 1 else ''} from {'another assistant' if service == 'other' else service}."
     skipped = []
     if parsed.duplicates:
         skipped.append(f"{parsed.duplicates} duplicate{'s' if parsed.duplicates != 1 else ''}")
     if parsed.too_long:
         skipped.append(f"{parsed.too_long} over {MAX_FACT_LENGTH} characters")
+    if parsed.ignored:
+        skipped.append(f"{parsed.ignored} line{'s' if parsed.ignored != 1 else ''} that {'weren' if parsed.ignored != 1 else 'wasn'}'t {'facts' if parsed.ignored != 1 else 'a fact'}")
+    if parsed.over_limit:
+        skipped.append(f"{parsed.over_limit} past the {MAX_FACTS}-fact limit (import them again after this review)")
     if skipped:
-        text += f" Skipped {' and '.join(skipped)}."
+        text += f" Skipped {', '.join(skipped[:-1]) + ' and ' + skipped[-1] if len(skipped) > 1 else skipped[0]}."
     text += " Review them in the dashboard or with /proposals."
     if parsed.facts:
         text += " Approved facts are queued and organized into your notes and reminders during Dom's downtime."
@@ -503,25 +518,38 @@ class MemoryImport:
         except Exception:
             log.exception("could not notify owner after downtime memory import")
 
+    async def _known(self) -> set[str]:
+        """Every fact an import must not repeat: the pending imported facts, the staged ones and the memory files' lines.
+        Call it under `_lock`, so a concurrent import cannot slip the same facts in between."""
+        app = self.app
+        seen = set()
+        for row in await app.proposals.pending():
+            if row["kind"] == "memory_fact":
+                body = json.loads(row["body_json"])
+                if body["file"] == "USER.md":
+                    seen.add(body["text"])
+        for item in await self.staged():
+            seen.add(item["text"])
+        home = app.home.scoped(allow_private=True)
+        for rel in MEMORY_FILES.values():
+            for line in home.read(rel).splitlines():
+                bullet = _fact(line)
+                seen.add(line if bullet is None else bullet)
+        return seen
+
+    async def preview(self, text: str) -> ParsedFacts:
+        """What `run` would file for this export, without filing anything: the dashboard shows it before the import.
+        Checking a new fact against the notes it disagrees with (asking the owner back) belongs here and in `run`, beside
+        the duplicate check, so the preview and the import always classify the same way."""
+        async with self._lock:
+            return parse_facts(text, existing=await self._known())
+
     async def run(self, service: str, text: str) -> ParsedFacts:
         app = self.app
         if service not in SERVICES or app.owner_id is None:
             raise ValueError("Memory imports need an owner and a supported service.")
         async with self._lock:
-            seen = set()
-            for row in await app.proposals.pending():
-                if row["kind"] == "memory_fact":
-                    body = json.loads(row["body_json"])
-                    if body["file"] == "USER.md":
-                        seen.add(body["text"])
-            for item in await self.staged():
-                seen.add(item["text"])
-            home = app.home.scoped(allow_private=True)
-            for rel in MEMORY_FILES.values():
-                for line in home.read(rel).splitlines():
-                    bullet = _fact(line)
-                    seen.add(line if bullet is None else bullet)
-            parsed = parse_facts(text, existing=seen)
+            parsed = parse_facts(text, existing=await self._known())
             batch = uuid4().hex
             for fact in parsed.facts:
                 await app.proposals.create(

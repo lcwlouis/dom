@@ -1462,7 +1462,8 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: "Reject all" }).click();
     await dialog.getByRole("button", { name: "Keep them" }).click();
     await expect(dialog).toBeHidden();
-    await page.getByRole("button", { name: "Reject" }).first().click();
+    // The oldest memory edit (later tests count on the soul edit still waiting).
+    await page.getByRole("group", { name: "memory/MEMORY.md" }).getByRole("button", { name: /^Reject #/ }).first().click();
     await expect(page.getByRole("status").filter({ hasText: "Rejected" })).toBeVisible();
     await page.getByText(/Settled \(/).click();
     await page.getByRole("button", { name: /Delete settled proposal/ }).first().click();
@@ -1672,7 +1673,7 @@ test.describe("interactions under the CSP", () => {
       await expect(page.locator("#reminder-row-3")).toContainText("Pack a charger");
       await page.goto(`/app/waiting?proposal=${bad}`);
       await expect(page.getByRole("status").filter({ hasText: "That proposal is gone." })).toBeVisible();
-      await expect(page.getByRole("list", { name: "Waiting for you" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Memory", level: 2 })).toBeVisible();
     }
     expect(asked.filter((query) => /[?&](task|own|id)=/.test(query))).toEqual([]);
     expect(problems).toEqual([]);
@@ -2443,10 +2444,113 @@ test.describe("interactions under the CSP", () => {
       await route.fulfill({ response, json: data });
     });
     await page.goto("/app/waiting");
-    await expect(page.getByText("Google approval · Add a calendar event")).toBeVisible();
-    await expect(page.getByText("Google Calendar", { exact: true })).toBeVisible();
-    await expect(page.getByText("Desktop permission · Visit unfamiliar sites")).toBeVisible();
-    await expect(page.getByText("Desktop permission · Add a calendar event")).toBeHidden();
+    const google = page.getByRole("group", { name: "Add a calendar event" });
+    await expect(google).toContainText("Google approval");
+    await expect(google).not.toContainText("Desktop permission");
+    await expect(google.getByText("Google Calendar", { exact: true })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Visit unfamiliar sites" })).toContainText("Desktop permission");
+    // Both hold up a task, so they come first, under their own heading.
+    await expect(page.getByRole("heading", { name: "Holding up a task" })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test("waiting: edits to one note are one group, and Approve all says what became of each, in place too", async ({ page }) => {
+    const problems = await watch(page);
+    const before = await (await page.request.get("/api/waiting")).json();
+    // The preview starts with three edits to MEMORY.md; an earlier test may have rejected one.
+    const ids: number[] = before.cards
+      .filter((card: { kind?: string; file?: string }) => card.kind === "memory_edit" && card.file === "memory/MEMORY.md")
+      .map((card: { id: number }) => card.id);
+    expect(ids.length).toBeGreaterThanOrEqual(2);
+    const [first, second] = ids;
+    const third = ids.length > 2 ? ids[2] : 999999; // a proposal no longer pending is skipped as already handled
+    const all = before.cards.filter((card: { kind?: string }) => card.kind === "memory_edit" || card.kind === "memory_fact").length;
+    // The answer is mocked, so the shared preview keeps its proposals: one approved, one refused, one skipped.
+    let sent: unknown = null;
+    await page.route("**/api/waiting/approve-all", async (route) => {
+      sent = route.request().postDataJSON();
+      const refused = "memory/MEMORY.md changed since this proposal was created.";
+      await route.fulfill({
+        json: {
+          ...before,
+          cards: before.cards.filter((card: { id: number }) => card.id !== first && card.id !== third),
+          ok: false,
+          message: `Approved 1. 1 skipped. 1 still pending: ${refused}`,
+          approved: [first],
+          failed: [{ id: second, message: refused }],
+          skipped: [{ id: third, reason: "already handled" }],
+        },
+      });
+    });
+    await page.goto("/app/waiting");
+    const group = page.getByRole("group", { name: "memory/MEMORY.md" });
+    await expect(group).toContainText(`${ids.length} changes to one note`);
+    await expect(group.getByRole("list", { name: "Changes to memory/MEMORY.md, oldest first" }).getByRole("listitem")).toHaveCount(ids.length);
+
+    // The page's Approve all asks first and names what it covers; Not yet leaves everything as it was.
+    await page.getByRole("button", { name: `Approve all ${all} memory edits and facts` }).click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toContainText("Imports keep their own review");
+    await dialog.getByRole("button", { name: "Not yet" }).click();
+    expect(sent).toBeNull();
+
+    await group.getByRole("button", { name: `Approve all ${ids.length} changes to memory/MEMORY.md` }).click();
+    expect(sent).toMatchObject({ ids });
+    const results = page.getByRole("region", { name: "Approve all" });
+    await expect(results.getByRole("status")).toHaveText("1 approved · 1 still pending · 1 skipped");
+    const lines = results.getByRole("list", { name: "What Approve all did" });
+    await expect(lines.getByRole("listitem").nth(0)).toContainText("Approved");
+    await expect(lines.getByRole("listitem").nth(1)).toContainText("Still pending: memory/MEMORY.md changed since this proposal was created.");
+    await expect(lines.getByRole("listitem").nth(2)).toContainText("Skipped: already handled");
+    // The refused edit stays in the list and says why on its own card.
+    await expect(page.locator(`#waiting-proposal-${second}`).getByRole("alert")).toContainText("Still pending: memory/MEMORY.md changed");
+    await results.getByRole("button", { name: "Dismiss these results" }).click();
+    await expect(results).toBeHidden();
+    await expect(page.locator(`#waiting-proposal-${second}`).getByRole("alert")).toBeHidden();
+    expect(problems).toEqual([]);
+  });
+
+  test("memory import: paste the answer, check what changes before anything is filed, then land on its review", async ({ page }) => {
+    const problems = await watch(page);
+    const index = await (await page.request.get("/api/memory")).json();
+    let filed: { service: string; filename: string } | null = null;
+    // The preview is the server's own; the import is mocked so the shared preview keeps its proposals.
+    await page.route("**/api/memory/import", async (route) => {
+      filed = route.request().postDataJSON();
+      const result = { facts: [{ text: "Has a dog called Pepper" }], duplicates: 1, too_long: 0, ignored: 1, over_limit: 0 };
+      const card = { id: 9001, service: "Claude", facts: [{ id: 9001, text: "Has a dog called Pepper" }] };
+      await route.fulfill({
+        json: { message: "Imported 1 fact from claude.", count: 1, result, imports: [...index.imports, card], edits: index.edits, organizing: 0 },
+      });
+    });
+    await page.goto("/app/memory");
+    await page.getByRole("button", { name: "Import memories" }).click();
+    const sheet = page.getByRole("dialog", { name: "Import memories" });
+    await sheet.getByRole("combobox").click();
+    await page.getByRole("option", { name: "Claude" }).click();
+    await expect(sheet.getByText("send it to Claude")).toBeVisible();
+    const check = sheet.getByRole("button", { name: "Check what changes" });
+    await expect(check).toBeDisabled();
+    await sheet.getByRole("textbox", { name: "The assistant's answer" }).fill("Here is what I remember:\n- Prefers tea to coffee\n- [pets] Has a dog called Pepper\n");
+    await check.click();
+    const step = sheet.getByRole("region", { name: "Check what changes" });
+    await expect(step).toContainText("1 new fact will wait for your review");
+    await expect(step.getByRole("region", { name: "New facts" })).toHaveText(/Has a dog called Pepper/);
+    await expect(step).toContainText("1 fact already known");
+    await expect(step).toContainText("1 line that isn't a fact");
+    // Changing the answer makes the check stale.
+    await sheet.getByRole("textbox", { name: "The assistant's answer" }).press("End");
+    await sheet.getByRole("textbox", { name: "The assistant's answer" }).press("Space");
+    await expect(step).toBeHidden();
+    await check.click();
+    expect(filed).toBeNull();
+    await sheet.getByRole("button", { name: "Add 1 fact for review" }).click();
+    expect(filed).toMatchObject({ service: "claude", filename: "pasted.txt" });
+    await expect(sheet.getByRole("status")).toContainText("1 fact waits for your review");
+    await sheet.getByRole("button", { name: "Review them" }).click();
+    await expect(sheet).toBeHidden();
+    await expect(page.locator("#memory-import-9001")).toBeFocused();
+    await expect(page.locator("#memory-import-9001")).toContainText("Has a dog called Pepper");
     expect(problems).toEqual([]);
   });
 

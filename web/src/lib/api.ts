@@ -296,8 +296,17 @@ export type StudioEventDays = { events: StudioEventDay[]; ceiling: number; per_w
 
 /** GET /api/memory, GET /api/memory/file and the memory writes (dom/web/api_memory.py). */
 export type MemoryImportCard = { id: number; service: string; facts: { id: number; text: string }[] };
-export type MemoryEdit = { id: number; kind: "soul_edit" | "memory_edit"; label: string; title: string; diff: string[] };
-export type MemoryWaiting = { imports: MemoryImportCard[]; edits: MemoryEdit[] };
+/** `file`: the note a memory edit changes (a soul edit has none), so several edits to one note show as one group. */
+export type MemoryEdit = { id: number; kind: "soul_edit" | "memory_edit"; label: string; title: string; file?: string; diff: string[] };
+/** `organizing`: approved imported facts still waiting for Dom's downtime to organize them into the notes. */
+export type MemoryWaiting = { imports: MemoryImportCard[]; edits: MemoryEdit[]; organizing: number };
+/**
+ * POST /api/memory/import-preview { filename, data } files nothing and answers what POST /api/memory/import { service,
+ * filename, data } would file; the import answers the same under `result`, with `message` and the fresh MemoryWaiting.
+ * Skipped, by reason: already known, over the length limit, lines that aren't "- fact" bullets, past the fact limit.
+ */
+export type ImportParsed = { facts: { text: string }[]; duplicates: number; too_long: number; ignored: number; over_limit: number };
+export type ImportLimits = { max_facts: number; max_fact_length: number; max_bytes: number };
 export type MemoryIndex = MemoryWaiting & {
   /** `archive`: the journal archive and the former files, read-only and folded by default. */
   sections: { heading: string; archive: boolean; files: { path: string; label: string }[] }[];
@@ -305,6 +314,7 @@ export type MemoryIndex = MemoryWaiting & {
   chat_names: Record<string, string>;
   services: { id: string; label: string }[];
   export_prompt: string;
+  import_limits: ImportLimits;
   max_soul_request: number;
   max_soul_turns: number;
   max_soul_chat: number;
@@ -486,6 +496,8 @@ export type Trial = { label: string; elapsed_ms: number; failed: boolean; detail
 export type WaitingCard =
   | { type: "import"; id: number; service: string; facts: { id: number; text: string }[] }
   | ({ type: "proposal"; id: number; kind: string; label: string; title: string } & {
+      /** The note a memory edit or fact changes, as a path (private/NOTES.md). */
+      file?: string;
       diff?: string[];
       description?: string;
       text?: string;

@@ -1,0 +1,49 @@
+import type { ApproveAllResult } from "$lib/api";
+
+/**
+ * What waits for the owner, laid out for review (the Waiting page and Memory's Waiting for you). Several approvable
+ * edits and facts to one note read as one group, oldest first, which is the order Approve all applies them in.
+ */
+export type Reviewable = { id: number; kind: string; title: string; file?: string };
+export type Entry<T extends Reviewable> = { group: false; item: T } | { group: true; file: string; items: T[] };
+
+/** The items in their order, with every approvable item whose note has another one folded into that note's group. */
+export function groupByNote<T extends Reviewable>(items: T[], approvable: (item: T) => boolean): Entry<T>[] {
+  const byNote = new Map<string, T[]>();
+  for (const item of items) {
+    if (item.file && approvable(item)) byNote.set(item.file, [...(byNote.get(item.file) ?? []), item]);
+  }
+  const entries: Entry<T>[] = [];
+  const placed = new Set<string>();
+  for (const item of items) {
+    const same = item.file && approvable(item) ? byNote.get(item.file) : undefined;
+    if (!same || same.length < 2) entries.push({ group: false, item });
+    else if (!placed.has(item.file!)) {
+      placed.add(item.file!);
+      entries.push({ group: true, file: item.file!, items: [...same].sort((a, b) => a.id - b.id) });
+    }
+  }
+  return entries;
+}
+
+/** A proposal's title inside its note's group, without the note's path it starts with ("private/NOTES.md: Lou → Louis"). */
+export function inGroup(title: string, file: string): string {
+  return title.startsWith(`${file}: `) ? title.slice(file.length + 2) : title;
+}
+
+/** One line of Approve all's answer: what became of an item, and why when it was not approved. */
+export type Outcome = { id: number; title: string; status: "approved" | "failed" | "skipped"; why: string };
+
+export function outcomes(result: ApproveAllResult, titles: Map<number, string>): Outcome[] {
+  const title = (id: number) => titles.get(id) ?? `Proposal #${id}`;
+  return [
+    ...result.approved.map((id) => ({ id, title: title(id), status: "approved" as const, why: "" })),
+    ...result.failed.map(({ id, message }) => ({ id, title: title(id), status: "failed" as const, why: message })),
+    ...result.skipped.map(({ id, reason }) => ({ id, title: title(id), status: "skipped" as const, why: reason })),
+  ].sort((a, b) => a.id - b.id);
+}
+
+/** The ids Approve all left pending, with why: shown on their own items until the results are dismissed. */
+export function problems(result: ApproveAllResult): Record<number, string> {
+  return Object.fromEntries(result.failed.map(({ id, message }) => [id, message]));
+}
