@@ -13,13 +13,34 @@ export function tokens(text: string, breaks = false): TokensList {
 
 // A file's YAML frontmatter (SOUL.md's name and traits) is metadata for Dom, not text for a person: a preview leaves
 // it out, while the file's source keeps it. Only a block that opens the file, closes on its own `---` line and holds
-// `key:` lines counts, so a note that merely starts with a rule stays as written.
-const FRONTMATTER = /^---[ \t]*\r?\n((?:[A-Za-z_][\w-]*:.*|[ \t]+.*|[ \t]*|#.*)\r?\n)*?---[ \t]*(?:\r?\n|$)/;
+// `key:` lines counts, so a note that merely starts with a rule stays as written. The header is read one line at a
+// time, each line tested on its own, so a long header that never closes costs one pass, never a backtracking search.
+const FENCE = /^---[ \t]*$/;
+const KEY = /^[A-Za-z_][\w-]*:/;
+const HEADER_LINE = /^(?:[ \t]|#|$)/; // indented (a value's continuation), a comment, or blank
 
 /** `text` without the YAML frontmatter that opens it, if any. */
 export function withoutFrontmatter(text: string): string {
-  const match = FRONTMATTER.exec(text);
-  return match && /^[A-Za-z_][\w-]*:/m.test(match[0].slice(3)) ? text.slice(match[0].length) : text;
+  let start = 0;
+  let keyed = false;
+  for (let index = 0; start <= text.length; index++) {
+    const newline = text.indexOf("\n", start);
+    const end = newline === -1 ? text.length : newline;
+    const line = text.slice(start, end).replace(/\r$/, "");
+    const next = newline === -1 ? text.length : newline + 1;
+    if (index === 0) {
+      if (newline === -1 || !FENCE.test(line)) return text;
+    } else if (FENCE.test(line)) {
+      return keyed ? text.slice(next) : text;
+    } else if (KEY.test(line)) {
+      keyed = true;
+    } else if (!HEADER_LINE.test(line)) {
+      return text;
+    }
+    if (newline === -1) return text;
+    start = next;
+  }
+  return text;
 }
 
 const SAFE = new Set(["http:", "https:", "mailto:"]);

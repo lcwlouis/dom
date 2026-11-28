@@ -254,13 +254,17 @@ full, which is the one place the dashboard shows another chat's text beyond a on
 ## Talk: other chats and notes
 
 The dashboard's Talk page can open any approved chat besides the owner DM. It shows that chat the way the Chats page
-does: one line per message with who wrote it, never the full text, plus the chat's event notes and, with Trace on,
-its traces (above). In such a chat the composer sends nothing to Telegram: it adds the owner's note to that chat's
+does: one line per message with who wrote it, never the full text (a voice note, round video or photo Dom made shows
+only its kind, never its script or scene), plus the chat's event notes and, with Trace on, its traces (above). In such a chat the composer sends nothing to Telegram: it adds the owner's note to that chat's
 context (`POST /api/talk/note`), an event row in its history that only the main model reads, framed as "The owner added
 a note on the dashboard" inside the chat window, so it is context and never an instruction. Notes are owner-written
-on purpose and may reach that chat's prompt, so write in them only what Dom may use there. Secrets the instance holds
-are redacted from a note before it is stored, a note is at most 500 characters, the owner DM refuses one (write to Dom
-there instead), and the owner DM's log records each note added.
+on purpose and may reach that chat's prompt, so write in them only what Dom may use there. Before a note is stored it goes
+through the traces' scrubber: every credential the instance holds (each `*_env` config.toml names and every `.env`
+variable named like a key, token or password), in any encoding, and credential-shaped values become `[redacted]`; a note is at most 500 characters, the owner DM refuses one (write to Dom
+there instead), and the owner DM's log records each note added. The chat's history search (the `search` tool there)
+returns a note as an `event`, the way the chat window frames it, never as a message with a sender. While Talk switches
+chats its composer is off, and it writes only to the chat it shows: a message to the owner DM only when the DM is
+loaded, a note only to the chat that is.
 
 ## Chat scopes
 

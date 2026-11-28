@@ -510,19 +510,28 @@
           </details>
         {:else}
           {@const shut = !needle && folded[section.heading] === true}
-          <!-- Each group folds by its heading, which sticks under the filter while its files scroll. -->
+          <!-- Each group folds by its heading, which sticks under the filter while its files scroll. While a filter shows
+               every match the heading is only a heading (no fold to work), its label where it was. -->
           <h2 {id} class="sticky top-[3.125rem] z-[5] border-b border-line/60 bg-surface/95 backdrop-blur-sm">
-            <button
-              type="button"
-              aria-expanded={!shut}
-              aria-controls={`${id}-files`}
-              onclick={() => fold(section.heading)}
-              class="flex min-h-9 w-full items-center gap-1.5 px-4 pt-2.5 pb-1.5 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
-            >
-              <ChevronRight class={cn("size-3.5 shrink-0 text-muted-foreground transition-transform duration-(--motion-quick)", !shut && "rotate-90")} aria-hidden="true" />
-              <span class="kicker">{section.heading}</span>
-              <span class="ml-auto text-caption text-muted-foreground tabular-nums">{section.files.length}</span>
-            </button>
+            {#if needle}
+              <span class="flex min-h-9 w-full items-center gap-1.5 px-4 pt-2.5 pb-1.5">
+                <span class="size-3.5 shrink-0" aria-hidden="true"></span>
+                <span class="kicker">{section.heading}</span>
+                <span class="ml-auto text-caption text-muted-foreground tabular-nums">{section.files.length}</span>
+              </span>
+            {:else}
+              <button
+                type="button"
+                aria-expanded={!shut}
+                aria-controls={`${id}-files`}
+                onclick={() => fold(section.heading)}
+                class="flex min-h-9 w-full items-center gap-1.5 px-4 pt-2.5 pb-1.5 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+              >
+                <ChevronRight class={cn("size-3.5 shrink-0 text-muted-foreground transition-transform duration-(--motion-quick)", !shut && "rotate-90")} aria-hidden="true" />
+                <span class="kicker">{section.heading}</span>
+                <span class="ml-auto text-caption text-muted-foreground tabular-nums">{section.files.length}</span>
+              </button>
+            {/if}
           </h2>
           <div id={`${id}-files`} class="pt-1 pb-1.5" hidden={shut}>{@render entries(section.files, id)}</div>
         {/if}

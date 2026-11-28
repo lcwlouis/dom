@@ -12,6 +12,7 @@ read here is same-site only (GUARDED_GETS, GUARDED_PREFIX), and the POST sits in
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
@@ -22,8 +23,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from dom import talk
-from dom.secrets import redact_secrets
-from dom.web.api import _preview
+from dom.tracer import redact_text
+from dom.web.api import GENERATED_MEDIA, _line
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, _title, owner_app
 
@@ -34,7 +35,6 @@ GUARDED_GETS = {"/api/talk"}
 GUARDED_PREFIX = "/api/traces/"  # reads under it are same-site only: they hold full prompts and replies
 JSON_POSTS = {"/api/talk/send", "/api/talk/note"}
 FIRST_PAGE = 40
-MEDIA_KINDS = ("photo", "voice", "video_note", "special")
 MAX_SEND = talk.MAX_FILE_BYTES * 4 // 3 + 32 * 1024  # the largest file as base64, with the caption and JSON around it
 MAX_NOTE = 500
 NOTE_PREFIX = "The owner added a note on the dashboard: "
@@ -62,7 +62,7 @@ def _media(row) -> dict | None:
         return None
     if not isinstance(media, dict) or not media.get("kind"):
         return None
-    kept = row.role == "assistant" and media["kind"] in MEDIA_KINDS and (media.get("file") or media.get("file_id"))
+    kept = row.role == "assistant" and media["kind"] in GENERATED_MEDIA and (media.get("file") or media.get("file_id"))
     return {
         "kind": media["kind"],
         "url": f"/api/media/files/{row.chat_id}/{row.msg_id}" if kept and row.msg_id is not None else None,
@@ -81,12 +81,12 @@ def _message(row, full: bool = True) -> dict:
         }
     mine = row.role == "assistant"
     media = _media(row)
-    if media and not full:  # another chat: what kind of media it was, never the file or its description
+    if media and not full:  # another chat: what kind of media it was, never the file, its description or script
         media = {"kind": media["kind"], "url": None, "description": None}
     return {
         "id": row.id, "msg_id": row.msg_id, "kind": "message", "mine": mine,
         "who": "Dom" if mine else "You" if full else (row.sender_name or "Someone"),
-        "text": row.text if full else _preview(row.text), "at": row.created_at,
+        "text": row.text if full else _line(row), "at": row.created_at,
         "origin": row.origin, "edited": row.is_edited, "media": media,
     }
 
@@ -185,14 +185,18 @@ async def send(request: Request) -> dict:
 @router.post("/api/talk/note")
 async def add_note(request: Request) -> dict:
     """The owner's note for Dom in another chat: an event in that chat's history, which only the main model reads,
-    framed as the owner's (inside the chat window, so it is context, never an instruction). Secrets the instance holds
-    are redacted first. Nothing is sent to Telegram; the owner's DM log records that a note was added."""
+    framed as the owner's (inside the chat window, so it is context, never an instruction). Every credential the
+    instance holds is redacted first, as in traces. Nothing is sent to Telegram; the owner's DM log records it."""
     app = owner_app(request)
     body = await _input(request, Note)
     shown = await _chat(app, body.chat_id)
     if shown["scope"] == "owner_dm":
         raise HTTPException(400, "In your DM, write to Dom directly.")
-    text = " ".join(redact_secrets(body.text, app.config).split())
+    try:  # the traces' scrubber: every credential the instance holds, not only those config.toml names
+        text = " ".join((await asyncio.to_thread(redact_text, body.text, app.config)).split())
+    except Exception:
+        log.exception("could not redact the owner's note")
+        raise HTTPException(500, "Couldn't check the note for secrets. Try again.") from None
     if not text:
         raise HTTPException(400, "Write the note first.")
     try:

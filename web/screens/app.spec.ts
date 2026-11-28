@@ -1943,6 +1943,28 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("services: a card's test result region is in the accessibility tree before Testing… arrives", async ({ page }) => {
+    const problems = await watch(page);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route("**/api/services/test", async (route) => {
+      await held;
+      await route.fulfill({ json: { ok: true, latency_ms: 120, detail: "Answered." } });
+    });
+    await page.goto("/app/system");
+    await page.getByRole("tab", { name: "Services" }).click();
+    const card = page.getByRole("region", { name: "GIFs (KLIPY)" });
+    const live = card.locator('[aria-live="polite"]');
+    // Empty but rendered: a live region that only appears with its text is one a screen reader may never announce.
+    await expect(live).toHaveText("");
+    expect(await live.evaluate((node) => getComputedStyle(node).display)).not.toBe("none");
+    await card.getByRole("button", { name: "Test GIFs (KLIPY)" }).click();
+    await expect(live).toHaveText("Testing…");
+    release();
+    await expect(live).toContainText("Answered.");
+    expect(problems).toEqual([]);
+  });
+
   test("google: the card shows credentials only as set or not set, and each switch is its own request", async ({ page }) => {
     const problems = await watch(page);
     const start = await (await page.request.get("/api/integrations/google")).json();
@@ -2811,8 +2833,12 @@ test.describe("interactions under the CSP", () => {
     // Filtering opens every group with a match; clearing it folds the group back.
     await list.getByRole("searchbox", { name: "Filter memory files" }).fill("river");
     await expect(list.getByRole("button", { name: "river", exact: true })).toBeVisible();
+    // While a filter shows every match, a group's heading is only a heading: no fold control that would do nothing.
+    await expect(list.getByRole("heading", { name: /^People/ })).toBeVisible();
+    await expect(people).toHaveCount(0);
     await list.getByRole("searchbox", { name: "Filter memory files" }).fill("");
     await expect(list.getByRole("button", { name: "river", exact: true })).toBeHidden();
+    await expect(people).toHaveAttribute("aria-expanded", "false");
     await people.click();
     await expect(list.getByRole("button", { name: "river", exact: true })).toBeVisible();
     expect(problems).toEqual([]);
@@ -2905,6 +2931,64 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("option", { name: "Your DM" }).click();
     await expect(page.getByRole("textbox", { name: "Message to Dom" })).toBeVisible();
     await expect(page.getByRole("log", { name: "Conversation with Dom" })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test("v0.9.0: while another chat loads, the composer is off and nothing goes to the DM or the wrong chat", async ({ page }) => {
+    const problems = await watch(page);
+    const sends: unknown[] = [];
+    const notes: Record<string, unknown>[] = [];
+    await page.route("**/api/talk/send", async (route) => {
+      sends.push(route.request().postDataJSON());
+      await route.fulfill({ json: { msg_id: 1 } });
+    });
+    await page.route("**/api/talk/note", async (route) => {
+      notes.push(route.request().postDataJSON());
+      await route.fulfill({ json: { message: "Noted.", id: 1 } });
+    });
+    await page.goto("/app/talk");
+    const draft = page.getByRole("textbox", { name: "Message to Dom" });
+    await draft.fill("Only for my DM");
+    // The group's history is slow: held until the test lets it through.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(/\/api\/talk\?chat=-\d+&?$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    const picker = page.getByRole("combobox", { name: "Chat" });
+    await picker.click();
+    await page.getByRole("option", { name: /Weekend crew/ }).click();
+    await expect(page).toHaveURL(/chat=-?\d+/);
+    // The DM's composer can't send while the group loads: Enter in it, or the form submitted, sends nothing.
+    await expect(draft).toBeDisabled();
+    await draft.evaluate((node: HTMLTextAreaElement) => node.focus());
+    await page.keyboard.press("Enter");
+    await draft.evaluate((node: HTMLTextAreaElement) => node.form!.requestSubmit());
+    await page.waitForTimeout(300);
+    expect(sends).toEqual([]);
+    release();
+    const note = page.getByRole("textbox", { name: "Note for Dom in Weekend crew" });
+    await expect(note).toBeEnabled();
+    expect(sends).toEqual([]);
+    // Now switch back to the DM, slowly: the group's note composer can't add the note to either chat meanwhile.
+    await note.fill("For the group only");
+    let releaseDm!: () => void;
+    const heldDm = new Promise<void>((resolve) => (releaseDm = resolve));
+    await page.route(/\/api\/talk(\?(trace=1)?)?$/, async (route) => {
+      await heldDm;
+      await route.continue();
+    });
+    await picker.click();
+    await page.getByRole("option", { name: "Your DM" }).click();
+    await expect(note).toBeDisabled();
+    await note.evaluate((node: HTMLTextAreaElement) => node.form!.requestSubmit());
+    await page.waitForTimeout(300);
+    expect(notes).toEqual([]);
+    releaseDm();
+    await expect(draft).toBeEnabled();
+    await expect(draft).toHaveValue("Only for my DM");
+    expect(sends).toEqual([]);
     expect(problems).toEqual([]);
   });
 

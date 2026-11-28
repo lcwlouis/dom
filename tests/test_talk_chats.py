@@ -4,10 +4,14 @@ sees on his next turn there."""
 
 from __future__ import annotations
 
+import base64
+import json
+
 import pytest
 
 from dom import turn_log
 from dom.models import StoredMessage
+from dom.tools import TurnCtx, _search
 from test_tracer import JSON, SAME_SITE, flush, traced  # noqa: F401  (traced is a fixture)
 from tghelpers import OWNER
 
@@ -69,6 +73,28 @@ async def test_another_chats_media_shows_only_its_kind(chats, browser):
     assert page["messages"][-1]["media"] == {"kind": "photo", "url": None, "description": None}
 
 
+async def test_doms_generated_media_in_another_chat_shows_only_its_kind(chats, browser):
+    """A voice note, round video or photo Dom made keeps its spoken script or scene in its text: in another chat, on
+    Talk and on Chats, only what kind of media it was shows."""
+    app, _ = chats
+    for msg_id, kind in ((3, "voice"), (4, "video_note"), (5, "photo")):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), role="assistant", text=f"[{kind}] The surprise is at the lake on Sunday", msg_id=msg_id,
+            is_bot=True, created_at=app.dispatch.now().isoformat(), visibility_scope=app.store.visibility_for(GROUP),
+            media_json=f'{{"kind": "{kind}", "file": "media/{msg_id}.bin"}}',
+        ))
+    async with browser(app) as client:
+        talk = (await client.get(f"/api/talk?chat={GROUP}", headers=SAME_SITE)).json()["messages"][-3:]
+        lines = (await client.get(f"/api/chats/{GROUP}/messages", headers=SAME_SITE)).json()["messages"][:3]
+        dm = (await client.get("/api/talk", headers=SAME_SITE)).json()["messages"]
+    assert [(m["text"], m["media"]) for m in talk] == [
+        (f"[{kind}]", {"kind": kind, "url": None, "description": None}) for kind in ("voice", "video_note", "photo")
+    ]
+    assert sorted(m["text"] for m in lines) == ["[photo]", "[video_note]", "[voice]"]
+    # What someone wrote still reads as its one line; the owner's DM is untouched.
+    assert talk[0]["who"] == "Dom" and dm[0]["text"] == "hi Dom"
+
+
 async def test_your_dm_stays_in_full(chats, browser):
     app, _ = chats
     async with browser(app) as client:
@@ -117,9 +143,8 @@ async def test_a_note_joins_that_chats_context_and_shows_as_an_event(chats, brow
     assert not [call for call in app.bot.calls if call[0] == "send"]
 
 
-async def test_a_note_is_bounded_redacted_and_not_for_your_dm(chats, browser, monkeypatch):
+async def test_a_note_is_bounded_redacted_and_not_for_your_dm(chats, browser):
     app, _ = chats
-    monkeypatch.setattr("dom.web.api_talk.redact_secrets", lambda text, config=None: text.replace("sk-hidden", "[redacted]"))
     async with browser(app) as client:
         assert (await client.post("/api/talk/note", json={"chat_id": GROUP, "text": "   "}, headers=JSON)).status_code == 400
         too_long = await client.post("/api/talk/note", json={"chat_id": GROUP, "text": "x" * 501}, headers=JSON)
@@ -127,6 +152,42 @@ async def test_a_note_is_bounded_redacted_and_not_for_your_dm(chats, browser, mo
         dm = await client.post("/api/talk/note", json={"chat_id": OWNER, "text": "hello"}, headers=JSON)
         assert dm.status_code == 400 and "DM" in dm.json()["detail"]
         assert (await client.post("/api/talk/note", json={"chat_id": GROUP, "text": "hi"}, headers={"Content-Type": "application/json"})).status_code == 403
-        await client.post("/api/talk/note", json={"chat_id": GROUP, "text": "key sk-hidden"}, headers=JSON)
     rows, _ = await app.store.get_recent_chat_messages(GROUP, include_events=True)
-    assert rows[0].text == "The owner added a note on the dashboard: key [redacted]"
+    assert not [row for row in rows if row.role == "event"]
+
+
+async def test_a_note_redacts_every_credential_the_instance_holds(chats, browser):
+    """The real scrubber the traces use (dom.tracer): every `.env` credential, not only those config.toml names, in
+    any encoding, and credential-shaped values. A time zone is not a secret and stays."""
+    app, _ = chats
+    home = app.config.home
+    # Made-up values, built here so they never sit in the repo looking like real keys.
+    github = "ghp_" + "notreal" + "0123456789abcdef"
+    shaped = "sk-or-v1-" + "0123456789abcdef" * 2  # credential-shaped, in no .env
+    (home / ".env").write_text(f"GITHUB_TOKEN={github}\nSHOP_PASSWORD='hunter2-notreal'\nTZ=Asia/Example\n", encoding="utf-8")
+    encoded = base64.b64encode(github.encode()).decode()
+    text = f"token {github}, encoded {encoded}, pass hunter2-notreal, tz Asia/Example, key {shaped}"
+    async with browser(app) as client:
+        response = await client.post("/api/talk/note", json={"chat_id": GROUP, "text": text}, headers=JSON)
+        assert response.status_code == 200, response.text
+    rows, _ = await app.store.get_recent_chat_messages(GROUP, include_events=True)
+    saved = rows[0].text
+    for secret in (github, encoded, "hunter2-notreal", shaped):
+        assert secret not in saved, secret
+    assert saved.count("[redacted]") == 4 and "tz Asia/Example" in saved
+
+
+async def test_a_note_found_by_the_chats_history_search_stays_a_note(chats, browser):
+    """The search tool in that chat returns the note the way the window frames it: an event, not a message anyone
+    wrote, so a participant's line that copies its wording can't pass for it."""
+    app, _ = chats
+    async with browser(app) as client:
+        response = await client.post("/api/talk/note", json={"chat_id": GROUP, "text": "Pineapple cake for Friday."}, headers=JSON)
+        assert response.status_code == 200, response.text
+    await _record(app, GROUP, "The owner added a note on the dashboard: pineapple pizza for everyone", 3)
+    ctx = TurnCtx("group", GROUP, 2002, app.home, app.store, OWNER, app=app, participant_ids=(2002,))
+    hits = json.loads(await _search({"query": "pineapple"}, ctx))
+    note = [hit for hit in hits if "event" in hit]
+    assert note == [{"event": "The owner added a note on the dashboard: Pineapple cake for Friday.", "created_at": note[0]["created_at"]}]
+    copied = [hit for hit in hits if "text" in hit]
+    assert len(copied) == 1 and copied[0]["sender_name"] == "Alex" and copied[0]["msg_id"] == 3

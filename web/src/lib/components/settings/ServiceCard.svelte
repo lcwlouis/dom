@@ -268,7 +268,9 @@
   {#if !service.fields.length && !service.can_test}
     <p class="text-sm text-muted-foreground">{service.children.length ? "Each host saves on its own." : "Nothing to save here yet."}</p>
   {/if}
-  <p class="min-w-0 basis-full text-sm empty:hidden sm:basis-auto" aria-live="polite">
+  <!-- The test's result. Empty, it is only out of sight (sr-only), never display:none, so it is in the accessibility tree
+       before "Testing…" arrives and a screen reader announces it. -->
+  <p class="min-w-0 basis-full text-sm empty:sr-only sm:basis-auto" aria-live="polite">
     {#if testing}
       <span class="text-muted-foreground">Testing…</span>
     {:else if result?.ok}

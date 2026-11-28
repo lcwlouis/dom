@@ -42,8 +42,7 @@
   let chatId = $state<number | null>(params.get("chat") && /^-?\d+$/.test(params.get("chat")!) ? Number(params.get("chat")) : null);
   let chats = $state<TalkChat[]>([]);
   let full = $state(true); // the owner's DM: in full, with the message composer
-  const shown = $derived(chats.find((chat) => chat.id === chatId) ?? (chatId === null ? chats[0] : undefined));
-  const title = $derived(full ? "Dom" : (shown?.title ?? "this chat"));
+
   const chatParam = () => (chatId === null ? "" : `chat=${chatId}&`);
   let openTurn = $state<number | null>(params.get("turn") ? Number(params.get("turn")) : null);
 
@@ -53,6 +52,13 @@
   let typing = $state(false);
   let traced = $state(true);
   let loaded = $state(false);
+  // The chat the page holds now (chatId's value when it loaded; undefined before the first load). While another chat
+  // loads, both composers are off, and each writes only to the chat it was loaded for.
+  let loadedFor = $state<number | null | undefined>(undefined);
+  const ready = $derived(loaded && loadedFor === chatId);
+  // Named after the chat the page holds, like `full`: while another loads, the composer still says where it writes.
+  const held = $derived(chats.find((chat) => chat.id === loadedFor) ?? (loadedFor === null ? chats[0] : undefined));
+  const title = $derived(full ? "Dom" : (held?.title ?? "this chat"));
   let failed = $state("");
   let home = $state<HomeData | null>(null);
   let panelOpen = $state(false);
@@ -112,6 +118,7 @@
       if (asked !== chatId) return; // another chat was picked while this one loaded
       if (data.chats) chats = data.chats;
       full = data.full;
+      loadedFor = asked;
       messages = [];
       merge(data.messages);
       turns = new Map();
@@ -214,10 +221,12 @@
   let note = $state("");
   async function addNote() {
     const text = note.trim();
-    if (!text || sending || chatId === null) return;
+    // Only to the other chat on screen, never while the page is switching (or the DM is what it holds).
+    const target = loadedFor;
+    if (!text || sending || !ready || full || target == null) return;
     sending = true;
     try {
-      const done = await send<{ message: string }>("/api/talk/note", { chat_id: chatId, text });
+      const done = await send<{ message: string }>("/api/talk/note", { chat_id: target, text });
       note = "";
       toast.show("ok", done.message);
       await poll();
@@ -244,7 +253,8 @@
 
   async function submit() {
     const text = draft.trim();
-    if ((!text && !attachment) || sending || reading) return;
+    // To the owner's Telegram DM only when the DM is the chat the page holds, never while another one loads.
+    if ((!text && !attachment) || sending || reading || !ready || !full) return;
     sending = true;
     try {
       const body =
@@ -597,7 +607,7 @@
             </div>
           {/if}
           {#if failedAttach}<p class="mb-2 text-meta text-status-failed" role="alert">{failedAttach}</p>{/if}
-          <div class="flex items-end gap-1 sm:gap-2">
+          <fieldset disabled={!ready} class="flex min-w-0 items-end gap-1 sm:gap-2">
             <input bind:this={photoInput} type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" id="talk-photo" tabindex="-1" aria-label="Photo to send" onchange={(event) => pick("photo", event)} />
             <input bind:this={fileInput} type="file" class="sr-only" id="talk-file" tabindex="-1" aria-label="File to send" onchange={(event) => pick("file", event)} />
             <IconButton label="Attach a photo" icon={ImagePlus} onclick={() => photoInput?.click()} variant="ghost" size="icon" />
@@ -612,11 +622,11 @@
               rows="1"
               maxlength="4000"
               placeholder="Message Dom"
-              class="field-sizing-content max-h-40 min-h-10 min-w-0 flex-1 resize-none rounded-lg border bg-raised px-3 py-2 text-body outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+              class="field-sizing-content max-h-40 min-h-10 min-w-0 flex-1 resize-none rounded-lg border bg-raised px-3 py-2 text-body outline-none disabled:cursor-not-allowed disabled:opacity-60 placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
             ></textarea>
             <!-- Pressing Send keeps the draft's focus, so a phone's keyboard stays up and the card doesn't resize under the tap. -->
-            <IconButton label={sending ? "Sending…" : "Send"} shortcut="Enter" icon={SendIcon} type="submit" onmousedown={(event: MouseEvent) => event.preventDefault()} disabled={sending || reading || (!draft.trim() && !attachment)} variant="default" size="icon" />
-          </div>
+            <IconButton label={sending ? "Sending…" : "Send"} shortcut="Enter" icon={SendIcon} type="submit" onmousedown={(event: MouseEvent) => event.preventDefault()} disabled={!ready || sending || reading || (!draft.trim() && !attachment)} variant="default" size="icon" />
+          </fieldset>
         </form>
       {:else}
         <!-- Another chat: no message goes there from here. A note joins its context for Dom's next turn there. -->
@@ -627,7 +637,7 @@
             addNote();
           }}
         >
-          <div class="flex items-end gap-1 sm:gap-2">
+          <fieldset disabled={!ready} class="flex min-w-0 items-end gap-1 sm:gap-2">
             <label for="talk-note" class="sr-only">Note for Dom in {title}</label>
             <textarea
               id="talk-note"
@@ -643,10 +653,10 @@
               rows="1"
               maxlength="500"
               placeholder="A note only Dom sees"
-              class="field-sizing-content max-h-40 min-h-10 min-w-0 flex-1 resize-none rounded-lg border border-dashed bg-raised px-3 py-2 text-body outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+              class="field-sizing-content max-h-40 min-h-10 min-w-0 flex-1 resize-none rounded-lg border border-dashed bg-raised px-3 py-2 text-body outline-none disabled:cursor-not-allowed disabled:opacity-60 placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
             ></textarea>
-            <IconButton label={sending ? "Adding…" : "Add the note"} shortcut="Enter" icon={NotebookPen} type="submit" onmousedown={(event: MouseEvent) => event.preventDefault()} disabled={sending || !note.trim()} variant="default" size="icon" />
-          </div>
+            <IconButton label={sending ? "Adding…" : "Add the note"} shortcut="Enter" icon={NotebookPen} type="submit" onmousedown={(event: MouseEvent) => event.preventDefault()} disabled={!ready || sending || !note.trim()} variant="default" size="icon" />
+          </fieldset>
         </form>
       {/if}
     </div>

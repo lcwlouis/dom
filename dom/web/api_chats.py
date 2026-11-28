@@ -22,7 +22,7 @@ from dom import tracer, turn_log
 from dom.reachability import check_reachability
 from dom.telegram import owner
 from dom.traits import NAMES
-from dom.web.api import _local, _preview, _when
+from dom.web.api import _line, _local, _when
 from dom.web.api_talk import _media
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, _chats, _title, owner_app
@@ -246,7 +246,7 @@ async def read_messages(
             "id": row.id,
             "who": "Dom" if row.role == "assistant" else "You" if full else (row.sender_name or "Someone"),
             "mine": row.role == "assistant",
-            "text": row.text if full else _preview(row.text),
+            "text": row.text if full else _line(row),
             "at": _when(_local(row.created_at, tz), now),
             # The owner's DM only: what the bubbles need (the exact time, where it was written, any media) and, on
             # Dom's messages, the turn that sent them.
