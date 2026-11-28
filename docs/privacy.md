@@ -46,8 +46,9 @@ propose edits to notes (`USER.md`, `NOTES.md`, the private and public journals,
 reason on an approval card. Nothing is written until the owner approves, and
 approval rebases the proposal's change onto the file as it is by then (a line-by-line
 three-way merge that compares what the edits say, so several edits to one note can be approved in turn) and refuses
-if the same lines changed, if an insertion cannot be told from a repeat of one already there, or if the note was
-deleted since. The tool is never
+if the same lines changed, if an insertion cannot be told from a repeat of one already there (including two that share lines where they
+join), or if the note was deleted since (an older proposal without that mark counts as having it when its saved base is
+not empty). The tool is never
 offered outside the owner DM, screens public note edits locally so credentials
 and `private/` notes cannot be moved into `memory/`, respects each file's size
 bounds, and cannot touch `SOUL.md`, `HABITS.md`, `config.toml`, skills or

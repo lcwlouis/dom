@@ -774,6 +774,15 @@ def test_rebase_compares_the_content_of_overlapping_edits_not_hunk_boundaries():
     assert rebase_edit("a\nb\nc\n", "A\nB\nc\n", "Z\nb\nc\n") is None  # the same line, differently, still refuses
 
 
+def test_rebase_refuses_insertions_that_overlap_only_partly():
+    from dom.memory_edit import rebase_edit
+
+    # [X, Y] against [Y, Z] at one position: Y may be the same line twice or two lines, so neither order is safe.
+    assert rebase_edit("a\nc\n", "a\nX\nY\nc\n", "a\nY\nZ\nc\n") is None
+    assert rebase_edit("a\nc\n", "a\nY\nZ\nc\n", "a\nX\nY\nc\n") is None
+    assert rebase_edit("a\nc\n", "a\nX\nY\nc\n", "a\nZ\nW\nc\n") == "a\nZ\nW\nX\nY\nc\n"  # nothing shared: both stay
+
+
 async def test_a_stale_append_does_not_recreate_a_note_deleted_since(make_app):
     app = make_app()
     _enable_self_edit(app)
@@ -787,6 +796,44 @@ async def test_a_stale_append_does_not_recreate_a_note_deleted_since(make_app):
     assert "deleted since this proposal" in outcome
     assert not (app.home.root / "private" / "NOTES.md").exists()
     assert [row["id"] for row in await app.proposals.pending()] == [proposal]
+
+
+async def _forget_existed(app, proposal):
+    """A proposal as an older release filed it: without the `existed` key."""
+    def strip():
+        row = app.store._conn.execute("SELECT body_json FROM proposals WHERE id = ?", (proposal,)).fetchone()
+        body = json.loads(row[0])
+        body.pop("existed")
+        app.store._conn.execute("UPDATE proposals SET body_json = ? WHERE id = ?", (json.dumps(body), proposal))
+        app.store._conn.commit()
+
+    await app.store._run(strip)
+
+
+async def test_an_older_append_without_existed_is_refused_when_its_note_was_deleted(make_app):
+    app = make_app()
+    _enable_self_edit(app)
+    put(app.home, "private/NOTES.md", NOTES)
+    raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
+        {"file": "private/NOTES.md", "op": "add", "text": "Drinks oolong", "reason": "New fact"}, _ctx(app),
+    )
+    proposal = json.loads(raw)["id"]
+    await _forget_existed(app, proposal)
+    (app.home.root / "private" / "NOTES.md").unlink()  # a non-empty saved base proves the note existed
+    assert "deleted since this proposal" in await app.proposals.decide(proposal, True)
+    assert not (app.home.root / "private" / "NOTES.md").exists()
+
+
+async def test_an_older_append_without_existed_to_a_new_note_still_creates_it(make_app):
+    app = make_app()
+    _enable_self_edit(app)
+    raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
+        {"file": "private/NOTES.md", "op": "add", "text": "Drinks oolong", "reason": "New fact"}, _ctx(app),
+    )
+    proposal = json.loads(raw)["id"]
+    await _forget_existed(app, proposal)
+    assert await app.proposals.decide(proposal, True) == "Approved"
+    assert "Drinks oolong" in app.home.scoped(allow_private=True).read("private/NOTES.md")
 
 
 async def test_an_append_to_a_note_that_never_existed_still_creates_it(make_app):
@@ -830,6 +877,37 @@ async def test_a_decision_that_blows_up_is_reported_for_its_id_and_the_batch_goe
     result = await app.proposals.approve_batch([first, second])
     assert result["approved"] == [second]
     assert [item["id"] for item in result["failed"]] == [first] and "disk exploded" not in result["failed"][0]["message"]
+
+
+async def test_a_malformed_row_is_reported_for_its_id_and_never_aborts_the_batch(make_app):
+    app = make_app()
+    _enable_self_edit(app)
+    put(app.home, "private/NOTES.md", NOTES)
+    bad = await app.proposals.create("memory_fact", "Likes tea", {"file": "NOTES.md", "text": "Likes tea"}, "example")
+    good = await _propose_replace(app, "Pat likes", "Patricia likes")
+    await app.store._run(lambda: (
+        app.store._conn.execute("UPDATE proposals SET body_json = '{not json' WHERE id = ?", (bad,)), app.store._conn.commit(),
+    ))
+    result = await app.proposals.approve_batch([bad, good])
+    assert result["approved"] == [good]
+    assert [item["id"] for item in result["failed"]] == [bad]
+
+
+async def test_an_audit_write_that_fails_after_the_approval_still_reports_it_approved(make_app, monkeypatch):
+    app = make_app()
+    _enable_self_edit(app)
+    put(app.home, "private/NOTES.md", NOTES)
+    first = await _propose_replace(app, "Pat likes", "Patricia likes")
+    second = await _propose_replace(app, "Pat runs", "Patricia runs")
+
+    async def broken(text):
+        raise OSError("history is read only")
+
+    monkeypatch.setattr(app.store, "record_owner_event", broken)
+    result = await app.proposals.approve_batch([first, second])
+    assert result["approved"] == [first, second] and result["failed"] == []
+    assert "Patricia likes" in app.home.scoped(allow_private=True).read("private/NOTES.md")
+    assert await app.store.pending_proposals() == []
 
 
 # ---- approve all (dashboard): the contract the Waiting page uses -------------------------------------------

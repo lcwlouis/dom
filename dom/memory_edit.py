@@ -282,13 +282,18 @@ def _contains(lines: list[str], part: list[str]) -> bool:
     return any(lines[i:i + len(part)] == part for i in range(len(lines) - len(part) + 1))
 
 
+def _overlap(first: list[str], second: list[str]) -> bool:
+    """Whether the end of one run of lines is the start of the other (`[X, Y]` and `[Y, Z]`)."""
+    return any(first[-k:] == second[:k] or second[-k:] == first[:k] for k in range(1, min(len(first), len(second)) + 1))
+
+
 def rebase_edit(base: str, proposed: str, current: str) -> str | None:
     """Replay the change `base` -> `proposed` onto `current`, which also changed from `base` since.
 
     Edits are compared by what they say, not where the diff put their boundaries. Hunks that touch different base lines
     merge. A hunk whose lines the file already holds is applied once. Two insertions at one place keep both, the file's
-    first, unless one reads as a part of the other: whether that is the same edit or a repeat cannot be told, so the
-    proposal is refused. Returns None when both sides changed the same lines differently."""
+    first, unless one reads as a part of the other or they share lines where they join (`[X, Y]` and `[Y, Z]`):
+    whether that is the same edit or a repeat cannot be told, so the proposal is refused. Returns None when both sides changed the same lines differently."""
     base_lines, proposed_lines, current_lines = base.splitlines(), proposed.splitlines(), current.splitlines()
     ours = _hunks(base_lines, current_lines)
     theirs = []
@@ -297,8 +302,8 @@ def rebase_edit(base: str, proposed: str, current: str) -> str | None:
             continue  # already in the file
         if start == end:
             here = [o[2] for o in ours if o[0] == o[1] == start]
-            if any(_contains(held, lines) or _contains(lines, held) for held in here):
-                return None  # ambiguous: the same insertion, or a repeat of part of one
+            if any(_contains(held, lines) or _contains(lines, held) or _overlap(held, lines) for held in here):
+                return None  # ambiguous: the same insertion, a repeat of part of one, or two that share lines at their join
         if any(start < o_end and o_start < end for o_start, o_end, _ in ours):
             return None
         theirs.append((start, end, lines))
@@ -324,7 +329,8 @@ def apply_proposal(config: Config, home: Home, body: dict) -> None:
     if not isinstance(old, str) or not isinstance(new, str) or not isinstance(version, str):
         raise ValueError("Malformed memory edit proposal.")
     existing = _read_note(home, rel)
-    if existing is None and body.get("existed"):
+    # A proposal filed before `existed` was saved proves the note was there by a non-empty base.
+    if existing is None and body.get("existed", bool(old)):
         raise ValueError(f"{rel} was deleted since this proposal was created.")
     current = existing or ""
     current_version = content_version(current)

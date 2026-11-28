@@ -576,16 +576,18 @@ class Proposals:
                 skipped.append({"id": proposal_id, "reason": "already handled"})
             elif row["kind"] not in APPROVE_ALL_KINDS:
                 skipped.append({"id": proposal_id, "reason": "needs its own approval"})
-            elif row["kind"] == "memory_fact" and json.loads(row["body_json"]).get("import_batch"):
-                # Approving one marks it approved and then stages it for the downtime organizer: those two steps can fail
-                # apart, so imported facts are decided in the import review, which settles a batch as one.
-                skipped.append({"id": proposal_id, "reason": "decided in the import review"})
             else:
                 try:
+                    if row["kind"] == "memory_fact" and json.loads(row["body_json"]).get("import_batch"):
+                        # Approving one marks it approved and then stages it for the downtime organizer: those two steps
+                        # can fail apart, so imported facts are decided in the import review, which settles a batch as one.
+                        skipped.append({"id": proposal_id, "reason": "decided in the import review"})
+                        continue
                     outcome = await self._decide(proposal_id, True)
                 except Exception:  # one proposal never stops the rest of the batch: it is reported under its own id
                     log.exception("could not approve proposal #%s in a batch", proposal_id)
-                    outcome = "Could not approve it. It is still pending."
+                    # A step after the approval (the history note) can fail once the decision is made: say what is true.
+                    outcome = "Approved" if await self._status(proposal_id) == "approved" else "Could not approve it. It is still pending."
                 if outcome == "Approved":
                     approved.append(proposal_id)
                 elif outcome == "already handled":
@@ -594,6 +596,14 @@ class Proposals:
                     failed.append({"id": proposal_id, "message": outcome})
         await self.settle_cards()
         return {"approved": approved, "failed": failed, "skipped": skipped}
+
+    async def _status(self, proposal_id: int) -> str | None:
+        try:
+            row = await self.app.store.get_proposal(proposal_id)
+        except Exception:
+            log.exception("could not read proposal #%s", proposal_id)
+            return None
+        return row["status"] if row is not None else None
 
     async def _decide(self, proposal_id: int, approve: bool) -> str:
         app = self.app
