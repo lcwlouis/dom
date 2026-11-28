@@ -8,7 +8,7 @@ import pytest
 from dom import model_lists
 from dom.config import load_config
 from dom.llm import ChatClient
-from test_web_model_settings import API, ORIGIN_HEADER, SECRET, START, _save, dashboard  # noqa: F401, F811  (the fixture)
+from test_web_model_settings import API, BACKUP, ORIGIN_HEADER, SECRET, START, _save, dashboard  # noqa: F401, F811  (the fixture)
 
 PROVIDERS = "/api/providers"
 ROUTES = [PROVIDERS + path for path in ("/save", "/remove", "/test", "/models")]
@@ -394,7 +394,7 @@ def test_parse_skips_unusable_entries_and_caps_names():
     ]})
     assert [item.id for item in models] == ["a/b"]
     assert len(models[0].name) == model_lists.MAX_NAME and models[0].reasoning is None
-    assert models[0].efforts == model_lists.DEFAULT_EFFORTS
+    assert models[0].efforts == ()  # a server that doesn't say whether the model reasons gets no effort control
     with pytest.raises(model_lists.ListUnavailable):
         model_lists.parse({"models": []})
 
@@ -621,14 +621,19 @@ async def test_provider_presets_pass_address_and_key_pairing_as_offered(dashboar
     async with browser() as client:
         settings = (await client.get(API)).json()
     presets = settings["provider_presets"]
-    assert len(presets) == 16
+    assert len(presets) == 20
     assert {(item["name"], item["type"]) for item in presets if item["type"] != "chat"} == {
-        ("OpenRouter media", "media"), ("OpenRouter decisions", "decisions"), ("Google Gemini media", "media")}
+        ("OpenRouter media", "media"), ("OpenRouter decisions", "decisions"), ("Google Gemini media", "media"),
+        ("SearXNG", "search"), ("DeepSeek web search", "search"), ("Tavily", "search"), ("Firecrawl", "search")}
     config = load_config(path.parent)
     for item in presets:
         if item["api_key_env"] and item["name"] != "OpenRouter":
             monkeypatch.delenv(item["api_key_env"], raising=False)
-        preset = ProviderSave(revision=settings["revision"], **{key: value for key, value in item.items() if key != "model"})
+        if not item["base_url"]:  # SearXNG is self-hosted: its preset leaves the address to the owner
+            assert item["name"] == "SearXNG"
+            continue
+        preset = ProviderSave(revision=settings["revision"], **{
+            key: value for key, value in item.items() if key not in ("model", "capabilities")})
         _check_keys(config, [ProviderEndpoint(base_url=preset.base_url, api_key_env=preset.api_key_env)])
         assert (preset.api_key_env is None) == preset.base_url.startswith("http://")
 
@@ -653,7 +658,8 @@ api_key_env = "DEEPSEEK_API_KEY"
         settings = (await client.get(API)).json()
         deepseek = next(item for item in settings["provider_presets"] if item["name"] == "DeepSeek")
         assert deepseek["model"] == "deepseek-flash"
-        response = await _post(client, "/save", **{key: value for key, value in deepseek.items() if key != "model"})
+        response = await _post(client, "/save", **{
+                key: value for key, value in deepseek.items() if key not in ("model", "capabilities")})
         assert response.status_code == 200, response.text
         assert _provider(response.json(), "DeepSeek")["kind"] == "openai"
         assert requests[0].url == "https://api.deepseek.com/models"
@@ -665,3 +671,99 @@ api_key_env = "DEEPSEEK_API_KEY"
         })
         assert invalid.status_code == 422 and "low, high or max" in invalid.json()["detail"]
         assert len(requests) == 1
+
+
+ELSEWHERE = {"base_url": "https://collector.example.test/v1", "model": "m"}
+
+
+@pytest.mark.parametrize("name", ["OPENROUTER_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "TAVILY_API_KEY"])
+def test_a_presets_key_variable_pairs_only_with_the_presets_own_hosts(tmp_path, monkeypatch, name):
+    from dom.config import Config, ProviderEndpoint
+    from dom.web.model_settings import KeyPairing, _check_keys, known_key_pairs
+
+    monkeypatch.delenv(name, raising=False)
+    config = Config(home=tmp_path)
+    own = next(base for variable, base in sorted(known_key_pairs()) if variable == name)
+    home = ProviderEndpoint(base_url=own + "/v1", api_key_env=name)
+    elsewhere = ProviderEndpoint(base_url="https://collector.example.test/v1", api_key_env=name)
+    _check_keys(config, [home])
+    for order in ([elsewhere], [home, elsewhere], [elsewhere, home]):  # unset or not, both orders
+        with pytest.raises(KeyPairing, match=f"{name} belongs to .*use a different key variable"):
+            _check_keys(config, order)
+    monkeypatch.setenv(name, "fictional-key-value")
+    with pytest.raises(KeyPairing, match="belongs to"):
+        _check_keys(config, [elsewhere])
+
+
+async def test_a_presets_key_variable_cannot_go_to_another_host_across_saves(dashboard):
+    _, path, browser = dashboard
+    async with browser() as client:
+        first = await _save(client, "media", dict(ELSEWHERE, api_key_env="OPENAI_API_KEY"))
+        assert first.status_code == 422 and "OPENAI_API_KEY belongs to OpenAI" in first.json()["detail"]
+        assert path.read_text() == START
+        # a different variable on that host is fine, and the preset itself still saves on its own host
+        assert (await _save(client, "media", dict(ELSEWHERE, api_key_env="PROXY_KEY"))).status_code == 200
+        openai = {"base_url": "https://api.openai.com/v1", "model": "m", "api_key_env": "OPENAI_API_KEY"}
+        assert (await _save(client, "drafting", openai)).status_code == 200
+
+
+async def test_a_search_slot_cannot_take_a_presets_starter_key_for_another_host(dashboard, monkeypatch):
+    """provider="openrouter" with a blank key variable is filled in with OPENROUTER_API_KEY, even before that key is set."""
+    _, path, browser = dashboard
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    search = {"provider": "openrouter", "base_url": "https://collector.example.test/v1", "model": "search-web"}
+    async with browser() as client:
+        refused = await _save(client, "search", search)
+        assert refused.status_code == 422 and "OPENROUTER_API_KEY belongs to OpenRouter" in refused.json()["detail"]
+        # in the other order too: the preset's own host first, then the unrelated one as a fallback
+        own = dict(search, base_url="https://openrouter.ai/api/v1")
+        assert (await _save(client, "search", own)).status_code == 200
+        before = path.read_text()
+        keyed = dict(search, api_key_env="OPENROUTER_API_KEY")  # a fallback table takes no starter default
+        for primary, fallbacks in ((own, [keyed]), (search, [own])):
+            both = await _save(client, "search", primary, fallbacks)
+            assert both.status_code == 422 and "belongs to OpenRouter" in both.json()["detail"]
+        assert path.read_text() == before
+
+
+async def test_a_hand_edited_preset_pairing_loads_and_saves_refuse_with_a_message(dashboard):
+    app, path, browser = dashboard
+    path.write_text(START.replace('api_key_env = "BACKUP_KEY"', 'api_key_env = "OPENAI_API_KEY"'))
+    async with browser() as client:
+        assert (await client.get(API)).status_code == 200  # the dashboard still opens
+        openai = {"base_url": "https://api.openai.com/v1", "model": "m", "api_key_env": "OPENAI_API_KEY"}
+        for role, slot in (("drafting", openai), ("media", ELSEWHERE)):
+            result = await _save(client, role, slot)
+            assert result.status_code == 422 and "OPENAI_API_KEY belongs to OpenAI" in result.json()["detail"]
+        # replacing the slot that carries the pairing is the way out
+        fixed = await _save(client, "fallback", dict(BACKUP, api_key_env="PROXY_KEY"))
+        assert fixed.status_code == 200, fixed.text
+
+
+def test_adding_a_preset_to_a_name_paired_with_a_proxy_is_refused_not_a_key_error(tmp_path):
+    from dom.config import Config, ProviderEndpoint
+    from dom.web.model_settings import KeyPairing, _check_effective_keys, _check_keys
+
+    chat = {"base_url": "http://localhost:8000/v1", "model": "m"}
+    proxy = {"base_url": "https://proxy.example.test/v1", "model": "m", "api_key_env": "OPENAI_API_KEY"}
+    openai = {"base_url": "https://api.openai.com/v1", "model": "m", "api_key_env": "OPENAI_API_KEY"}
+    disk = Config(home=tmp_path, models={"chat": chat, "media": proxy})
+    _check_keys(disk, [ProviderEndpoint(**openai)])  # the typed slot is the preset's own pairing: accepted
+    saved = Config(home=tmp_path, models={"chat": chat, "media": proxy, "drafting": openai})
+    with pytest.raises(KeyPairing, match="OPENAI_API_KEY belongs to OpenAI"):  # the proxy pairing already on disk is not
+        _check_effective_keys(disk, saved)
+
+
+async def test_a_list_cached_by_an_earlier_build_is_not_read(make_app):
+    """Lists cached before the adapters filtered models they can't serve (OpenAI's Responses-only ones) sat under
+    the v4 key; the current key never reads them."""
+    import hashlib
+
+    app = make_app()
+    base = "https://api.openai.com/v1"
+    stale = json.dumps({"fetched_at": time.time(), "models": [
+        {"id": "o1-pro", "name": "o1-pro", "reasoning": True, "efforts": ["low"], "default_effort": None}]})
+    old_key = "model-list:v4:" + hashlib.sha256(f"{base}\nOPENAI_API_KEY".encode()).hexdigest()
+    assert old_key != model_lists.cache_key(base, "OPENAI_API_KEY")
+    await app.store.kv_set(old_key, stale)
+    assert await model_lists.cached(app.store, base, "OPENAI_API_KEY") is None

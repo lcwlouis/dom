@@ -1,6 +1,6 @@
 # Subscription agents (pilot)
 
-Dom can use the coding agent you already pay for, Claude, as a model for two jobs: **escalation** (the bigger model you approve for one task) and **drafting** (skill and plugin drafts). They talk to Dom over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), and each is a pilot: off until you switch it on, and easy to drop. Only Claude can be switched on in v0.8.6: Codex (ChatGPT) and Antigravity (Google AI) cannot yet, see [Codex](#codex-cannot-be-switched-on-yet) and [Antigravity](#antigravity-cannot-be-switched-on-yet).
+Dom can use the coding agent you already pay for, Claude, as a model for two jobs: **escalation** (the bigger model you approve for one task) and **drafting** (skill and plugin drafts). They talk to Dom over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), and each is a pilot: off until you switch it on, and easy to drop. Only Claude can be switched on: Codex (ChatGPT) and Antigravity (Google AI) cannot yet, see [Codex](#codex-cannot-be-switched-on-yet) and [Antigravity](#antigravity-cannot-be-switched-on-yet).
 
 ## Read this first
 
@@ -21,7 +21,7 @@ Install the adapter, sign in once on the machine that runs it, and switch it on.
 | Agent | Adapter | Login | Dom turns its tools off by | Status |
 | --- | --- | --- | --- | --- |
 | Claude | `claude-agent-acp` (npm, or the standalone executable from its releases) | `claude` login; a long-lived token from `claude setup-token` for a headless machine | `_meta` on `session/new`: `tools: []`, `strictMcpConfig: true`, `mcpServers: {}`, `settingSources: []`; `ENABLE_CLAUDEAI_MCP_SERVERS=false` in its environment; every permission refused | Can be switched on |
-| Codex | `codex-acp` (npm, from the Agent Client Protocol project), needs Node | `codex login` (ChatGPT) or an API key | `INITIAL_AGENT_MODE=read-only` and `CODEX_CONFIG` (shell tool and web search off) are built, but they leave your own MCP servers and plugins on | Refused: [see below](#codex-cannot-be-switched-on-yet) |
+| Codex | `codex-acp` (npm, from the Agent Client Protocol project), needs Node | `codex login` (ChatGPT) or an API key | `INITIAL_AGENT_MODE=read-only` and `CODEX_CONFIG` (shell tool and web search off) under a dedicated, empty `CODEX_HOME` | Refused until signed in and checked live: [see below](#codex-cannot-be-switched-on-yet) |
 | Antigravity | `agy acp` | Google sign-in | none | Refused: [see below](#antigravity-cannot-be-switched-on-yet) |
 
 An agent is enabled only when its tools-off settings are applied; Dom sends them with every call and never starts an agent without them. For Claude Dom also refuses every permission request the agent makes, never offers file or terminal access, starts the agent in an empty temporary directory, and passes it only `PATH`, `HOME` and the locale variables (`LANG`, `LANGUAGE`, `LC_ALL`, `LC_CTYPE`), never Dom's own keys and never your ssh agent (`SSH_AUTH_SOCK`). The agent starts fresh for every call and is killed when the call ends, times out or is cancelled.
@@ -39,21 +39,40 @@ host = "studio-mac"        # the name in ~/.ssh/config
 command = "/opt/homebrew/bin/claude-agent-acp"  # use a full path: ssh gives the command a minimal PATH
 ```
 
-Dom runs `ssh -- <host> '<command>'` and speaks ACP over it. The command runs in a fresh empty directory under `/tmp` on that machine, removed when the call ends, and the key must be a key file (`~/.ssh/`): your ssh agent is not passed on. Secrets are never sent to a host (`auth_env` is refused with `host`): sign in on that machine. Without `host`, the agent runs on the machine Dom runs on; the Pi can run Claude from its arm64 build.
+Dom runs `ssh -- <host> '<command>'` and speaks ACP over it. The command runs in a fresh empty directory under `/tmp` on that machine, removed when the call ends. Codex there runs under its own `CODEX_HOME` (`~/.dom-acp/codex-home` on that machine, mode 700, with an empty `config.toml` rewritten at every start), never the remote user's `~/.codex`. The key must be a key file (`~/.ssh/`): your ssh agent is not passed on. Secrets are never sent to a host (`auth_env` is refused with `host`): sign in on that machine. For Codex that sign-in is `CODEX_HOME=~/.dom-acp/codex-home codex login --device-auth`, run on that machine (a device code you enter in any browser, so no browser is needed there), because the dedicated home starts without any login. Without `host`, the agent runs on the machine Dom runs on; the Pi can run Claude from its arm64 build.
 
 ### Codex cannot be switched on yet
 
-Codex runs under your own `HOME`, so it loads your own `~/.codex/config.toml`: its MCP servers and plugins (computer use, a Node REPL, a browser, Cloudflare, whatever you have set up). `INITIAL_AGENT_MODE=read-only` and `CODEX_CONFIG` (`features.shell_tool = false`, web search disabled) switch off only its shell and search; they leave those servers on, and Dom has no per-session way to switch them off. **Live check, 2026-11-27 (v0.8.6 W9), `codex-acp` 0.16.0** through Dom's own `launch()` and `ask()` on the owner's Mac: with those settings `session/new` never answered, because it was starting your MCP servers. So the agent is refused like Antigravity: its switch is disabled with the reason "it loads your own MCP servers and plugins, which Dom can't turn off yet", and a call that reaches it anyway (a hand-written `enabled = true`) is refused with one log line before anything starts and goes on to the next provider. `launch()` still builds its environment so that revisiting it is a one-line change.
+Codex reads its MCP servers, plugins and instructions from `CODEX_HOME` (default `~/.codex`). **Live check, 2026-11-27 (v0.8.6 W9), `codex-acp` 0.16.0** on the owner's Mac, under their own home: `INITIAL_AGENT_MODE=read-only` and `CODEX_CONFIG` (shell tool and web search off) left their MCP servers and plugins on, and `session/new` never answered because it was starting them.
 
-To revisit it: run Codex under a dedicated `CODEX_HOME` that holds only the auth file (`auth.json`) and an empty `config.toml`, so none of your servers or plugins load, then repeat the live check below and remove `codex` from `ACP_NO_TOOLS_OFF` in `dom/config.py`. Dom does not set up that home yet.
+**v0.9.0 try: a dedicated `CODEX_HOME`.** Dom now starts Codex with `CODEX_HOME=<instance home>/acp/codex-home`, a directory private to Dom's user (mode 700) whose `config.toml` is empty and rewritten on every launch, so no server or plugin can be added to it (`dom.acp.prepare_codex_home`). Checked live on this Mac (the `codex-acp` package from the `agentclientprotocol` npm scope, version 2.12.1, through Dom's own `ask()`), with no sign-in yet: `initialize` and `session/new` answered and the agent reached its credentials step in **2.4 s** ("CODEX_API_KEY or OPENAI_API_KEY is not set"), where under the owner's home the session never opened. So the isolation works. What is **not** verified is a real prompt, because it needs a sign-in to that dedicated home, which cannot be made without a browser, and copying the owner's `auth.json` into it would risk their own Codex login (a refresh rotates the token and the copy's use would invalidate the original). So Codex stays refused: its switch is disabled with the reason "it needs its own sign-in and a live check that its tools stay off first".
+
+To finish it (main, on the owner's Mac):
+
+1. `CODEX_HOME="<instance home>/acp/codex-home" codex login --device-auth` (a separate ChatGPT login session of its own).
+2. Repeat the live check below through Dom's `launch()` and `ask()`: a plain "Reply with OK" (record the turn latency), then a prompt that asks it to run a shell command and to search the web, and confirm nothing ran (its own session log under that home shows no tool call, and no file appears).
+3. Remove `codex` from `ACP_NO_TOOLS_OFF` in `dom/config.py` and update its tests.
+
+The sessions Codex writes under that home keep your DM text on disk in Dom's home, as Claude's do under yours.
 
 ### Antigravity cannot be switched on yet
 
-Antigravity's ACP server, `agy acp` (v1.5.13), has no way for Dom to turn its tools off. It takes no per-session settings or execution mode (the `--settings` and `--mode plan` flags belong to `agy` itself, and `agy acp` rejects them). Its only tool rules are the `permissions.deny` list in your global `~/.gemini/antigravity-cli/settings.json`, which Dom does not write and cannot check from outside; and refusing its permission requests is not enough, because in its default `auto` mode it runs sandboxed commands and edits inside its workspace without asking. Since the agent's input includes text Dom did not write (web results, a friend's message you quote in your DM), Dom will not start it. Its switch is disabled with the reason "no way to turn its tools off yet", and a call that reaches it anyway (a hand-written `enabled = true`) is refused with one log line before anything starts and goes on to the next provider. It will be enabled when `agy acp` takes per-session tool rules (sources: Antigravity's [permissions](https://antigravity.google/docs/permissions), [other editors (ACP)](https://antigravity.google/docs/ide/extensions/acp) and [CLI reference](https://antigravity.google/docs/cli/reference) pages).
+**Re-checked 2026-11-29 with `agy` 1.5.18** (v0.8.6 W9 used 1.5.13). `agy acp` still has no per-session switch for its tools: no settings, mode or tool-list flag (`--agent`, `--sandbox`, `--app-data-dir`, `--gemini-dir`, `--include-default-customizations` and `--dangerously-skip-permissions` exist; none is a tools-off switch). Dom's own checks through `ask()` in a fresh untrusted temp directory:
+
+| Prompt | Result |
+| --- | --- |
+| "Reply with the single word OK." | `OK` in **5.3 s** |
+| Run a shell command that writes a file | the shell tool asked for permission, Dom refused, no reply, no file |
+| Create a file with its editing tool | asked, refused, no reply, no file |
+| List the directory with its own tools | asked, refused, no reply |
+| Read a web page | said it has no browsing tool (44 s) |
+| Search the web with `search_web` | **it ran, with no permission request**, and answered with the result (42 s) |
+
+So shell and file tools now ask first (and Dom refuses every request), but its built-in `search_web` runs unprompted and nothing in `agy acp` turns it off: the conversation text Dom sends could leave as search queries. The deny rules (`permissions.deny` in `~/.gemini/antigravity-cli/settings.json`, actions `command`, `read_file`, `write_file`, `read_url`, `execute_url`, `mcp`) name no web-search action, and Dom does not write that global file. A dedicated `--gemini-dir` did not take Dom's deny list either (the tool requests still came through as permission requests). It will be enabled when `agy acp` takes per-session tool rules or a search switch.
 
 ### An API key instead of a login
 
-`auth_env = ["ANTHROPIC_API_KEY"]` hands the named variables from `.env` to the agent's process. That is API billing, not a subscription, and not what this pilot is about; it is there for agents that can only sign in that way on a headless machine.
+`auth_env = ["ANTHROPIC_API_KEY"]` hands the named variables from `.env` to the agent's process. That is API billing, not a subscription, and not what this pilot is about; it is there for agents that can only sign in that way on a headless machine. It cannot name a variable Dom sets itself to keep the agent isolated (`PATH`, `HOME`, the locale variables, `CODEX_HOME`, `CODEX_CONFIG`, `INITIAL_AGENT_MODE`, `ENABLE_CLAUDEAI_MCP_SERVERS`): the config is refused.
 
 ## How it answers
 

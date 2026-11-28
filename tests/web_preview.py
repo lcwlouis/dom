@@ -188,6 +188,7 @@ PREVIEW_MODELS = {"data": [
     {"id": "example/tiny", "name": "Example: Tiny", "supported_parameters": ["tools"]},
     {"id": "example/vision-model", "name": "Example: Vision", "supported_parameters": ["tools"]},
 ]}
+PREVIEW_HOMELAB_MODELS = {"data": [{"id": "example/chat-model"}, {"id": "example/tiny"}]}
 # OpenRouter's decision models (GET /api/v1/models?output_modalities=decisions), for the triage picker.
 PREVIEW_DECISIONS = {"data": [
     {"id": "example/classifier", "name": "Example: Classifier", "architecture": {"input_modalities": ["text"]},
@@ -249,7 +250,8 @@ def preview_models(script: ModelScript):
         if request.method == "GET" and request.url.path.endswith(("/images/models", "/speech/models")):
             return httpx.Response(200, json=PREVIEW_MEDIA_MODELS)
         if request.method == "GET" and request.url.path.endswith("/models"):
-            return httpx.Response(200, json=PREVIEW_MODELS)
+            # The home lab's server lists IDs and nothing else, so it can't say whether a model reasons.
+            return httpx.Response(200, json=PREVIEW_HOMELAB_MODELS if request.url.host == "homelab" else PREVIEW_MODELS)
         if request.method == "GET" and request.url.path.endswith("/key"):
             return httpx.Response(200, json={"data": {"label": "preview"}})
         if request.url.path.endswith("/decisions"):

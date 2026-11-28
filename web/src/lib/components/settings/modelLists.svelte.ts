@@ -27,12 +27,9 @@ export function findModel(name: string | null, id: string): ListedModel | undefi
   return name ? lists[name]?.list?.models.find((model) => model.id === id) : undefined;
 }
 
-export const DEFAULT_EFFORTS = ["low", "medium", "high"];
-
-/** The efforts to offer for a model: what its provider lists, none when it doesn't reason, else the usual three. */
+/** The levels a listed model takes: what its provider lists when it says the model reasons, else none. */
 export function effortsFor(model: ListedModel | undefined): string[] {
-  if (model?.reasoning === false) return [];
-  return model?.efforts.length ? model.efforts : DEFAULT_EFFORTS;
+  return model?.reasoning ? model.efforts : [];
 }
 
 export function fetchedAgo(at: number): string {

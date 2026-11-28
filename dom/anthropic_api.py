@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
+
+log = logging.getLogger("dom.anthropic")
 
 ANTHROPIC_VERSION = "2023-06-01"
 DEFAULT_MAX_TOKENS = 4096
+# Thinking spends the same `max_tokens` as the answer, so a thinking request gets more room when the caller names none.
+THINKING_MAX_TOKENS = 16000
+# The assistant message key that carries a reply's content blocks, thinking blocks and their signatures included.
+CONTENT_KEY = "anthropic_content"
+THINKING_BLOCKS = ("thinking", "redacted_thinking")
+# Models before 4.6 think on a token budget (`thinking: {type: enabled, budget_tokens}`), which Opus 4.7, Sonnet 5.5
+# and every later model reject with HTTP 400. Models from 4.6 think adaptively and take `output_config.effort`.
+ADAPTIVE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 THINKING_BUDGETS = {
     "minimal": 1024,
     "low": 2048,
@@ -63,7 +74,36 @@ def _user_blocks(content: Any) -> list[dict[str, Any]]:
     return blocks
 
 
-def _assistant_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
+def thinking_mode(model: str) -> str:
+    """`adaptive` for Claude 4.6 and later, and for a name that carries no version (an alias); `budget` before 4.6.
+    The versions are the short numbers in the ID: claude-sonnet-5-5, claude-opus-4-6, claude-3-7-sonnet-latest."""
+    numbers = [int(part) for part in model.lower().split("-")[1:] if part.isdigit() and len(part) <= 2]
+    if not numbers:
+        return "adaptive"
+    return "adaptive" if (numbers[0], numbers[1] if len(numbers) > 1 else 0) >= (4, 6) else "budget"
+
+
+def budget_levels() -> tuple[str, ...]:
+    return tuple(level for level in THINKING_BUDGETS if level not in ("xhigh", "max"))
+
+
+def _kept_content(message: dict[str, Any], model: str) -> list[dict[str, Any]] | None:
+    """The reply's own content blocks, when this message is one of this model's replies carrying thinking blocks.
+    Anthropic wants thinking blocks back unchanged, in place, with the tool calls they preceded; the signature binds
+    them to the model that wrote them. A message whose tool calls no longer match its stored blocks was edited, so it
+    is rebuilt without the thinking."""
+    kept = message.get(CONTENT_KEY)
+    if not isinstance(kept, dict) or kept.get("model") != model or not isinstance(kept.get("blocks"), list):
+        return None
+    blocks = [block for block in kept["blocks"] if isinstance(block, dict)]
+    stored = {block.get("id") for block in blocks if block.get("type") == "tool_use"}
+    called = {str(tc.get("id")) for tc in message.get("tool_calls") or () if isinstance(tc, dict)}
+    return blocks if stored == called and any(block.get("type") in THINKING_BLOCKS for block in blocks) else None
+
+
+def _assistant_blocks(message: dict[str, Any], model: str = "") -> list[dict[str, Any]]:
+    if (kept := _kept_content(message, model)) is not None:
+        return kept
     blocks: list[dict[str, Any]] = []
     content = message.get("content")
     if isinstance(content, str) and content:
@@ -118,6 +158,23 @@ def _convert_tools(tools: list[dict]) -> list[dict[str, Any]]:
     return converted
 
 
+def _thinking_continues(out_messages: list[dict[str, Any]]) -> bool:
+    """Whether thinking may stay on for a request whose history ends in a tool loop. With a thinking budget on, every
+    assistant step of the current loop that called a tool must start with its thinking block, or the API answers 400.
+    A step another model wrote has none, so thinking is left off for the rest of that loop."""
+    start = 0
+    for index, message in enumerate(out_messages):
+        # The agent's "answer now" note merges into the turn that holds the tool results, so a turn with a result is part of the loop.
+        if message["role"] == "user" and not any(block.get("type") == "tool_result" for block in message["content"]):
+            start = index
+    for message in out_messages[start:]:
+        if message["role"] == "assistant":
+            blocks = message["content"]
+            if any(block.get("type") == "tool_use" for block in blocks) and blocks[0].get("type") not in THINKING_BLOCKS:
+                return False
+    return True
+
+
 def build_request(
     model: str,
     wire_messages: list[dict],
@@ -125,8 +182,14 @@ def build_request(
     *,
     max_tokens: int | None = None,
     reasoning_effort: str | None = None,
+    tools_off: bool = False,
 ) -> dict[str, Any]:
-    """Convert OpenAI-style messages and tools into an Anthropic `/v1/messages` request body."""
+    """Convert OpenAI-style messages and tools into an Anthropic `/v1/messages` request body. `tools_off` keeps the tool
+    definitions, which the signed thinking blocks of the history are bound to, and sets `tool_choice` to none.
+
+    A reasoning effort turns thinking on: adaptively with `output_config.effort` on Claude 4.6 and later, on a token
+    budget before that (see `thinking_mode`). Without one the request names no thinking, and the model does what it
+    does by default."""
     system_blocks: list[dict[str, Any]] = []
     out_messages: list[dict[str, Any]] = []
 
@@ -147,7 +210,7 @@ def build_request(
         elif role == "user":
             append_turn("user", _user_blocks(msg.get("content")))
         elif role == "assistant":
-            append_turn("assistant", _assistant_blocks(msg))
+            append_turn("assistant", _assistant_blocks(msg, model))
         elif role == "tool":
             content = msg.get("content")
             text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
@@ -160,8 +223,25 @@ def build_request(
     if system_blocks:
         system_blocks[-1]["cache_control"] = {"type": "ephemeral"}
 
-    budget = THINKING_BUDGETS.get(reasoning_effort) if reasoning_effort and reasoning_effort != "none" else None
-    tokens = max_tokens if max_tokens is not None else DEFAULT_MAX_TOKENS
+    thinking: dict[str, Any] | None = None
+    effort: str | None = None
+    budget: int | None = None
+    if reasoning_effort and reasoning_effort != "none":
+        if thinking_mode(model) == "adaptive":
+            effort = "low" if reasoning_effort == "minimal" else reasoning_effort
+            if effort not in ADAPTIVE_EFFORTS:
+                raise ValueError(f"This Claude model takes {', '.join(ADAPTIVE_EFFORTS)}, or the provider default.")
+            thinking = {"type": "adaptive"}
+        else:
+            budget = THINKING_BUDGETS.get(reasoning_effort)
+            if budget is None:
+                raise ValueError(f"This Claude model takes {', '.join(budget_levels())}, or the provider default.")
+            if not _thinking_continues(out_messages):
+                log.info("thinking left off for %s: the tool loop holds a step without its thinking block", model)
+                budget = None
+            else:
+                thinking = {"type": "enabled", "budget_tokens": budget}
+    tokens = max_tokens if max_tokens is not None else THINKING_MAX_TOKENS if thinking else DEFAULT_MAX_TOKENS
     if budget is not None and tokens <= budget:
         tokens = budget + max(1024, tokens)
 
@@ -174,18 +254,25 @@ def build_request(
         body["system"] = system_blocks
     if converted_tools := _convert_tools(tools):
         body["tools"] = converted_tools
-    if budget is not None:
-        body["thinking"] = {"type": "enabled", "budget_tokens": budget}
+        if tools_off:
+            body["tool_choice"] = {"type": "none"}
+    if thinking is not None:
+        body["thinking"] = thinking
+    if effort is not None:
+        body["output_config"] = {"effort": effort}
     return body
 
 
-def parse_response(payload: dict[str, Any]) -> dict[str, Any]:
-    """Convert an Anthropic `/v1/messages` response into an OpenAI-style assistant message dict."""
+def parse_response(payload: dict[str, Any], model: str = "") -> dict[str, Any]:
+    """Convert an Anthropic `/v1/messages` response into an OpenAI-style assistant message dict.
+
+    A reply with thinking blocks also keeps all its content blocks under `CONTENT_KEY`, tagged with the model that wrote
+    them: the agent appends the reply to the history verbatim, and the next request of a tool loop sends the blocks
+    back (`_kept_content`)."""
     texts: list[str] = []
     tool_calls: list[dict[str, Any]] = []
-    for block in payload.get("content") or ():
-        if not isinstance(block, dict):
-            continue
+    blocks = [block for block in payload.get("content") or () if isinstance(block, dict)]
+    for block in blocks:
         kind = block.get("type")
         if kind == "text" and isinstance(block.get("text"), str):
             texts.append(block["text"])
@@ -202,4 +289,6 @@ def parse_response(payload: dict[str, Any]) -> dict[str, Any]:
     message: dict[str, Any] = {"role": "assistant", "content": "\n".join(texts) if texts else None}
     if tool_calls:
         message["tool_calls"] = tool_calls
+    if model and any(block.get("type") in THINKING_BLOCKS for block in blocks):
+        message[CONTENT_KEY] = {"model": model, "blocks": blocks}
     return message

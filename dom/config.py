@@ -970,8 +970,14 @@ ACP_COMMANDS: dict[str, tuple[str, tuple[str, ...]]] = {
 # owner's global settings.json, which Dom neither writes nor can check (docs/acp-agents.md).
 ACP_NO_TOOLS_OFF = {
     "antigravity": "no way to turn its tools off yet",
-    "codex": "it loads your own MCP servers and plugins, which Dom can't turn off yet",
+    "codex": "it needs its own sign-in and a live check that its tools stay off first",
 }
+# Variables Dom sets itself to run an agent in isolation (its tool switches, its dedicated home, the plain environment):
+# `auth_env` may never name them, or the owner's own value would undo the isolation (dom.acp holds the values).
+ACP_RESERVED_ENV = frozenset({
+    "PATH", "HOME", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "CODEX_HOME", "CODEX_CONFIG", "INITIAL_AGENT_MODE",
+    "ENABLE_CLAUDEAI_MCP_SERVERS",
+})
 ACP_NOT_ZDR = (
     "Not zero data retention: the provider keeps your prompts under its consumer terms and may train on them unless "
     "you opt out in its settings. Running a bot on a subscription may break the provider's terms."
@@ -1017,6 +1023,8 @@ class AcpAgent(BaseModel):
         for name in names:
             if not re.fullmatch(r"[A-Z_][A-Z0-9_]{0,63}", name):
                 raise ValueError("auth_env holds variable names such as CODEX_API_KEY")
+            if name in ACP_RESERVED_ENV:
+                raise ValueError(f"auth_env cannot set {name}: Dom sets it to keep the agent's tools and home isolated")
         return names
 
     @model_validator(mode="after")
