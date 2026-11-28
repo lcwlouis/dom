@@ -41,11 +41,11 @@ uv run python scripts/config_reference.py > docs/configuration.md
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `models.chat` | Required | Primary chat and desktop worker model. |
-| `models.fallback` | Optional | Backup chat role, tried after the chat role's own providers. |
-| `models.chat_fallback` | Optional | Legacy name for the backup chat role. |
-| `models.triage` | Built in | Jev Decisions endpoint for triage (whether, when and how urgently to reply), the outbound leak check on replies and online plugin calls, the rescue of a chat reply written as plain prose, and the `dom doctor --online` probe. |
+| `models.fallback` | Optional | Legacy backup chat role, read as the last fallbacks of `[models.chat]` (its primary, then its own fallbacks). A dashboard save writes it there. |
+| `models.chat_fallback` | Optional | Older name for the legacy backup chat role, read only when `[models.fallback]` is absent. |
+| `models.triage` | Built in | Jev Decisions endpoint (and its fallbacks) for triage (whether, when and how urgently to reply), the outbound leak check on replies and online plugin calls, the rescue of a chat reply written as plain prose, and the `dom doctor --online` probe. |
 | `models.media` | Built in | Attachment descriptions and transcriptions for media the chat model can't take as it is (and for the triage model, which reads text only), desktop screenshot descriptions and previews of the sticker images in your listed sticker sets. |
-| `models.drafting` | Built in | Skill and plugin drafts. Tried after the drafting role's own providers fail or lack their key: the chat route (chat, then fallback) is the last resort. |
+| `models.drafting` | Built in | Skill and plugin drafts. Tried after the drafting role's own providers fail or lack their key: the chat route (chat and its fallbacks) is the last resort. |
 | `models.search` | Optional | Web search role with ordered provider fallback: `searxng` (self-hosted JSON API), `openrouter` (OpenRouter web plugin with ZDR), `deepseek` (DeepSeek Search API) and `tavily` (Tavily Search API). If `[models.search]` omits `base_url` with no other provider set, it uses the starter OpenRouter search settings. |
 | `models.escalation` | Optional | The bigger model offered on an owner-DM task card after two model rounds and more than 60 seconds (Switch / Keep local, or Retry after a failed task). Only the owner DM uses it, and only after the owner taps. Without `[models.escalation]` it uses the drafting role's providers. |
 | `models.embedding` | Optional | Meaning-search embeddings through an OpenAI-compatible `/embeddings` endpoint. Indexing runs in background batches; each fallback keeps its own vector index. |
@@ -55,19 +55,19 @@ Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud p
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `models.<name>.base_url` | Required | Provider API base URL, including its API version path. |
-| `models.<name>.model` | `""` | Provider model ID. Required for chat, fallback, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
+| `models.<name>.model` | `""` | Provider model ID. Required for chat, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
 | `models.<name>.api_key_env` | Unset | Secret variable name. Leave unset for a compatible endpoint without authentication. |
 | `models.<name>.reasoning_effort` | Unset | Thinking effort sent to the provider, such as low, medium or high (any level the provider lists). Omit it to use the provider default. Higher effort takes longer and costs more. |
 | `models.<name>.provider` | Unset | Search provider for models.search: searxng, openrouter, deepseek or tavily. |
 | `models.<name>.input` | Unset | What this model accepts as input, for example ["text", "image"]. Omit it to use the provider's model list (OpenRouter lists each model's input types) or, for other OpenAI-compatible servers, a one-off test with a tiny generated image. Dom sends a photo, voice note or video to the model itself only when this says the model takes it; with nothing known the model is treated as text-only. Set it to override what the list or the test found. |
 
-Chat, fallback, media, drafting, search, escalation and embedding can also list additional providers. Escalation is the exception to failing over: the card pins the first provider whose key is set and calls only that one. A subscription agent is the one case that goes on: if the pinned agent fails (refused, not installed, signed out, timed out), the task goes once to the next provider and Dom tells you in your DM (see [Subscription agents](acp-agents.md)).
+Chat, media, drafting, search, escalation, embedding and triage can also list additional providers. Escalation is the exception to failing over: the card pins the first provider whose key is set and calls only that one. A subscription agent is the one case that goes on: if the pinned agent fails (refused, not installed, signed out, timed out), the task goes once to the next provider and Dom tells you in your DM (see [Subscription agents](acp-agents.md)).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `models.<name>.fallbacks` | `[]` | Additional providers to try in order when this role's primary fails. |
 
-Add a `[[models.<role>.fallbacks]]` table for each additional provider. It takes the same provider keys. Chat tries its own fallbacks first, then the primary and fallbacks of `[models.fallback]`. An existing `[models.chat_fallback]` is read as `[models.fallback]` unless the new table is already present.
+Add a `[[models.<role>.fallbacks]]` table for each additional provider. It takes the same provider keys. Triage's fallbacks are other Decisions endpoints, asked when the one before is down, times out or refuses its key (not after a bad request, which they would refuse too); their calls are recorded as fallback calls. Each endpoint has 8 seconds to answer and the whole chain 11, after which Dom carries on as when triage is unavailable. An endpoint that timed out, failed to connect or returned a 5xx is passed over for 60 seconds while a later one can answer; the last one is always asked. A legacy `[models.fallback]` (or `[models.chat_fallback]`) table is read as chat's last fallbacks, so the chain is unchanged; the file keeps it until a dashboard save writes it into `[models.chat]`.
 
 The owner can save and test model roles and providers from **Settings** in the dashboard, including triage. A save keeps the previous file in `config.toml.bak`. The test sends a short synthetic prompt to the selected saved provider. Before sending conversation data to any new cloud model, run a real test and verify that your provider and account enforce zero data retention. Dom requests ZDR routing for OpenRouter chat completions.
 
@@ -91,20 +91,20 @@ Init creates the tables below. Omitted triage, media and drafting tables use the
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `models.chat.base_url` | `"https://openrouter.ai/api/v1"` | Provider API base URL, including its API version path. |
-| `models.chat.model` | `"deepseek/deepseek-v4.1-flash-1017"` | Provider model ID. Required for chat, fallback, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
+| `models.chat.model` | `"deepseek/deepseek-v4.1-flash-1017"` | Provider model ID. Required for chat, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
 | `models.chat.api_key_env` | `"OPENROUTER_API_KEY"` | Secret variable name. Leave unset for a compatible endpoint without authentication. |
 | `models.triage.base_url` | `"https://openrouter.ai/api/alpha"` | Provider API base URL, including its API version path. |
-| `models.triage.model` | `"~typesafe/jev-latest"` | Provider model ID. Required for chat, fallback, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
+| `models.triage.model` | `"~typesafe/jev-latest"` | Provider model ID. Required for chat, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
 | `models.triage.api_key_env` | `"OPENROUTER_API_KEY"` | Secret variable name. Leave unset for a compatible endpoint without authentication. |
 | `models.media.base_url` | `"https://openrouter.ai/api/v1"` | Provider API base URL, including its API version path. |
-| `models.media.model` | `"perceptron/perceptron-mk1.5"` | Provider model ID. Required for chat, fallback, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
+| `models.media.model` | `"perceptron/perceptron-mk1.5"` | Provider model ID. Required for chat, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
 | `models.media.api_key_env` | `"OPENROUTER_API_KEY"` | Secret variable name. Leave unset for a compatible endpoint without authentication. |
 | `models.search.provider` | `"openrouter"` | Search provider for models.search: searxng, openrouter, deepseek or tavily. |
 | `models.search.base_url` | `"https://openrouter.ai/api/v1"` | Provider API base URL, including its API version path. |
-| `models.search.model` | `"deepseek/deepseek-v4.1-flash-1017"` | Provider model ID. Required for chat, fallback, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
+| `models.search.model` | `"deepseek/deepseek-v4.1-flash-1017"` | Provider model ID. Required for chat, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
 | `models.search.api_key_env` | `"OPENROUTER_API_KEY"` | Secret variable name. Leave unset for a compatible endpoint without authentication. |
 | `models.drafting.base_url` | `"https://openrouter.ai/api/v1"` | Provider API base URL, including its API version path. |
-| `models.drafting.model` | `"anthropic/claude-haiku-5.5"` | Provider model ID. Required for chat, fallback, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
+| `models.drafting.model` | `"anthropic/claude-haiku-5.5"` | Provider model ID. Required for chat, media, drafting, escalation, embedding, triage and OpenRouter web search; leave empty for SearXNG, DeepSeek web search and Tavily. |
 | `models.drafting.api_key_env` | `"OPENROUTER_API_KEY"` | Secret variable name. Leave unset for a compatible endpoint without authentication. |
 | `models.drafting.reasoning_effort` | `"low"` | Thinking effort sent to the provider, such as low, medium or high (any level the provider lists). Omit it to use the provider default. Higher effort takes longer and costs more. |
 
@@ -347,7 +347,7 @@ Awake is per chat. Each chat has its own state (online, offline or asleep) and i
 | `stt.api_key_env` | `""` | Optional `STT_*` environment variable holding a bearer token for the local STT server (for example `STT_API_KEY`). Leave empty if none is needed. |
 | `stt.language` | `""` | Optional ISO-639-1 language hint (for example `en`); empty lets the model auto-detect (best for mixed languages). |
 
-Editable and testable in **Settings → Models → Local speech-to-text**. The server must be on your own network (a Tailscale address counts).
+Editable and testable in **Settings → Providers → Speech-to-text**. The server must be on your own network (a Tailscale address counts).
 
 ## Workspace
 

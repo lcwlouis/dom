@@ -2,14 +2,21 @@
   import Activity from "@lucide/svelte/icons/activity";
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
+  import Brain from "@lucide/svelte/icons/brain";
+  import CalendarClock from "@lucide/svelte/icons/calendar-clock";
   import Cloud from "@lucide/svelte/icons/cloud";
+  import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import ImageIcon from "@lucide/svelte/icons/image";
+  import MessageCircle from "@lucide/svelte/icons/message-circle";
+  import Monitor from "@lucide/svelte/icons/monitor";
+  import ShieldCheck from "@lucide/svelte/icons/shield-check";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Plus from "@lucide/svelte/icons/plus";
   import SearchIcon from "@lucide/svelte/icons/search";
   import Server from "@lucide/svelte/icons/server";
   import Trash from "@lucide/svelte/icons/trash";
-  import { onMount } from "svelte";
+  import { onMount, untrack, type Component } from "svelte";
   import {
     getJSON,
     send,
@@ -19,6 +26,7 @@
     type ProfileInterval,
     type ProviderSetup,
     type ProviderView,
+    type ServicesView,
     type SettingsRole,
     type StudioChain,
     type StudioFallback,
@@ -26,6 +34,7 @@
   } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
+  import SectionHeading from "$lib/components/kit/SectionHeading.svelte";
   import SectionTabs from "$lib/components/kit/SectionTabs.svelte";
   import AssistantCard from "$lib/components/settings/AssistantCard.svelte";
   import DesktopSteps from "$lib/components/settings/DesktopSteps.svelte";
@@ -33,9 +42,10 @@
   import LeakScan from "$lib/components/settings/LeakScan.svelte";
   import MeaningIndex from "$lib/components/settings/MeaningIndex.svelte";
   import MediaInputs from "$lib/components/settings/MediaInputs.svelte";
-  import LocalStt from "$lib/components/settings/LocalStt.svelte";
   import ReplyControls from "$lib/components/settings/ReplyControls.svelte";
+  import { SERVICE_STATE } from "$lib/components/settings/ServiceCard.svelte";
   import Services from "$lib/components/settings/Services.svelte";
+  import SttProvider from "$lib/components/settings/SttProvider.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import RestartBanner from "$lib/components/system/RestartBanner.svelte";
   import EventDays from "$lib/components/settings/EventDays.svelte";
@@ -45,7 +55,7 @@
   import RoutePrivacy from "$lib/components/settings/RoutePrivacy.svelte";
   import RoleEditor from "$lib/components/settings/RoleEditor.svelte";
   import {
-    ACCOUNT_ZDR_NOTE, DECISION_ROLES, KIND_INFO, POLICY_INFO, ROLE_INFO, ROLES, TYPE_INFO, TYPES, ZDR_RECOMMENDATION, host, fitsRole, isDeepSeekChat, seconds, slotLabel, useLabel,
+    ACCOUNT_ZDR_NOTE, KIND_INFO, POLICY_INFO, ROLE_INFO, TYPE_INFO, TYPES, ZDR_RECOMMENDATION, host, fitsRole, isDeepSeekChat, seconds, useLabel,
   } from "$lib/components/settings/roles";
   import StudioBackupEditor from "$lib/components/settings/StudioBackupEditor.svelte";
   import { CHAIN_INFO, CHAINS, STUDIO_PROVIDERS } from "$lib/components/settings/studio";
@@ -74,8 +84,19 @@
   // Google sends the owner back here with ?google=connected or ?google=failed: open the tab that shows it.
   let section = $state(new URLSearchParams(location.search).has("google") ? "services" : "models");
   // One edit at a time across both tabs: each save takes the revision the last one returned.
-  type Editing = { role: SettingsRole; adding?: boolean } | { provider: ProviderSetup | null } | { studio: StudioChain; index: number | null };
+  type Editing = { role: SettingsRole; adding?: boolean } | { provider: ProviderSetup | null } | { studio: StudioChain; index: number | null } | { stt: true };
   let editing = $state<Editing | null>(null);
+  const isEditingStt = () => editing !== null && "stt" in editing;
+  // The speech-to-text card edits in place: its open editor is one of the page's edits.
+  function setSttEditing(open: boolean) {
+    if (open) editing = { stt: true };
+    else if (isEditingStt()) editing = null;
+  }
+  // The jobs Dom routes to a model, in the order they matter to a reply: each is a primary and the fallbacks tried
+  // after it. Triage (a decisions model) decides whether to reply at all, so it sits beside chat.
+  const JOBS: SettingsRole[] = ["chat", "triage", "media", "search", "drafting", "escalation"];
+  // The local studio as Settings → Services sees it: what serves voice notes, photos and video notes before any backup.
+  let studioService = $state<ServicesView["services"][number] | null>(null);
   let reordering = $state(""); // the role whose fallback is moving up, which shows its progress
   let tests = $state<Record<string, TestResult | "running">>({});
   let pending = $state<Permission | null>(null); // a switch waiting on its confirm dialog
@@ -93,6 +114,7 @@
         getJSON<Permissions>("/api/permissions"),
       ]);
       models = loadedModels;
+      void loadStudio();
       permissions = loadedPermissions.items;
       desktopSteps = loadedPermissions.desktop_steps;
       replyControls = loadedPermissions.reply_controls;
@@ -105,6 +127,21 @@
   }
 
   onMount(load);
+
+  async function loadStudio() {
+    try {
+      studioService = (await getJSON<ServicesView>("/api/services")).services.find((item) => item.id === "studio") ?? null;
+    } catch {
+      studioService = null; // the backups still show; the in-use line says the studio's state is unknown
+    }
+  }
+  // A studio saved under Services shows here when the owner comes back to Models.
+  $effect(() => {
+    const current = section;
+    untrack(() => {
+      if (current === "models" && models !== null) void loadStudio();
+    });
+  });
 
   function saved(result: ModelSettings, message = "Saved.") {
     models = result;
@@ -121,6 +158,7 @@
 
   const editingLabel = $derived(
     editing === null ? "" : "role" in editing ? ROLE_INFO[editing.role].label
+      : "stt" in editing ? "speech-to-text"
       : "studio" in editing ? `the ${CHAIN_INFO[editing.studio].label.toLowerCase()} backup`
       : (editing.provider?.name ?? "the new provider"),
   );
@@ -271,23 +309,38 @@
 
   // "What Dom may do": the switches in sections, each with the panels that belong to it, narrowed by the search box.
   type SectionId = "messaging" | "assistant" | "media" | "desktop" | "memory" | "files" | "safety";
-  const SECTIONS: { id: SectionId; label: string; ids: string[]; words: string }[] = [
+  // `panels` counts the cards a section shows besides its switches, for the heading's count.
+  const SECTIONS: { id: SectionId; label: string; summary: string; icon: Component; ids: string[]; words: string; panels: number }[] = [
     {
-      id: "messaging", label: "Messaging", ids: ["openers", "openers_friends", "openers_groups", "ephemeral_replies", "bot_media"],
+      id: "messaging", label: "Messaging", icon: MessageCircle, panels: 1,
+      summary: "When Dom starts a conversation, where he may answer privately, and how he handles other bots.",
+      ids: ["openers", "openers_friends", "openers_groups", "ephemeral_replies", "bot_media"],
       words: "triage jev confidence silent ignore react bot loop depth cap cooldown reply media voice photo",
     },
     {
-      id: "assistant", label: "Assistant", ids: ["assistant"],
+      id: "assistant", label: "Assistant", icon: CalendarClock, panels: 1, ids: ["assistant"],
+      summary: "A morning plan and an evening wrap-up in your DM.",
       words: "assistant mode morning plan evening wrap-up schedule time reminders goals calendar day",
     },
     {
-      id: "media", label: "Media", ids: ["studio_voice", "studio_video", "studio_images", "studio_special", "studio_profile"],
+      id: "media", label: "Media", icon: ImageIcon, panels: 2,
+      summary: "What Dom may send from the studio, and how often.",
+      ids: ["studio_voice", "studio_video", "studio_images", "studio_special", "studio_profile"],
       words: "media limits voice notes video photos gap per day week left spend event days special trip birthday",
     },
-    { id: "desktop", label: "Desktop", ids: [], words: "desktop tasks steps step budget computer" },
-    { id: "memory", label: "Memory", ids: ["memory_self_edit"], words: "" },
-    { id: "files", label: "Files", ids: ["workspace_share"], words: "workspace shared folder documents groups friends read" },
-    { id: "safety", label: "Safety", ids: ["leak_check"], words: "leak scan level strict standard relaxed off private" },
+    {
+      id: "desktop", label: "Desktop", icon: Monitor, panels: 1, ids: [],
+      summary: "Tasks Dom runs on a computer for you.", words: "desktop tasks steps step budget computer",
+    },
+    { id: "memory", label: "Memory", icon: Brain, panels: 0, ids: ["memory_self_edit"], summary: "How Dom keeps his own notes.", words: "" },
+    {
+      id: "files", label: "Files", icon: FolderOpen, panels: 0, ids: ["workspace_share"],
+      summary: "Who may read the shared workspace folder.", words: "workspace shared folder documents groups friends read",
+    },
+    {
+      id: "safety", label: "Safety", icon: ShieldCheck, panels: 1, ids: ["leak_check"],
+      summary: "The privacy screen on what Dom sends.", words: "leak scan level strict standard relaxed off private",
+    },
   ];
   let permissionQuery = $state("");
   const matches = (text: string, query: string) => query.split(/\s+/).every((word) => text.toLowerCase().includes(word));
@@ -331,6 +384,15 @@
   {/if}
 {/snippet}
 
+<!-- A slot's host and effort under its model: the line breaks between model and host, and a host too long for the card
+     ends in an ellipsis with the full value in its tooltip, so the effort always shows. -->
+{#snippet hostLine(url: string, effort: string | null | undefined, extra: string)}
+  <p class={["flex min-w-0 items-baseline text-muted-foreground", extra]}>
+    <span class="min-w-0 truncate" title={host(url)}>{host(url)}</span>
+    {#if effort}<span class="shrink-0 whitespace-pre">{` · ${effort} effort`}</span>{/if}
+  </p>
+{/snippet}
+
 {#snippet slotTest(role: SettingsRole, index: number, name: string)}
   <Button variant="ghost" size="xs" onclick={() => test(role, index)} disabled={tests[`${role}:${index}`] === "running"}>
     <Activity data-icon="inline-start" aria-hidden="true" /> Test <span class="sr-only">{name}</span>
@@ -370,7 +432,7 @@
           {item.enabled ? (item.id.startsWith("acp_") ? "On, but it never starts. " : "On, but nothing can serve it: Dom sends text instead. ") : ""}{item.needs}
           {#if item.id.startsWith("studio_") && item.id !== "studio_profile"}
             <button type="button" class="text-signal-strong underline underline-offset-2" onclick={() => (section = "models")}>
-              Studio cloud backups
+              Studio under Models
             </button>
           {/if}
         </p>
@@ -435,12 +497,10 @@
           {@const primary = route.primary}
           <div class="rounded-xl border bg-raised/40 p-3.5">
             <div class="flex items-start justify-between gap-2">
-              <p class="min-w-0 font-mono text-sm break-all text-signal-strong">{slotName(settings, primary)}</p>
+              <p class="min-w-0 font-mono text-sm break-words text-signal-strong">{slotName(settings, primary)}</p>
               <Badge variant={primary.kind === "local" ? "default" : "outline"}>{primary.kind === "local" ? "Local" : "Cloud"}</Badge>
             </div>
-            <p class="mt-1 text-sm break-all text-muted-foreground">
-              {host(primary.base_url)}{primary.reasoning_effort ? ` · ${primary.reasoning_effort} effort` : ""}
-            </p>
+            {@render hostLine(primary.base_url, primary.reasoning_effort, "mt-1 text-sm")}
             <RoutePrivacy url={primary.base_url} local={primary.kind === "local"} class="mt-2" />
             {#if primary.api_key_env && !primary.key_set}
               <p class="mt-2 text-sm text-coral">
@@ -453,48 +513,49 @@
               {@render result(`${role}:0`)}
             {/if}
           </div>
-          {#if role !== "triage"}
-            <div>
-              <p class="kicker">If it fails</p>
-              {#if route.fallbacks.length}
-                <ol class="mt-1.5 grid gap-1">
-                  {#each route.fallbacks as fallback, index (index)}
-                    <li class="text-sm">
-                      <div class="flex items-start gap-2">
-                        <span class="font-mono text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</span>
-                        <span class="min-w-0 flex-1 font-mono break-all">{slotName(settings, fallback)} · {host(fallback.base_url)}</span>
+          <div>
+            <p class="kicker">If it fails</p>
+            {#if route.fallbacks.length}
+              <ol class="mt-1.5 grid gap-1">
+                {#each route.fallbacks as fallback, index (index)}
+                  <li class="text-sm">
+                    <div class="flex items-start gap-2">
+                      <span class="font-mono text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</span>
+                      <div class="min-w-0 flex-1">
+                        <p class="font-mono break-words">{slotName(settings, fallback)}</p>
+                        {@render hostLine(fallback.base_url, fallback.reasoning_effort, "text-xs")}
                       </div>
-                      <div class="ml-6 flex flex-wrap items-center gap-1">
-                        {@render slotTest(role, index + 1, `${info.label} fallback ${index + 1}`)}
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          onclick={() => moveUp(settings, role, index + 1)}
-                          disabled={busy}
-                          aria-describedby={editing !== null ? `${role}-wait` : undefined}
-                        >
-                          <ArrowUp data-icon="inline-start" aria-hidden="true" /> Move up
-                          <span class="sr-only">{info.label} fallback {index + 1}{index === 0 ? ", making it the primary" : ""}</span>
-                        </Button>
-                      </div>
-                      <RoutePrivacy url={fallback.base_url} local={fallback.kind === "local"} class="ml-6" />
-                      {#if fallback.api_key_env && !fallback.key_set}<p class="ml-6 text-coral">Add {fallback.api_key_env} to .env</p>{/if}
-                      <div class="ml-6">{@render result(`${role}:${index + 1}`)}</div>
-                    </li>
-                  {/each}
-                </ol>
-              {:else}
-                <div class="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                  <p class="text-sm text-muted-foreground">
-                    {role === "chat" ? "The fallback role, if set" : role === "drafting" ? "The chat route" : "No backup"}
-                  </p>
-                  <Button variant="ghost" size="xs" onclick={() => (editing = { role, adding: true })} disabled={busy}>
-                    <Plus data-icon="inline-start" aria-hidden="true" /> Add backup <span class="sr-only">for {info.label}</span>
-                  </Button>
-                </div>
-              {/if}
-            </div>
-          {/if}
+                    </div>
+                    <div class="ml-6 flex flex-wrap items-center gap-1">
+                      {@render slotTest(role, index + 1, `${info.label} fallback ${index + 1}`)}
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onclick={() => moveUp(settings, role, index + 1)}
+                        disabled={busy}
+                        aria-describedby={editing !== null ? `${role}-wait` : undefined}
+                      >
+                        <ArrowUp data-icon="inline-start" aria-hidden="true" /> Move up
+                        <span class="sr-only">{info.label} fallback {index + 1}{index === 0 ? ", making it the primary" : ""}</span>
+                      </Button>
+                    </div>
+                    <RoutePrivacy url={fallback.base_url} local={fallback.kind === "local"} class="ml-6" />
+                    {#if fallback.api_key_env && !fallback.key_set}<p class="ml-6 text-coral">Add {fallback.api_key_env} to .env</p>{/if}
+                    <div class="ml-6">{@render result(`${role}:${index + 1}`)}</div>
+                  </li>
+                {/each}
+              </ol>
+            {:else}
+              <div class="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                <p class="text-sm text-muted-foreground">
+                  {role === "drafting" ? "The chat route" : "No backup"}
+                </p>
+                <Button variant="ghost" size="xs" onclick={() => (editing = { role, adding: true })} disabled={busy}>
+                  <Plus data-icon="inline-start" aria-hidden="true" /> Add backup <span class="sr-only">for {info.label}</span>
+                </Button>
+              </div>
+            {/if}
+          </div>
         {:else}
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed p-3.5">
             <p class="text-sm text-muted-foreground">{inherited ? "Not set: uses the drafting providers." : "Not set."}</p>
@@ -528,6 +589,36 @@
       </Card.Footer>
     </Card.Root>
   {/if}
+{/snippet}
+
+{#snippet studioInUse(chainName: StudioChain)}
+  <!-- What makes this kind of media first: the local studio, with its state from Settings → Services and the switch
+       under What Dom may do that lets Dom send it. -->
+  {@const service = studioService}
+  {@const look = service ? SERVICE_STATE[service.state] : null}
+  {@const address = service?.fields.find((field) => field.name === "base_url")?.value}
+  {@const allowed = permissions.find((item) => item.id === CHAIN_INFO[chainName].permission)}
+  <div class="rounded-xl border bg-raised/40 p-3.5">
+    <div class="flex items-start justify-between gap-2">
+      <p class="min-w-0 font-medium text-signal-strong">Local studio</p>
+      <Badge>Local</Badge>
+    </div>
+    <p class="mt-1 text-sm break-all text-muted-foreground">{typeof address === "string" && address ? host(address) : "No address yet"}</p>
+    {#if look && service}
+      <p class="mt-2 flex items-start gap-1.5 text-sm {look.tone}" data-studio-state={service.state}>
+        <look.icon class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <span><span class="font-medium">{look.label}</span>{" · "}<span class="text-muted-foreground">{service.detail}</span></span>
+      </p>
+    {:else}
+      <p class="mt-2 text-sm text-muted-foreground">State unknown: Services didn't answer.</p>
+    {/if}
+    {#if allowed && !allowed.enabled}
+      <p class="mt-2 text-sm text-muted-foreground">
+        Dom doesn't send {CHAIN_INFO[chainName].label.toLowerCase()} yet:
+        <button type="button" class="text-signal-strong underline underline-offset-2" onclick={() => (section = "permissions")}>turn on “{allowed.label}”</button>.
+      </p>
+    {/if}
+  </div>
 {/snippet}
 
 {#snippet providerCard(settings: ModelSettings, provider: ProviderSetup, n: string)}
@@ -631,34 +722,21 @@
 
     <Tabs.Content value="models">
       <section aria-labelledby="routing-title" class="mb-8">
-        <div class="mb-3 flex flex-wrap items-end justify-between gap-2">
-          <h2 id="routing-title" class="text-lg font-semibold">Jobs</h2>
-          <p class="kicker">{String(ROLES.length).padStart(2, "0")} jobs / routing</p>
-        </div>
+        <SectionHeading id="routing-title" title="Jobs" kicker={`${String(JOBS.length).padStart(2, "0")} jobs / routing`} />
         <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {#each ROLES as role (role)}{@render roleCard(settings, role)}{/each}
-        </div>
-      </section>
-      <section aria-labelledby="decisions-title" class="mb-8">
-        <div class="mb-3 flex flex-wrap items-end justify-between gap-2">
-          <h2 id="decisions-title" class="text-lg font-semibold">Decision models</h2>
-          <p class="kicker">{String(DECISION_ROLES.length).padStart(2, "0")} {DECISION_ROLES.length === 1 ? "model" : "models"}</p>
-        </div>
-        <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {#each DECISION_ROLES as role (role)}{@render roleCard(settings, role)}{/each}
+          {#each JOBS as role (role)}{@render roleCard(settings, role)}{/each}
         </div>
       </section>
       {#if acpItems.length}
         <section aria-labelledby="acp-title" aria-describedby="acp-warning" class="mb-8">
-          <div class="mb-3 flex flex-wrap items-end justify-between gap-2">
-            <h2 id="acp-title" class="text-lg font-semibold">Subscription agents <Badge variant="outline">Pilot</Badge></h2>
-            <p class="kicker">Escalation and drafting · your DM only</p>
-          </div>
+          <SectionHeading id="acp-title" title="Subscription agents" kicker="Escalation and drafting · your DM only">
+            {#snippet badge()}<Badge variant="outline">Pilot</Badge>{/snippet}
+          </SectionHeading>
           <p id="acp-warning" class="mb-3 text-sm text-coral">
             Not zero data retention: each provider keeps your prompts under its consumer terms. Running a bot on a
             subscription may break those terms. All off until you turn one on, and only Claude can be turned on for now: the others show why not. None ever serves chat, friends or groups.
           </p>
-          <Card.Root class="py-2">
+          <Card.Root class="py-0">
             <ul class="divide-y">
               {#each acpItems as item (item.id)}{@render permissionRow(item)}{/each}
             </ul>
@@ -666,22 +744,18 @@
         </section>
       {/if}
       <section aria-labelledby="meaning-title" class="mb-8">
-        <div class="mb-3 flex flex-wrap items-end justify-between gap-2">
-          <h2 id="meaning-title" class="text-lg font-semibold">Search by meaning</h2>
-          <p class="kicker">Embeddings and inputs</p>
-        </div>
+        <SectionHeading id="meaning-title" title="Search by meaning" kicker="Embeddings and inputs" />
         <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {@render roleCard(settings, "embedding")}
-          <div class="grid content-start gap-4 xl:col-span-2"><MeaningIndex version={settings.revision} /></div>
-          <div class="md:col-span-2 xl:col-span-3"><MediaInputs /></div>
-          <div class="md:col-span-2 xl:col-span-3"><LocalStt bind:revision /></div>
+          <!-- The index and what the chat models take share the column beside the role, so neither leaves a gap. -->
+          <div class="grid content-start gap-4 xl:col-span-2">
+            <MeaningIndex version={settings.revision} />
+            <MediaInputs />
+          </div>
         </div>
       </section>
       <section aria-labelledby="studio-title">
-        <div class="mb-3 flex flex-wrap items-end justify-between gap-2">
-          <h2 id="studio-title" class="text-lg font-semibold">Studio cloud backups</h2>
-          <p class="kicker">When the local studio can't</p>
-        </div>
+        <SectionHeading id="studio-title" title="Studio" kicker="In use, then cloud backups" />
         <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {#each CHAINS as chainName (chainName)}
             {@const group = CHAIN_INFO[chainName]}
@@ -698,61 +772,64 @@
             <Card.Root aria-labelledby={`studio-${chainName}-title`}>
               <Card.Header>
                 <Card.Title id={`studio-${chainName}-title`} class="text-lg">{group.label}</Card.Title>
-                <Card.Description>{group.summary}</Card.Description>
+                <Card.Description>{group.job}</Card.Description>
               </Card.Header>
-              <Card.Content class="flex flex-1 flex-col gap-3">
-                {#if chain.length}
-                  <ol class="grid gap-3">
-                    {#each chain as item, index (index)}
-                      {@const name = `${group.label} backup ${index + 1}`}
-                      <li class="text-sm">
-                        <div class="flex items-start gap-2">
-                          <span class="font-mono text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</span>
-                          <div class="min-w-0 flex-1">
-                            <p class="font-mono break-all">{item.model}</p>
-                            <p class="flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
-                              {STUDIO_PROVIDERS[item.provider]?.label ?? item.provider}{item.provider === "gemini_tts" ? (item.paid ? " · paid key" : " · skipped until marked paid") : ` · ${POLICY_INFO[item.data_policy].label}`}
-                              {#if item.data_policy !== "zdr"}<InfoGlyph label="Zero data retention" class="size-5">{ZDR_RECOMMENDATION} {ACCOUNT_ZDR_NOTE}</InfoGlyph>{/if}
-                            </p>
-
-                            {#if !item.key_set}<p class="text-coral">Add {item.api_key_env} to .env</p>{/if}
+              <Card.Content class="flex flex-1 flex-col gap-4">
+                {@render studioInUse(chainName)}
+                <div>
+                  <p class="kicker">If it fails</p>
+                  {#if chain.length}
+                    <ol class="mt-1.5 grid gap-3">
+                      {#each chain as item, index (index)}
+                        {@const name = `${group.label} backup ${index + 1}`}
+                        <li class="text-sm">
+                          <div class="flex items-start gap-2">
+                            <span class="font-mono text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</span>
+                            <div class="min-w-0 flex-1">
+                              <p class="font-mono break-all">{item.model}</p>
+                              <p class="flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
+                                {STUDIO_PROVIDERS[item.provider]?.label ?? item.provider}{item.provider === "gemini_tts" ? (item.paid ? " · paid key" : " · skipped until marked paid") : ` · ${POLICY_INFO[item.data_policy].label}`}
+                                {#if item.data_policy !== "zdr"}<InfoGlyph label="Zero data retention" class="size-5">{ZDR_RECOMMENDATION} {ACCOUNT_ZDR_NOTE}</InfoGlyph>{/if}
+                              </p>
+                              {#if !item.key_set}<p class="text-coral">Add {item.api_key_env} to .env</p>{/if}
+                            </div>
                           </div>
-                        </div>
-                        <div class="ml-6 flex flex-wrap items-center gap-1">
-                          <Button variant="ghost" size="xs" onclick={() => (editing = { studio: chainName, index })} disabled={busy}>
-                            <Pencil data-icon="inline-start" aria-hidden="true" /> Edit <span class="sr-only">{name}</span>
-                          </Button>
-                          <Button variant="ghost" size="xs" onclick={() => testStudio(chainName, index)} disabled={tests[`studio:${chainName}:${index}`] === "running"}>
-                            <Activity data-icon="inline-start" aria-hidden="true" /> Test <span class="sr-only">{name}</span>
-                          </Button>
-                          {#if index > 0}
-                            <Button variant="ghost" size="xs" onclick={() => moveStudio(chainName, index)} disabled={busy}>
-                              <ArrowUp data-icon="inline-start" aria-hidden="true" /> Move up <span class="sr-only">{name}</span>
+                          <div class="ml-6 flex flex-wrap items-center gap-1">
+                            <Button variant="ghost" size="xs" onclick={() => (editing = { studio: chainName, index })} disabled={busy}>
+                              <Pencil data-icon="inline-start" aria-hidden="true" /> Edit <span class="sr-only">{name}</span>
                             </Button>
-                          {/if}
-                          {#if index < chain.length - 1}
-                            <Button variant="ghost" size="xs" onclick={() => moveStudio(chainName, index + 1)} disabled={busy}>
-                              <ArrowDown data-icon="inline-start" aria-hidden="true" /> Move down <span class="sr-only">{name}</span>
+                            <Button variant="ghost" size="xs" onclick={() => testStudio(chainName, index)} disabled={tests[`studio:${chainName}:${index}`] === "running"}>
+                              <Activity data-icon="inline-start" aria-hidden="true" /> Test <span class="sr-only">{name}</span>
                             </Button>
-                          {/if}
-                          <Button variant="ghost" size="xs" onclick={() => (removingBackup = { chain: chainName, index, item })} disabled={busy}>
-                            <Trash data-icon="inline-start" aria-hidden="true" /> Remove <span class="sr-only">{name}</span>
-                          </Button>
-                        </div>
-                        <div class="ml-6">{@render result(`studio:${chainName}:${index}`)}</div>
-                      </li>
-                    {/each}
-                  </ol>
-                {:else}
-                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed p-3.5">
-                    <p class="text-sm text-muted-foreground">No cloud backup: only the local studio.</p>
-                    {#if !settings.providers.some((item) => item.type === "media")}
-                      <Button variant="ghost" size="xs" onclick={() => { section = "providers"; editing = { provider: null }; }} disabled={busy}>
-                        <Plus data-icon="inline-start" aria-hidden="true" /> Add provider <span class="sr-only">for {group.label.toLowerCase()}</span>
-                      </Button>
-                    {/if}
-                  </div>
-                {/if}
+                            {#if index > 0}
+                              <Button variant="ghost" size="xs" onclick={() => moveStudio(chainName, index)} disabled={busy}>
+                                <ArrowUp data-icon="inline-start" aria-hidden="true" /> Move up <span class="sr-only">{name}</span>
+                              </Button>
+                            {/if}
+                            {#if index < chain.length - 1}
+                              <Button variant="ghost" size="xs" onclick={() => moveStudio(chainName, index + 1)} disabled={busy}>
+                                <ArrowDown data-icon="inline-start" aria-hidden="true" /> Move down <span class="sr-only">{name}</span>
+                              </Button>
+                            {/if}
+                            <Button variant="ghost" size="xs" onclick={() => (removingBackup = { chain: chainName, index, item })} disabled={busy}>
+                              <Trash data-icon="inline-start" aria-hidden="true" /> Remove <span class="sr-only">{name}</span>
+                            </Button>
+                          </div>
+                          <div class="ml-6">{@render result(`studio:${chainName}:${index}`)}</div>
+                        </li>
+                      {/each}
+                    </ol>
+                  {:else}
+                    <div class="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <p class="text-sm text-muted-foreground">No cloud backup</p>
+                      {#if !settings.providers.some((item) => item.type === "media")}
+                        <Button variant="ghost" size="xs" onclick={() => { section = "providers"; editing = { provider: null }; }} disabled={busy}>
+                          <Plus data-icon="inline-start" aria-hidden="true" /> Add provider <span class="sr-only">for {group.label.toLowerCase()}</span>
+                        </Button>
+                      {/if}
+                    </div>
+                  {/if}
+                </div>
                 {#if reordering === `studio-${chainName}`}
                   <p role="status" class="flex items-center gap-1.5 text-xs text-muted-foreground">
                     <LoaderCircle class="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…
@@ -779,10 +856,13 @@
             Each provider is an address and a key variable. Key values live in .env; this page only shows whether each is set.
           </InfoGlyph>
         </p>
-        <Button onclick={() => (editing = { provider: null })} disabled={editing !== null} aria-describedby={editing !== null ? "provider-add-wait" : undefined}>
-          <Plus data-icon="inline-start" aria-hidden="true" /> Add provider
-        </Button>
-        {@render waitNote("provider-add-wait")}
+        <!-- The wait note sits beside the button it explains, so the button stays at the row's end. -->
+        <div class="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+          {@render waitNote("provider-add-wait")}
+          <Button onclick={() => (editing = { provider: null })} disabled={editing !== null} aria-describedby={editing !== null ? "provider-add-wait" : undefined}>
+            <Plus data-icon="inline-start" aria-hidden="true" /> Add provider
+          </Button>
+        </div>
       </div>
       {#if isEditingProvider(null)}
         <div class="mb-8 grid"><ProviderEditor original={null} {settings} {revision} onsaved={providerSaved} oncancel={() => (editing = null)} /></div>
@@ -790,13 +870,12 @@
       {#each TYPES as group (group)}
         {@const list = settings.providers.filter((item) => item.type === group)}
         <section aria-labelledby={`providers-${group}`} aria-describedby={`providers-${group}-summary`} class="mb-8">
-          <div class="mb-3 flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <h2 id={`providers-${group}`} class="text-lg font-semibold">{TYPE_INFO[group].heading}</h2>
-              <p id={`providers-${group}-summary`} class="text-sm text-muted-foreground">{TYPE_INFO[group].summary}</p>
-            </div>
-            <p class="kicker">{String(list.length).padStart(2, "0")} {list.length === 1 ? "provider" : "providers"}</p>
-          </div>
+          <SectionHeading
+            id={`providers-${group}`}
+            title={TYPE_INFO[group].heading}
+            summary={TYPE_INFO[group].summary}
+            kicker={`${String(list.length).padStart(2, "0")} ${list.length === 1 ? "provider" : "providers"}`}
+          />
           {#if list.length === 0}
             <StatusNote
               title={`No ${TYPE_INFO[group].heading.toLowerCase()}`}
@@ -812,11 +891,22 @@
           </div>
         </section>
       {/each}
+      <section aria-labelledby="providers-stt" aria-describedby="providers-stt-summary" class="mb-8">
+        <SectionHeading
+          id="providers-stt"
+          title="Speech-to-text"
+          summary="Transcribes voice notes, audio files and video soundtracks when the chat model doesn't take audio."
+          kicker="Your network only"
+        />
+        <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          <SttProvider bind:revision bind:editing={isEditingStt, setSttEditing} locked={editing !== null} />
+        </div>
+      </section>
       <EnvKeys onchanged={load} />
     </Tabs.Content>
 
     <Tabs.Content value="permissions">
-      <div class="mb-5 flex flex-wrap items-center gap-2">
+      <div class="mb-6 flex flex-wrap items-center gap-2">
         <label for="permission-search" class="sr-only">Find a setting</label>
         <div class="relative min-w-0 flex-1 basis-64">
           <SearchIcon class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
@@ -827,35 +917,49 @@
       {#if visibleSections.length === 0}
         <StatusNote title="No setting matches" detail="Try another word, such as photos, groups or leak." />
       {/if}
-      <div class="grid gap-6">
+      <!-- Each section: its glyph, name and what it covers over its cards, as on Models; the cards are one width, so
+           none leaves a column short. -->
+      <div class="grid gap-9">
         {#each visibleSections as group (group.id)}
-          <section aria-labelledby={`perm-section-${group.id}`}>
-            <h2 id={`perm-section-${group.id}`} class="mb-3 text-lg font-semibold">{group.label}</h2>
-            {#if group.items.length}
-              <Card.Root class="py-2">
-                <ul class="divide-y">
-                  {#each group.items as item (item.id)}{@render permissionRow(item)}{/each}
-                </ul>
-                {#if group.id === "safety" && group.extras}
-                  <div class="border-t"><LeakScan bind:revision onsaved={reloadPermissions} /></div>
-                {/if}
-              </Card.Root>
-            {:else if group.id === "safety" && group.extras}
-              <Card.Root class="py-2"><LeakScan bind:revision onsaved={reloadPermissions} /></Card.Root>
-            {/if}
-            {#if group.id === "messaging" && group.extras && replyControls}
-              <ReplyControls bind:revision controls={replyControls} onsaved={(result) => (replyControls = result.reply_controls)} />
-            {/if}
-            {#if group.id === "media" && group.extras}
-              <MediaLimits bind:revision />
-              <EventDays />
-            {/if}
-            {#if group.id === "assistant" && group.extras}
-              <AssistantCard bind:revision enabled={permissions.find((item) => item.id === "assistant")?.enabled ?? false} />
-            {/if}
-            {#if group.id === "desktop" && group.extras && desktopSteps}
-              <DesktopSteps bind:revision budget={desktopSteps} onsaved={(result) => (desktopSteps = result.desktop_steps)} />
-            {/if}
+          {@const count = group.items.length + (group.extras ? group.panels : 0)}
+          <section aria-labelledby={`perm-section-${group.id}`} aria-describedby={`perm-section-${group.id}-summary`}>
+            <header class="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
+              <div class="flex min-w-0 items-center gap-3">
+                <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true"><group.icon class="size-4" /></span>
+                <div class="min-w-0">
+                  <h2 id={`perm-section-${group.id}`} class="text-lg font-semibold">{group.label}</h2>
+                  <p id={`perm-section-${group.id}-summary`} class="text-sm text-muted-foreground">{group.summary}</p>
+                </div>
+              </div>
+              <p class="kicker">{String(count).padStart(2, "0")} {count === 1 ? "setting" : "settings"}</p>
+            </header>
+            <div class="grid min-w-0 content-start gap-4">
+              {#if group.items.length}
+                <Card.Root class="py-0">
+                  <ul class="divide-y">
+                    {#each group.items as item (item.id)}{@render permissionRow(item)}{/each}
+                  </ul>
+                  {#if group.id === "safety" && group.extras}
+                    <div class="border-t"><LeakScan bind:revision onsaved={reloadPermissions} /></div>
+                  {/if}
+                </Card.Root>
+              {:else if group.id === "safety" && group.extras}
+                <Card.Root class="py-0"><LeakScan bind:revision onsaved={reloadPermissions} /></Card.Root>
+              {/if}
+              {#if group.id === "messaging" && group.extras && replyControls}
+                <ReplyControls bind:revision controls={replyControls} onsaved={(result) => (replyControls = result.reply_controls)} />
+              {/if}
+              {#if group.id === "media" && group.extras}
+                <MediaLimits bind:revision />
+                <EventDays />
+              {/if}
+              {#if group.id === "assistant" && group.extras}
+                <AssistantCard bind:revision enabled={permissions.find((item) => item.id === "assistant")?.enabled ?? false} />
+              {/if}
+              {#if group.id === "desktop" && group.extras && desktopSteps}
+                <DesktopSteps bind:revision budget={desktopSteps} onsaved={(result) => (desktopSteps = result.desktop_steps)} />
+              {/if}
+            </div>
           </section>
         {/each}
       </div>

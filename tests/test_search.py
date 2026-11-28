@@ -290,7 +290,7 @@ async def test_router_falls_through_when_searxng_fails_or_times_out(make_app, ca
     assert ("upstream engines unresponsive" in caplog.text) == (failure_mode == "unresponsive")
     assert "Expecting value" not in caplog.text  # a JSON decode error's message quotes the body; only its name is logged
     assert ("JSONDecodeError" in caplog.text) == (failure_mode == "invalid_json")
-    assert trace.fallback is True
+    assert trace.fallback is False  # the turn's Fallback flag is the reply model's; the search backup shows on its call
 
     # Answering provider is attributed with fallback=1 and its cost.
     openrouter_rows = [row for row in usage_rows(app) if row[1] == "deepseek/deepseek-v4.1-flash-1017"]

@@ -163,7 +163,7 @@ NOT_TESTED = "Not tested: choose this provider for triage to test it."
 def _use_label(use) -> str:
     if use.role in STUDIO_CHAINS:
         return f"{STUDIO_LABELS[use.role]} backup {use.index + 1}"
-    role = {"fallback": "Fallback", "media": "Photos and voice", "search": "Web search"}.get(use.role, use.role.capitalize())
+    role = {"media": "Photos and voice", "search": "Web search"}.get(use.role, use.role.capitalize())
     return role if use.index == 0 else f"{role} fallback {use.index}"
 
 

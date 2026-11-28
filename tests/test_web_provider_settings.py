@@ -11,6 +11,7 @@ from dom.llm import ChatClient
 from test_web_model_settings import API, BACKUP, ORIGIN_HEADER, SECRET, START, _save, dashboard  # noqa: F401, F811  (the fixture)
 
 PROVIDERS = "/api/providers"
+CHAT = {"base_url": "http://localhost:8000/v1", "model": "chat-model"}  # START's chat primary
 ROUTES = [PROVIDERS + path for path in ("/save", "/remove", "/test", "/models")]
 OPENROUTER_MODELS = {"data": [
     {"id": "acme/thinker", "name": "Acme: Thinker", "supported_parameters": ["tools", "reasoning"]},
@@ -203,20 +204,20 @@ async def test_reasoning_effort_is_checked_against_the_fetched_list(dashboard):
 
     async with _mock(app, handler), browser() as client:
         # Before any list is fetched, a known effort name is accepted and a made-up one is not.
-        assert (await _save(client, "fallback", dict(backup, model="acme/plain", reasoning_effort="high"))).status_code == 200
-        bad = await _save(client, "fallback", dict(backup, model="acme/plain", reasoning_effort="turbo"))
-        assert bad.status_code == 422 and bad.json()["errors"][0]["index"] == 0
+        assert (await _save(client, "chat", CHAT, [dict(backup, model="acme/plain", reasoning_effort="high")])).status_code == 200
+        bad = await _save(client, "chat", CHAT, [dict(backup, model="acme/plain", reasoning_effort="turbo")])
+        assert bad.status_code == 422 and bad.json()["errors"][0]["index"] == 1
         name = next(item["name"] for item in (await client.get(API)).json()["providers"] if item["base_url"] == backup["base_url"])
         assert (await _post(client, "/models", name=name)).status_code == 200
-        bad = await _save(client, "fallback", dict(backup, model="acme/plain", reasoning_effort="low"))
+        bad = await _save(client, "chat", CHAT, [dict(backup, model="acme/plain", reasoning_effort="low")])
         assert bad.status_code == 422 and "doesn't take a reasoning effort" in bad.json()["detail"]
-        bad = await _save(client, "fallback", dict(backup, model="acme/deep", reasoning_effort="medium"))
+        bad = await _save(client, "chat", CHAT, [dict(backup, model="acme/deep", reasoning_effort="medium")])
         assert bad.status_code == 422 and "low, high, xhigh" in bad.json()["detail"]
-        good = await _save(client, "fallback", dict(backup, model="acme/deep", reasoning_effort="xhigh"))
+        good = await _save(client, "chat", CHAT, [dict(backup, model="acme/deep", reasoning_effort="xhigh")])
         assert good.status_code == 200, good.text
-        assert (await _save(client, "fallback", dict(backup, model="acme/thinker", reasoning_effort="high"))).status_code == 200
-        assert (await _save(client, "fallback", dict(backup, model="acme/plain"))).status_code == 200
-    assert load_config(path.parent).models["fallback"].reasoning_effort is None
+        assert (await _save(client, "chat", CHAT, [dict(backup, model="acme/thinker", reasoning_effort="high")])).status_code == 200
+        assert (await _save(client, "chat", CHAT, [dict(backup, model="acme/plain")])).status_code == 200
+    assert load_config(path.parent).providers("chat")[1].reasoning_effort is None
 
 
 async def test_move_up_swaps_primary_and_first_fallback_without_testing(dashboard):
@@ -250,8 +251,6 @@ async def test_triage_is_edited_and_tested_with_a_real_decisions_request(dashboa
     (path.parent / ".env").write_text("BACKUP_KEY=example-value-for-provider\nDECIDE_KEY=example-decide-value\n")
     triage = {"base_url": "https://decide.example.test/alpha", "model": "acme/decider-2", "api_key_env": "DECIDE_KEY"}
     async with _mock(app, handler), browser() as client:
-        bad = await _save(client, "triage", triage, [triage])
-        assert bad.status_code == 422 and "exactly one" in bad.json()["detail"]
         bad = await _save(client, "triage", dict(triage, reasoning_effort="low"))
         assert bad.status_code == 422
         assert (await _save(client, "triage", None)).status_code == 422
@@ -282,9 +281,25 @@ async def test_triage_is_edited_and_tested_with_a_real_decisions_request(dashboa
         assert saved.status_code == 200, saved.text
         assert seen[-1][1]["model"] == "acme/decider-3"  # the changed slot was tested first
         assert app.jev is not None and app.jev.model == "acme/decider-3" and app.dispatch.jev is app.jev
+        running = app.jev
+
+        # Triage takes fallbacks like a role: a new key variable is saved untested, then tested once it has a value.
+        backup = {"base_url": "https://other-decide.example.test/alpha", "model": "acme/backup", "api_key_env": "BACKUP_DECIDE_KEY"}
+        saved = await _save(client, "triage", dict(triage, model="acme/decider-3"), [backup])
+        assert saved.status_code == 200, saved.text
+        assert [slot["model"] for slot in saved.json()["roles"]["triage"]["fallbacks"]] == ["acme/backup"]
+        assert app.jev.backups == ()  # no value for the backup's key yet
+        (path.parent / ".env").write_text(
+            "BACKUP_KEY=example-value-for-provider\nNEW_DECIDE_KEY=example-decide-value\nBACKUP_DECIDE_KEY=example-backup-value\n")
+        revision = await _revision(client)
+        tested = await client.post(API + "/test", headers=ORIGIN_HEADER, json={"revision": revision, "role": "triage", "index": 1})
+        assert tested.json()["ok"] is True, tested.text
+        assert seen[-1][0] == "https://other-decide.example.test/alpha/decisions"
+        assert [(b.model, b.fallback) for b in app.jev.backups] == [("acme/backup", True)] and app.jev is not running
 
     disk = tomllib.loads(path.read_text())["models"]["triage"]
-    assert disk == {"base_url": "https://decide.example.test/alpha", "model": "acme/decider-3", "api_key_env": "NEW_DECIDE_KEY"}
+    assert disk == {"base_url": "https://decide.example.test/alpha", "model": "acme/decider-3", "api_key_env": "NEW_DECIDE_KEY",
+                    "fallbacks": [backup]}
 
 
 async def test_triage_test_reports_a_refused_decision(dashboard):
@@ -530,21 +545,21 @@ async def test_a_provider_move_tests_every_changed_slot_with_its_effort(dashboar
 
     lab = {"base_url": "https://lab.example.test/v1"}
     async with _mock(app, handler), browser() as client:
-        saved = await _save(client, "fallback", dict(lab, model="acme/a", reasoning_effort="high"), [dict(lab, model="acme/b")])
+        saved = await _save(client, "chat", CHAT, [dict(lab, model="acme/a", reasoning_effort="high"), dict(lab, model="acme/b")])
         assert saved.status_code == 200, saved.text
         name = next(item["name"] for item in saved.json()["providers"] if item["base_url"] == lab["base_url"])
         before = path.read_text()
         seen.clear()
         failing.add("acme/b")
         refused = await _post(client, "/save", original=name, name=name, kind="openai", base_url="https://lab2.example.test/v1")
-        assert refused.status_code == 422 and "Fallback fallback 1" in refused.json()["detail"]
+        assert refused.status_code == 422 and "Chat fallback 2" in refused.json()["detail"]
         assert sorted(seen) == [("lab2.example.test", "acme/a", "high"), ("lab2.example.test", "acme/b", None)]
         assert path.read_text() == before
         failing.clear()
         moved = await _post(client, "/save", original=name, name=name, kind="openai", base_url="https://lab2.example.test/v1")
         assert moved.status_code == 200, moved.text
-    assert [slot.base_url for slot in app.config.providers("fallback")] == ["https://lab2.example.test/v1"] * 2
-    assert app.config.providers("fallback")[0].reasoning_effort == "high"
+    assert [slot.base_url for slot in app.config.providers("chat")[1:]] == ["https://lab2.example.test/v1"] * 2
+    assert app.config.providers("chat")[1].reasoning_effort == "high"
 
 
 async def test_a_triage_key_added_after_saving_turns_triage_on_without_a_restart(dashboard):
@@ -736,7 +751,7 @@ async def test_a_hand_edited_preset_pairing_loads_and_saves_refuse_with_a_messag
             result = await _save(client, role, slot)
             assert result.status_code == 422 and "OPENAI_API_KEY belongs to OpenAI" in result.json()["detail"]
         # replacing the slot that carries the pairing is the way out
-        fixed = await _save(client, "fallback", dict(BACKUP, api_key_env="PROXY_KEY"))
+        fixed = await _save(client, "chat", CHAT, [dict(BACKUP, api_key_env="PROXY_KEY")])
         assert fixed.status_code == 200, fixed.text
 
 

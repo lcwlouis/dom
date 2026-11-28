@@ -51,7 +51,7 @@ Omit `api_key_env` for a server without authentication. The media,
 `[models.drafting]`, triage and search endpoints keep their own settings and
 credentials. To disable web search, remove `[models.search]`. See the
 [configuration reference](configuration.md) for per-role fallback chains
-(`[[models.<role>.fallbacks]]` and `[models.fallback]`) and all defaults.
+(`[[models.<role>.fallbacks]]`, triage included) and all defaults.
 
 ## Where the studio runs
 
