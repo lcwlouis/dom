@@ -19,6 +19,7 @@ import httpx
 from zoneinfo import ZoneInfo
 
 from dom import provenance
+from dom.anthropic_api import canonical_model
 from dom.config import SPEND_AREAS, SpendArea
 from dom.secrets import active_redactions, redact_secrets
 
@@ -159,17 +160,22 @@ def response_usage(payload: object) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+ANTHROPIC_CACHE_KEYS = frozenset(("cache_read_input_tokens", "cache_creation_input_tokens"))
+
+
 def token_counts(data: dict) -> tuple[int | None, int | None, int | None]:
-    """Provider counts for a call, with missing or invalid values left unknown."""
+    """Provider counts for a call (prompt tokens, completion tokens, prompt tokens read from cache), with missing or
+    invalid values left unknown. The prompt count is the whole prompt: Anthropic's `input_tokens` leaves out what it read
+    from or wrote to the cache, so those are added back to match what every other provider reports."""
     details = data.get("prompt_tokens_details") or data.get("input_tokens_details")
     cached = details.get("cached_tokens") if isinstance(details, dict) else None
     if cached is None:
         cached = data.get("cached_tokens", data.get("prompt_cache_hit_tokens", data.get("cache_read_input_tokens")))
-    return (
-        _tokens(data.get("prompt_tokens", data.get("input_tokens"))),
-        _tokens(data.get("completion_tokens", data.get("output_tokens"))),
-        _tokens(cached),
-    )
+    prompt = _tokens(data.get("prompt_tokens", data.get("input_tokens")))
+    if prompt is not None and "prompt_tokens" not in data and ANTHROPIC_CACHE_KEYS.intersection(data):
+        prompt += _tokens(data.get("cache_read_input_tokens")) or 0
+        prompt += _tokens(data.get("cache_creation_input_tokens")) or 0
+    return (prompt, _tokens(data.get("completion_tokens", data.get("output_tokens"))), _tokens(cached))
 
 
 def _cost(value: object) -> float:
@@ -188,6 +194,40 @@ _DEEPSEEK_PRICES = {
     "deepseek-v4-pro": (0.022, 0.66, 1.98),
 }
 
+# USD per million tokens: (input, cache write, cache read, output) of Claude models called on Anthropic's own API.
+# Anthropic Pricing, read 2026-11-29: https://platform.claude.com/docs/en/about-claude/pricing
+# A write is the 5-minute cache write Dom asks for; the cache read rate is 0.1 of input, except the newer models'.
+_ANTHROPIC_PRICES: dict[str, tuple[float, float, float, float]] = {
+    "claude-fable-5-2": (8.0, 10.0, 0.20, 40.0),
+    "claude-mythos-5-2": (8.0, 10.0, 0.20, 40.0),
+    "claude-fable-5-1": (10.0, 12.5, 0.25, 50.0),
+    "claude-mythos-5-1": (10.0, 12.5, 0.25, 50.0),
+    "claude-fable-5": (10.0, 12.5, 1.0, 50.0),
+    "claude-mythos-5": (10.0, 12.5, 1.0, 50.0),
+    "claude-opus-5-5": (4.0, 5.0, 0.20, 20.0),
+    "claude-opus-5": (5.0, 6.25, 0.50, 25.0),
+    "claude-opus-4-8": (5.0, 6.25, 0.50, 25.0),
+    "claude-opus-4-7": (5.0, 6.25, 0.50, 25.0),
+    "claude-opus-4-6": (5.0, 6.25, 0.50, 25.0),
+    "claude-opus-4-5": (5.0, 6.25, 0.50, 25.0),
+    "claude-sonnet-5-5": (2.0, 2.5, 0.10, 10.0),
+    "claude-sonnet-5": (2.0, 2.5, 0.20, 10.0),
+    "claude-sonnet-4-6": (3.0, 3.75, 0.30, 15.0),
+    "claude-sonnet-4-5": (3.0, 3.75, 0.30, 15.0),
+    "claude-haiku-5-5": (0.10, 0.125, 0.01, 0.50),
+    "claude-haiku-4-5": (1.0, 1.25, 0.10, 5.0),
+}
+# Haiku 5.5 charges these rates for a call whose whole prompt (cache reads and writes included) is over 100,000 tokens.
+_ANTHROPIC_LONG_PROMPT = {"claude-haiku-5-5": (100_000, (0.50, 0.625, 0.05, 2.50))}
+# A call with no price here is counted at the dearest rate in the table, in and out, until a price is added.
+UNPRICED_INPUT_PER_MILLION = max(
+    rate for prices in (*_ANTHROPIC_PRICES.values(), *(long for _, long in _ANTHROPIC_LONG_PROMPT.values()))
+    for rate in prices[:2]
+)
+UNPRICED_OUTPUT_PER_MILLION = max(
+    prices[3] for prices in (*_ANTHROPIC_PRICES.values(), *(long for _, long in _ANTHROPIC_LONG_PROMPT.values()))
+)
+
 # Inclusive month and day ranges from the State Council's published schedules.
 # 2026: https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm
 # 2027: https://www.gov.cn/zhengce/content/202611/content_7085101.htm
@@ -203,6 +243,37 @@ def _deepseek_prices(model: str) -> tuple[float, float, float] | None:
     if prices is None:
         log.warning("No USD price is configured for a direct DeepSeek chat model.")
     return prices
+
+
+@lru_cache(maxsize=128)
+def _anthropic_prices(model: str) -> tuple[float, float, float, float] | None:
+    prices = _ANTHROPIC_PRICES.get(canonical_model(model))
+    if prices is None:
+        log.warning(
+            "No USD price is configured for Anthropic model %s; its calls count at the dearest known rate "
+            "($%g in, $%g out per million tokens) toward the spend caps until dom.usage prices it.",
+            model, UNPRICED_INPUT_PER_MILLION, UNPRICED_OUTPUT_PER_MILLION,
+        )
+    return prices
+
+
+def anthropic_cost(model: str, usage: dict) -> float | None:
+    """What a call to Anthropic's API cost, from its usage block; None when the model has no price in the table (a call
+    that reported no tokens at all cost nothing, whatever the model)."""
+    fresh, written, read, output = (
+        _tokens(usage.get(key)) or 0
+        for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+    )
+    if not (fresh or written or read or output):
+        return 0.0
+    prices = _anthropic_prices(model)
+    if prices is None:
+        return None
+    threshold, long_prices = _ANTHROPIC_LONG_PROMPT.get(canonical_model(model), (None, None))
+    if threshold is not None and fresh + written + read > threshold:
+        prices = long_prices
+    rate_in, rate_write, rate_read, rate_out = prices
+    return (fresh * rate_in + written * rate_write + read * rate_read + output * rate_out) / 1e6
 
 
 def _deepseek_cost(model: str, usage: dict, started_at: datetime) -> float:
@@ -228,9 +299,10 @@ class UsageRecorder:
 
     async def record(
         self, kind: Kind, model: str, host: str, usage: dict | None,
-        chat_id: int | None = None, fallback: bool = False,
+        chat_id: int | None = None, fallback: bool = False, unpriced: bool = False,
     ) -> int | None:
-        """Record one call; returns its usage row ID, or None when recording failed."""
+        """Record one call; returns its usage row ID, or None when recording failed. `unpriced` says the model has no
+        price, so the call is stored with no cost (not $0) and the spend caps count it at the dearest known rate."""
         try:
             data = usage if isinstance(usage, dict) else {}
             input_tokens, output_tokens, _ = token_counts(data)
@@ -240,7 +312,7 @@ class UsageRecorder:
             row = await self.store.record_usage(
                 self.now().astimezone(timezone.utc).isoformat(), kind, model, host, chat_id,
                 input_tokens or 0, output_tokens or 0,
-                _cost(data.get("cost")), int(fallback),
+                None if unpriced else _cost(data.get("cost")), int(fallback),
             )
             if kind.startswith("studio_"):  # a media job in progress links the row, so its cost can be read back
                 provenance.note(kind, model, host, row)
@@ -254,7 +326,7 @@ class UsageRecorder:
 
     async def record_response(
         self, response: httpx.Response | None, kind: Kind, model: str, host: str, *, fallback: bool = False,
-        default_cost: float = 0.0, deepseek_started_at: datetime | None = None,
+        default_cost: float = 0.0, deepseek_started_at: datetime | None = None, anthropic: bool = False,
     ) -> None:
         try:
             payload = response.json() if response is not None else None
@@ -266,6 +338,11 @@ class UsageRecorder:
             usage = {**usage, "cost": _deepseek_cost(model, usage, deepseek_started_at) if usage else 0.0}
         elif default_cost and "cost" not in usage:
             usage = {**usage, "cost": default_cost}
+        unpriced = False
+        if anthropic:  # Anthropic's reply carries tokens, never a cost
+            cost = anthropic_cost(model, usage)
+            unpriced = cost is None
+            usage = {**usage, "cost": cost}
         if kind == "chat" and usage:
             input_tokens, output_tokens, cached_tokens = token_counts(usage)
             log.info(
@@ -275,7 +352,7 @@ class UsageRecorder:
         await self.record(
             request_kind(kind), model, host,
             usage,
-            chat_id=request.chat_id if request else None, fallback=fallback,
+            chat_id=request.chat_id if request else None, fallback=fallback, unpriced=unpriced,
         )
 
 

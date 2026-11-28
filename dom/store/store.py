@@ -16,6 +16,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, TypeVar
@@ -29,6 +30,7 @@ from dom.models import (
     Scope,
     StoredMessage,
 )
+from dom.usage import UNPRICED_INPUT_PER_MILLION, UNPRICED_OUTPUT_PER_MILLION
 
 try:
     import sqlite_vec
@@ -39,6 +41,12 @@ log = logging.getLogger("dom.store")
 T = TypeVar("T")
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
+# A usage row's cost for the spend caps: its own, or, for a call with no price (NULL: a model dom.usage has no rates
+# for), its tokens at the dearest rate known, so a model nobody priced can't run past the cap for free.
+_COST_SQL = (
+    f"COALESCE(cost_usd, (input_tokens * {UNPRICED_INPUT_PER_MILLION!r} + output_tokens * {UNPRICED_OUTPUT_PER_MILLION!r})"
+    " / 1000000.0)"
+)
 AUTO_SENT_SOURCE = "message_chat_auto"  # a proposal source: a message to another chat that went out without a card
 # (target PRAGMA user_version, file). 0001-0003 are the V2 migrations, unchanged so existing
 # databases keep working; each file sets its own version.
@@ -82,6 +90,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (39, "0038_subscription_usage.sql"),
     (40, "0039_bookings.sql"),
     (41, "0040_guest_desktop.sql"),
+    (43, "0042_usage_unpriced.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -445,11 +454,40 @@ def _xml_attr(value: str) -> str:
     return quoteattr(value, {'"': "&quot;", "'": "&apos;"})
 
 
+@dataclass(frozen=True)
+class RenderedWindow:
+    """A chat window as XML, and where it can be cut into blocks that stay the same from one turn to the next: `cuts`
+    holds the offset at the end of the opening tag and of each message line (a message line is the same text in every
+    turn that holds it, while the closing tag follows whichever message is last)."""
+
+    xml: str
+    cuts: tuple[int, ...]
+
+
+def render_chat_window(
+    chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
+    media_notes: dict[int, str] | None = None,
+) -> RenderedWindow:
+    lines = _chat_window_lines(chat_id, messages, tz, owner_id=owner_id, media_notes=media_notes)
+    cuts, end = [], -1
+    for line in lines[:-1]:  # all but the closing tag
+        end += len(line) + 1
+        cuts.append(end)
+    return RenderedWindow("\n".join(lines), tuple(cuts))
+
+
 def format_chat_window_xml(
     chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
     media_notes: dict[int, str] | None = None,
 ) -> str:
-    """Render messages as ``<chat_window>`` XML. ``previous_seen_text`` is shown only when
+    return "\n".join(_chat_window_lines(chat_id, messages, tz, owner_id=owner_id, media_notes=media_notes))
+
+
+def _chat_window_lines(
+    chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
+    media_notes: dict[int, str] | None = None,
+) -> list[str]:
+    """Render messages as ``<chat_window>`` XML, one line each. ``previous_seen_text`` is shown only when
     Dom actually saw the original before it was edited. With ``tz``, times are local. With ``owner_id``, the
     owner's own messages carry ``owner="true"``, so Dom knows him in a group without his private profile.
     ``media_notes`` (msg id to text) fills the ``<media>`` tag of a message that has no description yet."""
@@ -489,7 +527,7 @@ def format_chat_window_xml(
             body += f"<previous_seen_text>{escape(m.previous_seen_text)}</previous_seen_text>"
         out.append(f"  <msg {' '.join(attrs)}>{body}</msg>")
     out.append("</chat_window>")
-    return "\n".join(out)
+    return out
 
 
 def _normalize_handle(handle: str | None) -> str | None:
@@ -2219,8 +2257,14 @@ class Store:
         self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
         media_notes: dict[int, str] | None = None,
     ) -> str:
+        return self.render_chat_window(chat_id, messages, tz, media_notes).xml
+
+    def render_chat_window(
+        self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
+        media_notes: dict[int, str] | None = None,
+    ) -> RenderedWindow:
         owner = None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his
-        return format_chat_window_xml(str(chat_id), messages, tz, owner_id=owner, media_notes=media_notes)
+        return render_chat_window(str(chat_id), messages, tz, owner_id=owner, media_notes=media_notes)
 
     async def reflection_messages(self, start: datetime, end: datetime, *, private: bool) -> str:
         return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private)
@@ -2562,7 +2606,7 @@ class Store:
                 chunk = ids[at:at + 500]
                 costs.update(
                     (turn, (total, count)) for turn, total, count in self._conn.execute(
-                        f"SELECT turn_id, TOTAL(cost_usd), COUNT(*) FROM usage WHERE turn_id IN ({','.join('?' * len(chunk))}) "
+                        f"SELECT turn_id, TOTAL({_COST_SQL}), COUNT(*) FROM usage WHERE turn_id IN ({','.join('?' * len(chunk))}) "
                         "GROUP BY turn_id", chunk,
                     )
                 )
@@ -3473,7 +3517,7 @@ class Store:
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
                 f"WITH days(day, start_at, end_at) AS (VALUES {values}) "
-                "SELECT day, kind, model, COUNT(*) AS calls, TOTAL(cost_usd) AS cost, SUM(fallback) AS fallbacks, "
+                f"SELECT day, kind, model, COUNT(*) AS calls, TOTAL({_COST_SQL}) AS cost, SUM(fallback) AS fallbacks, "
                 "SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens "
                 "FROM days JOIN usage ON at >= start_at AND at < end_at GROUP BY day, kind, model "
                 "ORDER BY day, kind, model",
@@ -3483,7 +3527,7 @@ class Store:
 
     async def record_usage(
         self, at: str, kind: str, model: str, host: str, chat_id: int | None,
-        input_tokens: int, output_tokens: int, cost_usd: float, fallback: int,
+        input_tokens: int, output_tokens: int, cost_usd: float | None, fallback: int,
     ) -> int:
         cursor = await self._run(
             self._conn.execute,
@@ -3516,7 +3560,8 @@ class Store:
             for row in self._conn.execute(
                 f"SELECT id, cost_usd, settled FROM usage WHERE id IN ({','.join('?' * len(chunk))})", chunk,
             ):
-                found[row["id"]] = row["cost_usd"] if row["cost_usd"] > 0 or row["settled"] else None
+                cost = row["cost_usd"]  # None too while a call has no price
+                found[row["id"]] = cost if cost is not None and (cost > 0 or row["settled"]) else None
         return found
 
     async def delete_usage(self, usage_id: int) -> None:
@@ -3540,7 +3585,7 @@ class Store:
 
     def _usage_totals(self, start: str, end: str) -> tuple[int, float]:
         count, cost = self._conn.execute(
-            "SELECT COUNT(*), TOTAL(cost_usd) FROM usage WHERE at >= ? AND at < ?", (start, end),
+            f"SELECT COUNT(*), TOTAL({_COST_SQL}) FROM usage WHERE at >= ? AND at < ?", (start, end),
         ).fetchone()
         return count, cost
 
@@ -3548,7 +3593,7 @@ class Store:
         """Cost per kind of call in [start, end), for kinds with any spend."""
         return await self._run(lambda: {
             kind: cost for kind, cost in self._conn.execute(
-                "SELECT kind, TOTAL(cost_usd) FROM usage WHERE at >= ? AND at < ? GROUP BY kind", (start, end),
+                f"SELECT kind, TOTAL({_COST_SQL}) FROM usage WHERE at >= ? AND at < ? GROUP BY kind", (start, end),
             )
         })
 
@@ -3562,6 +3607,7 @@ class Store:
         def total() -> float:
             return self._conn.execute(
                 "SELECT TOTAL(CASE WHEN cost_usd > 0 THEN cost_usd "
+                f"WHEN cost_usd IS NULL THEN {_COST_SQL} "
                 f"WHEN endpoint_host IN ({free}) THEN 0 "
                 "ELSE (input_tokens + output_tokens) * ? / 1000.0 END) "
                 "FROM usage WHERE kind = ? AND chat_id = ? AND at >= ?",

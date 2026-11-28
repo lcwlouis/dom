@@ -17,6 +17,32 @@ An Anthropic reply that thinks keeps its signed thinking blocks in the assistant
 next request of a tool loop sends them back unchanged and in place. They are sent only to the model that wrote them;
 every other adapter drops the key from the history it sends.
 
+## Anthropic prompt caching and cost
+
+Anthropic caches a prompt only up to a `cache_control` breakpoint, and a request may carry four. Dom places them where
+the prompt stops changing, so each call of a turn, and the next turn, pays the cached rate for what came before:
+
+1. the last system block, which caches the tool definitions and the system text before it;
+2. the end of the chat's notes (they hold steady between refreshes);
+3. the end of the last message in the chat window (the window only grows between trims, and it is cut into one block
+   per message, so the next turn finds this turn's end of window as a block boundary of its own, within Anthropic's 20-block lookback);
+4. on a tool-loop continuation, the last block of the request, so each step finds the step before it.
+
+The closing tag of the window, recent life, the persona lines and the turn note change every turn and stay uncached.
+Where the notes and the window end is decided in `dom/prompt.py` from the parts it joins (the window's per-message
+offsets come from `render_chat_window` in the store), and travels on the user message as the private `cache_plan` key.
+Only the Anthropic adapter reads it, and it splits the text into blocks that join back into the same prompt; every other
+adapter drops the key, so their requests are unchanged. A breakpoint is left off a prefix too short for the model to
+cache (`min_cache_tokens`: 512 to 4,096 tokens by model) and the request never holds more than four.
+
+Anthropic's reply has no cost, so `dom/usage.py` prices it from the usage block (fresh input, 5-minute cache writes,
+cache reads and output) with a table of the Claude models Dom offers, read from Anthropic's pricing on 2026-11-29. The
+usage row's input count is the whole prompt (fresh plus cached plus written), as for every other provider. A model that
+has no price in the table is stored with no cost (not $0), logged once, and counted toward the daily and monthly caps and
+the area limits at the dearest known rate (`UNPRICED_INPUT_PER_MILLION`, `UNPRICED_OUTPUT_PER_MILLION`); add its rates to
+the table and its new calls are priced exactly. Claude called through OpenRouter keeps the cost OpenRouter reports.
+Earlier Anthropic rows, recorded before this table existed, stay at $0.
+
 ## Capabilities
 
 `GET /api/models` reports what each provider supports, so the dashboard offers nothing a service can't use:
