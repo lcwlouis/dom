@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **A linked `MEMORY.md` no longer breaks a chat turn.** If `memory/MEMORY.md` is a link into `private/`, the home already refused to read it for a group or friend, but the per-chat notes read raised instead of leaving the file out, which failed the whole prompt build. It is now left out like every other refused note, and nothing from `private/` reaches the prompt.
+
 ## [0.8.13] - 2026-11-28
 
 - **Firecrawl search provider & SearXNG circuit breaker.** Added **Firecrawl** (`provider = "firecrawl"`, `FIRECRAWL_API_KEY`) as a web search provider in config and **Settings → Models → Web search**. `SearchRouter` now also cools off SearXNG for 5 minutes after 3 consecutive failures when a fallback provider is configured (with a last-resort retry if all fallbacks fail).

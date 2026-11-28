@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator, Set
 
 from pydantic import BaseModel
 
-from dom.config import AcpAgent, AssistantConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
+from dom.config import AcpAgent, AssistantConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
@@ -61,7 +61,7 @@ def render() -> str:
         "Regenerate this file from the checkout after changing an option.",
         "```sh\nuv run python scripts/config_reference.py > docs/configuration.md\n```",
         "## Top-level keys",
-        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update"})),
+        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "stt", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update"})),
         "## Models",
         table((f"models.{key}", default, meaning) for key, (default, meaning) in MODEL_ROLES.items()),
         "Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud providers. "
@@ -129,8 +129,8 @@ def render() -> str:
         "### Desktop tasks for groups and friends",
         "A group or a friend may ask Dom for a web lookup that needs the desktop. Each one waits for your Allow once on a "
         "card in your DM (there is no Allow always, and Never in System → Access turns it off). Each one runs in a "
-        "fresh guest container on the local host, with no saved logins and none of your files, that Dom removes when it ends. "
-        "A remote host never runs one, and `guest = true` on a host is refused. "
+        "fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. "
+        "A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. "
         "See [Desktop](desktop.md#desktop-tasks-for-groups-and-friends).",
         table(fields(GuestDesktopConfig, "desktop.guest.")),
         "## Studio",
@@ -221,6 +221,9 @@ def render() -> str:
         "back`. Openers, noticings, tool-free turns and the bot exit are not checked.",
         "## Presence",
         table(fields(PresenceConfig, "presence.")),
+        "## Speech-to-text",
+        table(fields(SttConfig, "stt.")),
+        "Editable and testable in **Settings → Models → Local speech-to-text**. The server must be on your own network (a Tailscale address counts).",
         "## Workspace",
         table(fields(WorkspaceConfig, "workspace.")),
         "See [The shared workspace](desktop.md#the-shared-workspace) for what the folder is and who reaches it.",
