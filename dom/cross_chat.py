@@ -19,13 +19,39 @@ from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
     from dom.dispatch import Dispatcher
-    from dom.models import IncomingMessage
+    from dom.models import IncomingMessage, StoredMessage
 
 log = logging.getLogger(__name__)
 CARD_LIFETIME = timedelta(hours=2)
 MAX_TEXT = 1000
 MAX_REASON = 300
 AUTO_SEND_MAX_LEAK = 0.5  # a Jev leak score under this is "nothing private": a relay the owner asked for may skip its card
+
+def typed_instruction(window: list[StoredMessage], owner_id: int | None) -> str:
+    """The owner's words behind a turn, when they are all the owner's own typed text, else "". The turn's trigger is the
+    run of messages after Dom's last bubble: every one must be the owner's, with text, and no media or document, no
+    reply or quote, no forward. Anything else could carry words the owner did not write, so it gets no say in sending."""
+    run = []
+    for message in reversed(window):
+        if message.role == "event":
+            continue
+        if message.role != "user":
+            break
+        run.append(message)
+    if owner_id is None or not run or any(
+        m.sender_user_id != owner_id or m.is_bot or not m.text.strip() or m.media_json or m.reply_to_msg_id is not None
+        or m.origin == "relayed" for m in run
+    ):
+        return ""
+    return "\n".join(m.text for m in reversed(run))
+
+
+def names_chat(instruction: str, title: str) -> bool:
+    """Whether the owner's own words name this chat by its title (whole words, case and spacing aside)."""
+    wanted = " ".join(title.casefold().split())
+    return bool(wanted) and re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", " ".join(instruction.casefold().split())) is not None
+
+
 CHAT_GONE = re.compile(r"chat not found|kicked|not a member|not enough rights|have no rights", re.IGNORECASE)
 
 
@@ -103,12 +129,13 @@ class CrossChat:
 
     async def message_chat(
         self, source: int, chat: object, text: object, reason: object, *,
-        voice: bool = False, video_note: bool = False, scene: str = "", owner_turn: bool = False,
+        voice: bool = False, video_note: bool = False, scene: str = "", instruction: str = "",
     ) -> str:
         """File a message for another chat. It waits for the owner's Approve, except under `cross_chat_auto_send`: a
-        group message that answers the owner's own DM message (`owner_turn`), has passed the local private-text check
-        and has a Jev score under AUTO_SEND_MAX_LEAK goes straight to delivery. A friend's DM is never scored, so it
-        always keeps its card."""
+        group message whose destination the owner's own typed `instruction` names (see `typed_instruction`; empty when
+        a forward, file, quote, tool result or Dom's own idea drove the turn), that has passed the local private-text
+        check and has a Jev score under AUTO_SEND_MAX_LEAK goes straight to the queue. A friend's DM is never scored,
+        so it always keeps its card."""
         if source != self.app.owner_id:
             raise ValueError("Only the owner can publish messages to other chats.")
         if voice and video_note:
@@ -144,7 +171,7 @@ class CrossChat:
             if clean_scene:
                 body["scene"] = clean_scene
         auto = (
-            owner_turn and self.app.config.cross_chat_auto_send and target < 0
+            self.app.config.cross_chat_auto_send and target < 0 and names_chat(instruction, title)
             and score is not None and score < AUTO_SEND_MAX_LEAK
         )
         await self.store.create_cross_chat_card(body, at.isoformat(), self.day_start(at), auto_approved=auto)

@@ -5,8 +5,8 @@ It exists to find a friend's email address (for a Gmail draft, say) or phone num
 every result is fenced as untrusted data, and the tool, like the switch, works only in the owner's DM.
 
 `contact_email(g, name)` is the same lookup for Dom's own code, used by booking to invite a friend who gave no email
-(only when the owner allows invites): one address, or None when there is no match, the match is ambiguous or Contacts
-is switched off. It never guesses between two people.
+(only when the owner allows invites): the one address of the one contact whose whole name is `name`, or None when there
+is no such contact, two have it, it holds several addresses or Contacts is switched off. It never guesses.
 """
 
 from __future__ import annotations
@@ -52,19 +52,20 @@ async def find_contacts(g: GoogleIntegration, name: str, limit: int = MAX_MATCHE
 
 
 async def contact_email(g: GoogleIntegration, name: str) -> str | None:
-    """One email address for `name`, or None. Only when exactly one contact matches (or exactly one has that exact name)."""
+    """The email address for the person whose full name is `name`, or None. A contact counts only when its whole display
+    name equals `name` (case and spacing aside: "Sam" is not "Samuel Tan"), exactly one contact does, and it holds exactly
+    one address: no first of several is taken."""
     if not await g.available("contacts_read"):
         return None
     try:
         with g.budget(FOREGROUND_SECONDS):
-            people = [p for p in await find_contacts(g, name) if p["emails"]]
+            found = await find_contacts(g, name)
     except (ValueError, GoogleError) as exc:
         log.info("contact lookup failed: %s", exc)
         return None
-    if len(people) > 1:
-        wanted = " ".join(name.split()).casefold()
-        people = [p for p in people if p["name"].casefold() == wanted]
-    address = people[0]["emails"][0] if len(people) == 1 else None
+    wanted = " ".join(name.split()).casefold()
+    people = [p for p in found if " ".join(p["name"].split()).casefold() == wanted]
+    address = people[0]["emails"][0] if len(people) == 1 and len(people[0]["emails"]) == 1 else None
     return address if address and _ADDRESS.fullmatch(address) else None
 
 

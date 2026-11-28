@@ -355,7 +355,7 @@ async def _record(
             text=msg.text or (f"[{msg.media['kind']}]" if msg.media else ""),
             media_json=json.dumps({"description": None, **msg.media}) if msg.media else None,
             created_at=msg.date.isoformat(),
-            origin=origin,
+            origin=origin or ("relayed" if msg.relayed else None),
         )
     )
     if new_media:

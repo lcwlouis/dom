@@ -88,6 +88,28 @@ async def test_tool_call_then_final_actions(env):
     assert script.last_headers["authorization"] == "Bearer k"
 
 
+async def test_a_turn_notes_every_tool_that_may_have_brought_in_text_others_wrote(env):
+    async def ok(args, ctx):
+        return "done"
+
+    tools = [Tool(name, "d", {"type": "object", "properties": {}}, ok, {"owner_dm"}) for name in ("remind", "drive", "web_search")]
+    script = Script(
+        reply(tool_calls=[call("remind", {}, "c1"), call("drive", {}, "c2")]),
+        reply(tool_calls=[call("web_search", {}, "c3")]),
+        reply(content=json.dumps(FINAL)),
+    )
+    ctx = ctx_for(env, scope="owner_dm", chat_id=OWNER, sender=OWNER)
+    await run_turn(make_client(script), [], tools, ctx)
+    assert ctx.outside_text == ["drive", "web_search"]  # remind holds only Dom's own state
+
+
+async def test_a_turn_of_own_state_tools_notes_nothing(env):
+    script = Script(reply(tool_calls=[call("remind", {"action": "list"})]), reply(content=json.dumps(FINAL)))
+    ctx = ctx_for(env, scope="owner_dm", chat_id=OWNER, sender=OWNER)
+    await run_turn(make_client(script), [], core_tools(), ctx)
+    assert ctx.outside_text == []
+
+
 @pytest.mark.parametrize("scope", ["owner_dm", "friend_dm", "group"])
 async def test_replies_cannot_write_notes(env, scope):
     root, _, _ = env

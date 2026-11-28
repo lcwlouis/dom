@@ -37,6 +37,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 ALL_SCOPES: set[Scope] = {"owner_dm", "friend_dm", "group"}
+# Tools whose results hold only Dom's own state or the owner's own words. Any other tool (web, files, calendar, mail,
+# desktop, plugins) may return text somebody else wrote, so a turn that called one is marked in `TurnCtx.outside_text`.
+OWN_RESULT_TOOLS = frozenset({"remind", "goals", "declare_event_day", "switch_vibe", "task_mode", "message_chat", "tell_owner"})
 
 
 @dataclass(frozen=True)
@@ -55,6 +58,8 @@ class TurnCtx:
     app: App | None = None
     t3_notes: list[str] = field(default_factory=list)
     participant_ids: tuple[int, ...] = ()
+    owner_instruction: str = ""  # the owner's own typed words that triggered this turn; empty when anything else did
+    outside_text: list[str] = field(default_factory=list)  # tools whose results brought in text others wrote, this turn
 
     def is_owner_dm(self) -> bool:
         # A turn whose newest message is Dom's own bubble or an event has no sender. The owner's DM is a private chat
@@ -892,7 +897,7 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
         voice=bool(args.get("voice")),
         video_note=bool(args.get("video_note")),
         scene=str(args.get("scene") or ""),
-        owner_turn=ctx.sender_id == ctx.owner_id,  # the turn answers a message from the owner, not Dom's own idea
+        instruction="" if ctx.outside_text else ctx.owner_instruction,
     )
 
 

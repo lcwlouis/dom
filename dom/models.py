@@ -43,7 +43,7 @@ class StoredMessage(BaseModel):
     is_deleted: bool = False
     created_at: str
     updated_at: str | None = None
-    origin: str | None = None  # "dashboard": typed on the dashboard's Talk page; None: from Telegram
+    origin: str | None = None  # "dashboard": typed on the dashboard's Talk page; "relayed": a forward or a quote of other text; None: typed in Telegram
 
 
 class PersonIdentity(BaseModel):
@@ -73,3 +73,4 @@ class IncomingMessage(BaseModel):
     thread_id: int | None = None  # forum topic to answer in
     mentions_owner: bool = False
     message_url: str | None = None
+    relayed: bool = False  # a forward, or a quote of text from elsewhere: words somebody else wrote

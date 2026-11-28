@@ -3060,7 +3060,8 @@ class Store:
 
     async def create_cross_chat_card(self, body: dict, at: str, day_start: str, *, auto_approved: bool = False) -> None:
         """File a message for another chat with the owner. `auto_approved` files it already approved and queued, with
-        its own source so the Waiting page shows it was sent without a card (the owner asked, and the checks were clean)."""
+        its own source so the Waiting page shows it went out without a card (the owner asked, and the checks were clean).
+        The history says "Queued": only the delivery worker's `sent` transition says it reached the chat."""
         def create() -> None:
             source, target = body["source_chat_id"], body["target_chat_id"]
             with self._tx() as conn:
@@ -3092,7 +3093,8 @@ class Store:
                      "approved" if auto_approved else "pending", at if auto_approved else None),
                 ).fetchone()[0]
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
-                event = f"Sent #{proposal_id} without a card: {title}" if auto_approved else f"Proposed #{proposal_id}: {title}"
+                # Auto-approved only means queued: the worker's own `sent` transition says when it was delivered.
+                event = f"Queued #{proposal_id} without a card: {title}" if auto_approved else f"Proposed #{proposal_id}: {title}"
                 self._insert_owner_event(conn, event, at)
             self._append_owner_event_transcript(event, at)
 
