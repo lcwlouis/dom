@@ -192,7 +192,16 @@ _NOT_AN_ACTION = re.compile(
     r"next|once|after|before\s+you|when|whenever|until|till|while|because|so\s+that|"
     r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|in\s+the\s+(?:morning|evening)|"
     r"sometime|some\s+time|soon|one\s+day|at\s+some\s+point|"
+    # waiting on something else to happen first: "the moment that task finishes", "the second it's done"
+    r"the\s+moment|the\s+instant|the\s+second\s+(?:it|that|this|i|you|we|they|he|she)|"
     r"said|says|told|asked|wrote|texted|replied|quoted|goes|want|wanna|should|would|could|can|did|does)\b|https?://",
+    re.IGNORECASE,
+)
+# An offer that waits for the reader's word ("say the word and i'll fire it", "lmk and i'll book it"): what comes right
+# before the promise asks the reader to speak first, so nothing is due now.
+_ON_YOUR_WORD = re.compile(
+    r"\b(?:say|tell\s+me|text\s+me|ping\s+me|nudge\s+me|ask(?:\s+me)?|lmk|give\s+me\s+the\s+(?:word|go|nod))\b"
+    r"[^.?!]{0,40}?\b(?:and|then)\s+$",
     re.IGNORECASE,
 )
 _QUOTE_CHARS = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d')
@@ -206,7 +215,11 @@ def promised_action(text: str) -> str | None:
     for sentence in _SENTENCE.finditer(masked):
         words = sentence.group()
         timing = _FOR_A_TIME.sub(" ", words)  # what the thing is for, taken out before looking for a deferral
-        if words.rstrip().endswith("?") or _NOT_AN_ACTION.search(timing) or not _ACTION_PROMISE.search(words):
+        promise = _ACTION_PROMISE.search(words)
+        if (
+            words.rstrip().endswith("?") or _NOT_AN_ACTION.search(timing) or promise is None
+            or _ON_YOUR_WORD.search(words[:promise.start()])
+        ):
             continue
         return text[sentence.start():sentence.end()].strip()[:ACTION_QUOTE_MAX]
     return None

@@ -317,7 +317,7 @@ With the fast lane on, Dom composes the owner's DM turns apart from every other 
 
 Nothing here is configurable. One bubble is Dom's normal reply, two when there are two thoughts, and four is the most in one answer (any extra bubbles join the fourth). The prompt asks him to match the energy of the moment: a short or flat message gets a short reply.
 
-Nothing runs after a turn's final answer, so a bubble that says Dom is about to do something ("i'll add it", "let me check", "on it") on a turn that called no tool is put back to the model once, with the tools still on offer, to call the tool or reword. A second answer is sent as it stands. The Turn log shows `Action promise put back`. Openers, noticings, tool-free turns and the bot exit are not checked.
+Nothing runs after a turn's final answer, so a bubble that says Dom is about to do something ("i'll add it", "let me check", "on it") on a turn that called no tool is put back to the model once, with the tools still on offer, to call the tool or reword. A second answer is sent as it stands. The Turn log shows `Action promise put back`. An offer that waits for you ("say the word and i'll add it") or for something else to finish ("the moment it's done, i'll add it") is not a promise to act now and is not put back. Openers, noticings, tool-free turns and the bot exit are not checked.
 
 ## Presence
 

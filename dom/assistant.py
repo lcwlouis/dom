@@ -55,13 +55,14 @@ LABELS = {
     "sent": "Sent",
     "asleep": "Waiting: Dom is asleep",
     "busy": "Waiting: you wrote while it was being written",
+    "waiting": "Waiting: you have an unanswered message, and Dom's reply to it comes first",
     "blocked": "Not sent: a spend cap or the chat's approval stopped it",
     "nothing": "Nothing worth saying",
     "late": "Skipped: it could not go out within three hours of its time (Dom asleep, or you were chatting)",
     "failed": "Not sent: the model or Telegram failed",
     "off": "Not sent: assistant mode was turned off while it was being written",
 }
-WAITING = ("asleep", "busy")  # the states that wait for a later tick inside the window
+WAITING = ("asleep", "busy", "waiting")  # the states that wait for a later tick inside the window
 KEEP_CLAIMS = timedelta(days=7)
 INSTRUCTIONS: dict[Kind, str] = {
     "morning": (
@@ -160,6 +161,7 @@ class Assistant:
         if dispatch.turn_running(owner) or app.locks[owner].locked() or (await app.store.get_unread(owner))[0] > 0:
             # The owner is mid-conversation, or wrote something Dom has not answered yet (still in its debounce):
             # try again on the next tick, still inside the window, so the plan never lands ahead of that reply.
+            await self._record(kind, day, "waiting", now)
             return
         habits = read_habits(app.home)
         state, _ = dispatch.presence.peek(await app.store.get_presence(owner), habits)
