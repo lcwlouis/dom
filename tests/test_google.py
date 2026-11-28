@@ -1063,25 +1063,33 @@ async def test_s5_a_slow_google_does_not_hold_the_turn(setup, monkeypatch):
     import dom.google_tools as tools
 
     monkeypatch.setattr(tools, "FOREGROUND_SECONDS", 0.2)
-    started: list[float] = []
+    started: list[int] = []
+    cut_off: list[int] = []
+    never = asyncio.Event()  # a Google that never answers: only the turn's own time budget can end the call
 
     async def hangs(request):
         if request.url.path.endswith("/events") or request.url.path.endswith("/drafts"):
             started.append(1)
-            await asyncio.sleep(30)
+            try:
+                await never.wait()
+            except asyncio.CancelledError:
+                cut_off.append(1)
+                raise
         return fake(request)
 
     app.google._client = httpx.AsyncClient(transport=httpx.MockTransport(hangs))
-    loop = asyncio.get_running_loop()
-    before = loop.time()
-    out = await _calendar({"action": "list"}, owner_ctx(app))
-    assert out.startswith("error") and "slow right now" in out and loop.time() - before < 3
-    assert len(started) == 1  # one attempt, no retry loop inside a turn
+    # The outer wait_for is only a guard against a regression hanging the suite; it is not what is being proved.
+    # The proof is that the call ends on its own, reports a slow Google, and the hung request was cancelled.
+    out = await asyncio.wait_for(_calendar({"action": "list"}, owner_ctx(app)), 60)
+    assert out.startswith("error") and "slow right now" in out
+    assert len(started) == 1 and len(cut_off) == 1  # one attempt, cut off, no retry loop inside a turn
     # an inline write (policy Allow) is bounded too, and a cut-off POST is reported as uncertain, not as a failure
     await app.desktop_permissions.set_policy("gmail_draft", "allow")
-    out = await _gmail({"action": "draft", "to": ["pat@example.org"], "subject": "Hi", "body": "hello"}, owner_ctx(app))
+    out = await asyncio.wait_for(
+        _gmail({"action": "draft", "to": ["pat@example.org"], "subject": "Hi", "body": "hello"}, owner_ctx(app)), 60,
+    )
     assert out.startswith("uncertain") and "may or may not" in out
-    assert loop.time() - before < 6
+    assert len(started) == 2 and len(cut_off) == 2
 
 
 async def test_s5_the_background_keeps_its_retries(setup):
