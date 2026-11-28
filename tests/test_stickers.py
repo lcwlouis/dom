@@ -563,3 +563,16 @@ async def test_dashboard_refresh_descriptions_is_owner_only_and_runs_in_backgrou
     assert "Book cat v2" in app.stickers.turn_note()
     assert downloads == ["file-a", "file-a"]
     assert any("Sticker descriptions:" in row["text"] for row in await events(app))
+
+
+async def test_a_reply_inside_the_sticker_cooldown_still_sends_its_text_without_the_sticker(make_app):
+    """v0.8.13 crashed these turns (dataclasses.replace on the pydantic Actions): the reply was composed and never sent."""
+    app = make_app(contents=('{"bubbles":[{"text":"A good book!"}],"sticker":"📚"}',))
+    sticker_bot(app, {SET: [("📚", "file-a")]})
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    await app.stickers.refresh()
+    app.config = app.config.model_copy(update={"dispatch": app.config.dispatch.model_copy(update={"sticker_cooldown_seconds": 180})})
+    await online(app)
+    app.dispatch._last_sticker[GROUP] = app.dispatch.now()  # a sticker went out a moment ago
+    await deliver(app, tg())
+    assert [call[0] for call in app.bot.calls if call[0] != "action"] == ["send"]  # the text, and no sticker
