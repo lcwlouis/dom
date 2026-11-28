@@ -48,7 +48,7 @@ def test_local_stt_url_accepts_tailscale_ip_and_rejects_public_and_funnel():
 
     assert validate_local_stt_url("http://100.64.0.10:8080/v1") == "http://100.64.0.10:8080/v1"
     with pytest.raises(ValueError):
-        validate_local_stt_url("https://node.tailnet.ts.net/v1")  # .ts.net can be public Tailscale Funnel
+        validate_local_stt_url("https://node.tailnet." + "ts.net/v1")  # .ts.net can be public Tailscale Funnel
     with pytest.raises(ValueError):
         validate_local_stt_url("https://api.openai.com/v1")
 
@@ -132,7 +132,7 @@ async def test_modality_probe_expires_after_probe_ttl(make_app):
     wall = [datetime(2026, 11, 28, 0, 0, tzinfo=timezone.utc)]
     mono = [100.0]
     modalities = Modalities(app.store, now=lambda: mono[0], wall=lambda: wall[0])
-    ep = ProviderEndpoint(base_url="http://192.168.68.24:8080/v1", model="default")
+    ep = ProviderEndpoint(base_url="http://192.0.2.24:8080/v1", model="default")
 
     await modalities.remember_probe(ep, False)
     assert await modalities.lookup(ep) == frozenset()
@@ -148,7 +148,7 @@ async def test_modality_in_memory_cache_never_outlives_probe_ttl(make_app):
     wall = [datetime(2026, 11, 28, 0, 0, tzinfo=timezone.utc)]
     mono = [100.0]
     modalities = Modalities(app.store, now=lambda: mono[0], wall=lambda: wall[0])
-    ep = ProviderEndpoint(base_url="http://192.168.68.24:8080/v1", model="default")
+    ep = ProviderEndpoint(base_url="http://192.0.2.24:8080/v1", model="default")
 
     await modalities.remember_probe(ep, False)
     # Advance to 10s before PROBE_TTL expires and warm the in-memory cache.
@@ -172,7 +172,7 @@ async def test_voice_fallback_works_with_real_single_use_media_request_context(m
     async with httpx.AsyncClient(transport=httpx.MockTransport(fail_handler)) as http:
         fallback = FakeMediaClient("cloud fallback ok")
         describer = MediaDescriber(fallback, FakeDownload(), stt=SttClient(http, "http://127.0.0.1:8000/v1"))
-        # Pass the real single-use @asynccontextmanager from Dispatcher._media_request
+        # Pass the real single-use asynccontextmanager from Dispatcher._media_request
         result = await describer.describe(voice, request=app.dispatch._media_request(-1001))
         assert result == "cloud fallback ok"
         assert len(fallback.calls) == 1

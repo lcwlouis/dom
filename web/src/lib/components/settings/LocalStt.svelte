@@ -131,7 +131,7 @@
             <Input
               id="stt-base-url"
               type="url"
-              placeholder="http://192.168.68.24:8000/v1"
+              placeholder="http://192.0.2.24:8000/v1"
               bind:value={baseUrl}
             />
             <p class="text-xs text-muted-foreground">Base URL of the server; `/audio/transcriptions` is appended.</p>
