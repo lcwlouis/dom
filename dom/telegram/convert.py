@@ -88,5 +88,4 @@ def to_incoming(
         thread_id=message.message_thread_id if message.is_topic_message else None,
         mentions_owner=owner_id is not None and mentions_owner(message, owner_id, owner_handle),
         message_url=message.get_url(include_thread_id=True) if owner_id is not None else None,
-        relayed=message.forward_origin is not None or message.external_reply is not None or message.quote is not None,
     )

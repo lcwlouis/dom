@@ -355,7 +355,7 @@ async def _record(
             text=msg.text or (f"[{msg.media['kind']}]" if msg.media else ""),
             media_json=json.dumps({"description": None, **msg.media}) if msg.media else None,
             created_at=msg.date.isoformat(),
-            origin=origin or ("relayed" if msg.relayed else None),
+            origin=origin,
         )
     )
     if new_media:
@@ -449,6 +449,17 @@ async def _receive_desktop_document(app: App, message: Message, msg: IncomingMes
     return msg.model_copy(update={"media": {**msg.media, "desktop_inbox": name, **fields}})
 
 
+async def _relay(app: App, message: Message, msg: IncomingMessage) -> str:
+    """The owner's `/relay <chat> <text>`. Only text he typed himself counts: a forward, a reply or quote, text from an
+    inline bot, or an edit could carry words he did not write, and an edit never reaches this handler at all."""
+    if (
+        message.text is None or message.via_bot is not None or message.forward_origin is not None
+        or message.reply_to_message is not None or message.external_reply is not None or message.quote is not None
+    ):
+        return "Type /relay yourself: forwarded, quoted, replied-to and inline-bot text never counts."
+    return await app.dispatch.cross_chat.relay(app.owner_id, "".join(msg.text.split(None, 1)[1:]))
+
+
 async def _handle_migration(app: App, old_chat_id: int, new_chat_id: int, title: str) -> None:
     """Handle Telegram's group -> supergroup migration service messages via the shared migration helper."""
     await app.dispatch.migrate_chat(old_chat_id, new_chat_id, title=title)
@@ -537,6 +548,10 @@ async def handle_message(app: App, message: Message) -> None:
             else:
                 await owner.show_tasks(app)
                 await owner.record_event(app, f"{_person(msg.sender_name)} ran /tasks")
+        return
+    if command == "/relay":
+        if owner_dm:
+            await _send(app, msg.chat_id, await _relay(app, message, msg))
         return
     if command == "/export":
         if owner_dm and (error := await owner.export_memory(app)):
@@ -651,8 +666,8 @@ async def handle_edited_message(app: App, message: Message) -> None:
     if message.chat.type not in CHAT_TYPES:
         return
     msg = to_incoming(message)
-    if _is_own_message(app, msg) or _command_name(msg.text, app.bot_username) == "/import":
-        return
+    if _is_own_message(app, msg) or _command_name(msg.text, app.bot_username) in ("/import", "/relay"):
+        return  # an edit never relays, and an edited command is not a message to Dom either
     async with app.ingest_locks[msg.chat_id]:  # after the original's own decide + record has finished
         edited = await app.store.record_message_edit(
             msg.chat_id, msg.msg_id, msg.text, dom_was_online_and_read=False,

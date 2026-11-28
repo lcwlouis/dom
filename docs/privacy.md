@@ -454,17 +454,19 @@ beyond the models listed above.
   terms minus the names of that group's participants. A card for a friend's DM
   is not scored and says so. A group card is not scored when Jev has no key or
   the spend cap skips the call, and then says the leak check was unavailable.
-  With `cross_chat_auto_send = true` a group message skips its card only when
-  the turn was triggered by the owner's own typed text (no forward, document or
-  other media, reply or quote) that names the group by its title, no result from
-  the web, files, calendar, mail or desktop came into the turn, and the text
-  passes the local private-text check and scores under 0.5 from Jev. Code
-  checks all of that, not the prompt; a friend's DM, a message Dom thought of
-  himself, a noticing follow-up and a missing or higher score all keep the
-  card. Such a message is recorded as approved with the source
-  `message_chat_auto` and queued: the owner's history says "Queued" at once and
-  "Sent" only when the delivery worker has sent it. It still counts toward the
-  daily limit.
+  With `cross_chat_auto_send = true` only your own `/relay <chat> <text>` in
+  the owner DM skips its card: your typed text, verbatim, to the approved group
+  whose title matches exactly (an ambiguous match gets a reply listing the
+  candidates, and `/relay "Title" text` picks one). Code checks that it is a
+  plain message you typed: a forward, reply, quote, inline-bot text or an edit
+  never counts, and no model turn is involved, so nothing a group or a tool
+  result wrote can trigger it. The text still has to pass the local
+  private-text check and score under 0.5 from Jev; a failure, or no score,
+  gets a short reply and no send. Anything Dom drafts himself through
+  `message_chat` always gets its card. A relayed message is recorded as
+  approved with the source `message_chat_auto` and queued: the owner's history
+  says "Queued" at once and "Sent" only when the delivery worker has sent it.
+  It still counts toward the daily limit.
 - **"Elsewhere" notes.** After a conversation in a group or friend DM, Dom can
   keep a one-line, facts-only note of it. These notes go into the owner DM's
   prompt only, and so to the chat model when the owner DM is answered. Other chats learn only that Dom "was just in another conversation",

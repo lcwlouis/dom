@@ -1,21 +1,16 @@
-"""`cross_chat_auto_send`: a relay the owner just asked for skips its approval card only when every check is clean."""
-
-import json
+"""`cross_chat_auto_send`: only the owner's own `/relay <chat> <text>` skips its approval card, and only when every check is clean."""
 
 import httpx
 import pytest
 
-from dom.agent import execute_tool_call
-from dom.cross_chat import names_chat, typed_instruction
 from dom.jev import JevClient
-from dom.models import StoredMessage
 from dom.store.store import AUTO_SENT_SOURCE
-from dom.tools import TurnCtx, enabled_tools
 from dom.usage import UsageRecorder
-from test_cross_chat import approve_chat, process_ready
+from dom.telegram.handlers import handle_edited_message, handle_message
+from test_cross_chat import approve_chat, draft, process_ready
 from test_owner_events import events
 from test_web_auth import POST_HEADERS
-from tghelpers import FRIEND, GROUP, OWNER
+from tghelpers import FRIEND, GROUP, OWNER, tg
 
 
 def use_jev(app, client, score):
@@ -36,186 +31,175 @@ def client():
     yield make
 
 
-SAID = "tell Book club that lunch is at 2"  # the owner's own typed words, naming the chat
-
-
-async def relay(app, *, chat=GROUP, sender=OWNER, text="lunch at 2, see you there", said=SAID, outside=(), **extra):
-    offered = {tool.name: tool for tool in await enabled_tools(app, "owner_dm")}
-    ctx = TurnCtx(
-        "owner_dm", OWNER, sender, app.home, app.store, OWNER, app=app, owner_instruction=said, outside_text=list(outside),
-    )
-    args = {"chat": chat, "text": text, "reason": "Owner asked me to confirm lunch", **extra}
-    return await execute_tool_call({"function": {"name": "message_chat", "arguments": json.dumps(args)}}, offered, ctx)
+GROUP2 = -1002
 
 
 def enable(app):
     app.config = app.config.model_copy(update={"cross_chat_auto_send": True})
 
 
-async def test_a_clean_owner_relay_to_a_group_goes_out_without_a_card(make_app, client):
+async def relay(app, text="/relay Book club lunch at 2, see you there", msg_id=10, **kwargs):
+    before = len(app.bot.of("send", OWNER))
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text=text, msg_id=msg_id, **kwargs))
+    return [m[2] for m in app.bot.of("send", OWNER)][before:]
+
+
+async def ready(make_app, client, score=0.1):
     app = make_app()
     enable(app)
     await approve_chat(app, GROUP, "Book club")
-    use_jev(app, client, 0.1)
-    reply = await relay(app)
-    assert "without an approval card" in reply
+    use_jev(app, client, score)
+    return app
+
+
+async def test_the_owners_relay_goes_out_verbatim_without_a_card(make_app, client):
+    app = await ready(make_app, client)
+    [reply] = await relay(app)
+    assert "Queued" in reply and "Book club" in reply
     assert await app.proposals.pending() == []
     queued = [row["text"] for row in await events(app)]
     assert len(queued) == 1 and queued[0].startswith("Queued #") and "without a card" in queued[0]
     assert not any(text.startswith("Sent") for text in queued)  # nothing has been delivered yet
     await process_ready(app)
     texts = [row["text"] for row in await events(app)]
-    assert [text for text in texts if text.startswith("Sent")] == ['Sent to "Book club": lunch at 2, see you there']  # the worker's own word
+    assert [text for text in texts if text.startswith("Sent")] == ['Sent to "Book club": lunch at 2, see you there']
     assert [m[2] for m in app.bot.of("send", GROUP)] == ["lunch at 2, see you there"]
     [item] = await app.store.cross_chat_items()
     assert item["status"] == "sent"
     [settled] = await app.proposals.settled()
     assert settled["status"] == "approved" and settled["source"] == AUTO_SENT_SOURCE
-    assert not app.bot.of("send", OWNER)  # no approval card or notice
+
+
+async def test_the_chat_may_be_quoted_and_the_text_keeps_its_own_words(make_app, client):
+    app = await ready(make_app, client)
+    await relay(app, '/relay "book   CLUB" tell  Sam: "2pm"\nthanks')
+    await process_ready(app)
+    assert [m[2] for m in app.bot.of("send", GROUP)] == ['tell  Sam: "2pm"\nthanks']
+
+
+async def test_the_command_may_name_the_bot(make_app, client):
+    app = await ready(make_app, client)
+    await relay(app, f"/relay@{app.bot_username} Book club hi")
+    await process_ready(app)
+    assert [m[2] for m in app.bot.of("send", GROUP)] == ["hi"]
 
 
 async def test_the_setting_is_off_by_default(make_app, client):
     app = make_app()
     await approve_chat(app, GROUP, "Book club")
     use_jev(app, client, 0.0)
-    assert (await relay(app)).startswith("Waiting for the owner's OK")
+    [reply] = await relay(app)
+    assert "Settings" in reply
+    assert await app.store.cross_chat_items() == []
+
+
+async def test_a_title_mention_in_a_message_to_dom_never_sends(make_app, client):
+    app = await ready(make_app, client, 0.0)
+    for text in ("What happened in Book club?", "tell Book club that lunch is at 2", " /relay Book club hi"):
+        await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text=text))
+    assert await app.store.cross_chat_items() == []
+
+
+async def test_dom_drafting_through_message_chat_always_gets_a_card(make_app, client):
+    app = await ready(make_app, client, 0.0)
+    assert (await draft(app)).startswith("Waiting for the owner's OK")
     assert len(await app.proposals.pending()) == 1
+    assert [m[2] for m in app.bot.of("send", GROUP)] == []
+
+
+@pytest.mark.parametrize("extra", [
+    "forward", "reply", "via_bot", "quote",
+])
+async def test_a_forwarded_quoted_or_inline_bot_relay_does_not_count(make_app, client, extra):
+    from aiogram.types import MessageOriginHiddenUser, TextQuote, User
+
+    app = await ready(make_app, client, 0.0)
+    kwargs = {
+        "forward": {"forward_origin": MessageOriginHiddenUser(type="hidden_user", date=tg().date, sender_user_name="Z")},
+        "reply": {"reply_to": tg(chat_id=OWNER, sender=FRIEND, msg_id=9, text="send it")},
+        "via_bot": {"via_bot": User(id=777, is_bot=True, first_name="Inline")},
+        "quote": {"quote": TextQuote(text="x", position=0)},
+    }[extra]
+    [reply] = await relay(app, **kwargs)
+    assert "yourself" in reply
+    assert await app.store.cross_chat_items() == []
+
+
+async def test_an_edited_relay_does_not_send(make_app, client):
+    app = await ready(make_app, client, 0.0)
+    await handle_edited_message(app, tg(chat_id=OWNER, sender=OWNER, text="/relay Book club hi", msg_id=11))
+    assert await app.store.cross_chat_items() == []
+
+
+async def test_a_relay_from_a_friend_or_a_group_is_not_the_owners(make_app, client):
+    app = await ready(make_app, client, 0.0)
+    await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, text="/relay Book club hi"))
+    await handle_message(app, tg(chat_id=GROUP, sender=OWNER, text="/relay Book club hi"))
+    assert await app.store.cross_chat_items() == []
+
+
+async def test_a_friends_dm_is_not_a_relay_target(make_app, client):
+    app = await ready(make_app, client, 0.0)
+    await approve_chat(app, FRIEND, "Sam")
+    [reply] = await relay(app, "/relay Sam hi")
+    assert "No approved group" in reply
+    assert await app.store.cross_chat_items() == []
+
+
+async def test_an_unknown_chat_or_empty_text_gets_a_short_reply(make_app, client):
+    app = await ready(make_app, client, 0.0)
+    assert "No approved group" in (await relay(app, "/relay Chess hi"))[-1]
+    assert "/relay" in (await relay(app, "/relay Book club"))[-1] and "text" in (await relay(app, "/relay Book club  "))[-1]
+    assert "/relay" in (await relay(app, "/relay"))[-1]
+    assert await app.store.cross_chat_items() == []
+
+
+async def test_an_ambiguous_chat_lists_the_candidates_and_sends_nothing(make_app, client):
+    app = await ready(make_app, client, 0.0)
+    await approve_chat(app, GROUP2, "Book club")
+    await approve_chat(app, -1003, "Book")
+    [reply] = await relay(app, "/relay Book club hi")
+    assert "Book club" in reply and str(GROUP) in reply and str(GROUP2) in reply and "Book (" in reply
+    assert await app.store.cross_chat_items() == []
+    [again] = await relay(app, '/relay "Book" club hi', msg_id=12)  # quoting picks the exact title
+    assert "Queued" in again
+    await process_ready(app)
+    assert [m[2] for m in app.bot.of("send", -1003)] == ["club hi"]
 
 
 @pytest.mark.parametrize("score", [0.5, 1.5, 3.0])
-async def test_a_raised_leak_score_keeps_the_card(make_app, client, score):
-    app = make_app()
-    enable(app)
-    await approve_chat(app, GROUP, "Book club")
-    use_jev(app, client, score)
-    assert (await relay(app)).startswith("Waiting for the owner's OK")
-    assert len(await app.proposals.pending()) == 1
+async def test_a_raised_leak_score_gets_a_reply_and_no_send(make_app, client, score):
+    app = await ready(make_app, client, score)
+    [reply] = await relay(app)
+    assert "leak" in reply.lower() and "not sent" in reply.lower()
+    assert await app.store.cross_chat_items() == [] and await app.proposals.pending() == []
 
 
-async def test_no_leak_score_keeps_the_card(make_app):
+async def test_no_leak_score_gets_a_reply_and_no_send(make_app):
     app = make_app()
     enable(app)
     await approve_chat(app, GROUP, "Book club")
     app.dispatch.jev = None
-    assert (await relay(app)).startswith("Waiting for the owner's OK")
-    assert len(await app.proposals.pending()) == 1
-
-
-async def test_a_friends_dm_keeps_its_card_because_it_is_never_scored(make_app, client):
-    app = make_app()
-    enable(app)
-    await approve_chat(app, FRIEND, "Sam")
-    use_jev(app, client, 0.0)
-    assert (await relay(app, chat=FRIEND)).startswith("Waiting for the owner's OK")
-    assert len(await app.proposals.pending()) == 1
-
-
-async def test_a_message_dom_thought_of_himself_keeps_its_card(make_app, client):
-    app = make_app()
-    enable(app)
-    await approve_chat(app, GROUP, "Book club")
-    use_jev(app, client, 0.0)
-    assert (await relay(app, sender=None, said="")).startswith("Waiting for the owner's OK")  # no owner message in this turn
-    assert len(await app.proposals.pending()) == 1
-
-
-async def test_a_noticing_follow_up_keeps_its_card(make_app, client):
-    app = make_app()
-    enable(app)
-    await approve_chat(app, GROUP, "Book club")
-    use_jev(app, client, 0.0)
-    result = await app.dispatch.cross_chat.message_chat(OWNER, GROUP, "shall we meet?", "A noticing")
-    assert result.startswith("Waiting for the owner's OK")
-    assert len(await app.proposals.pending()) == 1
-
-
-@pytest.mark.parametrize("said", [
-    "send that lunch thing out",  # no destination named at all
-    "tell the other group that lunch is at 2",  # another chat's name is not this one's
-    "tell Book clubs that lunch is at 2",  # not the whole word
-    "",  # a forward, a file, a quote or Dom's own idea drove the turn
-])
-async def test_an_owner_message_that_does_not_name_the_chat_keeps_its_card(make_app, client, said):
-    app = make_app()
-    enable(app)
-    await approve_chat(app, GROUP, "Book club")
-    use_jev(app, client, 0.0)
-    assert (await relay(app, said=said)).startswith("Waiting for the owner's OK")
-    assert len(await app.proposals.pending()) == 1
-
-
-async def test_a_turn_that_read_outside_text_keeps_its_card(make_app, client):
-    app = make_app()
-    enable(app)
-    await approve_chat(app, GROUP, "Book club")
-    use_jev(app, client, 0.0)
-    assert (await relay(app, outside=["drive"])).startswith("Waiting for the owner's OK")
-    assert len(await app.proposals.pending()) == 1
-
-
-async def test_the_destination_is_matched_by_title_ignoring_case_and_spacing(make_app, client):
-    app = make_app()
-    enable(app)
-    await approve_chat(app, GROUP, "Book club")
-    use_jev(app, client, 0.0)
-    assert "without an approval card" in await relay(app, said="please tell  BOOK   club, lunch is at 2.")
-
-
-def message(text="tell Book club lunch is at 2", **fields):
-    fields = {"msg_id": 5, "sender_user_id": OWNER, **fields}
-    return StoredMessage(chat_id=str(OWNER), visibility_scope="owner", text=text, created_at="2026-01-01T12:00:00+00:00", **fields)
-
-
-def test_the_owners_plain_typed_text_is_the_instruction():
-    window = [message("hi", msg_id=1, role="assistant", sender_user_id=None), message("tell Book club"), message("lunch at 2", msg_id=6)]
-    assert typed_instruction(window, OWNER) == "tell Book club\nlunch at 2"
-    assert typed_instruction([message(origin="dashboard")], OWNER) == "tell Book club lunch is at 2"
-
-
-@pytest.mark.parametrize("fields", [
-    {"origin": "relayed"},  # a forward or a quote of other text
-    {"media_json": json.dumps({"kind": "document", "name": "plan.pdf"})},  # a document or other media
-    {"reply_to_msg_id": 3},  # a reply quotes the message it answers
-    {"sender_user_id": FRIEND},
-    {"text": " "},
-])
-def test_anything_but_plain_owner_text_gives_no_instruction(fields):
-    assert typed_instruction([message(**fields)], OWNER) == ""
-    assert typed_instruction([message("tell Book club"), message(**fields)], OWNER) == ""
-
-
-def test_no_unanswered_owner_message_gives_no_instruction():
-    assert typed_instruction([], OWNER) == ""
-    assert typed_instruction([message(role="assistant", sender_user_id=None)], OWNER) == ""
-
-
-def test_names_chat_needs_the_whole_title_as_words():
-    assert names_chat("tell the Book Club hi", "Book club") and names_chat("send to book club.", "Book club")
-    assert not names_chat("tell Book clubs hi", "Book club") and not names_chat("hi", "") and not names_chat("", "Book club")
-
-
-async def test_the_local_private_text_check_still_refuses(make_app, client):
-    app = make_app()
-    enable(app)
-    await approve_chat(app, GROUP, "Book club")
-    use_jev(app, client, 0.0)
-    app.home.scoped(allow_private=True).memory_write("private/USER.md", "add", "Secretly planning a surprise trip to Lisbon")
-    reply = await relay(app, text="Secretly planning a surprise trip to Lisbon")
-    assert reply.startswith("error") and "private" in reply
-    assert await app.proposals.pending() == []
+    [reply] = await relay(app)
+    assert "leak" in reply.lower() and "not sent" in reply.lower()
     assert await app.store.cross_chat_items() == []
 
 
-async def test_the_daily_limit_still_applies_to_an_auto_send(make_app, client):
-    app = make_app()
-    enable(app)
-    await approve_chat(app, GROUP, "Book club")
-    use_jev(app, client, 0.0)
+async def test_the_local_private_text_check_still_refuses(make_app, client):
+    app = await ready(make_app, client, 0.0)
+    app.home.scoped(allow_private=True).memory_write("private/USER.md", "add", "Secretly planning a surprise trip to Lisbon")
+    [reply] = await relay(app, "/relay Book club Secretly planning a surprise trip to Lisbon")
+    assert "private" in reply
+    assert await app.store.cross_chat_items() == []
+
+
+async def test_the_daily_limit_still_applies(make_app, client):
+    app = await ready(make_app, client, 0.0)
     for index in range(10):
-        assert "without an approval card" in await relay(app, text=f"message {index}")
+        await relay(app, f"/relay Book club message {index}", msg_id=20 + index)
         await process_ready(app)
     assert len(app.bot.of("send", GROUP)) == 10
-    assert "daily limit" in await relay(app, text="one too many")
+    assert "daily limit" in (await relay(app, "/relay Book club one too many", msg_id=40))[-1]
 
 
 async def test_the_owner_turns_it_on_from_what_dom_may_do(make_app, browser):

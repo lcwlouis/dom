@@ -1501,29 +1501,3 @@ async def test_provider_budget_notice_is_owner_only_deduplicated_and_visible_in_
         assert app.bot.of("send", OWNER)[-1][2] == "back"
         assert (await dashboard.get("/api/home")).json()["provider_budget"] is None
         assert key not in caplog.text + home.text + (await app.store.kv_get("chat_provider_budget"))
-
-
-@pytest.mark.parametrize(("extra", "expected"), [
-    ({}, "tell Book club lunch is at 2"),
-    ({"forward": True}, ""),
-    ({"reply": True}, ""),
-])
-async def test_the_owner_turn_carries_the_owners_typed_words_but_not_a_forward_or_a_reply(setup_dispatch, monkeypatch, extra, expected):
-    from aiogram.types import MessageOriginHiddenUser
-
-    app, dispatch, _ = await setup_dispatch(chat_id=OWNER)
-    await dispatch.presence.go_online(OWNER, parse_habits(""))
-    seen = []
-
-    async def stub(client, messages, tools, ctx, **kwargs):
-        seen.append(ctx.owner_instruction)
-        return Actions(no_response=True)
-
-    monkeypatch.setattr("dom.dispatch.run_turn", stub)
-    kwargs = {}
-    if extra.get("forward"):
-        kwargs["forward_origin"] = MessageOriginHiddenUser(type="hidden_user", date=tg().date, sender_user_name="Z")
-    if extra.get("reply"):
-        kwargs["reply_to"] = tg(chat_id=OWNER, sender=FRIEND, msg_id=9, text="send it")
-    await deliver(app, 10, chat_id=OWNER, sender=OWNER, text="tell Book club lunch is at 2", **kwargs)
-    assert seen == [expected]

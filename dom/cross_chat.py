@@ -19,37 +19,19 @@ from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
     from dom.dispatch import Dispatcher
-    from dom.models import IncomingMessage, StoredMessage
+    from dom.models import IncomingMessage
 
 log = logging.getLogger(__name__)
 CARD_LIFETIME = timedelta(hours=2)
 MAX_TEXT = 1000
 MAX_REASON = 300
-AUTO_SEND_MAX_LEAK = 0.5  # a Jev leak score under this is "nothing private": a relay the owner asked for may skip its card
-
-def typed_instruction(window: list[StoredMessage], owner_id: int | None) -> str:
-    """The owner's words behind a turn, when they are all the owner's own typed text, else "". The turn's trigger is the
-    run of messages after Dom's last bubble: every one must be the owner's, with text, and no media or document, no
-    reply or quote, no forward. Anything else could carry words the owner did not write, so it gets no say in sending."""
-    run = []
-    for message in reversed(window):
-        if message.role == "event":
-            continue
-        if message.role != "user":
-            break
-        run.append(message)
-    if owner_id is None or not run or any(
-        m.sender_user_id != owner_id or m.is_bot or not m.text.strip() or m.media_json or m.reply_to_msg_id is not None
-        or m.origin == "relayed" for m in run
-    ):
-        return ""
-    return "\n".join(m.text for m in reversed(run))
+AUTO_SEND_MAX_LEAK = 0.5  # a Jev leak score under this is "nothing private": the owner's /relay may skip its card
+RELAY_USAGE = "Say /relay <chat> <text>, for example /relay Book club lunch is at 2. Quote a chat title that is also the start of another."
 
 
-def names_chat(instruction: str, title: str) -> bool:
-    """Whether the owner's own words name this chat by its title (whole words, case and spacing aside)."""
-    wanted = " ".join(title.casefold().split())
-    return bool(wanted) and re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", " ".join(instruction.casefold().split())) is not None
+def _title_pattern(title: str) -> re.Pattern[str]:
+    """The title as whole words, case and spacing aside, followed by whitespace or the end."""
+    return re.compile(r"\s+".join(map(re.escape, title.split())) + r"(?=\s|$)", re.IGNORECASE)
 
 
 CHAT_GONE = re.compile(r"chat not found|kicked|not a member|not enough rights|have no rights", re.IGNORECASE)
@@ -129,13 +111,9 @@ class CrossChat:
 
     async def message_chat(
         self, source: int, chat: object, text: object, reason: object, *,
-        voice: bool = False, video_note: bool = False, scene: str = "", instruction: str = "",
+        voice: bool = False, video_note: bool = False, scene: str = "",
     ) -> str:
-        """File a message for another chat. It waits for the owner's Approve, except under `cross_chat_auto_send`: a
-        group message whose destination the owner's own typed `instruction` names (see `typed_instruction`; empty when
-        a forward, file, quote, tool result or Dom's own idea drove the turn), that has passed the local private-text
-        check and has a Jev score under AUTO_SEND_MAX_LEAK goes straight to the queue. A friend's DM is never scored,
-        so it always keeps its card."""
+        """File a message Dom drafted for another chat. It always waits for the owner's Approve."""
         if source != self.app.owner_id:
             raise ValueError("Only the owner can publish messages to other chats.")
         if voice and video_note:
@@ -145,7 +123,18 @@ class CrossChat:
         if video_note and len(text) > 200:
             raise ValueError("Write a video note script of up to 200 characters.")
         target, title = await self._target(chat)
-        check_texts = [text, clean_scene] if clean_scene else [text]
+        await self._file(
+            source, target, title, text, reason, scene=clean_scene, voice=voice, video_note=video_note, auto=False,
+        )
+        return "Waiting for the owner's OK on a card; it goes out once approved."
+
+    async def _file(
+        self, source: int, target: int, title: str, text: str, reason: str, *,
+        scene: str = "", voice: bool = False, video_note: bool = False, auto: bool,
+    ) -> None:
+        """Run the private-text and leak checks and file the message. `auto` sends it without a card, so a missing or
+        raised leak score refuses it (a friend's DM is never scored, so it never qualifies)."""
+        check_texts = [text, scene] if scene else [text]
         await asyncio.to_thread(guard.check_local_private_text, self.app.config, self.app.home, check_texts)
         score = None
         if target < 0 and self.dispatch.jev is not None:
@@ -155,10 +144,12 @@ class CrossChat:
                     terms = guard.private_terms(self.app.home, await self.store.chat_participant_names(target))
                     recent_msgs, _ = await self.store.get_recent_chat_messages(target, 8)
                     recent = guard.format_recent_chat(reversed(recent_msgs))
-                    checked = f"{text}\nScene: {clean_scene}" if clean_scene else text
+                    checked = f"{text}\nScene: {scene}" if scene else text
                     score = await guard.leak_score(self.dispatch.jev, terms, checked, recent_chat=recent)
             except ModelCallSkipped:
                 pass
+        if auto and (score is None or score >= AUTO_SEND_MAX_LEAK):
+            raise ValueError("The leak check did not clear it, so it was not sent. Ask Dom to draft it for a card instead.")
         at = self.now()
         body = {
             "source_chat_id": source, "target_chat_id": target, "target_title": title[:128],
@@ -168,17 +159,45 @@ class CrossChat:
             body["voice"] = True
         if video_note:
             body["video_note"] = True
-            if clean_scene:
-                body["scene"] = clean_scene
-        auto = (
-            self.app.config.cross_chat_auto_send and target < 0 and names_chat(instruction, title)
-            and score is not None and score < AUTO_SEND_MAX_LEAK
-        )
+            if scene:
+                body["scene"] = scene
         await self.store.create_cross_chat_card(body, at.isoformat(), self.day_start(at), auto_approved=auto)
         self._wake.set()
-        if auto:
-            return "Queued: the owner asked for this and it passed the leak check, so it goes out without an approval card."
-        return "Waiting for the owner's OK on a card; it goes out once approved."
+
+    async def relay(self, source: int, args: str) -> str:
+        """The owner's `/relay <chat> <text>`: his typed text, verbatim, to an approved group named by its exact title,
+        without a card (the caller has checked it is his own plain typed message). Returns the reply for him."""
+        if not self.app.config.cross_chat_auto_send:
+            return 'Turn on "Send what you ask for in groups without a card" in Settings first; until then Dom sends only with your Approve.'
+        args = args.strip()
+        groups = [
+            (int(row["chat_id"]), row["title"] or row["peer_name"] or str(row["chat_id"]))
+            for row in await self.store.list_approved_chats() if int(row["chat_id"]) < 0
+        ]
+        closing = [i for i in (args.find('"', 1), args.find("\u201d", 1)) if i > 0]
+        if args[:1] in ('"', "\u201c") and closing:
+            end = min(closing)
+            wanted, rest = " ".join(args[1:end].split()).casefold(), args[end + 1:].strip()
+            matches = [(chat, title) for chat, title in groups if " ".join(title.split()).casefold() == wanted]
+        else:
+            found = [(chat, title, m) for chat, title in groups if title.strip() and (m := _title_pattern(title).match(args))]
+            matches, rest = [(chat, title) for chat, title, _ in found], ""
+            if len(found) == 1:
+                rest = args[found[0][2].end():].strip()
+        if not matches:
+            return "No approved group has that title. /chats lists them." if args else RELAY_USAGE
+        if len(matches) > 1:
+            choices = ", ".join(f"{title} ({chat})" for chat, title in matches)
+            return f'More than one group fits: {choices}. Put the title in quotes: /relay "Title" text.'
+        if not rest:
+            return RELAY_USAGE
+        (target, title), = matches
+        try:
+            text, reason = validate_text(rest, "The owner's own /relay")
+            await self._file(source, target, title, text, reason, auto=True)
+        except ValueError as error:
+            return f"Not sent: {error}"
+        return f'Queued for "{title}". The history says Sent once it has gone out.'
 
     async def approved(self, item_id: int) -> None:
         await self.store.change_cross_chat(item_id, "awaiting_approval", "queued", self.now().isoformat())

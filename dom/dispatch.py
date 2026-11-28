@@ -27,7 +27,7 @@ from dom.secrets import redact_secrets
 from dom import window as chat_window
 from dom.actions import SEEN, Actions, Bubble, SendFile
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
-from dom.cross_chat import CrossChat, typed_instruction
+from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, execute_tool_call, malformed_shape, parse_actions, run_turn
 from dom.desktop.sandbox import DEFAULT
 from dom.desktop.tools import untrusted
@@ -2579,7 +2579,6 @@ class Dispatcher:
             scope, chat_id, sender_id, app.home, app.store, app.owner_id, self.presence, habits,
             model_allowed=partial(self.turn_allowed, chat_id, scope), reminders=self.reminders,
             desktop=app.desktop_worker, app=app, participant_ids=tuple(dict.fromkeys(participants)),
-            owner_instruction=typed_instruction(window, app.owner_id) if scope == "owner_dm" and not tool_free else "",
         )
         usage_mark = await app.store.last_usage_id()
         route = self._chat_route_id()

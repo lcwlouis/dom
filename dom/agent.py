@@ -15,7 +15,7 @@ from dom import turn_log
 from dom.actions import Actions
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
-from dom.tools import OWN_RESULT_TOOLS, Tool, TurnCtx
+from dom.tools import Tool, TurnCtx
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
@@ -322,8 +322,6 @@ async def run_turn(
             tools_called = tools_called or any(call["function"]["name"] in offered for call in calls)
             for call in calls:
                 result = await run_tool(call, offered, ctx)
-                if (name := call["function"]["name"]) not in OWN_RESULT_TOOLS:
-                    ctx.outside_text.append(name)
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
             # After tool results the model tends to answer in prose, so say the format again here.
             messages.append({"role": "user", "content": TOOLS_DONE})

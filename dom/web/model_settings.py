@@ -916,9 +916,9 @@ ACP_DESCRIPTION = (
 PERMISSIONS = (
     Permission("memory_self_edit", ("memory_self_edit",), "Let Dom edit his own memory",
                "Dom proposes each change to his notes in your DM; nothing changes until you approve it."),
-    Permission("cross_chat_auto_send", ("cross_chat_auto_send",), "Send what you ask for in groups without a card",
-               "When you ask Dom in your DM to tell a group something, he sends it at once if it passes the private-text "
-               "check and the leak scan. Friends’ DMs, his own ideas and anything the scan flags still wait for your Approve."),
+    Permission("cross_chat_auto_send", ("cross_chat_auto_send",), "Send /relay messages to groups without a card",
+               "Your own /relay <chat> <text> in your DM goes out as you typed it if it passes the private-text check and the "
+               "leak scan. Anything Dom drafts himself still waits for your Approve."),
     Permission("openers", ("openers", "enabled"), "Start conversations in your DM",
                "Dom may message you first a few times a day."),
     Permission("assistant", ("assistant", "enabled"), "Assistant mode",
