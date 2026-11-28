@@ -907,6 +907,8 @@ export type WorldData = {
 export type TalkMessage = {
   id: number;
   msg_id: number | null;
+  /** "event": a note in the chat's history that Dom reads (another chat's only; the owner's own notes among them). */
+  kind?: "message" | "event";
   mine: boolean;
   who: string;
   text: string;
@@ -920,7 +922,15 @@ export type TalkMessage = {
 /** One stored trace part (a turn, the work after it, or background work), as listed beside the messages. */
 export type TraceSummary = { id: number; turn_id: number | null; kind: string; label: string; at: string; outcome: string; size: number };
 
+/** A chat the Talk page can open: the owner's DM first, then every approved chat. */
+export type TalkChat = { id: number; title: string; scope: string };
+
 export type TalkData = {
+  chat_id: number;
+  /** The owner's DM, in full; any other chat is one line per message, with who wrote it. */
+  full: boolean;
+  /** On the first page only. */
+  chats?: TalkChat[];
   messages: TalkMessage[];
   has_more: boolean;
   typing: boolean;
