@@ -1,6 +1,7 @@
 """Assistant mode (v0.8.5 W6): the switch, the schedule, the content, the caps and owner-DM-only enforcement."""
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -535,7 +536,10 @@ async def test_the_plan_is_composed_and_sent_only_for_the_owner(make_app):
     await app.assistant.tick(app.dispatch.now())
     assert app.bot.of("send", FRIEND) == [] and app.bot.of("send", GROUP) == []
     assert all(request["messages"][-1]["content"] for request in app.script.requests)
-    assert not any("dm" in str(r).lower() and str(FRIEND) in str(r) for r in app.script.requests)
+    # The friend's chat id as a token: the capability sheet's version carries a commit hash, whose hex digits can
+    # contain the same digits.
+    friend_id = re.compile(rf"(?<![0-9A-Za-z]){FRIEND}(?![0-9A-Za-z])")
+    assert not any("dm" in str(r).lower() and friend_id.search(str(r)) for r in app.script.requests)
 
 
 async def test_a_missing_owner_means_no_plan(make_app):
