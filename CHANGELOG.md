@@ -6,6 +6,11 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Flaky video-deadline test fixed.** `test_a_job_past_the_deadline_is_reconciled_in_the_background` assumed its 0.2 s deadline would outlast the voice line's ffmpeg decode, so on a loaded machine the deadline passed before the job was accepted and nothing was billed. The test now ends the deadline once the accepted job is being polled; Dom's own accounting was right (an unaccepted job costs nothing).
+- **Assistant plans say when they wait.** A morning plan or evening wrap-up held back because you have a message Dom has not answered yet (or a turn is running) now shows "Waiting: you have an unanswered message, and Dom's reply to it comes first" in Settings, instead of nothing. It is marked skipped if the three-hour window ends first.
+- **Fewer false action-promise put-backs.** An offer that waits for your word ("say the word and i'll fire it", "lmk and i'll book it") or for something else to finish ("the moment it's done, i'll add it") is no longer taken for a promise to act now, so it no longer costs a second model call and a rewritten reply.
+- **Awake is per chat, and Talk says so.** Audit: presence was already stored and decided per chat (an urgent DM, `/wake <chat>` and a group's pull each wake only their own chat; only the sleep hours are shared). The one universal piece was the dashboard: Talk's "Dom: Online" line read Dom's state across all chats, so a group's session made the DM look awake. Talk now shows the owner DM's own presence (`dm_presence` in `/api/home`); Home keeps the across-chats line.
+
 ## [0.8.13] - 2026-11-28
 
 - **Firecrawl search provider & SearXNG circuit breaker.** Added **Firecrawl** (`provider = "firecrawl"`, `FIRECRAWL_API_KEY`) as a web search provider in config and **Settings → Models → Web search**. `SearchRouter` now also cools off SearXNG for 5 minutes after 3 consecutive failures when a fallback provider is configured (with a last-resort retry if all fallbacks fail).

@@ -8,6 +8,8 @@ export type HomeData =
       setup: false;
       now: { greeting: string; date: string; clock: string; iso: string };
       presence: { state: "online" | "asleep" | "offline"; title: string; detail: string };
+      /** Dom in the owner's DM alone: awake is per chat, and `presence` is his state across all of them. */
+      dm_presence: { state: "online" | "asleep" | "offline"; title: string; detail: string };
       activity: Activity;
       provider_budget: string | null;
       vibe: { mode: "auto" | "locked" | "none"; title: string; description: string; reason: string; since: string };

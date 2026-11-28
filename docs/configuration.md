@@ -321,6 +321,8 @@ Nothing runs after a turn's final answer, so a bubble that says Dom is about to 
 
 ## Presence
 
+Awake is per chat. Each chat has its own state (online, offline or asleep) and its own session: Dom woken in a group by a mention, by the owner's `/wake <chat>` or by the Wake button is awake in that group and nowhere else, and an urgent DM at night wakes the DM alone. Only the sleep hours are shared, since they are the same clock for every chat. The dashboard's Home page shows Dom across all of his chats; Talk shows the owner's DM alone.
+
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `presence.seen_reaction` | `true` | While a DM is online, react 👀 to the newest message Dom read when he answers with nothing (never in groups). It stands in for a read receipt and is never sent while he is asleep or offline. |
