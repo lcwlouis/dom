@@ -16,6 +16,7 @@
   import * as Select from "$lib/components/ui/select";
   import * as Sheet from "$lib/components/ui/sheet";
   import * as Tabs from "$lib/components/ui/tabs";
+  import { reveal } from "$lib/deep-link";
   import { toast } from "$lib/toast.svelte";
 
   // Import memories from another assistant, in three steps: ask it with Dom's prompt, bring its answer back (pasted
@@ -51,6 +52,7 @@
   let working = $state<"" | "checking" | "importing">("");
   let error = $state("");
   let done = $state<ImportParsed | null>(null);
+  let announced = $state(""); // the check's result in one sentence, for a screen reader (the sheet's live region)
 
   const label = (id: string) => services.find((item) => item.id === id)?.label ?? id;
   const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
@@ -60,6 +62,7 @@
   function changed() {
     checked = null;
     error = "";
+    announced = "";
   }
 
   // Closing after an import starts the next one afresh; closing before keeps what was pasted.
@@ -91,7 +94,13 @@
     working = "checking";
     try {
       const body = await answerBody();
-      if (body) checked = await send<ImportParsed>("/api/memory/import-preview", body, { quiet: true });
+      if (body) {
+        checked = await send<ImportParsed>("/api/memory/import-preview", body, { quiet: true });
+        const left = skipped(checked).length;
+        announced = `${checked.facts.length ? `${plural(checked.facts.length, "new fact", "new facts")} to add` : "Nothing new to import"}${left ? `, some left out` : ""}. See step 3.`;
+        // The result lands below the button, often off-screen on a phone: bring its step up and start there.
+        void reveal("import-step-3", "start");
+      }
     } catch (failure) {
       error = failure instanceof ApiError ? failure.message : "Couldn't read that answer.";
     } finally {
@@ -114,6 +123,7 @@
       onimported(answer);
       done = answer.result;
       checked = null;
+      announced = "";
     } catch (failure) {
       error = failure instanceof ApiError ? failure.message : "Couldn't import that answer.";
     } finally {
@@ -134,16 +144,17 @@
   function skipped(parsed: ImportParsed): string[] {
     return [
       parsed.duplicates ? `${plural(parsed.duplicates, "fact", "facts")} already known, in your notes or waiting for review` : "",
+      parsed.rejected ? `${plural(parsed.rejected, "fact", "facts")} you rejected before, in an earlier import` : "",
       parsed.too_long ? `${plural(parsed.too_long, "fact", "facts")} over ${limits.max_fact_length} characters` : "",
       parsed.ignored ? `${plural(parsed.ignored, "line that isn't a fact", "lines that aren't facts")}: each fact is one line starting with "- "` : "",
-      parsed.over_limit ? `${plural(parsed.over_limit, "fact", "facts")} past the ${limits.max_facts}-fact limit: import the same answer again after this review` : "",
+      parsed.over_limit ? `${plural(parsed.over_limit, "fact", "facts")} past the ${limits.max_facts}-fact limit: import the same answer again now, while these wait for review, to add the next ones` : "",
     ].filter(Boolean);
   }
 </script>
 
 {#snippet step(n: number, title: string, body: Snippet)}
   <section aria-labelledby={`import-step-${n}`} class="grid gap-3 border-t px-4 py-4 first-of-type:border-t-0">
-    <h3 id={`import-step-${n}`} class="flex items-baseline gap-2.5 font-medium">
+    <h3 id={`import-step-${n}`} tabindex="-1" class="flex scroll-mt-16 items-baseline gap-2.5 font-medium outline-none">
       <span class="font-mono text-xs text-muted-foreground" aria-hidden="true">{String(n).padStart(2, "0")}</span>{title}
     </h3>
     {@render body()}
@@ -222,7 +233,7 @@
     <ScrollRegion label="New facts" class="max-h-64 rounded-xl border bg-raised/40 p-3">
       <ul class="grid gap-1.5 text-sm">
         {#each parsed.facts as fact, index (index)}
-          <li class="flex gap-2"><span class="text-signal" aria-hidden="true">+</span><span class="min-w-0 break-words">{fact.text}</span></li>
+          <li class="flex min-w-0 gap-2"><span class="text-signal" aria-hidden="true">+</span><span class="min-w-0 [overflow-wrap:anywhere]">{fact.text}</span></li>
         {/each}
       </ul>
     </ScrollRegion>
@@ -233,7 +244,7 @@
     <div class="grid gap-1">
       <p class="kicker">Left out</p>
       <ul class="grid gap-1 text-sm text-muted-foreground">
-        {#each skipped(parsed) as line (line)}<li>{line}</li>{/each}
+        {#each skipped(parsed) as line (line)}<li class="min-w-0 [overflow-wrap:anywhere]">{line}</li>{/each}
       </ul>
     </div>
   {/if}
@@ -276,6 +287,8 @@
     <Sheet.Description class="px-4 pt-3 text-body text-muted-foreground">
       Bring in what another assistant knows about you. You check every fact before Dom keeps it.
     </Sheet.Description>
+    <!-- Present before any check, so a screen reader hears each check's result; the finished step has its own. -->
+    {#if !done}<p class="sr-only" role="status">{announced}</p>{/if}
     <div aria-busy={working !== ""}>
       {#if done}
         <div class="grid gap-3 px-4 py-4">{@render finished()}</div>

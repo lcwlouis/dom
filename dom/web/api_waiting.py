@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from dom.plugins.manifest import NETWORK_NOTICE
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
-from dom.proposals import APPROVE_ALL_KINDS, MEMORY_FILES, soul_edit_lines
+from dom.proposals import APPROVE_ALL_KINDS, APPROVE_ALL_MAX, MEMORY_FILES, soul_edit_lines
 from dom.telegram import owner
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, _proposals, decide_import_batch, owner_app
@@ -43,7 +43,7 @@ class Decide(Filtered):
 
 
 class ApproveAll(Filtered):
-    ids: list[int] = Field(min_length=1, max_length=200)  # the proposals on screen; anything newer is left alone
+    ids: list[int] = Field(min_length=1, max_length=APPROVE_ALL_MAX)  # the proposals on screen; anything newer is left alone
 
     @field_validator("ids")
     @classmethod
@@ -120,6 +120,7 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
     return {
         "count": data["count"] + len(desktop_permissions) + len(secret_requests),
         "kind": kind, "source": source, "kinds": list(KINDS), "approve_all_kinds": list(APPROVE_ALL_KINDS),
+        "approve_all_max": APPROVE_ALL_MAX,
         "sources": data["sources"],
         "chats": data["pending_chats"], "cards": cards,
         "desktop_permissions": desktop_permissions,

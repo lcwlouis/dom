@@ -26,6 +26,26 @@ export class WorkPage<T extends object> {
     return (await this.answer(path, body))?.ok ?? false;
   }
 
+  /**
+   * Several writes as one (an Approve all past the server's cap): busy throughout, each answer replaces the data, and
+   * no toast, since the caller sums them up. `write` throws when a request is refused (send() toasts why). Null when
+   * another write is under way.
+   */
+  async batch<A>(work: (write: <R extends object>(path: string, body: object) => Promise<{ ok: boolean; message: string } & T & R>) => Promise<A>): Promise<A | null> {
+    if (this.busy) return null;
+    this.busy = true;
+    try {
+      return await work(async <R extends object>(path: string, body: object) => {
+        const answer = await send<{ ok: boolean; message: string } & T & R>(path, body);
+        const { message: _message, ok: _ok, ...fresh } = answer;
+        this.data = fresh as unknown as T;
+        return answer;
+      });
+    } finally {
+      this.busy = false;
+    }
+  }
+
   /** A write whose answer carries more than the fresh data (approve-all's outcomes): the whole answer, or null. */
   async answer<R extends object = object>(path: string, body: object): Promise<({ ok: boolean; message: string } & T & R) | null> {
     if (this.busy) return null;

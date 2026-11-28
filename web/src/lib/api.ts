@@ -303,9 +303,17 @@ export type MemoryWaiting = { imports: MemoryImportCard[]; edits: MemoryEdit[]; 
 /**
  * POST /api/memory/import-preview { filename, data } files nothing and answers what POST /api/memory/import { service,
  * filename, data } would file; the import answers the same under `result`, with `message` and the fresh MemoryWaiting.
- * Skipped, by reason: already known, over the length limit, lines that aren't "- fact" bullets, past the fact limit.
+ * Skipped, by reason: already known, rejected by the owner in an earlier import, over the length limit, lines that
+ * aren't "- fact" bullets, past the fact limit.
  */
-export type ImportParsed = { facts: { text: string }[]; duplicates: number; too_long: number; ignored: number; over_limit: number };
+export type ImportParsed = {
+  facts: { text: string }[];
+  duplicates: number;
+  rejected: number;
+  too_long: number;
+  ignored: number;
+  over_limit: number;
+};
 export type ImportLimits = { max_facts: number; max_fact_length: number; max_bytes: number };
 export type MemoryIndex = MemoryWaiting & {
   /** `archive`: the journal archive and the former files, read-only and folded by default. */
@@ -315,6 +323,8 @@ export type MemoryIndex = MemoryWaiting & {
   services: { id: string; label: string }[];
   export_prompt: string;
   import_limits: ImportLimits;
+  /** The most ids one POST /api/waiting/approve-all takes; a group's Approve all sends more as several requests. */
+  approve_all_max: number;
   max_soul_request: number;
   max_soul_turns: number;
   max_soul_chat: number;
@@ -603,7 +613,7 @@ export type AccessData = {
 };
 
 /**
- * POST /api/waiting/approve-all { ids: number[1..200], kind?, source? } approves the listed pending proposals whose kind
+ * POST /api/waiting/approve-all { ids: number[1..approve_all_max], kind?, source? } approves the listed pending proposals whose kind
  * is in WaitingData.approve_all_kinds, oldest first, each through its own decision (a memory edit rebases onto the note
  * as it is). Send the ids the page is showing: anything newer is left alone. The answer is { ok, message, approved,
  * failed, skipped, ...WaitingData }: `ok` means none failed; `failed` ({ id, message }) are still pending and
@@ -621,6 +631,8 @@ export type WaitingData = {
   kinds: string[];
   /** The proposal kinds POST /api/waiting/approve-all accepts (memory_edit, memory_fact). */
   approve_all_kinds?: string[];
+  /** The most ids one approve-all request takes (200): the page sends more as several, oldest first. */
+  approve_all_max?: number;
   sources: string[];
   chats: { id: number; label: string; title: string; detail: string; first: string }[];
   cards: WaitingCard[];

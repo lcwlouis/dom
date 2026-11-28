@@ -34,6 +34,41 @@ export function inGroup(title: string, file: string): string {
 /** One line of Approve all's answer: what became of an item, and why when it was not approved. */
 export type Outcome = { id: number; title: string; status: "approved" | "failed" | "skipped"; why: string };
 
+/** Approve all for any number of ids: oldest first, in requests of at most `cap` (the server's limit), merged into one
+ * answer. `post` sends one request and throws when it is refused (send() has toasted why): the ids not yet sent are
+ * then reported as still pending. Null when the first request is refused, so nothing was decided. */
+export async function approveInBatches(
+  ids: number[],
+  cap: number,
+  post: (ids: number[]) => Promise<ApproveAllResult>,
+): Promise<ApproveAllResult | null> {
+  const order = [...new Set(ids)].sort((a, b) => a - b);
+  const size = Math.max(1, cap);
+  const merged: ApproveAllResult = { approved: [], failed: [], skipped: [] };
+  for (let at = 0; at < order.length; at += size) {
+    let answer: ApproveAllResult;
+    try {
+      answer = await post(order.slice(at, at + size));
+    } catch {
+      if (at === 0) return null;
+      merged.failed.push(...order.slice(at).map((id) => ({ id, message: "Not sent: the request failed. Try Approve all again." })));
+      break;
+    }
+    merged.approved.push(...answer.approved);
+    merged.failed.push(...answer.failed);
+    merged.skipped.push(...answer.skipped);
+  }
+  return merged;
+}
+
+/** The toast for a merged Approve all, worded as the server words one request's. */
+export function approveAllMessage(result: ApproveAllResult): string {
+  let message = `Approved ${result.approved.length}.`;
+  if (result.skipped.length) message += ` ${result.skipped.length} skipped.`;
+  if (result.failed.length) message += ` ${result.failed.length} still pending: ${result.failed[0].message}`;
+  return message;
+}
+
 export function outcomes(result: ApproveAllResult, titles: Map<number, string>): Outcome[] {
   const title = (id: number) => titles.get(id) ?? `Proposal #${id}`;
   return [

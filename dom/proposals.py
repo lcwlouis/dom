@@ -130,10 +130,11 @@ def apply_world_edit(home: Home, old: str, new: str) -> None:
 
 
 def soul_edit_lines(body: dict) -> list[str]:
-    """A soul_edit proposal's change as diff lines. A world edit that adds or removes a line shows only that side."""
+    """A soul_edit proposal's change as unified-diff lines (the sign, then the line as it is), like a memory edit's, so
+    the dashboard draws both the same way. A world edit that adds or removes a line shows only that side."""
     if not edits_world(body):
-        return [f"- {body['old']}", f"+ {body['new']}"]
-    return [*([f"- {body['old']}"] if body["old"] else []), *([f"+ {body['new']}"] if body["new"].strip() else [])]
+        return [f"-{body['old']}", f"+{body['new']}"]
+    return [*([f"-{body['old']}"] if body["old"] else []), *([f"+{body['new']}"] if body["new"].strip() else [])]
 
 
 def edit_problem(home: Home, body: dict) -> str | None:
@@ -152,6 +153,7 @@ PROPOSAL_KINDS = {
 # and approving one writes a note at most. A soul edit, skill, plugin, LAN address or message to another chat
 # changes who Dom is, what he runs or who he talks to, so each keeps its own decision.
 APPROVE_ALL_KINDS = ("memory_edit", "memory_fact")
+APPROVE_ALL_MAX = 200  # ids in one Approve all request; the dashboard sends more as several, oldest first
 
 
 def buttons(proposal_id: int, *, numbered: bool = False) -> list[InlineKeyboardButton]:

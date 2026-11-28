@@ -161,7 +161,7 @@ async def test_soul_chat_files_an_edit_as_a_proposal_and_never_writes_soul(make_
         assert response.status_code == 200
         data = response.json()
         assert data["reply"] == "Sure, softer it is."
-        assert data["proposal"]["diff"] == ["- An old line", "+ A new line"]
+        assert data["proposal"]["diff"] == ["-An old line", "+A new line"]
         assert data["edits"][0]["id"] == data["proposal"]["id"]  # the Waiting cards come back with the reply
         sent = app.script.requests[0]["messages"]
         assert sent[0]["role"] == "system" and "An old line" in sent[0]["content"]
@@ -318,7 +318,7 @@ async def test_import_preview_files_nothing_and_the_import_reports_what_it_filed
         preview = await client.post("/api/memory/import-preview", headers=JSON, json={"filename": "pasted.txt", "data": encoded(raw)})
         assert preview.status_code == 200
         assert preview.json() == {
-            "facts": [{"text": "Owns a kettle"}], "duplicates": 1, "too_long": 1, "ignored": 1, "over_limit": 0,
+            "facts": [{"text": "Owns a kettle"}], "duplicates": 1, "rejected": 0, "too_long": 1, "ignored": 1, "over_limit": 0,
         }
         assert await app.proposals.pending() == []
         # The preview meets the same document checks as the import.
@@ -330,6 +330,11 @@ async def test_import_preview_files_nothing_and_the_import_reports_what_it_filed
         )).json()
         assert done["result"] == preview.json() and done["count"] == 1
         assert [fact["text"] for fact in done["imports"][0]["facts"]] == ["Owns a kettle"]
+        # Rejected in the review, the same answer previews (and imports) that fact as rejected before, not new.
+        rejected = await client.post("/api/memory/import-review", headers=JSON, json={"id": done["imports"][0]["id"], "decision": "reject"})
+        assert rejected.json()["message"] == "Rejected 1."
+        again = (await client.post("/api/memory/import-preview", headers=JSON, json={"filename": "pasted.txt", "data": encoded(raw)})).json()
+        assert (again["facts"], again["rejected"], again["duplicates"]) == ([], 1, 1)
         # Approved, a fact waits for the downtime organizer, and the page says how many do.
         await app.memory_import.stage("Owns a kettle", "import:other")
         assert (await client.get("/api/memory")).json()["organizing"] == 1

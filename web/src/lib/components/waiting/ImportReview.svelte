@@ -7,8 +7,9 @@
   import Confirm from "$lib/components/work/Confirm.svelte";
   import ReviewItem from "./ReviewItem.svelte";
 
-  // One import's facts, ticked to keep. Approving files the ticked ones for Dom's downtime organizer; Reject all
-  // asks first. Approve all on the page never covers an import: its facts are decided here, as one batch.
+  // One import's facts, ticked to keep. Keeping files the ticked ones for Dom's downtime organizer; Reject all
+  // asks first. The page's Approve all never covers an import: its facts are decided here, as one batch, so this
+  // card says "Keep", never "Approve all", and the two can't be mistaken for each other.
   type ImportCard = { id: number; service: string; facts: { id: number; text: string }[] };
   let {
     card,
@@ -37,16 +38,16 @@
   <ScrollRegion label={`Memories imported from ${card.service}`} class="max-h-72 rounded-xl border bg-raised/40 p-3">
     <ul class="grid gap-2">
       {#each card.facts as fact (fact.id)}
-        <li class="flex items-start gap-2.5">
+        <li class="flex min-w-0 items-start gap-2.5">
           <Checkbox id={`fact-${fact.id}`} class="mt-0.5" checked={!dropped[fact.id]} onCheckedChange={(value) => (dropped[fact.id] = !value)} />
-          <Label for={`fact-${fact.id}`} class="items-start text-sm leading-snug font-normal break-words">{fact.text}</Label>
+          <Label for={`fact-${fact.id}`} class="min-w-0 items-start text-sm leading-snug font-normal [overflow-wrap:anywhere]">{fact.text}</Label>
         </li>
       {/each}
     </ul>
   </ScrollRegion>
   {#snippet actions()}
     <Button disabled={busy || kept.length === 0} onclick={() => ondecide(every ? "all" : "selected", kept)}>
-      {every ? `Approve all ${kept.length}` : `Approve ${kept.length} selected`}
+      {every ? `Keep all ${kept.length}` : `Keep ${kept.length} selected`}
     </Button>
     <Button variant="destructive" disabled={busy} onclick={() => (rejecting = true)}>Reject all</Button>
   {/snippet}

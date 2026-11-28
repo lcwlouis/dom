@@ -135,6 +135,27 @@ this bot has never seen the chat and Telegram won't say: Dom asks Telegram for t
 with who made it, the day and Dom's reason; deleting one offers to unpin it (the line stays, without its `{core ...}`
 group) or to delete the line, saved like any other edit on the page.
 
+## Memory imports
+
+An import (`/import`, an attached file, or the Memory page's **Import memories** sheet) turns another assistant's
+answer into one proposed fact per `- ` line. Before anything is filed, each line is checked the same way in the
+sheet's "Check what changes" step and in the import itself, with the same normalisation (case and runs of spaces
+ignored):
+
+- **Already known**: the fact is waiting for review, approved and waiting to be organized, or a line of `USER.md`,
+  `NOTES.md` or the other memory files as it stands.
+- **Rejected before**: you rejected that fact when an earlier import filed it, so importing the same answer again
+  never brings it back. Deleting the rejected proposal under Waiting for you → Settled forgets the rejection.
+- **Over 300 characters**, **not a fact** (a heading, prose, an empty bullet) or **past the 300-fact limit**.
+
+To get past the 300-fact limit, import the same answer again *now*, while the first facts still wait for review:
+they count as already known, so the next import files the next 300.
+
+Once approved facts are organized into the notes (during Dom's downtime), the organizer may reword a fact, merge it
+with another, or move it into a project, goal or place note. A later import can't reliably tell that such a line was
+the same fact, so it may offer it again; reject it, or untick it in the review. Facts you rejected are matched by
+their own wording, which never changes, so they stay skipped.
+
 ## Former files
 
 When the memory pass replaces or removes a line, or a line expires, the old line is appended to `<file>.former.md`

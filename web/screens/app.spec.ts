@@ -2522,15 +2522,22 @@ test.describe("interactions under the CSP", () => {
     await expect(group).toContainText(`${ids.length} changes to one note`);
     await expect(group.getByRole("list", { name: "Changes to memory/MEMORY.md, oldest first" }).getByRole("listitem")).toHaveCount(ids.length);
 
-    // The page's Approve all asks first and names what it covers; Not yet leaves everything as it was.
-    await page.getByRole("button", { name: `Approve all ${all} memory edits and facts` }).click();
+    // Every memory edit is in this one note, so the group's Approve all is the only one on the page.
+    expect(all).toBe(ids.length);
+    await expect(page.getByRole("button", { name: /^Approve all/ })).toHaveCount(1);
+    // Its Reject is the destructive one, like every other Reject.
+    await expect(group.getByRole("button", { name: `Reject #${first}` })).toHaveClass(/\bbg-coral-tint\b/);
+    // It asks first, as the page-wide one does; Not yet leaves everything as it was.
+    const approveNote = group.getByRole("button", { name: `Approve all ${ids.length} in this note (memory/MEMORY.md)` });
+    await approveNote.click();
     const dialog = page.getByRole("alertdialog");
-    await expect(dialog).toContainText("Imports keep their own review");
+    await expect(dialog).toContainText(`Approve ${ids.length} changes to memory/MEMORY.md?`);
     await dialog.getByRole("button", { name: "Not yet" }).click();
     expect(sent).toBeNull();
 
-    await group.getByRole("button", { name: `Approve all ${ids.length} changes to memory/MEMORY.md` }).click();
-    expect(sent).toMatchObject({ ids });
+    await approveNote.click();
+    await dialog.getByRole("button", { name: `Approve ${ids.length}` }).click();
+    await expect.poll(() => sent).toMatchObject({ ids });
     const results = page.getByRole("region", { name: "Approve all" });
     await expect(results.getByRole("status")).toHaveText("1 approved · 1 still pending · 1 skipped");
     const lines = results.getByRole("list", { name: "What Approve all did" });
@@ -2545,6 +2552,37 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("waiting: Approve all past the server's cap goes in batches, oldest first, and reads as one answer", async ({ page }) => {
+    const problems = await watch(page);
+    const before = await (await page.request.get("/api/waiting")).json();
+    const cap: number = before.approve_all_max;
+    expect(cap).toBe(200);
+    // Facts with no note of their own stand alone, so the section's Approve all covers them and the MEMORY.md group.
+    const extra = Array.from({ length: cap + 3 }, (_, index) => ({
+      type: "proposal", id: 50000 + index, kind: "memory_fact", label: "Memory fact", title: `Fact ${index + 1}`, text: `Fact ${index + 1}`,
+    }));
+    const data = { ...before, cards: [...before.cards, ...extra] };
+    await page.route((url) => url.pathname === "/api/waiting", (route) => route.fulfill({ json: data }));
+    const sent: number[][] = [];
+    await page.route("**/api/waiting/approve-all", async (route) => {
+      const ids: number[] = route.request().postDataJSON().ids;
+      sent.push(ids);
+      await route.fulfill({ json: { ...data, ok: true, message: `Approved ${ids.length}.`, approved: ids, failed: [], skipped: [] } });
+    });
+    await page.goto("/app/waiting");
+    const ids = data.cards
+      .filter((card: { type: string; kind?: string }) => card.type === "proposal" && (card.kind === "memory_edit" || card.kind === "memory_fact"))
+      .map((card: { id: number }) => card.id)
+      .sort((a: number, b: number) => a - b);
+    // The section's Approve all names its scope, apart from the note group's.
+    await page.getByRole("button", { name: `Approve all ${ids.length} in Memory (every memory edit and fact)` }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: `Approve ${ids.length}` }).click();
+    const results = page.getByRole("region", { name: "Approve all" });
+    await expect(results.getByRole("status")).toHaveText(`${ids.length} approved`);
+    expect(sent).toEqual([ids.slice(0, cap), ids.slice(cap)]);
+    expect(problems).toEqual([]);
+  });
+
   test("memory import: paste the answer, check what changes before anything is filed, then land on its review", async ({ page }) => {
     const problems = await watch(page);
     const index = await (await page.request.get("/api/memory")).json();
@@ -2552,7 +2590,7 @@ test.describe("interactions under the CSP", () => {
     // The preview is the server's own; the import is mocked so the shared preview keeps its proposals.
     await page.route("**/api/memory/import", async (route) => {
       filed = route.request().postDataJSON();
-      const result = { facts: [{ text: "Has a dog called Pepper" }], duplicates: 1, too_long: 0, ignored: 1, over_limit: 0 };
+      const result = { facts: [{ text: "Has a dog called Pepper" }], duplicates: 1, rejected: 1, too_long: 0, ignored: 1, over_limit: 0 };
       const card = { id: 9001, service: "Claude", facts: [{ id: 9001, text: "Has a dog called Pepper" }] };
       await route.fulfill({
         json: { message: "Imported 1 fact from claude.", count: 1, result, imports: [...index.imports, card], edits: index.edits, organizing: 0 },
@@ -2566,10 +2604,18 @@ test.describe("interactions under the CSP", () => {
     await expect(sheet.getByText("send it to Claude")).toBeVisible();
     const check = sheet.getByRole("button", { name: "Check what changes" });
     await expect(check).toBeDisabled();
-    await sheet.getByRole("textbox", { name: "The assistant's answer" }).fill("Here is what I remember:\n- Prefers tea to coffee\n- [pets] Has a dog called Pepper\n");
+    await sheet.getByRole("textbox", { name: "The assistant's answer" }).fill(
+      "Here is what I remember:\n- Prefers tea to coffee\n- [pets] Has a dog called Pepper\n- Plays the trumpet\n",
+    );
     await check.click();
     const step = sheet.getByRole("region", { name: "Check what changes" });
+    // The result often lands below the fold on a phone: its step comes into view, its heading takes the focus, and a
+    // screen reader hears what it found.
+    await expect(step.getByRole("heading", { name: "Check what changes" })).toBeFocused();
+    await expect(sheet.getByRole("status")).toHaveText("1 new fact to add, some left out. See step 3.");
     await expect(step).toContainText("1 new fact will wait for your review");
+    // A fact the owner rejected from an earlier import stays out, and the sheet says why.
+    await expect(step).toContainText("1 fact you rejected before, in an earlier import");
     await expect(step.getByRole("region", { name: "New facts" })).toHaveText(/Has a dog called Pepper/);
     await expect(step).toContainText("1 fact already known");
     await expect(step).toContainText("1 line that isn't a fact");
@@ -3195,3 +3241,33 @@ test.describe("interactions under the CSP", () => {
     expect(new Set(names)).toEqual(new Set(["none"]));
   });
 });
+
+// A fact that is one long link wraps inside the import's check instead of pushing the sheet sideways on a phone.
+for (const scheme of ["dark", "light"] as const) {
+  test.describe(`memory import at phone size, ${scheme}`, () => {
+    // Under reduced motion the check's step jumps into view at once, so the capture never catches it mid-scroll.
+    test.use({ viewport: viewports.phone, colorScheme: scheme, reducedMotion: "reduce" });
+
+    test(`memory import: a long link wraps in the check (${scheme})`, async ({ page }) => {
+      const problems = await watch(page);
+      await page.goto("/app/memory");
+      await page.getByRole("button", { name: "Import memories" }).click();
+      const sheet = page.getByRole("dialog", { name: "Import memories" });
+      await sheet.getByRole("textbox", { name: "The assistant's answer" }).fill(
+        "- Keeps the trail map at https://maps.example.org/trails/coastal-loop/sections/north-headland-to-harbour-viewpoint?layers=elevation,water-stops,shelters\n" +
+          "- Says Supercalifragilisticexpialidociousnessesbutlongerstill when a plan works out\n",
+      );
+      await sheet.getByRole("button", { name: "Check what changes" }).click();
+      const step = sheet.getByRole("region", { name: "Check what changes" });
+      await expect(step.getByRole("heading", { name: "Check what changes" })).toBeFocused();
+      await expect(step).toContainText("2 new facts will wait for your review");
+      const facts = step.getByRole("region", { name: "New facts" });
+      // Nothing in the sheet is wider than the sheet.
+      expect(await facts.evaluate((box) => box.scrollWidth - box.clientWidth)).toBeLessThanOrEqual(0);
+      expect(await sheet.evaluate((box) => box.scrollWidth - box.clientWidth)).toBeLessThanOrEqual(0);
+      await page.evaluate(() => document.fonts.ready);
+      await expect(sheet).toHaveScreenshot(`memory-import-long-phone-${scheme}.png`);
+      expect(problems).toEqual([]);
+    });
+  });
+}

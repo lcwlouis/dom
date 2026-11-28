@@ -76,18 +76,25 @@ class ParsedFacts:
     facts: list[str]
     too_long: int = 0  # bullets over MAX_FACT_LENGTH
     duplicates: int = 0  # bullets already pending, already in a memory file or repeated in the export
+    rejected: int = 0  # bullets the owner rejected when an earlier import filed them
     ignored: int = 0  # non-blank lines that are not a "- fact" bullet (a heading, prose, an empty bullet)
     over_limit: int = 0  # new facts past MAX_FACTS, left for another import
 
     def counts(self) -> dict[str, int]:
         """What an import (or its preview) skipped, by reason, for the dashboard."""
-        return {"duplicates": self.duplicates, "too_long": self.too_long, "ignored": self.ignored, "over_limit": self.over_limit}
+        return {
+            "duplicates": self.duplicates, "rejected": self.rejected, "too_long": self.too_long, "ignored": self.ignored,
+            "over_limit": self.over_limit,
+        }
 
 
-def parse_facts(text: str, *, existing: Iterable[str] = ()) -> ParsedFacts:
+def parse_facts(text: str, *, existing: Iterable[str] = (), rejected: Iterable[str] = ()) -> ParsedFacts:
+    """The export's new facts and what it skips, by reason. `existing` is what Dom already has or has pending;
+    `rejected` is what the owner turned down from an earlier import, so a re-import never brings it back."""
     seen = {_key(fact) for fact in existing}
+    refused = {_key(fact) for fact in rejected}
     facts: list[str] = []
-    too_long = duplicates = ignored = over_limit = 0
+    too_long = duplicates = turned_down = ignored = over_limit = 0
     for line in text.splitlines():
         if not line.strip():
             continue
@@ -102,12 +109,15 @@ def parse_facts(text: str, *, existing: Iterable[str] = ()) -> ParsedFacts:
         if key in seen:
             duplicates += 1
             continue
+        if key in refused:
+            turned_down += 1
+            continue
         seen.add(key)
         if len(facts) >= MAX_FACTS:
             over_limit += 1
             continue
         facts.append(fact)
-    return ParsedFacts(facts, too_long, duplicates, ignored, over_limit)
+    return ParsedFacts(facts, too_long, duplicates, turned_down, ignored, over_limit)
 
 
 def summary(service: str, parsed: ParsedFacts) -> str:
@@ -116,12 +126,14 @@ def summary(service: str, parsed: ParsedFacts) -> str:
     skipped = []
     if parsed.duplicates:
         skipped.append(f"{parsed.duplicates} duplicate{'s' if parsed.duplicates != 1 else ''}")
+    if parsed.rejected:
+        skipped.append(f"{parsed.rejected} you rejected before")
     if parsed.too_long:
         skipped.append(f"{parsed.too_long} over {MAX_FACT_LENGTH} characters")
     if parsed.ignored:
         skipped.append(f"{parsed.ignored} line{'s' if parsed.ignored != 1 else ''} that {'weren' if parsed.ignored != 1 else 'wasn'}'t {'facts' if parsed.ignored != 1 else 'a fact'}")
     if parsed.over_limit:
-        skipped.append(f"{parsed.over_limit} past the {MAX_FACTS}-fact limit (import them again after this review)")
+        skipped.append(f"{parsed.over_limit} past the {MAX_FACTS}-fact limit (import the same answer again now, while these wait for review, to file the next ones)")
     if skipped:
         text += f" Skipped {', '.join(skipped[:-1]) + ' and ' + skipped[-1] if len(skipped) > 1 else skipped[0]}."
     text += " Review them in the dashboard or with /proposals."
@@ -537,19 +549,29 @@ class MemoryImport:
                 seen.add(line if bullet is None else bullet)
         return seen
 
+    async def _rejected(self) -> list[str]:
+        """The facts the owner rejected from earlier imports. Matched by the same normalisation as the duplicate check;
+        a fact the organizer later reworded or moved into an entity note can't be matched, so it is not tracked here."""
+        return await self.app.store.rejected_import_facts()
+
+    async def _parse(self, text: str) -> ParsedFacts:
+        """Classify an export against what Dom has and what the owner turned down. Call it under `_lock`, so a
+        concurrent import cannot slip the same facts in between."""
+        return parse_facts(text, existing=await self._known(), rejected=await self._rejected())
+
     async def preview(self, text: str) -> ParsedFacts:
         """What `run` would file for this export, without filing anything: the dashboard shows it before the import.
         Checking a new fact against the notes it disagrees with (asking the owner back) belongs here and in `run`, beside
         the duplicate check, so the preview and the import always classify the same way."""
         async with self._lock:
-            return parse_facts(text, existing=await self._known())
+            return await self._parse(text)
 
     async def run(self, service: str, text: str) -> ParsedFacts:
         app = self.app
         if service not in SERVICES or app.owner_id is None:
             raise ValueError("Memory imports need an owner and a supported service.")
         async with self._lock:
-            parsed = parse_facts(text, existing=await self._known())
+            parsed = await self._parse(text)
             batch = uuid4().hex
             for fact in parsed.facts:
                 await app.proposals.create(

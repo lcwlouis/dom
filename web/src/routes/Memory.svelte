@@ -31,7 +31,7 @@
   import EditGroup from "$lib/components/waiting/EditGroup.svelte";
   import ImportReview from "$lib/components/waiting/ImportReview.svelte";
   import ReviewItem from "$lib/components/waiting/ReviewItem.svelte";
-  import { groupByNote, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
+  import { approveAllMessage, approveInBatches, groupByNote, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
   import { LINKED, reveal as revealItem } from "$lib/deep-link";
   import { shell } from "$lib/shell.svelte";
   import SoulChat, { type SoulFile, type SoulTurn } from "$lib/components/memory/SoulChat.svelte";
@@ -288,14 +288,18 @@
     }
   }
 
-  /** A group's Approve all, through the Waiting page's API; the page's own lists are read again after it. */
+  /** A group's Approve all (it asks first), through the Waiting page's API; the page's own lists are read again after it. */
   async function approveAll(ids: number[]) {
     if (deciding) return;
     deciding = true;
     const titles = new Map(edits.map((edit) => [edit.id, edit.title]));
     try {
-      const answer = await send<ApproveAllResult & { ok: boolean; message: string }>("/api/waiting/approve-all", { ids });
-      toast.show(answer.ok ? "ok" : "error", answer.message);
+      // More than the server takes at once go as several requests, oldest first, read as one answer.
+      const answer = await approveInBatches(ids, index?.approve_all_max ?? ids.length, (chunk) =>
+        send<ApproveAllResult>("/api/waiting/approve-all", { ids: chunk }),
+      );
+      if (!answer) return;
+      toast.show(answer.failed.length ? "error" : "ok", approveAllMessage(answer));
       results = outcomes(answer, titles);
       pending = problems(answer);
       waiting(await getJSON<MemoryIndex>("/api/memory"));

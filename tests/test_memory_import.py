@@ -103,17 +103,18 @@ def test_parser_counts_lines_that_are_not_facts_and_facts_past_the_limit():
     parsed = parse_facts("Here is what I know:\n\n# Facts\n- [empty]\n- Likes tea\n   \n" + "\n".join(f"- Fact {i}" for i in range(MAX_FACTS + 4)))
     assert parsed.ignored == 3  # the prose line, the heading and the empty bullet; blank lines are not counted
     assert len(parsed.facts) == MAX_FACTS and parsed.over_limit == 5
-    assert parsed.counts() == {"duplicates": 0, "too_long": 0, "ignored": 3, "over_limit": 5}
+    assert parsed.counts() == {"duplicates": 0, "rejected": 0, "too_long": 0, "ignored": 3, "over_limit": 5}
 
 
 def test_summary_names_ignored_lines_and_facts_past_the_limit():
     from dom.memory_import import ParsedFacts, summary
 
     assert summary("claude", ParsedFacts(["A"], ignored=1)).startswith("Imported 1 fact from claude. Skipped 1 line that wasn't a fact. ")
-    text = summary("other", ParsedFacts(["A"], too_long=2, duplicates=1, ignored=3, over_limit=4))
+    text = summary("other", ParsedFacts(["A"], too_long=2, duplicates=1, rejected=5, ignored=3, over_limit=4))
     assert text.startswith(
-        "Imported 1 fact from another assistant. Skipped 1 duplicate, 2 over 300 characters, 3 lines that weren't facts "
-        "and 4 past the 300-fact limit (import them again after this review). "
+        "Imported 1 fact from another assistant. Skipped 1 duplicate, 5 you rejected before, 2 over 300 characters, "
+        "3 lines that weren't facts and 4 past the 300-fact limit (import the same answer again now, while these wait "
+        "for review, to file the next ones). "
     )
 
 
@@ -129,6 +130,24 @@ async def test_preview_classifies_like_the_import_and_files_nothing(make_app):
     # Once filed, the same export previews as nothing new.
     again = await app.memory_import.preview(text)
     assert (again.facts, again.duplicates) == ([], 2)
+
+
+async def test_a_reimport_skips_facts_the_owner_rejected_and_the_preview_agrees(make_app):
+    app = make_app()
+    await app.memory_import.run("claude", "- Prefers tea\n- Owns a kettle\n")
+    rows = {row["title"]: row["id"] for row in await app.proposals.pending()}
+    assert await app.proposals.decide(rows["Prefers tea"], False) == "Rejected"
+    # A fact Dom proposed himself and the owner rejected is not an import's, so it never blocks one.
+    own = await app.proposals.create("memory_fact", "Reads mysteries", {"file": "USER.md", "text": "Reads mysteries"}, "reflection", notify=False)
+    assert await app.proposals.decide(own, False) == "Rejected"
+    text = "- prefers  TEA\n- Owns a kettle\n- Reads mysteries\n- Walks on Sundays\n"
+    preview = await app.memory_import.preview(text)
+    assert (preview.facts, preview.rejected, preview.duplicates) == (["Reads mysteries", "Walks on Sundays"], 1, 1)
+    assert await app.memory_import.run("chatgpt", text) == preview
+    from dom.memory_import import summary
+    assert "Skipped 1 duplicate and 1 you rejected before." in summary("chatgpt", preview)
+    assert sorted(row["title"] for row in await app.proposals.pending()) == ["Owns a kettle", "Reads mysteries", "Walks on Sundays"]
+    assert await app.store.rejected_import_facts() == ["Prefers tea"]
 
 
 async def test_summary_reports_skipped_facts_and_the_user_md_budget(make_app):

@@ -30,7 +30,7 @@
   import EditGroup from "$lib/components/waiting/EditGroup.svelte";
   import ImportReview from "$lib/components/waiting/ImportReview.svelte";
   import ReviewItem from "$lib/components/waiting/ReviewItem.svelte";
-  import { groupByNote, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
+  import { approveAllMessage, approveInBatches, groupByNote, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
   import Confirm from "$lib/components/work/Confirm.svelte";
   import { LINKED, linkedId, reveal } from "$lib/deep-link";
   import { shell } from "$lib/shell.svelte";
@@ -109,17 +109,25 @@
   const memory = $derived(groupByNote(proposals.filter((card) => MEMORY_KINDS.has(card.kind)), (card) => approvable.has(card.kind)));
   const others = $derived(proposals.filter((card) => !MEMORY_KINDS.has(card.kind)));
   const everyApprovable = $derived(proposals.filter((card) => approvable.has(card.kind)));
+  // With every approvable item in one note's group, that group's own Approve all is the only one: the section's would
+  // do the same thing from a second place.
+  const soleGroup = $derived(memory.length === 1 && memory[0].group && memory[0].items.length === everyApprovable.length);
   const urgent = $derived((page.data?.desktop_permissions?.length ?? 0) + (page.data?.secret_requests?.length ?? 0));
 
   function decide(id: number, approve: boolean) {
     page.write("/api/waiting/decide", { id, decision: approve ? "approve" : "reject", ...filter() });
   }
 
-  /** Approve the named edits and facts, then name what became of each: approved ones leave the list. */
+  /** Approve the named edits and facts, then name what became of each: approved ones leave the list. More than the
+   * server takes at once go as several requests, oldest first, read as one answer. */
   async function approveAll(ids: number[]) {
     const titles = new Map(proposals.map((card) => [card.id, card.title]));
-    const answer = await page.answer<ApproveAllResult>("/api/waiting/approve-all", { ids, ...filter() });
-    if (answer === null) return;
+    const cap = page.data?.approve_all_max ?? ids.length;
+    const answer = await page.batch((write) =>
+      approveInBatches(ids, cap, (chunk) => write<ApproveAllResult>("/api/waiting/approve-all", { ids: chunk, ...filter() })),
+    );
+    if (!answer) return;
+    toast.show(answer.failed.length ? "error" : "ok", approveAllMessage(answer));
     results = outcomes(answer, titles);
     pending = problems(answer);
     shell.refresh();
@@ -327,9 +335,9 @@
             </InfoGlyph>
           {/snippet}
           {#snippet approveAllButton()}
-            {#if everyApprovable.length > 1}
+            {#if everyApprovable.length > 1 && !soleGroup}
               <Button variant="secondary" size="sm" disabled={page.busy} onclick={() => (confirmAll = true)}>
-                <CheckCheck data-icon="inline-start" aria-hidden="true" /> Approve all {everyApprovable.length}<span class="sr-only"> memory edits and facts</span>
+                <CheckCheck data-icon="inline-start" aria-hidden="true" /> Approve all {everyApprovable.length} in Memory<span class="sr-only"> (every memory edit and fact)</span>
               </Button>
             {/if}
           {/snippet}

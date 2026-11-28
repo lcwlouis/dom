@@ -110,7 +110,7 @@ All in `src/app.css`, for both themes; every text pair is checked for WCAG AA by
 - **`NativeSelect`**: a native `<select>` for a short filter or form choice (Waiting's Kind and Source, Access's
   filters), with the app's own chevron inset from the border instead of the browser's arrow on it.
 - **`ScrollRegion`**: a block with a capped height that scrolls on its own (a long diff, an import's facts), as a named
-  region in the tab order, so one long item never pushes a list away.
+  region, so one long item never pushes a list away. It is in the tab order only while its content overflows.
 - **Review cards** (`components/waiting/`): what waits for the owner, on Waiting for you and Memory's Waiting for you.
   `ReviewItem` is one item the Settings card's way (kind and number over its title, the kind's glyph, one action bar at
   the bottom), stacked in one column so every Approve and Reject starts at the same edge. `EditGroup` folds several

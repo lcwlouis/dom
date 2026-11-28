@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dom import memory_export, memory_import
 from dom.home import MAX_SOUL_EDIT, WORLD, content_version
-from dom.proposals import soul_edit_lines
+from dom.proposals import APPROVE_ALL_MAX, soul_edit_lines
 from dom.telegram import owner
 from dom.web.model_settings import _input
 from dom.web.shared import (
@@ -147,6 +147,7 @@ async def read_memory(request: Request) -> dict:
         "max_soul_request": MAX_SOUL_EDIT,
         "max_soul_turns": MAX_SOUL_TURNS,
         "max_soul_chat": MAX_SOUL_CHAT,
+        "approve_all_max": APPROVE_ALL_MAX,
         "import_limits": {
             "max_facts": memory_import.MAX_FACTS, "max_fact_length": memory_import.MAX_FACT_LENGTH,
             "max_bytes": memory_import.MAX_DOCUMENT_BYTES,

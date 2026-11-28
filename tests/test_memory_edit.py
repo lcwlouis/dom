@@ -970,14 +970,22 @@ async def test_approve_all_reports_a_refused_edit_and_keeps_it_pending(make_app,
 
 async def test_approve_all_validates_its_input(make_app, browser):
     async with browser(make_app()) as client:
-        for body in ({"ids": []}, {"ids": [0]}, {"ids": [1] * 201}, {"ids": [1], "extra": 1}, {}):
+        for body in ({"ids": []}, {"ids": [0]}, {"ids": list(range(1, 202))}, {"ids": [1], "extra": 1}, {}):
             response = await client.post("/api/waiting/approve-all", json=body, headers=POST_HEADERS)
             assert response.status_code == 422, body
 
 
-async def test_waiting_page_names_the_kinds_approve_all_accepts(make_app, browser):
+async def test_waiting_page_names_the_kinds_approve_all_accepts_and_its_cap(make_app, browser):
+    from dom.proposals import APPROVE_ALL_MAX
+
     async with browser(make_app()) as client:
-        assert (await client.get("/api/waiting")).json()["approve_all_kinds"] == ["memory_edit", "memory_fact"]
+        waiting = (await client.get("/api/waiting")).json()
+        assert waiting["approve_all_kinds"] == ["memory_edit", "memory_fact"]
+        # The pages send a longer Approve all as several requests of this many, so they read the cap from here.
+        assert waiting["approve_all_max"] == APPROVE_ALL_MAX == 200
+        assert (await client.get("/api/memory")).json()["approve_all_max"] == APPROVE_ALL_MAX
+        full = await client.post("/api/waiting/approve-all", json={"ids": list(range(1, APPROVE_ALL_MAX + 1))}, headers=POST_HEADERS)
+        assert full.status_code == 200 and len(full.json()["skipped"]) == APPROVE_ALL_MAX
 
 
 async def test_waiting_cards_name_the_note_so_the_page_groups_edits_and_facts_to_one_note(make_app, browser):
