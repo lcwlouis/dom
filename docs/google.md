@@ -187,7 +187,10 @@ once.
 
 The same lookup is available to Dom's own code as `contact_email(google, name)` in `dom/google_contacts.py`: it returns
 one address, or `None` when nothing matches, when two people could be meant (it never guesses) or when the switch is off.
-Nothing calls it yet: booking invites a friend only by the email they give in the chat.
+Booking calls it: when you allow inviting friends and a friend picks a time without giving an email, Dom looks up the
+name Telegram shows for the person asking (never a chat title) and invites them only if your Contacts hold exactly one
+address for them. The card says "from your contacts" so you can see where the address came from; an email the friend
+gives in the chat wins over the contact.
 
 ## What Dom can and cannot see
 
@@ -239,6 +242,10 @@ know **when you are willing to meet**, and he offers only times inside that.
   was waiting for your tap when Dom stopped has lost its card; when he starts again he closes it and tells the friend. A booking that was being written when Dom stopped may or may not
   have reached Google, so at start he asks Google for the event (its id was saved first): if it is there the booking is
   settled as booked and the friend told, if not it is declined, and if Google cannot be asked it waits for the next start.
+- **Offered times and the leak check.** The times Dom offered a chat (and the one a friend picked) are kept in the offer
+  rows. When Dom's reply in that chat goes to the leak check, those dates and clock times, in whatever way he writes them,
+  are swapped for a placeholder, so a time you agreed to offer is not mistaken for a leaked fact. Any other date, time or
+  detail in the same message is still scored, and another chat's times, expired offers and declined ones get no such pass.
 - **What leaves your DM** is the offered start and end times, and the friend's own confirmation. No title, place,
   attendee or busy block is ever sent: Dom asks Google for event times only, and the result a friend's chat sees is built
   from the slots alone. See [Privacy](privacy.md#booking).

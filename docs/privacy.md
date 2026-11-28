@@ -44,7 +44,9 @@ owner-DM-only path alongside the background memory pass. When enabled, Dom can
 propose edits to notes (`USER.md`, `NOTES.md`, the private and public journals,
 `MEMORY.md`, people notes and chat notes) as a unified diff with a one-line
 reason on an approval card. Nothing is written until the owner approves, and
-approval refuses if the file changed since the proposal. The tool is never
+approval rebases the proposal's change onto the file as it is by then (a line-by-line
+three-way merge, so several edits to one note can be approved in turn) and refuses
+only if the same lines changed. The tool is never
 offered outside the owner DM, screens public note edits locally so credentials
 and `private/` notes cannot be moved into `memory/`, respects each file's size
 bounds, and cannot touch `SOUL.md`, `HABITS.md`, `config.toml`, skills or
@@ -451,6 +453,12 @@ beyond the models listed above.
   terms minus the names of that group's participants. A card for a friend's DM
   is not scored and says so. A group card is not scored when Jev has no key or
   the spend cap skips the call, and then says the leak check was unavailable.
+  With `cross_chat_auto_send = true` a group message skips its card only when
+  it answers a message the owner just sent in the DM, passes the local
+  private-text check and scores under 0.5 from Jev; a friend's DM, a message
+  Dom thought of himself, a noticing follow-up and a missing or higher score
+  all keep the card. Such a message is recorded as approved with the source
+  `message_chat_auto`, and still counts toward the daily limit.
 - **"Elsewhere" notes.** After a conversation in a group or friend DM, Dom can
   keep a one-line, facts-only note of it. These notes go into the owner DM's
   prompt only, and so to the chat model when the owner DM is answered. Other chats learn only that Dom "was just in another conversation",
@@ -514,8 +522,9 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
   kind. The `drive` tool is offered only in the owner DM, when the Files switch is on and Google granted the scope; the
   handler checks both again in code.
 - **Contacts are read only.** The Contacts switch (`contacts.readonly`) lets Dom look up a name for an email address or
-  phone number in the owner DM. Nothing can be changed. Booking does not use it: a friend is invited only by the email
-  they give in the chat.
+  phone number in the owner DM. Nothing can be changed. Booking uses the same lookup in code only to invite a friend who
+  gave no email, when the owner allows invites: it searches the sender's own name, needs exactly one matching address, and
+  the card says the address came from Contacts.
 - **What goes to which model.** File text Dom reads and the contacts he looks up are tool results in the owner DM, so they
   go to the chat model route that serves that turn under the same `zdr` routing and provider rules as event and mail text,
   and to no other model or service. Read results are size-bounded and fenced as untrusted data, never instructions, and
@@ -544,7 +553,10 @@ DM or a group, so the rules are in code:
 - **The owner decides.** Every booking is an approval card (Allow once, Reject) unless the owner sets "Confirm a
   booking" to Allow. What the friend wrote (their name, what it is about) is quoted on the card and fenced as untrusted
   text in the owner's history. The friend is invited to the event, and Google emails them, only when the owner allows
-  it and the friend gave their email in that chat.
+  it and either the friend gave their email in that chat or the owner's Contacts hold exactly one address for them.
+- **Offered times are not mistaken for leaks.** Before Dom's reply in a chat goes to Jev, the dates and clock times of that
+  chat's live offers and bookings are replaced by a placeholder that Jev is told is public. The origin is the offer table,
+  which only `offer` writes from the owner's windows. Everything else in the message is still scored.
 - **What is kept.** The offers (chat, who asked, the slots, the time chosen, what they said it was about, the outcome and
   the event id) are rows in `state.db`, removed after fourteen days and when the chat is forgotten. The windows are one
   setting in the same database.

@@ -28,6 +28,8 @@ from zoneinfo import ZoneInfo
 from dom.actions import Actions, Bubble
 from dom.desktop.tools import untrusted
 from dom.google import FOREGROUND_SECONDS, GoogleError, GoogleNotFound, Ticket, allows
+from dom.google_contacts import contact_email
+from dom.guard import OFFERED_TIME
 from dom.google_tools import (
     BUSY_PAGES, PAGE_SIZE, TIMES_ONLY, Card, _ADDRESS, _as_dt, _create_calendar, _events, _events_url, _google_time, _merge_busy,
     _own_calendar, _zone, insert_event, parse_when,
@@ -248,6 +250,40 @@ def _when(start: datetime, minutes: int, zone: ZoneInfo, *, tz: bool = True) -> 
     return f"{local.strftime('%a %d %b %H:%M')}-{end.strftime('%H:%M')}" + (f" ({zone.key})" if tz else "")
 
 
+_ORDINAL = r"(?:st|nd|rd|th)?"
+_RUN = re.compile(rf"{re.escape(OFFERED_TIME)}(?:\s*(?:[-–—,]|to|at|from|till|until)?\s*{re.escape(OFFERED_TIME)})+")
+
+
+def _time_pattern(start: datetime, minutes: int, zone: ZoneInfo) -> re.Pattern[str]:
+    """Every way Dom is likely to write one offered slot: its date (with or without the weekday) and its start and end
+    clock times, in the owner's zone like the offer itself."""
+    local, end = start.astimezone(zone), (start.astimezone(timezone.utc) + timedelta(minutes=minutes)).astimezone(zone)
+    day, months = local.day, f"{local:%b}|{local:%B}"
+    date = (
+        rf"(?:(?:{local:%a}|{local:%A})\.?,?\s+)?(?:0?{day}{_ORDINAL}\s+(?:of\s+)?(?:{months})|(?:{months})\.?\s+0?{day}{_ORDINAL}"
+        rf"|0?{day}/0?{local.month}|{local:%Y-%m-%d})"
+    )
+    clocks = []
+    for moment in (local, end):
+        hour12, meridiem = moment.hour % 12 or 12, "am" if moment.hour < 12 else "pm"
+        clocks.append(rf"{moment:%H:%M}")
+        clocks.append(rf"0?{hour12}[:.]{moment.minute:02d}\s?{meridiem}")
+        if moment.minute == 0:
+            clocks.append(rf"0?{hour12}\s?{meridiem}")
+    return re.compile(rf"\b(?:{date}|{'|'.join(clocks)})(?!\w)", re.IGNORECASE)
+
+
+def mask_offered(text: str, slots: list[tuple[datetime, int]], zone: ZoneInfo) -> str:
+    """`text` with the dates and clock times of the given slots (start, minutes) replaced by one placeholder. The leak
+    check scores the result, so a time Dom offered on the owner's behalf is not mistaken for a leaked fact, while any
+    other date, time or detail in the same message is still scored."""
+    if not slots:
+        return text
+    for start, minutes in slots:
+        text = _time_pattern(start, minutes, zone).sub(OFFERED_TIME, text)
+    return _RUN.sub(OFFERED_TIME, text)
+
+
 # ---- the booking flow ------------------------------------------------------------------------------------------------
 
 
@@ -257,6 +293,12 @@ class Booking:
 
     def now(self) -> datetime:
         return self.app.dispatch.now()
+
+    async def mask_offers(self, chat_id: int, text: str) -> str:
+        """`text` for the leak check: the times of this chat's live offers and bookings become a placeholder. The origin
+        is the offer table itself, written only by `offer` from the owner's windows and a free calendar."""
+        slots = await self.app.store.chat_booking_slots(chat_id, self.now().isoformat())
+        return mask_offered(text, slots, _zone(self.app)) if slots else text
 
     async def rules(self) -> Rules:
         raw = await self.app.store.kv_get(KEY)
@@ -436,6 +478,9 @@ class Booking:
         email = str(args.get("email") or "").strip()
         if email and not _ADDRESS.fullmatch(email):
             return "error: that email address does not look right. Ask the friend for it again, or leave it out."
+        from_contacts = False
+        if rules.invite_friends and not email and (known := await self._contact_email(ctx)):
+            email, from_contacts = known, True
         invite = email if rules.invite_friends and email else ""
         if (calendar := await self._calendar()) is None:
             return UNAVAILABLE
@@ -452,7 +497,7 @@ class Booking:
         where = f"group “{await self._title(ctx.chat_id)}”" if ctx.scope == "group" else "their DM"
         card = Card([
             f"Book {minutes} min with: “{friend}”", f"In: {where}", f"When: {_when(start, minutes, zone)}", f"On: {calendar['name']}",
-            f"Invite: {invite} (Google emails them)" if invite else "Invite: nobody, it goes on your calendar only",
+            f"Invite: {invite} ({'from your contacts; ' if from_contacts else ''}Google emails them)" if invite else "Invite: nobody, it goes on your calendar only",
             *([f"About: “{context}”"] if context else []),
         ], headline=f"Book {minutes} min with “{friend}”")
         ticket = await g.ticket("calendar_write")
@@ -487,6 +532,12 @@ class Booking:
         if result.startswith("Asked the owner"):
             return "Asked the owner. Tell the friend, in a line, that you will check and get back to them. Say nothing else about it."
         return result
+
+    async def _contact_email(self, ctx: TurnCtx) -> str | None:
+        """The one email the owner's Contacts hold for the person who is asking, or None. Only the sender's own name is
+        searched (never a chat title), and `contact_email` refuses a match that is not a single person."""
+        name = await self.app.store.latest_sender_name(ctx.chat_id, ctx.sender_id) if ctx.sender_id is not None else ""
+        return await contact_email(self.app.google, name) if name else None
 
     async def _title(self, chat_id: int) -> str:
         return shorten(" ".join(str((await self.app.store.get_chat_auth_status(str(chat_id))).get("title") or "").split()), 60) or str(chat_id)

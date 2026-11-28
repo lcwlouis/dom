@@ -571,11 +571,25 @@ export type AccessData = {
   pending_secret_requests: PendingSecretRequest[];
 };
 
+/**
+ * POST /api/waiting/approve-all { ids: number[1..200], kind?, source? } approves the listed pending proposals whose kind
+ * is in WaitingData.approve_all_kinds, oldest first, each through its own decision (a memory edit rebases onto the note
+ * as it is). Send the ids the page is showing: anything newer is left alone. The answer is { ok, message, approved,
+ * failed, skipped, ...WaitingData }: `ok` means none failed; `failed` ({ id, message }) are still pending and
+ * `skipped` ({ id, reason: "already handled" | "needs its own approval" }) were not touched.
+ */
+export type ApproveAllResult = {
+  approved: number[];
+  failed: { id: number; message: string }[];
+  skipped: { id: number; reason: string }[];
+};
 export type WaitingData = {
   count: number;
   kind: string;
   source: string;
   kinds: string[];
+  /** The proposal kinds POST /api/waiting/approve-all accepts (memory_edit, memory_fact). */
+  approve_all_kinds?: string[];
   sources: string[];
   chats: { id: number; label: string; title: string; detail: string; first: string }[];
   cards: WaitingCard[];

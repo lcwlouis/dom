@@ -4621,13 +4621,15 @@ class Store:
         return await self._run(read)
 
     @staticmethod
-    def _held_booking_slots(conn: sqlite3.Connection, at: str) -> list[tuple[datetime, int]]:
+    def _held_booking_slots(conn: sqlite3.Connection, at: str, chat_id: int | None = None) -> list[tuple[datetime, int]]:
         """(start, minutes) of every slot not to be offered again: those in an open offer, and the one slot picked in an
         offer that is awaiting the owner, being booked or booked (a booked slot stays held until it is over, because
-        Google's free/busy can lag behind the event just made)."""
+        Google's free/busy can lag behind the event just made). With `chat_id`, only that chat's."""
         now, held = datetime.fromisoformat(at), []
         for slots, minutes, picked, state, expires_at in conn.execute(
-            "SELECT slots, minutes, picked, state, expires_at FROM booking_offers WHERE state IN ('offered', 'awaiting', 'booking', 'booked')",
+            "SELECT slots, minutes, picked, state, expires_at FROM booking_offers "
+            "WHERE state IN ('offered', 'awaiting', 'booking', 'booked') AND (? IS NULL OR chat_id = ?)",
+            (chat_id, chat_id),
         ).fetchall():
             if state == "offered":
                 starts = json.loads(slots) if datetime.fromisoformat(expires_at) > now else []
@@ -4638,6 +4640,10 @@ class Store:
                 if start + timedelta(minutes=minutes) > now:
                     held.append((start, minutes))
         return held
+
+    async def chat_booking_slots(self, chat_id: int, at: str) -> list[tuple[datetime, int]]:
+        """The meeting times Dom offered this chat that are still live: what a friend there may be told."""
+        return await self._run(lambda: self._held_booking_slots(self._conn, at, chat_id))
 
     async def booking_offers_in(self, state: str) -> list[dict[str, Any]]:
         def read() -> list[dict[str, Any]]:

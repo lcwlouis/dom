@@ -6,6 +6,11 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Booking offers are no longer flagged as leaks.** The dates and clock times of the offers and bookings a chat holds are swapped for a placeholder before Jev scores Dom's reply there, so a slot or counter-proposal he was told to offer is not a leaked fact, while any other detail in the message is still scored. Offers carry their origin in the offer table; another chat's, expired and declined offers get no pass.
+- **Booking invites a friend from your Contacts.** With invites allowed and Contacts on, a friend who gives no email is invited by the one address your Contacts hold for them (`contact_email`), and the approval card says it came from your contacts. An email the friend gives wins.
+- **`cross_chat_auto_send`.** An opt-in switch (Settings → What Dom may do) that sends a group message without an approval card when it answers your own DM message, passes the local private-text check and scores under 0.5 from Jev. Friends' DMs, Dom's own ideas, noticing follow-ups and higher or missing scores keep their card; sends are recorded as approved with source `message_chat_auto`.
+- **Memory edits to one file rebase on approval, with an approve-all API.** Approving a memory edit now merges its hunks onto the note as it is, so the seven `Lou -> Louis` proposals on `private/NOTES.md` approve one after another instead of invalidating each other; it refuses only when the same lines changed. `POST /api/waiting/approve-all` approves the memory edits and facts the Waiting page names, oldest first, and reports each outcome.
+
 ## [0.8.13] - 2026-11-28
 
 - **Firecrawl search provider & SearXNG circuit breaker.** Added **Firecrawl** (`provider = "firecrawl"`, `FIRECRAWL_API_KEY`) as a web search provider in config and **Settings → Models → Web search**. `SearchRouter` now also cools off SearXNG for 5 minutes after 3 consecutive failures when a fallback provider is configured (with a last-resort retry if all fallbacks fail).
