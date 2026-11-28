@@ -2190,19 +2190,22 @@ class Dispatcher:
 
     async def desktop_budget_ask(
         self, task_id: int, steps: int, chat_id: int, extra: int, token: str, container: str = DEFAULT,
+        for_chat: str | None = None,
     ) -> bool:
         """A desktop task used its step budget before finishing: ask the owner to keep going or wrap up now. The
         buttons carry the pause's single-use token. False when no card went out, so nobody can answer."""
         app = self.app
         if chat_id != app.owner_id:
             return False
-        where = "" if container == DEFAULT else f" on the {container} desktop"
+        # A task a chat asked for names that chat; its desktop is the guest one, which is not worth saying.
+        where = "" if container == DEFAULT or for_chat else f" on the {container} desktop"
+        whose = f" for {for_chat}" if for_chat else ""
         buttons = [
             InlineKeyboardButton(text=f"Keep going (+{extra} steps)", callback_data=f"desktop:more:{task_id}:{token}"),
             InlineKeyboardButton(text="Wrap up now", callback_data=f"desktop:wrap:{task_id}:{token}"),
         ]
         sent = await notice.send_notice(
-            app, chat_id, f"Desktop task #{task_id} is out of steps",
+            app, chat_id, f"Desktop task #{task_id}{whose} is out of steps",
             [f"It used {steps} steps{where} and isn't done.", "Keep going, or wrap up? No answer wraps up."],
             path=f"/app/work?task={task_id}", buttons=buttons,
         )
@@ -2314,30 +2317,53 @@ class Dispatcher:
             except Exception as exc:
                 log.warning("could not compose desktop task %s report (%s)", task_id, type(exc).__name__)
                 actions = None
-            if actions is None or actions.no_response or not actions.bubbles:
-                # Raw task text goes to the owner only; it is not kept in the chat history the model reads.
-                word = {"done": "Done", "cancelled": "Cancelled"}.get(row["status"], "Stopped")
-                if row["status"] == "done":
-                    details = [first_sentence(result)]
-                else:  # the reason first, then whatever the task had found
-                    details = [first_sentence(safe_error)]
-                    details += [first_sentence(redact_secrets(row["result"], app.config))] if row["result"] else []
-                if where:
-                    details.append(f"On the {container} desktop.")
-                await notice.send_notice(
-                    app, chat_id, f"{word}: {shorten(row['brief'], 40)}", details, path=f"/app/work?task={task_id}",
-                )
-                await app.store.record_owner_event(f"Desktop task #{task_id}{where} result sent as plain text")
-            else:
-                # The bubbles reach the owner but stay out of the history the model reads: the text was
-                # composed from untrusted task output.
-                await executor.perform(
-                    app.bot, app.store, chat_id, None,
-                    Actions(bubbles=[Bubble(text=redact_secrets(b.text, app.config)) for b in actions.bubbles]),
-                    sleep=app.sleep, link_previews=False, record=False,
-                )
+            delivered = False
+            if actions is not None and not actions.no_response and actions.bubbles:
+                try:
+                    # The bubbles reach the owner but stay out of the history the model reads: the text was
+                    # composed from untrusted task output.
+                    sent = await executor.perform(
+                        app.bot, app.store, chat_id, None,
+                        Actions(bubbles=[Bubble(text=redact_secrets(b.text, app.config)) for b in actions.bubbles]),
+                        sleep=app.sleep, link_previews=False, record=False,
+                    )
+                except Exception as exc:
+                    log.warning("could not send desktop task %s report (%s)", task_id, type(exc).__name__)
+                else:
+                    delivered = bool(sent)  # nothing sent (a flood limit, media that was dropped) is not a report
+            if delivered:
                 await app.store.record_owner_event(f"Dom reported desktop task #{task_id}")
+            else:
+                await self._plain_desktop_report(row, result, safe_error)
             await executor.send_files(app.bot, app.store, chat_id, files, sleep=app.sleep)
+
+    async def _plain_desktop_report(self, row: dict, result: str, safe_error: str) -> None:
+        """The owner's notice for a task that ended, in plain words and with no model call. The in-voice report goes
+        through here whenever it could not be written or delivered, so a finished or failed task is never silent;
+        if even this cannot be sent, the owner finds it in the owner events."""
+        app, task_id = self.app, row["id"]
+        container = row.get("container", DEFAULT)
+        where = "" if container == DEFAULT else f" on the {container} desktop"
+        # Raw task text goes to the owner only; it is not kept in the chat history the model reads.
+        word = {"done": "Done", "cancelled": "Cancelled"}.get(row["status"], "Stopped")
+        if row["status"] == "done":
+            details = [first_sentence(result)]
+        else:  # the reason first, then whatever the task had found
+            details = [first_sentence(safe_error)]
+            details += [first_sentence(redact_secrets(row["result"], app.config))] if row["result"] else []
+        if where:
+            details.append(f"On the {container} desktop.")
+        try:
+            await notice.send_notice(
+                app, row["chat_id"], f"{word}: {shorten(row['brief'], 40)}", details, path=f"/app/work?task={task_id}",
+            )
+        except Exception as exc:
+            log.error("could not tell the owner desktop task %s ended (%s)", task_id, type(exc).__name__)
+            await app.store.record_owner_event(
+                f"Desktop task #{task_id}{where} ended ({row['status']}) but I could not tell you: {type(exc).__name__}",
+            )
+            return
+        await app.store.record_owner_event(f"Desktop task #{task_id}{where} result sent as plain text")
 
     async def _measure_prompt(
         self, chat_id: int, window: list[StoredMessage], usage_mark: int, *, thread_id: int | None = None,

@@ -980,11 +980,13 @@ async def _guest_desktop_access(args: dict, ctx: TurnCtx) -> str:
         shots = "with screenshots" if screenshots else "without screenshots"
         await app.store.record_owner_event(f"Granted guest desktop session ({shots}) for {title} until {until.isoformat()}")
         return f"Granted guest desktop session for {title} ({shots}) until {until.isoformat()}."
+    if action == "run":
+        return await app.guest_desktop.run_for(ctx, target, title, args.get("brief"))
     if action == "revoke":
         await app.guest_desktop.revoke_session(target)
         await app.store.record_owner_event(f"Revoked guest desktop session for {title}")
         return f"Revoked guest desktop session for {title}."
-    return "error: action must be status, grant, or revoke"
+    return "error: action must be status, grant, revoke, or run"
 
 
 GUEST_DESKTOP_ACCESS = Tool(
@@ -992,13 +994,17 @@ GUEST_DESKTOP_ACCESS = Tool(
     description=(
         "Manage timed guest desktop sessions (and screenshot permission) for an approved group or friend chat. "
         "grant: allow guest desktop tasks in that chat for a few hours (default 3h, max 12h) with optional screenshots=true. "
-        "revoke: end an active session early. status: check whether a session is active."
+        "revoke: end an active session early. status: check whether a session is active. "
+        "run: queue a desktop task for that chat yourself (brief required, written from what was said in that chat); it runs "
+        "on the guest desktop with no logins or files of yours, never on your own desktop, and the answer goes to that chat. "
+        "Use run, not start_desktop_task, to retry or start a task for a group or friend."
     ),
     schema={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["status", "grant", "revoke"]},
+            "action": {"type": "string", "enum": ["status", "grant", "revoke", "run"]},
             "chat": {"type": "string", "description": "The chat title or numeric ID"},
+            "brief": {"type": "string", "maxLength": MAX_GUEST_BRIEF, "description": "What to look up, for run"},
             "hours": {"type": "number", "minimum": 0.25, "maximum": 12},
             "screenshots": {"type": "boolean"},
         },

@@ -2,6 +2,7 @@
 the bind mount skips, an unwritable mount, and a document that arrives after the reply."""
 
 import os
+import subprocess
 import tarfile
 
 import pytest
@@ -791,3 +792,23 @@ async def test_a_document_that_never_lands_gets_no_follow_up(make_app, monkeypat
     await drain_dispatch(app.dispatch)
     assert len(app.script.requests) == 1  # nothing to read, so nothing to follow up on
     assert app.dispatch._landing_missed == set()
+
+
+def test_the_workspace_probe_measures_the_desktops_own_user_not_the_root_the_image_starts_as(tmp_path):
+    """The image starts as root and runs the browser and its file tools as `gem` (its USER env): a probe that printed
+    `id -u` read root (uid 0) on a Pi whose desktop user is 1000, the folder's owner, and left the workspace out."""
+    from dom.desktop.sandbox import WORKSPACE_PROBE
+
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (stubs / "id").write_text('#!/bin/sh\n[ "$1" = -u ] && [ "$2" = gem ] && echo 1000 && exit 0\necho 0\n')
+    (stubs / "su").write_text('#!/bin/sh\necho "su $*" >> "$SU_LOG"\nexit 0\n')
+    for stub in stubs.iterdir():
+        stub.chmod(0o755)
+    log = tmp_path / "su.log"
+    result = subprocess.run(
+        ["sh", "-c", WORKSPACE_PROBE], capture_output=True, text=True,
+        env={"PATH": f"{stubs}:/usr/bin:/bin", "USER": "gem", "SU_LOG": str(log)},
+    )
+    assert result.returncode == 0 and result.stdout.split()[0] == "1000"
+    assert "gem" in log.read_text() and "/workspace" in log.read_text()  # the write is made as that user too
