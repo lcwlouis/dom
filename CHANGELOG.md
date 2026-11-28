@@ -6,6 +6,9 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **A code-written capability sheet in the cached prompt, and a guard so notes never hold it.** Each chat's system message now ends with a `<capabilities>` sheet generated from Dom's version and settings (the tools offered in that kind of chat, what he understands, the desktop and T3 settings), marked as the source of truth over earlier messages and notes. It is static, so it moves the prompt cache only on an update or a settings change; what changes during the day (a desktop's state, the T3 machines reachable, a timed guest desktop session in this chat) stays in the turn note after the chat window. The memory pass, the import organizer and the journal summaries are told never to save Dom's own abilities or limits, and the memory pass refuses such a line in code. See **System → Context → Capabilities**.
+- **A Context page for each chat's real prompt.** **System → Context** shows, per approved chat, the window's tokens against the budget, the message and event count and how far back it reaches, the system parts and notes loaded, and how the provider's prompt cache did over the last 30 turns, marking any turn whose system message or tools moved. It replaces guessing from the Attention loop's 50-visit list.
+
 ## [0.8.13] - 2026-11-28
 
 - **Firecrawl search provider & SearXNG circuit breaker.** Added **Firecrawl** (`provider = "firecrawl"`, `FIRECRAWL_API_KEY`) as a web search provider in config and **Settings → Models → Web search**. `SearchRouter` now also cools off SearXNG for 5 minutes after 3 consecutive failures when a fallback provider is configured (with a last-resort retry if all fallbacks fail).

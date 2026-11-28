@@ -22,6 +22,7 @@ from aiogram.types import Document
 
 from dom import notes
 from dom.agent import unfence
+from dom.capabilities import NO_CAPABILITY_NOTES
 from dom.home import LIMITS
 from dom.notice import send_notice
 from dom.proposals import MEMORY_FILES
@@ -53,7 +54,7 @@ _ORGANIZE_SYSTEM = (
     "Put project, goal, or place specifics into entity notes (kind: projects, goals, or places; lowercase kebab-case slug). "
     "If a fact clearly describes a future dated reminder or recurring scheduled standup/check-in with a specific time, "
     "include it in reminders with a future ISO-8601 local timestamp (YYYY-MM-DDTHH:MM) and optional repeat (daily, weekdays, weekly). "
-    "Do not invent facts or duplicate existing lines. "
+    "Do not invent facts or duplicate existing lines. " + NO_CAPABILITY_NOTES + " "
     "Return ONLY valid JSON with keys: "
     '{"user_md": string or null, "notes_add": [string], '
     '"entities": [{"kind": "projects"|"goals"|"places", "slug": "kebab-case", "lines": [string]}], '

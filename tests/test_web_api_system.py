@@ -22,7 +22,7 @@ WRITES = [
     ("/api/system/plugins/delete", {"name": "convert", "expected": HASH}),
     ("/api/system/plugins/panel", {"name": "convert", "panel_id": "summary"}),
 ]
-READS = ["/api/waiting", "/api/system/plugins", "/api/system/usage", "/api/system/turns"]
+READS = ["/api/waiting", "/api/system/plugins", "/api/system/usage", "/api/system/turns", "/api/system/context"]
 
 
 @pytest.mark.parametrize(("path", "body"), WRITES)
@@ -316,3 +316,74 @@ async def test_the_turn_log_filters_by_chat_and_keeps_to_what_the_old_page_showe
         assert {"label": "Model", "ms": 1200} in turn["timing"] and {"label": "Typing", "ms": 4200} in turn["timing"]
         assert [segment["stage"] for segment in turn["segments"]] == ["model", "typing"] and shown["chat"] == str(GROUP)
         assert "trace" not in turn and "model_calls" in turn
+
+
+# --- context -------------------------------------------------------------------------------------------------------
+
+
+async def test_the_context_page_shows_each_scopes_sheet_and_each_chats_real_window(make_app, browser):
+    from test_usage import deliver, online
+    from tghelpers import tg
+
+    app = make_app(contents=tuple('{"no_response": false, "react": null, "bubbles": [{"text": "ok"}]}' for _ in range(3)))
+    await online(app)
+    for n in (1, 2, 3):
+        await deliver(app, tg(text=f"message {n}", msg_id=n))
+        app.dispatch.now.advance(minutes=1)
+        await online(app)
+    async with browser(app) as client:
+        data = (await client.get("/api/system/context")).json()
+    assert [sheet["scope"] for sheet in data["capabilities"]] == ["owner_dm", "friend_dm", "group"]
+    assert all(sheet["text"].startswith("<capabilities>") for sheet in data["capabilities"])
+    assert "propose_memory_edit" not in data["capabilities"][2]["text"] and "tell_owner" in data["capabilities"][2]["text"]
+    assert data["budget"] == {"budget_tokens": 32000, "keep_tokens": 20000, "max_messages": 500}
+    chat = next(item for item in data["chats"] if item["chat_id"] == str(GROUP))
+    assert chat["title"] == "The Group" and chat["scope"] == "group"
+    window = chat["window"]
+    assert window["messages"] >= 3 and window["first_at"] <= window["last_at"] and window["tokens"] > window["fixed_tokens"] > 0
+    assert window["percent"] == round(100 * window["tokens"] / 32000, 1)
+    assert [part["name"] for part in chat["prefix"]["parts"]][-1] == "Capabilities"
+    assert chat["prefix"]["chars"] == sum(part["chars"] for part in chat["prefix"]["parts"]) + 2 * (len(chat["prefix"]["parts"]) - 1)
+    assert chat["notes"]["captured_at"] is not None and f"memory/chats/{GROUP}.md" in [item["name"] for item in chat["notes"]["files"]]
+    cache = chat["cache"]
+    assert cache["turns"] == 3 and cache["system_moves"] == 0 and cache["tools_moves"] == 0  # the prefix held byte for byte
+    assert chat["prefix"]["matches_last_turn"] is True
+
+
+async def test_a_settings_change_shows_as_one_prefix_move_in_the_cache_series(make_app, browser):
+    from test_usage import deliver, online
+    from tghelpers import tg
+
+    app = make_app(contents=tuple('{"no_response": false, "react": null, "bubbles": [{"text": "ok"}]}' for _ in range(3)))
+    await online(app)
+    for n in (1, 2, 3):
+        if n == 3:
+            app.media_describer = object()
+        await deliver(app, tg(text=f"message {n}", msg_id=n))
+        app.dispatch.now.advance(minutes=1)
+        await online(app)
+    async with browser(app) as client:
+        chat = next(item for item in (await client.get("/api/system/context")).json()["chats"] if item["chat_id"] == str(GROUP))
+    assert chat["cache"]["system_moves"] == 1
+    assert [point["system_moved"] for point in chat["cache"]["series"]] == [False, False, True]
+
+
+async def test_the_context_read_never_moves_a_window(make_app, browser):
+    from test_usage import online
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"window_budget_tokens": 2000, "window_keep_tokens": 1000})
+    await online(app)
+    from dom.models import StoredMessage
+
+    for n in range(1, 30):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), msg_id=n, sender_user_id=1, role="user", visibility_scope=app.store.visibility_for(GROUP),
+            text="x" * 400, created_at=f"2026-01-01T10:00:{n:02d}+00:00",
+        ))
+    async with browser(app) as client:
+        first = (await client.get("/api/system/context")).json()
+        second = (await client.get("/api/system/context")).json()
+    window = next(item for item in first["chats"] if item["chat_id"] == str(GROUP))["window"]
+    assert window["percent"] > 100 and window["trims"] == 0 and window["messages"] == 29  # over budget, and left as it was
+    assert first["chats"] == second["chats"]

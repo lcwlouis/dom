@@ -36,6 +36,16 @@ takes the new line's tag from the new text alone (the old line's `{any}` or `{ch
 `(as of YYYY-MM)` and `(until YYYY-MM-DD)` are plain text in the line. The daily upkeep job moves a line whose `until`
 date has passed to the former file. Core lines never expire.
 
+### What notes never hold
+
+Notes hold facts about people and Dom's life, never about what Dom himself can or cannot do (the tools he has, what he
+can see, send or run, what a setting allows). Dom's code writes that fresh into every prompt as the `<capabilities>`
+sheet, and a note's copy would go stale the day a setting or an update changed it, then argue with the sheet. The
+memory pass, the memory import organizer and the journal summaries are all told so, and the memory pass also refuses,
+in code, an add, replace or pin whose text says Dom can't, can't any longer, has no or has gained something among his
+own abilities ("Dom can't see photos", "I have no desktop access", "his tools are limited"). Facts about other people
+("Sam can't send photos while driving") are untouched. A line the owner types by hand is the owner's own.
+
 ## Entity files and the graph index
 
 People keep their existing numeric files. When the background memory pass first needs a durable place, project or

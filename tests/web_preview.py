@@ -25,7 +25,7 @@ import uvicorn
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from dom import traits  # noqa: E402
+from dom import capabilities, traits  # noqa: E402
 from dom.config import load_config  # noqa: E402
 from dom.briefs import write_brief  # noqa: E402
 from dom.desktop.fleet import DesktopFleet  # noqa: E402
@@ -685,6 +685,7 @@ async def main(port: int) -> None:
         await seed_system(app)
         await seed_talk(app)
         web_api.running_version = lambda: "v0.0.0 · preview"  # a fixed version, so the screens never change with each commit
+        capabilities.VERSION = "v0.0.0"  # the capability sheet carries it, and so do its size and fingerprint on the Context page
         server = uvicorn.Server(uvicorn.Config(
             create_app(app, Auth(app.config)), host="127.0.0.1", port=port, log_level="warning", access_log=False,
         ))

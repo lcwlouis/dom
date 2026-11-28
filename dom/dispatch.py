@@ -33,7 +33,7 @@ from dom.desktop.sandbox import DEFAULT
 from dom.desktop.tools import untrusted
 from dom.escalation import MODEL_FAILURES, Escalation, EscalationTurn, RetryTask
 from dom.gifs import GIF_NOTE
-from dom.capabilities import describe
+from dom.capabilities import live as live_capabilities, sheet as capability_sheet
 from dom.jev import JevClient, JevUnavailable
 from dom.jobs import DailyJobs
 from dom.llm import ChatBudgetExhausted
@@ -2417,13 +2417,17 @@ class Dispatcher:
         minutes = max(0, (until - now).total_seconds() / 60)
         title = live.chat_title if live else ""
         where = f'chat "{title}"' if title else ("a group" if scope == "group" else "a direct message")
-        tools = [] if tool_free else await enabled_tools(app, scope)
-        await self.native.accepted()  # so the capability note below knows what his chat model takes as it is
+        offered_tools = await enabled_tools(app, scope)
+        tools = [] if tool_free else offered_tools
+        await self.native.accepted()  # so the capability sheet below knows what his chat model takes as it is
+        sheet = capability_sheet(app, scope, offered_tools)  # what the scope offers even on a tool-free turn, so the cached prefix holds
         note = (
             f"It is {now:%A %Y-%m-%d %H:%M} ({app.config.timezone}). You are in {where} ({scope}).\n"
             f"state: online\n"
-            f"messages that arrived while away: {away_count}\n{describe(app, scope, tools)}"
+            f"messages that arrived while away: {away_count}"
         )
+        if grants := await live_capabilities(app, scope, chat_id, tool_free=tool_free):
+            note += f"\n{grants}"
         if world := app.world.block(app.home, scope, chat_id, window, now):  # files and a cached forecast: no waiting
             note += f"\n{world}"
         if not tool_free and (
@@ -2570,6 +2574,7 @@ class Dispatcher:
             app.home, scope, chat_id, participants,
             app.store.format_chat_window_xml(chat_id, window, self.presence.tz, media_notes), note,
             sliders=sliders, preset=preset, memory_text=snap.memory_text, notes_blocks=snap.notes_blocks,
+            capabilities=sheet,
         )
         if attachments:
             messages[-1]["attachments"] = attachments

@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from dom.capabilities import describe
+from dom.capabilities import live
 from dom.config import Config, DesktopConfig, load_config
 from dom.desktop.client import SandboxClient, SandboxError, url_host
 from dom.desktop import network
@@ -17,7 +17,7 @@ from dom.desktop.network import PROBE_SCRIPT as PROBE
 from dom.desktop.sandbox import WORKSPACE_PROBE, LocalSandbox, RemoteSandbox
 from dom.desktop.tools import RESULT_LIMIT, invoke, untrusted
 from dom.desktop.worker import DesktopWorker
-from tghelpers import OWNER
+from tghelpers import GROUP, OWNER
 
 
 SECCOMP_PROFILE = Path(__file__).resolve().parents[1] / "dom/desktop/seccomp-chromium.json"
@@ -270,10 +270,10 @@ async def test_remote_health_check(make_app, tmp_path):
     async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
         app.sandbox = RemoteSandbox("https://example.org", "fake", http=http, isolation_confirmed=True)
         adopt(app, DesktopWorker(app, app.sandbox))
-        assert "desktop: available (starts on use)" in describe(app, "owner_dm")
+        assert "desktop now: available (starts on use)" in await live(app, "owner_dm", OWNER)
         await app.sandbox.ensure_running()
-        assert "desktop: ready" in describe(app, "owner_dm")
-        assert "desktop: off" in describe(app, "group")
+        assert "desktop now: ready" in await live(app, "owner_dm", OWNER)
+        assert "desktop" not in await live(app, "group", GROUP)
         assert seen == ["https://example.org/v1/sandbox"]
 
 

@@ -135,16 +135,30 @@ def _drop_count(rows: list[StoredMessage], tokens: int, config: Config) -> int:
     return dropped
 
 
-async def load(
-    store: Store, chat_id: int, config: Config, *, through_id: int | None = None, thread_id: int | None = None,
-) -> Window:
-    """The messages the model reads for this chat (or forum topic), trimming first if the prompt has reached its budget."""
+async def _read(
+    store: Store, chat_id: int, config: Config, through_id: int | None, thread_id: int | None,
+) -> tuple[list[StoredMessage], int, int, int]:
+    """The rows from the window's start, the prompt's estimated size with them, its fixed part and the trim count."""
     start, fixed, trims = await _state(store, chat_id, thread_id)
     if (floor := await _floor(store, chat_id)) is not None and (start is None or floor[0] > start[0]):
         start = floor
     limit = config.window_size * (FETCH_FACTOR if start else 1)  # with no start yet, begin from the newest `window_size`
     rows = await store.get_window_from(chat_id, start, limit, through_id=through_id, thread_id=thread_id, filter_thread=True)
-    tokens = fixed + sum(estimate_tokens(message) for message in rows)
+    return rows, fixed + sum(estimate_tokens(message) for message in rows), fixed, trims
+
+
+async def peek(store: Store, chat_id: int, config: Config) -> tuple[Window, int]:
+    """The window as it stands, with its fixed part (everything in the prompt but the messages). Reads only: it never
+    trims, so the dashboard can show a chat's context without moving it."""
+    rows, tokens, fixed, trims = await _read(store, chat_id, config, None, None)
+    return Window(rows, tokens, trim_seq=trims), fixed
+
+
+async def load(
+    store: Store, chat_id: int, config: Config, *, through_id: int | None = None, thread_id: int | None = None,
+) -> Window:
+    """The messages the model reads for this chat (or forum topic), trimming first if the prompt has reached its budget."""
+    rows, tokens, fixed, trims = await _read(store, chat_id, config, through_id, thread_id)
     if tokens < config.window_budget_tokens and len(rows) <= config.window_size:
         return Window(rows, tokens, trim_seq=trims)
     dropped = _drop_count(rows, tokens, config)

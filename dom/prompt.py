@@ -179,6 +179,16 @@ class PromptCache:
             if key[0] == chat_id:
                 del self._notes[key]
 
+    def loaded(self, chat_id: int, scope: Scope) -> tuple[str | None, dict[str, str], datetime | None]:
+        """What this chat's prompt carries now, without refreshing anything: the cached MEMORY.md text (None before a
+        first turn), the chat's note files and when they were captured."""
+        snap = self._notes.get((chat_id, scope))
+        return (
+            self._memory.content if self._memory is not None else None,
+            dict(snap.files) if snap is not None else {},
+            snap.captured_at if snap is not None else None,
+        )
+
     def memory_text(self, home: Home, now: datetime) -> tuple[str, datetime | None]:
         """Cached MEMORY.md text plus the snapshot timestamp if disk has newer content, else None."""
         live = _read_note(home.scoped(allow_private=False), "memory/MEMORY.md")
@@ -223,6 +233,25 @@ class PromptCache:
         return PromptSnapshot(mem_text, list(rendered), min(stale_times) if stale_times else None)
 
 
+def prefix_blocks(home: Home, memory_text: str | None = None, capabilities: str = "") -> list[tuple[str, str]]:
+    """The system message's parts in order, each named: the frame, then what changes more and more rarely the later it
+    sits. The dashboard measures these same parts, so what it shows is what the model is sent."""
+    home = home.scoped(allow_private=False)
+    _, soul_body = home.soul()
+    memory = _file(home, "memory/MEMORY.md") if memory_text is None else _format_file("memory/MEMORY.md", memory_text)
+    blocks = [
+        ("Frame", FRAME),
+        ("SOUL.md", f'<file path="SOUL.md">\n{soul_body.strip()}\n</file>'),
+        ("MEMORY.md", memory),
+        ("HABITS.md", _file(home, "memory/HABITS.md")),
+    ]
+    if skills := prompt_block(home):  # changes only when the owner approves a skill, like memory
+        blocks.append(("Skills", skills))
+    if capabilities:
+        blocks.append(("Capabilities", capabilities))
+    return blocks
+
+
 def build_messages(
     home: Home,
     scope: Scope,
@@ -235,25 +264,23 @@ def build_messages(
     preset: Preset | None = None,
     memory_text: str | None = None,
     notes_blocks: list[str] | None = None,
+    capabilities: str = "",
 ) -> list[dict]:
     """OpenAI chat messages for one turn.
 
-    Message 0 holds shared context. Message 1 starts with this chat's and its participants' notes,
+    Message 0 holds shared context, ending with the scope's capability sheet: it changes only on an update or a
+    settings change, and being last it leaves the prefix shared by every chat cacheable up to it. Message 1 starts with this chat's and its participants' notes,
     then the chat window. The owner's DM gets the "recent life" block (journal summaries, refreshed about
     weekly) after the window, and live persona and turn context follow, so none of them can invalidate
     the cached prefix.
     The private/ boundary is enforced by Home: it refuses private reads unless opened for owner_dm.
     """
     home = home.scoped(allow_private=False)
-    meta, soul_body = home.soul()
+    meta, _ = home.soul()
     if sliders is None:
         sliders = normalise(meta.get("traits", {}))
 
-    memory_block = _file(home, "memory/MEMORY.md") if memory_text is None else _format_file("memory/MEMORY.md", memory_text)
-    prefix = [FRAME, f'<file path="SOUL.md">\n{soul_body.strip()}\n</file>']
-    prefix += [memory_block, _file(home, "memory/HABITS.md")]
-    if skills := prompt_block(home):  # changes only when the owner approves a skill, like memory
-        prefix.append(skills)
+    prefix = [text for _, text in prefix_blocks(home, memory_text, capabilities)]
 
     persona = ["Personality sliders (0 to 1): " + ", ".join(f"{k}={v}" for k, v in sliders.items())]
     if preset is not None:
