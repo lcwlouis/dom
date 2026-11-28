@@ -959,7 +959,7 @@ ACP_COMMANDS: dict[str, tuple[str, tuple[str, ...]]] = {
 # owner's global settings.json, which Dom neither writes nor can check (docs/acp-agents.md).
 ACP_NO_TOOLS_OFF = {
     "antigravity": "no way to turn its tools off yet",
-    "codex": "it loads your own MCP servers and plugins, which Dom can't turn off yet",
+    "codex": "it needs its own sign-in and a live check that its tools stay off first",
 }
 ACP_NOT_ZDR = (
     "Not zero data retention: the provider keeps your prompts under its consumer terms and may train on them unless "

@@ -33,7 +33,11 @@
   let baseUrl = $state(start?.base_url ?? "");
   // A new provider starts with an empty key variable: the owner names one (PR #11's rule).
   let keyEnv = $state(start?.api_key_env ?? "");
-  let presetName = $state("");
+  // The preset that matches what the form holds now, so the menu names it whether it was picked or the service and
+  // address were chosen below; an address of the owner's own reads "Custom".
+  const matchedPreset = $derived(settings.provider_presets.find((item) =>
+    item.kind === kind && item.type === type && item.base_url === baseUrl.trim().replace(/\/+$/, "") && !!item.base_url));
+  const presetLabel = $derived(matchedPreset?.name ?? (baseUrl.trim() ? "Custom" : "Choose a provider"));
   const suggestedModel = $derived(settings.provider_presets.find((item) =>
     item.base_url === baseUrl.trim().replace(/\/+$/, "") && item.kind === kind && item.type === type)?.model);
   // A media provider's address is fixed by its service: the studio backups call it.
@@ -58,7 +62,6 @@
   function pickPreset(value: string) {
     const preset = settings.provider_presets.find((item) => item.name === value);
     if (!preset) return;
-    presetName = value;
     if (!start) name = preset.name;
     type = preset.type;
     kind = preset.kind;
@@ -105,13 +108,19 @@
     <Card.Content class="grid gap-3 sm:grid-cols-2">
       <div class="grid gap-1.5 sm:col-span-2">
         <Label id={`${id}-preset-label`}>Start from a preset</Label>
-        <Select.Root type="single" value={presetName} onValueChange={pickPreset}>
-          <Select.Trigger class="h-9 w-full" aria-labelledby={`${id}-preset-label`}>
-            {presetName || "Choose a provider"}
-          </Select.Trigger>
+        <Select.Root type="single" value={matchedPreset?.name ?? ""} onValueChange={pickPreset}>
+          <Select.Trigger class="h-9 w-full" aria-labelledby={`${id}-preset-label`}>{presetLabel}</Select.Trigger>
           <Select.Content>
-            {#each settings.provider_presets as preset (preset.name)}
-              <Select.Item value={preset.name} label={preset.name} />
+            {#each TYPES as group (group)}
+              {@const presets = settings.provider_presets.filter((item) => item.type === group)}
+              {#if presets.length}
+                <Select.Group>
+                  <Select.GroupHeading>{TYPE_INFO[group].heading}</Select.GroupHeading>
+                  {#each presets as preset (preset.name)}
+                    <Select.Item value={preset.name} label={preset.name} />
+                  {/each}
+                </Select.Group>
+              {/if}
             {/each}
           </Select.Content>
         </Select.Root>
@@ -179,7 +188,7 @@
         />
         <p id={`${id}-key-hint`} class="text-xs text-muted-foreground">
           The name of a variable in <code class="font-mono">.env</code>, never the key itself. A variable that already
-          holds a key can't be pointed at a new host from here.
+          holds a key can be bound to its own service's address (a preset), not to another host from here.
           {#if type === "media"}
             Use a media-only key, such as <code class="font-mono">OPENROUTER_MEDIA_API_KEY</code>. A key that chat uses
             can't serve media.

@@ -1,4 +1,4 @@
-"""OpenAI-compatible chat completions client."""
+"""Chat client: retries, spend and budget handling around a provider adapter (dom.adapters)."""
 
 from __future__ import annotations
 
@@ -13,9 +13,10 @@ from typing import Awaitable, Callable
 
 import httpx
 
-from dom import anthropic_api, modalities, turn_log
+from dom import modalities, turn_log
 from dom.acp import AcpError, acp_clients
-from dom.config import ACP_ROLES, DEEPSEEK_EFFORT_ERROR, DEEPSEEK_EFFORTS, Config, ModelRole, ProviderEndpoint, deepseek_chat_host
+from dom.adapters import adapter_for, openrouter_host  # noqa: F401  (openrouter_host: other modules import it from here)
+from dom.config import ACP_ROLES, Config, ModelRole, ProviderEndpoint
 from dom.usage import Kind, UsageRecorder, check_model_allowed, provider_address, request_kind
 
 TIMEOUT_SECONDS = 90
@@ -34,23 +35,6 @@ def _fallback_worthy(status: int) -> bool:
     """Worth asking the fallback model: a busy or broken primary, or one this key may not use (an expired key, no
     credit, a model withdrawn). A 400 is a bad request, which the fallback would refuse too."""
     return _retryable(status) or status in (401, 402, 403, 404)
-
-
-def openrouter_host(host: str) -> bool:
-    host = host.rstrip(".")
-    return host == "openrouter.ai" or host.endswith(".openrouter.ai")
-
-
-def _with_reasoning_slots(messages: list[dict]) -> list[dict]:
-    """DeepSeek's thinking mode answers 400 when an assistant tool call in the history has no `reasoning_content`
-    (verified live 2026-11-24). DeepSeek's own replies keep theirs, since the agent appends them verbatim; a step
-    made by another model (a fallback or an escalation mid-turn) gets an empty one, which DeepSeek accepts."""
-    return [
-        {**message, "reasoning_content": ""}
-        if message.get("role") == "assistant" and message.get("tool_calls") and "reasoning_content" not in message
-        else message
-        for message in messages
-    ]
 
 
 class MissingProviderKey(RuntimeError):
@@ -171,6 +155,7 @@ class ChatClient:
         url = httpx.URL(endpoint.base_url)
         self.host = url.host
         self.address = provider_address(url)
+        self.adapter = adapter_for(endpoint.base_url)
 
     @property
     def available(self) -> bool:
@@ -200,39 +185,12 @@ class ChatClient:
         self, messages: list[dict], wire: list[dict], tools: list[dict], fallback: bool, once: bool,
         max_tokens: int | None, timeout: float,
     ) -> dict:
-        anthropic = anthropic_api.anthropic_host(self.host)
-        openrouter = openrouter_host(self.host)
-        deepseek = deepseek_chat_host(self.host)
-        if anthropic:
-            body = anthropic_api.build_request(
-                self.endpoint.model, wire, tools,
-                max_tokens=max_tokens, reasoning_effort=self.endpoint.reasoning_effort,
-            )
-            headers = anthropic_api.headers(self.api_key)
-            url = f"{self.endpoint.base_url.rstrip('/')}/messages"
-        else:
-            body = {"model": self.endpoint.model, "messages": wire}
-            if tools:
-                body["tools"] = tools
-            if max_tokens is not None:
-                body["max_tokens"] = max_tokens
-            if deepseek:
-                if self.endpoint.reasoning_effort is None:
-                    body["thinking"] = {"type": "disabled"}
-                elif self.endpoint.reasoning_effort in DEEPSEEK_EFFORTS:
-                    body["thinking"] = {"type": "enabled"}
-                    body["messages"] = _with_reasoning_slots(wire)
-                else:
-                    raise ValueError(DEEPSEEK_EFFORT_ERROR)
-            if openrouter:
-                body["provider"] = {"zdr": True}
-            if self.endpoint.reasoning_effort is not None:
-                if openrouter:
-                    body["reasoning"] = {"effort": self.endpoint.reasoning_effort}
-                else:
-                    body["reasoning_effort"] = self.endpoint.reasoning_effort
-            headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-            url = f"{self.endpoint.base_url.rstrip('/')}/chat/completions"
+        wire_request = self.adapter.request(
+            self.endpoint.base_url, self.endpoint.model, self.endpoint.reasoning_effort, wire, tools, self.api_key,
+            max_tokens,
+        )
+        url, headers, body = wire_request.url, wire_request.headers, wire_request.body
+        openrouter, deepseek = self.adapter.name == "openrouter", self.adapter.name == "deepseek"
         kind = request_kind(self.kind)
 
         for delay in (None,) if once else (*RETRY_BACKOFF, None):
@@ -267,9 +225,7 @@ class ChatClient:
         if deepseek and response.status_code == 402:
             raise ProviderBudgetError(response, BudgetRefusal("deepseek_credits", None, None, None, None))
         response.raise_for_status()
-        if anthropic:
-            return anthropic_api.parse_response(response.json())
-        return response.json()["choices"][0]["message"]
+        return self.adapter.parse(response.json(), self.endpoint.model)
 
 
 class FallbackClient:

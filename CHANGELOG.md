@@ -6,6 +6,12 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Codex gets a dedicated `CODEX_HOME`; Antigravity re-checked.** Dom now starts Codex under its own private home with an empty config (it opened a session in 2.4 s, where under your own home it never did). Codex stays off until you sign in to that home and a live check confirms its tools stay off; Antigravity 1.5.18 still can't be switched on (its web search runs unprompted). Latency and findings are in [Subscription agents](docs/acp-agents.md).
+- **Provider adapters.** `dom/adapters.py` now owns what each chat service takes (request, reply, `/models` list entry, supported controls) for OpenAI-compatible servers, OpenAI, OpenRouter, DeepSeek and Anthropic; `llm.py`, `model_lists.py`, the health probe and the settings API no longer branch on host names. `tests/test_provider_adapters.py` contract-tests every preset. See [Providers](docs/providers.md).
+- **Anthropic reasoning effort no longer fails with HTTP 400.** Claude 4.6 and later think adaptively with `output_config.effort`; only earlier models still take a thinking budget (which Sonnet 5.5 and the other new models reject). A thinking reply's signed blocks are sent back unchanged across a tool loop, and `/v1/models` is read with its capabilities (and its full page, not the first 20 models).
+- **No reasoning-effort control for servers that don't reason.** A server whose model list says nothing about reasoning (a home lab, Ollama) no longer gets the Low/Medium/High menu. `GET /api/models` reports each provider's capabilities (`effort`, `efforts`, `default_effort`, `listing`) for the Models page.
+- **Provider presets for every service, and a key already in `.env` can be bound to its own service.** "Start from a preset" now covers SearXNG, DeepSeek web search, Tavily and Firecrawl (it was blank for them), names the matching preset instead of staying blank, and adding Firecrawl after setting `FIRECRAWL_API_KEY` in `.env` no longer fails: a set key may be bound to its preset's own address, and still not to any other host. A provider saved as OpenAI-compatible at Anthropic's address is now shown as Anthropic.
+
 ## [0.8.13] - 2026-11-28
 
 - **Firecrawl search provider & SearXNG circuit breaker.** Added **Firecrawl** (`provider = "firecrawl"`, `FIRECRAWL_API_KEY`) as a web search provider in config and **Settings → Models → Web search**. `SearchRouter` now also cools off SearXNG for 5 minutes after 3 consecutive failures when a fallback provider is configured (with a last-resort retry if all fallbacks fail).

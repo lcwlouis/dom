@@ -115,9 +115,23 @@ export type Endpoint = {
   provider: SearchProviderId | null;
 };
 
+/**
+ * Which controls a provider supports (dom/adapters.py Capabilities; docs/providers.md). `effort`: per_model offers the
+ * reasoning effort for a model whose list entry says it reasons, with that entry's levels (a server whose list is
+ * silent never gets it); fixed always offers `efforts`; unsupported never offers it. default_effort "none" means
+ * thinking stays off when no effort is sent.
+ */
+export type Capabilities = {
+  effort: "per_model" | "fixed" | "unsupported";
+  efforts: string[];
+  default_effort: string | null;
+  listing: boolean;
+};
+
 export type ProviderView = Endpoint & {
   kind: "local" | "cloud";
   key_set: boolean;
+  capabilities: Capabilities | null;
   data_retention: string | null;
   policy_url: string | null;
   policy_label: string | null;
@@ -146,6 +160,7 @@ export type ProviderSetup = {
   is_local: boolean;
   saved: boolean;
   listable: boolean;
+  capabilities: Capabilities;
   /** A role's slot, or a studio backup chain's (voice, image, video). */
   uses: { role: SettingsRole | StudioChain; index: number }[];
 };
@@ -154,7 +169,7 @@ export type ModelSettings = {
   revision: string;
   roles: Record<SettingsRole, { primary: ProviderView | null; fallbacks: ProviderView[] }>;
   providers: ProviderSetup[];
-  provider_presets: { name: string; kind: ProviderKind; type: ProviderType; base_url: string; api_key_env: string | null; model: string | null }[];
+  provider_presets: { name: string; kind: ProviderKind; type: ProviderType; base_url: string; api_key_env: string | null; model: string | null; capabilities: Capabilities }[];
   /** The studio's cloud backups ([[studio.<chain>_fallbacks]]), in the order they're tried. */
   studio: Record<StudioChain, StudioFallback[]>;
   search_providers: SearchProviderInfo[];

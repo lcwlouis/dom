@@ -168,7 +168,7 @@ for (const scheme of ["dark", "light"] as const) {
         await page.getByRole("option", { name: "OpenRouter", exact: true }).click();
         await expect(page.getByLabel("Name", { exact: true })).toHaveValue("OpenRouter");
         await expect(page.getByLabel("Base URL")).toHaveValue("https://openrouter.ai/api/v1");
-        await expect(page.getByLabel("Key variable")).toHaveValue("OPENROUTER_API_KEY");
+        await expect(page.locator("#provider-editor-key")).toHaveValue("OPENROUTER_API_KEY");
         await expect(page.getByText("OpenRouter chat uses zero data retention.")).toBeVisible();
 
         // OpenRouter comes once per type: media has a fixed address and its own key; decisions is the alpha API.
@@ -177,17 +177,29 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(page.getByRole("combobox", { name: "Type" })).toHaveText("Media");
         await expect(page.getByLabel("Base URL")).toHaveValue("https://openrouter.ai/api/v1");
         await expect(page.getByLabel("Base URL")).toHaveAttribute("readonly", "");
-        await expect(page.getByLabel("Key variable")).toHaveValue("OPENROUTER_MEDIA_API_KEY");
+        await expect(page.locator("#provider-editor-key")).toHaveValue("OPENROUTER_MEDIA_API_KEY");
         await picker.click();
         await page.getByRole("option", { name: "OpenRouter decisions", exact: true }).click();
         await expect(page.getByRole("combobox", { name: "Type" })).toHaveText("Decisions");
         await expect(page.getByLabel("Base URL")).toHaveValue("https://openrouter.ai/api/alpha");
         await expect(page.getByText("OpenRouter decisions uses zero data retention.")).toBeVisible();
 
+        // Every service the form offers has a preset: a search service fills its type, service, address and key, and the
+        // menu names the preset that matches what the form holds.
+        await picker.click();
+        await page.getByRole("option", { name: "Firecrawl", exact: true }).click();
+        await expect(page.getByRole("combobox", { name: "Type" })).toHaveText("Web search");
+        await expect(page.getByRole("combobox", { name: "Service" })).toHaveText("Firecrawl");
+        await expect(page.getByLabel("Base URL")).toHaveValue("https://api.firecrawl.dev/v1");
+        await expect(page.locator("#provider-editor-key")).toHaveValue("FIRECRAWL_API_KEY");
+        await expect(picker).toHaveText("Firecrawl");
+        await page.getByLabel("Base URL").fill("https://search.example.test/v1");
+        await expect(picker).toHaveText("Custom");
+
         await picker.click();
         await page.getByRole("option", { name: "Ollama", exact: true }).click();
         await expect(page.getByLabel("Base URL")).toHaveValue("http://localhost:11434/v1");
-        await expect(page.getByLabel("Key variable")).toHaveValue("");
+        await expect(page.locator("#provider-editor-key")).toHaveValue("");
         await expect(page.getByText("OpenRouter chat uses zero data retention.")).toHaveCount(0);
         await page.getByLabel("Base URL").fill("http://ollama:11434/v1");
         await expect(page.getByLabel("Base URL")).toHaveValue("http://ollama:11434/v1");
@@ -767,6 +779,18 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByText(line, { exact: true })).toBeVisible();
   });
 
+  test("a server that doesn't say whether its model reasons gets no reasoning effort control", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/system");
+    await page.getByRole("tab", { name: "Models" }).click();
+    await page.getByRole("button", { name: "Edit Chat", exact: true }).click();
+    await expect(page.getByLabel("Model ID").first()).toHaveValue("example/chat-model");
+    // The home lab (first slot) lists IDs only: no menu, and the line says why. The fallback's list says its models reason.
+    await expect(page.getByText("This server doesn't say whether this model reasons, so no effort is sent.")).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Reasoning effort" })).toHaveCount(1);
+    expect(problems).toEqual([]);
+  });
+
   test("DeepSeek preset recommends ZDR and suggests a model for a chat role", async ({ page }) => {
     const problems = await watch(page);
     await page.goto("/app/system");
@@ -775,7 +799,7 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("combobox", { name: "Start from a preset" }).click();
     await page.getByRole("option", { name: "DeepSeek", exact: true }).click();
     await expect(page.getByLabel("Base URL")).toHaveValue("https://api.deepseek.com");
-    await expect(page.getByLabel("Key variable")).toHaveValue("DEEPSEEK_API_KEY");
+    await expect(page.locator("#provider-editor-key")).toHaveValue("DEEPSEEK_API_KEY");
     await expect(page.getByText(/Selecting this provider for a model role starts with deepseek-flash/)).toBeVisible();
     await expect(page.getByText(/DeepSeek keeps inputs in China.*Zero data retention is recommended/)).toBeVisible();
     await page.getByRole("button", { name: "Add provider", exact: true }).last().click();
@@ -1034,7 +1058,7 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: "Move up Voice notes backup 2" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Voice notes: order saved." })).toBeVisible();
     await page.getByRole("button", { name: "Add backup for video notes" }).click();
-    await page.getByLabel("Model", { exact: true }).fill("heygen/heygen-avatar-6-turbo");
+    await page.locator("#studio-video-editor-model").fill("heygen/heygen-avatar-6-turbo");
     // The key comes from the media provider the voice backups already use.
     await expect(page.getByRole("combobox", { name: "Media provider" })).toHaveText("OpenRouter media");
     await page.getByRole("button", { name: "Add backup", exact: true }).click();

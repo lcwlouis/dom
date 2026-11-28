@@ -1,7 +1,8 @@
 """Model lists fetched from each provider for the dashboard's model picker (D8), with reasoning efforts (D9).
 
-OpenRouter's `/models` says which models reason (`supported_parameters`); any other OpenAI-compatible `/models`
-lists IDs only, so whether those reason is unknown. A decisions provider (triage) lists OpenRouter's decision models,
+Each provider's adapter (dom.adapters) reads its own list entries: OpenRouter's `/models` says which models reason
+(`supported_parameters`), Anthropic's lists each model's `capabilities`, and any other OpenAI-compatible `/models`
+lists IDs only, so whether those reason is unknown. This module owns the fetch and the cache. A decisions provider (triage) lists OpenRouter's decision models,
 `/api/v1/models?output_modalities=decisions` on its origin. Lists are cached in the store's kv table for a day, keyed
 by the provider's address, key variable and type, so a role slot finds its list without knowing the provider's name.
 Fetching is a dashboard action, never on the reply path: one GET, no redirects, a timeout and a size cap. A
@@ -23,8 +24,8 @@ from dataclasses import asdict, dataclass
 
 import httpx
 
-from dom import anthropic_api
-from dom.config import EFFORT_PATTERN, Config
+from dom.adapters import DEFAULT_EFFORTS, KNOWN_EFFORTS, Adapter, ListedModel, adapter_for
+from dom.config import Config
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
 
 LIST_TTL = 24 * 60 * 60
@@ -35,24 +36,10 @@ MAX_ID = 200
 MAX_NAME = 120
 # Shorter values aren't credentials, and matching them would drop ordinary model names.
 MIN_SECRET = 8
-# Offered when a model reasons but its provider names no levels, and accepted when nothing is known about the model.
-DEFAULT_EFFORTS = ("low", "medium", "high")
-# Every level a provider is known to take, in order from none to most. OpenRouter lists each model's own subset.
-KNOWN_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 class ListUnavailable(Exception):
     """The provider's model list could not be fetched; the message is safe to show."""
-
-
-@dataclass(frozen=True)
-class ListedModel:
-    id: str
-    name: str
-    reasoning: bool | None  # None: the provider doesn't say
-    efforts: tuple[str, ...]
-    default_effort: str | None = None  # what the provider uses when Dom sends no effort; "none" when it doesn't reason by default
-    input: tuple[str, ...] | None = None  # input types the provider lists (text, image, audio, video); None: it doesn't say
 
 
 @dataclass(frozen=True)
@@ -64,7 +51,7 @@ class ModelList:
 def cache_key(base_url: str, api_key_env: str | None, type_: str = "chat") -> str:
     identity = f"{base_url}\n{api_key_env or ''}" + ("" if type_ == "chat" else f"\n{type_}")
     digest = hashlib.sha256(identity.encode()).hexdigest()
-    return f"model-list:v3:{digest}"  # v3: input types from OpenRouter's `architecture` object
+    return f"model-list:v4:{digest}"  # v4: levels only where the provider says the model reasons; Anthropic capabilities
 
 
 def secret_values(config: Config) -> frozenset[str]:
@@ -93,55 +80,19 @@ def _usable_id(value: object) -> bool:
     )
 
 
-def _effort_name(value: object) -> str | None:
-    return value if isinstance(value, str) and re.fullmatch(EFFORT_PATTERN, value) else None
-
-
-def _efforts(entry: dict, reasoning: bool | None) -> tuple[tuple[str, ...], str | None]:
-    """The model's levels and its default, from OpenRouter's `reasoning` object:
-    {"supported_efforts": [...], "default_effort": "high", "default_enabled": true, "mandatory": false}."""
-    details = entry.get("reasoning")
-    details = details if isinstance(details, dict) else {}
-    listed = details.get("supported_efforts")
-    names = tuple(dict.fromkeys(name for item in listed if (name := _effort_name(item)))) if isinstance(listed, list) else ()
-    rank = {name: index for index, name in enumerate(KNOWN_EFFORTS)}
-    names = tuple(sorted(names, key=lambda name: rank.get(name, len(rank))))
-    default = "none" if details.get("default_enabled") is False else _effort_name(details.get("default_effort"))
-    if names:
-        return names, default
-    return (DEFAULT_EFFORTS if reasoning is not False else ()), default
-
-
-_INPUT_NAMES = ("text", "image", "audio", "video")
-
-
-def _input_types(entry: dict) -> tuple[str, ...] | None:
-    """The input types OpenRouter lists as `architecture.input_modalities`, or Anthropic `capabilities.image_input`."""
-    architecture = entry.get("architecture")
-    listed = architecture.get("input_modalities") if isinstance(architecture, dict) else None
-    if isinstance(listed, list):
-        return tuple(name for name in _INPUT_NAMES if name in listed)
-    capabilities = entry.get("capabilities")
-    if isinstance(capabilities, dict) and isinstance(capabilities.get("image_input"), dict):
-        return ("text", "image") if capabilities["image_input"].get("supported") else ("text",)
-    return None
-
-
-def parse(payload: object, secrets: Collection[str] = ()) -> tuple[ListedModel, ...]:
+def parse(payload: object, secrets: Collection[str] = (), adapter: Adapter | None = None) -> tuple[ListedModel, ...]:
     """The `data` array of an OpenAI-style list; entries without a usable ID, or holding a secret value, are skipped."""
     data = payload.get("data") if isinstance(payload, dict) else payload
     if not isinstance(data, list):
         raise ListUnavailable("The provider's model list was not in the expected format.")
+    adapter = adapter or adapter_for("")
     models: dict[str, ListedModel] = {}
     for entry in data:
         if not isinstance(entry, dict) or not _usable_id(entry.get("id")):
             continue
-        params = entry.get("supported_parameters")
-        reasoning = bool({"reasoning", "reasoning_effort", "include_reasoning"} & set(params)) if isinstance(params, list) else None
         name = entry.get("name") or entry.get("display_name")
         name = " ".join(name.split())[:MAX_NAME] if isinstance(name, str) and name.strip() else entry["id"]
-        efforts, default_effort = _efforts(entry, reasoning)
-        model = ListedModel(entry["id"], name, reasoning, efforts, default_effort, _input_types(entry))
+        model = adapter.listed(entry, entry["id"], name)
         if secrets and _holds_secret((json.dumps(entry, ensure_ascii=False), model.id, model.name, *model.efforts), secrets):
             continue
         models.setdefault(entry["id"], model)
@@ -157,11 +108,8 @@ async def fetch(
     already checked that `key` may go to this address and that the address is allowed; entries holding any of
     `secrets` (or `key`) are dropped."""
     url = base_url.rstrip("/") + path
-    try:
-        is_anthropic = anthropic_api.anthropic_host(httpx.URL(url).host)
-    except httpx.InvalidURL:
-        is_anthropic = False
-    headers = anthropic_api.headers(key) if is_anthropic else ({"Authorization": f"Bearer {key}"} if key else {})
+    adapter = adapter_for(url)
+    headers = adapter.list_headers(key)
     try:
         async with asyncio.timeout(LIST_TIMEOUT):
             async with http.stream(
@@ -181,7 +129,7 @@ async def fetch(
     except (httpx.HTTPError, httpx.InvalidURL, OSError):
         raise ListUnavailable("Could not reach the provider.") from None
     try:
-        return parse(json.loads(body), {*secrets, *([key] if key else [])})
+        return parse(json.loads(body), {*secrets, *([key] if key else [])}, adapter)
     except ValueError:
         raise ListUnavailable("The provider's model list was not valid JSON.") from None
 
@@ -194,7 +142,7 @@ def list_location(kind: str, type_: str, base_url: str) -> tuple[str, str] | Non
     `{base_url}/models`; OpenRouter's decisions models are on its origin's v1 API; media providers and the search
     services list nothing here (studio backups fetch each media kind's list themselves)."""
     if type_ == "chat" and kind in ("openai", "openrouter", "anthropic"):
-        return base_url, "/models"
+        return base_url, adapter_for(base_url).list_path
     if type_ == "decisions" and kind == "openrouter":
         try:
             url = httpx.URL(base_url)

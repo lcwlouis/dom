@@ -30,7 +30,8 @@ from dom.desktop.sandbox import desktop_profile_path, valid_remote_url
 from dom.embedding import EmbeddingProvider
 from dom.home import LIMITS, MAX_SOUL, Home
 from dom.jev import JevClient, JevUnavailable
-from dom.llm import MissingProviderKey, openrouter_host
+from dom.adapters import adapter_for
+from dom.llm import MissingProviderKey
 from dom.plugins.runner import PluginRunner
 from dom.search import SearchClient, search_provider_kind
 from dom.selfwork import GUARD_KEY
@@ -407,17 +408,13 @@ async def _model(http: httpx.AsyncClient, name: str, endpoint: ProviderEndpoint,
         elif (name == "search" or name.startswith("search.")) and search_provider_kind(endpoint) != "openrouter":
             await SearchClient(endpoint, key, http).search("test", timeout=8)
         else:
-            url = httpx.URL(endpoint.base_url)
-            body = {"model": endpoint.model, "messages": [{"role": "user", "content": "Say OK"}], "max_tokens": 1}
-            if openrouter_host(url.host):
-                body["provider"] = {"zdr": True}
-            response = await http.post(
-                endpoint.base_url.rstrip("/") + "/chat/completions",
-                headers={"Authorization": f"Bearer {key}"} if key else {},
-                json=body, follow_redirects=False,
+            adapter = adapter_for(endpoint.base_url)  # each service's own request: Anthropic's is not /chat/completions
+            wire = adapter.request(
+                endpoint.base_url, endpoint.model, None, [{"role": "user", "content": "Say OK"}], [], key, 1,
             )
+            response = await http.post(wire.url, headers=wire.headers, json=wire.body, follow_redirects=False)
             response.raise_for_status()
-            if not isinstance(response.json()["choices"][0]["message"], dict):
+            if not isinstance(adapter.parse(response.json(), endpoint.model), dict):
                 raise ValueError
     except MissingProviderKey:
         return Check("warn", label, "Set the search provider's secret to run its online probe.")

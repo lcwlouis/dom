@@ -84,7 +84,7 @@ async def test_save_backs_up_config_and_applies_new_routes_without_restart(dashb
         initial = (await client.get(API)).json()
         assert set(initial["roles"]) == {"chat", "fallback", "media", "drafting", "search", "escalation", "embedding", "triage"}
         assert initial["roles"]["search"] == {"primary": None, "fallbacks": []}
-        assert {item["id"] for item in initial["search_providers"]} == {"searxng", "openrouter", "deepseek", "tavily"}
+        assert {item["id"] for item in initial["search_providers"]} == {"searxng", "openrouter", "deepseek", "tavily", "firecrawl"}
         assert initial["roles"]["fallback"]["primary"]["key_set"] is True
         assert initial["roles"]["chat"]["primary"]["kind"] == "local"
         assert initial["roles"]["fallback"]["primary"]["kind"] == "cloud"
@@ -1146,7 +1146,7 @@ async def test_a_subscription_agent_switch_saves_and_puts_the_agent_in_the_route
 
 REFUSED_AGENTS = [
     ("antigravity", "no way to turn its tools off yet"),
-    ("codex", "it loads your own MCP servers and plugins, which Dom can't turn off yet"),
+    ("codex", "it needs its own sign-in and a live check that its tools stay off first"),
 ]
 
 

@@ -28,6 +28,7 @@ import shlex
 import signal
 import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
@@ -54,8 +55,8 @@ SERVED_KINDS = {"escalation": ("escalation",), "chat": ("chat", "escalation")}
 # Each agent's own switches for its tools, which ACP leaves to the agent (v0.8.3 research, section 2). The agent runs
 # under the owner's HOME, so it would also load the owner's own MCP servers, plugins and claude.ai connectors: those
 # are switched off too. Checked live on 2026-11-27 (v0.8.6 W9): with `tools: []` alone Claude still offered the owner's
-# MCP tools; with all of the below it made no tool call at all. Codex is not enabled (`ACP_NO_TOOLS_OFF`): its settings
-# leave the owner's MCP servers and plugins on, and its session did not even open under them.
+# MCP tools; with all of the below it made no tool call at all. Codex is not enabled yet (`ACP_NO_TOOLS_OFF`): under its
+# dedicated `CODEX_HOME` it no longer loads the owner's MCP servers, but it still needs a sign-in and the live check.
 CODEX_CONFIG = {"features": {"shell_tool": False}, "web_search": "disabled"}
 TOOLS_OFF_ENV: dict[str, dict[str, str]] = {
     "codex": {"INITIAL_AGENT_MODE": "read-only", "CODEX_CONFIG": json.dumps(CODEX_CONFIG)},
@@ -65,6 +66,28 @@ TOOLS_OFF_META: dict[str, dict] = {  # sent as `_meta` on session/new; an adapte
     # no built-in tools, only the MCP servers given here (none), and none of the owner's settings files
     "claude": {"claudeCode": {"options": {"tools": [], "strictMcpConfig": True, "mcpServers": {}, "settingSources": []}}},
 }
+
+
+
+def codex_home(config: Config) -> Path:
+    """Codex's own `CODEX_HOME`, dedicated to Dom: the owner signs in to it once (`CODEX_HOME=<this> codex login
+    --device-auth`) and it holds nothing else of theirs. Codex reads its MCP servers, plugins and instructions from
+    `CODEX_HOME`, so under the owner's `~/.codex` it started all of them and never opened a session (v0.8.6 W9); under
+    this one it has none. A live check on 2026-11-29 (codex-acp 2.12.1): `session/new` answered in 2.4 s."""
+    return config.home / "acp" / "codex-home"
+
+
+def prepare_codex_home(config: Config) -> Path:
+    """The dedicated home, private to Dom's user and with an empty `config.toml` (rewritten every call, so nothing can
+    add a server to it). Written to a temp file and moved into place."""
+    home = codex_home(config)
+    home.mkdir(parents=True, mode=0o700, exist_ok=True)
+    home.chmod(0o700)
+    scratch = home / f".config.toml.{os.getpid()}"
+    scratch.write_text("")
+    os.replace(scratch, home / "config.toml")
+    return home
+
 
 PLAIN_TEXT_NOTICE = (
     "You are the language model of another program and answer in plain text only. Do not use any tool of your own: "
@@ -107,6 +130,8 @@ def launch(config: Config, name: AcpName) -> tuple[list[str], dict[str, str], st
         argv = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", agent.host, remote]
         return argv, env, box
     env.update(switches)
+    if name == "codex":
+        env["CODEX_HOME"] = str(prepare_codex_home(config))
     for variable in agent.auth_env:
         if value := config.secret(variable):
             env[variable] = value

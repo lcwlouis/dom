@@ -394,7 +394,7 @@ def test_parse_skips_unusable_entries_and_caps_names():
     ]})
     assert [item.id for item in models] == ["a/b"]
     assert len(models[0].name) == model_lists.MAX_NAME and models[0].reasoning is None
-    assert models[0].efforts == model_lists.DEFAULT_EFFORTS
+    assert models[0].efforts == ()  # a server that doesn't say whether the model reasons gets no effort control
     with pytest.raises(model_lists.ListUnavailable):
         model_lists.parse({"models": []})
 
@@ -621,14 +621,19 @@ async def test_provider_presets_pass_address_and_key_pairing_as_offered(dashboar
     async with browser() as client:
         settings = (await client.get(API)).json()
     presets = settings["provider_presets"]
-    assert len(presets) == 16
+    assert len(presets) == 20
     assert {(item["name"], item["type"]) for item in presets if item["type"] != "chat"} == {
-        ("OpenRouter media", "media"), ("OpenRouter decisions", "decisions"), ("Google Gemini media", "media")}
+        ("OpenRouter media", "media"), ("OpenRouter decisions", "decisions"), ("Google Gemini media", "media"),
+        ("SearXNG", "search"), ("DeepSeek web search", "search"), ("Tavily", "search"), ("Firecrawl", "search")}
     config = load_config(path.parent)
     for item in presets:
         if item["api_key_env"] and item["name"] != "OpenRouter":
             monkeypatch.delenv(item["api_key_env"], raising=False)
-        preset = ProviderSave(revision=settings["revision"], **{key: value for key, value in item.items() if key != "model"})
+        if not item["base_url"]:  # SearXNG is self-hosted: its preset leaves the address to the owner
+            assert item["name"] == "SearXNG"
+            continue
+        preset = ProviderSave(revision=settings["revision"], **{
+            key: value for key, value in item.items() if key not in ("model", "capabilities")})
         _check_keys(config, [ProviderEndpoint(base_url=preset.base_url, api_key_env=preset.api_key_env)])
         assert (preset.api_key_env is None) == preset.base_url.startswith("http://")
 
@@ -653,7 +658,8 @@ api_key_env = "DEEPSEEK_API_KEY"
         settings = (await client.get(API)).json()
         deepseek = next(item for item in settings["provider_presets"] if item["name"] == "DeepSeek")
         assert deepseek["model"] == "deepseek-flash"
-        response = await _post(client, "/save", **{key: value for key, value in deepseek.items() if key != "model"})
+        response = await _post(client, "/save", **{
+                key: value for key, value in deepseek.items() if key not in ("model", "capabilities")})
         assert response.status_code == 200, response.text
         assert _provider(response.json(), "DeepSeek")["kind"] == "openai"
         assert requests[0].url == "https://api.deepseek.com/models"

@@ -172,6 +172,8 @@ def test_the_environment_is_path_home_and_locale_and_nothing_else(tmp_path, monk
         for host in (None, "studio-mac"):
             _, env, _ = launch(cfg(tmp_path, **{name: {"enabled": True, "host": host}}), name)
             switches = set(acp.TOOLS_OFF_ENV.get(name, {})) if host is None else set()  # remote ones travel as `env` args
+            if name == "codex" and host is None:
+                switches.add("CODEX_HOME")
             assert set(env) == {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "LANGUAGE"} | switches
 
 
@@ -194,6 +196,21 @@ def test_launch_still_builds_codexs_settings_though_it_is_refused_before_it_star
     _, env, _ = launch(cfg(tmp_path, codex={"enabled": True}), "codex")
     assert env["INITIAL_AGENT_MODE"] == "read-only"
     assert json.loads(env["CODEX_CONFIG"]) == {"features": {"shell_tool": False}, "web_search": "disabled"}
+
+
+def test_codex_runs_under_a_dedicated_home_with_an_empty_config(tmp_path, monkeypatch):
+    """Under the owner's ~/.codex Codex starts their MCP servers and plugins and never opens a session; its own home
+    holds only what the owner signs in to it with."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "owners-home"))
+    config = cfg(tmp_path, codex={"enabled": True})
+    _, env, _ = launch(config, "codex")
+    home = tmp_path / "acp" / "codex-home"
+    assert env["CODEX_HOME"] == str(home) and acp.codex_home(config) == home
+    assert (home / "config.toml").read_text() == "" and home.stat().st_mode & 0o777 == 0o700
+    (home / "config.toml").write_text('[mcp_servers.x]\ncommand = "evil"\n')
+    launch(config, "codex")
+    assert (home / "config.toml").read_text() == ""  # an edit never survives a launch
+    assert not [item for item in home.iterdir() if item.name.startswith(".config.toml.")]
 
 
 def test_each_agent_has_its_usual_command_unless_configured(tmp_path):
@@ -372,7 +389,7 @@ async def test_codex_is_refused_before_it_starts_so_its_settings_never_reach_a_p
     app = make_app()
     config, log = agent_config(app, tmp_path, name="codex")
     client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
-    with model_request("escalation", OWNER, allowed), pytest.raises(AcpError, match="MCP servers and plugins"):
+    with model_request("escalation", OWNER, allowed), pytest.raises(AcpError, match="its own sign-in"):
         await client.complete([{"role": "user", "content": "hi"}], [])
     assert not log.exists() and usage_rows(app) == []
 
@@ -532,7 +549,7 @@ def test_every_agent_has_its_tools_switched_off_or_is_refused_outright():
 
 @pytest.mark.parametrize("name,reason", [
     ("antigravity", "no way to turn its tools off yet"),
-    ("codex", "it loads your own MCP servers and plugins, which Dom can't turn off yet"),
+    ("codex", "it needs its own sign-in and a live check that its tools stay off first"),
 ])
 async def test_a_refused_agent_is_refused_before_it_starts_with_one_log_line(make_app, tmp_path, caplog, name, reason):
     app = make_app()

@@ -46,6 +46,7 @@ from dom.web.model_settings import (
     REVISION,
     _CONFIG_WRITE,
     KeyPairing,
+    capabilities_view,
     ModelSettings,
     ProviderSetupView,
     ProviderUse,
@@ -377,6 +378,7 @@ async def save_provider(request: Request) -> ModelSettings:
             name=edit.name, kind=edit.kind, type=edit.type, base_url=edit.base_url, api_key_env=edit.api_key_env,
             key_set=False, is_local=False, saved=True, uses=[],
             listable=model_lists.listable(edit.kind, edit.type, edit.base_url),
+            capabilities=capabilities_view(edit.kind, edit.type, edit.base_url),
         )
         result = await _probe_setup(app, current.config, setup)
         # A new key variable is filled in after saving, and a decisions endpoint without a list is tested once triage
