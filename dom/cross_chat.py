@@ -10,10 +10,12 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import TYPE_CHECKING
 
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 
 from dom import guard
 from dom.actions import Actions, Bubble, VideoNote
+from dom.store.store import UNDO_GRACE
 from dom.telegram import executor
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
@@ -25,7 +27,9 @@ log = logging.getLogger(__name__)
 CARD_LIFETIME = timedelta(hours=2)
 MAX_TEXT = 1000
 MAX_REASON = 300
-AUTO_SEND_MAX_LEAK = 0.5  # a Jev leak score under this is "nothing private": the owner's /relay may skip its card
+AUTO_SEND_MAX_LEAK = 0.5  # a Jev leak score under this is "nothing private": a message may skip its card
+UNDO_BUTTON = "undo:cancel:{}"  # callback data of the Cancel button on a pending send's preview
+PREVIEW_OUTCOMES = {"sent": "✅ Sent", "awaiting_approval": "Waiting for your OK", "dropped": "Not sent"}
 RELAY_USAGE = "Say /relay <chat> <text>, for example /relay Book club lunch is at 2. Quote a chat title that is also the start of another."
 
 
@@ -63,6 +67,7 @@ class CrossChat:
         self._task: asyncio.Task | None = None
         self._stopping = False
         self._sending = False
+        self._next_due: datetime | None = None  # the soonest pending send's time, so the worker wakes for it
 
     def now(self) -> datetime:
         return self.dispatch.now().astimezone(timezone.utc)
@@ -111,9 +116,11 @@ class CrossChat:
 
     async def message_chat(
         self, source: int, chat: object, text: object, reason: object, *,
-        voice: bool = False, video_note: bool = False, scene: str = "",
+        voice: bool = False, video_note: bool = False, scene: str = "", undo: bool = False,
     ) -> str:
-        """File a message Dom drafted for another chat. It always waits for the owner's Approve."""
+        """File a message Dom drafted for another chat. It waits for the owner's Approve on a card, unless `undo` (a
+        draft made while answering the owner in his DM) and `cross_chat_auto_send` let it go out by itself after the
+        owner's undo window, which only a clean private-text check and leak score allow."""
         if source != self.app.owner_id:
             raise ValueError("Only the owner can publish messages to other chats.")
         if voice and video_note:
@@ -123,21 +130,31 @@ class CrossChat:
         if video_note and len(text) > 200:
             raise ValueError("Write a video note script of up to 200 characters.")
         target, title = await self._target(chat)
-        await self._file(
-            source, target, title, text, reason, scene=clean_scene, voice=voice, video_note=video_note, auto=False,
-        )
+        config = self.app.config
+        undo_seconds = config.cross_chat_undo_seconds if undo and config.cross_chat_auto_send else None
+        if await self._file(
+            source, target, title, text, reason, scene=clean_scene, voice=voice, video_note=video_note,
+            undo_seconds=undo_seconds,
+        ):
+            return (
+                f"Shown to the owner in his DM. It goes to {title} in {undo_seconds} s unless he cancels it, so don't "
+                "say it has been sent yet."
+            )
         return "Waiting for the owner's OK on a card; it goes out once approved."
 
     async def _file(
         self, source: int, target: int, title: str, text: str, reason: str, *,
-        scene: str = "", voice: bool = False, video_note: bool = False, auto: bool,
-    ) -> None:
-        """Run the private-text and leak checks and file the message. `auto` sends it without a card, so a missing or
-        raised leak score refuses it (a friend's DM is never scored, so it never qualifies)."""
+        scene: str = "", voice: bool = False, video_note: bool = False, relay: bool = False, undo_seconds: int | None = None,
+    ) -> bool:
+        """Run the private-text and leak checks and file the message. `relay` (the owner's own /relay) sends it at once
+        without a card and `undo_seconds` sends it by itself after that long unless the owner cancels; both need a
+        clean leak score (a missing or raised one refuses a relay and gives an undo draft its card instead). A friend's
+        DM is scored only for these. Answers whether it was filed to go out without a card."""
         check_texts = [text, scene] if scene else [text]
         await asyncio.to_thread(guard.check_local_private_text, self.app.config, self.app.home, check_texts)
         score = None
-        if target < 0 and self.dispatch.jev is not None:
+        auto = relay or undo_seconds is not None
+        if (target < 0 or auto) and self.dispatch.jev is not None:
             try:
                 with model_request("guard", source, partial(self.dispatch.model_allowed, source)):
                     await check_model_allowed()
@@ -148,7 +165,8 @@ class CrossChat:
                     score = await guard.leak_score(self.dispatch.jev, terms, checked, recent_chat=recent)
             except ModelCallSkipped:
                 pass
-        if auto and (score is None or score >= AUTO_SEND_MAX_LEAK):
+        cleared = score is not None and score < AUTO_SEND_MAX_LEAK
+        if relay and not cleared:
             raise ValueError("The leak check did not clear it, so it was not sent. Ask Dom to draft it for a card instead.")
         at = self.now()
         body = {
@@ -161,14 +179,18 @@ class CrossChat:
             body["video_note"] = True
             if scene:
                 body["scene"] = scene
-        await self.store.create_cross_chat_card(body, at.isoformat(), self.day_start(at), auto_approved=auto)
+        undo = undo_seconds if cleared else None
+        await self.store.create_cross_chat_card(
+            body, at.isoformat(), self.day_start(at), auto_approved=relay or undo is not None, undo_seconds=undo,
+        )
         self._wake.set()
+        return undo is not None
 
     async def relay(self, source: int, args: str) -> str:
         """The owner's `/relay <chat> <text>`: his typed text, verbatim, to an approved group named by its exact title,
         without a card (the caller has checked it is his own plain typed message). Returns the reply for him."""
         if not self.app.config.cross_chat_auto_send:
-            return 'Turn on "Send what you ask for in groups without a card" in Settings first; until then Dom sends only with your Approve.'
+            return 'Turn on "Send messages to other chats without a card" in Settings first; until then Dom sends only with your Approve.'
         args = args.strip()
         groups = [
             (int(row["chat_id"]), row["title"] or row["peer_name"] or str(row["chat_id"]))
@@ -194,7 +216,7 @@ class CrossChat:
         (target, title), = matches
         try:
             text, reason = validate_text(rest, "The owner's own /relay")
-            await self._file(source, target, title, text, reason, auto=True)
+            await self._file(source, target, title, text, reason, relay=True)
         except ValueError as error:
             return f"Not sent: {error}"
         return f'Queued for "{title}". The history says Sent once it has gone out.'
@@ -227,9 +249,13 @@ class CrossChat:
             await self.reconcile()
             while not self._stopping:
                 self._wake.clear()
+                self._next_due = None
                 if not await self.process_one():
+                    wait = 60.0
+                    if self._next_due is not None:
+                        wait = min(wait, max(0.05, (self._next_due - self.now()).total_seconds() + 0.05))
                     try:
-                        await asyncio.wait_for(self._wake.wait(), timeout=60)
+                        await asyncio.wait_for(self._wake.wait(), timeout=wait)
                     except TimeoutError:
                         pass
         except Exception:
@@ -263,16 +289,27 @@ class CrossChat:
                 await self.store.change_cross_chat(
                     row["id"], "sending", "dropped", self.now().isoformat(), reason="may not have been sent",
                 )
+            elif row["status"] == "queued" and row["send_after"] is not None:
+                # The owner's Cancel could not reach a Dom that was down: a send that fell due meanwhile asks him instead.
+                if datetime.fromisoformat(row["send_after"]) <= self.now():
+                    await self.store.demote_cross_chat_send(row["id"], self.now().isoformat(), "Dom was not running at the time")
             else:
                 await self._settle(row)
 
     async def process_one(self) -> bool:
+        await self.settle_previews()
         rows = await self.store.cross_chat_items(work=True)
         for row in rows:
             if await self._settle(row):
                 return True
         for row in rows:
             if row["status"] == "queued":
+                if row["send_after"] is not None:
+                    step = await self._undo_step(row)
+                    if step is None:
+                        return True  # it changed: look again
+                    if not step:
+                        continue
                 if await self._deliver(row):
                     await self.app.proposals.settle_cards()
                 return True
@@ -282,6 +319,87 @@ class CrossChat:
                     await self._send_card(row["id"])
                     return True
         return False
+
+    async def _undo_step(self, row: dict) -> bool | None:
+        """Move one pending send along: show the owner its preview, hold it until its time, turn it into a card if it
+        cannot go out safely by itself. True when it is due and may be delivered now, False while it waits, None when
+        it changed and the worker should look again."""
+        at, due = self.now(), datetime.fromisoformat(row["send_after"])
+        late = at - due > UNDO_GRACE
+        if row["card_claimed_at"] is None:
+            if late or self.app.owner_id is None:
+                await self.store.demote_cross_chat_send(row["id"], at.isoformat(), "the owner was not shown it in time")
+            else:
+                await self._send_preview(row, due)
+            return None
+        if row["preview_msg_id"] is None:  # the preview was tried and never arrived: the owner could not cancel it
+            await self.store.demote_cross_chat_send(row["id"], at.isoformat(), "the owner could not be shown it")
+            return None
+        if at < due:
+            self._next_due = due if self._next_due is None else min(self._next_due, due)
+            return False
+        if late:
+            await self.store.demote_cross_chat_send(row["id"], at.isoformat(), "it was overdue")
+            return None
+        return True
+
+    async def _send_preview(self, row: dict, due: datetime) -> None:
+        """Show the owner, in his DM, what is about to go where, with a Cancel button."""
+        if await self.store.claim_cross_chat_preview(row["id"], self.now().isoformat()) is None:
+            return
+        body = json.loads(row["proposal_body_json"])
+        seconds = max(1, round((due - self.now()).total_seconds()))
+        what = "a video note script" if body.get("video_note") else "a voice note script" if body.get("voice") else "this"
+        text = f'Sending {what} to "{body["target_title"]}" in {seconds} s:\n\n{row["text"]}'
+        markup = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Cancel", callback_data=UNDO_BUTTON.format(row["id"])),
+        ]])
+        message_id = None
+        async with self.dispatch.chat_slot(self.app.owner_id):
+            if self._stopping:
+                return
+            self._sending = True
+            try:
+                sent = await executor.send_text(
+                    self.app.bot, self.app.owner_id, text, sleep=self.app.sleep, budget=executor.FloodBudget(),
+                    literal=True, reply_markup=markup, link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
+                message_id = getattr(sent, "message_id", None)
+            except Exception:
+                log.exception("could not show the owner pending send %s", row["id"])
+            finally:
+                self._sending = False
+        await self.store.set_cross_chat_preview(row["id"], message_id if isinstance(message_id, int) else None)
+
+    async def settle_previews(self) -> None:
+        """Turn the Cancel button of every preview whose send is over into its outcome, so none is tapped too late."""
+        for row in await self.store.finished_cross_chat_previews():
+            label = "Cancelled" if row["drop_reason"] == "cancelled" else PREVIEW_OUTCOMES.get(row["status"], "Handled")
+            markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, callback_data="noop")]])
+            try:
+                await executor.retry_telegram(
+                    lambda mid=row["preview_msg_id"]: self.app.bot.edit_message_reply_markup(
+                        chat_id=self.app.owner_id, message_id=mid, reply_markup=markup,
+                    ),
+                    sleep=self.app.sleep,
+                )
+            except TelegramAPIError:  # too old, deleted, or already showing it
+                log.info("could not settle the preview of cross-chat send %s", row["id"])
+            await self.store.set_cross_chat_preview(row["id"], None)
+
+    async def cancel_send(self, item_id: int) -> str:
+        """The owner's Cancel on a pending send (Telegram or dashboard). Answers in words, truthfully: a send that has
+        gone out or is going out says so."""
+        outcome = await self.store.cancel_cross_chat_send(item_id, self.now().isoformat())
+        if outcome == "cancelled":
+            await self.settle_previews()
+        return {
+            "cancelled": "Cancelled. Nothing was sent.",
+            "cancelled before": "Already cancelled.",
+            "sent": "Too late: it was already sent.",
+            "sending": "Too late: it is going out now.",
+            "card": "It was not sent by itself; it waits for your OK on a card.",
+        }.get(outcome, "Already handled.")
 
     async def _send_card(self, item_id: int) -> None:
         async with self.dispatch.chat_slot(self.app.owner_id):

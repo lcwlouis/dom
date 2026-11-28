@@ -7,7 +7,7 @@ import json
 import logging
 from collections import defaultdict
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from statistics import median
@@ -22,6 +22,7 @@ from dom.agent import unfence
 from dom.home import WORLD, MAX_SOUL, MAX_SOUL_EDIT, content_version, limit_for
 from dom.proposals import soul_edit_problem, world_edit_problem
 from dom.skills import skill_diff
+from dom.store.store import AUTO_SENT_SOURCE, UNDO_SENT_SOURCE
 from dom.telegram import gate, owner
 from dom.usage import check_model_allowed, model_request
 
@@ -171,7 +172,10 @@ def _proposal_label(kind: str, source: str) -> str:
     if kind == "memory_edit":
         return "Memory edit"
     if kind == "cross_chat":
-        return "Message to another chat"
+        return {
+            UNDO_SENT_SOURCE: "Message to another chat, sent by itself with an undo",
+            AUTO_SENT_SOURCE: "Message to another chat, your /relay",
+        }.get(source, "Message to another chat")
     if kind == "skill":
         return "Skill proposed after a desktop task" if source == "desktop" else "Skill proposal"
     if kind == "lan_address":
@@ -223,7 +227,17 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
                 ) if part),
                 "first": gate.first_line(chat.get("first_text")),
             })
-    count = len(pending_chats) + sum(len(card["facts"]) if "facts" in card else 1 for card in cards)
+    sending = []
+    if (not kind or kind == "cross_chat") and source in ("", UNDO_SENT_SOURCE):
+        now = app.dispatch.now().astimezone(timezone.utc)
+        for item in await app.store.pending_cross_chat_sends():
+            body = json.loads(item["proposal_body_json"])
+            sending.append({
+                "id": item["id"], "proposal_id": item["proposal_id"], "title": body["target_title"], "text": item["text"],
+                "reason": item["reason"], "kind": "video note" if body.get("video_note") else "voice note" if body.get("voice") else "message",
+                "seconds_left": max(0, int((datetime.fromisoformat(item["send_after"]) - now).total_seconds())),
+            })
+    count = len(pending_chats) + len(sending) + sum(len(card["facts"]) if "facts" in card else 1 for card in cards)
     settled_rows = await app.proposals.settled(include=linked)  # a link may name an older settled one
     settled = [
         _proposal_body(raw) | {"label": _proposal_label(raw["kind"], raw["source"])}
@@ -231,7 +245,7 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
         if (not kind or raw["kind"] == kind) and (not source or raw["source"] == source)
     ]
     return {
-        "cards": cards, "pending_chats": pending_chats, "settled": settled, "count": count,
+        "cards": cards, "pending_chats": pending_chats, "sending": sending, "settled": settled, "count": count,
         "kind": kind, "source": source, "sources": sorted({row["source"] for row in (*rows, *settled_rows)}),
     }
 

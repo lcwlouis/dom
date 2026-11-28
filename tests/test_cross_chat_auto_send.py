@@ -1,4 +1,4 @@
-"""`cross_chat_auto_send`: only the owner's own `/relay <chat> <text>` skips its approval card, and only when every check is clean."""
+"""`cross_chat_auto_send` and the owner's own `/relay <chat> <text>`: it goes out verbatim without a card, and only when every check is clean. Dom's drafts are in test_cross_chat_undo.py."""
 
 import httpx
 import pytest
@@ -35,7 +35,7 @@ GROUP2 = -1002
 
 
 def enable(app):
-    app.config = app.config.model_copy(update={"cross_chat_auto_send": True})
+    app.config = app.config.model_copy(update={"cross_chat_auto_send": True})  # the default; stated for the reader
 
 
 async def relay(app, text="/relay Book club lunch at 2, see you there", msg_id=10, **kwargs):
@@ -84,8 +84,9 @@ async def test_the_command_may_name_the_bot(make_app, client):
     assert [m[2] for m in app.bot.of("send", GROUP)] == ["hi"]
 
 
-async def test_the_setting_is_off_by_default(make_app, client):
+async def test_a_relay_is_refused_while_the_switch_is_off(make_app, client):
     app = make_app()
+    app.config = app.config.model_copy(update={"cross_chat_auto_send": False})
     await approve_chat(app, GROUP, "Book club")
     use_jev(app, client, 0.0)
     [reply] = await relay(app)
@@ -100,7 +101,7 @@ async def test_a_title_mention_in_a_message_to_dom_never_sends(make_app, client)
     assert await app.store.cross_chat_items() == []
 
 
-async def test_dom_drafting_through_message_chat_always_gets_a_card(make_app, client):
+async def test_a_draft_outside_an_owner_dm_reply_gets_a_card(make_app, client):
     app = await ready(make_app, client, 0.0)
     assert (await draft(app)).startswith("Waiting for the owner's OK")
     assert len(await app.proposals.pending()) == 1
@@ -202,13 +203,14 @@ async def test_the_daily_limit_still_applies(make_app, client):
     assert "daily limit" in (await relay(app, "/relay Book club one too many", msg_id=40))[-1]
 
 
-async def test_the_owner_turns_it_on_from_what_dom_may_do(make_app, browser):
+async def test_the_owner_turns_it_off_from_what_dom_may_do(make_app, browser):
     app = make_app()
     (app.home.root / "config.toml").write_text('owner_id = 111\n[models.chat]\nbase_url = "https://llm.test/v1"\nmodel = "m"\n')
     async with browser(app) as client:
         permissions = (await client.get("/api/permissions")).json()
-        assert {item["id"]: item["enabled"] for item in permissions["items"]}["cross_chat_auto_send"] is False
-        on = await client.post("/api/permissions", headers=POST_HEADERS, json={
-            "revision": permissions["revision"], "id": "cross_chat_auto_send", "enabled": True,
+        assert {item["id"]: item["enabled"] for item in permissions["items"]}["cross_chat_auto_send"] is True
+        off = await client.post("/api/permissions", headers=POST_HEADERS, json={
+            "revision": permissions["revision"], "id": "cross_chat_auto_send", "enabled": False,
         })
-        assert on.status_code == 200 and app.config.cross_chat_auto_send is True
+        assert off.status_code == 200 and app.config.cross_chat_auto_send is False
+        assert "cross_chat_auto_send = false" in (app.home.root / "config.toml").read_text()  # an explicit value is kept

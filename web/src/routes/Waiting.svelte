@@ -29,6 +29,7 @@
   import ApproveResults from "$lib/components/waiting/ApproveResults.svelte";
   import EditGroup from "$lib/components/waiting/EditGroup.svelte";
   import ImportReview from "$lib/components/waiting/ImportReview.svelte";
+  import PendingSend from "$lib/components/waiting/PendingSend.svelte";
   import ReviewItem from "$lib/components/waiting/ReviewItem.svelte";
   import { approveAllMessage, approveInBatches, groupByNote, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
   import Confirm from "$lib/components/work/Confirm.svelte";
@@ -136,6 +137,11 @@
   function dismissResults() {
     results = null;
     pending = {};
+  }
+
+  async function cancelSend(id: number) {
+    await page.write("/api/waiting/cancel-send", { id, ...filter() });
+    shell.refresh();
   }
 
   async function decideDesktopPermission(id: number, decision: "once" | "always" | "session" | "reject") {
@@ -250,11 +256,28 @@
       </div>
     {/if}
 
-    {#if data.cards.length === 0 && data.chats.length === 0 && urgent === 0}
+    {#if data.cards.length === 0 && data.chats.length === 0 && data.sending.length === 0 && urgent === 0}
       <StatusNote title="Nothing is waiting for you" detail="Proposals and approvals land here." />
       {#if results}<div class="mt-4"><ApproveResults outcomes={results} ondismiss={dismissResults} /></div>{/if}
     {:else}
       <p class="mb-6 text-sm text-muted-foreground" role="status">{data.count} {data.count === 1 ? "thing is" : "things are"} waiting.</p>
+
+      {#if data.sending.length}
+        <section aria-labelledby="waiting-sending" class="mb-8">
+          {#snippet sendingInfo()}
+            <InfoGlyph label="About sending soon">
+              Dom drafted these while talking with you. Each goes out by itself when its time is up, unless you cancel it
+              here or with the button in your DM.
+            </InfoGlyph>
+          {/snippet}
+          {@render heading("waiting-sending", "Sending soon", data.sending.length, data.sending.length === 1 ? "message" : "messages", sendingInfo)}
+          <ul class="grid gap-4" aria-labelledby="waiting-sending">
+            {#each data.sending as item (item.id)}
+              <li><PendingSend {item} busy={page.busy} oncancel={cancelSend} ondue={reload} /></li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
 
       {#if urgent}
         <section aria-labelledby="waiting-urgent" class="mb-8">

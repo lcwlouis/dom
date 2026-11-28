@@ -5,7 +5,7 @@ import { PREVIEW_PORT as PORT } from "./preview";
 /** tests/web_preview.py's NOW: the fictional Dom's clock, which the browser's is pinned to. */
 const PREVIEW_NOW = new Date("2026-11-22T20:30:00Z");
 const viewports = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;
-const pages: { name: string; path: string; heading: string; tab?: string; click?: string; fill?: [string, string]; link?: string; menu?: boolean; phoneOnly?: boolean; desktopOnly?: boolean; folded?: boolean; soul?: string; region?: string; strip?: string; peek?: boolean; long?: boolean; all?: boolean; full?: boolean }[] = [
+const pages: { name: string; path: string; heading: string; tab?: string; click?: string; fill?: [string, string]; link?: string; menu?: boolean; phoneOnly?: boolean; desktopOnly?: boolean; folded?: boolean; soul?: string; region?: string; sending?: boolean; strip?: string; peek?: boolean; long?: boolean; all?: boolean; full?: boolean }[] = [
   // The shell on a page that shows where the utility pages live (Work's tabs) and Waiting for you at the sidebar's foot.
   { name: "shell", path: "/app/work/reminders", heading: "Reminders" },
   { name: "home", path: "/app", heading: "Good evening." },
@@ -86,6 +86,8 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "talk", path: "/app/talk", heading: "Dom" },
   { name: "talk-trace", path: "/app/talk?trace=1&turn=900", heading: "Dom" },
   { name: "waiting", path: "/app/waiting", heading: "Waiting for you" },
+  // A message Dom drafted that waits out its undo window, above the rest (the answer is added to the preview's).
+  { name: "waiting-sending", path: "/app/waiting", heading: "Waiting for you", sending: true },
   // The phone's menu, open over a page: every destination with its tabs, and what waits for the owner.
   { name: "menu", path: "/app/work/briefs", heading: "Briefs", menu: true, phoneOnly: true },
   // A chat's recent messages, and the soul request on its own screen.
@@ -156,10 +158,58 @@ async function cannedSoulReply(page: Page) {
   });
 }
 
+/** The preview's Waiting list with one message that goes out by itself in 30 s, and the sidebar's count to match. The
+ * cancel answers with the list as it was; `cancelled` records what was asked. */
+const SEND = {
+  id: 7, proposal_id: 41, title: "Weekend crew", text: "Lunch on Saturday is at 2, see you at the harbour.",
+  reason: "You asked Dom to tell the crew.", kind: "message", seconds_left: 30,
+};
+async function pendingSend(page: Page, cancelled: number[] = []) {
+  let gone = false;
+  await page.route(/\/api\/waiting(\/cancel-send|\?.*)?$/, async (route) => {
+    const request = route.request();
+    const post = request.method() === "POST";
+    if (post && !request.url().endsWith("/cancel-send")) return route.fallback();
+    const base = await (await page.request.get("/api/waiting")).json();
+    if (post) {
+      cancelled.push(request.postDataJSON().id);
+      gone = true;
+    }
+    const sending = gone ? [] : [SEND];
+    const answer = { ...base, sending, count: base.count + sending.length };
+    await route.fulfill({ json: post ? { ...answer, ok: true, message: "Cancelled. Nothing was sent." } : answer });
+  });
+  await page.route("**/api/shell", async (route) => {
+    try {
+      const shell = await (await route.fetch()).json();
+      await route.fulfill({ json: { ...shell, waiting: shell.waiting + (gone ? 0 : 1) } });
+    } catch {
+      // the page was closed while the answer was on its way
+    }
+  });
+}
+
 for (const scheme of ["dark", "light"] as const) {
   for (const [device, viewport] of Object.entries(viewports)) {
     test.describe(`${device} ${scheme}`, () => {
       test.use({ viewport, colorScheme: scheme });
+
+      test("waiting: a message waiting out its undo window can be cancelled", async ({ page }) => {
+        const problems = await watch(page);
+        const cancelled: number[] = [];
+        await page.clock.setFixedTime(PREVIEW_NOW);
+        await pendingSend(page, cancelled);
+        await page.goto("/app/waiting");
+        const card = page.getByRole("group", { name: /To Weekend crew/ });
+        await expect(card.getByText("Lunch on Saturday is at 2, see you at the harbour.")).toBeVisible();
+        await expect(card.getByRole("timer")).toContainText("Goes out by itself in 30 s");
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+        await card.getByRole("button", { name: "Cancel send" }).click();
+        await expect(page.getByRole("status").filter({ hasText: "Cancelled. Nothing was sent." })).toBeVisible();
+        await expect(card).toBeHidden();
+        expect(cancelled).toEqual([SEND.id]);
+        expect(problems).toEqual([]);
+      });
 
       test("provider preset picker fills editable cloud and local fields", async ({ page }) => {
         const problems = await watch(page);
@@ -212,7 +262,7 @@ for (const scheme of ["dark", "light"] as const) {
         expect(problems).toEqual([]);
       });
 
-      for (const { name, path, heading, tab, click, fill, link, menu, phoneOnly, desktopOnly, folded, soul, region, strip, peek, long, all, full } of pages) {
+      for (const { name, path, heading, tab, click, fill, link, menu, phoneOnly, desktopOnly, folded, soul, region, sending, strip, peek, long, all, full } of pages) {
         if (phoneOnly && device !== "phone") continue;
         if (desktopOnly && device !== "desktop") continue;
         test(name, async ({ page }) => {
@@ -221,6 +271,7 @@ for (const scheme of ["dark", "light"] as const) {
           // The preview's clock (tests/web_preview.py NOW): relative times and date groups hold in every baseline.
           await page.clock.setFixedTime(PREVIEW_NOW);
           if (soul) await cannedSoulReply(page);
+          if (sending) await pendingSend(page);
           const response = await page.goto(path);
           expect(response?.headers()["content-security-policy"]).toContain("default-src 'self'");
           await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();

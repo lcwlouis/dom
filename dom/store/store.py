@@ -40,7 +40,10 @@ log = logging.getLogger("dom.store")
 T = TypeVar("T")
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
-AUTO_SENT_SOURCE = "message_chat_auto"  # a proposal source: a message to another chat that went out without a card
+AUTO_SENT_SOURCE = "message_chat_auto"  # a proposal source: the owner's own /relay, sent without a card
+UNDO_SENT_SOURCE = "message_chat_undo"  # a proposal source: a message Dom drafted in the owner's DM, sent after an undo window
+UNDO_GRACE = timedelta(seconds=30)  # a pending send overdue by more than this is never sent: the owner could not cancel it
+MAX_PENDING_SENDS = 3
 # (target PRAGMA user_version, file). 0001-0003 are the V2 migrations, unchanged so existing
 # databases keep working; each file sets its own version.
 MIGRATIONS: list[tuple[int, str]] = [
@@ -84,6 +87,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (40, "0039_bookings.sql"),
     (41, "0040_guest_desktop.sql"),
     (42, "0041_guest_artifact_token.sql"),
+    (44, "0043_cross_chat_undo.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -3099,10 +3103,13 @@ class Store:
             (day_start, day_start),
         ).fetchone()[0]
 
-    async def create_cross_chat_card(self, body: dict, at: str, day_start: str, *, auto_approved: bool = False) -> None:
+    async def create_cross_chat_card(
+        self, body: dict, at: str, day_start: str, *, auto_approved: bool = False, undo_seconds: int | None = None,
+    ) -> None:
         """File a message for another chat with the owner. `auto_approved` files it already approved and queued, with
         its own source so the Waiting page shows it went out without a card (the owner asked, and the checks were clean).
-        The history says "Queued": only the delivery worker's `sent` transition says it reached the chat."""
+        `undo_seconds` holds that queued send back for the owner's window to cancel it. The history says "Queued":
+        only the delivery worker's `sent` transition says it reached the chat."""
         def create() -> None:
             source, target = body["source_chat_id"], body["target_chat_id"]
             with self._tx() as conn:
@@ -3116,30 +3123,143 @@ class Store:
                 ).fetchone()[0]
                 if pending >= 3:
                     raise ValueError("There are already three messages waiting for the owner's OK.")
+                if undo_seconds is not None and conn.execute(
+                    "SELECT COUNT(*) FROM cross_chat WHERE status = 'queued' AND send_after IS NOT NULL",
+                ).fetchone()[0] >= MAX_PENDING_SENDS:
+                    raise ValueError("There are already three messages about to go out. Wait for them or let the owner cancel one.")
                 if self._cross_chat_send_count(day_start) >= 10:
                     raise ValueError("The daily limit for messages to other chats has been reached.")
                 status = "queued" if auto_approved else "awaiting_approval"
+                send_after = (datetime.fromisoformat(at) + timedelta(seconds=undo_seconds)).isoformat() if undo_seconds is not None else None
                 body["item_id"] = conn.execute(
                     "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, status, "
-                    "created_at, updated_at, status_history) VALUES ('message', ?, ?, ?, ?, ?, ?, ?, "
+                    "created_at, updated_at, send_after, status_history) VALUES ('message', ?, ?, ?, ?, ?, ?, ?, ?, "
                     "json_array(json_object('status', ?, 'at', ?))) RETURNING id",
-                    (source, target, body["text"], body["reason"], status, at, at, status, at),
+                    (source, target, body["text"], body["reason"], status, at, at, send_after, status, at),
                 ).fetchone()[0]
                 kind_label = "video note" if body.get("video_note") else "voice note" if body.get("voice") else "message"
                 title = f'Send a {kind_label} to "{body["target_title"]}"'
+                proposal_source = UNDO_SENT_SOURCE if undo_seconds is not None else AUTO_SENT_SOURCE if auto_approved else "message_chat"
                 proposal_id = conn.execute(
                     "INSERT INTO proposals (kind, title, body_json, source, created_at, status, decided_at) "
                     "VALUES ('cross_chat', ?, ?, ?, ?, ?, ?) RETURNING id",
-                    (title, json.dumps(body), AUTO_SENT_SOURCE if auto_approved else "message_chat", at,
+                    (title, json.dumps(body), proposal_source, at,
                      "approved" if auto_approved else "pending", at if auto_approved else None),
                 ).fetchone()[0]
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
                 # Auto-approved only means queued: the worker's own `sent` transition says when it was delivered.
-                event = f"Queued #{proposal_id} without a card: {title}" if auto_approved else f"Proposed #{proposal_id}: {title}"
+                if undo_seconds is not None:
+                    event = f"Queued #{proposal_id} to send in {undo_seconds} s unless you cancel it: {title}"
+                elif auto_approved:
+                    event = f"Queued #{proposal_id} without a card: {title}"
+                else:
+                    event = f"Proposed #{proposal_id}: {title}"
                 self._insert_owner_event(conn, event, at)
             self._append_owner_event_transcript(event, at)
 
         await self._run(create)
+
+    async def pending_cross_chat_sends(self) -> list[dict[str, Any]]:
+        """Messages waiting out their undo window, soonest first."""
+        def select() -> list[dict[str, Any]]:
+            return [dict(row) for row in self._conn.execute(
+                "SELECT c.*, p.body_json AS proposal_body_json FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id "
+                "WHERE c.status = 'queued' AND c.send_after IS NOT NULL ORDER BY c.send_after, c.id",
+            )]
+
+        return await self._run(select)
+
+    async def cancel_cross_chat_send(self, item_id: int, at: str) -> str:
+        """Cancel a send still inside its undo window. Answers what became of it: `cancelled`, or why it was not
+        (`cancelled before`, `sent`, `sending`, `card`, `unknown`). The status change is the one atomic step, so a
+        cancel and the worker's delivery claim cannot both win."""
+        def cancel() -> str:
+            event = None
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT c.*, (SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
+                    "FROM cross_chat c WHERE c.id = ?", (item_id,),
+                ).fetchone()
+                if row is None or row["kind"] != "message":
+                    return "unknown"
+                if row["status"] != "queued" or row["send_after"] is None:
+                    if row["status"] == "dropped":
+                        return "cancelled before" if row["drop_reason"] == "cancelled" else "unknown"
+                    return {"sent": "sent", "sending": "sending", "awaiting_approval": "card"}.get(
+                        row["status"], "sending" if row["status"] == "queued" else "unknown",
+                    )
+                conn.execute(
+                    "UPDATE cross_chat SET status = 'dropped', drop_reason = 'cancelled', updated_at = ?, "
+                    "status_history = json_insert(status_history, '$[#]', json_object('status', 'dropped', 'at', ?)) WHERE id = ?",
+                    (at, at, item_id),
+                )
+                conn.execute(
+                    "UPDATE proposals SET status = 'rejected', decided_at = ? WHERE id = ? AND status = 'approved'",
+                    (at, row["proposal_id"]),
+                )
+                title = row["target_title"] or str(row["target_chat_id"])
+                event = f'Cancelled the send to "{title}": {" ".join(row["text"].split())[:80]}'
+                self._insert_owner_event(conn, event, at)
+            self._append_owner_event_transcript(event, at)
+            return "cancelled"
+
+        return await self._run(cancel)
+
+    async def demote_cross_chat_send(self, item_id: int, at: str, why: str) -> bool:
+        """Turn a pending send that must not go out by itself into the usual approval card."""
+        def demote() -> bool:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT c.*, p.body_json AS proposal_body_json FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id "
+                    "WHERE c.id = ? AND c.status = 'queued' AND c.send_after IS NOT NULL", (item_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                conn.execute(
+                    "UPDATE cross_chat SET status = 'awaiting_approval', send_after = NULL, card_claimed_at = NULL, "
+                    "updated_at = ?, status_history = json_insert(status_history, '$[#]', json_object('status', "
+                    "'awaiting_approval', 'at', ?)) WHERE id = ?", (at, at, item_id),
+                )
+                conn.execute(
+                    "UPDATE proposals SET status = 'pending', decided_at = NULL, source = 'message_chat', created_at = ? WHERE id = ?",
+                    (at, row["proposal_id"]),
+                )
+                title = json.loads(row["proposal_body_json"]).get("target_title") or str(row["target_chat_id"])
+                event = f'The send to "{title}" was not sent by itself ({why}), so it waits for your OK as #{row["proposal_id"]}'
+                self._insert_owner_event(conn, event, at)
+            self._append_owner_event_transcript(event, at)
+            return True
+
+        return await self._run(demote)
+
+    async def claim_cross_chat_preview(self, item_id: int, at: str) -> dict[str, Any] | None:
+        """Take the one chance to show the owner a pending send's preview; None when it was taken or the send is over."""
+        def claim() -> dict[str, Any] | None:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT c.*, p.body_json AS proposal_body_json FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id "
+                    "WHERE c.id = ? AND c.status = 'queued' AND c.send_after IS NOT NULL AND c.card_claimed_at IS NULL",
+                    (item_id,),
+                ).fetchone()
+                if row is None:
+                    return None
+                conn.execute("UPDATE cross_chat SET card_claimed_at = ? WHERE id = ?", (at, item_id))
+                return dict(row)
+
+        return await self._run(claim)
+
+    async def set_cross_chat_preview(self, item_id: int, message_id: int | None) -> None:
+        await self._run(self._conn.execute, "UPDATE cross_chat SET preview_msg_id = ? WHERE id = ?", (message_id, item_id))
+
+    async def finished_cross_chat_previews(self) -> list[dict[str, Any]]:
+        """Previews whose send is no longer pending, so their Cancel button must become the outcome."""
+        def select() -> list[dict[str, Any]]:
+            return [dict(row) for row in self._conn.execute(
+                "SELECT id, preview_msg_id, status, drop_reason FROM cross_chat WHERE preview_msg_id IS NOT NULL "
+                "AND status IN ('sent', 'dropped', 'awaiting_approval')",
+            )]
+
+        return await self._run(select)
 
     async def cross_chat_items(self, *, work: bool = False) -> list[dict[str, Any]]:
         def select() -> list[dict[str, Any]]:
@@ -3184,6 +3304,8 @@ class Store:
                 ).fetchone()
                 if row is None or (target is not None and target != row["target_chat_id"]):
                     return False
+                if after == "sending" and row["send_after"] is not None and datetime.fromisoformat(at) < datetime.fromisoformat(row["send_after"]):
+                    return False  # still inside the owner's undo window
                 status, why = after, reason
                 if status == "sending":
                     if not self._is_chat_approved(str(row["target_chat_id"])):
@@ -3214,8 +3336,9 @@ class Store:
                     "UPDATE cross_chat SET status = ?, updated_at = ?, drop_reason = ?, sent_msg_id = ?, "
                     "queued_at = CASE WHEN ? = 'queued' THEN COALESCE(queued_at, ?) ELSE queued_at END, "
                     "sending_at = CASE WHEN ? = 'sending' THEN ? ELSE sending_at END, "
+                    "send_after = CASE WHEN ? = 'queued' THEN NULL ELSE send_after END, "
                     "status_history = json_insert(status_history, '$[#]', json_object('status', ?, 'at', ?)) WHERE id = ?",
-                    (status, at, why, sent_msg_id, status, at, status, at, status, at, item_id),
+                    (status, at, why, sent_msg_id, status, at, status, at, status, status, at, item_id),
                 )
                 if event and self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
