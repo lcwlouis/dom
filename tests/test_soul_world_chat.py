@@ -48,7 +48,7 @@ async def test_the_conversation_reads_both_files_and_files_a_world_edit(make_app
     assert "core owner 2026-11-01" in system  # the model sees which lines are pinned
     assert "chess" not in system  # a line one chat owns stays out
     assert data["proposal"]["file"] == "WORLD.md"
-    assert data["proposal"]["diff"] == ["- Thursday evening: usually gym", "+ Thursday evening: usually swimming"]
+    assert data["proposal"]["diff"] == ["-Thursday evening: usually gym", "+Thursday evening: usually swimming"]
     (edit,) = data["edits"]
     assert edit["label"] == "World edit, asked for in the dashboard" and edit["diff"] == data["proposal"]["diff"]
     assert app.home.read(WORLD) == SHEET  # nothing written before the owner approves
@@ -97,8 +97,8 @@ async def test_a_world_line_is_added_and_removed(make_app, browser):
     async with browser(app) as client:
         added = (await client.post("/api/memory/soul", headers=JSON, json=said("Kopi on Sundays"))).json()["proposal"]
         removed = (await client.post("/api/memory/soul", headers=JSON, json=said("You quit"))).json()["proposal"]
-        assert added["diff"] == ["+ Sunday morning: kopi at the market"]
-        assert removed["diff"] == ["- - Works at a small design studio\n"]
+        assert added["diff"] == ["+Sunday morning: kopi at the market"]
+        assert removed["diff"] == ["-- Works at a small design studio\n"]
         for proposal in (added, removed):
             await client.post("/api/memory/proposal", headers=JSON, json={"id": proposal["id"], "decision": "approve"})
     sheet = app.home.read(WORLD)
@@ -148,8 +148,8 @@ async def test_world_edit_checks_and_writes_directly(make_app):
         apply_world_edit(home, "Lives near the old market", "Lives by the sea")
     with pytest.raises(ValueError):
         await app.proposals.create("soul_edit", "x", {"file": "private/USER.md", "old": "a", "new": "b"}, "dashboard", notify=False)
-    assert soul_edit_lines({"file": WORLD, "old": "", "new": "A"}) == ["+ A"]
-    assert soul_edit_lines({"old": "A", "new": ""}) == ["- A", "+ "]  # SOUL.md's card is as it was
+    assert soul_edit_lines({"file": WORLD, "old": "", "new": "A"}) == ["+A"]
+    assert soul_edit_lines({"old": "A", "new": ""}) == ["-A", "+"]  # SOUL.md's card is as it was
     assert issubclass(Refused, ValueError)
 
 

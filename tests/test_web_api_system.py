@@ -61,7 +61,7 @@ async def test_waiting_lists_every_kind_with_only_what_the_old_page_showed(make_
         assert data["count"] == 5 and [chat["id"] for chat in data["chats"]] == [-4009]
         assert data["chats"][0]["label"] == "Group approval" and data["chats"][0]["title"] == "Book swap"
         by_kind = {card["kind"] if card["type"] == "proposal" else "import": card for card in data["cards"]}
-        assert by_kind["soul_edit"]["diff"] == ["- One old line", "+ <b>A new line</b>"]  # data, never markup
+        assert by_kind["soul_edit"]["diff"] == ["-One old line", "+<b>A new line</b>"]  # data, never markup
         assert by_kind["cross_chat"]["leak_score"] is None and by_kind["cross_chat"]["text"] == "Hi crew"
         assert by_kind["lan_address"]["old"] == "192.0.2.5" and by_kind["lan_address"]["address_name"] == "printer"
         assert by_kind["import"]["facts"][0]["text"] == "Likes tea" and by_kind["import"]["service"] == "ChatGPT"

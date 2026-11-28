@@ -3272,6 +3272,20 @@ class Store:
             dict(row) for row in self._conn.execute("SELECT * FROM proposals WHERE status = 'pending' ORDER BY id")
         ])
 
+    async def rejected_import_facts(self) -> list[str]:
+        """The text of every imported fact the owner rejected (`import:<service>` sources), for the import's skip check."""
+        def select() -> list[str]:
+            texts = []
+            for row in self._conn.execute(
+                "SELECT body_json FROM proposals WHERE kind = 'memory_fact' AND status = 'rejected' AND source LIKE 'import:%'"
+            ):
+                text = json.loads(row["body_json"]).get("text")
+                if isinstance(text, str):
+                    texts.append(text)
+            return texts
+
+        return await self._run(select)
+
     async def proposal_statuses(self, ids: list[int]) -> dict[int, str]:
         if not ids:
             return {}

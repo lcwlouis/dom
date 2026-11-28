@@ -115,6 +115,14 @@ All in `src/app.css`, for both themes; every text pair is checked for WCAG AA by
   place of a native `<select>`. `compact` lets it fit a bar on a phone (Talk's Chat picker).
 - **`NativeSelect`**: a native `<select>` for a short filter or form choice (Waiting's Kind and Source, Access's
   filters), with the app's own chevron inset from the border instead of the browser's arrow on it.
+- **`ScrollRegion`**: a block with a capped height that scrolls on its own (a long diff, an import's facts), as a named
+  region, so one long item never pushes a list away. It is in the tab order only while its content overflows.
+- **Review cards** (`components/waiting/`): what waits for the owner, on Waiting for you and Memory's Waiting for you.
+  `ReviewItem` is one item the Settings card's way (kind and number over its title, the kind's glyph, one action bar at
+  the bottom), stacked in one column so every Approve and Reject starts at the same edge. `EditGroup` folds several
+  edits and facts to one note into one card, oldest first, with Approve all for that note; `groupByNote` (`review.ts`)
+  decides the folding. `ImportReview` is one import's facts to tick, and `ApproveResults` names what Approve all did to
+  each item (approved, still pending and why, skipped and why) until dismissed.
 - **`PinnedWorkspace`**: a page's working area under its header (Memory's files, Files, Talk). On a wide screen it is
   one screen tall and ends the page: scrolling moves the header away, then its bar pins at the top and the panes fill
   the rest. Panes take `pinScroll`, so they scroll on their own only once pinned and the page always scrolls first;
