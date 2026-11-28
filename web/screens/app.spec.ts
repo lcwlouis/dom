@@ -71,6 +71,9 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "system-plugins", path: "/app/system/plugins", heading: "Plugins" },
   { name: "system-plugin-review", path: "/app/system/plugins", heading: "Plugins", link: "Review code of trip_planner" },
   { name: "system-usage", path: "/app/system/usage", heading: "Usage" },
+  // What Dom is told he can do, and each chat's real context: window against the budget, notes loaded, cache.
+  { name: "system-context", path: "/app/system/context", heading: "Context" },
+  { name: "system-context-capabilities", path: "/app/system/context", heading: "Context", tab: "Capabilities" },
   { name: "system-turns", path: "/app/system/turns", heading: "Turn log" },
   // One turn's details: timing, model calls with their cache and prompt fingerprint.
   { name: "system-turn-detail", path: "/app/system/turns", heading: "Turn log", strip: "Replied in 2 bubbles" },

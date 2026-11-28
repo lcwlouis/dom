@@ -727,6 +727,45 @@ export type TurnsData = {
   reactions: { days: number; rejected: number; latest: { at: string; chat_id: string; reason: string }[] };
 };
 
+/** GET /api/system/context (dom/context_view.py): each scope's capability sheet and each chat's real context. */
+export type CachePoint = {
+  at: string;
+  input_tokens: number | null;
+  cached_tokens: number | null;
+  cached_percent: number | null;
+  system_hash: string | null;
+  tools_hash: string | null;
+  /** The system message or the tools differ from the turn before: the provider had to read the prompt again from there. */
+  system_moved: boolean;
+  tools_moved: boolean;
+};
+export type ChatContext = {
+  chat_id: string;
+  title: string;
+  scope: "owner_dm" | "friend_dm" | "group";
+  /** The chat's window, or for a forum chat one per topic (`thread_id`, named by `label`; the chat's own is "General"). */
+  windows: {
+    thread_id: number | null;
+    label: string | null;
+    messages: number;
+    events: number;
+    first_at: string | null;
+    last_at: string | null;
+    tokens: number;
+    fixed_tokens: number;
+    trims: number;
+    percent: number | null;
+  }[];
+  prefix: { chars: number; hash: string; matches_last_turn: boolean; parts: { name: string; chars: number }[] };
+  notes: { captured_at: string | null; files: { name: string; chars: number }[] };
+  cache: { turns: number; system_moves: number; tools_moves: number; moved_turns: number; cached_percent: number | null; series: CachePoint[] };
+};
+export type ContextData = {
+  budget: { budget_tokens: number; keep_tokens: number; max_messages: number };
+  capabilities: { scope: ChatContext["scope"]; label: string; text: string; chars: number }[];
+  chats: ChatContext[];
+};
+
 /** GET /api/health (dom/web/api_system.py): `boot` is new in every process, so a restarted Dom answers with another. */
 export type Health = { ok: boolean; boot: string; version: string };
 /** POST /api/system/restart: refused with 409 and the reason while a desktop task or a card would be lost. */

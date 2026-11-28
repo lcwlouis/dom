@@ -579,7 +579,7 @@ async def offered(app: App, scope: Scope) -> list[Tool]:
                 },
                 "required": ["action"], "additionalProperties": False,
             },
-            handler=_drive, scopes={"owner_dm"},
+            handler=_drive, scopes={"owner_dm"}, live=True,  # follows the sign-in, which can lapse: the sheet leaves it to the turn's note
         ))
     if allows(state, "contacts_read"):
         tools.append(contacts_tool())
