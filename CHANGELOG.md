@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Replies with a sticker no longer vanish inside the sticker cooldown.** v0.8.13 crashed any reply whose sticker fell inside `sticker_cooldown_seconds` (it called `dataclasses.replace` on the pydantic actions), so the reply was written and never sent. The text now goes out without the sticker.
+
 ## [0.8.13] - 2026-11-28
 
 - **Firecrawl search provider & SearXNG circuit breaker.** Added **Firecrawl** (`provider = "firecrawl"`, `FIRECRAWL_API_KEY`) as a web search provider in config and **Settings → Models → Web search**. `SearchRouter` now also cools off SearXNG for 5 minutes after 3 consecutive failures when a fallback provider is configured (with a last-resort retry if all fallbacks fail).
