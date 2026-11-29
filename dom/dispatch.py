@@ -2194,9 +2194,7 @@ class Dispatcher:
                 pac = app.active_context
                 view = pac_turn.view if pac_turn is not None else await pac.view_for(chat_id)
                 scored = pac.mask_carried(scored, view)
-                if withdrawn := await pac.withdrawn_terms(chat_id, view):
-                    terms += ("\nStatus lines about the owner that were withdrawn here; restating or confirming one is "
-                              "a leak:\n" + "\n".join(withdrawn))
+                terms += await pac.withdrawn_private_terms(chat_id, view)
                 if screened:
                     score, beyond = await asyncio.gather(
                         guard.leak_score(self.jev, terms, scored, recent_chat=recent), pac.beyond_view(pac_turn, text),

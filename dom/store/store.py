@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, TypeVar
 from xml.sax.saxutils import escape, quoteattr
 
+from dom.active_context import control
 from dom.deletion import hash_matches, stamp_matches
 from dom.models import (
     VISIBILITY_OWNER_PRIVATE,
@@ -974,11 +975,12 @@ class Store:
                     approval_prompt_sent = COALESCE(?, approval_prompt_sent), updated_at = ?
                 WHERE chat_id = ?
                 """,
-                (status, title, invited_by_handle, approval_prompt_sent, _now(), chat_id),
+                (status, title, invited_by_handle, approval_prompt_sent, now := _now(), chat_id),
             )
             if status != "approved":
-                # Unapproving a chat turns its activity sharing off in the same transaction (PAC §2).
-                conn.execute("UPDATE chats SET pac_on = 0 WHERE chat_id = ?", (chat_id,))
+                # Unapproving, leaving, blocking or returning a chat to pending turns its activity sharing off in the
+                # same transaction, as a withdrawal like the owner's own turning off (PAC §2; owner decision Q1).
+                control.chat_off(conn, int(chat_id), "unapproved", datetime.fromisoformat(now), None)
             return self._read_chat_auth(conn, chat_id)
 
     async def set_chat_title(self, chat_id: int | str, title: str) -> None:

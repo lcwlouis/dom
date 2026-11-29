@@ -569,10 +569,24 @@ def test_T9_migrate_chat_carries_pac_rows(store):
     assert store._conn.execute("SELECT pac_on FROM chats WHERE chat_id = ?", (str(GROUP),)).fetchone()[0] == 0
 
 
-def test_T9_unapproving_turns_a_chat_off(store):
-    turn_on(store, GROUP)
-    store._set_chat_auth_status(str(GROUP), "blocked", None, None, None)
+@pytest.mark.parametrize("status", ["blocked", "left", "ignored", "pending_approval"])
+def test_T9_unapproving_turns_a_chat_off(store, status, monkeypatch):
+    """Owner decision Q1: taking a turned-on chat out of the approved chats is a withdrawal, like turning it off."""
+    row_id, later = statused_reply(store, "sure, the owner zorbles")
+    monkeypatch.setattr("dom.store.store._now", lambda: (later + timedelta(minutes=1)).isoformat())
+    other = reply(store, GROUP, "no status here", [])
+    assert [h["id"] for h in store._search_chat_history("zorbles", str(GROUP), 10, frozenset(), later)] == [row_id]
+    store._set_chat_auth_status(str(GROUP), status, None, None, None)
     assert store._conn.execute("SELECT pac_on FROM chats WHERE chat_id = ?", (str(GROUP),)).fetchone()[0] == 0
+    assert seen(store, row_id) == 2 and seen(store, other) == 0
+    heard = store._conn.execute("SELECT * FROM pac_heard WHERE chat_id = ?", (GROUP,)).fetchone()
+    assert (heard["ended"], heard["withdrawn_how"], heard["withdrawn_via"]) == ("withdrawn", "chat_off", "unapproved")
+    event = store._conn.execute("SELECT action, stage FROM pac_events WHERE id = ?", (heard["event_id"],)).fetchone()
+    assert tuple(event) == ("chat_off", "unapproved")
+    [carried] = tx(store, history.statuses, later + timedelta(minutes=5))
+    assert carried["ended"] == "withdrawn"
+    assert store._search_chat_history("zorbles", str(GROUP), 10, frozenset(), later) == []
+    assert store._set_chat_auth_status(str(GROUP), status, None, None, None)  # again: nothing more to withdraw
 
 
 def test_forget_chat_deletes_its_heard_rows_and_links(store):

@@ -350,12 +350,15 @@ export type MemoryIndex = MemoryWaiting & {
 /** GET /api/memory/doctor (dom/memory_doctor.py, `MemoryDoctor.summary`): the Memory health line. `enabled` follows
  * "Let Dom edit his own memory"; `jev` is false when no decisions model is set up, so only the simple checks run.
  * `status` is how the last run ended: done, no-jev, partial (its decisions spent), held (the spend rules) or
- * unanswered (Jev down); the rest waits for the next run. `full` lists the notes past 90% of their cap. */
+ * unanswered (Jev down); the rest waits for the next run. `failed_at` and `failure` (a short reason) are set while the
+ * latest run failed; it is tried again later. `full` lists the notes past 90% of their cap. */
 export type MemoryHealth = {
   enabled: boolean;
   running: boolean;
   jev: boolean;
   last_run: string | null;
+  failed_at: string | null;
+  failure: string | null;
   status: "done" | "no-jev" | "partial" | "held" | "unanswered" | null;
   counts: { notes?: number; lines?: number; checked?: number; filed?: number; questions?: number; decisions?: number };
   fixes: number;

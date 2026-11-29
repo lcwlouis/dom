@@ -369,6 +369,17 @@ async def test_the_owner_dm_block_is_present_only_and_the_capability_line_is_sta
     assert block.startswith("<carried>") and "Trivia Night" in block
 
 
+async def test_the_capability_line_goes_within_a_tick_when_the_last_chat_is_unapproved(pac):
+    """Gate v0.9.1 r2: unapproving withdraws in the store, outside a PAC commit, so the cached owner-DM capability
+    line must follow at the next upkeep tick instead of waiting for an unrelated commit."""
+    app = pac()
+    await turn_on(app, GROUP)
+    assert app.active_context.capability_line() is not None
+    await app.store.set_chat_auth_status(GROUP, "left")
+    await app.active_context.tick()
+    assert app.active_context.capability_line() is None
+
+
 async def test_the_carried_history_tool_is_offered_only_with_a_row(pac):
     from dom.tools import enabled_tools
 
@@ -1256,3 +1267,33 @@ async def test_try_again_refuses_a_change_something_newer_replaced(pac, browser,
         again = await client.post("/api/memory/activities/try-again", headers=JSON_POST, json={})
         assert again.status_code == 409, again.text
     assert await hears(app, GROUP) == ()
+
+
+async def test_T18_a_relay_restating_a_withdrawn_line_gets_a_card(pac):
+    """A relay is never composed from a status, but the target's withdrawn lines are private terms for it too: one
+    Dom drafts restating a line Too much took back scores as a leak and waits on a card instead of sending itself."""
+    import httpx
+
+    from dom.jev import JevClient
+
+    app = pac()
+    await turn_on(app, GROUP)
+    eat = await app.store.pac_read(lambda c: c.execute(
+        "SELECT id FROM pac_entries WHERE predicate = 'is out to eat'").fetchone()[0])
+    await app.store.pac_tx(db.set_level, f"e:{eat}", f"chat:{GROUP}", "specific", "card", app.active_context.now())
+    app.pac_jev.entry = ans(f"e{eat}")
+    await owner_says(app, "out to eat")
+    clock(app).advance(seconds=31)
+    assert await app.active_context.notes.callback("much", None) == "Saying less"
+
+    def respond(request):
+        state = json.loads(request.content)["state"]
+        leaked = "withdrawn here" in state and "The owner is out to eat this afternoon" in state
+        return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": 3.0 if leaked else 0.0}}})
+
+    app.dispatch.jev = JevClient(httpx.AsyncClient(transport=httpx.MockTransport(respond)), "fake", "guard")
+    reply = await app.dispatch.cross_chat.message_chat(
+        OWNER, GROUP, "He's out to eat this afternoon, back later", "He asked", undo=True)
+    assert "Waiting for the owner's OK" in reply
+    [item] = await app.store.cross_chat_items()
+    assert item["status"] == "awaiting_approval" and json.loads(item["proposal_body_json"])["leak_score"] == 3.0

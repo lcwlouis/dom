@@ -60,7 +60,7 @@ from dom.home import Home, content_version, limit_for
 from dom.jev import JevUnavailable
 from dom.memory_edit import DOCTOR_SOURCE, NoteUnreadable, read_regular_note
 from dom.models import StoredMessage
-from dom.notice import send_notice
+from dom.notice import send_notice, shorten
 from dom.usage import ModelCallSkipped, model_request
 
 if TYPE_CHECKING:
@@ -590,7 +590,8 @@ class MemoryDoctor:
 
     async def _state(self) -> dict[str, Any]:
         """{"notes": {path: version checked}, "seen": {line hash: first day seen}, "warned": [path],
-        "last_run": iso, "status": "done"|"held"|"unanswered"|"partial", "counts": {...}, "last_asked": iso}"""
+        "last_run": iso, "status": "done"|"held"|"unanswered"|"partial", "counts": {...}, "last_asked": iso,
+        "failed_at": iso and "failure": reason, while the latest run failed}"""
         raw = await self.app.store.kv_get(STATE_KEY)
         try:
             state = json.loads(raw) if raw else {}
@@ -619,10 +620,11 @@ class MemoryDoctor:
         if self.running:
             return
         state = await self._state()
-        # A run cut short (the spend rules, Jev down, its decisions spent) goes on after RETRY_AFTER; a finished one
-        # waits RUN_EVERY.
-        spacing = RETRY_AFTER if state.get("status") in ("held", "unanswered", "partial") else RUN_EVERY
-        last = state.get("last_run")
+        # A run cut short (the spend rules, Jev down, its decisions spent) or failed goes on after RETRY_AFTER; a
+        # finished one waits RUN_EVERY.
+        failed = state.get("failed_at")
+        spacing = RETRY_AFTER if failed or state.get("status") in ("held", "unanswered", "partial") else RUN_EVERY
+        last = failed or state.get("last_run")
         if isinstance(last, str) and self._now() - datetime.fromisoformat(last) < spacing:
             return
         memory_import = self.app.memory_import
@@ -649,11 +651,31 @@ class MemoryDoctor:
     # -- a run -----------------------------------------------------------------------------------------------------
 
     async def run(self) -> dict[str, Any]:
-        """One pass over the notes. Returns the counts it saved for the Memory page."""
+        """One pass over the notes. Returns the counts it saved for the Memory page. A run that fails is recorded
+        (`_failed`) and the error raised again for the caller to log."""
         if self._lock.locked():
             return {}
         async with self._lock:
-            return await self._run()
+            try:
+                return await self._run()
+            except Exception as error:
+                await self._failed(error)
+                raise
+
+    async def _failed(self, error: Exception) -> None:
+        """A failed run reaches Dom (errors-reach-dom): one owner event for the first failure in a row, the time and a
+        short reason kept for the Memory page's health line, and another try after RETRY_AFTER."""
+        reason = shorten(str(error), 160) or type(error).__name__
+        try:
+            state = await self._state()
+            first = not state.get("failed_at")
+            state["failed_at"] = self._now().isoformat()
+            state["failure"] = reason
+            await self._save_state(state)
+            if first and self.app.owner_id is not None:
+                await self.app.store.record_owner_event(f"The memory check failed: {reason}; it will try again.")
+        except Exception:
+            log.exception("could not record the memory doctor's failure")
 
     def _read(self) -> dict[str, tuple[str, float]]:
         home = self.app.home.scoped(allow_private=True)
@@ -730,6 +752,12 @@ class MemoryDoctor:
         await app.store.forget_doctor_text((self._now() - TEXT_KEPT).astimezone(timezone.utc).isoformat())
         if filed:
             await self._report(filed)
+        # Cleared only once the whole run has gone through: a failure in the steps after the first save is still the
+        # same failure in a row, reaching Dom once.
+        if "failed_at" in state or "failure" in state:
+            state.pop("failed_at", None)  # the next failure is news again
+            state.pop("failure", None)
+            await self._save_state(state)
         log.info("memory doctor: %s notes (%s changed), %s fixes filed, %s questions queued, %s Jev decisions, %s",
                  len(files), len(changed), len(filed), asked, self._decisions, status)
         return state["counts"]
@@ -751,7 +779,7 @@ class MemoryDoctor:
         memory under the spend rules. Each answer is a confident choice, "unsure", or None (no answer)."""
         choices = tuple(choices)
         answers: list[str | None] = []
-        allowed = partial(self.app.dispatch.turn_allowed, self.app.owner_id, "owner_dm")
+        allowed = partial(self.app.dispatch.background_allowed, self.app.owner_id)
         for start in range(0, len(blocks), fact_judge.MAX_QUESTIONS):
             if self._decisions >= MAX_DECISIONS:
                 raise _Stop("partial")
@@ -1143,6 +1171,8 @@ class MemoryDoctor:
             "running": self.running,
             "jev": self.app.dispatch.jev is not None,
             "last_run": state.get("last_run"),
+            "failed_at": state.get("failed_at"),
+            "failure": state.get("failure"),
             "status": state.get("status"),
             "counts": state.get("counts", {}),
             "fixes": len(pending),

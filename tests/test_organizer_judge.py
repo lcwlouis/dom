@@ -499,3 +499,65 @@ async def test_a_pair_jev_keeps_leaving_out_is_left_for_the_owner_after_three_pa
     assert await app.store.kv_get(REJUDGE_KEY) == REJUDGE_VERSION
     (left,) = await app.memory_import.staged()
     assert left["text"] == SPICY and "disputed" in left  # the owner's to decide
+
+
+# Gate round 1: the organizer, its judge and the re-judge are background work. The owner DM's daily-cap exemption
+# (`cap_owner_dm` off) never lets them past the monthly cap or the memory area's monthly limit.
+
+SPEND_LIMITS = {"monthly": {"monthly_spend_cap_usd": 0.01}, "memory area": {"area_spend_caps_usd": {"memory": 0.01}}}
+
+
+async def reach(app, limit):
+    assert not app.config.cap_owner_dm
+    app.config = app.config.model_copy(update=SPEND_LIMITS[limit])
+    await app.dispatch.usage.record("memory", "mock", "example.org", {"cost": 1.0})
+
+
+@pytest.mark.parametrize("limit", SPEND_LIMITS)
+async def test_a_spend_limit_holds_the_organizers_own_call_back(make_app, limit):
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Collects vintage film cameras")
+    await reach(app, limit)
+    await app.memory_import.tick()
+    assert app.script.requests == []  # no organizer call past the limit
+    [item] = await app.memory_import.staged()
+    assert "attempts" not in item and "disputed" not in item  # not failed: it waits for the limit
+    assert app.memory_import._retry_after is not None
+
+
+@pytest.mark.parametrize("limit", SPEND_LIMITS)
+async def test_a_spend_limit_reached_after_the_organizers_call_holds_its_judge_back(make_app, limit, monkeypatch):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", f"- {WALKS_REWORDED}")
+    requests: list[dict] = []
+    app.dispatch.jev = jev_client(app, "yes", requests)
+    ask = app.memory_import._ask
+
+    async def ask_then_reach(system, user):
+        plan = await ask(system, user)
+        await reach(app, limit)  # this call's spend reached the limit
+        return plan
+
+    monkeypatch.setattr(app.memory_import, "_ask", ask_then_reach)
+    await stage_all(app, WALKS)
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": WALKS_REWORDED}]})]
+    await app.memory_import.tick()
+    assert len(app.script.requests) == 1 and requests == []  # no Jev call past the limit
+    [item] = await app.memory_import.staged()
+    assert "disputed" not in item and "attempts" not in item and item["retry_at"]  # deferred, as `_confirm` says
+
+
+@pytest.mark.parametrize("limit", SPEND_LIMITS)
+async def test_a_spend_limit_holds_the_rejudge_back(make_app, limit):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", f"- {WALKS_REWORDED}")
+    requests: list[dict] = []
+    app.dispatch.jev = jev_client(app, "yes", requests)
+    await reach(app, limit)
+    await app.store.kv_set(STAGED_KEY, json.dumps([disputed(WALKS, WALKS_REWORDED)]))
+    await app.memory_import.tick()
+    assert requests == [] and await app.store.kv_get(REJUDGE_KEY) is None  # asked again once the limit allows
+    assert [item["text"] for item in await app.memory_import.staged()] == [WALKS]

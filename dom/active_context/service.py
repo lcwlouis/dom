@@ -562,6 +562,17 @@ class ActiveContext:
                 out.append(sentence)
         return out
 
+    async def withdrawn_private_terms(self, chat_id: int, view: View | None = None) -> str:
+        """The leak guard's private-terms addition for this chat: its withdrawn lines (§6.4), or "" when it has none.
+        Used for recipient replies and for relays Dom drafts for this chat alike."""
+        if view is None:
+            view = await self.view_for(chat_id)
+        withdrawn = await self.withdrawn_terms(chat_id, view)
+        if not withdrawn:
+            return ""
+        return ("\nStatus lines about the owner that were withdrawn here; restating or confirming one is a leak:\n"
+                + "\n".join(withdrawn))
+
     async def heard_before(self, chat_id: int) -> list[str]:
         rows = await self.app.store.pac_read(db.ended_lines, int(chat_id), self.now())
         out = []
@@ -626,6 +637,9 @@ class ActiveContext:
         try:
             await self.app.store.pac_tx(promote)
             self._has_history = await self.app.store.pac_read(_has_history)
+            # A chat can leave the turned-on set outside a PAC commit (unapproved, left, blocked): the owner-DM
+            # capability line follows within a tick instead of waiting for the next commit (§6.3).
+            self._capability = await self._capability_now()
         except sqlite3.Error:
             log.exception("activity sharing: upkeep tick failed")
         st = await self.app.store.pac_read(db.state)
