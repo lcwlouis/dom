@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
+from dom.style import scrub_dashes
+
 if TYPE_CHECKING:
     from dom.telegram.format import TextChunk
 
@@ -261,6 +263,33 @@ def promised_action(text: str) -> str | None:
     return None
 
 
+def fold_bubbles(value: object, limit: int) -> object:
+    """Bubbles as the model wrote them, read for Actions: a bubble written as a bare string is read as its text, a
+    bubble imitating media is dropped, and extra bubbles beyond `limit` join the last allowed bubble. The joined bubble
+    keeps the reply link of the first one it joins, and unsends itself only when every one it joins would (at the
+    earliest of their times). Telegram renders and splits each logical bubble at delivery time."""
+    if not isinstance(value, list):
+        return value
+    # Models sometimes write a bubble as a bare string; it means the same as {"text": ...}.
+    value = [{"text": item} if isinstance(item, str) else item for item in value]
+    # A bubble that imitates how media looks in the chat window ("[photo] ...", <media kind=...>) stands in for
+    # media that was never made: drop it rather than send machinery as text.
+    value = [item for item in value
+             if not (isinstance(item, dict) and isinstance(item.get("text"), str) and fake_media(item["text"]))]
+    if len(value) > limit:
+        tail = value[limit - 1:]
+        if not all(isinstance(item, dict) and isinstance(item.get("text"), str) for item in tail):
+            raise ValueError(f"at most {limit} bubbles")
+        merged = {"text": "\n\n".join(item["text"].strip() for item in tail if item["text"].strip())}
+        if isinstance(reply_to := tail[0].get("reply_to"), int) and not isinstance(reply_to, bool):
+            merged["reply_to"] = reply_to
+        unsend = [item.get("delete_after") for item in tail]
+        if all(isinstance(after, (int, float)) and not isinstance(after, bool) for after in unsend):
+            merged["delete_after"] = min(unsend)
+        value = [*value[: limit - 1], merged]
+    return value
+
+
 class Actions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -377,23 +406,28 @@ class Actions(BaseModel):
     @field_validator("bubbles", mode="before")
     @classmethod
     def _fold_extra_bubbles(cls, value: object) -> object:
-        """A bubble written as a bare string is read as its text. Extra bubbles beyond MAX_BUBBLES join the last
-        allowed bubble. Telegram renders and splits each logical bubble at delivery time."""
-        if not isinstance(value, list):
-            return value
-        # Models sometimes write a bubble as a bare string; it means the same as {"text": ...}.
-        value = [{"text": item} if isinstance(item, str) else item for item in value]
-        # A bubble that imitates how media looks in the chat window ("[photo] ...", <media kind=...>) stands in for
-        # media that was never made: drop it rather than send machinery as text.
-        value = [item for item in value
-                 if not (isinstance(item, dict) and isinstance(item.get("text"), str) and fake_media(item["text"]))]
-        if len(value) > MAX_BUBBLES:
-            tail = value[MAX_BUBBLES - 1:]
-            if not all(isinstance(item, dict) and isinstance(item.get("text"), str) for item in tail):
-                raise ValueError(f"at most {MAX_BUBBLES} bubbles")
-            merged = {"text": "\n\n".join(item["text"].strip() for item in tail if item["text"].strip())}
-            value = [*value[: MAX_BUBBLES - 1], merged]
-        return value
+        return fold_bubbles(value, MAX_BUBBLES)
+
+    def capped(self, limit: int) -> Actions:
+        """These actions with at most `limit` bubbles, the extra ones joined into the last allowed bubble, as
+        fold_bubbles joins them when the model's answer is read."""
+        if len(self.bubbles) <= limit:
+            return self
+        merged = fold_bubbles([b.model_dump() for b in self.bubbles], limit)[-1]
+        tail = [Bubble(**merged)] if merged["text"] else []
+        return self.model_copy(update={"bubbles": [*self.bubbles[: limit - 1], *tail]})
+
+    def without_dashes(self) -> Actions:
+        """These actions with every bubble's em and en dashes rewritten (dom.style.scrub_dashes, P1). Only replies the
+        model composed pass here; fixed lines and a verbatim /relay are built directly and never touched."""
+        bubbles = []
+        for bubble in self.bubbles:
+            text = scrub_dashes(bubble.text).strip()
+            if text:
+                bubbles.append(bubble if text == bubble.text else bubble.model_copy(update={"text": text}))
+        if bubbles == self.bubbles:
+            return self
+        return self.model_copy(update={"bubbles": bubbles})
 
     @field_validator("react", mode="before")
     @classmethod

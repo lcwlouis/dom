@@ -112,7 +112,7 @@ async def test_daily_habit_job_writes_one_event_and_no_message(make_app, monkeyp
     assert app.home.read("memory/HABITS.md") == 'sleep: "23:29-07:00"\n'
     events = await app.store.get_recent_chat_window(OWNER)
     assert [(message.role, message.text) for message in events] == [
-        ("event", "Dom's sleep moved to 23:29–07:00"),
+        ("event", "Dom's sleep moved to 23:29-07:00"),
     ]
     assert not app.bot.calls
 

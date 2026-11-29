@@ -25,6 +25,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from dom.active_context import control
 from dom.deletion import hash_matches, stamp_matches
+from dom.style import BASELINE, TURN_GAP, Line, RoomStyle, measure_room
 from dom.models import (
     VISIBILITY_OWNER_PRIVATE,
     VISIBILITY_PUBLIC,
@@ -104,6 +105,7 @@ _CHAT_AUTH_STATUSES = {"approved", "pending_approval", "ignored", "left", "block
 _CHAT_AUTH_COLUMNS = "chat_id, authorization_status, title, invited_by_handle, approval_prompt_sent"
 # Visibility labels that mark owner-only rows ("admin_private" comes from V2 databases).
 _PRIVATE_SCOPES = (VISIBILITY_OWNER_PRIVATE, "admin_private")
+ANSWERED_MOST = 12  # the most unread messages one turn answers, for the style gates
 _PRIVATE_SCOPES_SQL = "(" + ", ".join(f"'{s}'" for s in _PRIVATE_SCOPES) + ")"
 
 
@@ -596,6 +598,46 @@ class OutdatedDatabase(ValueError):
     def __init__(self, version: int, target: int):
         super().__init__(f"state.db is at schema version {version}, older than this release's {target}")
         self.version, self.target = version, target
+
+
+def style_lines(
+    conn: sqlite3.Connection, *, chat_id: str | None = None, since: str | None = None, limit: int | None = None,
+    private: bool = True,
+) -> list[Line]:
+    """Chat messages as dom.style measures them (who, sender, text, time, chat), oldest first: the newest `limit`
+    rows, or all since `since`. Only columns every schema since v0.9.0 has, so `dom eval tone` can read an install
+    that runs an older release (`pac_seen` came with v0.9.1: before it nothing was withdrawn). A media label
+    ("[photo]") is not something anyone typed, and a withdrawn reply is left out. `private=False` leaves out the
+    owner's private scopes (code filters, never the prompt)."""
+    where = ["is_deleted = 0", "role IN ('user', 'assistant')", "NOT (media_json IS NOT NULL AND text LIKE '[%')"]
+    if any(column[1] == "pac_seen" for column in conn.execute("PRAGMA table_info(messages)")):
+        where.append("pac_seen < 2")
+    args: list[Any] = []
+    if chat_id is not None:
+        where.append("chat_id = ?")
+        args.append(chat_id)
+    if since is not None:
+        where.append("created_at >= ?")
+        args.append(since)
+    if not private:
+        where.append(f"visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}")
+    sql = (f"SELECT chat_id, role, is_bot, sender_user_id, text, created_at FROM messages WHERE {' AND '.join(where)} "
+           "ORDER BY id DESC")
+    if limit is not None:
+        sql += " LIMIT ?"
+        args.append(limit)
+    lines = []
+    for chat, role, is_bot, sender, text, at in conn.execute(sql, args).fetchall():
+        try:
+            when = datetime.fromisoformat(at)
+        except (TypeError, ValueError):
+            continue
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        who = "dom" if role == "assistant" else "bot" if is_bot else "human"
+        lines.append(Line(who=who, sender=sender, text=text or "", at=when, chat=str(chat)))
+    lines.reverse()
+    return lines
 
 
 class Store:
@@ -2167,6 +2209,39 @@ class Store:
         ).fetchone()
         return (row["unread_count"], _row_to_message(row)) if row is not None else (0, None)
 
+    async def unread_human_texts(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[str]:
+        """What a turn answers, oldest first: the newest unread human message in one topic (None for General or a chat
+        without topics) up to `through_msg_id`, with the unread ones its sender sent just before it (no one else's in
+        between, none more than TURN_GAP apart, at most ANSWERED_MOST). A catch-up turn after Dom was away answers the
+        latest burst, never the whole backlog. A chat other than the owner's DM never sees his private scopes here."""
+        return await self._run(self._unread_human_texts, str(chat_id), through_msg_id, thread_id)
+
+    def _unread_human_texts(self, chat_id: str, through_msg_id: int, thread_id: int | None) -> list[str]:
+        hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        t_sql, t_args = self._thread_filter(thread_id, True)
+        rows = self._conn.execute(
+            f"SELECT m.text, m.sender_user_id, m.created_at FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
+            f"AND m.role = 'user' AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} "
+            f"ORDER BY m.msg_id DESC LIMIT ?",
+            (chat_id, through_msg_id, *t_args, ANSWERED_MOST),
+        ).fetchall()
+        run: list[str] = []
+        sender, later = None, None
+        for text, who, at in rows:
+            try:
+                when = datetime.fromisoformat(at)
+            except (TypeError, ValueError):
+                break
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            if run and (who != sender or later is None or later - when > TURN_GAP):
+                break
+            sender, later = who, when
+            if text:
+                run.append(text)
+        run.reverse()
+        return run
+
     async def get_unread_topics(self, chat_id: int | str) -> list[tuple[int | None, int, StoredMessage]]:
         """Unread messages grouped by forum topic (`None` for General/non-forum), ordered by earliest unread msg_id."""
         return await self._run(self._get_unread_topics, str(chat_id))
@@ -2256,6 +2331,30 @@ class Store:
                 (max(1, min(limit, 20)),),
             )
         ])
+
+    async def room_lines(self, chat_id: int | str | None, *, private: bool, limit: int = 400) -> list[Line]:
+        """The newest messages in one chat (or, with None, in every chat) for its RoomStyle, oldest first. `private`
+        False leaves the owner's private scopes out, for a turn anywhere but the owner's DM."""
+        chat = None if chat_id is None else str(chat_id)
+        return await self._run(lambda: style_lines(self._conn, chat_id=chat, limit=limit, private=private))
+
+    async def room_style(self, chat_id: int | str, *, private: bool) -> RoomStyle:
+        """How this chat texts (dom.style.measure_room), else all chats, else the measured baseline. All chats are read
+        only when this one has too few messages to measure."""
+        return (
+            measure_room(await self.room_lines(chat_id, private=private))
+            or measure_room(await self.room_lines(None, private=private))
+            or BASELINE
+        )
+
+    async def recent_dom_bubbles(self, limit: int = 100, *, private: bool) -> tuple[str, ...]:
+        """Dom's newest `limit` bubbles across chats, newest first, for the repeat gate. Their text never reaches a
+        prompt; `private` False leaves out the owner's private scopes all the same."""
+        hide = "" if private else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        return await self._run(lambda: tuple(row[0] for row in self._conn.execute(
+            "SELECT text FROM messages WHERE role = 'assistant' AND is_deleted = 0 AND pac_seen < 2 AND text != '' "
+            f"AND NOT (media_json IS NOT NULL AND text LIKE '[%'){hide} ORDER BY id DESC LIMIT ?", (limit,),
+        )))
 
     async def get_recent_chat_window(
         self, chat_id: int | str, limit: int = 35, *, through_id: int | None = None,

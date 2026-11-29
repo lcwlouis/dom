@@ -13,9 +13,10 @@ from pydantic import ValidationError
 
 from dom import turn_log
 from dom.adapters import WithheldTools
-from dom.actions import Actions
+from dom.actions import MAX_BUBBLES, Actions
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
+from dom import style as tone
 from dom.tools import Tool, TurnCtx
 from dom.usage import ModelCallSkipped
 
@@ -93,16 +94,16 @@ def _objects(text: str) -> Iterator[object]:
 
 def parse_actions(text: str | None) -> Actions | None:
     """The actions in a reply: the whole reply as JSON, else the last valid actions object inside it
-    (the model sometimes wraps its answer in prose, a stray fence or tags). Anything else is dropped."""
+    (the model sometimes wraps its answer in prose, a stray fence or tags). Anything else is dropped. Every reply the
+    model composes is read here or rescued by dom.salvage, so both rewrite its dashes (P1)."""
     text = unfence(text)
     try:
-        return _actions(json.loads(text))
+        found = _actions(json.loads(text))
     except ValueError:
-        pass
-    found = None
-    for value in _objects(text):
-        found = _actions(value) or found
-    return found
+        found = None
+        for value in _objects(text):
+            found = _actions(value) or found
+    return None if found is None else found.without_dashes()
 
 
 def _final(reply: dict) -> Actions | None:
@@ -209,6 +210,14 @@ def media_promise_request(unkept: set[str], media_offered: frozenset[str]) -> st
     return " ".join(parts) + " Do not call tools. Answer again with ONLY the JSON object described in the instructions, and nothing else."
 
 
+def style_request(notes: list[str]) -> str:
+    """What the model is told when its reply runs long or reuses a worn bit. A bit is never named: naming it primes it."""
+    return (
+        " ".join(n[0].upper() + n[1:] for n in notes) + " Do not call tools. Answer again with ONLY the JSON object "
+        "described in the instructions, and nothing else."
+    )
+
+
 def action_promise_request(sentence: str) -> str:
     """What the model is told when its final bubbles say it is about to do something and no tool was called."""
     return (
@@ -230,6 +239,7 @@ async def run_turn(
     escalation: EscalationTurn | None = None,
     media_offered: frozenset[str] | None = None,
     keep_word: bool = False,
+    style: tone.TurnStyle | None = None,
 ) -> Actions:
     """Run one turn. Dom never sends raw model text: only valid actions leave this function.
 
@@ -239,6 +249,12 @@ async def run_turn(
     With `keep_word`, final bubbles that say Dom is about to do something ("i'll add it", "let me check") on a turn
     that offered tools and called none are put back once with the tools still on offer: nothing runs after the
     answer, so the promise is either kept by a tool call or reworded. A second answer is sent as it stands.
+
+    With `style` (a turn that answers someone), the reply keeps to D24's bubble limit, and is put back once when it
+    runs long against the room and the messages answered, or reuses a phrase Dom has used a lot lately (dom.style).
+    That is the turn's only style put-back, and only when no media or action promise was put back (P2); a turn that
+    called a tool, or one the caller exempts (`check_length`), is not length-checked. The second answer's bubbles are
+    sent as they stand, in place of the first answer's; nothing else of it is taken.
 
     A reply that is not valid actions (or a turn that runs out of steps) is asked again once without
     tools, then put to the fallback model; if that fails too, NoFinalAnswer is raised so the caller can
@@ -271,11 +287,33 @@ async def run_turn(
         log.info("turn chat=%s scope=%s calls=%d [%s]", ctx.chat_id, ctx.scope, len(trace), " ".join(trace))
         return actions
 
-    async def settle(actions: Actions, reply: dict | None) -> Actions:
-        """The actions, after one nudge when a bubble promises media that was never set."""
+    def capped(actions: Actions) -> Actions:
+        if style is None:
+            return actions
+        return actions.capped(tone.bubble_limit(style.answered, MAX_BUBBLES))
+
+    def style_faults(actions: Actions) -> list[str]:
+        """Why the reply's style is put back, as notes for the model; empty when it isn't (or can't be: P2)."""
+        if style is None or put_back or actions.no_response or not actions.bubbles:
+            return []
+        texts = [bubble.text for bubble in actions.bubbles]
+        notes = []
+        if style.check_length and not tools_called and tone.too_long(texts, style.answered, style.room, style.factor):
+            notes.append(tone.length_request(texts, style.answered, style.room))
+        if any(tone.repeated_bits(text, style.recent, topic=style.answered) for text in texts):
+            notes.append(tone.REPEAT_REQUEST)
+        return notes
+
+    async def settle(actions: Actions, reply: dict | None, *, restyle: bool = True) -> Actions:
+        """The actions, after one nudge when a bubble promises media that was never set, or else one when the style
+        runs long or repeats (`restyle` is False for an answer that already took a repair round)."""
         unkept = actions.unkept_media_promises() if media_offered is not None and not actions.no_response else set()
         if not unkept:
-            return succeed(actions)
+            actions = capped(actions)
+            notes = style_faults(actions) if restyle else []
+            if not notes:
+                return succeed(actions)
+            return succeed(await restyled(actions, reply, notes))
         trace.append("media promise")
         turn_log.step("media promise")
         log.info("media promised in chat %s without its field: %s", ctx.chat_id, ", ".join(sorted(unkept)))
@@ -288,11 +326,39 @@ async def run_turn(
         except Exception as exc:  # the promise is a lesser fault than losing the reply
             log.warning("media promise nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
             fixed = None
-        result = actions if fixed is None else fixed
+        result = capped(actions if fixed is None else fixed)
         if result.unkept_media_promises():  # one repair only: a promise still standing is cut out, never sent
             turn_log.step("media promise cut")
             result = result.without_unkept_media_promises()
         return succeed(result)
+
+    async def restyled(actions: Actions, reply: dict | None, notes: list[str]) -> Actions:
+        """The first answer with the bubbles of the answer to one style put-back, sent as they stand (capped, and with
+        no unkept media promise). Only the wording is put back: everything else (private, voice, image, sticker, the
+        reaction) stays as the first answer had it, and a second answer with no bubbles leaves the first as it was."""
+        repeat = tone.REPEAT_REQUEST in notes
+        long = any(note != tone.REPEAT_REQUEST for note in notes)
+        trace.append("style")
+        turn_log.step("Style put back")
+        turn_log.event("style", long=long, repeat=repeat)  # never the phrase
+        log.info("style put back in chat %s (long=%s repeat=%s)", ctx.chat_id, long, repeat)
+        nudge = [*messages, {"role": "assistant", "content": (reply or {}).get("content") or ""},
+                 {"role": "user", "content": style_request(notes)}]
+        try:
+            fixed = _final(await complete(nudge, WithheldTools(schemas)))
+        except (ModelCallSkipped, ChatBudgetExhausted):
+            raise  # a spend or chat cap stops the turn, as it does in every other round
+        except Exception as exc:  # a long reply is a lesser fault than losing it
+            log.warning("style nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
+            fixed = None
+        if fixed is None or fixed.no_response or not fixed.bubbles:
+            result = actions
+        else:
+            result = actions.model_copy(update={"bubbles": capped(fixed).bubbles})
+        if media_offered is not None and result.unkept_media_promises():
+            turn_log.step("media promise cut")
+            result = result.without_unkept_media_promises()
+        return result
 
     def put_back_action_promise(actions: Actions, reply: dict | None) -> bool:
         """Put an unkept promise to act back to the model once, tools on offer, and say whether it was."""
@@ -360,7 +426,7 @@ async def run_turn(
     request = f"{CORRECTION} What was wrong: {malformed_shape(reply)}." if reply is not None else FINAL_REQUEST
     retry = await complete([*messages, {"role": "user", "content": request}], WithheldTools(schemas))
     if (actions := _final(retry)) is not None:
-        return await settle(actions, retry)
+        return await settle(actions, retry, restyle=False)
     trace.append("malformed")
     if escalation is not None:
         escalation.failed()
@@ -381,7 +447,7 @@ async def run_turn(
         else:
             if (actions := _final(reply)) is not None:
                 trace.append("fallback")
-                return await settle(actions, reply)
+                return await settle(actions, reply, restyle=False)
             trace.append("fallback:malformed")
             log.info("malformed fallback reply in chat %s: %s", ctx.chat_id, malformed_shape(reply))
     log.warning(

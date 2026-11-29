@@ -96,14 +96,14 @@ def line_for(row: dict, heard: dict, tz: tzinfo) -> str:
 
 
 def describe(row: dict, tz: tzinfo, now: datetime) -> str:
-    """One tool line: "#41 Trivia Night heard 'The owner is out to eat tonight' Sat 19:02–22:00, ended (expired)."""
+    """One tool line: "#41 Trivia Night heard 'The owner is out to eat tonight' Sat 19:02-22:00, ended (expired)."""
     parts = []
     for heard in row["heard"]:
         title = heard.get("title") or str(heard["chat_id"])
         start = db.parse(heard["from_at"])
         stop = db.parse(heard["until_at"])
         span = f"{start.astimezone(tz):%a %H:%M}" if start else ""
-        span += f"–{stop.astimezone(tz):%H:%M}" if stop else ", still live"
+        span += f"-{stop.astimezone(tz):%H:%M}" if stop else ", still live"
         how = heard["ended"] or ""
         if how == "withdrawn" and heard.get("withdrawn_how"):
             how = f"withdrawn: {HOW_WORDS.get(heard['withdrawn_how'], heard['withdrawn_how'])}"

@@ -11,6 +11,7 @@ from dom.home import Home
 from dom.llm import ChatClient, FallbackClient
 from dom.models import StoredMessage
 from dom.store import Store
+from dom.style import REPEAT_REQUEST, RoomStyle, TurnStyle
 from dom.tools import Tool, TurnCtx, core_tools
 
 OWNER = 111
@@ -824,3 +825,121 @@ async def test_an_action_promise_is_recorded_in_the_turn_log_and_the_trace(env):
 def test_action_promise_edges_from_review(text, promised):
     from dom.actions import promised_action
     assert (promised_action(text) is not None) is promised
+
+
+# ---- style: the bubble cap, the length gate and the repeat gate (W1) --------------------------------------------
+
+ROOM = RoomStyle(median_length=30, single_share=0.8, capital_share=0.6, particle_rate=1.0)
+LONG = json.dumps({"bubbles": [{"text": "so basically what happened was a whole long story about the market and " * 2}]})
+SHORT = json.dumps({"bubbles": [{"text": "yeah all good"}]})
+
+
+def turn_style(answered="you ok?", recent=(), **kw):
+    return TurnStyle(room=ROOM, recent=tuple(recent), answered=answered, **kw)
+
+
+async def test_a_long_reply_to_a_short_message_is_put_back_once_and_the_second_answer_stands(env):
+    script = Script(reply(LONG), reply(LONG))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=turn_style(),
+    )
+    assert len(script.requests) == 2
+    note = script.requests[1]["messages"][-1]["content"]
+    assert "about 6 words; yours is" in note and "one message" in note
+    assert actions.bubbles[0].text.startswith("so basically")  # sent as it stands
+    script = Script(reply(LONG), reply(SHORT))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=turn_style(),
+    )
+    assert [b.text for b in actions.bubbles] == ["yeah all good"]
+
+
+async def test_a_repeat_is_put_back_without_naming_the_phrase(env):
+    bit = json.dumps({"bubbles": [{"text": "no hands to hold a fork"}]})
+    recent = ["sadly no hands to hold a fork", "i have no hands to hold a fork", "sure"]
+    script = Script(reply(bit), reply(SHORT))
+    await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env),
+        style=turn_style(answered="are you eating with us", recent=recent),
+    )
+    note = script.requests[1]["messages"][-1]["content"]
+    assert REPEAT_REQUEST[1:] in note and "hands" not in note and "fork" not in note
+
+
+async def test_no_style_put_back_after_a_media_or_action_put_back(env):
+    long_promise = json.dumps({"bubbles": [{"text": "sending you a pic " + "and a long story " * 10}]})
+    script = Script(reply(long_promise), reply(LONG))
+    await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env),
+        media_offered=frozenset({"image"}), style=turn_style(),
+    )
+    assert len(script.requests) == 2  # the media nudge only
+    long_word = json.dumps({"bubbles": [{"text": "ok let me check " + "and a long story " * 10}]})
+    script = Script(reply(long_word), reply(LONG))
+    await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], [Tool("search", "s", {"type": "object"}, None, {"group"})],
+        ctx_for(env), keep_word=True, style=turn_style(),
+    )
+    assert len(script.requests) == 2  # the action promise only
+
+
+async def test_a_tool_calling_turn_and_task_mode_are_exempt_from_the_length_check(env):
+    _, _, store = env
+    tools = core_tools()
+    script = Script(reply(tool_calls=[call("search", {"query": "banana"})]), reply(LONG))
+    await run_turn(make_client(script), [{"role": "user", "content": "hi"}], tools, ctx_for(env), style=turn_style())
+    assert len(script.requests) == 2  # the tool round and the answer, no put-back
+    script = Script(reply(LONG))
+    await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env),
+        style=turn_style(check_length=False),
+    )
+    assert len(script.requests) == 1
+
+
+async def test_style_caps_bubbles_and_records_the_put_back(env):
+    from dom import turn_log
+
+    three = json.dumps({"bubbles": [{"text": "a"}, {"text": "b"}, {"text": "c"}]})
+    actions = await run_turn(
+        make_client(Script(reply(three))), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=turn_style(),
+    )
+    assert [b.text for b in actions.bubbles] == ["a", "b\n\nc"]
+    actions = await run_turn(
+        make_client(Script(reply(three))), [{"role": "user", "content": "hi"}], [], ctx_for(env),
+        style=turn_style(answered="when? and where?"),
+    )
+    assert len(actions.bubbles) == 3  # it asked two things
+    actions = await run_turn(make_client(Script(reply(three))), [{"role": "user", "content": "hi"}], [], ctx_for(env))
+    assert len(actions.bubbles) == 3  # no style: no cap beyond the model answer's
+    trace = turn_log.TurnTrace()
+    with turn_log.track(trace):
+        await run_turn(
+            make_client(Script(reply(LONG), reply(SHORT))), [{"role": "user", "content": "hi"}], [], ctx_for(env),
+            style=turn_style(),
+        )
+    assert "Style put back" in trace.steps
+    assert [e for e in trace.events if e["type"] == "style"][0]["long"] is True
+
+
+async def test_a_style_put_back_rewords_only_the_bubbles(env):
+    """S1: the second answer is asked for different words, so only its bubbles are taken. Whether it is private, the
+    reaction, a sticker or a voice note come from the first answer, and a second answer with no bubbles is ignored."""
+    long_text = json.loads(LONG)["bubbles"][0]["text"]
+    first = json.dumps({"private": True, "react": "👍", "sticker": "wave", "voice": "hey you", "bubbles": [{"text": long_text}]})
+    second = json.dumps({
+        "react": "🔥", "gif": "party", "voice": "other words", "bubbles": [{"text": "yeah all good"}, {"text": "you?"}],
+    })
+    actions = await run_turn(
+        make_client(Script(reply(first), reply(second))), [{"role": "user", "content": "hi"}], [], ctx_for(env),
+        style=turn_style(),
+    )
+    assert [b.text for b in actions.bubbles] == ["yeah all good", "you?"]
+    assert (actions.private, actions.react, actions.sticker, actions.gif, actions.voice) == (True, "👍", "wave", None, "hey you")
+    for empty in ({"no_response": True, "bubbles": []}, {"react": "🔥", "bubbles": []}):
+        actions = await run_turn(
+            make_client(Script(reply(first), reply(json.dumps(empty)))), [{"role": "user", "content": "hi"}], [],
+            ctx_for(env), style=turn_style(),
+        )
+        assert not actions.no_response and actions.bubbles[0].text == long_text.strip()
+        assert (actions.private, actions.react, actions.sticker) == (True, "👍", "wave")

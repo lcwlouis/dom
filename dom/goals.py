@@ -140,7 +140,7 @@ def checkin_opener_note(goal: dict) -> str:
     return (
         "Nobody has written for a while, and one of your friend's goals is due for a gentle check-in:\n"
         f"<goal_checkin>{summary}</goal_checkin>\n"
-        "Check in warmly and briefly in your own voice like a friend who remembers — never like a task inbox "
+        "Check in warmly and briefly in your own voice like a friend who remembers, never like a task inbox "
         "or a nag. If it does not feel right to bring up now, answer no_response."
     )
 
@@ -164,7 +164,7 @@ def prompt_block(goals: list[dict], scope: Scope, chat_id: int, owner_id: int | 
         if meta:
             parts.append(f"({', '.join(meta)})")
         if goal.get("progress_note"):
-            parts.append(f"— {escape(goal['progress_note'])}")
+            parts.append(f"progress: {escape(goal['progress_note'])}")
         active_rems = [r for r in goal.get("reminders", []) if r.get("status") == "active"]
         if active_rems:
             parts.append(f"[{len(active_rems)} active reminder{'s' if len(active_rems) != 1 else ''}]")

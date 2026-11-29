@@ -55,7 +55,7 @@ async def test_the_line_names_the_place_now_and_the_days_outlook():
     await world.refresh()
     assert world.line() == (
         "Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. "
-        "Today 25–33°C, 70% chance of rain, thunderstorms possible."
+        "Today 25-33°C, 70% chance of rain, thunderstorms possible."
     )
     await http.aclose()
 

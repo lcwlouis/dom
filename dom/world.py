@@ -129,7 +129,7 @@ def describe(place: str, data: dict) -> str:
     now_part = f"{temperature}°C" + (f" (feels like {feels}°C)" if abs(feels - temperature) >= 2 else "")
     line = f"Weather in {place} now: {', '.join([now_part, *filter(None, words)])}."
     low, high = round(float(today["temperature_2m_min"][0])), round(float(today["temperature_2m_max"][0]))
-    outlook = f"Today {low}–{high}°C"
+    outlook = f"Today {low}-{high}°C"
     rain = today.get("precipitation_probability_max", [None])[0]
     if rain is not None:
         outlook += f", {round(float(rain))}% chance of rain"

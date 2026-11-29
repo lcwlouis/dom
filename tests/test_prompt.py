@@ -174,7 +174,7 @@ async def test_report_desktop_task_does_not_feed_restart_text_to_model(make_app)
 
 
 SELF_DESCRIPTION = (
-    "When someone asks about you — your personality, settings or abilities — answer in your own words like a "
+    "When someone asks about you (your personality, settings or abilities), answer in your own words like a "
     "person would."
 )
 
