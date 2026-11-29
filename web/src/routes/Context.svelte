@@ -119,6 +119,33 @@
                 </section>
               {/each}
 
+              {#if chat.active_context}
+                {@const heard = chat.active_context.text.split("\n").filter((line) => line.startsWith("- ")).map((line) => line.slice(2))}
+                <!-- What this turned-on chat hears about the owner (PAC §12): the per-turn tail, never the cached prefix. -->
+                <section aria-label="Activity context" class="grid gap-2">
+                  <div class="flex items-baseline justify-between gap-3">
+                    <h3 class="flex items-center gap-1.5 font-semibold">
+                      What it hears about you
+                      <InfoGlyph label="About the activity context">
+                        The &lt;active_context&gt; block this chat's next turn gets: the lines you approved for it, at the end of
+                        the prompt with each turn, so it never moves the cached prefix. Read-only; change it under Memory → Activities.
+                      </InfoGlyph>
+                    </h3>
+                    <span class="font-mono text-meta text-muted-foreground tabular-nums">{count(chat.active_context.chars)} characters</span>
+                  </div>
+                  {#if heard.length}
+                    <ul class="grid gap-1 rounded-lg border bg-raised/40 px-3 py-2 text-sm">
+                      {#each heard as line (line)}<li class="break-words">{line}</li>{/each}
+                    </ul>
+                  {/if}
+                  <details class="group">
+                    <summary class="cursor-pointer text-meta text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">The whole block</summary>
+                    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                    <pre tabindex="0" aria-label={`The whole activity context for ${chat.title}`} class="mt-2 max-h-64 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 overflow-auto rounded-lg border bg-raised/40 p-3 font-mono text-[0.75rem] leading-relaxed break-words whitespace-pre-wrap">{chat.active_context.text}</pre>
+                  </details>
+                </section>
+              {/if}
+
               <!-- What is loaded: the system message's parts, then the chat's notes. -->
               <section aria-label="Loaded" class="grid gap-3">
                 <h3 class="flex items-center gap-1.5 font-semibold">

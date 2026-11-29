@@ -56,7 +56,7 @@ GUARDED_GETS = {f"{PREFIX}/export", f"{PREFIX}/index/estimate", f"{PREFIX}/index
 JSON_POSTS = {
     f"{PREFIX}/save", f"{PREFIX}/soul", f"{PREFIX}/import", f"{PREFIX}/import-preview", f"{PREFIX}/import-review", f"{PREFIX}/proposal",
     f"{PREFIX}/index/confirm", f"{PREFIX}/index/cancel", f"{PREFIX}/organize-retry",
-    f"{PREFIX}/organize-disputed",
+    f"{PREFIX}/organize-disputed", f"{PREFIX}/doctor-run",
 }
 MAX_SAVE = 1024 * 1024 + 4096  # a 1 MB file with JSON around it
 MAX_IMPORT = memory_import.MAX_DOCUMENT_BYTES * 4 // 3 + 4096  # the document as base64 with JSON around it
@@ -107,6 +107,10 @@ class IndexAction(Strict):
 
 
 class OrganizeRetry(Strict):
+    pass
+
+
+class DoctorRun(Strict):
     pass
 
 
@@ -170,6 +174,7 @@ async def read_memory(request: Request) -> dict:
             "max_facts": memory_import.MAX_FACTS, "max_fact_length": memory_import.MAX_FACT_LENGTH,
             "max_bytes": memory_import.MAX_DOCUMENT_BYTES,
         },
+        "doctor": await app.memory_doctor.summary(),
         **await _waiting(app),
     }
 
@@ -323,6 +328,24 @@ async def decide_disputed(request: Request) -> dict:
         raise HTTPException(404, "Already handled.")
     message = "Taken off the queue." if update.decision == "there" else "Dom will add it at his next downtime."
     return {"message": message, **await _waiting(app)}
+
+
+@router.get(PREFIX + "/doctor")
+async def doctor_summary(request: Request) -> dict:
+    """The Memory health line: the last check, the fixes and questions it left, the notes almost full."""
+    return await owner_app(request).memory_doctor.summary()
+
+
+@router.post(PREFIX + "/doctor-run")
+async def doctor_run(request: Request) -> dict:
+    """Run now: the memory doctor checks the notes at once, in the background; the page reads its summary again."""
+    app = owner_app(request)
+    await _input(request, DoctorRun, 1024)
+    if not app.memory_doctor.enabled:
+        raise HTTPException(409, "Turn on “Let Dom edit his own memory” in What Dom may do first.")
+    started = app.memory_doctor.run_now()
+    return {"message": "Dom is checking his notes." if started else "Dom is already checking his notes.",
+            "doctor": await app.memory_doctor.summary()}
 
 
 @router.post(PREFIX + "/proposal")

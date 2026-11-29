@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 from datetime import timedelta
 
 import httpx
@@ -1525,3 +1526,39 @@ async def test_provider_budget_notice_is_owner_only_deduplicated_and_visible_in_
         assert app.bot.of("send", OWNER)[-1][2] == "back"
         assert (await dashboard.get("/api/home")).json()["provider_budget"] is None
         assert key not in caplog.text + home.text + (await app.store.kv_get("chat_provider_budget"))
+
+
+@pytest.mark.parametrize("valid", [True, False])
+async def test_a_migrated_reply_under_a_status_is_rechecked_and_linked(setup_dispatch, monkeypatch, valid):
+    """PAC §6.5–6.6: the bubbles left over when a group upgrades mid-reply go through the same re-check at send and
+    get the same heard links as the first send, so a withdrawal or Pause in between stops them, and what goes out is
+    masked by a later withdrawal."""
+    from dom.dispatch import QueueWaits, _MigratedReply
+
+    old, new = GROUP, -10668
+    app, dispatch, clock = await setup_dispatch(chat_id=old)
+    turn = SimpleNamespace(chat_id=old)  # only its chat is read here; the re-check and the links are stubbed
+
+    async def still_valid(pac_turn):
+        assert pac_turn is turn
+        return valid
+
+    async def heard_at_send(chat_id):
+        assert chat_id == old
+        return (7, 9)
+
+    monkeypatch.setattr(app.active_context, "still_valid", still_valid)
+    monkeypatch.setattr(app.active_context, "heard_at_send", heard_at_send)
+    sent: list[tuple[int, tuple]] = []
+
+    async def perform(bot, store, chat_id, reply_to, actions, **kw):
+        sent.append((chat_id, kw.get("pac_heard")))
+
+    monkeypatch.setattr(executor, "perform", perform)
+    waits = QueueWaits(start=clock(), debounce_until=None)
+    waits.migrated_reply = _MigratedReply(
+        actions=Actions(bubbles=[Bubble(text="see you there")]), ephemeral_recipient=None,
+        ephemeral_ineligible_reason=None, typing_cps=10.0, pac_turn=turn,
+    )
+    await dispatch._handle_mid_reply_migration(old, new, waits)
+    assert sent == ([(new, (7, 9))] if valid else [])

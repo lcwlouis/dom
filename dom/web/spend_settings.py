@@ -74,6 +74,7 @@ class AreaView(Money):
 class DayView(BaseModel):
     date: str
     spent: float
+    estimated: bool = False  # some of the day's cost is an estimate
     areas: dict[SpendArea, float]
 
 
@@ -105,6 +106,7 @@ async def _view(app: App, snapshot: Snapshot) -> SpendView:
     estimated_areas = await usage.month_estimated_areas(tz)
     days, rows = await usage.last_30_days(tz)
     series: dict[str, dict[SpendArea, float]] = {day: dict.fromkeys(SPEND_AREAS, 0.0) for day in days}
+    estimated_days = {row["day"] for row in rows if row["estimated"]}
     for row in rows:
         series[row["day"]][area_of(row["kind"])] += row["cost"]
     start, end = usage.month_bounds(tz)
@@ -120,7 +122,7 @@ async def _view(app: App, snapshot: Snapshot) -> SpendView:
                 **_money(by_area[area], config.area_spend_caps_usd.get(area, 0), area in estimated_areas).model_dump(),
             ) for area in SPEND_AREAS
         ],
-        daily=[DayView(date=day, spent=round(sum(series[day].values()), 6),
+        daily=[DayView(date=day, spent=round(sum(series[day].values()), 6), estimated=day in estimated_days,
                        areas={area: round(cost, 6) for area, cost in series[day].items()}) for day in days],
         help=FIELD_HELP, one_off_room=await usage.one_off_room(config),
     )

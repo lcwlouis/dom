@@ -121,6 +121,10 @@ async def _chat(app: App, row: dict, prefixes: _Prefixes, title: str) -> dict:
     cache = cache_series(turns)
     last = cache["series"][-1] if cache["series"] else None
     prefix_hash = prompt_hash([{"role": "system", "content": prefix}])  # the same hash the Turn log keeps per call
+    active = None
+    if scope != "owner_dm" and (turn := await app.active_context.recipient_turn(chat_id)) is not None:
+        # The per-turn tail's <active_context> block, beside the budget: it never sits in the cached prefix (PAC §12).
+        active = {"text": turn.block, "chars": len(turn.block)}
     return {
         "chat_id": str(chat_id), "title": title, "scope": scope,
         "windows": await _windows(app, chat_id),
@@ -136,6 +140,7 @@ async def _chat(app: App, row: dict, prefixes: _Prefixes, title: str) -> dict:
             "files": [{"name": name, "chars": len(text)} for name, text in files.items()],
         },
         "cache": cache,
+        "active_context": active,
     }
 
 

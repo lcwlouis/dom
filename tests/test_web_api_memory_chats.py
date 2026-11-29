@@ -1,5 +1,6 @@
 """The Memory and Chats JSON APIs: auth, same-origin, validation and writes through to the store and the home."""
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -41,6 +42,7 @@ WRITES = [
     ("/api/memory/index/confirm", {}),
     ("/api/memory/index/cancel", {}),
     ("/api/memory/organize-retry", {}),
+    ("/api/memory/doctor-run", {}),
     ("/api/memory/organize-disputed", {"id": "abc", "decision": "there"}),
     (f"/api/chats/action", {"chat_id": GROUP, "action": "sleep"}),
     ("/api/chats/preset", {"chat_id": "all", "preset": ""}),
@@ -65,7 +67,7 @@ async def test_every_write_needs_auth_a_same_origin_json_request(make_app, brows
 
 @pytest.mark.parametrize("path", [
     "/api/memory", "/api/memory/file?file=SOUL.md", "/api/memory/index/estimate",
-    "/api/memory/index/progress", "/api/chats",
+    "/api/memory/index/progress", "/api/memory/doctor", "/api/chats",
 ])
 async def test_reads_need_the_dashboard_auth(make_app, browser, path):
     async with browser(make_app()) as client:
@@ -345,7 +347,7 @@ async def test_import_preview_files_nothing_and_the_import_reports_what_it_filed
         # One waiting for room in a full note is named; one that failed too often waits for Try again, which frees both.
         await app.memory_import.stage("Walks on Sundays", "import:other")
         items = await app.memory_import.staged()
-        items[0].update(held="private/NOTES.md", held_version=version(""))
+        items[0].update(held="private/NOTES.md", held_version=version(""), replanned="yes")  # re-planned, still full
         items[1].update(attempts=3)
         await app.store.kv_set("import:staged", json.dumps(items))
         index = (await client.get("/api/memory")).json()
@@ -770,3 +772,23 @@ async def test_add_the_moods_leaves_an_unreadable_classic_alone(make_app, browse
         refused = await client.post("/api/presets/classic-moods", headers=JSON, json={})
     assert refused.status_code == 409 and "can't be read" in refused.json()["detail"]
     assert (app.home.root / "presets" / "classic.md").read_text() == "no front matter\n"
+
+
+async def test_memory_health_reads_the_doctor_and_run_now_starts_it(make_app, browser):
+    app = make_app()
+    async with browser(app) as client:
+        health = (await client.get("/api/memory")).json()["doctor"]
+        assert (health["enabled"], health["last_run"], health["fixes"], health["full"]) == (False, None, 0, [])
+        refused = await client.post("/api/memory/doctor-run", headers=JSON, json={})
+        assert refused.status_code == 409 and "Let Dom edit his own memory" in refused.json()["detail"]
+        app.config = app.config.model_copy(update={"memory_self_edit": True})
+        app.home.scoped(allow_private=True)._write_regular("private/NOTES.md", "- - Walks the dog\n")
+        started = (await client.post("/api/memory/doctor-run", headers=JSON, json={})).json()
+        assert started["message"] == "Dom is checking his notes." and started["doctor"]["running"] is True
+        assert (await client.post("/api/memory/doctor-run", headers=JSON, json={"x": 1})).status_code == 422
+        for _ in range(100):
+            if not app.memory_doctor.running:
+                break
+            await asyncio.sleep(0.02)
+        health = (await client.get("/api/memory/doctor")).json()
+        assert (health["running"], health["fixes"], health["fix_notes"], health["status"]) == (False, 1, 1, "no-jev")

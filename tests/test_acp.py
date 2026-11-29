@@ -857,3 +857,32 @@ def test_a_remote_codex_runs_under_its_own_dedicated_home_not_the_remote_users(t
     seen = json.loads(out.read_text())
     assert seen["home"] == str(home / acp.REMOTE_CODEX_HOME) and seen["config"] == "" and seen["mode"] == 0o700
     assert (home / ".codex" / "config.toml").read_text().startswith("[mcp_servers.x]")  # the owner's own home is untouched
+
+
+async def test_an_agent_never_sees_or_calls_the_carried_history(make_app, tmp_path, monkeypatch):
+    """PAC I11/T16: `complete` drops carried_history from the tools before rendering the prompt and before checking a
+    returned call, and withholds an earlier result carried over from an owner-DM turn's escalation."""
+    app = make_app()
+    config, _ = agent_config(app, tmp_path)
+    client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
+    prompts = []
+    call = json.dumps({"tool_calls": [{"name": "carried_history", "arguments": {}}]})
+
+    async def fake_ask(label, argv, env, prompt, **kw):
+        prompts.append(prompt)
+        return call
+
+    monkeypatch.setattr(acp, "ask", fake_ask)
+    tools = [{"type": "function", "function": {"name": "carried_history", "description": "owner-only", "parameters": {}}},
+             {"type": "function", "function": {"name": "search", "description": "s", "parameters": {}}}]
+    messages = [
+        {"role": "user", "content": "who heard what?"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "carried_history", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "#41 Trivia Night heard 'The owner is out'"},
+    ]
+    with model_request("escalation", OWNER, allowed):
+        reply = await client.complete(messages, tools)
+    assert "Trivia Night" not in prompts[0] and '"carried_history"' not in prompts[0].split("<user>")[0]
+    assert "[owner-only result withheld]" in prompts[0]
+    assert reply == {"role": "assistant", "content": call}  # a call naming it is kept as text

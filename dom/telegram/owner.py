@@ -737,7 +737,8 @@ async def render_status(app: App) -> View:
     fallback = ""
     if fallback_at is not None and fallback_at.astimezone(tz).date() == app.dispatch.now().astimezone(tz).date():
         fallback = f" (fallback at {fallback_at.astimezone(tz):%H:%M})"
-    footer += f"\nToday: {count} calls · ${spent:.2f}\nLast reply: {model or '—'}{fallback}"
+    guess = "≈" if await app.dispatch.usage.today_estimated(tz) else ""  # some of it counts at the dearest rate
+    footer += f"\nToday: {count} calls · {guess}${spent:.2f}\nLast reply: {model or '—'}{fallback}"
     if budget := await app.dispatch.provider_budget_status():
         footer += f"\n{budget}"
     if note := await unserved_note(app):
@@ -745,6 +746,14 @@ async def render_status(app: App) -> View:
     current = await app.store.desktop_tasks(app.owner_id, active=True) if app.owner_id is not None else []
     for task in current:
         footer += f"\nDesktop task #{task['id']}{_container_tag(task)} · {task['status'].replace('_', ' ')} · {task['steps']} steps"
+    if app.config.active_context.mode != "off":
+        # What other chats know, from view_for (PAC §9.2).
+        try:
+            lines = await app.active_context.notes.summary_lines(would=app.config.active_context.mode != "on", pending=False)
+        except Exception:
+            log.exception("could not read what other chats know")
+            lines = []
+        footer += "\nOther chats know: " + ("; ".join(lines) if lines else "nothing about you")
 
 
     table, plain, buttons, used, button_count = [], [], [], len(footer) * 2 + 160, 0  # room for the footer, heading, table head and "more" line

@@ -705,3 +705,21 @@ def test_escalation_usage_upgrade_preserves_existing_costs(tmp_path):
         assert conn.execute("SELECT id, at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback FROM usage").fetchall() == [initial]
         conn.execute("INSERT INTO usage (id, at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback) VALUES (72, 't', 'escalation', 'bigger', 'example.test', 111, 9, 4, 0.2, 0)")
         assert conn.execute("SELECT TOTAL(cost_usd) FROM usage").fetchone() == (0.7,)
+
+
+def test_migration_versions_are_contiguous_and_each_file_sets_its_version():
+    """The runner only applies versions above a database's current one, so a gap (a branch's migration merged before
+    an earlier one) would leave a database that reached the later version without the earlier tables, for good.
+    Each file's `PRAGMA user_version` must match its slot too, and its number must be the version minus one."""
+    import re
+
+    versions = [version for version, _ in MIGRATIONS]
+    skipped = {18}  # 0017 never shipped (v0.7.x history); no other version may be missing
+    expected = [version for version in range(versions[0], versions[-1] + 1) if version not in skipped]
+    assert versions == expected, sorted(set(expected) ^ set(versions))
+    for version, name in MIGRATIONS:
+        text = (MIGRATIONS_DIR / name).read_text(encoding="utf-8")
+        found = re.findall(r"PRAGMA\s+user_version\s*=\s*(\d+)", text, re.IGNORECASE)
+        assert found and int(found[-1]) == version, (name, found, version)
+        assert int(name.split("_", 1)[0]) == version - 1, (name, version)
+    assert TARGET_VERSION == versions[-1]

@@ -5,7 +5,7 @@
   import X from "@lucide/svelte/icons/x";
   import { buttonVariants } from "$lib/components/ui/button";
   import * as Sheet from "$lib/components/ui/sheet";
-  import { destinations, search, waiting, type Destination } from "$lib/nav";
+  import { destinations, search, visibleTabs, waiting, type Destination } from "$lib/nav";
   import { shell } from "$lib/shell.svelte";
   import { cn } from "$lib/utils";
 
@@ -86,7 +86,7 @@
             </a>
             {#if destination.tabs}
               <ul class="mt-0.5 mb-1 ml-[1.15rem] grid gap-0.5 border-l pl-3" aria-label={`${destination.label} pages`}>
-                {#each destination.tabs as tab (tab.id)}
+                {#each visibleTabs(destination) as tab (tab.id)}
                   {@const on = path === tab.href || (tab.href !== destination.href && path.startsWith(tab.href + "/"))}
                   <li>
                     <a href={tab.href} onclick={go} aria-current={on ? "page" : undefined} class={cn(link, "min-h-10 text-sm", on && active)}>
