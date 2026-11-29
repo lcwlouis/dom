@@ -502,34 +502,6 @@ SKILL_MANAGE_TOOL = Tool(
 )
 
 
-async def _read_notes(args: dict, ctx: TurnCtx) -> str:
-    from dom.prompt import read_fresh_notes
-
-    allow_private = (
-        ctx.scope == "owner_dm"
-        and ctx.owner_id is not None
-        and ctx.chat_id == ctx.owner_id
-        and (ctx.sender_id is None or ctx.sender_id == ctx.owner_id)
-        and (ctx.app is None or ctx.app.owner_id == ctx.owner_id)
-    )
-    participants = list(ctx.participant_ids)
-    if ctx.sender_id is not None and ctx.sender_id not in participants:
-        participants.append(ctx.sender_id)
-    return read_fresh_notes(ctx.home, ctx.scope, ctx.chat_id, participants, allow_private=allow_private)
-
-
-READ_NOTES_TOOL = Tool(
-    name="read_notes",
-    description=(
-        "Read the latest saved notes for this chat, its participants, and shared memory from disk. "
-        "Use when the turn note says notes were updated since your prompt was built and you need fresh details."
-    ),
-    schema={"type": "object", "properties": {}, "additionalProperties": False},
-    handler=_read_notes,
-    scopes=set(ALL_SCOPES),
-)
-
-
 _OWNER_ONLY_SCOPE = frozenset({"owner_dm"})
 
 
@@ -543,7 +515,6 @@ def _shared_core_tools(search: SearchClient | SearchRouter | None = None) -> lis
         SKILLS_LIST_TOOL,
         SKILL_VIEW_TOOL,
         SKILL_MANAGE_TOOL,
-        READ_NOTES_TOOL,
     ]
     if search is not None:
         tools.append(_web_search_tool(search))

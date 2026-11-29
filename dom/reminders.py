@@ -407,7 +407,7 @@ class Reminders:
         try:
             async with asyncio.timeout(MODEL_TIMEOUT):
                 prompt_cache = getattr(app.dispatch, "prompt_cache", None)
-                mem_text = prompt_cache.memory_text(app.home, app.dispatch.now())[0] if prompt_cache is not None else None
+                mem_text = prompt_cache.memory_text(app.home, app.dispatch.now()) if prompt_cache is not None else None
                 messages = build_messages(
                     app.home, "owner_dm", owner, [], "",
                     "Send one short in-character reminder using the reminder text below as content. "

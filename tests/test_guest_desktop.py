@@ -294,7 +294,6 @@ async def test_a_group_or_friend_prompt_holds_nothing_the_owner_shared_in_privat
     """The brief is written by the model in the asking chat's own turn. What that turn can see is scoped in code (notes
     by their chat tag, private/ and the owner's DM never), so there is nothing owner-only for a brief to restate."""
     from dom.presence import parse_habits
-    from dom.prompt import read_fresh_notes
     from dom.telegram import handlers
     from tghelpers import FINAL, drain_dispatch, tg, turn_requests
 
@@ -321,7 +320,10 @@ async def test_a_group_or_friend_prompt_holds_nothing_the_owner_shared_in_privat
     # the controls: planted where the owner's own turn reads it (a chat-tagged line of the shared MEMORY.md is shown
     # nowhere, and a person's note only when they are in the chat)
     assert [secret for secret in secrets[:4] if secret not in owner_prompt] == []
-    assert "borrowed money" in read_fresh_notes(app.home, "owner_dm", OWNER, [FRIEND], allow_private=True)
+    from dom.prompt import PromptCache
+
+    held = PromptCache().snapshot(app.home, "owner_dm", OWNER, [FRIEND], app.dispatch.now())
+    assert "borrowed money" in "\n".join(held.notes_blocks)
     assert "surprise trip" in await app.goals.turn_note("owner_dm", OWNER)
     for chat_id, text in ((GROUP, "hi dom, can you look something up?"), (FRIEND, "hi dom, can you look something up?")):
         prompt = await turn(chat_id, FRIEND, text, 20 + abs(chat_id) % 7)
@@ -329,12 +331,6 @@ async def test_a_group_or_friend_prompt_holds_nothing_the_owner_shared_in_privat
         assert "cello" in prompt  # what is shared with everyone is there
         assert not any(secret in prompt for secret in secrets), [secret for secret in secrets if secret in prompt]
         assert "private/" not in prompt and "PRIVATE" not in prompt
-
-    from dom.tools import TurnCtx, READ_NOTES_TOOL  # and the one tool that rereads notes mid-turn
-
-    ctx = TurnCtx("group", GROUP, FRIEND, app.home, app.store, OWNER, app=app)
-    fresh = await READ_NOTES_TOOL.handler({}, ctx)
-    assert "cello" in fresh and not any(secret in fresh for secret in secrets)
 
 
 async def test_the_worker_sees_only_the_fixed_prompt_and_the_brief(make_app):
