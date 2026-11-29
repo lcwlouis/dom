@@ -743,6 +743,14 @@ async def render_status(app: App) -> View:
     current = await app.store.desktop_tasks(app.owner_id, active=True) if app.owner_id is not None else []
     for task in current:
         footer += f"\nDesktop task #{task['id']}{_container_tag(task)} · {task['status'].replace('_', ' ')} · {task['steps']} steps"
+    if app.config.active_context.mode != "off":
+        # What other chats know, from view_for (PAC §9.2).
+        try:
+            lines = await app.active_context.notes.summary_lines(would=app.config.active_context.mode != "on", pending=False)
+        except Exception:
+            log.exception("could not read what other chats know")
+            lines = []
+        footer += "\nOther chats know: " + ("; ".join(lines) if lines else "nothing about you")
 
 
     table, plain, buttons, used, button_count = [], [], [], len(footer) * 2 + 160, 0  # room for the footer, heading, table head and "more" line

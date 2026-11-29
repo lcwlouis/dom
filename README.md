@@ -8,6 +8,7 @@ private chat. The owner dashboard, desktop sandbox and plugins are optional.
 - [Configuration reference](docs/configuration.md)
 - [Providers, presets and what each supports](docs/providers.md)
 - [Privacy and data storage](docs/privacy.md)
+- [Activity sharing: what chats you turn on may know](docs/activity-sharing.md)
 - [Memory file formats](docs/memory-format.md)
 - [Writing plugins](docs/plugins.md)
 - [Raspberry Pi deployment and backups](docs/deploy-pi.md)

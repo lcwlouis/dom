@@ -1,0 +1,90 @@
+"""The full-size read-call check (PAC spec §14.4, N-7), run before shadow mode against the live pinned Jev.
+
+All 14 read questions are asked in one call over the fixture list at its maximum size (12 families, one with 12
+specifics), for every canary read case; then each question alone on the same messages. It reports the p95 latency of
+the full call and each question's accuracy both ways. Targets: p95 <= 3 s, and each question within 2 points of
+asking it alone. If either misses, the read should split into two calls and be measured again.
+
+    uv run python scripts/pac_read_check.py HOME [--runs 3]
+
+It reads the triage key from HOME's config and .env, makes paid calls (about $0.00002 each) and prints counts only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import statistics
+import sys
+from pathlib import Path
+from time import monotonic
+
+import httpx
+
+from dom.active_context import canary, reading
+from dom.active_context.picker import confident
+from dom.config import load_config
+from dom.jev import JevClient
+
+
+def _score(case: dict, answers: dict | None, key: str) -> bool | None:
+    expect = (case.get("expect") or {}).get(key)
+    avoid = (case.get("expect_not") or {}).get(key)
+    if expect is None and avoid is None:
+        return None
+    if answers is None:
+        return False
+    floor = case.get("min", 0.8)
+    return confident(answers.get(key), expect, floor) if expect is not None else not confident(answers.get(key), avoid, floor)
+
+
+async def main(home: Path, runs: int) -> int:
+    config = load_config(home)
+    endpoints = config.providers("triage")
+    if not endpoints or not endpoints[0].api_key_env or not config.secret(endpoints[0].api_key_env):
+        print("No triage key: nothing to check.")
+        return 2
+    endpoint = endpoints[0]
+    async with httpx.AsyncClient() as http:
+        client = JevClient(http, config.secret(endpoint.api_key_env), config.active_context.jev_model, endpoint.base_url)
+        questions = reading.read_questions(canary.fixture_families(), 0, 0)
+        cases = [case for case in canary.load_cases() if case["kind"] == "read"]
+        latencies: list[float] = []
+        together: dict[str, list[bool]] = {}
+        alone: dict[str, list[bool]] = {}
+        for _ in range(runs):
+            for case in cases:
+                state = reading.PacInput(texts=[reading.OwnerText(1, case["text"], "")], local_time="Sat 19:00").state()
+                started = monotonic()
+                try:
+                    answers = await client.decide(state, questions)
+                except Exception:
+                    answers = None
+                latencies.append(monotonic() - started)
+                for key in questions:
+                    if (ok := _score(case, answers, key)) is not None:
+                        together.setdefault(key, []).append(ok)
+                        try:
+                            single = await client.decide(state, {key: questions[key]})
+                        except Exception:
+                            single = None
+                        alone.setdefault(key, []).append(bool(_score(case, single, key)))
+    p95 = statistics.quantiles(latencies, n=20)[-1] if len(latencies) >= 2 else (latencies or [0])[0]
+    print(f"full read call: {len(latencies)} calls, p95 {p95:.2f} s (target <= 3 s)")
+    worst = 0.0
+    for key in sorted(together):
+        a = 100 * sum(together[key]) / len(together[key])
+        b = 100 * sum(alone[key]) / len(alone[key])
+        worst = max(worst, b - a)
+        print(f"  {key:18} together {a:5.1f}%  alone {b:5.1f}%  ({len(together[key])} answers)")
+    ok = p95 <= 3.0 and worst <= 2.0
+    print("PASS" if ok else "MISS: split the read into two calls and measure again")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("home", type=Path)
+    parser.add_argument("--runs", type=int, default=3)
+    args = parser.parse_args()
+    sys.exit(asyncio.run(main(args.home, args.runs)))

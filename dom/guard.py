@@ -104,6 +104,38 @@ class _Person:
         return short_form and any(name.startswith(folded) for name in self.name_words)
 
 
+def _private_candidates(home: Home) -> tuple[list[str], bool]:
+    """Every candidate term of the private files, and whether both files were read."""
+    private = home.scoped(allow_private=True)
+    files = []
+    complete = True
+    for name in ("USER", "NOTES"):
+        try:
+            files.append(private.read(f"private/{name}.md"))
+        except FileNotFoundError:
+            continue  # a home without the file has nothing private in it
+        except (OSError, PrivateAccessError, ValueError):
+            log.warning("could not read a private file for leak-check terms")
+            complete = False
+    text = notes.strip_tags("\n".join(files))  # pin marks and source tags are not private terms
+    labels = [*_HEADINGS.findall(text), *(a or b for a, b in _BOLD.findall(text))]
+    raw_names = [" ".join(name.split()[:6])[:64] for name in _NAMES.findall(text)]
+    filtered_names = [term for term in raw_names if " " in term or term.casefold() not in _STOP_WORDS]
+    candidates = [
+        *(term for label in labels for term in _heading_terms(label)),
+        *(_NUMBERS.findall(text)),
+        *filtered_names,
+    ]
+    return list(dict.fromkeys(term for term in candidates if term)), complete
+
+
+def private_term_set(home: Home) -> tuple[frozenset[str], bool]:
+    """The full set of private terms, case-folded, with no 800-character cap and no swallowed read error: `complete`
+    is False when a private file couldn't be read, so a check that needs every term refuses (PAC draft check V4)."""
+    terms, complete = _private_candidates(home)
+    return frozenset(term.casefold() for term in terms), complete
+
+
 def private_terms(home: Home, people_in_chat: Iterable[Iterable[str]] = ()) -> str:
     """Keywords from the private files. A term that is only a name of someone in the chat is left out: everyone
     there already sees it, and listing it would make any reply that addresses that person look like a leak."""
