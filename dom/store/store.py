@@ -84,6 +84,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (40, "0039_bookings.sql"),
     (41, "0040_guest_desktop.sql"),
     (42, "0041_guest_artifact_token.sql"),
+    (43, "0042_reminder_source.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -3274,15 +3275,21 @@ class Store:
 
     async def rejected_import_facts(self) -> list[str]:
         """The text of every imported fact the owner rejected (`import:<service>` sources), for the import's skip check."""
-        def select() -> list[str]:
-            texts = []
+        return [fact["text"] for fact in await self.import_facts("rejected")]
+
+    async def import_facts(self, status: str) -> list[dict[str, str]]:
+        """Every imported fact (`import:<service>` sources) with this status, oldest first: its text and source."""
+        def select() -> list[dict[str, str]]:
+            facts = []
             for row in self._conn.execute(
-                "SELECT body_json FROM proposals WHERE kind = 'memory_fact' AND status = 'rejected' AND source LIKE 'import:%'"
+                "SELECT body_json, source FROM proposals WHERE kind = 'memory_fact' AND status = ? "
+                "AND source LIKE 'import:%' ORDER BY id",
+                (status,),
             ):
                 text = json.loads(row["body_json"]).get("text")
                 if isinstance(text, str):
-                    texts.append(text)
-            return texts
+                    facts.append({"text": text, "source": row["source"]})
+            return facts
 
         return await self._run(select)
 
@@ -3313,7 +3320,10 @@ class Store:
 
     async def decide_proposal(
         self, proposal_id: int, status: str, at: str, apply: Callable[[str, dict], None],
+        *, kv: tuple[str, Callable[[str | None], str]] | None = None,
     ) -> bool:
+        """Decide a pending proposal. With `kv` (a key and how to change its value), an approval also rewrites that kv
+        row in the same transaction, so the two happen together or not at all."""
         def decide() -> bool:
             # The claim and the decision share a transaction. A refused file edit rolls back the claim.
             with self._tx() as conn:
@@ -3324,6 +3334,9 @@ class Store:
                 ).fetchone()
                 if row and status == "approved":
                     apply(row["kind"], json.loads(row["body_json"]))
+                    if kv is not None:
+                        key, update = kv
+                        self._write_kv(conn, {key: update(self._kv_get(key))})
                 event = f"{status.capitalize()} proposal #{proposal_id}" if row and row["kind"] == "cross_chat" else None
                 if event and self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
@@ -3391,15 +3404,26 @@ class Store:
 
     async def create_reminder(
         self, chat_id: int, text: str, due_at: str, importance: str, repeat: str, at: str, limit: int,
-    ) -> int | None:
-        def insert() -> int | None:
-            row = self._conn.execute(
-                "INSERT INTO reminders (chat_id, text, due_at, importance, repeat, created_at) "
-                "SELECT ?, ?, ?, ?, ?, ? WHERE "
-                "(SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active') < ? RETURNING id",
-                (str(chat_id), text, due_at, importance, repeat, at, str(chat_id), limit),
-            ).fetchone()
-            return row["id"] if row else None
+        source: str = "",
+    ) -> tuple[int | None, bool]:
+        """The new reminder's id and True; with a `source`, the id of an active reminder with the same text, time and
+        source and False (it is not created twice); or (None, False) when `limit` reminders are already active."""
+        def insert() -> tuple[int | None, bool]:
+            with self._tx() as conn:
+                same = conn.execute(
+                    "SELECT id FROM reminders WHERE chat_id = ? AND status = 'active' AND text = ? AND due_at = ? "
+                    "AND source = ? ORDER BY id LIMIT 1",
+                    (str(chat_id), text, due_at, source),
+                ).fetchone() if source else None
+                if same is not None:
+                    return same["id"], False
+                row = conn.execute(
+                    "INSERT INTO reminders (chat_id, text, due_at, importance, repeat, created_at, source) "
+                    "SELECT ?, ?, ?, ?, ?, ?, ? WHERE "
+                    "(SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active') < ? RETURNING id",
+                    (str(chat_id), text, due_at, importance, repeat, at, source, str(chat_id), limit),
+                ).fetchone()
+                return (row["id"], True) if row else (None, False)
 
         return await self._run(insert)
 

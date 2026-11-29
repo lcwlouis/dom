@@ -173,33 +173,79 @@ their own wording, which never changes, so they stay skipped.
 
 ### When a note is full
 
-The organizer works through the approved facts in batches of 20 during Dom's downtime. The organizer model numbers
-each line it writes with the facts it holds, and a fact leaves the queue only when it was placed: every line given
-for it was written (or was already in that note), a reminder was created for it, or it is already a line of
-`USER.md`, `NOTES.md` or an entity note, checked in code against that line with the duplicate check's normalisation,
-never taken on the model's word. Everything else stays queued, with the reason:
+The organizer works through the approved facts in batches of 20 during Dom's downtime. It sees `USER.md` and
+`NOTES.md` in full and the project, goal and place notes with their lines, all of them while they fit in 6,000
+characters; past that, the notes the batch's facts name (by the note's name, or a line sharing words with a fact) come
+first, and the rest are listed by name only. The organizer model numbers each line it writes with the facts it holds,
+but those numbers are never taken on its word: every check below is by **content**.
+
+**What "carries" means.** A fact's distinctive words are its words without stop words (function words and the generic
+verbs a note line starts with, such as "has", "likes" or "prefers"), lightly stemmed ("mysteries" and "mystery",
+"hiking" and "hike" match; so do "allergy" and "allergic"), with month names as numbers and numbers without leading
+zeros. A line carries a fact when it holds at least 70% of those words; a word a negation governs ("not", "never",
+"can't"…) matches only a word negated the same way, and a date, time or count the line doesn't repeat makes it another
+fact. So a fact of up to three distinctive words needs all of them ("Plays tennis on Sundays" doesn't carry "Plays chess
+on Sundays"), and a longer one may lose under a third to rewording ("Reads mysteries every night before bed" carries
+"Reads mysteries at night"). The threshold leans strict because a wrong "carries" would drop a fact silently, while a
+wrong "doesn't" only keeps it queued.
+
+A fact leaves the queue only when:
+
+- **it was placed**: the lines the plan tied to it that were written (and the reminder made for it, if any) carry it
+  together, or one written line carries it. A line tagged with several facts counts only for the ones it carries; a
+  line that carries none of its facts is not written at all.
+- **it is already known**: a line already in `USER.md`, `NOTES.md`, an entity note or any other live note carries it,
+  whatever the organizer said (a "known" entry naming a heading or an unrelated line counts for nothing).
+- **it states Dom's own abilities** (see above): it is left out and reported. A fact whose only line was refused for
+  stating Dom's abilities, but which doesn't itself, stays queued.
+
+Everything else stays queued, with the reason:
 
 - **A full note.** A line that would take `NOTES.md` (2,200 characters), an entity note (1,400) or `USER.md` (1,375)
   past its cap is not written, and its fact waits for room in that note. The other lines of the plan, in that note
   and in the others, are still written. A waiting fact is not tried again until the note changes (you edit or trim
-  it, or Dom's own memory pass does) or you press **Try again**.
+  it, or Dom's own memory pass does) or you press **Try again**; the organizer's own writes to that note don't count
+  as a change.
 - **`USER.md` is never cut to fit.** The organizer's rewrite of `USER.md` must keep every line already there (a
-  rewrite that drops one is refused); a file with a pinned line only gains new lines. A rewrite over the cap is sent
-  back once to be condensed, keeping every line already there and every fact; if it is still over, the file stays as
-  it was and that batch's `USER.md` facts wait as "`USER.md` is full".
-- **A failure.** A fact the plan ignored, a write that failed, a rewrite that was refused or an organizer reply that
-  failed is tried again 5 minutes later, then 10 minutes after that: three tries in all, then it waits for **Try again**.
+  rewrite that drops one is refused, checked on exactly the text that would be saved); a file with a pinned line only
+  gains new lines. A rewrite over the cap is sent back once to be condensed, keeping every line already there and every
+  fact, unless even the shortest line that could carry one of the facts can't fit beside the lines already there (then
+  no condense is asked for). The file then gets the new lines that fit, in order; the facts of the rest, and the facts
+  the condense dropped, wait as "`USER.md` is full". Which facts the saved file carries is worked out again from the
+  final text, never taken from the first rewrite's numbers.
+- **A failure.** A fact the plan ignored or didn't carry, a write that failed, a rewrite that was refused or an
+  organizer reply that failed is tried again 5 minutes later, then 10 minutes after that: three tries in all, then it
+  waits for **Try again**.
 
-A line that says what Dom himself can or cannot do is left out and reported (above); a fact whose only lines were
-left out leaves the queue.
+A reminder is made once per fact: the queue notes it on the fact as soon as it exists, so a retry (after a full note
+or a crash) never makes a second one, and the reminders themselves refuse a second active reminder with the same text,
+time and source.
 
 When nothing more can be tried, Dom sends you **Imported memories organized**: how many facts were filed, how many
 were already in your notes, the notes it updated, the reminders it set, how many wait for room and in which full
-notes (by name), how many failed three times, and the lines left out. The same report goes into Dom's own context as
-an owner event. It is sent again only when something new was filed or what waits changed. The Memory page's "N
-approved facts wait to be organized" line names the full notes (each opens its note) and the facts that failed, with
-a **Try again** button (`POST /api/memory/organize-retry {}`), and `GET /api/memory` reports them as
-`organizing_full` (`[{"file", "count"}]`) and `organizing_stuck`.
+notes (up to three by name, then "and N more (see Memory)", and always "Held until you make room there."), how many
+will be tried again shortly, how many failed three times, and the lines left out. The same report goes into Dom's own
+context as an owner event, which quotes at most three left-out lines, each shortened, and counts the rest. It is sent
+again only when something new was filed or what waits changed. The Memory page's "N approved facts wait to be
+organized" line names the full notes (each opens its note) and the facts that failed, with a **Try again** button
+(`POST /api/memory/organize-retry {}`), and `GET /api/memory` reports them as `organizing_full` (`[{"file",
+"count"}]`) and `organizing_stuck`.
+
+Approving an imported fact and queueing it happen in one database transaction, so a crash between the two can't
+leave an approved fact outside the queue.
+
+### Re-queueing approved facts that never reached a note
+
+Before v0.9.0 the organizer could mark a fact handled without writing it. `dom memory requeue-import <home>` finds
+those facts: it checks every approved imported fact against every live note line and reminder with the same content
+check, and counts them as **in a note**, **partly in a note** (the best line holds between 40% and 70% of it), **in no
+note**, **already queued**, or **left out** (it states Dom's own abilities). It prints counts only, overall and per
+import source, never a fact's text.
+
+- Without flags (or with `--dry-run`) it changes nothing.
+- `--apply` backs up `state.db` first (the same archive as `dom backup`, and it refuses to go on without one), then
+  queues the facts in no note; `--include-partial` queues the partly-there ones too. It needs Dom stopped, as his
+  organizer rewrites the same queue. Running it again queues nothing new: a fact already queued or in a note is skipped.
 
 ## Former files
 

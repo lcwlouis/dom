@@ -269,8 +269,9 @@ async def test_approved_imports_stage_when_user_md_is_full_and_organize_only_in_
         offline_until=(now + timedelta(hours=1)).isoformat(), online_until=None,
     )
     assert await app.memory_import.is_downtime() is True
-    # Fact 3 belongs in USER.md, which is full: the rewrite keeps the line already there, is over the cap, and the one
-    # condense still is, so the file stays as it was and the fact stays queued (no line cut from the end).
+    # Fact 3 belongs in USER.md, which is full: the rewrite keeps the line already there and is over the cap, and no
+    # condense could make room for a new line, so none is asked for; the file stays as it was and the fact stays
+    # queued (no line cut from the end).
     over = "- " + "a" * 1373 + "\n- Prefers black coffee"
     plan = {
         "user_md": {"text": over, "facts": [3]},
@@ -286,7 +287,7 @@ async def test_approved_imports_stage_when_user_md_is_full_and_organize_only_in_
     app.bot.calls.clear()
     await app.memory_import.tick()
 
-    assert len(app.script.requests) == 2 and "condense" in app.script.requests[1]["messages"][0]["content"]
+    assert len(app.script.requests) == 1
     (held,) = await app.memory_import.staged()
     assert held["text"] == "Prefers black coffee" and held["held"] == "private/USER.md"
     private_home = app.home.scoped(allow_private=True)
@@ -311,7 +312,8 @@ async def test_the_organizer_cannot_write_a_capability_claim_into_any_note(make_
         "entities": [{"kind": "projects", "slug": "garden", "lines": ["Dom can browse the web", "Plants beans"]}],
         "reminders": [],
     }
-    updated = (await MemoryImport(app)._apply_plan(plan, home)).files
+    facts = ["Likes tea", "Visits Kyoto in spring", "Lou said Dom can't send stickers in the work group", "Plants beans"]
+    updated = (await MemoryImport(app)._apply_plan(plan, home, batch(*facts))).files
     text = "\n".join(home.read(rel) for rel in ("private/USER.md", "private/NOTES.md", "memory/projects/garden.md"))
     assert "Likes tea" in text and "Kyoto" in text and "Plants beans" in text and "can't send stickers in the work group" in text
     assert "screenshots" not in text and "see photos" not in text and "browse" not in text
@@ -324,7 +326,7 @@ async def test_in_an_import_i_and_me_are_the_owner(make_app):
     app = make_app()
     home = app.home.scoped(allow_private=True)
     plan = {"user_md": "", "notes_add": ["I can't see photos without my glasses", "Lou lets me use the desktop at work"], "entities": [], "reminders": []}
-    outcome = await MemoryImport(app)._apply_plan(plan, home)
+    outcome = await MemoryImport(app)._apply_plan(plan, home, batch(*plan["notes_add"]))
     notes_md = home.read("private/NOTES.md")
     assert "I can't see photos without my glasses" in notes_md and "Lou lets me use the desktop at work" in notes_md
     assert outcome.left_out_lines == []
@@ -337,7 +339,7 @@ async def test_the_user_md_rewrite_keeps_a_line_already_there_and_refuses_only_n
     put(app.home, "private/USER.md", "- Likes tea\n- Dom can read screenshots\n")
     home = app.home.scoped(allow_private=True)
     plan = {"user_md": "- Likes tea\n- Dom can read screenshots\n- Dom can browse the web\n- Reads mysteries", "notes_add": [], "entities": [], "reminders": []}
-    await MemoryImport(app)._apply_plan(plan, home)
+    await MemoryImport(app)._apply_plan(plan, home, batch("Reads mysteries"))
     user_md = home.read("private/USER.md")
     assert "Dom can read screenshots" in user_md and "Reads mysteries" in user_md
     assert "browse the web" not in user_md
@@ -386,6 +388,11 @@ async def stage_all(app, *facts):
         assert await app.memory_import.stage(fact, "import:claude")
 
 
+def batch(*facts):
+    """Staged queue items for these facts, as `_apply_plan` takes them."""
+    return [{"text": fact, "source": "import:claude", "staged_at": ""} for fact in facts]
+
+
 def organized_notices(app):
     return [call[2] for call in app.bot.of("send", OWNER) if "Imported memories organized" in call[2]]
 
@@ -412,12 +419,12 @@ async def test_an_over_cap_user_md_rewrite_is_condensed_keeping_every_line_and_f
 async def test_a_user_md_rewrite_that_drops_a_line_already_there_is_refused(make_app, condense):
     app = make_app()
     await downtime(app)
-    existing = ("- " + "c" * 1340 + "\n" if condense else "") + "- Lives near the river"
+    existing = ("- " + "c" * 1300 + "\n" if condense else "") + "- Lives near the river"
     put(app.home, "private/USER.md", existing)
     await stage_all(app, "Prefers black coffee")
     if condense:  # over the cap, and the condensed text rewords a line that was there
-        plan = {"user_md": {"text": existing + "\n- Prefers black coffee every morning", "facts": [1]}}
-        app.script.contents = [json.dumps(plan), json.dumps({"user_md": "- " + "c" * 1340 + "\n- Near the river\n- Black coffee"})]
+        plan = {"user_md": {"text": existing + "\n- Prefers black coffee every morning, brewed strong, before work", "facts": [1]}}
+        app.script.contents = [json.dumps(plan), json.dumps({"user_md": "- " + "c" * 1300 + "\n- Near the river\n- Black coffee"})]
     else:  # within the cap, but the existing line is gone
         app.script.contents = [json.dumps({"user_md": {"text": "- Prefers black coffee", "facts": [1]}})]
     await app.memory_import.tick()
@@ -451,7 +458,7 @@ async def test_a_full_notes_md_keeps_its_facts_queued_while_other_notes_get_thei
         ("Reads mysteries at night", "private/NOTES.md", "private/NOTES.md is full"),
         ("Walks the dog at dawn", "private/NOTES.md", "private/NOTES.md is full"),
     ]
-    assert await app.memory_import.waiting() == {"count": 2, "full": [{"file": "private/NOTES.md", "count": 2}], "stuck": 0}
+    assert await app.memory_import.waiting() == {"count": 2, "full": [{"file": "private/NOTES.md", "count": 2}], "stuck": 0, "retrying": 0}
     (notice,) = organized_notices(app)
     assert "Filed 2 imported facts" in notice and "2 still wait for room: private/NOTES.md is full" in notice
     (event,) = [event["text"] for event in await events(app) if "imported fact" in event["text"]]
@@ -514,7 +521,7 @@ async def test_no_retry_loop_full_notes_wait_for_a_change_and_failures_for_the_o
     await downtime_until(app, now)
     await app.memory_import.tick()
     assert len(app.script.requests) == MAX_ATTEMPTS
-    assert await app.memory_import.waiting() == {"count": 2, "full": [{"file": "private/NOTES.md", "count": 1}], "stuck": 1}
+    assert await app.memory_import.waiting() == {"count": 2, "full": [{"file": "private/NOTES.md", "count": 1}], "stuck": 1, "retrying": 0}
     assert "couldn't be placed after 3 tries" in organized_notices(app)[-1]
 
     # The owner makes room in NOTES.md: the held fact is tried again (and placed), the stuck one still waits.
@@ -562,3 +569,300 @@ async def test_a_fact_already_in_a_full_user_md_counts_as_known_not_waiting(make
     assert [(item["text"], item["held"]) for item in await app.memory_import.staged()] == [("Prefers black coffee", "private/USER.md")]
     (notice,) = organized_notices(app)
     assert "1 was already in your notes" in notice and "1 still waits for room: private/USER.md is full" in notice
+
+
+def private(app):
+    return app.home.scoped(allow_private=True)
+
+
+# Gate round 2: "placed" and "known" are checked by content (dom.fact_match), never taken on the model's word.
+
+
+async def test_one_line_tagged_with_every_fact_places_only_the_fact_it_carries(make_app):
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Likes tea", "Allergic to penicillin", "Sister is called Mia")
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Likes tea", "facts": [1, 2, 3]}]})]
+    await app.memory_import.tick()
+    staged = {item["text"]: item for item in await app.memory_import.staged()}
+    assert set(staged) == {"Allergic to penicillin", "Sister is called Mia"}
+    assert all(item["reason"] == "the organizer did not place it" and item["attempts"] == 1 for item in staged.values())
+    assert "Filed 1 imported fact" in organized_notices(app)[0]
+
+
+async def test_a_user_md_rewrite_tagged_with_facts_it_never_wrote_keeps_them_queued(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/USER.md", "- Lives near the river")
+    await stage_all(app, "Prefers black coffee", "Has a sister named Ana", "Allergic to peanuts")
+    app.script.contents = [json.dumps({"user_md": {"text": "- Lives near the river\n- Prefers black coffee", "facts": [1, 2, 3]}})]
+    await app.memory_import.tick()
+    assert private(app).read("private/USER.md") == "- Lives near the river\n- Prefers black coffee"
+    assert [item["text"] for item in await app.memory_import.staged()] == ["Has a sister named Ana", "Allergic to peanuts"]
+
+
+async def test_a_known_entry_naming_a_heading_or_an_unrelated_line_is_not_known(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "# Notes\n- Owns a kettle")
+    put(app.home, "private/USER.md", "- Lives near the river")
+    await stage_all(app, "Allergic to penicillin", "Sister is called Mia", "Allergic to peanuts")
+    app.script.contents = [json.dumps({"known": [
+        {"fact": 1, "line": "# Notes"}, {"fact": 2, "line": "- Owns a kettle"}, {"fact": 3, "line": "Lives near the river"},
+    ]})]
+    await app.memory_import.tick()
+    assert len(await app.memory_import.staged()) == 3
+    assert organized_notices(app) == [] or "already in your notes" not in organized_notices(app)[0]
+
+
+async def test_a_fact_reworded_in_a_note_counts_as_known_without_the_models_word(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- Has a cat called Miso")
+    await stage_all(app, "Has a cat named Miso")
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Has a dog"}]})]  # named the wrong line
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert "1 was already in your notes" in organized_notices(app)[0]
+
+
+async def test_after_a_condense_only_the_facts_the_saved_file_carries_count_as_placed(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/USER.md", "- " + "b" * 1300)
+    await stage_all(app, "Prefers black coffee", "Allergic to penicillin", "Sister is called Mia")
+    over = ("- " + "b" * 1300 + "\n- Prefers black coffee every morning before work\n- Allergic to penicillin since "
+            "childhood\n- Sister is called Mia and lives abroad")
+    app.script.contents = [json.dumps({"user_md": {"text": over, "facts": [1, 2, 3]}}),
+                           json.dumps({"user_md": "- " + "b" * 1300 + "\n- Coffee: black"})]
+    await app.memory_import.tick()
+    assert private(app).read("private/USER.md").endswith("\n- Coffee: black")
+    # The condense dropped two: they wanted USER.md, which has no room left for them.
+    assert [(item["text"], item.get("held")) for item in await app.memory_import.staged()] == [
+        ("Allergic to penicillin", "private/USER.md"), ("Sister is called Mia", "private/USER.md"),
+    ]
+    (notice,) = organized_notices(app)
+    assert "Filed 1 imported fact" in notice and "2 still wait for room: private/USER.md is full." in notice
+
+
+async def test_a_capability_line_tied_to_an_innocent_fact_leaves_it_queued(make_app):
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Likes tea", "Dom can't see videos")
+    app.script.contents = [json.dumps({"notes_add": [
+        {"text": "Dom can read screenshots", "facts": [1]}, {"text": "Dom can't see videos", "facts": [2]},
+    ]})]
+    await app.memory_import.tick()
+    (item,) = await app.memory_import.staged()
+    assert item["text"] == "Likes tea" and item["reason"] == "the organizer did not place it"
+    notice = organized_notices(app)[0]
+    assert "Left out 2 lines" in notice and private(app).read("private/NOTES.md") == ""
+
+
+async def test_a_capability_fact_the_plan_ignored_is_left_out_and_reported(make_app):
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Dom can browse the web", "Likes tea")
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Likes tea", "facts": [2]}]})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert "Left out 1 line about Dom's own abilities: Dom can browse the web" in organized_notices(app)[0]
+
+
+async def test_a_fact_split_over_a_reminder_and_a_note_line_is_placed_by_both(make_app):
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Dentist on 2026-12-05 at 10:00, Dr Tan, bring the x-rays")
+    app.script.contents = [json.dumps({
+        "notes_add": [{"text": "Dentist is Dr Tan; bring the x-rays", "facts": [1]}],
+        "reminders": [{"when": "2026-12-05T10:00", "text": "Dentist", "facts": [1]}],
+    })]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert len(await app.dispatch.reminders.active()) == 1
+
+
+# Gate round 2: the organizer sees the entity notes' lines, and "already known" spans every note.
+
+
+async def test_a_fact_already_in_an_entity_note_is_known_and_the_organizer_sees_that_note(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "memory/projects/shed.md", "- Building a garden shed this winter")
+    await stage_all(app, "Building a garden shed this winter")
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Building a garden shed this winter", "facts": [1]}]})]
+    await app.memory_import.tick()
+    prompt = app.script.requests[0]["messages"][1]["content"]
+    assert "memory/projects/shed.md:\n- Building a garden shed this winter" in prompt
+    assert private(app).read("private/NOTES.md") == ""
+    assert await app.memory_import.staged() == []
+    assert "1 was already in your notes" in organized_notices(app)[0]
+
+
+async def test_past_the_entity_budget_the_notes_the_batch_names_are_shown_and_the_rest_by_name(make_app):
+    from dom.memory_import import ENTITY_PROMPT_CHARS
+
+    app = make_app()
+    await downtime(app)
+    filler = "\n".join(f"- Line {n} about the {word} works " + "z" * 60 for n, word in enumerate("abcdefghijklmn"))
+    count = ENTITY_PROMPT_CHARS // len(filler) + 2
+    for n in range(count):
+        put(app.home, f"memory/places/place-{n}.md", filler)
+    put(app.home, "memory/projects/kiln.md", "- Firing pots in the backyard kiln")
+    await stage_all(app, "Fires pots in a kiln on weekends")
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Fires pots in a kiln on weekends", "facts": [1]}]})]
+    await app.memory_import.tick()
+    prompt = app.script.requests[0]["messages"][1]["content"]
+    entities = prompt.split("<existing_entities>")[1].split("</existing_entities>")[0]
+    assert "memory/projects/kiln.md:\n- Firing pots in the backyard kiln" in entities
+    assert "Other entity notes (too many to show their lines): " in entities and "memory/places/place-0.md" in entities
+    assert entities.count("Line 0 about") < count  # not every note's lines
+    assert len(entities) < ENTITY_PROMPT_CHARS + 2000
+
+
+# Gate round 2: a retried fact never creates its reminder again.
+
+
+async def test_a_reminder_is_made_once_while_its_fact_waits_for_room(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- " + "n" * 2190)
+    await stage_all(app, "Dentist on 2026-12-05 at 10:00, Dr Tan, bring the x-rays")
+    plan = {"notes_add": [{"text": "Dentist is Dr Tan; bring the x-rays", "facts": [1]}],
+            "reminders": [{"when": "2026-12-05T10:00", "text": "Dentist", "facts": [1]}]}
+    app.script.contents = [json.dumps(plan), json.dumps(plan)]
+    await app.memory_import.tick()
+    (item,) = await app.memory_import.staged()
+    assert item["held"] == "private/NOTES.md" and item["reminder"] == "Dentist 2026-12-05T10:00"
+    put(app.home, "private/NOTES.md", "- " + "n" * 2189)  # the note changes, still no room
+    await app.memory_import.tick()
+    assert len(app.script.requests) == 2
+    assert len(await app.dispatch.reminders.active()) == 1
+    assert (await app.dispatch.reminders.active())[0]["source"] == "import:claude"
+    put(app.home, "private/NOTES.md", "- Short")  # room at last: placed, and still one reminder
+    app.script.contents = [json.dumps(plan)]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert len(await app.dispatch.reminders.active()) == 1
+
+
+async def test_a_reminder_made_before_a_crash_is_not_made_again(make_app):
+    """A crash after the reminder and before the queue noted it: the reminders' own duplicate guard holds."""
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Dentist on 2026-12-05 at 10:00")
+    await app.dispatch.reminders.create("2026-12-05T10:00", "Dentist", source="import:claude")
+    app.script.contents = [json.dumps({"reminders": [{"when": "2026-12-05T10:00", "text": "Dentist", "facts": [1]}]})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert len(await app.dispatch.reminders.active()) == 1
+
+
+# Gate round 2: no futile model calls.
+
+
+async def test_no_condense_is_asked_for_when_no_new_line_could_fit(make_app):
+    app = make_app()
+    await downtime(app)
+    existing = "- " + "b" * 1369
+    put(app.home, "private/USER.md", existing)
+    await stage_all(app, *[f"Fact number {n}" for n in range(40)])
+    plans = [json.dumps({"user_md": {"text": existing + "\n- " + "x" * 30 + f" fact number {n}", "facts": [1]}})
+             for n in (0, 20)]
+    app.script.contents = plans
+    await app.memory_import.tick()
+    assert len(app.script.requests) == 2  # one plan per batch, no condense
+    waiting = await app.memory_import.waiting()
+    assert waiting["full"] == [{"file": "private/USER.md", "count": 2}]
+
+
+async def test_an_over_cap_rewrite_with_room_gets_the_lines_that_fit_and_holds_the_rest(make_app):
+    app = make_app()
+    await downtime(app)
+    existing = "- " + "b" * 1300
+    put(app.home, "private/USER.md", existing)
+    await stage_all(app, "Prefers black coffee", "Allergic to penicillin", "Sister is called Mia")
+    over = existing + "\n- Prefers black coffee\n- Allergic to penicillin\n- Sister is called Mia and lives abroad"
+    app.script.contents = [json.dumps({"user_md": {"text": over, "facts": [1, 2, 3]}}), json.dumps({"user_md": over})]
+    await app.memory_import.tick()
+    assert len(app.script.requests) == 2
+    assert private(app).read("private/USER.md") == existing + "\n- Prefers black coffee\n- Allergic to penicillin"
+    (held,) = await app.memory_import.staged()
+    assert (held["text"], held["held"]) == ("Sister is called Mia", "private/USER.md")
+    assert "Filed 2 imported facts" in organized_notices(app)[0]
+
+
+async def test_the_organizers_own_write_does_not_release_facts_held_on_that_note(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- " + "n" * 2120)
+    long = [f"Long fact number {i} " + "x" * 60 for i in range(20)]
+    await stage_all(app, *long, "Plays the cello")
+
+    def plan(facts):
+        return json.dumps({"notes_add": [{"text": fact, "facts": [n]} for n, fact in enumerate(facts, 1)]})
+
+    # Batch one: every long fact is held as NOTES.md is full. Batch two writes "Plays the cello" into NOTES.md.
+    app.script.contents = [plan(long), plan(["Plays the cello"]), plan(long), plan(long)]
+    await app.memory_import.tick()
+    assert len(app.script.requests) == 2
+    staged = await app.memory_import.staged()
+    assert len(staged) == 20 and all(item["held"] == "private/NOTES.md" for item in staged)
+    assert "Plays the cello" in private(app).read("private/NOTES.md")
+    for _ in range(3):
+        await app.memory_import.tick()
+    assert len(app.script.requests) == 2  # not released by the organizer's own write
+    put(app.home, "private/NOTES.md", "- Short")  # an outside change releases them
+    await app.memory_import.tick()
+    assert len(app.script.requests) == 3
+
+
+# Gate round 2: the report.
+
+
+async def test_the_notice_names_three_full_notes_counts_the_rest_and_keeps_the_held_sentence(make_app):
+    app = make_app()
+    await downtime(app)
+    names = [f"renovation-of-the-flat-{i}" for i in range(8)]
+    for name in names:
+        put(app.home, f"memory/projects/{name}.md", "- " + "n" * 1395)
+    await stage_all(app, *[f"Fact {i} about the flat" for i in range(8)])
+    app.script.contents = [json.dumps({"entities": [
+        {"kind": "projects", "slug": name, "lines": [{"text": f"Fact {i} about the flat", "facts": [i + 1]}]}
+        for i, name in enumerate(names)
+    ]})]
+    await app.memory_import.tick()
+    (notice,) = organized_notices(app)
+    assert ("8 still wait for room: memory/projects/renovation-of-the-flat-0.md, memory/projects/renovation-of-the-flat-1.md, "
+            "memory/projects/renovation-of-the-flat-2.md and 5 more (see Memory) are full.") in notice
+    assert "Held until you make room there." in notice and "…" not in notice
+    (event,) = [event["text"] for event in await events(app) if "wait for room" in event["text"]]
+    assert "and 5 more (see Memory)" in event and "renovation-of-the-flat-7" not in event
+
+
+async def test_the_notice_counts_the_facts_waiting_to_be_tried_again(make_app):
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Likes tea", "Plays chess", "Goes hiking")
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Likes tea", "facts": [1]}]})]
+    await app.memory_import.tick()
+    (notice,) = organized_notices(app)
+    assert "Filed 1 imported fact" in notice and "2 will be tried again shortly." in notice
+    assert (await app.memory_import.waiting())["retrying"] == 2
+    assert any("2 will be tried again shortly." in event["text"] for event in await events(app))
+
+
+async def test_doms_event_caps_the_left_out_lines(make_app):
+    from dom.memory_import import LEFT_OUT_LINE_CHARS, LEFT_OUT_NAMED
+
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, *[f"Fact {i}" for i in range(20)])
+    app.script.contents = [json.dumps({"notes_add": [
+        {"text": f"Dom can't see videos of kind {i} " + "y" * 250, "facts": [i + 1]} for i in range(20)
+    ]})]
+    await app.memory_import.tick()
+    (event,) = [event["text"] for event in await events(app) if "Left out" in event["text"]]
+    assert "Left out 20 lines" in event and f"and {20 - LEFT_OUT_NAMED} more" in event
+    assert len(event) < 200 + LEFT_OUT_NAMED * (LEFT_OUT_LINE_CHARS + 2) + 200
+    assert "kind 3 " not in event
