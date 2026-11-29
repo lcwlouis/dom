@@ -42,6 +42,7 @@ dom = [
     "desktop/seccomp-chromium.json",
     "desktop/README.md",
     "store/migrations/*.sql",
+    "packs/*.md",
     "starter_home/*",
     "starter_home/.env.example",  # dotfiles are not matched by *
     "starter_home/*/*",

@@ -23,6 +23,7 @@ LIMITS: dict[str, int] = {
     "memory/MEMORY.md": 2200,
     "memory/WORLD.md": 2400,
     "memory/HABITS.md": 1000,
+    "memory/LOCAL.md": 8000,
     "memory/people/*.md": 1000,
     "memory/chats/*.md": 1000,
     "memory/places/*.md": 1400,
@@ -32,6 +33,7 @@ LIMITS: dict[str, int] = {
     "private/NOTES.md": 2200,
 }
 WORLD = "memory/WORLD.md"  # Dom's life sheet: owned by Dom, hand edits by the owner are pinned (docs/memory-format.md)
+LOCAL = "memory/LOCAL.md"  # the owner's everyday-local-knowledge pack (docs/memory-format.md): read in every chat, edited on the dashboard
 MAX_SOUL = 6000  # characters in SOUL.md after an approved edit
 MAX_SOUL_EDIT = 2000  # characters in the old or the new text of one soul edit
 # Writable through memory_write but not size-bounded (never loaded into chat prompts).
