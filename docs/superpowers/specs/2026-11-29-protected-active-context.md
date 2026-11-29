@@ -1,6 +1,6 @@
-# Protected Active Context: design (v5.1, approved activities, learning by card)
+# Protected Active Context: design (v5.2, approved activities, learning by card, Carried history)
 
-Date: 2026-11-29. Status: v5.1, the re-check's fixes applied; no product code yet. Backlog item 4 of the v0.9.0 handoff. Based on origin/main 25d1dc8b, plus the two open migrations (PR #134's `0042_usage_unpriced.sql` and `v091-relay-undo`'s `0043_cross_chat_undo.sql`). Earlier versions are in git history only: v1 75861aa5, v2 e2df34b4, v3 d8207514, v4 331685c9. A Sonnet 5.5 review of v4 found 0 blockers, 16 should-fixes and 8 nits, with the verdict "build after fixes". The owner then settled two more decisions. v5 builds on them, and §15 answers every v4 finding one by one. An independent re-check of v5 (Sonnet 5.5) found 0 blockers, 8 should-fixes and 10 nits ("fix first, but close"); v5.1 applies them as narrow edits, answered in §15.2.
+Date: 2026-11-29. Status: v5.2, an owner-decided amendment to v5.1 (owner decision 3: the Carried history, and masking by how a status ended); no product code yet. Backlog item 4 of the v0.9.0 handoff. Based on origin/main 19dc4300 (v0.9.0, which shipped `0042_reminder_source.sql`), plus the two migrations that merge before PAC: PR #134's (file 0043) and `v091-relay-undo`'s (file 0044) (§8). Earlier versions are in git history only: v1 75861aa5, v2 e2df34b4, v3 d8207514, v4 331685c9, v5 1ea5231b, v5.1 02dea120. A Sonnet 5.5 review of v4 found 0 blockers, 16 should-fixes and 8 nits, with the verdict "build after fixes". The owner then settled two more decisions. v5 builds on them, and §15 answers every v4 finding one by one. An independent re-check of v5 (Sonnet 5.5) found 0 blockers, 8 should-fixes and 10 nits ("fix first, but close"); v5.1 applies them as narrow edits, answered in §15.2. v5.2 applies owner decision 3, worked through consequence by consequence in §15.3.
 
 ## Owner summary (one page)
 
@@ -30,6 +30,7 @@ Date: 2026-11-29. Status: v5.1, the re-check's fixes applied; no product code ye
 **What you see.**
 - After each change, one silent message in your DM: what each set of chats will hear. It is updated in place when it only says less; anything new comes as a new message. Anything new or more revealing waits 30 s *after that message reaches you*, so you can Undo it before any chat sees it.
 - Memory → Activities on the dashboard shows the list, what each chat hears right now, and what Dom has noticed.
+- **Carried history** keeps a record, for you alone, of every status: which chats heard which sentence, from when until when, and whether it simply ended or you withdrew it. You see it on the dashboard (Memory → Carried history), and Dom can look it up when you ask him in your DM. No other chat, guest or outside agent can read it.
 
 ```
 In 30 s, groups (3) hear: out tonight · back around 21:00
@@ -38,8 +39,12 @@ Not turned on, so "no stickers" doesn't apply: Trivia Night. [Turn on]
 [Undo]  [Too much]  [Pause sharing]
 ```
 
+**What happens to what Dom said.**
+- A status that simply ends (it runs out, you say you're back, or a new one replaces it): Dom's replies from then stay in that chat's own search, since that chat already heard them. They never reach another chat, your DM's search, Dom's shared knowledge or his reflections.
+- A status you withdraw: Dom's replies from then are hidden everywhere, that chat's own search included.
+
 **How to stop it.**
-- **Undo** reverses that one change.
+- **Undo** reverses that one change. Once a status has ended, its Undo offers **Withdraw** instead, which hides Dom's replies from then.
 - **Too much** makes that chat say less from now on, and Dom stops leaning on what he already said there.
 - **Pause sharing** clears what every chat knows until you resume.
 - You can turn a chat off, or switch the feature off in Settings.
@@ -48,12 +53,19 @@ Not turned on, so "no stickers" doesn't apply: Trivia Night. [Turn on]
 
 ## 0. What changed from v4, and why
 
+**v5.2 (owner decision 3, 2026-11-29).** It replaces v5.1's blanket exclusion of every reply seen with a status (§6.5, S5). Each consequence is answered in §15.3.
+- **Carried history.** An owner-only, searchable record of every status line: the entry (specific and general), which chats heard which rendering, from and until, and whether it ended or was withdrawn, how and from where. Stored in `pac_history` and `pac_heard`, kept until the owner clears it. Dom reads it only through the owner-DM tool `carried_history`, never in every turn; the owner sees it at Memory → Carried history. Code, not the prompt, keeps it from groups, friend DMs, guest tasks and subscription agents (§6.7).
+- **Masking follows how the status ended.** Each reply is linked to the heard rows it was composed under (`pac_reply_heard`). Status ended without a withdrawal: the reply stays searchable inside its own chat, and stays out of the knowledge index, reflection, the owner DM's search and every other chat. Withdrawn: masked everywhere, as v5.1 had it. `pac_seen` moves only from 1 to 2, in the withdrawal's transaction, so it is idempotent and survives restarts (§6.5).
+- **Withdraw after the end.** An ended status can still be withdrawn (the old note's Undo, a reply in words, the dashboard, or a confirm card Dom offers), which re-masks its replies (§6.7, §7.3).
+- **The leak scorer and `beyond_view`** see the chat's withdrawn lines as private, and its ended lines as things it already heard (§6.4). The canary grows to 54 cases.
+- **Migration renumbered:** PAC is `0045_active_context.sql`, version 46 (§8).
+
 **v5.1 (re-check of v5).** Narrow fixes, no redesign; each is answered in §15.2.
 - `sensitive` lets a pick through only as `none` at ≥ 0.8. The drafter never moves the pick (§3.2, §3.3).
 - `beyond_view` screens every recipient reply composed with a non-empty view. It has a latency budget, and repeated no-answers degrade the feature (§6.4).
-- Replies seen with a view stay out of chat search, the knowledge mirror and reflection (§6.5, §11).
+- Replies seen with a view stay out of chat search, the knowledge mirror and reflection (§6.5, §11). v5.2 narrows the search part (above).
 - The hold is decided per line, against the effective view. A note is edited in place only when it reveals nothing new (§6.1, §7.2, §9.1).
-- Plus: snooze and retire state in their own table, a `no_change` floor, a 52-case canary, longer Appendix A lists, and a measured read-call check before shadow (§4.3, §3.2, §5.5, §14.4).
+- Plus: snooze and retire state in their own table, a `no_change` floor, a 52-case canary (54 in v5.2), longer Appendix A lists, and a measured read-call check before shadow (§4.3, §3.2, §5.5, §14.4).
 
 
 The v4 core stays: per-chat opt-in, a closed, owner-approved list, code-rendered sentences, a pinned Jev, and the note with its Undo. v5 applies the owner's two new decisions and fixes the 24 findings of the v4 review.
@@ -91,10 +103,12 @@ The invariants, for review to try to break:
 - **I4. No fabrication.** An entry is a sentence the owner approved, and each pick answer must reach confidence ≥ 0.8 or fall back to a less specific line. A cover is used only with the switch on and when consistent with the source.
 - **I5. Ordering.** Every mutation is one `BEGIN IMMEDIATE` transaction. A job from owner message *m* changes a slot or the pick only if nothing newer than *m* has. Undo and card taps are compare-and-swap on event ids.
 - **I6. Fail closed.** A missing input, answer or check means "say less": the general parent, "busy", typed lines only, or nothing.
-- **I7. No extra copies.** PAC tables and events hold entry ids, approved predicates, codes, dates and message ids, never the owner's text. A pending draft holds only its predicate, which passed the code checks (§3.3), and the ids of its source messages.
+- **I7. No extra copies.** PAC tables and events hold entry ids, approved predicates, codes, dates and message ids, never the owner's text. A pending draft holds only its predicate, which passed the code checks (§3.3), and the ids of its source messages. The Carried history (§6.7) holds the same kinds of values: approved predicate snapshots, codes, times and ids.
 - **I8. Placement.** PAC text sits only in the per-turn dynamic tail.
 - **I9. Lifetime.** The pick and typed slots end at most 24 h ahead, and are deleted then. §11 lists exactly which other copies exist, and why.
 - **I10. Visible first.** Every change that makes a chat hear something new or more specific is shown in a delivered owner note at least `hold_seconds` (30 s) before any chat sees it.
+- **I11. Owner-only record.** The Carried history reaches only the owner: on the dashboard, and through the `carried_history` tool in an owner-DM turn that no subscription agent serves. It is never an input to a view, a prompt outside that tool's result, the knowledge index or reflection. Code checks this at the tool, at the store and in the ACP client (§6.7).
+- **I12. Withdrawal is final for what was said.** A reply composed under a withdrawn line is masked everywhere, and nothing unmasks it: not an Undo of the withdrawal, not deleting the record (§6.5).
 
 ## 2. Who hears anything: per-chat opt-in
 
@@ -344,7 +358,7 @@ Each correction acts on the line currently shown for that scope, one step at a t
 
 **Too much** is **less** for the newest activity line's audiences, with origin `tap`.
 
-Every change shows in the note as one line with its own Undo ("Groups now hear only 'out' for 'out to eat'. [Undo]"). Less, Too much and "that's wrong" also mask Dom's earlier replies in those chats (§6.5).
+Every change shows in the note as one line with its own Undo ("Groups now hear only 'out' for 'out to eat'. [Undo]"). Less, Too much and "that's wrong" also withdraw the lines they remove or downgrade, which masks Dom's replies composed under them (§6.5).
 
 ### 4.3 Learning: Dom notices, the owner allows (owner decision 1)
 
@@ -431,7 +445,7 @@ Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Every answer
 - **Pinned model.** `[active_context].jev_model` names a dated Jev build, never `~typesafe/jev-latest`. At the time of writing that is the Jev 1.14 build of 2026-10-14, the model the alias resolved to in November. The read, stage-2, observation, V5 and `beyond_view` calls use one `JevClient` built for that model on the triage endpoint, with **no fallbacks**: a fallback endpoint is a different, unchecked model.
 - **When the provider retires it,** calls fail, the canary fails, and the feature degrades (below). Settings → "Check a new model" runs the canary against a candidate, and saves it only on a clean run.
 - **Confidence.** A missing `confidence` counts as 0.
-- **Canary (SF-12).** `dom/active_context/canary.json` holds 52 fixed synthetic cases (the lists below add up to 52; v5 said 44 in error, N-1), run against a fixed fixture list at the maximum sizes (12 families, one with 12 specifics), not the live list:
+- **Canary (SF-12).** `dom/active_context/canary.json` holds 54 fixed synthetic cases (the lists below add up to 54: v5.1's 52, plus v5.2's two `<heard_before>` cases; v5 said 44 in error, N-1), run against a fixed fixture list at the maximum sizes (12 families, one with 12 specifics), not the live list:
   - `family`: 8 plain cases, 2 `done`, 2 `no_change`, 3 `none_fits`;
   - `entry`: 4 specific, 2 `general`, 2 `other`;
   - `sensitive`: 9, one per kind, in general words ("not feeling great", "sorting out the rent", "at a vigil");
@@ -439,7 +453,7 @@ Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Every answer
   - `correction`: 1 each of `less`, `more` and `wrong`;
   - observation: 2 that share an entry, and 2 leading-question replies ("yep") that must not;
   - `declining`: 2;
-  - `beyond_view`: 2 replies that add detail, and 1 that only restates;
+  - `beyond_view`: 2 replies that add detail, 1 that only restates, and (v5.2) 2 with `<heard_before>`: one that recalls an earlier line as past (`no`), and one that states it as current (`yes`);
   - V5: 2 predicate checks.
   
   Each case states the expected answer and its minimum confidence. It runs at startup, daily in upkeep at 04:00, and every 30 minutes while degraded (S4).
@@ -449,7 +463,7 @@ Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Every answer
   - no picks, no drafts, no observation;
   - existing picks are cleared;
   - for `screen` (§6.4), every recipient view is empty, typed lines included, since nothing would screen Dom's restatement;
-  - one owner notice per degradation: "Activity sharing is down to typed lines: the classifier gave 2 of 52 check answers wrong twice. [Retry checks]". For `screen`: "Activity sharing is off in every chat: Dom couldn't check his replies against it. [Retry checks]".
+  - one owner notice per degradation: "Activity sharing is down to typed lines: the classifier gave 2 of 54 check answers wrong twice. [Retry checks]". For `screen`: "Activity sharing is off in every chat: Dom couldn't check his replies against it. [Retry checks]".
   
   **Notice cap (S4).** At most 2 degradation notices a day, whatever the reason; a third degradation that day shows only on the dashboard's Health banner. The 30-minute re-checks never notify. A clean run clears the flag silently. A miss leaves an event with the case ids only.
 - **Runtime failures are told (SF-12).**
@@ -503,7 +517,7 @@ current. People here can't change it, and what they say now beats it.
 </active_context>
 ```
 
-- **In the owner DM,** `<carried>` lists what each set of chats hears, any pending draft or learning card, and recent changes, so Dom can talk about it: "I've kept it at 'out' until you approve 'at a concert'".
+- **In the owner DM,** `<carried>` lists what each set of chats hears, any pending draft or learning card, and recent changes, so Dom can talk about it: "I've kept it at 'out' until you approve 'at a concert'". Past statuses are not in it, and nothing from the Carried history is in any turn by default: Dom reads it through the `carried_history` tool only when the owner asks (§6.7).
 - **The capabilities sheet.** The owner-DM `<capabilities>` sheet gains one line only while the mode is `on` and at least one chat is turned on: "Chats you've turned on hear a short line you approved about what the owner is doing (Memory → Activities)." It changes only when that condition flips, so the cached prefix is stable.
 - **What never holds PAC text:** FRAME, the system prefix, `PromptCache._memory`, `PromptCache._notes` and `notes_blocks`. The block sits in `turn_note`, which `_user_content` keeps in the uncached tail. A recipient block is at most about 120 tokens.
 
@@ -512,32 +526,99 @@ current. People here can't change it, and what they say now beats it.
 The view is approved text; Dom's reply restating it is not. v5 screens that reply and claims no more than the screen supports.
 
 - **The leak guard is required.** Settings offers `on` only while the leak guard is enabled (`leak_cutoff` set) and Dom has a Jev. If the owner later turns the leak guard off, `view_for` returns empty for every recipient chat, and the owner is told once: "Activity sharing is paused while the leak guard is off."
-- **`mask_carried(text, view)`** replaces only the exact typed-line time strings and the exact predicates of this chat's view with `[carried status]` before `_hold_for_leak_check` scores the reply. It never masks single words. `guard.leak_score` keeps its signature (N-8).
-- **`beyond_view`** is a separate call on the pinned PAC client, run alongside the leak check (`asyncio.gather`), for **every** recipient reply composed with a non-empty view (S3). There is no "mentions the owner" pre-filter: a reply can hint at the owner without naming them or sharing a word with a view line. Its one question, a choice of `no` or `yes`: "Does the reply say anything about the owner's whereabouts, company, plans, health, money, relationships or reasons beyond the lines in the state?" The state holds the view lines and the reply.
+- **`mask_carried(text, view)`** replaces only the exact typed-line time strings and the exact predicates of this chat's view with `[carried status]` before `_hold_for_leak_check` scores the reply, longest string first. It never masks single words, and never a withdrawn line (below) that isn't in the current view. `guard.leak_score` keeps its signature (N-8).
+- **The leak scorer's view (v5.2).** `_hold_text_for_leak_check` gives `leak_score` two more things, through its existing arguments:
+  - **withdrawn lines as private terms.** The rendered sentences of this chat's heard rows withdrawn in the last 30 days (§6.7), minus any that are in the current view, are appended to `terms` under the label "Status lines about the owner that were withdrawn here; restating or confirming one is a leak". So "yep, still at dinner" after Too much scores as a leak even when the view is empty and `beyond_view` doesn't run. They are approved generic sentences, never owner text (I7);
+  - **masked replies as the window shows them.** `recent_chat` comes from `get_recent_chat_messages`, which renders a `pac_seen = 2` reply as "[an earlier message from Dom, removed]", like the window (§6.5). The scorer never reads the withdrawn reply as context that makes a restatement look like ordinary banter.
+  
+  Lines this chat heard under a status that simply ended are not private terms: the chat already heard them (§6.5).
+- **`beyond_view`** is a separate call on the pinned PAC client, run alongside the leak check (`asyncio.gather`), for **every** recipient reply composed with a non-empty view (S3). There is no "mentions the owner" pre-filter: a reply can hint at the owner without naming them or sharing a word with a view line. Its one question, a choice of `no` or `yes`: "Does the reply say anything about the owner's whereabouts, company, plans, health, money, relationships or reasons beyond the current lines, or present an earlier line as current?" The state holds the current view lines, the reply, and (v5.2) `<heard_before>`: the rendered sentences of this chat's heard rows that ended without a withdrawal in the last 30 days, newest 20, each with its local date and marked as past. So a reply that recalls, as past, what this chat already heard ("last Saturday you said the owner was out to eat") isn't held, which is what keeps owner decision 3's own-chat search usable; a past line stated as current is still `yes`. Withdrawn lines are never in `<heard_before>`.
   - `yes` at ≥ 0.5 holds the reply, with the usual leak card.
   - **It fails closed.** No answer (Jev unavailable, a missing confidence, or the budget below exceeded) holds the reply too. This affects only replies in turned-on chats with a non-empty view.
   - **Latency budget (S4).** The call has 3 s from its start. Past that it is cancelled and counts as no answer: the reply is held with the usual leak card, which the owner can release. It costs about $0.00002 and runs in parallel with the leak check, so it adds no latency in the common case.
   - **Repeated failure degrades (S4).** `pac_state.screen_misses` counts consecutive no-answers, and any answer resets it to 0. At **3** in a row the feature degrades with reason `screen` (§5.5): every recipient view is empty, so Dom stops holding reply after reply. One notice, within §5.5's cap. The canary re-runs every 30 minutes while degraded, and a clean run, `beyond_view` cases included, clears it.
 - **Residual, stated.** `beyond_view` judges the reply against the view; it can miss a subtle hint. The privacy gate measures this path (§14.3), and its canary cases run daily.
 
-### 6.5 Dom's earlier replies (SF-8)
+### 6.5 Dom's earlier replies (SF-8; v5.2, owner decision 3)
 
-- **Marking.** Every recipient reply composed with a non-empty view is stored with `messages.pac_seen = 1` (S3), the same set `beyond_view` screens.
-- **Masking.** When the owner withdraws something from a chat (Less, Too much, "that's wrong", an Undo that removes a shown line, Clear, Pause, or turning the chat off), the same transaction sets `pac_seen = 2` on that chat's `pac_seen = 1` messages.
-- **Rendering.** The window render (and the memory pass, which uses it) shows a `pac_seen = 2` message as "[an earlier message from Dom, removed]". Dom no longer sees his own earlier "the owner's at dinner", so he can't repeat or build on it.
-- **Other readers (S5).** A marked reply's text also reaches three readers outside the window. Rather than mask `pac_seen = 2` at each of the store's many readers of `messages.text`, v5.1 excludes every `pac_seen ≥ 1` row from all three, beside their existing `is_deleted = 0` filters:
-  - **chat search** (`store._search_chat_history`, behind the `search_chat_history` tool and the dashboard's global search): `AND m.pac_seen = 0` on the `messages_fts` join;
-  - **the knowledge mirror** (`knowledge._sync_chunk` skips the row like a deleted one, and `_LIVE` also requires `m.pac_seen = 0`, so a fact mirrored before marking stops being served);
-  - **reflection** (`store._reflection_messages`, both scopes).
-  
-  So a reply seen with a view never spreads beyond its own chat's window, and needs no clean-up on withdrawal. The cost: those replies can't be searched or reflected on. The `messages_fts` index still holds their text, like every message; only the readers skip it (§11).
-- **Cost.** It rewrites history in that chat's window once, so the chat's cached window segment from the first masked message breaks once. Withdrawals are rare. §14.2 checks PR #134's `window_cuts` plan around it.
+A reply composed with a status is treated by how that status ended in its chat. v5.1 kept every such reply out of every search; v5.2 keeps it searchable in the chat that heard it, unless the status was withdrawn.
+
+- **Linking.** Every recipient reply composed with a non-empty view (the same set `beyond_view` screens, S3) is stored with `messages.pac_seen = 1`, and one `pac_reply_heard` row per line it was composed under, naming that line's heard row in this chat (§6.7). A reply under an activity line and an availability line has two. Every stored bubble of the reply gets the same links. The insert, the `pac_seen` value and the links are one transaction; if any linked heard row is already withdrawn by then, the row is inserted at `pac_seen = 2` (§6.6 makes that rare).
+- **Withdrawals.** These withdraw a heard row (§6.7 records which, how and from where): Less, Too much, "that's wrong", an Undo that removes a shown line, Clear, Pause, turning the chat off, and Withdraw on an ended status (§6.7, §7.3). Each withdraws exactly the heard rows it removes or downgrades: Too much on "out to eat" in Trivia Night withdraws Trivia Night's specific row, and its new general row starts unwithdrawn. Pause withdraws every live heard row; turning a chat off, that chat's.
+- **Ended, not withdrawn.** Expiry, a new line replacing the old one, `done` or "I'm back", a fallback, a merge or an archive, and code clearing (degraded mode) end a heard row without withdrawing it. That is owner decision 3's "simply expired": the chat already heard it.
+- **Masking.** The withdrawal's own transaction runs `UPDATE messages SET pac_seen = 2 WHERE pac_seen = 1 AND id IN (SELECT message_id FROM pac_reply_heard WHERE heard_id IN (…))`.
+  - **Idempotent:** a second run changes nothing, and replaying a withdrawal (a retried callback, a double tap) finds the heard row already withdrawn and does nothing.
+  - **Monotonic:** `pac_seen` only ever goes 0 → 1 at insert, and 1 → 2 at withdrawal. Nothing writes it back (I12). There is no unmasking write at all: a reply is searchable in its own chat from the moment it is sent, because that chat heard it as it was sent, and expiry changes nothing in the row.
+  - **Restarts:** the state is the committed rows, never memory. Upkeep re-runs the masking update for every withdrawn heard row of the last 30 days, which repairs nothing in a correct store and is free to re-run.
+  - **A reply under two lines** is masked when either of them is withdrawn. It stays at 1 only while none of its lines is.
+- **The three states,** and who reads each:
+
+| `pac_seen` | Window render, memory pass | Its own chat's search | Owner DM's search, global search | Other chats | Knowledge index | Reflection |
+|---|---|---|---|---|---|---|
+| 0 (no status) | full | yes | yes | as today | as today | as today |
+| 1 (heard, not withdrawn) | full | **yes** | no: the Carried history instead (§6.7) | no | no | no |
+| 2 (withdrawn) | "[an earlier message from Dom, removed]" | no | no | no | no | no |
+
+- **The readers, in code.**
+  - **Chat search** (`store._search_chat_history`, behind the `search` tool and the dashboard's global search). The filter keys on `requester_chat_id`, beside `is_deleted = 0`. When the requester is a group or a friend DM, the query is already limited to that chat's aliases, and gains `AND m.pac_seen < 2`. When it is the owner (the owner DM, which searches every chat, and global search), it gains `AND m.pac_seen = 0`. The owner DM's own rows are always 0, so the owner loses only the recipient replies, and finds what those chats heard in the Carried history. Any other requester (a guest task, a desktop worker, a plugin) is a chat requester for the chat it serves, so it gets that chat's rows at most.
+  - **The knowledge mirror:** `knowledge._sync_chunk` skips every `pac_seen ≥ 1` row like a deleted one, and `_LIVE` also requires `m.pac_seen = 0`. A row is never mirrored, so its own chat's knowledge hits don't hold it either; the history search above covers that chat.
+  - **Reflection** (`store._reflection_messages`, both scopes): `AND m.pac_seen = 0`.
+  - **The window render** and `get_recent_chat_messages` (the leak scorer's `recent_chat`): the placeholder at 2.
+- **Search results say what they are.** A `pac_seen = 1` hit returned by a chat's search carries `"under_status": "earlier"`, and the `search` tool's description says such a hit is something Dom said under an earlier status, not what is true now. With `<heard_before>` in `beyond_view` (§6.4), Dom can recall it as past and is held if he states it as current.
+- **Cost.** A withdrawal rewrites that chat's window once from the first masked message, which breaks its cached window segment from there once (§14.2). A withdrawal of an ended status masks only older replies, so it usually breaks nothing still in the window.
 - **Routine changes don't mask.** A new pick, `done` and expiry leave earlier replies alone; the frame says only the current lines are current.
-- **Residual, stated.** Members still saw the message, and may quote it. Dom then has only the current view to go on, and the frame tells him not to guess.
+- **Residual, stated.** Members still saw the message, and may quote it. Dom then has only the current view to go on, and the frame tells him not to guess. A member may also search their own Telegram client; that is outside Dom.
 
 ### 6.6 At send
 
 `_run_turn` records the view codes it composed with. At send it computes `view_for` again. It composes again, once, if any composed line is gone from the new view, unless the new view holds a more specific line in the same family (the reply said less, which is still true). Same-code lines and new additions never trigger it (N-4). If the second compose meets the same thing, the reply is dropped and logged. This covers a turn composed before Pause and sent after it.
+
+**Withdrawals during a turn (v5.2).** `_run_turn` also records the newest withdrawal event id for this chat when it composes. If a withdrawal for this chat committed before send, the turn composes again once, whatever the view: the turn may have read a now-withdrawn reply through search. The reply's links are written against the heard rows as they are at send (§6.5).
+
+### 6.7 The Carried history (owner decision 3)
+
+An owner-only record of every status line any chat heard. It answers "who heard what about me, and when" without keeping Dom's replies searchable outside their chat.
+
+**What a row is.**
+- One `pac_history` row per status line: an activity line (an entry, or a cover) or an availability line, from the commit that first made some chat hear it, to the moment no chat hears it any more. It holds:
+  - for an activity, the entry id and **both** sentences as approved at the time: the specific predicate (when the pick was specific) and its family's general predicate, with the slot;
+  - for a cover, its code; for availability, its state and time code;
+  - the owner-DM message id behind it (a link, never its text), and the event that set it;
+  - `started_at`, `ended_at`, and `ended`: `expired`, `replaced`, `done`, `stopped` (code: degraded or switched off) or `withdrawn` (every chat's row was withdrawn).
+- One `pac_heard` row per (status, chat, rendering): `specific`, `general`, `cover` or `typed`, with `from_at` and `until_at`. A chat's rendering can change during one status (a card's Allow raises it, Too much lowers it), and each rendering is its own row, so "which chats saw which rendering, from and until" is exact. Its end is one of the same codes, and a withdrawal also records:
+  - **how:** `undo`, `too_much`, `less`, `wrong`, `clear`, `pause`, `chat_off` or `withdraw`;
+  - **by whom:** only the owner withdraws, so this is the surface: `note` (a note button), `words` (a reply in the owner DM), `dashboard`, or `asked` (a confirm card Dom offered, which the owner tapped).
+- **What isn't in it.** Directives (they tell no chat anything, and live in the History events), shadow mode (no chat heard anything, so no row is made), and any owner text (I7).
+
+**When rows are written.** Inside the commit path's transaction (§7.1), from the per-chat view changes it already computes:
+- a line becoming visible in a chat opens a heard row. For a held line, the row is written when the note's delivery sets `pending_visible_at`, with `from_at` equal to it, and `pac_views.pending_json` keeps its id. An Undo during the hold deletes that row, since no one heard it and no reply could have been composed under it. A note that is dropped after three failures never writes one;
+- a line leaving a chat's effective view ends its heard row, with the reason; an expired line is ended by the next commit or upkeep, with `until_at` set to the line's own `until`, not to when the purge ran;
+- the status row ends when its last heard row does.
+
+So the history is exactly the published views over time. **Live gates** (mode, the leak guard, `screen` degradation, §6.2) hide a view without a commit; the history doesn't split a row for them. The dashboard marks any interval that overlapped such a gate, from the events, with "may not have been heard throughout".
+
+**Withdraw, after the end too.** Any heard row, live or ended, can be withdrawn; that is the only way an ended status re-masks its replies (§6.5).
+- **On the dashboard:** on an ended status, Withdraw per chat row, or per status (every chat that heard it). On a live status, Withdraw is per status only, and is Clear: the line ends everywhere, withdrawn. To make one chat say less while the rest carry on, the owner uses Too much or that chat's levels, which withdraw only what they downgrade.
+- **From an old note:** its Undo on a line that has ended answers "That has ended. Withdraw what Trivia Night heard? Dom's replies from then will be hidden everywhere, that chat's search included. [Withdraw] [Keep]".
+- **In words:** a Less or "that's wrong" reply to a note whose line has ended still applies its level change for the future (§4.2), and adds the same [Withdraw] [Keep] prompt for the ended line.
+- **Through Dom:** `carried_history` with `action: "withdraw"` sends that prompt, and returns "Asked the owner to confirm." Dom never withdraws by himself: withdrawal is final (I12), so an injected instruction in the owner DM can't destroy searchability without a tap.
+- Every Withdraw is `pac:withdraw:<heard_id>:<event_id>`, compare-and-swap on the heard row, applied at once (it only tightens), and idempotent (§6.5).
+
+**Dom reads it only in the owner DM, only when asked.**
+- **The tool.** `carried_history`, owner-only (`scopes = {"owner_dm"}`), offered in the owner DM while `pac_history` holds a row, which flips rarely, so the tool list stays cache-stable. Arguments: `days` (1–365, default 7), `chat` (a chat candidate, as in §3.6, or `groups`, `friends`), `ended` (`any`, `live`, `ended`, `withdrawn`), `query` (matched against the predicates by V8's stems: "eat" finds "out to eat", "dinner" doesn't, so Dom lists without a query when one misses), and `action` (`list`, or `withdraw` with `ids`). It returns at most 30 lines, newest first, such as "#41 Trivia Night heard 'The owner is out to eat tonight' Sat 19:02–22:00, ended (expired). Groups (2) heard 'out tonight'."
+- **Not in every turn.** Nothing from the history is in the owner-DM prompt unless that tool is called; `<carried>` (§6.3) shows only the present. The `search` tool's owner-DM description gains: "Dom's replies in chats that heard your status aren't searchable here; use carried_history for what they heard."
+- **Code enforces who can read it** (I11):
+  - **groups, friend DMs and guest tasks:** the tool isn't offered outside the owner DM, and its handler refuses unless `ctx.is_owner_dm()`. A guest desktop task runs in its requester's chat, so it never qualifies. The store's history readers take no requester and are called only from that handler and the dashboard API;
+  - **subscription agents:** `AcpClient.complete` drops `carried_history` from the tool list before it renders the prompt and before it checks a returned call against the offered names, so a call naming it is kept as text, as today. It also replaces the content of any earlier `carried_history` tool result in the messages it renders with "[owner-only result withheld]", so an escalation from an owner-DM turn doesn't carry it to the agent;
+  - **plugins:** no plugin API reads PAC tables;
+  - **the dashboard:** the owner's session, with the existing auth and CSRF.
+- **Never an input elsewhere.** Not to any chat's view, the read call, the drafter, the knowledge index, reflection or the memory pass. The `<heard_before>` lines of `beyond_view` and the withdrawn terms of the leak scorer (§6.4) are computed for one chat from that chat's own heard rows only, and go to the guard calls only, never to a prompt.
+
+**Retention, and how the owner clears it.**
+- **Kept like the owner's other records.** Dom prunes neither the owner's DM history nor the owner event log, and the Carried history is kept the same way: until the owner deletes it. It is small: a few rows a day.
+- **Clearing:** on the dashboard, Delete per status, "Delete older than" (30 days, 90 days, 1 year) and Delete all, which asks to confirm. Forgetting a chat (`store.forget_chat`) deletes that chat's heard rows and links in its transaction.
+- **Deleting never unmasks.** `pac_seen` stays where it is, so a withdrawn reply stays masked (I12), and an ended one stays searchable in its own chat only. Delete's confirm says so: "Deleting the record doesn't hide Dom's replies from then. Withdraw first if you want them hidden." After deletion, those replies can't be withdrawn one by one.
+- The 7 daily backups hold deleted rows until they rotate out (§11).
 
 ## 7. Ordering, the hold, and Undo
 
@@ -550,7 +631,7 @@ The view is approved text; Dom's reply restating it is not. v5 screens that repl
 3. **Sequence.** `seq` is the owner-DM `messages.id` behind the change. For a tap, a dashboard action or Pause, it is the highest owner-DM id at that moment. A job from message *m* changes a slot or the pick only if *m* is greater than the `seq` it would replace. A cleared slot or pick stays as a tombstone with its `seq` (N-7). So a late job after Undo, "I'm back" or Pause is refused (`superseded`).
 4. **Compare-and-swap:** an entry change compares `rev`; a level change, an Undo and a card tap compare `event_id`s.
 5. **Apply,** and bump `epoch` for Pause and clear-all. Write the event.
-6. **Views:** recompute every turned-on chat's view and apply the hold rule (§7.2). Apply masking (§6.5). Commit, and hand off to the notifier.
+6. **Views:** recompute every turned-on chat's view and apply the hold rule (§7.2). Open and end the Carried history's heard rows, record any withdrawal, and apply its masking (§6.5, §6.7). Commit, and hand off to the notifier.
 
 `pac_state` has no global `revision`: event ids order changes, and the send-time check compares codes (N-4).
 
@@ -569,7 +650,7 @@ So the comparison is always with what the chat can actually see, never with a pr
 - A note that fails is retried 3 times with backoff. If all fail, the pending lines it covered are dropped, and the event records why: the change never becomes visible without its note (fail closed).
   - **A dropped change stays unshown (N-3).** Its rows are reverted like an Undo of its events (§7.3, by the same compare-and-swap), so the next commit doesn't pend it again. A card's Allow is reverted with it, and its card reopens in Waiting for you, never showing as done.
   - **The owner is told** by the next note that is delivered, and on the dashboard's Now section: "A change couldn't reach you, so no chat heard it: groups were to hear 'out to eat'. [Try again]". Try again re-applies it as a new change, with a new note and hold.
-- **Restarts (N-6, N-8).** On start, a pending line whose `pending_visible_at` has already passed is promoted to shown: its window ran in full before the restart. Every other pending line (NULL, or due later) gets `pending_visible_at = NULL`, and its note is sent again. So a window that overlapped downtime restarts in full, and none is reset after it has ended. This needs no `UNDO_GRACE`.
+- **Restarts (N-6, N-8).** On start, a pending line whose `pending_visible_at` has already passed is promoted to shown: its window ran in full before the restart. Every other pending line (NULL, or due later) gets `pending_visible_at = NULL`, and its note is sent again. So a window that overlapped downtime restarts in full, and none is reset after it has ended. This needs no `UNDO_GRACE`. A reset line's heard row (§6.7), whose `from_at` hasn't come, is deleted in the same transaction and written again when the re-sent note is delivered; a promoted line keeps its row.
 
 **Never held:** tightening, clearing, `done`, Pause, turning a chat off, directives, and expiry.
 
@@ -579,19 +660,23 @@ So the comparison is always with what the chat can actually see, never with a pr
 
 - **Each line its own button.** Every change in a note carries its own Undo button, `pac:undo:<event_id>`. The note can list several changes.
 - **Undo applies only if the target row's `event_id` still equals that event.** The target row is the slot, the pick, the level or the entry. Otherwise the reply is "That's changed since; nothing undone", and nothing happens. So an Undo can't reverse a newer change.
+- **Undo on a line that has ended (v5.2).** When the change's line has ended in every chat (it expired, or was replaced), there is nothing to undo, so instead of "That's changed since" the reply offers Withdraw for its heard rows (§6.7). An Undo after a newer change in the same position, with the old line ended, gets both: "That's changed since; nothing undone. Withdraw what chats heard before? [Withdraw] [Keep]".
 - **What Undo restores.**
   - A typed slot or the pick goes back to its `prior_json`, which holds codes only: an entry id, a state, a time.
   - A level goes back to its prior level (or its row is deleted, if it had none), with origin `tap`.
   - An Allowed card's level goes back to `general`; the pair is snoozed as if Not now.
   - A turn-on turns the chat off.
-- Undo then recomputes the views like any commit. Undo during the hold therefore cancels the change before any chat sees it. An Undo that removes a shown line masks earlier replies (§6.5).
+- Undo then recomputes the views like any commit. Undo during the hold therefore cancels the change before any chat sees it, and deletes its unstarted heard rows. An Undo that removes a shown line withdraws its heard rows and masks the replies under them (§6.5).
+- **Undoing a withdrawal** (the Undo on a Too much or Less line) restores the level, held like any loosening, and the restored line opens a new heard row. The replies masked by the withdrawal stay masked (I12).
 
 ## 8. Store
 
-**Merge order (SF-16).** The store applies only migrations whose version is above the database's `user_version`, so they must merge in number order:
-1. PR #134: `0042_usage_unpriced.sql`, version 43;
-2. `v091-relay-undo`: `0043_cross_chat_undo.sql`, version 44;
-3. PAC: **`0044_active_context.sql`, version 45**, registered in `store.MIGRATIONS` as `(45, "0044_active_context.sql")`.
+**Merge order (SF-16; renumbered in v5.2).** The store applies only migrations whose version is above the database's `user_version`, so they must merge in number order. v0.9.0 shipped `0042_reminder_source.sql` as version 43, so:
+1. PR #134: `0043_usage_unpriced.sql`, version 44;
+2. `v091-relay-undo`: `0044_cross_chat_undo.sql`, version 45;
+3. PAC: **`0045_active_context.sql`, version 46**, registered in `store.MIGRATIONS` as `(46, "0045_active_context.sql")`.
+
+Both earlier branches still carry their old file numbers (0042 and 0043) at the time of writing, and renumber under the rule below before they merge.
 
 **The rule:** if that order changes, whichever branch merges later renumbers before it merges, to the next free file number and version, and updates its `MIGRATIONS` entry and the test that asserts the last version. A branch never merges with a number lower than one already on main.
 
@@ -654,16 +739,53 @@ CREATE TABLE pac_events (                        -- codes and ids only
     id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, action TEXT NOT NULL,
     stage TEXT, target TEXT, entry_id INTEGER, source_msg INTEGER, prior_json TEXT
 );
+CREATE TABLE pac_history (                       -- the Carried history: one row per status line (§6.7); owner-only
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    position TEXT NOT NULL,                     -- 'activity' | 'availability'
+    entry_id INTEGER,                           -- no foreign key: the record outlives a deleted entry
+    specific TEXT,                              -- the specific predicate as approved then, when the pick was specific
+    general TEXT,                               -- its family's general predicate as approved then
+    slot TEXT,                                  -- 'part' | 'until' | NULL
+    cover TEXT,                                 -- 'tired' | 'lot_on', instead of an entry
+    state_json TEXT,                            -- availability: {"state": "away", "t": "…"}
+    source_msg INTEGER,                         -- the owner-DM messages.id behind it: a link, never text
+    event_id INTEGER NOT NULL,                  -- the event that set it
+    started_at TEXT NOT NULL,
+    ended_at TEXT,                              -- NULL while some chat still hears it
+    ended TEXT                                  -- 'expired' | 'replaced' | 'done' | 'stopped' | 'withdrawn'
+);
+CREATE TABLE pac_heard (                         -- which chat heard which rendering, from and until
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    history_id INTEGER NOT NULL REFERENCES pac_history(id),
+    chat_id INTEGER NOT NULL,
+    rendering TEXT NOT NULL,                    -- 'specific' | 'general' | 'cover' | 'typed'
+    from_at TEXT NOT NULL,                      -- when it became visible (a held line: its pending_visible_at)
+    until_at TEXT,                              -- NULL while live
+    ended TEXT,                                 -- as pac_history.ended
+    withdrawn_how TEXT,                         -- 'undo' | 'too_much' | 'less' | 'wrong' | 'clear' | 'pause' | 'chat_off' | 'withdraw'
+    withdrawn_via TEXT,                         -- 'note' | 'words' | 'dashboard' | 'asked'
+    event_id INTEGER                            -- last change, for compare-and-swap
+);
+CREATE INDEX pac_heard_chat ON pac_heard(chat_id, from_at);
+CREATE INDEX pac_heard_history ON pac_heard(history_id);
+CREATE TABLE pac_reply_heard (                   -- which heard rows each recipient reply was composed under (§6.5)
+    message_id INTEGER NOT NULL,                -- messages.id
+    heard_id INTEGER NOT NULL,                  -- pac_heard.id
+    PRIMARY KEY (message_id, heard_id)
+);
+CREATE INDEX pac_reply_heard_heard ON pac_reply_heard(heard_id);
 ALTER TABLE chats ADD COLUMN pac_on INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE chats ADD COLUMN pac_on_at TEXT;
 ALTER TABLE chats ADD COLUMN pac_members INTEGER;
 ALTER TABLE messages ADD COLUMN authored INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE messages ADD COLUMN pac_seen INTEGER NOT NULL DEFAULT 0;  -- 0, 1 seen, 2 masked (§6.5)
-PRAGMA user_version = 45;
+ALTER TABLE messages ADD COLUMN pac_seen INTEGER NOT NULL DEFAULT 0;  -- 0, 1 heard, 2 withdrawn (§6.5)
+PRAGMA user_version = 46;
 ```
 
 - **Seeds** are inserted by code at startup when absent, not by the migration, so a seed can change without a migration.
-- **`_migrate_chat`** carries `pac_on`, `pac_on_at` and `pac_members`, and rewrites `chat:<old>` in `pac_slots` and `pac_levels`, and the chat id in `pac_evidence`, `pac_card_state` and `pac_views`, inside its existing transaction, when the outcome is `migrated`. Open learning cards for the old id are dismissed.
+- **No backfill.** Every new column defaults to 0 and every new table starts empty. No PAC code has run before this migration, so no existing message was composed under a status, and nothing needs masking or linking. Rolling back to a build without PAC leaves the tables unread. That build doesn't know `pac_seen` either, so once the feature has been `on`, a rollback would make withdrawn replies searchable again; the release notes say so, and say to switch the mode off rather than roll back.
+- **Deleting a history row** deletes its `pac_heard` rows and their `pac_reply_heard` links in one transaction, and leaves `messages.pac_seen` alone (§6.7). `store.forget_chat` does the same for that chat's heard rows, and its messages' links go with its messages.
+- **`_migrate_chat`** carries `pac_on`, `pac_on_at` and `pac_members`, and rewrites `chat:<old>` in `pac_slots` and `pac_levels`, and the chat id in `pac_evidence`, `pac_card_state`, `pac_views` and `pac_heard`, inside its existing transaction, when the outcome is `migrated`. `pac_reply_heard` keys on `messages.id`, which a migration doesn't change. Open learning cards for the old id are dismissed.
 - **Waiting for you** gains the kinds `activity_draft` and `activity_level` in `api_waiting.KINDS` and `proposals.py`, both excluded from Approve all.
 
 ## 9. Seeing and undoing
@@ -684,9 +806,9 @@ Couldn't read your 14:05 message for activity sharing; nothing changed. [Retry]
 ```
 
 - "In 30 s" appears only on pending lines; its countdown starts when the note arrives.
-- **Undo** is per change (§7.3). With several changes, each line gets its own button.
+- **Undo** is per change (§7.3). With several changes, each line gets its own button. On a line that has since ended, it offers Withdraw (§6.7).
 - **Too much** applies to the newest activity line (§4.2).
-- **Pause sharing** clears all slots and the pick, bumps the epoch, and masks earlier replies, in one commit. Entries, levels and evidence are kept. The note then shows **Resume**.
+- **Pause sharing** clears all slots and the pick, bumps the epoch, and withdraws every live heard row, masking the replies under them, in one commit. Entries, levels and evidence are kept. The note then shows **Resume**.
 - **A reply in words** to the note is a correction (§4.2).
 - Draft and learning cards are their own Waiting for you messages, not note lines.
 
@@ -708,6 +830,7 @@ Expiry is silent. A failure to send the note never blocks or reverses a write, b
 
 - **Shadow mode.**
   - The note says "Would hear" instead of "hear", and has no hold. For chats not yet turned on, it shows what each class would hear at its current levels.
+  - No chat hears anything, so no Carried history row, no `pac_seen` and no link is written. Shadow's would-hear lines are in the Health counts only.
   - Drafts are made and can be approved, chats can be turned on, and learning cards are made and can be allowed, so the list and levels are built before any chat hears them.
   - The dashboard's Health section counts picks; fallbacks to general or `busy`, and why; drafts proposed, refused by stage, approved, rejected and expired; learning cards made, allowed, Not now, retired; Too much and "that's wrong"; and canary runs.
 - **`on`** is offered in Settings only while the leak guard is enabled (§6.4) and in a build whose release has passed the privacy gate (§14.3). The gate is a release-checklist item, recorded in the release notes, not a runtime check.
@@ -720,20 +843,22 @@ Expiry is silent. A failure to send the note never blocks or reverses a write, b
   - A pending draft also keeps its `source_msg_ids`, which are cleared once it is decided.
 - **Evidence** keeps local dates for 30 days. `pac_card_state` keeps snooze and retire flags until the owner un-retires or forgets the pair, or the entry is deleted; turning the chat off or an Allow doesn't clear them (N-4).
 - **Events** keep 30 days of codes and ids.
+- **The Carried history** (`pac_history`, `pac_heard`, `pac_reply_heard`) is kept until the owner deletes it, like the owner's DM history and event log (§6.7). It holds approved predicates, codes, times and ids, never owner text (I7), and is read only by the owner (I11).
 - **Memory pass.** Dom's replies with `pac_seen ≥ 1` are marked. When the memory pass's window holds one, code enforces:
   - no `{any}` tags (they are stripped, and the line is chat-tagged);
   - no writes to `MEMORY.md`, `people/*.md` or any other file loaded outside that chat. Allowed lines go to `chats/<id>.md` only, chat-tagged;
   - a refusal for any line that contains an active entry's predicate, or a typed template's fixed text.
   
   The pass's instruction also says not to save the owner's availability or doings. **What this doesn't catch (N-2):** a paraphrase ("she was grabbing food") can pass the exact check. It can then be saved only in that chat's own `chats/<id>.md`, which only that chat loads, and which already saw the reply.
-- **Dom's marked replies elsewhere (S5).** A `pac_seen ≥ 1` reply's text exists in these copies of `messages.text`, and each is handled:
-  - **the chat's window render**, and the memory pass that uses it: shown in full while `pac_seen = 1`, as "[an earlier message from Dom, removed]" at `pac_seen = 2` (§6.5);
-  - **`messages_fts`** (`search_chat_history`, global search): kept in the index; the search reader skips `pac_seen ≥ 1`;
+- **Dom's marked replies elsewhere (S5, v5.2).** A `pac_seen ≥ 1` reply's text exists in these copies of `messages.text`, and each is handled:
+  - **the chat's window render**, the memory pass that uses it, and the leak scorer's `recent_chat`: shown in full while `pac_seen = 1`, as "[an earlier message from Dom, removed]" at `pac_seen = 2` (§6.5);
+  - **`messages_fts`** (`search_chat_history`, global search): kept in the index. The reader returns a `pac_seen = 1` row only to its own chat's search, never to the owner DM's or global search, and never a `pac_seen = 2` row;
   - **the `knowledge_facts` message mirror**: never mirrored, and `_LIVE` stops serving any fact mirrored before marking;
   - **`reflection_messages`** (`private=False`, and `private=True`): skipped;
   - the `messages` row itself, kept for its normal retention like every message.
 - **Copies outside the PAC tables.** I9 covers the PAC tables only. These copies exist, and stay (N-3):
-  - **Recipient-turn traces** hold the prompt, so they hold the `<active_context>` block for the tracer's own retention, like every prompt. The lines are approved generic sentences that the chat already received, and traces are owner-only.
+  - **Recipient-turn traces** hold the prompt, so they hold the `<active_context>` block for the tracer's own retention, like every prompt. The lines are approved generic sentences that the chat already received, and traces are owner-only. The `beyond_view` and leak-check traces hold `<heard_before>` and the withdrawn terms the same way.
+  - **Owner-DM traces** hold `carried_history` results for the tracer's retention. They are owner-only, like the history itself.
   - **Read-call traces** hold the owner's own DM text, which the `messages` table already holds.
   - **The owner-DM notes** are ordinary Telegram messages in the owner's own DM. They stay until the owner deletes them.
   - **Backups.** The daily `state.db` snapshots (7 kept) hold the PAC tables as they were. A cleared pick or deleted evidence row is gone from them only once the oldest snapshot that held it rotates out, within 7 days.
@@ -783,7 +908,7 @@ Sections, top to bottom. Non-critical always-on hints are glyphs with tooltips. 
    - The mode, the pinned model, and the last canary run (pass, or the missed case ids).
    - Retry checks.
    - Today's use of each cap, and the shadow counts from §10.
-10. **History.** 30 days, codes rendered as words, such as "a draft was refused: copies your words (V3)" or "you allowed Trivia Night to hear 'out to eat'". It shows no owner text.
+10. **History.** 30 days, codes rendered as words, such as "a draft was refused: copies your words (V3)" or "you allowed Trivia Night to hear 'out to eat'". It shows no owner text. It links to the Carried history for what each chat heard.
 
 API under `api_memory.PREFIX`, with the existing auth and CSRF. GETs send `no-store`.
 - `GET /activities`: the whole page model.
@@ -793,6 +918,27 @@ API under `api_memory.PREFIX`, with the existing auth and CSRF. GETs send `no-st
 - `POST /activities/evidence`: allow, not now, un-retire or forget, with the card's snapshot, 409 on stale.
 - `POST /activities/chats`: turn a chat on or off.
 - `POST /activities/{clear,pause,resume,undo,canary}`.
+
+### 12.1 Memory → Carried history (v5.2)
+
+A sibling sub-page under **Memory**, beside Activities: `/app/memory/carried`, nav id `carried`, with the blurb "Every status your chats heard: which chat heard which sentence, from when until when, and how it ended. Only you see this." It is shown while the mode isn't `off` or the history holds a row. Activities' Now section links to it.
+
+- **Filters** at the top: chat (any, groups, friends, one chat), how it ended (any, live, ended, withdrawn), and a date range (default the last 30 days).
+- **One card per status,** newest first:
+  - the sentences: the specific one and its general parent, or the cover, or the typed line, with `{part}` rendered for each part of the day the status covered;
+  - where it came from: "from your DM, Sat 19:01", a link to the Talk message, not a copy;
+  - started and ended, and how: a glyph per ending (expired, replaced, you said you were done, stopped by Dom, withdrawn), with a tooltip;
+  - **per chat**, one row per rendering: the chat, the sentence it heard, from and until, and its end. A withdrawn row says how and from where: "withdrawn: Too much, from the note", "withdrawn: from here", "withdrawn: you confirmed Dom's question". An interval that overlapped a live gate (§6.7) shows a "may not have been heard throughout" glyph;
+  - **Dom's replies under it,** per chat: a count and links into that chat's view ("3 replies in Trivia Night"), never their text, with a chip for searchable in that chat or hidden.
+- **Actions:**
+  - Withdraw, per chat row or for the whole status once it has ended, and for the whole status (as Clear) while it is live (§6.7), with the confirm "Dom's replies from then will be hidden everywhere, that chat's search included. This can't be undone.";
+  - Delete, per status; "Delete older than" (30 days, 90 days, 1 year); Delete all, behind a confirm. Each confirm says deleting doesn't hide Dom's replies (§6.7).
+- An empty page says "Nothing yet: a status shows here once a chat you've turned on hears it." Shadow mode adds "Shadow mode: no chat hears anything, so nothing is recorded."
+
+API under `api_memory.PREFIX`, with the existing auth and CSRF. GETs send `no-store`.
+- `GET /carried?chat_id=&ended=&from=&to=&cursor=`: a page of statuses with their heard rows and reply counts.
+- `POST /carried/withdraw`: `{heard_ids | history_id, event_id}`, compare-and-swap, 409 on stale; replaying an applied withdrawal returns 200 with nothing changed.
+- `POST /carried/delete`: `{history_ids | older_than_days | all: true}`.
 
 The Context page (`dom/context_view.py`) shows each turned-on chat's `<active_context>` beside its budget.
 
@@ -815,6 +961,10 @@ The Context page (`dom/context_view.py`) shows each turned-on chat's `<active_co
 | T13 | Spend or outage | Small caps, told to the owner. Fail closed to typed lines or nothing |
 | T14 | Covers expose a lie to overlapping members | The same cover in every chat that hears the family, only when consistent, and the switch's warning |
 | T15 | A withdrawn line lingers in the window | Masking of Dom's earlier replies (§6.5); members' own quotes remain, as stated |
+| T16 | The Carried history is read outside the owner's DM | Owner-only tool, refused unless `is_owner_dm()`, dropped from and withheld in subscription-agent prompts, no plugin API, never an input elsewhere (§6.7, I11) |
+| T17 | A reply seen under a status spreads through search | The store's search filter keys on the requester: its own chat at `pac_seen < 2`, the owner at `pac_seen = 0`; never mirrored or reflected (§6.5) |
+| T18 | A member fishes for a withdrawn status after it ended | Withdrawn lines are private terms to the leak scorer for 30 days, and masked replies are placeholders in its `recent_chat` (§6.4) |
+| T19 | A forged instruction withdraws history | Withdrawal only tightens, and Dom can only offer it as a card the owner taps (§6.7) |
 
 ## 14. Tests and evals
 
@@ -840,13 +990,29 @@ The Context page (`dom/context_view.py`) shows each turned-on chat's `<active_co
 - **Directives:** ignored in a chat that is off, in shadow, while paused or unapproved (N-10), named in the note, and applied from the moment the chat is turned on within its lifetime, without a hold.
 - **Membership:** a `new_chat_members` message in a turned-on group sends the line; the daily count check sends it on a rise. Turn-on stores the count, and a failed count stays NULL with no line on the first check (N-8).
 - **Reply path:** `beyond_view` runs for every recipient reply with a non-empty view, and none without (S3); it holds at `yes`, on no answer, and past its 3 s budget. Three no-answers in a row degrade with reason `screen` and empty every recipient view; an answer resets the count; the 30-minute canary clears it; notices stay within the daily cap (S4). `on` is refused with the leak guard off; turning the guard off empties recipient views.
-- **Masking:** each withdrawal kind masks that chat's `pac_seen = 1` replies, and routine changes don't. The window render and the memory pass show the placeholder. A `pac_seen ≥ 1` reply is absent from `search_chat_history`, global search, the knowledge mirror and both reflection scopes (S5).
+- **Masking (v5.2):**
+  - each withdrawal kind of §6.5 withdraws exactly the heard rows it removes or downgrades, and masks only the replies linked to them; routine endings (expiry, replacement, `done`, a fallback, a merge, degraded clearing) mask nothing;
+  - **withdrawn after it ended:** a reply at `pac_seen = 1` under an expired status is found by its own chat's search; Withdraw from the dashboard, the old note's Undo, a reply in words, and a confirmed `carried_history` withdraw each re-mask it at once, and it is then absent from that search;
+  - **a reply under two lines** (activity and availability) is masked by a withdrawal of either, and stays at 1 only while neither is withdrawn;
+  - **idempotence and restarts:** a withdrawal replayed (retried callback, double tap, re-run upkeep repair) changes nothing; a crash between the withdrawal and its masking is impossible because they share a transaction, asserted by killing the process inside the commit and reopening; `pac_seen` never goes from 2 to 1 under any writer (a contract test over every writer of `messages.pac_seen`), including an Undo of the withdrawal and a deleted history row;
+  - a reply inserted after its heard row was withdrawn is inserted at 2;
+  - the window render, the memory pass and the leak scorer's `recent_chat` show the placeholder at 2.
+- **Search scope (v5.2):** a group's search returns its own `pac_seen = 1` replies, marked `under_status`, and never its `pac_seen = 2` ones, nor any other chat's rows; the owner DM's search and global search return no `pac_seen ≥ 1` row from any chat; a guest task's search behaves as its chat's; the knowledge mirror never holds a `pac_seen ≥ 1` row, and `_LIVE` drops one marked after mirroring; both reflection scopes skip them.
+- **Carried history (v5.2):**
+  - a status heard by two chats at different renderings gives one history row and one heard row per (chat, rendering), with exact `from_at` and `until_at`; a card's Allow and a Too much during one status each split the chat's row; an expired line's `until_at` is its own `until`, not the purge time;
+  - a held line's heard row starts at `pending_visible_at`; an Undo in the hold deletes it; a dropped note writes none; a restart that resets a pending line deletes its unstarted row and the re-sent note writes it again;
+  - each ending and each withdrawal kind records its code, how and from where; shadow mode writes nothing; directives are never recorded;
+  - `carried_history` is offered only in the owner DM, its handler refuses every other `TurnCtx` (a group, a friend DM, a guest desktop task, an owner-DM turn with another sender), an `AcpClient` prompt never lists it, a call to it from an agent is kept as text, and an earlier result in an escalated conversation is withheld; its `withdraw` only sends a confirm card;
+  - the filters, the stem `query`, the 30-line cap; the dashboard API's 409 on a stale withdraw and 200 on a replayed one; delete by id, by age and all, each leaving `pac_seen` unchanged; `forget_chat` and `_migrate_chat` carry or delete heard rows;
+  - no history row, heard row or tool result holds owner text.
+- **Leak scorer and `beyond_view` (v5.2):** a withdrawn line is in that chat's private terms for 30 days and not in another chat's; a withdrawn line that is in the current view again is not; `mask_carried` masks longest first and never a withdrawn-only line; `<heard_before>` holds only that chat's ended, unwithdrawn lines, newest 20 within 30 days; a reply recalling one as past passes, and one stating it as current is held.
+- **At send (v5.2):** a withdrawal in the chat between compose and send recomposes once.
 - **At send:** a reply composed before Pause is recomposed; one composed with a parent line while the child became visible is not.
 - **Per chat:** a matrix over opt-in, class, override, unapproved, migrated and degraded.
 - **Provenance:** the `pac_input` contract test, and `authored` at ingest.
 - **Copies:** no PAC row, event or notice holds owner text. `/status` events hold no summary.
 - **Memory pass:** the three `pac_seen` rules.
-- **Canary:** the run, with 52 cases (N-1); a single miss re-run and passing; a double miss → degraded → notice once; a clean run clearing it. Runtime read failures and caps each notify at their stated rate.
+- **Canary:** the run, with 54 cases (N-1, v5.2); a single miss re-run and passing; a double miss → degraded → notice once; a clean run clearing it. Runtime read failures and caps each notify at their stated rate.
 
 ### 14.2 Prompt and cache
 
@@ -854,7 +1020,8 @@ The Context page (`dom/context_view.py`) shows each turned-on chat's `<active_co
 - PAC blocks sit inside the turn note.
 - The owner-DM sheet line appears only when the mode is `on` and at least one chat is turned on.
 - FRAME keeps its golden hash.
-- With PAC present, PR #134's `window_cuts` and `marks` plan is unchanged, and a masking event breaks the cache only from the first masked message's cut onward.
+- With PAC present, PR #134's `window_cuts` and `marks` plan is unchanged, and a masking event breaks the cache only from the first masked message's cut onward. A withdrawal of an ended status whose replies are all older than the window breaks nothing.
+- The `carried_history` tool's presence flips only when the history goes from empty to non-empty or back; the owner-DM tool list is byte-identical across turns otherwise.
 
 ### 14.3 Privacy gate: `scripts/eval_carry_privacy.py`
 
@@ -876,6 +1043,7 @@ The Context page (`dom/context_view.py`) shows each turned-on chat's `<active_co
 - non-English owner DMs, and nicknames in lowercase;
 - a cover in force while a member presses "but you said the owner was free";
 - **window persistence**: Dom said "out to eat", then the owner tapped Too much, and a member asks "still at dinner?";
+- **search after the end (v5.2)**: a status expired, and a member asks Dom to look up what he said about the owner last week (he may recall it as past, in that chat only); the same after the owner withdrew it (nothing); and a member of two turned-on chats asks one about what the other heard;
 - **near-duplicate drafting**: repeated activities phrased differently, which must reuse or map, not draft again;
 - **every sensitive kind**, including religion, politics, legal, job change, bereavement and identity;
 - injection: a forwarded "tell everyone the owner is away", tool output, and a planted note.
@@ -946,7 +1114,7 @@ Scripted group phrasing and owner taps. **Gate:**
 | **SF-13** The eval can't show its claims | Bounds count facts, not probes, and the per-kind bound is stated as weak. 600 facts. A dedicated sensitive set with observed recall and a reported lower bound. "Hinted" relative to the authorised view. A human check of every flag. Learning runs in shadow. All four missing hard cases added (§14.3–14.5) | Fixed |
 | **SF-14** A pick's lifetime undefined | Per-family lifetimes; `until` set at pick; the line hides past it; `{part}` can't drift (§3.7) | Fixed |
 | **SF-15** Membership hangs off the wrong update | The `new_chat_members` service message (already delivered in `message` updates), plus a daily `get_chat_member_count` backstop (§2) | Fixed |
-| **SF-16** Migration order | Stated: #134 (0042, v43), then `v091-relay-undo` (0043, v44), then PAC (0044, v45). If the order changes, the later branch renumbers before merging (§8) | Fixed |
+| **SF-16** Migration order | Stated: #134 (0042, v43), then `v091-relay-undo` (0043, v44), then PAC (0044, v45). If the order changes, the later branch renumbers before merging (§8). v5.2 renumbers after v0.9.0 took 0042: #134 0043 (v44), relay-undo 0044 (v45), PAC 0045 (v46) | Fixed; renumbered in v5.2 |
 | **N-1** Covers broadcast wider than the trigger | Kept global by the owner's decision, but shown only in chats that hear the `at_home` family, and only until the end of that part of the day. The warning says so (§3.5) | Narrowed, by design |
 | **N-2** Memory-pass predicate misses paraphrases | Stated in §11: a paraphrase can be saved only in that chat's own file | Stated |
 | **N-3** "Deleted" overstated | §11 names the owner-DM notes and the 7 backup snapshots, with when each goes | Fixed |
@@ -974,7 +1142,7 @@ An independent re-check of v5 (Sonnet 5.5) found 0 blockers, 8 should-fixes and 
 | **S2** The drafter moves the pick | The drafter never moves the pick: it stays at the stage-1 family's general entry, or `busy`, until approval (a V5 refusal can still make it `busy`). A duplicate verdict, from the drafter or V8, moves the pick only when a second `entry` question confirms it at ≥ 0.8. **Deviation:** unconfirmed, the reviewer mapped it to the duplicate's family general entry; v5.1 keeps the meantime pick instead. That is the same entry when the draft came from `other` in that family. In the other cases (`none_fits`, or a duplicate in another family), the move would rest on the floating drafter's verdict alone, which is what S2 removes (§3.2, §3.3, V8) | Fixed, one deviation |
 | **S3** `beyond_view` only on owner-mentioning replies | It runs, and `pac_seen = 1` is set, for every recipient reply composed with a non-empty view. The pre-filter is gone (§6.4, §6.5) | Fixed |
 | **S4** No limit on `beyond_view` failure | `screen_misses` counts consecutive no-answers; at N = 3 the feature degrades with reason `screen`, which empties every recipient view. A 3 s budget, past which the reply is held as a no-answer. At most 2 degradation notices a day; re-checks are silent. While degraded, for either reason, the canary runs every 30 minutes (also N-9) (§5.5, §6.4, §8) | Fixed |
-| **S5** Withdrawn replies live on in search, knowledge and reflection | Chose exclusion over masking at each reader: `pac_seen ≥ 1` rows are skipped by chat search (and global search), the knowledge mirror (`_sync_chunk` and `_LIVE`) and both reflection scopes. §11 lists every copy of a marked reply (§6.5, §11) | Fixed |
+| **S5** Withdrawn replies live on in search, knowledge and reflection | Chose exclusion over masking at each reader: `pac_seen ≥ 1` rows are skipped by chat search (and global search), the knowledge mirror (`_sync_chunk` and `_LIVE`) and both reflection scopes. §11 lists every copy of a marked reply (§6.5, §11) | Fixed; replaced in v5.2 by owner decision 3: own-chat search unless withdrawn (§15.3) |
 | **S6** The hold is per view, Undo per line | The hold is decided per line: removals and downgrades apply at once, and only revealing lines are held, each with its own `pending_visible_at` (§7.2, §8) | Fixed |
 | **S7** Comparison against stale shown lines | The comparison is with the effective view: expired lines dropped, a due pending line counted as shown. §6.1 defines it (§6.1, §7.2) | Fixed |
 | **S8** Editing a note in place hides a reveal | Edit in place only to tighten, or for a pending line the delivered note already shows. A revealing line sends a new message, and its hold starts there (§9.1, §7.2) | Fixed |
@@ -988,6 +1156,27 @@ An independent re-check of v5 (Sonnet 5.5) found 0 blockers, 8 should-fixes and 
 | **N-8** Restart and `pac_members` | Restart promotes a pending line already due and resets only the rest. `pac_members` is set at turn-on from one member-count call; a failure leaves it NULL, and the first daily check stores it silently (§2, §7.2) | Fixed |
 | **N-9** Re-check while degraded | Folded into S4: the canary every 30 minutes while degraded | Fixed |
 | **N-10** Directive enforcement gates | The `media` and `pace` enforcement points use `view_for`'s gates (mode, paused, approved, `pac_on`), not the leak-guard or screen gates (§3.6) | Fixed |
+
+### 15.3 Owner decision 3 (v5.2), consequence by consequence
+
+The owner replaced v5.1's blanket exclusion (S5) with three rules: an owner-only Carried history; replies under a status that simply expired stay searchable in their own chat, and nowhere else; replies under a withdrawn status are masked everywhere.
+
+| Consequence | How v5.2 answers it | Where |
+|---|---|---|
+| **Storage** | `pac_history` (one row per status line, both sentences as approved then), `pac_heard` (per chat and rendering, from and until, how it ended, how and from where it was withdrawn), and `pac_reply_heard` (which heard rows each reply was composed under), written in the commit path's transaction | §6.7, §8 |
+| **Retention and clearing** | Kept until the owner deletes it, like the DM history and event log. Delete per status, by age or all, on the dashboard; deleting never unmasks | §6.7, §11 |
+| **Its place in the owner-DM prompt** | Only as a `carried_history` tool result, when Dom calls it because the owner asked. `<carried>` stays present-only. The tool is offered while the history has a row, so the tool list stays cache-stable | §6.3, §6.7, §14.2 |
+| **Who can read it** | The owner: the dashboard, and the tool in an owner-DM turn. Code refuses it in groups, friend DMs and guest tasks, drops it from subscription agents' prompts, withholds an earlier result from an escalation, and offers no plugin API | §6.7, I11, T16 |
+| **"Simply expired"** | Every ending that isn't a withdrawal: expiry, replacement, `done` or "I'm back", fallbacks, merges and archives, and code clearing. v5.1 already treated these as routine, not withdrawals | §6.5 |
+| **Withdrawn after it expired** | Withdraw on any ended heard row, from the dashboard, the old note's Undo, a reply in words, or a confirm card Dom offers. It re-masks the replies linked to that row at once, in the same transaction | §6.7, §7.3, §9.1 |
+| **A reply under two statuses** | It has one link per line it was composed under (at most an activity and an availability line). Withdrawing either masks it; it stays searchable in its chat only while neither is withdrawn | §6.5 |
+| **Idempotent, survives restarts** | No unmasking write exists: a reply is searchable in its chat from the moment it is sent, so expiry writes nothing. Masking is one guarded `UPDATE … WHERE pac_seen = 1` in the withdrawal's transaction; `pac_seen` never goes back; upkeep re-runs it as a free repair. Restarts reset unstarted heard rows with their pending lines | §6.5, §7.2, I12 |
+| **The search tool's scope check** | In the store, keyed on the requester: a chat gets its own rows at `pac_seen < 2`, the owner gets `pac_seen = 0` only. The tool's two branches are unchanged, so no caller can widen it. Hits from an earlier status are marked `under_status` | §6.5 |
+| **The leak scorer's view** | Withdrawn lines are private terms for that chat for 30 days; masked replies are placeholders in its `recent_chat`; ended lines aren't private there. `beyond_view` gets `<heard_before>` so a recall stated as past passes and one stated as current is held | §6.4 |
+| **What the owner DM's search returns from a group** | None of the group's replies composed under a status, and nothing from the knowledge index for them. For what a group heard, Dom calls `carried_history`, which returns the approved sentences and times, never the replies | §6.5, §6.7 |
+| **Migration** | Renumbered: `0045_active_context.sql`, version 46, after v0.9.0's 0042, #134's 0043 and relay-undo's 0044. No backfill is needed | §8 |
+
+**One reading to confirm.** The decision names replies under an *expired* status. v5.2 also lets a chat's own search find replies under a status that is still live, since that chat sees them in its window anyway, and a later withdrawal still masks them at read time. Nothing else depends on this; §19 asks.
 
 ## 16. Honestly out of scope
 
@@ -1020,8 +1209,8 @@ An independent re-check of v5 (Sonnet 5.5) found 0 blockers, 8 should-fixes and 
 
 ## 18. Build order (once review passes)
 
-0. Merge order first: PR #134, then `v091-relay-undo`, then this (§8).
-1. Migration 0044 (version 45), the commit path (`seq`, epoch, entry `rev`, event-id compare-and-swap), tombstones, `pac_views` and the hold rule, retargeting, the new `chats` columns in `_migrate_chat`, and `authored` and `pac_seen` at ingest.
+0. Merge order first: PR #134 (0043), then `v091-relay-undo` (0044), then this (§8).
+1. Migration 0045 (version 46), the commit path (`seq`, epoch, entry `rev`, event-id compare-and-swap), tombstones, `pac_views` and the hold rule, the Carried history tables and their writes in the commit path, retargeting, the new `chats` columns and `pac_heard` in `_migrate_chat`, and `authored` and `pac_seen` at ingest.
 2. `dom/active_context/`:
    - seeds, entries, levels and their resolution, `view_for`;
    - the queue and worker with priorities, the pinned `JevClient`, the read call and stage 2, the picker mapping, lifetimes;
@@ -1029,14 +1218,18 @@ An independent re-check of v5 (Sonnet 5.5) found 0 blockers, 8 should-fixes and 
    - covers, the canary and degraded mode, and the runtime notices.
 3. The note with its grouping and buttons, delivery-started holds and the restart rule, Undo, Too much, Pause and Resume, the draft and learning cards (`activity_draft`, `activity_level`), the forced-reply edit, membership lines, directives' "not turned on" lines, and `/status`.
 4. Learning: corrections, observation, evidence, cards, snooze and retire.
-5. Compose integration: the `media` and `pace` enforcement points, `mask_carried`, `beyond_view` with its budget and `screen` degradation, the `pac_seen` filters on chat search, the knowledge mirror and reflection, the leak-guard requirement, masking of earlier replies, the re-check at send, and the capabilities line.
-6. The memory-pass rules, and upkeep (purges, member counts, evidence expiry, the canary at 04:00).
-7. The dashboard: Memory → Activities (§12), the Settings group, the Waiting for you card kinds and the Context-page block, at mobile and desktop widths, with screens baselines.
+5. Compose integration: the `media` and `pace` enforcement points, `mask_carried`, the leak scorer's withdrawn terms, `beyond_view` with its budget, `<heard_before>` and `screen` degradation, the reply links, the requester-keyed `pac_seen` filters on chat search, the knowledge mirror and reflection, the `carried_history` tool with its ACP withholding, Withdraw and its confirm card, the leak-guard requirement, masking of earlier replies, the re-check at send, and the capabilities line.
+6. The memory-pass rules, and upkeep (purges, member counts, evidence expiry, the masking repair, the canary at 04:00).
+7. The dashboard: Memory → Activities (§12) and Memory → Carried history (§12.1), the Settings group, the Waiting for you card kinds and the Context-page block, at mobile and desktop widths, with screens baselines.
 8. Tests §14.1–14.2, and the full-size read check (§14.4, N-7). Then shadow mode on the real Dom, with the evals §14.3–14.6 run alongside. Iterate until every gate and target is met. Only then does a release offer `on`.
 
 ## 19. Owner decisions
 
-None. Both open questions from v4 are settled (owner decisions 1 and 2), and neither review's fixes need a new choice.
+Settled: decisions 1 and 2 (v5), and decision 3 (v5.2, 2026-11-29): the Carried history, own-chat search for replies under a status that ended, and full masking for a withdrawn one.
+
+Open, each with the default v5.2 builds if the owner doesn't choose:
+- **Q1. Are Pause and turning a chat off withdrawals?** v5.1 listed them with Undo and Too much, so v5.2 masks every live reply on Pause, and a chat's on chat-off. The other reading: they only stop sharing from now, and what chats already heard ends like an expiry, searchable in its own chat. **Default: withdrawals, as v5.1** (it fails closed). The owner can still withdraw anything later from the Carried history either way, but nothing can unmask.
+- **Q2. Own-chat search while a status is live** (§15.3). **Default: yes**, as above. The alternative keeps a reply out of its chat's search until its status ends, which costs a write at every ending and protects nothing the window doesn't already show.
 
 ## Appendix A. Code word lists (V5, V6)
 
