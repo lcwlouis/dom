@@ -27,9 +27,10 @@ This is a heuristic over words, not an understanding of the sentence, and it has
 synonym ("Fond of tea" for "Likes tea") or an unusual phrasing leaves the fact queued or sends it to the owner. On the
 other side some opposite lines still read as the same fact: one with no verb of its own ("Thai food upsets him" for
 "Likes Thai food"), a person named mid-line without a cue, a modifier such as "late wife" or "sister-in-law", and
-some changes written as plain verbs ("Stopped using Android" for "Switched to Android"). That is why the check is the
-second judge, never the only one: a fact leaves the queue only when the organizer model ties a line to it (or names
-it as known) and this check agrees, and the owner decides every disagreement.
+some changes written as plain verbs ("Stopped using Android" for "Switched to Android"). That is why the check is
+never the only judge: a fact leaves the queue only when the organizer model ties a line to it (or names it as known)
+and the second judge agrees, and the owner decides every disagreement. The second judge (`dom.fact_judge`) takes this
+check's "carries" as a yes and a line below RELATED as a no, and asks Jev about everything between.
 """
 
 from __future__ import annotations
@@ -50,6 +51,9 @@ CARRIES = 0.7
 # PARTLY nothing of it is there. A contradiction (a missing date or name, an extra person, another predicate) caps a
 # line at PARTLY. Only `dom memory requeue-import` tells these two apart.
 PARTLY = 0.4
+# Below RELATED the line shares too little of the fact to state it, so it is refused without asking anyone. Between
+# RELATED and CARRIES the organizer's second judge asks Jev (`dom.fact_judge`): a reworded line keeps some words.
+RELATED = 0.25
 
 _MONTHS = {
     name: number

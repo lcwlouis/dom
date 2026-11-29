@@ -174,13 +174,28 @@ their own wording, which never changes, so they stay skipped.
 ### When a note is full
 
 The organizer works through the approved facts in batches of 20 during Dom's downtime, one model call per batch (plus
-at most one condense call, below), each under the spend rules. It sees only your own notes: `USER.md` and `NOTES.md`
-in full and the project, goal and place notes with their lines, all of them while they fit in 6,000 characters; past
-that, the notes the batch's facts name (by the note's name, or a line sharing words with a fact) come first, and the
-rest are listed by name only. It never sees a person's note (yours included: the organizer never files there), a chat
-note, `MEMORY.md` or `WORLD.md`. The organizer model numbers each line it writes with the facts it holds, and lists the
-facts it finds already in a note with the line that holds them, but neither is taken on its word alone: a second judge,
-a **content check** in code (`dom/fact_match.py`), must agree.
+at most one condense call, below) and at most two Jev decisions (below), each under the spend rules and recorded as
+memory usage. It sees only your own notes: `USER.md` and `NOTES.md` in full and the project, goal and place notes with
+their lines, all of them while they fit in 6,000 characters; past that, the notes the batch's facts name (by the
+note's name, or a line sharing words with a fact) come first, and the rest are listed by name only. Each note comes
+with its limit and the characters left, and one with less than about a line left (80 characters) is marked full. It
+never sees a person's note (yours included: the organizer never files there), a chat note, `MEMORY.md` or `WORLD.md`.
+The organizer model numbers each line it writes with the facts it holds, and lists the facts it finds already in a
+note with the line that holds them, but neither is taken on its word alone: a **second judge** must agree.
+
+**The second judge** reads each line against each fact the organizer tied to it (or named it for) in two steps:
+
+1. the **content check** in code (`dom/fact_match.py`, below). A line that carries the fact is a yes; a line that holds
+   under a quarter of the fact's words and fixed tokens (`fact_match.RELATED`) is a no, without asking anyone;
+2. every line in between, a rewording the content check can't read, goes to **Jev** (`dom/fact_judge.py`, the
+   decisions model triage uses): "does this note line state this fact, the same meaning with nothing contradicting
+   it?" All of a batch's lines go in one decision, at most 20 questions (each fact's most promising line first), and
+   only a yes with a confidence of 0.8 or more counts. A batch asks at most twice: once for its plan, and once more
+   only for the new lines of a condensed `USER.md` rewrite.
+
+An unsure or refused answer is a no. With Jev down or not configured, the content check's verdict stands alone, as in
+v0.9.0: the fact stays queued, or waits for you. A Jev call the spend rules hold back defers the facts it was about:
+they are neither disputed nor failed, and are tried again after 5 minutes. Jev only judges; it never writes a line.
 
 **What "carries" means.** The check reads a fact and a line as tokens:
 
@@ -216,32 +231,41 @@ predicates agree, and the line adds no person the fact lacks ("Mother is allergi
 "Allergic to penicillin"). So a fact of up to three such words needs all of them ("Plays tennis on Sundays" doesn't
 carry "Plays chess on Sundays"), and a longer one may lose under a third to rewording ("Reads mysteries every night
 before bed" carries "Reads mysteries at night"). The check leans strict because a wrong "carries" could drop a fact,
-while a wrong "doesn't" only keeps it queued or asks you. It is a heuristic over words, not an understanding of the sentence, and it has gaps both ways (the
+while a wrong "doesn't" only sends the line to Jev, keeps the fact queued or asks you. It is a heuristic over words, not an understanding of the sentence, and it has gaps both ways (the
 module doc of `dom/fact_match.py` lists what it reads). On the safe side a synonym ("Fond of tea" for "Likes tea") or
 an unusual phrasing keeps the fact queued or brings it to you. On the other side some opposite lines still read as the
 same fact: one with no verb of its own ("Thai food upsets him" for "Likes Thai food"), a person named mid-line without
 a cue, a modifier such as "late wife" or "sister-in-law", and some changes written as plain verbs. That is why the
-check is a second judge and never the only one.
+check is only part of the second judge, and the second judge never the only one.
 
 A fact leaves the queue only when:
 
 - **it was placed**: the lines the plan tied to it that were written (and the reminder made for it, if any) carry it
-  together. A line written for another fact never places it, even if it happens to carry it. A line tagged with
-  several facts counts only for the ones it carries; a line that carries none of its facts is not written at all; a
-  line already in the note word for word is not written again, and its fact counts as placed.
+  together, or the second judge says one of them states it. A line written for another fact never places it, even if
+  it happens to carry it. A line tagged with several facts counts only for the ones it holds; a line that holds none
+  of its facts is not written at all; a line already in the note word for word is not written again, and its fact
+  counts as placed.
 - **it is already known**: both judges agree. The organizer lists it as known and names a line of your own notes
-  (above), and that line carries it. A note line that carries a fact never makes it known without the organizer's
-  word, and the organizer's word never does without the check.
+  (above), and the second judge says that line states it. A note line that carries a fact never makes it known
+  without the organizer's word, and the organizer's word never does without the second judge.
 - **it states Dom's own abilities** (see above): it is left out and reported. A fact whose only line was refused for
   stating Dom's abilities, but which doesn't itself, stays queued.
 
 Everything else stays queued, with the reason:
 
 - **A full note.** A line that would take `NOTES.md` (2,200 characters), an entity note (1,400) or `USER.md` (1,375)
-  past its cap is not written, and its fact waits for room in that note. The other lines of the plan, in that note
-  and in the others, are still written. A waiting fact is not tried again until the note changes (you edit or trim
-  it, or Dom's own memory pass does) or you press **Try again**; the organizer's own writes to that note don't count
-  as a change.
+  past its cap is not written. The other lines of the plan, in that note and in the others, are still written. The
+  fact is planned once more straight away, marked as not fitting in that note, so the organizer files it somewhere
+  else (below). Only when that try finds no room either does the fact wait for room (`replanned` on the queue), and
+  then it is not tried again until the note it waits for changes (you edit or trim it, or Dom's own memory pass does)
+  or you press **Try again**; the organizer's own writes to that note don't count as a change.
+- **Where a fact goes when the main notes are full.** `USER.md` keeps only core identity (who you are: name, home,
+  work, family, health needs); background and secondary facts go to `NOTES.md`. When either is full, the organizer is
+  told to file the fact in the entity note it is about: a place it happens at, a project or hobby it belongs to, or a
+  goal it serves (`memory/places/`, `memory/projects/`, `memory/goals/`, 1,400 characters each), creating a new one
+  with a fitting slug when none fits. A new note is created by its first line, untagged and so yours alone (see
+  [Entity files](#entity-files-and-the-graph-index)). A person's note is never a place for an imported fact: it is
+  read in every chat that person is in.
 - **`USER.md` is never cut to fit.** The organizer's rewrite of `USER.md` must keep every line already there (a
   rewrite that drops one is refused, checked on exactly the text that would be saved); a file with a pinned line only
   gains new lines. A rewrite over the cap is sent back once to be condensed, keeping every line already there and every
@@ -261,6 +285,18 @@ Everything else stays queued, with the reason:
   You have judged it new, so at the next downtime it is written: by the organizer's own line when that carries it,
   otherwise into `NOTES.md` in its own words (a full `NOTES.md` holds it as full, like any line).
   **Try again** leaves these alone.
+
+**After an upgrade.** Once per release that changes how facts are judged or routed (v0.9.1 is the first), the first
+downtime looks at the queue again by itself, before the organizer's batches. A fact waiting for your word ("Dom thinks
+it is already in your notes") whose named line is still in your notes is asked of the second judge again: a yes takes
+it off the queue as known; anything else leaves it for you. Every fact waiting for room or stuck after three failures
+loses its wait, so the organizer tries it afresh. Your own answers stay: a fact you said **It's there** about is already
+done, and one you said **Add it** about keeps its mark. The next **Imported memories organized** notice says what was
+looked at ("After the update, Dom looked at the waiting facts again: of the 12 facts he thought were already in your
+notes, he confirmed 9; 30 held or failed facts got a fresh try."). The release is recorded in `kv` as
+`import:rejudged`, so this runs once, never in a loop; a Jev call the spend rules hold back leaves it for the next
+downtime. Jev answers 20 questions per decision, so a queue of 172 disputed facts costs 9 decisions, and the fresh
+tries cost what any organize does (one model call and at most two Jev decisions per batch of 20).
 
 A reminder is made once per fact: the queue notes it on the fact as soon as it exists, so a retry (after a full note
 or a crash) never makes a second one, and the reminders themselves refuse a second active reminder with the same text,
@@ -301,7 +337,8 @@ overall and per import source, never a fact's text.
 - The organizer then takes the queue 20 facts per model call during Dom's downtime, plus at most one condense call for
   a batch whose `USER.md` rewrite is over the cap, each under the spend rules (a call the rules hold back waits 5
   minutes, a busy day waits for the next downtime). 600 facts are 30 batches: about 30 to 60 calls, more only for the
-  facts that fail and are retried (at most three tries each).
+  facts that fail and are retried (at most three tries each) or that are re-planned once after finding a note full,
+  plus at most two Jev decisions per batch.
 
 ## Former files
 

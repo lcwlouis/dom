@@ -271,7 +271,8 @@ async def test_approved_imports_stage_when_user_md_is_full_and_organize_only_in_
     assert await app.memory_import.is_downtime() is True
     # Fact 3 belongs in USER.md, which is full: the rewrite keeps the line already there and is over the cap, and no
     # condense could make room for a new line, so none is asked for; the file stays as it was and the fact stays
-    # queued (no line cut from the end).
+    # queued (no line cut from the end). It is planned once more, told USER.md is full, and the second plan puts it
+    # in USER.md again: then it waits for room.
     over = "- " + "a" * 1373 + "\n- Prefers black coffee"
     plan = {
         "user_md": {"text": over, "facts": [3]},
@@ -283,13 +284,14 @@ async def test_approved_imports_stage_when_user_md_is_full_and_organize_only_in_
             {"when": "2026-12-05T10:00", "text": "Dentist appointment", "repeat": "", "importance": "normal", "facts": [2]},
         ],
     }
-    app.script.contents = [json.dumps(plan), json.dumps({"user_md": over})]
+    app.script.contents = [json.dumps(plan), json.dumps({"user_md": {"text": over, "facts": [1]}})]
     app.bot.calls.clear()
     await app.memory_import.tick()
 
-    assert len(app.script.requests) == 1
+    assert len(app.script.requests) == 2  # no condense: the plan, and the re-plan
+    assert "it did not fit in private/USER.md, which is full" in app.script.requests[1]["messages"][1]["content"]
     (held,) = await app.memory_import.staged()
-    assert held["text"] == "Prefers black coffee" and held["held"] == "private/USER.md"
+    assert held["text"] == "Prefers black coffee" and held["held"] == "private/USER.md" and held["replanned"]
     private_home = app.home.scoped(allow_private=True)
     assert private_home.read("private/USER.md") == "- " + "a" * 1373
     project_note = private_home.read("memory/projects/gardenshed.md")
@@ -446,8 +448,11 @@ async def test_a_full_notes_md_keeps_its_facts_queued_while_other_notes_get_thei
         ],
         "entities": [{"kind": "projects", "slug": "garden-shed", "lines": [{"text": "Building a garden shed", "facts": [3]}]}],
     }
-    app.script.contents = [json.dumps(plan)]
+    # Told NOTES.md is full, the re-plan puts the two facts there again: they wait for room.
+    replan = {"notes_add": plan["notes_add"][:2]}
+    app.script.contents = [json.dumps(plan), json.dumps(replan)]
     await app.memory_import.tick()
+    assert app.script.requests[1]["messages"][1]["content"].count("which is full: file it somewhere else") == 2
     home = app.home.scoped(allow_private=True)
     assert "Building a garden shed" in home.read("memory/projects/garden-shed.md")
     notes_md = home.read("private/NOTES.md")
@@ -503,14 +508,14 @@ async def test_no_retry_loop_full_notes_wait_for_a_change_and_failures_for_the_o
     put(app.home, "private/NOTES.md", "- " + "n" * 2196)
     await stage_all(app, "Reads mysteries at night", "Plays chess")
     plan = {"notes_add": [{"text": "Reads mysteries every night before bed", "facts": [1]}]}  # fact 2 ignored
-    app.script.contents = [json.dumps(plan)]
+    app.script.contents = [json.dumps(plan), json.dumps(plan)]  # the plan, and the full fact's one re-plan
     await app.memory_import.tick()
-    assert len(app.script.requests) == 1 and len(organized_notices(app)) == 1
+    assert len(app.script.requests) == 2 and len(organized_notices(app)) == 1
 
     # Ticks while nothing changed and the backoff runs: no model call, no new notice.
     for _ in range(3):
         await app.memory_import.tick()
-    assert len(app.script.requests) == 1 and len(organized_notices(app)) == 1
+    assert len(app.script.requests) == 2 and len(organized_notices(app)) == 1
 
     # The failed fact is retried after its backoff, at most MAX_ATTEMPTS times, then waits for the owner.
     for attempt in range(2, MAX_ATTEMPTS + 1):
@@ -518,12 +523,12 @@ async def test_no_retry_loop_full_notes_wait_for_a_change_and_failures_for_the_o
         await downtime_until(app, now)
         app.script.contents = [json.dumps({"notes_add": [{"text": "Chess", "facts": [5]}]})]
         await app.memory_import.tick()
-        assert len(app.script.requests) == attempt
+        assert len(app.script.requests) == attempt + 1
         assert app.script.requests[-1]["messages"][1]["content"].count("Plays chess") == 1
     app.dispatch.now.at = now = now + timedelta(days=1)
     await downtime_until(app, now)
     await app.memory_import.tick()
-    assert len(app.script.requests) == MAX_ATTEMPTS
+    assert len(app.script.requests) == MAX_ATTEMPTS + 1
     assert await app.memory_import.waiting() == {"count": 2, "full": [{"file": "private/NOTES.md", "count": 1}], "stuck": 1, "disputed": 0, "retrying": 0}
     assert "couldn't be placed after 3 tries" in organized_notices(app)[-1]
 
@@ -531,7 +536,7 @@ async def test_no_retry_loop_full_notes_wait_for_a_change_and_failures_for_the_o
     put(app.home, "private/NOTES.md", "- Short note")
     app.script.contents = [json.dumps(plan)]
     await app.memory_import.tick()
-    assert len(app.script.requests) == MAX_ATTEMPTS + 1
+    assert len(app.script.requests) == MAX_ATTEMPTS + 2
     assert [item["text"] for item in await app.memory_import.staged()] == ["Plays chess"]
     # Try again brings the stuck one back.
     assert await app.memory_import.retry() == 1
@@ -569,7 +574,8 @@ async def test_a_fact_already_in_a_full_user_md_counts_as_known_not_waiting(make
     over = existing + "\n- Prefers black coffee, brewed strong, every morning"
     app.script.contents = [
         json.dumps({"user_md": {"text": over, "facts": [2]}, "known": [{"fact": 1, "line": "- Likes tea"}]}),
-        json.dumps({"user_md": over}),
+        json.dumps({"user_md": over}),  # the condense
+        json.dumps({"user_md": {"text": over, "facts": [1]}}), json.dumps({"user_md": over}),  # the re-plan
     ]
     await app.memory_import.tick()
     assert [(item["text"], item["held"]) for item in await app.memory_import.staged()] == [("Prefers black coffee", "private/USER.md")]
@@ -752,7 +758,7 @@ async def test_a_fact_already_in_an_entity_note_is_known_and_the_organizer_sees_
     app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Building a garden shed this winter"}]})]
     await app.memory_import.tick()
     prompt = app.script.requests[0]["messages"][1]["content"]
-    assert "memory/projects/shed.md:\n- Building a garden shed this winter" in prompt
+    assert "memory/projects/shed.md (limit 1400 chars, 1364 left):\n- Building a garden shed this winter" in prompt
     assert private(app).read("private/NOTES.md") == ""
     assert await app.memory_import.staged() == []
     assert "1 was already in your notes" in organized_notices(app)[0]
@@ -773,7 +779,7 @@ async def test_past_the_entity_budget_the_notes_the_batch_names_are_shown_and_th
     await app.memory_import.tick()
     prompt = app.script.requests[0]["messages"][1]["content"]
     entities = prompt.split("<existing_entities>")[1].split("</existing_entities>")[0]
-    assert "memory/projects/kiln.md:\n- Firing pots in the backyard kiln" in entities
+    assert "memory/projects/kiln.md (limit 1400 chars, 1366 left):\n- Firing pots in the backyard kiln" in entities
     assert "Other entity notes (too many to show their lines): " in entities and "memory/places/place-0.md" in entities
     assert entities.count("Line 0 about") < count  # not every note's lines
     assert len(entities) < ENTITY_PROMPT_CHARS + 2000
@@ -789,13 +795,13 @@ async def test_a_reminder_is_made_once_while_its_fact_waits_for_room(make_app):
     await stage_all(app, "Dentist on 2026-12-05 at 10:00, Dr Tan, bring the x-rays")
     plan = {"notes_add": [{"text": "Dentist is Dr Tan; bring the x-rays", "facts": [1]}],
             "reminders": [{"when": "2026-12-05T10:00", "text": "Dentist", "facts": [1]}]}
-    app.script.contents = [json.dumps(plan), json.dumps(plan)]
+    app.script.contents = [json.dumps(plan)] * 3  # the plan, its re-plan, and the try after the note changes
     await app.memory_import.tick()
     (item,) = await app.memory_import.staged()
     assert item["held"] == "private/NOTES.md" and item["reminder"] == "Dentist 2026-12-05T10:00"
     put(app.home, "private/NOTES.md", "- " + "n" * 2189)  # the note changes, still no room
     await app.memory_import.tick()
-    assert len(app.script.requests) == 2
+    assert len(app.script.requests) == 3
     assert len(await app.dispatch.reminders.active()) == 1
     assert (await app.dispatch.reminders.active())[0]["source"] == "import:claude"
     put(app.home, "private/NOTES.md", "- Short")  # room at last: placed, and still one reminder
@@ -825,14 +831,14 @@ async def test_no_condense_is_asked_for_when_no_new_line_could_fit(make_app):
     await downtime(app)
     existing = "- " + "b" * 1369
     put(app.home, "private/USER.md", existing)
-    await stage_all(app, *[f"Fact number {n}" for n in range(40)])
-    plans = [json.dumps({"user_md": {"text": existing + "\n- " + "x" * 30 + f" fact number {n}", "facts": [1]}})
-             for n in (0, 20)]
-    app.script.contents = plans
+    await stage_all(app, *[f"Fact number {n}" for n in range(20)])
+    plan = json.dumps({"user_md": {"text": existing + "\n- " + "x" * 30 + " fact number 0", "facts": [1]}})
+    app.script.contents = [plan, plan]
     await app.memory_import.tick()
-    assert len(app.script.requests) == 2  # one plan per batch, no condense
+    assert len(app.script.requests) == 2  # the batch's plan and the full fact's re-plan, never a condense
+    assert not any("condense" in request["messages"][0]["content"] for request in app.script.requests)
     waiting = await app.memory_import.waiting()
-    assert waiting["full"] == [{"file": "private/USER.md", "count": 2}]
+    assert waiting["full"] == [{"file": "private/USER.md", "count": 1}]
 
 
 async def test_an_over_cap_rewrite_with_room_gets_the_lines_that_fit_and_holds_the_rest(make_app):
@@ -842,10 +848,13 @@ async def test_an_over_cap_rewrite_with_room_gets_the_lines_that_fit_and_holds_t
     put(app.home, "private/USER.md", existing)
     await stage_all(app, "Prefers black coffee", "Allergic to penicillin", "Sister is called Mia")
     over = existing + "\n- Prefers black coffee\n- Allergic to penicillin\n- Sister is called Mia and lives abroad"
-    app.script.contents = [json.dumps({"user_md": {"text": over, "facts": [1, 2, 3]}}), json.dumps({"user_md": over})]
+    saved = existing + "\n- Prefers black coffee\n- Allergic to penicillin"
+    replan = saved + "\n- Sister is called Mia and lives abroad"
+    app.script.contents = [json.dumps({"user_md": {"text": over, "facts": [1, 2, 3]}}), json.dumps({"user_md": over}),
+                           json.dumps({"user_md": {"text": replan, "facts": [1]}}), json.dumps({"user_md": replan})]
     await app.memory_import.tick()
-    assert len(app.script.requests) == 2
-    assert private(app).read("private/USER.md") == existing + "\n- Prefers black coffee\n- Allergic to penicillin"
+    assert len(app.script.requests) == 4  # the plan and its condense, the re-plan and its condense
+    assert private(app).read("private/USER.md") == saved
     (held,) = await app.memory_import.staged()
     assert (held["text"], held["held"]) == ("Sister is called Mia", "private/USER.md")
     assert "Filed 2 imported facts" in organized_notices(app)[0]
@@ -861,19 +870,20 @@ async def test_the_organizers_own_write_does_not_release_facts_held_on_that_note
     def plan(facts):
         return json.dumps({"notes_add": [{"text": fact, "facts": [n]} for n, fact in enumerate(facts, 1)]})
 
-    # Batch one: every long fact is held as NOTES.md is full. Batch two writes "Plays the cello" into NOTES.md.
-    app.script.contents = [plan(long), plan(["Plays the cello"]), plan(long), plan(long)]
+    # Batch one: every long fact is held as NOTES.md is full; their re-plan finds no room either. Then a batch writes
+    # "Plays the cello" into NOTES.md.
+    app.script.contents = [plan(long), plan(long), plan(["Plays the cello"]), plan(long)]
     await app.memory_import.tick()
-    assert len(app.script.requests) == 2
+    assert len(app.script.requests) == 3
     staged = await app.memory_import.staged()
     assert len(staged) == 20 and all(item["held"] == "private/NOTES.md" for item in staged)
     assert "Plays the cello" in private(app).read("private/NOTES.md")
     for _ in range(3):
         await app.memory_import.tick()
-    assert len(app.script.requests) == 2  # not released by the organizer's own write
+    assert len(app.script.requests) == 3  # not released by the organizer's own write
     put(app.home, "private/NOTES.md", "- Short")  # an outside change releases them
     await app.memory_import.tick()
-    assert len(app.script.requests) == 3
+    assert len(app.script.requests) == 4
 
 
 # Gate round 2: the report.
@@ -889,7 +899,7 @@ async def test_the_notice_names_three_full_notes_counts_the_rest_and_keeps_the_h
     app.script.contents = [json.dumps({"entities": [
         {"kind": "projects", "slug": name, "lines": [{"text": f"Fact {i} about the flat", "facts": [i + 1]}]}
         for i, name in enumerate(names)
-    ]})]
+    ]})] * 2  # the plan, and the re-plan that finds no other place
     await app.memory_import.tick()
     (notice,) = organized_notices(app)
     assert ("8 still wait for room: memory/projects/renovation-of-the-flat-0.md, memory/projects/renovation-of-the-flat-1.md, "
@@ -1211,10 +1221,9 @@ async def test_a_condense_that_could_never_fit_is_not_asked_for(make_app):
     existing = "- " + "b" * 1368  # 1,370 of 1,375 characters
     put(app.home, "private/USER.md", existing)
     await stage_all(app, "Prefers black coffee")
-    app.script.contents = [json.dumps({"user_md": {"text": existing + "\n- Prefers black coffee", "facts": [1]}}),
-                           json.dumps({"user_md": existing})]
+    app.script.contents = [json.dumps({"user_md": {"text": existing + "\n- Prefers black coffee", "facts": [1]}})] * 2
     await app.memory_import.tick()
-    assert len(app.script.requests) == 1
+    assert len(app.script.requests) == 2  # the plan and its re-plan, never a condense
     assert [item.get("held") for item in await app.memory_import.staged()] == ["private/USER.md"]
 
 
