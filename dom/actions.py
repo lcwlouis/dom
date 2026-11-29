@@ -265,8 +265,9 @@ def promised_action(text: str) -> str | None:
 
 def fold_bubbles(value: object, limit: int) -> object:
     """Bubbles as the model wrote them, read for Actions: a bubble written as a bare string is read as its text, a
-    bubble imitating media is dropped, and extra bubbles beyond `limit` join the last allowed bubble. Telegram renders
-    and splits each logical bubble at delivery time."""
+    bubble imitating media is dropped, and extra bubbles beyond `limit` join the last allowed bubble. The joined bubble
+    keeps the reply link of the first one it joins, and unsends itself only when every one it joins would (at the
+    earliest of their times). Telegram renders and splits each logical bubble at delivery time."""
     if not isinstance(value, list):
         return value
     # Models sometimes write a bubble as a bare string; it means the same as {"text": ...}.
@@ -280,6 +281,11 @@ def fold_bubbles(value: object, limit: int) -> object:
         if not all(isinstance(item, dict) and isinstance(item.get("text"), str) for item in tail):
             raise ValueError(f"at most {limit} bubbles")
         merged = {"text": "\n\n".join(item["text"].strip() for item in tail if item["text"].strip())}
+        if isinstance(reply_to := tail[0].get("reply_to"), int) and not isinstance(reply_to, bool):
+            merged["reply_to"] = reply_to
+        unsend = [item.get("delete_after") for item in tail]
+        if all(isinstance(after, (int, float)) and not isinstance(after, bool) for after in unsend):
+            merged["delete_after"] = min(unsend)
         value = [*value[: limit - 1], merged]
     return value
 
@@ -407,8 +413,8 @@ class Actions(BaseModel):
         fold_bubbles joins them when the model's answer is read."""
         if len(self.bubbles) <= limit:
             return self
-        merged = fold_bubbles([{"text": b.text} for b in self.bubbles], limit)[-1]["text"]
-        tail = [Bubble(text=merged)] if merged else []
+        merged = fold_bubbles([b.model_dump() for b in self.bubbles], limit)[-1]
+        tail = [Bubble(**merged)] if merged["text"] else []
         return self.model_copy(update={"bubbles": [*self.bubbles[: limit - 1], *tail]})
 
     def without_dashes(self) -> Actions:

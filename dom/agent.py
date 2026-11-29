@@ -251,9 +251,10 @@ async def run_turn(
     answer, so the promise is either kept by a tool call or reworded. A second answer is sent as it stands.
 
     With `style` (a turn that answers someone), the reply keeps to D24's bubble limit, and is put back once when it
-    runs long against the room and the message answered, or reuses a phrase Dom has used a lot lately (dom.style).
+    runs long against the room and the messages answered, or reuses a phrase Dom has used a lot lately (dom.style).
     That is the turn's only style put-back, and only when no media or action promise was put back (P2); a turn that
-    called a tool, or the owner DM in task mode, is exempt from the length check. A second answer is sent as it stands.
+    called a tool, or one the caller exempts (`check_length`), is not length-checked. The second answer's bubbles are
+    sent as they stand, in place of the first answer's; nothing else of it is taken.
 
     A reply that is not valid actions (or a turn that runs out of steps) is asked again once without
     tools, then put to the fallback model; if that fails too, NoFinalAnswer is raised so the caller can
@@ -299,7 +300,7 @@ async def run_turn(
         notes = []
         if style.check_length and not tools_called and tone.too_long(texts, style.answered, style.room, style.factor):
             notes.append(tone.length_request(texts, style.answered, style.room))
-        if any(tone.repeated_bits(text, style.recent) for text in texts):
+        if any(tone.repeated_bits(text, style.recent, topic=style.answered) for text in texts):
             notes.append(tone.REPEAT_REQUEST)
         return notes
 
@@ -332,7 +333,9 @@ async def run_turn(
         return succeed(result)
 
     async def restyled(actions: Actions, reply: dict | None, notes: list[str]) -> Actions:
-        """The answer to one style put-back, sent as it stands (capped, and with no unkept media promise)."""
+        """The first answer with the bubbles of the answer to one style put-back, sent as they stand (capped, and with
+        no unkept media promise). Only the wording is put back: everything else (private, voice, image, sticker, the
+        reaction) stays as the first answer had it, and a second answer with no bubbles leaves the first as it was."""
         repeat = tone.REPEAT_REQUEST in notes
         long = any(note != tone.REPEAT_REQUEST for note in notes)
         trace.append("style")
@@ -348,7 +351,10 @@ async def run_turn(
         except Exception as exc:  # a long reply is a lesser fault than losing it
             log.warning("style nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
             fixed = None
-        result = actions if fixed is None else capped(fixed)
+        if fixed is None or fixed.no_response or not fixed.bubbles:
+            result = actions
+        else:
+            result = actions.model_copy(update={"bubbles": capped(fixed).bubbles})
         if media_offered is not None and result.unkept_media_promises():
             turn_log.step("media promise cut")
             result = result.without_unkept_media_promises()

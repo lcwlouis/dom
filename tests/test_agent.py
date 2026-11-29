@@ -920,3 +920,26 @@ async def test_style_caps_bubbles_and_records_the_put_back(env):
         )
     assert "Style put back" in trace.steps
     assert [e for e in trace.events if e["type"] == "style"][0]["long"] is True
+
+
+async def test_a_style_put_back_rewords_only_the_bubbles(env):
+    """S1: the second answer is asked for different words, so only its bubbles are taken. Whether it is private, the
+    reaction, a sticker or a voice note come from the first answer, and a second answer with no bubbles is ignored."""
+    long_text = json.loads(LONG)["bubbles"][0]["text"]
+    first = json.dumps({"private": True, "react": "👍", "sticker": "wave", "voice": "hey you", "bubbles": [{"text": long_text}]})
+    second = json.dumps({
+        "react": "🔥", "gif": "party", "voice": "other words", "bubbles": [{"text": "yeah all good"}, {"text": "you?"}],
+    })
+    actions = await run_turn(
+        make_client(Script(reply(first), reply(second))), [{"role": "user", "content": "hi"}], [], ctx_for(env),
+        style=turn_style(),
+    )
+    assert [b.text for b in actions.bubbles] == ["yeah all good", "you?"]
+    assert (actions.private, actions.react, actions.sticker, actions.gif, actions.voice) == (True, "👍", "wave", None, "hey you")
+    for empty in ({"no_response": True, "bubbles": []}, {"react": "🔥", "bubbles": []}):
+        actions = await run_turn(
+            make_client(Script(reply(first), reply(json.dumps(empty)))), [{"role": "user", "content": "hi"}], [],
+            ctx_for(env), style=turn_style(),
+        )
+        assert not actions.no_response and actions.bubbles[0].text == long_text.strip()
+        assert (actions.private, actions.react, actions.sticker) == (True, "👍", "wave")

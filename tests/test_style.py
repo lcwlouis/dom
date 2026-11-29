@@ -1,5 +1,7 @@
 """dom.style: the dash rewrite, the room's register, the reply gates and the tell scorer (synthetic text only)."""
 
+import ast
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -8,7 +10,7 @@ import pytest
 from dom import style
 from dom.actions import MAX_BUBBLES, Actions
 from dom.agent import parse_actions
-from dom.style import BASELINE, Line, RoomStyle, room_line, room_style, scrub_dashes, tells, too_long
+from dom.style import BASELINE, Line, RoomStyle, room_line, scrub_dashes, tells, too_long
 
 T0 = datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc)
 
@@ -31,6 +33,19 @@ T0 = datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc)
     ("i was gonna—", "i was gonna..."),
     ("— first\n— second", "- first\n- second"),
     ("no dash here, just - a hyphen", "no dash here, just - a hyphen"),
+    # A minus sign stays a minus (B1), and a range reads past a unit or a currency sign.
+    ("it's –5 outside", "it's -5 outside"),
+    ("balance: –20", "balance: -20"),
+    ("it went (–3) today", "it went (-3) today"),
+    ("$5 — $10", "$5-$10"),
+    ("5% — 10%", "5%-10%"),
+    ("call 555‒1234", "call 555-1234"),  # a figure dash (N1)
+    # N1: a non-breaking space, a Windows line end and a spaced run of dashes.
+    ("i was tired\u00a0— so tired", "i was tired, so tired"),
+    ("i was tired —\u00a0so tired", "i was tired, so tired"),
+    ("i was gonna —\r\nanyway", "i was gonna...\r\nanyway"),
+    ("hmm — — ok", "hmm, ok"),
+    ("hmm —— ok", "hmm, ok"),
 ])
 def test_dashes_are_rewritten_the_way_the_room_types(text, scrubbed):
     assert scrub_dashes(text) == scrubbed
@@ -40,6 +55,12 @@ def test_dashes_are_rewritten_the_way_the_room_types(text, scrubbed):
 def test_code_spans_code_blocks_and_links_are_left_alone():
     text = "see `a—b` and https://example.test/a—b — ok\n```\nx — y\n```"
     assert scrub_dashes(text) == "see `a—b` and https://example.test/a—b, ok\n```\nx — y\n```"
+
+
+@pytest.mark.parametrize("link", ["www.example.test/a–b", "example.test/a–b", "sub.example.test/x—y?q=1–2", "www.x–y.test"])
+def test_links_without_a_scheme_are_left_alone(link):
+    assert scrub_dashes(f"look at {link} — nice") == f"look at {link}, nice"
+    assert scrub_dashes(f"({link})") == f"({link})"
 
 
 def test_every_model_composed_reply_is_scrubbed_but_built_actions_are_not():
@@ -56,6 +77,21 @@ def test_the_bubble_cap_folds_the_tail_like_the_model_answer_cap():
     capped = actions.capped(2)
     assert [b.text for b in capped.bubbles] == ["one", "two\n\nthree"]
     assert capped.bubbles[0].reply_to == 7
+    assert capped.bubbles[1].reply_to is None and capped.bubbles[1].delete_after is None
+
+
+def test_a_joined_bubble_keeps_its_reply_link_and_unsends_only_when_all_would():
+    """N2: the joined bubble is the first one it joins, extended: its reply link, and an unsend timer only when every
+    bubble joined had one (the earliest)."""
+    actions = Actions(bubbles=[
+        {"text": "one"}, {"text": "two", "reply_to": 9, "delete_after": 20}, {"text": "three", "delete_after": 5},
+    ])
+    joined = actions.capped(2).bubbles[1]
+    assert (joined.text, joined.reply_to, joined.delete_after) == ("two\n\nthree", 9, 5)
+    partly = Actions(bubbles=[{"text": "one"}, {"text": "two", "delete_after": 20}, {"text": "three"}]).capped(2)
+    assert partly.bubbles[1].delete_after is None
+    folded = Actions(bubbles=[{"text": str(n), "reply_to": n + 1, "delete_after": 10} for n in range(6)])
+    assert (folded.bubbles[-1].reply_to, folded.bubbles[-1].delete_after) == (4, 10)  # the model answer cap too
     assert actions.capped(3) is actions
     assert style.bubble_limit("you ok?", MAX_BUBBLES) == 2
     assert style.bubble_limit("when do we meet? and where?", MAX_BUBBLES) == MAX_BUBBLES
@@ -88,12 +124,35 @@ def test_a_real_question_may_get_a_long_answer():
     assert too_long(["x" * 500], "where?", ROOM)  # a short question is not exempt
 
 
+@pytest.mark.parametrize("ask", [
+    "tell me everything", "explain how the booking works", "walk me through it", "Tell me more", "break it down for me",
+    "how does it work", "give me the rundown",
+])
+def test_a_request_for_detail_may_get_a_long_answer_without_a_question_mark(ask):
+    """S2: asking for detail is not only a question mark."""
+    assert not too_long(["x" * 500], ask, ROOM)
+
+
+@pytest.mark.parametrize("said", ["ok", "go over there", "lol nice", "it was fine"])
+def test_a_short_message_that_asks_for_nothing_still_gets_put_back(said):
+    assert too_long(["x" * 500], said, ROOM)
+
+
+def test_every_message_answered_counts_together():
+    """S2: a burst of messages is answered as one: its questions summed, its length joined."""
+    burst = "\n".join(["how was the trip", "and the food?", "and the hotel?"])
+    assert style.bubble_limit(burst, MAX_BUBBLES) == MAX_BUBBLES
+    assert not too_long(["x" * 80], burst, ROOM)  # twice the burst, not twice "and the hotel?"
+
+
 def test_the_length_note_gives_sizes_in_words():
     note = style.length_request(["one two three four five six seven eight"], "how was it today", ROOM)
-    assert note == "messages here run about 6 words; yours is 8. Say it in about that, one message."
+    assert note == (
+        "messages here run about 6 words; yours is 8. Say it in about that, one message, unless they asked for the detail."
+    )
     long_answered = "so i went to the market and the queue was really long today"
     note = style.length_request(["x " * 40], long_answered, ROOM)
-    assert note.startswith("the message you're answering is about 13 words; yours is 40.")
+    assert note.startswith("what you're answering is about 13 words; yours is 40.")
 
 
 # ---- repeated_bits -----------------------------------------------------------------------------------------------
@@ -108,6 +167,21 @@ def test_stop_word_phrases_are_not_bits():
     recent = ["i don't know what you mean", "and then i was like", "i don't know what to say"]
     assert style.repeated_bits("i don't know what it is", recent) == []
     assert style.repeated_bits("and then i went", recent) == []
+
+
+def test_a_bit_needs_two_words_that_are_not_stop_words():
+    """S3: "a lot of" is how people talk, not a bit."""
+    recent = ["there's a lot of rain", "a lot of people came", "honestly a lot of it"]
+    assert style.repeated_bits("wow a lot of food", recent) == []
+    recent = ["no spare hands here", "i have no spare hands", "sure"]
+    assert style.repeated_bits("sadly no spare hands", recent) == ["no spare hands"]
+
+
+def test_the_topic_of_the_chat_is_never_a_bit():
+    """S3: what the messages answered talk about can come up in every reply."""
+    recent = ["meet at the hawker centre", "the hawker centre was packed", "near the hawker centre then"]
+    assert style.repeated_bits("ok see you at the hawker centre", recent) != []
+    assert style.repeated_bits("ok see you at the hawker centre", recent, topic="going to the Hawker Centre later?") == []
 
 
 # ---- RoomStyle ---------------------------------------------------------------------------------------------------
@@ -131,13 +205,9 @@ def test_a_burst_from_one_person_is_one_turn():
     assert [len(t) for t in style.turns(burst + other + later)] == [3, 1, 1]
 
 
-def test_the_room_falls_back_to_all_chats_then_the_baseline():
-    few = said(["Short one"] * 5)
-    everywhere = said(["lol ok lah"] * 20, chat="-2")
-    room = room_style(few, everywhere)
-    assert room.measured == 20 and room.particle_rate == 100 and room.capital_share == 0
-    assert room_style(few, few) is BASELINE
-    assert room_style(said(["Hi"] * 15), []).measured == 15
+def test_a_room_needs_fifteen_messages_to_be_measured():
+    assert style.measure_room(said(["Short one"] * 14)) is None
+    assert style.measure_room(said(["Hi"] * 15)).measured == 15
 
 
 def test_the_room_line_describes_and_never_instructs():
@@ -162,7 +232,7 @@ def test_tells_on_a_fixture_with_known_rates():
         at += timedelta(minutes=1)
         if n < 4:  # four replies of two bubbles: a dash and a trailing skull, then a bit
             lines.append(Line("dom", None, "ok — sure 💀", at, "-1"))
-            lines.append(Line("dom", None, "yeah lol no hands here", at + timedelta(seconds=5), "-1"))
+            lines.append(Line("dom", None, "yeah lol no spare hands here", at + timedelta(seconds=5), "-1"))
         else:
             lines.append(Line("dom", None, "Yes", at, "-1"))
         at += timedelta(minutes=10)
@@ -180,9 +250,20 @@ def test_tells_on_a_fixture_with_known_rates():
     assert scores["lowercase_start_delta"] == pytest.approx(8 / 14 - 0.5)
     assert scores["replies_measured"] == 10
     assert scores["median_reply_to_short"] is not None
-    assert scores["top_phrase_per_day"] == 4  # "no hands here", in each of the four replies
+    assert scores["top_phrase_per_day"] == 4  # "no spare hands", in each of the four replies
     assert scores["recycled_rate"] == pytest.approx(2 / 14)  # the third and fourth time
     assert all(isinstance(v, (int, float)) or v is None for v in scores.values())  # numbers only
+
+
+def test_the_scorer_leaves_the_topic_alone_as_the_gate_does():
+    lines, at = [], T0
+    for _ in range(4):
+        lines.append(Line("human", 1, "how's the hawker centre food", at, "-1"))
+        lines.append(Line("dom", None, "yeah the hawker centre food, so good", at + timedelta(seconds=30), "-1"))
+        at += timedelta(hours=1)
+    assert tells(lines)["recycled_rate"] == 0
+    off_topic = [Line(line.who, line.sender, "hey" if line.who == "human" else line.text, line.at, line.chat) for line in lines]
+    assert tells(off_topic)["recycled_rate"] == 0.5  # the third and fourth time, with nothing asked about it
 
 
 def test_length_correlation_follows_the_answered_message():
@@ -202,17 +283,50 @@ def test_no_dash_in_the_model_facing_text():
     from dom.tools import core_tools
 
     for text in (prompt.FRAME, prompt.REPORT_FRAME, prompt.MACHINERY_RULE):
-        assert not any(dash in text for dash in "–—")
+        assert not any(dash in text for dash in style.DASHES)
     for tool in core_tools():
-        assert not any(dash in str(tool.openai_schema()) for dash in "–—"), tool.name
+        assert not any(dash in str(tool.openai_schema()) for dash in style.DASHES), tool.name
     # Turn-note strings, the capability sheet, tool descriptions and results, and the starter home: the source holds
-    # none outside the few files that match dashes on purpose or show them only on the owner's own screens.
+    # none outside the few files that match dashes on purpose or show them only on the owner's own screens, neither
+    # typed nor as an escape ("\\u2014") in a string. A regular expression's source may match one.
     root = Path(prompt.__file__).parent
     allowed = {"style.py", "notice.py", "memory_pass.py", "web/shared.py", "telegram/owner.py"}
     found = [
         str(path.relative_to(root)) for path in root.rglob("*")
         if path.is_file() and path.suffix in (".py", ".md", ".txt", ".toml", ".json")
         and "static" not in path.parts and str(path.relative_to(root)) not in allowed
-        and any(dash in path.read_text(encoding="utf-8") for dash in "–—")
+        and (any(dash in path.read_text(encoding="utf-8") for dash in style.DASHES)
+             or path.suffix == ".py" and _escaped_dashes(path.read_text(encoding="utf-8")))
     ]
     assert found == []
+
+
+_ESCAPED_DASH = re.compile(r"\\(?:u201[2-5]|N\{(?:(?:FIGURE|EN|EM) DASH|HORIZONTAL BAR)\})", re.IGNORECASE)
+
+
+def _escaped_dashes(source: str) -> list[str]:
+    """The string literals in `source` that write a dash as an escape, leaving out a regular expression's source (the
+    pattern given to a re function)."""
+    if not _ESCAPED_DASH.search(source):
+        return []
+    tree = ast.parse(source)
+    patterns = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "re" and node.args):
+            patterns |= {id(n) for n in ast.walk(node.args[0])}
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in patterns:
+            segment = ast.get_source_segment(source, node) or ""
+            if _ESCAPED_DASH.search(segment):
+                found.append(segment)
+    return found
+
+
+def test_the_dash_scan_catches_an_escaped_dash_but_not_a_pattern():
+    assert _escaped_dashes('NOTE = "wait \\u2014 no"')
+    assert _escaped_dashes('NOTE = "wait \\N{EM DASH} no"')
+    assert _escaped_dashes('NOTE = f"wait \\u2012 {x}"')
+    assert not _escaped_dashes('PATTERN = re.compile(r"[,\\u2014\\u2013]")')
+    assert not _escaped_dashes('NOTE = "wait, no"')

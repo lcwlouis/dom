@@ -2556,9 +2556,7 @@ class Dispatcher:
         # How this room texts, measured (W1): described in the note's tail, never the cached prefix. Outside the owner's
         # DM nothing from its private scopes is measured.
         in_owner_dm = scope == "owner_dm"
-        room = tone.room_style(
-            await app.store.room_lines(chat_id, private=in_owner_dm), await app.store.room_lines(None, private=in_owner_dm),
-        )
+        room = await app.store.room_style(chat_id, private=in_owner_dm)
         note += f"\n{tone.room_line(room)}"
         task = None
         if scope == "owner_dm" and (task := await task_mode(app.store, chat_id, self.now())) is not None:
@@ -2571,22 +2569,21 @@ class Dispatcher:
         if away_count:
             note += "\nyou just came online"
         casual_ids: list[int] = []
+        briefing: list[str] = []  # the owner's own facts in the note (reminders, goals, agenda, files, tasks)
         if scope == "owner_dm" and chat_id == app.owner_id and newest is not None:
             casual, casual_ids = await self.reminders.casual_note()
-            if casual:
-                note += f"\n{casual}"
+            briefing.append(casual)
         if scope == "owner_dm" and chat_id == app.owner_id:
-            if goals_block := await app.goals.turn_note(scope, chat_id):
-                note += f"\n{goals_block}"
-            if agenda_block := await app.google.turn_note(scope, chat_id):
-                note += f"\n{agenda_block}"
+            briefing.append(await app.goals.turn_note(scope, chat_id))
+            briefing.append(await app.google.turn_note(scope, chat_id))
             if newest is not None:
                 from dom.google_files import link_note
 
-                if files_block := await link_note(app.google, scope, chat_id, newest.text or ""):
-                    note += f"\n{files_block}"
-            if assistant_block := await app.assistant.turn_note(scope, chat_id):
-                note += f"\n{assistant_block}"
+                briefing.append(await link_note(app.google, scope, chat_id, newest.text or ""))
+            briefing.append(await app.assistant.turn_note(scope, chat_id))
+        briefing = [block for block in briefing if block]
+        for block in briefing:
+            note += f"\n{block}"
         if self._ephemeral_recipient(scope, newest) is not None:
             note += (
                 '\nThe latest message is from the owner. For an assistant-like answer to that message, '
@@ -2718,11 +2715,17 @@ class Dispatcher:
             MEDIA_FIELD_OF_KIND[kind] for kind in media_offered if kind in MEDIA_FIELD_OF_KIND)
         # A turn that answers someone, with tools on offer, keeps its word: not an opener, a noticing or the bot exit.
         keep_word = not final_bot_turn and not tool_free and newest is not None
-        # A turn that answers someone is held to the room's style (D24 b): its bubbles, its length and worn bits.
-        style = None if final_bot_turn or newest is None else tone.TurnStyle(
-            room=room, recent=await app.store.recent_dom_bubbles(tone.RECENT_BUBBLES, private=in_owner_dm),
-            answered=newest.text or "", check_length=task is None,
-        )
+        # A turn that answers someone is held to the room's style (D24 b): its bubbles, its length and worn bits, against
+        # every unread human message it answers. The owner DM is exempt from the length check in task mode, and when
+        # he asks a question the note's own facts (agenda, reminders, goals) may answer at length.
+        style = None
+        if not final_bot_turn and newest is not None:
+            unread = await app.store.unread_human_texts(chat_id, newest.msg_id, newest.thread_id)
+            answered = "\n".join(unread) if unread else newest.text or ""
+            style = tone.TurnStyle(
+                room=room, recent=await app.store.recent_dom_bubbles(tone.RECENT_BUBBLES, private=in_owner_dm),
+                answered=answered, check_length=task is None and not (briefing and tone.asks(answered)),
+            )
         try:
             if attempt is None:
                 actions = await run_turn(

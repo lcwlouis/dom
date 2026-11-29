@@ -16,6 +16,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 from dom import guard
 from dom.actions import Actions, Bubble, VideoNote
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
+from dom.style import scrub_dashes
 from dom.telegram import executor
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
@@ -133,6 +134,7 @@ class CrossChat:
         if voice and video_note:
             raise ValueError("Choose either voice or video_note, not both.")
         text, reason = validate_text(text, reason)
+        text = scrub_dashes(text)  # Dom composed it, as he does a reply (P1); the owner's own /relay stays verbatim
         clean_scene = " ".join(str(scene or "").split())[:200] if video_note else ""
         if video_note and len(text) > 200:
             raise ValueError("Write a video note script of up to 200 characters.")

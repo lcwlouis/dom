@@ -25,7 +25,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from dom.active_context import control
 from dom.deletion import hash_matches, stamp_matches
-from dom.style import Line
+from dom.style import BASELINE, Line, RoomStyle, measure_room
 from dom.models import (
     VISIBILITY_OWNER_PRIVATE,
     VISIBILITY_PUBLIC,
@@ -2208,6 +2208,22 @@ class Store:
         ).fetchone()
         return (row["unread_count"], _row_to_message(row)) if row is not None else (0, None)
 
+    async def unread_human_texts(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[str]:
+        """The text of every unread human message in one topic (None for General or a chat without topics) up to
+        `through_msg_id`, oldest first: what a turn answers. A chat other than the owner's DM never sees his private
+        scopes here."""
+        return await self._run(self._unread_human_texts, str(chat_id), through_msg_id, thread_id)
+
+    def _unread_human_texts(self, chat_id: str, through_msg_id: int, thread_id: int | None) -> list[str]:
+        hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        t_sql, t_args = self._thread_filter(thread_id, True)
+        rows = self._conn.execute(
+            f"SELECT m.text FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.role = 'user' "
+            f"AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} ORDER BY m.msg_id",
+            (chat_id, through_msg_id, *t_args),
+        ).fetchall()
+        return [row[0] for row in rows if row[0]]
+
     async def get_unread_topics(self, chat_id: int | str) -> list[tuple[int | None, int, StoredMessage]]:
         """Unread messages grouped by forum topic (`None` for General/non-forum), ordered by earliest unread msg_id."""
         return await self._run(self._get_unread_topics, str(chat_id))
@@ -2303,6 +2319,15 @@ class Store:
         False leaves the owner's private scopes out, for a turn anywhere but the owner's DM."""
         chat = None if chat_id is None else str(chat_id)
         return await self._run(lambda: style_lines(self._conn, chat_id=chat, limit=limit, private=private))
+
+    async def room_style(self, chat_id: int | str, *, private: bool) -> RoomStyle:
+        """How this chat texts (dom.style.measure_room), else all chats, else the measured baseline. All chats are read
+        only when this one has too few messages to measure."""
+        return (
+            measure_room(await self.room_lines(chat_id, private=private))
+            or measure_room(await self.room_lines(None, private=private))
+            or BASELINE
+        )
 
     async def recent_dom_bubbles(self, limit: int = 100, *, private: bool) -> tuple[str, ...]:
         """Dom's newest `limit` bubbles across chats, newest first, for the repeat gate. Their text never reaches a

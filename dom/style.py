@@ -14,17 +14,27 @@ from datetime import datetime, timedelta
 from statistics import median
 from typing import Literal
 
-# Dashes the room never typed: en, em and the horizontal bar.
-DASHES = "–—―"
+# Dashes the room never typed: figure, en, em and the horizontal bar.
+DASHES = "\u2012\u2013\u2014\u2015"
 _DASH = f"[{DASHES}]"
-# What a dash rewrite never touches: code spans and blocks, and links.
-_PROTECTED = re.compile(r"```.*?```|`[^`\n]*`|https?://\S+", re.DOTALL)
-_RANGE = re.compile(rf"(?<=\d)\s*{_DASH}\s*(?=\d)")
+_SP = r"[^\S\r\n]"  # a space within a line, a non-breaking one included
+_DASHES = rf"{_DASH}(?:{_SP}*{_DASH})*"  # a run of dashes, spaced or not ("hmm \u2014 \u2014 ok")
+# What a dash rewrite never touches: code spans and blocks, and links, with a scheme or without one ("www.x.test/a",
+# "x.test/a": a dotted host followed by a path).
+_PROTECTED = re.compile(
+    r"```.*?```|`[^`\n]*`|https?://\S+|(?<![^\s(])www\.\S+|(?<![^\s(])(?:[^\W_](?:[\w-]*[^\W_])?\.)+[^\W\d_]{2,}/\S*",
+    re.DOTALL,
+)
+# A range between numbers, past a unit or a currency sign: "3\u20135", "5% \u2014 10%", "$5 \u2014 $10".
+_RANGE = re.compile(rf"(?<=\d)([%\u00b0\u2030]?){_SP}*{_DASHES}{_SP}*(?=[$\u00a2\u00a3\u00a5\u20ac\u20b9\u20a9\u20b1]?\d)")
+_MINUS = re.compile(rf"(?<![^\W_]){_DASH}(?=\d)")  # a minus sign: "it's \u20135 outside", "balance: \u201320"
 _COMPOUND = re.compile(r"(?<=[^\W\d_])\u2013(?=[^\W\d_])")  # an unspaced en dash in a word pair: "Jan-Mar"
-_ASIDE = re.compile(rf"(?<=\w)\s*{_DASH}\s*([^{DASHES}.!?\n]{{1,80}}?)\s*{_DASH}\s*(?=\w)")
-_LINE_START = re.compile(rf"^([ \t]*){_DASH}[ \t]*", re.MULTILINE)
-_TRAILING = re.compile(rf"[ \t]*{_DASH}+[ \t]*$", re.MULTILINE)
-_CLAUSE = re.compile(rf"[ \t]*{_DASH}+[ \t]*(?=(\S+))")
+_ASIDE = re.compile(
+    rf"(?<=\w){_SP}*{_DASH}{_SP}*([^\s{DASHES}.!?][^{DASHES}.!?\n]{{0,79}}?){_SP}*{_DASH}{_SP}*(?=\w)"
+)
+_LINE_START = re.compile(rf"^({_SP}*){_DASHES}{_SP}*", re.MULTILINE)
+_TRAILING = re.compile(rf"{_SP}*{_DASHES}{_SP}*(?=\r?$)", re.MULTILINE)
+_CLAUSE = re.compile(rf"{_SP}*{_DASHES}{_SP}*(?=(\S+))")
 _PRONOUN_I = re.compile(r"I(?:['\u2019]|\b)")  # "I" is capitalised anywhere: it starts no sentence
 
 
@@ -49,7 +59,8 @@ def _aside(match: re.Match[str]) -> str:
 
 
 def _scrub_plain(text: str) -> str:
-    text = _RANGE.sub("-", text)
+    text = _RANGE.sub(r"\1-", text)
+    text = _MINUS.sub("-", text)
     text = _COMPOUND.sub("-", text)
     text = _ASIDE.sub(_aside, text)
     text = _LINE_START.sub(r"\1- ", text)
@@ -59,7 +70,7 @@ def _scrub_plain(text: str) -> str:
 
 def scrub_dashes(text: str) -> str:
     """`text` with every em and en dash rewritten the way the room would type it: a hyphen between digits or inside
-    a word pair, commas around a paired aside, a full stop or a comma between clauses (by the next word's case), "- "
+    a word pair and as a minus sign, commas around a paired aside, a full stop or a comma between clauses (by the next word's case), "- "
     at the start of a line and "..." at its end. Code spans, code blocks and links are left exactly as they are."""
     if not any(dash in text for dash in DASHES):
         return text
@@ -190,11 +201,6 @@ def measure_room(lines: Sequence[Line], sample: int = ROOM_SAMPLE) -> RoomStyle 
     )
 
 
-def room_style(chat: Sequence[Line], everywhere: Sequence[Line]) -> RoomStyle:
-    """The chat's register, else that of all chats, else the measured baseline."""
-    return measure_room(chat) or measure_room(everywhere) or BASELINE
-
-
 def room_line(style: RoomStyle) -> str:
     """One line for the turn note that describes how the room texts. It describes; it never instructs."""
     size = round(style.median_length / 5) * 5 or 5
@@ -220,15 +226,30 @@ def room_line(style: RoomStyle) -> str:
 
 # --- The reply gates (D24 b, D26 a) -------------------------------------------------------------------------------
 
-LENGTH_FACTOR = 2.0  # D24 (b): put back over twice max(the room's median, the message answered)
-BUBBLE_LIMIT = 2  # D24 (b): at most two bubbles, unless the message answered asked two things or more
+LENGTH_FACTOR = 2.0  # D24 (b): put back over twice max(the room's median, the messages answered)
+BUBBLE_LIMIT = 2  # D24 (b): at most two bubbles, unless the messages answered asked two things or more
 LONG_QUESTION = 40  # a question this long or longer may get a long answer
 _QUESTION = re.compile(r"\?+")
+# A request for detail, question mark or not: "tell me everything", "explain how it works", "walk me through it".
+_DETAIL = re.compile(
+    r"\b(?:tell\s+(?:me|us)\s+(?:everything|all|more|the\s+(?:whole|full)|about)|explain|elaborate|describe"
+    r"|(?:walk|take|run|talk)\s+(?:me|us)\s+through|go\s+(?:through|over)\s+(?:it|this|that|the|everything|what)|break\s+(?:it|this|that)\s+down"
+    r"|in\s+(?:detail|depth)|(?:the\s+)?(?:full|whole)\s+(?:story|thing|rundown|details)|(?:more\s+)?details?\s+(?:on|about|of)"
+    r"|give\s+(?:me|us)\s+(?:a|the)\s+(?:rundown|summary|breakdown|overview)|how\s+does\s+\S+(?:\s+\S+)?\s+work)\b",
+    re.IGNORECASE,
+)
 
 
 def asks(text: str) -> int:
-    """How many questions a message asks, by its question marks."""
+    """How many questions the messages answered ask, by their question marks."""
     return len(_QUESTION.findall(text))
+
+
+def asks_for_detail(text: str) -> bool:
+    """Whether the messages answered ask for a long answer: a real question of LONG_QUESTION characters or more, or a
+    request for detail ("tell me everything", "explain how X works"), with a question mark or not."""
+    text = text.strip()
+    return bool(asks(text) and len(text) >= LONG_QUESTION or _DETAIL.search(text))
 
 
 def bubble_limit(answered: str, most: int) -> int:
@@ -242,9 +263,9 @@ def reply_text(texts: Iterable[str]) -> str:
 
 def too_long(texts: Sequence[str], answered: str, style: RoomStyle, factor: float = LENGTH_FACTOR) -> bool:
     """Whether a reply (its bubbles' texts) runs over `factor` times the longer of the room's median message and the
-    message it answers. A question of LONG_QUESTION characters or more is exempt: it may need a real answer."""
+    messages it answers (every unread one, joined). A request for detail is exempt: it may need a real answer."""
     answered = answered.strip()
-    if asks(answered) and len(answered) >= LONG_QUESTION:
+    if asks_for_detail(answered):
         return False
     return len(reply_text(texts)) > factor * max(style.median_length, len(answered))
 
@@ -254,15 +275,16 @@ def length_request(texts: Sequence[str], answered: str, style: RoomStyle) -> str
     words = len(reply_text(texts).split())
     answered = answered.strip()
     if answered and len(answered) >= style.median_length:
-        size = f"the message you're answering is about {max(1, len(answered.split()))} words"
+        size = f"what you're answering is about {max(1, len(answered.split()))} words"
     else:
         size = f"messages here run about {max(1, round(style.median_length / 5))} words"
-    return f"{size}; yours is {words}. Say it in about that, one message."
+    return f"{size}; yours is {words}. Say it in about that, one message, unless they asked for the detail."
 
 
 REPEAT_REQUEST = "this reuses a bit you've used a lot lately; say it a new way."
 RECENT_BUBBLES = 100  # Dom's last bubbles across chats that a repeat is looked for in
 REPEAT_TIMES = 2  # a phrase already used this many times or more is a repeat
+BIT_WORDS = 2  # a phrase is a bit only with this many words or more that are not stop words
 _WORD = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
 # Words that never make a phrase a bit by themselves: "i don't know", "it is what", "and then i".
 STOP_WORDS = frozenset("""
@@ -280,22 +302,33 @@ def _words(text: str) -> list[str]:
     return _WORD.findall(text.lower().replace("’", "'"))
 
 
+def _content(words: Iterable[str]) -> str:
+    """The words that are not stop words, in order, with a space on each side so a match is whole words."""
+    return " " + " ".join(w for w in words if w not in STOP_WORDS) + " "
+
+
 def phrases(text: str, low: int = 3, high: int = 5) -> set[str]:
-    """The 3- to 5-word phrases in a text that are not made only of stop words."""
+    """The 3- to 5-word phrases in a text with at least BIT_WORDS words that are not stop words ("a lot of" and
+    "i don't know what" never are)."""
     words = _words(text)
     found = set()
     for n in range(low, high + 1):
         for i in range(len(words) - n + 1):
             gram = words[i:i + n]
-            if not all(w in STOP_WORDS for w in gram):
+            if sum(w not in STOP_WORDS for w in gram) >= BIT_WORDS:
                 found.add(" ".join(gram))
     return found
 
 
-def repeated_bits(text: str, recent: Sequence[str], times: int = REPEAT_TIMES) -> list[str]:
-    """The phrases of `text` (3 to 5 words, not only stop words) that `times` or more of Dom's `recent` bubbles
-    already use. The caller never shows them to the model: naming a bit primes it."""
+def repeated_bits(text: str, recent: Sequence[str], times: int = REPEAT_TIMES, *, topic: str = "") -> list[str]:
+    """The phrases of `text` (see `phrases`) that `times` or more of Dom's `recent` bubbles already use. A phrase whose
+    words (stop words aside) the messages answered, `topic`, also hold is the subject of the chat, never a bit: "at
+    the hawker centre" when they asked about the hawker centre. The caller never shows them to the model: naming a
+    bit primes it."""
     mine = phrases(text)
+    if topic and mine:
+        said = _content(_words(topic))
+        mine = {p for p in mine if _content(p.split()) not in said}
     if not mine:
         return []
     counts = Counter(p for bubble in recent for p in phrases(bubble) & mine)
@@ -304,7 +337,8 @@ def repeated_bits(text: str, recent: Sequence[str], times: int = REPEAT_TIMES) -
 
 @dataclass(frozen=True)
 class TurnStyle:
-    """What run_turn checks a reply's style against: the room, Dom's recent bubbles and the message answered."""
+    """What run_turn checks a reply's style against: the room, Dom's recent bubbles and the messages answered (every
+    unread human message the turn answers, joined)."""
 
     room: RoomStyle
     recent: tuple[str, ...]
@@ -369,13 +403,18 @@ def tells(lines: Sequence[Line]) -> dict[str, float | None]:
     dom = _side(dom_texts, [len(t) for t in dom_turns])
     room = _side(human_texts, [len(t) for t in human_turns])
 
-    # Each Dom reply that directly follows a human message in its chat, with the message it answered.
+    # Each Dom reply that directly follows a human message in its chat, with the message it answered; and every Dom
+    # bubble with the human turn its reply follows (the topic the repeat gate leaves alone).
     previous: dict[str, list[Line]] = {}
     answered, replies = [], []
+    bubbles: list[tuple[Line, str]] = []
     for turn in grouped:
         before = previous.get(turn[0].chat)
-        if turn[0].who == "dom" and before is not None and before[0].who == "human":
-            asked = before[-1].text.strip()
+        follows_human = before is not None and before[0].who == "human"
+        if turn[0].who == "dom":
+            topic = reply_text(line.text for line in before) if follows_human else ""
+            bubbles += [(line, topic) for line in turn if line.text.strip()]
+            asked = before[-1].text.strip() if follows_human else ""
             said = reply_text(line.text for line in turn)
             if asked and said:
                 answered.append(len(asked))
@@ -386,11 +425,11 @@ def tells(lines: Sequence[Line]) -> dict[str, float | None]:
 
     # Recycled phrases: a bubble reusing a phrase from two or more of Dom's previous 100 bubbles, as the gate sees it,
     # and the most any one phrase came up on a single day.
-    bubbles = [line for t in dom_turns for line in t if line.text.strip()]
     recycled = []
     per_day: dict[object, Counter[str]] = defaultdict(Counter)
-    for i, line in enumerate(bubbles):
-        recycled.append(bool(repeated_bits(line.text, [b.text for b in bubbles[max(0, i - RECENT_BUBBLES):i]])))
+    for i, (line, topic) in enumerate(bubbles):
+        earlier = [b.text for b, _ in bubbles[max(0, i - RECENT_BUBBLES):i]]
+        recycled.append(bool(repeated_bits(line.text, earlier, topic=topic)))
         per_day[line.at.date()].update(phrases(line.text))
     top_daily = max((c.most_common(1)[0][1] for c in per_day.values() if c), default=None)
 

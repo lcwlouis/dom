@@ -280,8 +280,8 @@ async def test_overlong_bubble_splits_without_triggering_model_retry(make_app):
     payload = json.dumps({"bubbles": [{"text": long_text, "reply_to": 1, "delete_after": 10}]})
     app = make_app(contents=(payload,))
     await online(app, GROUP)
-    # A real question of 40 characters or more may get a long answer (W1's length check passes it).
-    await deliver(app, tg(GROUP, FRIEND, "can you tell me everything about how it went?"))
+    # Asked for the detail, so W1's length check lets the long answer stand (no put-back).
+    await deliver(app, tg(GROUP, FRIEND, "tell me everything"))
     assert len(turn_requests(app)) == 1
     sent = app.bot.of("send", GROUP)
     assert len(sent) == 2

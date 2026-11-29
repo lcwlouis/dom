@@ -137,3 +137,26 @@ def test_the_page_cannot_be_broken_out_of(payload):
     data = page.split("const PAIRS = ")[1].split(";\n")[0]
     assert "<" not in data and ">" not in data and "&" not in data
     assert page.count("</script>") == 1
+
+
+async def test_the_pairs_page_is_a_private_file_and_no_temp_file_is_left(tmp_path, capsys, monkeypatch):
+    """N4: a directory is refused, the page is readable by its owner only, and a failed write leaves nothing behind."""
+    store = Store(tmp_path, owner_id=OWNER)
+    await fill(store)
+    store.close()
+    folder = tmp_path / "eval"
+    folder.mkdir()
+    assert main(["eval", "pairs", "--home", str(tmp_path), "--out", str(folder)]) == 1
+    assert "is a directory" in capsys.readouterr().out
+    out = folder / "pairs.html"
+    assert eval_tone.write_pairs(tmp_path, out, count=3) == 3
+    assert out.stat().st_mode & 0o777 == 0o600
+    assert sorted(p.name for p in folder.iterdir()) == ["pairs.html"]
+
+    def broken(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(eval_tone.os, "replace", broken)
+    with pytest.raises(OSError):
+        eval_tone.write_pairs(tmp_path, folder / "again.html", count=3)
+    assert sorted(p.name for p in folder.iterdir()) == ["pairs.html"]

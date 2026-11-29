@@ -11,6 +11,7 @@ import json
 import os
 import random
 import sqlite3
+import tempfile
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -217,10 +218,13 @@ def pairs_page(pairs: list[dict]) -> str:
 
 
 def write_pairs(home: Path, out: Path, *, days: float = 14, count: int = 40, seed: int | None = None) -> int:
-    """Write the blind-pairs page to `out`, which must be inside `home`; returns how many pairs it holds."""
+    """Write the blind-pairs page to `out`, a file inside `home` readable by its owner only; returns how many pairs it
+    holds."""
     home, out = Path(home).resolve(), Path(out).resolve()
     if not out.is_relative_to(home):
         raise ValueError(f"the page holds real messages, so it is written only inside the home ({home})")
+    if out.is_dir():
+        raise ValueError(f"{out} is a directory: give the page's file name")
     conn = connect(home)
     try:
         lines = style_lines(conn, since=_since(days, datetime.now(timezone.utc)))
@@ -228,7 +232,13 @@ def write_pairs(home: Path, out: Path, *, days: float = 14, count: int = 40, see
         conn.close()
     pairs = pick_pairs(lines, count, random.Random(seed))
     out.parent.mkdir(parents=True, exist_ok=True)
-    temp = out.with_name(f".{out.name}.tmp")
-    temp.write_text(pairs_page(pairs), encoding="utf-8")
-    os.replace(temp, out)
+    fd, name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)  # created 0600
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as page:
+            page.write(pairs_page(pairs))
+        os.chmod(temp, 0o600)
+        os.replace(temp, out)
+    finally:
+        temp.unlink(missing_ok=True)
     return len(pairs)

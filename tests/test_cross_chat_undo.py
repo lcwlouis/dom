@@ -12,14 +12,14 @@ from dom.agent import execute_tool_call
 from dom.jev import JevClient
 from dom.proposals import settled_outcome
 from dom.store.store import CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
-from dom.telegram.handlers import handle_callback
+from dom.telegram.handlers import handle_callback, handle_message
 from dom.tools import TurnCtx, enabled_tools
 from dom.usage import UsageRecorder
 from test_cross_chat import approve_chat, process_ready
 from test_owner_controls import buttons, callback
 from test_owner_events import events
 from test_web_auth import POST_HEADERS
-from tghelpers import FRIEND, GROUP, OWNER
+from tghelpers import FRIEND, GROUP, OWNER, tg
 
 DELAY = 30
 
@@ -533,3 +533,14 @@ async def test_a_draft_in_the_owners_live_reply_turn_previews_and_sends_itself(m
     app.dispatch.now.advance(seconds=DELAY)
     await process_ready(app)
     assert [call[2] for call in app.bot.of("send", GROUP)] == ["lunch is at 2"]
+
+
+async def test_a_drafted_message_loses_its_dashes_but_the_owners_relay_keeps_them(make_app, client):
+    """S4: Dom composed a message_chat text, so it is scrubbed like his replies; the owner's /relay is his own words."""
+    app = await ready(make_app, client)
+    await draft(app, text="lunch is at 2 — don't be late")
+    assert (await only_item(app))["text"] == "lunch is at 2, don't be late"
+    before = len(app.bot.of("send", OWNER))
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/relay Book club lunch at 2 — see you", msg_id=10))
+    assert len(app.bot.of("send", OWNER)) > before
+    assert "lunch at 2 — see you" in [item["text"] for item in await app.store.cross_chat_items()]
