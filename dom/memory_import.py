@@ -259,8 +259,9 @@ def _note_tokens(rel: str, text: str) -> fact_match.Tokens:
     """A note line's tokens. A goal note's line is a goal ("Learn Spanish" carries "Wants to learn Spanish"), whether
     the organizer writes it or names it as known."""
     tokens = fact_match.tokens(text)
-    if rel.startswith("memory/goals/"):  # read as "wants to <line>" too, so "Live in Japan" carries the wish
-        tokens = fact_match.join([tokens, fact_match.tokens(text, wish=True), fact_match.tokens(f"Wants to {text}")])
+    if rel.startswith("memory/goals/"):  # read as each wish form too, so "Live in Japan" carries "Wants to live in Japan"
+        tokens = fact_match.join([tokens, fact_match.tokens(text, wish=True), *(
+            fact_match.tokens(f"{form} {text}") for form in ("Wants to", "Would like to", "Would love to"))])
     return tokens
 
 

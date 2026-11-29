@@ -1127,6 +1127,30 @@ async def test_a_reworded_quote_of_a_goal_line_still_finds_it(make_app):
     assert await app.memory_import.staged() == []
 
 
+@pytest.mark.parametrize("wish,line", [
+    ("Would like to learn piano", "Learn piano"), ("Would love to visit Peru", "Visit Peru"),
+    ("Hopes to visit Peru", "Visit Peru"), ("Wants to live in Japan", "Live in Japan"),
+])
+async def test_each_wish_form_is_placed_by_its_goal_line(make_app, wish, line):
+    """Gate round 7 (Fable): every wish form the docs name is carried by a goal line."""
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, wish)
+    app.script.contents = [json.dumps({"entities": [
+        {"kind": "goals", "slug": "goal", "lines": [{"text": line, "facts": [1]}]},
+    ]})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+
+
+def test_a_goal_line_still_does_not_carry_a_present_fact():
+    from dom import fact_match
+    from dom.memory_import import _note_tokens
+
+    assert not fact_match.carries("Has a dog", _note_tokens("memory/goals/dog.md", "Get a dog"))
+    assert not fact_match.carries("Lives in Berlin", _note_tokens("memory/goals/berlin.md", "Move to Berlin"))
+
+
 async def test_a_two_clause_fact_is_placed_by_its_own_words(make_app):
     app = make_app()
     await downtime(app)
