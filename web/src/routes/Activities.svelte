@@ -78,7 +78,7 @@
   let editing = $state<{ id: number; how: "edit" | "move" | "merge" } | null>(null);
   let target = $state(""); // the family or entry a move or merge goes to
   let addingTo = $state<string | null>(null); // a family whose Add activity field is open
-  let editingDraft = $state<number | null>(null);
+  let editingDraft = $state<string | null>(null);
   let deleting = $state<ActivitiesData["archive"][number] | null>(null);
   let restoreRefused = $state<Record<number, string>>({});
   let historyAll = $state(false);

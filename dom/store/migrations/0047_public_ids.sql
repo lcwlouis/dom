@@ -8,6 +8,11 @@
 --
 -- The trigger gives every row inserted without a public id one, so an insert from older code (a rollback to v0.9.1)
 -- leaves no row without a handle.
+--
+-- `self_tasks` is the one table whose key is a plain INTEGER PRIMARY KEY (the others are AUTOINCREMENT), so SQLite
+-- reuses a number there once every row from it up has been deleted. A second trigger lowers its cutover below such a
+-- reused number: the old button that carried it named a task that is gone, and must never reach its newcomer. Nothing
+-- still there is lost (every row from it up was deleted).
 
 ALTER TABLE proposals ADD COLUMN public_id TEXT;
 ALTER TABLE desktop_tasks ADD COLUMN public_id TEXT;
@@ -78,3 +83,10 @@ BEGIN
 END;
 
 PRAGMA user_version = 48;
+
+CREATE TRIGGER trg_self_tasks_reused_key AFTER INSERT ON self_tasks
+WHEN NEW.id <= (SELECT max_id FROM id_cutover WHERE tbl = 'self_tasks')
+BEGIN
+    UPDATE id_cutover SET max_id = NEW.id - 1 WHERE tbl = 'self_tasks';
+END;
+

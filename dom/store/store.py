@@ -3473,11 +3473,13 @@ class Store:
                 proposal_source = UNDO_SENT_SOURCE if undo_seconds is not None else AUTO_SENT_SOURCE if auto_approved else "message_chat"
                 proposal_row = conn.execute(
                     "INSERT INTO proposals (kind, title, body_json, source, created_at, status, decided_at) "
-                    "VALUES ('cross_chat', ?, ?, ?, ?, ?, ?) RETURNING id, public_id",
+                    "VALUES ('cross_chat', ?, ?, ?, ?, ?, ?) RETURNING id",
                     (title, json.dumps(body), proposal_source, at,
                      "approved" if auto_approved else "pending", at if auto_approved else None),
                 ).fetchone()
-                proposal_id, proposal_ref = proposal_row
+                proposal_id = proposal_row[0]
+                # read after the insert: RETURNING shows the row before the AFTER INSERT trigger gave it its public id
+                proposal_ref = conn.execute("SELECT public_id FROM proposals WHERE id = ?", (proposal_id,)).fetchone()[0]
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
                 # Auto-approved only means queued: the worker's own `sent` transition says when it was delivered.
                 if undo_seconds is not None:

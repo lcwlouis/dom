@@ -490,7 +490,8 @@ async def test_owner_events_and_notes_for_the_seven_kinds_never_carry_an_integer
 
     texts = await owner_event_texts(app)
     history = [row["note"] for row in app.store._conn.execute("SELECT note FROM goal_history")]
-    assert any(text.startswith(("Queued #p", "Proposed #p", "Approved proposal #p")) for text in texts)
+    filed = [text for text in texts if text.startswith(("Queued #", "Proposed #"))]
+    assert filed and all(re.match(r"(Queued|Proposed) #p[0-9a-f]{15}\b", text) for text in filed), filed  # never #None
     assert any("waits for your OK as #p" in text for text in texts)
     assert any(note.startswith("reminder #r") for note in history)
     leaks = [text for text in [*texts, *history] if BARE_NUMBER.search(text)]
@@ -567,3 +568,23 @@ async def test_an_answer_names_the_row_by_its_public_id_even_when_an_old_tab_sen
         cancelled = (await client.post("/api/work/reminders/cancel", headers=POST_HEADERS, json={"id": reminder})).json()
     assert linked["message"] == f"Linked reminder #{ref(app, 'r', reminder)} to goal #{goal['public_id']}."
     assert cancelled["message"] == f"Cancelled reminder #{ref(app, 'r', reminder)}."
+
+
+async def test_a_reused_key_never_lets_an_old_number_reach_the_newcomer(make_app):
+    """Re-check (Sol): `self_tasks` has a plain INTEGER PRIMARY KEY, so SQLite reuses a number once every row from it
+    up is deleted; the old button that carried it names a task that is gone and must not reach the new one."""
+    from tghelpers import update_happened
+
+    app = make_app()
+    store, now = app.store, app.dispatch.now()
+    plan = [{"goal": f"Look at tide pools {n}", "why": "w", "tools": [], "sites": [], "minutes": 5, "steps": 5} for n in range(3)]
+    made = await store.add_self_tasks(plan, now, now)
+    update_happened(app)
+    last = made[-1]["id"]
+    assert await store.resolve("s", last) == last
+    store._conn.execute("DELETE FROM self_tasks WHERE id = ?", (last,))
+    [newcomer] = await store.add_self_tasks(plan[:1], now, now)
+    assert newcomer["id"] == last  # SQLite reused the number
+    assert await store.resolve("s", last) is None and await store.resolve("s", str(last)) is None
+    assert await store.resolve("s", newcomer["public_id"]) == last
+    assert await store.resolve("s", made[0]["id"]) == made[0]["id"]  # the tasks still there keep their old numbers

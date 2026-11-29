@@ -1197,8 +1197,8 @@ export type ActivitiesData = {
     directives: { kind: "media" | "pace" | "tone"; value: string; target: string; until: string | null; sentence: string | null; skipped: string[]; event_id: number | null }[];
   };
   waiting: {
-    drafts: { proposal_id: number; entry_id: number; rev: number; predicate: string; family: string; new_family: boolean; created: string }[];
-    cards: { proposal_id: number; entry_id: number; chat_id: number; title: string; predicate: string | null; now_hears: string | null }[];
+    drafts: { proposal_id: string; entry_id: number; rev: number; predicate: string; family: string; new_family: boolean; created: string }[];
+    cards: { proposal_id: string; entry_id: number; chat_id: number; title: string; predicate: string | null; now_hears: string | null }[];
   };
   chats: PacChat[];
   families: PacFamily[];
@@ -1206,7 +1206,7 @@ export type ActivitiesData = {
     columns: { key: string; title: string }[];
     rows: { family: string; general: string; cells: Record<string, PacCell>; entries: { id: number; predicate: string; cells: Record<string, PacCell> }[] }[];
   };
-  noticed: { entry_id: number; chat_id: number; days: string[]; proposal_id: number | null; snoozed_until: string | null; retired: boolean; predicate: string | null; title: string; snapshot: { rev: number | null; family_event: number | null; entry_event: number | null; on: boolean } }[];
+  noticed: { entry_id: number; chat_id: number; days: string[]; proposal_id: string | null; snoozed_until: string | null; retired: boolean; predicate: string | null; title: string; snapshot: { rev: number | null; family_event: number | null; entry_event: number | null; on: boolean } }[];
   covers: { code: string; sentence: string; last_used: string | null }[];
   archive: { id: number; predicate: string; status: "rejected" | "expired" | "archived"; family: string; at: string; rev: number }[];
   history: { id: number; at: string; words: string; action: string }[];

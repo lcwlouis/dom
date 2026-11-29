@@ -91,7 +91,7 @@ class EvidenceOp(Strict):
     op: Literal["allow", "notnow", "unretire", "forget"]
     entry_id: int = Field(gt=0, lt=2**63)
     chat_id: int
-    proposal_id: int | None = Field(default=None, gt=0, lt=2**63)
+    proposal_id: str | int | None = None  # the card's public id (a plain number from a tab opened before v0.9.2)
     snapshot: PairSnapshot | None = None  # Allow without a card compares it, and is refused when the pair moved
 
 
@@ -251,7 +251,7 @@ def _page(conn: sqlite3.Connection, ac, now: datetime) -> dict:
                        "entries": entry_rows})
     noticed = []
     for row in conn.execute(
-        "SELECT e.entry_id, e.chat_id, e.days, e.proposal_id, s.snoozed_until, s.retired, p.predicate, c.title "
+        "SELECT e.entry_id, e.chat_id, e.days, (SELECT public_id FROM proposals WHERE id = e.proposal_id), s.snoozed_until, s.retired, p.predicate, c.title "
         "FROM pac_evidence e LEFT JOIN pac_card_state s ON s.entry_id = e.entry_id AND s.chat_id = e.chat_id "
         "LEFT JOIN pac_entries p ON p.id = e.entry_id LEFT JOIN chats c ON c.chat_id = CAST(e.chat_id AS TEXT) "
         "UNION SELECT s.entry_id, s.chat_id, '[]', NULL, s.snoozed_until, s.retired, p.predicate, c.title "
@@ -278,14 +278,14 @@ def _page(conn: sqlite3.Connection, ac, now: datetime) -> dict:
             entry = db.entry(conn, body.get("entry_id"))
             if entry is None:
                 continue
-            waiting["drafts"].append({"proposal_id": row["id"], "entry_id": entry["id"], "rev": entry["rev"],
+            waiting["drafts"].append({"proposal_id": row["public_id"], "entry_id": entry["id"], "rev": entry["rev"],
                                       "predicate": entry["predicate"], "family": entry["family"],
                                       "new_family": bool(body.get("new_family")), "created": row["created_at"]})
         else:
             chat = conn.execute("SELECT title FROM chats WHERE chat_id = ?", (str(body["chat_id"]),)).fetchone()
             entry = db.entry(conn, body.get("entry_id")) or {}
             general = db.general_of(conn, entry.get("family", "")) or {}
-            waiting["cards"].append({"proposal_id": row["id"], "entry_id": body["entry_id"], "chat_id": body["chat_id"],
+            waiting["cards"].append({"proposal_id": row["public_id"], "entry_id": body["entry_id"], "chat_id": body["chat_id"],
                                      "title": chat["title"] if chat else str(body["chat_id"]),
                                      "predicate": body.get("predicate"), "now_hears": general.get("predicate")})
     events = []
@@ -411,8 +411,11 @@ async def evidence(request: Request) -> dict:
     app = owner_app(request)
     edit = await _input(request, EvidenceOp)
     cards = app.active_context.learning
-    if edit.op in ("allow", "notnow") and edit.proposal_id:
-        message = await cards.decide(edit.proposal_id, edit.op, via="dashboard")
+    if edit.op in ("allow", "notnow") and edit.proposal_id is not None:
+        key = await app.store.resolve("p", edit.proposal_id)
+        if key is None:
+            raise HTTPException(409, "This card is out of date. Reload the page.")
+        message = await cards.decide(key, edit.op, via="dashboard")
         _result(message in ("Allowed", "Not now", "Won't ask again"), message)
     elif edit.op == "allow":
         if edit.snapshot is None:
