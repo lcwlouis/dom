@@ -38,7 +38,9 @@ from dom.web.shared import (
     _proposals,
     decide_import_batch,
     entity_labels,
+    PublicRef,
     owner_app,
+    ref_key,
     soul_chat,
     preview_memory_import,
     run_memory_import,
@@ -92,13 +94,13 @@ class ImportDocument(ImportPreview):
 
 
 class ImportReview(Strict):
-    id: int = Field(gt=0, lt=2**63)
+    id: PublicRef
     decision: Literal["selected", "all", "reject"]
-    selected: list[int] = Field(default_factory=list, max_length=1000)
+    selected: list[PublicRef] = Field(default_factory=list, max_length=1000)
 
 
 class ProposalDecision(Strict):
-    id: int = Field(gt=0, lt=2**63)
+    id: PublicRef
     decision: Literal["approve", "reject"]
 
 
@@ -124,16 +126,16 @@ async def _waiting(app) -> dict:
     """The memory proposals pending: imports grouped by batch, and soul and note edits with their diff."""
     cards = (await _proposals(app))["cards"]
     imports = [
-        {"id": card["id"], "service": card["service"], "facts": [{"id": fact["id"], "text": fact["body"]["text"]} for fact in card["facts"]]}
+        {"id": card["id"], "service": card["service"], "facts": [{"id": fact["public_id"], "text": fact["body"]["text"]} for fact in card["facts"]]}
         for card in cards if "facts" in card
     ]
     edits = []
     for card in cards:
         if card.get("kind") == "soul_edit":
-            edits.append({"id": card["id"], "kind": "soul_edit", "label": card["label"], "title": card["title"],
+            edits.append({"id": card["public_id"], "kind": "soul_edit", "label": card["label"], "title": card["title"],
                           "diff": soul_edit_lines(card["body"])})
         elif card.get("kind") == "memory_edit":
-            edits.append({"id": card["id"], "kind": "memory_edit", "label": card["label"], "title": card["title"],
+            edits.append({"id": card["public_id"], "kind": "memory_edit", "label": card["label"], "title": card["title"],
                           "file": card["body"]["file"], "diff": card["changes"]})
     # Approved imported facts wait here until Dom's downtime organizes them into the notes: some for room in a full
     # note (named), some for the owner's Try again after failing too often, and some for the owner's answer when Dom
@@ -263,7 +265,7 @@ async def soul_conversation(request: Request) -> dict:
     except OwnerError as exc:
         raise HTTPException(422, str(exc)) from None
     proposal = None if edit is None else {
-        "id": proposal_id, "file": edit["file"],
+        "id": await app.store.public_id("p", proposal_id), "file": edit["file"],
         "diff": soul_edit_lines({"old": edit["old"], "new": edit["new"], **({"file": WORLD} if edit["file"] == "WORLD.md" else {})}),
     }
     return {"reply": reply, "proposal": proposal, **await _waiting(app)}
@@ -309,7 +311,7 @@ async def import_document(request: Request) -> dict:
 async def review_import(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, ImportReview)
-    message, settled = await decide_import_batch(app, update.id, update.decision, {str(item) for item in update.selected})
+    message, settled = await decide_import_batch(app, update.id, update.decision, update.selected)
     return {"message": message, "settled": settled, **await _waiting(app)}
 
 
@@ -358,10 +360,11 @@ async def decide_memory_proposal(request: Request) -> dict:
     """Approve or reject one soul or note edit through the proposals store, the way /proposals does."""
     app = owner_app(request)
     update = await _input(request, ProposalDecision)
-    row = next((row for row in await app.proposals.pending() if row["id"] == update.id), None)
+    key = await ref_key(app, "p", update.id)
+    row = next((row for row in await app.proposals.pending() if row["id"] == key), None)
     if row is None or row["kind"] not in EDIT_KINDS:
         raise HTTPException(404, "Already handled.")
-    message = await app.proposals.decide(update.id, update.decision == "approve")
+    message = await app.proposals.decide(key, update.decision == "approve")
     if message not in ("Approved", "Rejected"):
         raise HTTPException(409, message)
     return {"message": message, **await _waiting(app)}

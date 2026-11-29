@@ -10,8 +10,8 @@ export type WorkItem =
   | { key: string; kind: "desk"; live: boolean; status: Status; word: string; title: string; brief: string; outcome: string; at: string; task: DeskTask | DeskHistory }
   | { key: string; kind: "own"; live: boolean; status: Status; word: string; title: string; brief: string; outcome: string; at: string; task: OwnTask };
 
-export const deskKey = (id: number) => `task-${id}`;
-export const ownKey = (id: number) => `own-${id}`;
+export const deskKey = (id: string) => `task-${id}`;
+export const ownKey = (id: string) => `own-${id}`;
 
 const DESK: Record<string, Status> = {
   queued: "queued",
@@ -39,7 +39,7 @@ const word = (status: string) => (status === "waiting_owner" ? "waiting for you"
 /** The desk's task now (if any), its history and Dom's own tasks, newest first. */
 export function workItems(current: DeskTask | null, history: DeskHistory[], own: OwnTask[]): WorkItem[] {
   const items: WorkItem[] = [];
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   for (const task of current ? [current, ...history] : history) {
     if (seen.has(task.id)) continue;
     seen.add(task.id);

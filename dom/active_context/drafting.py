@@ -282,7 +282,7 @@ class Drafts:
             return
         await self.app.store.pac_tx(lambda c: c.execute(
             "UPDATE pac_entries SET proposal_id = ? WHERE id = ?", (proposal_id, entry_id)))
-        await self.app.store.record_owner_event(f"Proposed #{proposal_id}: a new activity sentence")
+        await self.app.store.record_owner_event(f"Proposed #{await self.app.store.public_id('p', proposal_id)}: a new activity sentence")
         await self.send_card(proposal_id, title, second, entry_id, rev)
 
     async def send_card(self, proposal_id: int, title: str, second: str, entry_id: int, rev: int) -> None:

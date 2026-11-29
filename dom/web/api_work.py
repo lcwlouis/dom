@@ -12,7 +12,7 @@ import asyncio
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from dom import skills
@@ -21,7 +21,7 @@ from dom.telegram import owner
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE
 from dom.web.desktop import _context, _lane, resume_handoff, run_computer_action
 from dom.web.model_settings import _input
-from dom.web.shared import _own_work, _reminders, _skills, owner_app, own_work_file
+from dom.web.shared import PublicRef, _own_work, _reminders, _skills, linked_ref, owner_app, own_work_file, ref_key
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -32,7 +32,6 @@ JSON_POSTS = {
     f"{PREFIX}/reminders/cancel", f"{PREFIX}/reminders/delete", f"{PREFIX}/reminders/bulk",
 }
 MAX_BULK = 100
-ID = Field(gt=0, lt=2**63)
 SHOWN_RESULT = 4000  # a task's result and error are short by construction; this only bounds a hostile row
 
 
@@ -46,17 +45,17 @@ class Computer(Strict):
 
 
 class Done(Strict):
-    task_id: int = ID
+    task_id: PublicRef
     steps: int = Field(ge=0, lt=2**31)
 
 
 class Remove(Strict):
-    id: int = ID
+    id: PublicRef
     expected: str = Field(max_length=64)
 
 
 class Cancel(Strict):
-    id: int = ID
+    id: PublicRef
 
 
 class Bulk(Strict):
@@ -86,7 +85,7 @@ def _short(text: str | None) -> str:
 def _task(row: dict | None) -> dict | None:
     if row is None:
         return None
-    return {**{key: row[key] for key in ("id", "status", "steps", "brief", "error", "created_at")}, **_budget(row), **_guest(row)}
+    return {**{key: row[key] for key in ("status", "steps", "brief", "error", "created_at")}, "id": row["public_id"], **_budget(row), **_guest(row)}
 
 
 def _guest(row: dict) -> dict:
@@ -109,6 +108,7 @@ async def _desk(app, lane, focus: int | None = None) -> dict:
         if row is not None and row["status"] not in DESKTOP_ACTIVE:
             history = [*history, {**row, "finished_local": ""}]
     return {
+        "linked": await linked_ref(app, "d", focus),
         "enabled": state["enabled"],
         "status": state["status"],
         "container": state["container"],
@@ -120,13 +120,13 @@ async def _desk(app, lane, focus: int | None = None) -> dict:
         "containers": [{
             "name": item["name"], "host": item["host"], "status": item["status"], "state": item["state"],
             "tone": item["tone"], "detail": item["detail"], "selected": item["selected"],
-            "task": None if item["task"] is None else {"id": item["task"]["id"], "status": item["task"]["status"]},
+            "task": None if item["task"] is None else {"id": item["task"]["public_id"], "status": item["task"]["status"]},
         } for item in state["containers"]],
         "hosts": [{
             "name": host["name"], "running": host["running"], "max_containers": host["max_containers"], "memory_floor": host["memory_floor"],
         } for host in state["hosts"]],
         "history": [{
-            "id": row["id"], "status": row["status"], "container": row["container"], "steps": row["steps"],
+            "id": row["public_id"], "status": row["status"], "container": row["container"], "steps": row["steps"],
             **_budget(row), **_guest(row), "brief": row["brief"], "result": _short(row.get("result")), "error": _short(row.get("error")),
             "finished": row["finished_local"], "created_at": row["created_at"],
             "finished_at": row.get("finished_at"),
@@ -135,9 +135,9 @@ async def _desk(app, lane, focus: int | None = None) -> dict:
 
 
 @router.get(PREFIX + "/desk")
-async def read_desk(request: Request, container: str = "", task: int | None = Query(None, gt=0, lt=2**63)) -> dict:
+async def read_desk(request: Request, container: str = "", task: PublicRef | None = None) -> dict:
     app = owner_app(request)
-    return await _desk(app, _lane(app, container), task)
+    return await _desk(app, _lane(app, container), await ref_key(app, "d", task))
 
 
 @router.post(PREFIX + "/desk/computer")
@@ -156,7 +156,7 @@ async def desk_computer(request: Request) -> dict:
 async def desk_done(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Done)
-    message, lane = await resume_handoff(app, update.task_id, update.steps)
+    message, lane = await resume_handoff(app, await ref_key(app, "d", update.task_id), update.steps)
     return {"ok": message == "Task resumed.", "message": message, **await _desk(app, lane)}
 
 
@@ -167,8 +167,10 @@ async def desk_cancel(request: Request) -> dict:
     update = await _input(request, Cancel)
     if app.desktop_worker is None or app.owner_id is None:
         raise HTTPException(409, "The desktop is off.")
-    cancelled = await app.desktop_worker.cancel(app.owner_id, update.id)
-    message = f"Cancelled desktop task #{update.id}." if cancelled else f"Desktop task #{update.id} had already finished."
+    key = await ref_key(app, "d", update.id)
+    cancelled = await app.desktop_worker.cancel(app.owner_id, key)
+    ref = await app.store.public_id("d", key)  # a number from an old tab never comes back as one
+    message = f"Cancelled desktop task #{ref}." if cancelled else f"Desktop task #{ref} had already finished."
     return {"ok": cancelled, "message": message, **await _desk(app, _lane(app, ""))}
 
 
@@ -176,7 +178,7 @@ async def desk_cancel(request: Request) -> dict:
 async def desk_delete(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Remove)
-    ok, message = await owner.delete_desktop_task(app, update.id, update.expected)
+    ok, message = await owner.delete_desktop_task(app, await ref_key(app, "d", update.id), update.expected)
     if not ok:
         raise HTTPException(_status(message), message)
     return {"ok": True, "message": message, **await _desk(app, _lane(app, ""))}
@@ -190,12 +192,13 @@ async def _own(app, focus: int | None = None) -> dict:
     settings = state["settings"]
     guard = state["guard"]
     return {
+        "linked": await linked_ref(app, "s", focus),
         "enabled": settings.enabled,
         "active": state["active"],
         "delay_hours": settings.delay_hours,
         "guard": None if guard is None else {"ok": bool(guard.get("ok")), "detail": str(guard.get("detail", "")), "at": guard["at_local"]},
         "tasks": [{
-            "id": row["id"], "goal": row["goal"], "why": row["why"], "status": row["status"], "tools": row["tools"],
+            "id": row["public_id"], "goal": row["goal"], "why": row["why"], "status": row["status"], "tools": row["tools"],
             "sites": row["sites"], "minutes": row["minutes"], "steps_budget": row["steps_budget"], "steps": row["steps"],
             "announced": row["announced_local"], "starts": row["not_before_local"], "finished": row["finished_local"],
             "result": _short(row.get("result")), "error": _short(row.get("error")), "files": row["files"],
@@ -206,21 +209,24 @@ async def _own(app, focus: int | None = None) -> dict:
 
 
 @router.get(PREFIX + "/own")
-async def read_own(request: Request, own: int | None = Query(None, gt=0, lt=2**63)) -> dict:
-    return await _own(owner_app(request), own)
+async def read_own(request: Request, own: PublicRef | None = None) -> dict:
+    app = owner_app(request)
+    return await _own(app, await ref_key(app, "s", own))
 
 
-@router.get(PREFIX + "/own/{task_id:int}/files/{name}")
-async def own_file(request: Request, task_id: int, name: str):
-    return await own_work_file(request, task_id, name)
+@router.get(PREFIX + "/own/{ref}/files/{name}")
+async def own_file(request: Request, ref: PublicRef, name: str):
+    return await own_work_file(request, ref, name)
 
 
 @router.post(PREFIX + "/own/cancel")
 async def cancel_own(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Cancel)
-    cancelled = await app.self_work.cancel(update.id)
-    message = f"Cancelled task #{update.id}." if cancelled else f"Task #{update.id} had already finished."
+    key = await ref_key(app, "s", update.id)
+    cancelled = await app.self_work.cancel(key)
+    ref = await app.store.public_id("s", key)
+    message = f"Cancelled task #{ref}." if cancelled else f"Task #{ref} had already finished."
     return {"ok": cancelled, "message": message, **await _own(app)}
 
 
@@ -228,7 +234,7 @@ async def cancel_own(request: Request) -> dict:
 async def delete_own(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Remove)
-    ok, message = await app.self_work.delete(update.id, update.expected)
+    ok, message = await app.self_work.delete(await ref_key(app, "s", update.id), update.expected)
     if not ok:
         raise HTTPException(_status(message), message)
     return {"ok": True, "message": message, **await _own(app)}
@@ -256,24 +262,27 @@ async def skill_action(request: Request) -> dict:
 
 
 async def _reminder_rows(app, focus: int | None = None) -> dict:
-    return {"reminders": [{
-        "id": row["id"], "due": row["due_local"], "importance": row["importance"], "repeat": row["repeat"],
+    return {"linked": await linked_ref(app, "r", focus), "reminders": [{
+        "id": row["public_id"], "due": row["due_local"], "importance": row["importance"], "repeat": row["repeat"],
         "status": row["status"], "undeliverable": bool(row["undeliverable"]), "text": row["text"],
         "created_at": row["created_at"],
     } for row in (await _reminders(app, focus=focus))["rows"]]}
 
 
 @router.get(PREFIX + "/reminders")
-async def read_reminders(request: Request, id: int | None = Query(None, gt=0, lt=2**63)) -> dict:  # noqa: A002 (the link's ?id=)
-    return await _reminder_rows(owner_app(request), id)
+async def read_reminders(request: Request, id: PublicRef | None = None) -> dict:  # noqa: A002 (the link's ?id=)
+    app = owner_app(request)
+    return await _reminder_rows(app, await ref_key(app, "r", id))
 
 
 @router.post(PREFIX + "/reminders/cancel")
 async def cancel_reminder(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Cancel)
-    changed = await app.dispatch.reminders.cancel(update.id)
-    message = f"Cancelled reminder #{update.id}." if changed else f"Reminder #{update.id} is no longer active."
+    key = await ref_key(app, "r", update.id)
+    changed = await app.dispatch.reminders.cancel(key)
+    ref = await app.store.public_id("r", key)
+    message = f"Cancelled reminder #{ref}." if changed else f"Reminder #{ref} is no longer active."
     return {"ok": bool(changed), "message": message, **await _reminder_rows(app)}
 
 
@@ -281,7 +290,7 @@ async def cancel_reminder(request: Request) -> dict:
 async def delete_reminder(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Remove)
-    ok, message = await app.dispatch.reminders.delete(update.id, update.expected)
+    ok, message = await app.dispatch.reminders.delete(await ref_key(app, "r", update.id), update.expected)
     if not ok:
         raise HTTPException(_status(message), message)
     return {"ok": True, "message": message, **await _reminder_rows(app)}
@@ -294,15 +303,16 @@ async def bulk_reminders(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Bulk)
     reminders = app.dispatch.reminders
-    ids = list(dict.fromkeys(item.id for item in update.items))
-    stamps = {item.id: item.expected for item in update.items}
+    stamps = {await ref_key(app, "r", item.id): (item.id, item.expected) for item in update.items}
+    ids = list(stamps)
     failed: list[str] = []
     for reminder_id in ids:
+        ref, expected = stamps[reminder_id]
         if update.action == "cancel":
-            if not await reminders.cancel(reminder_id, stamps[reminder_id]):
-                failed.append(f"Reminder #{reminder_id} is no longer active or has changed.")
+            if not await reminders.cancel(reminder_id, expected):
+                failed.append(f"Reminder #{ref} is no longer active or has changed.")
         else:
-            ok, message = await reminders.delete(reminder_id, stamps[reminder_id])
+            ok, message = await reminders.delete(reminder_id, expected)
             if not ok:
                 failed.append(message)
     done = len(ids) - len(failed)

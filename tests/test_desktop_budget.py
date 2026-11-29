@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, User
 from dom.desktop.worker import BUDGET_CAP
 from dom.telegram.handlers import handle_callback
 from test_desktop_worker import call, task_row, wait_task, worker_for
-from tghelpers import FRIEND, OWNER, tg
+from tghelpers import FRIEND, OWNER, ref, tg
 
 STEP = call("read_page")
 INVALID = {"content": "invalid"}  # what the step-count report's model call gets: the report falls back to plain text
@@ -48,12 +48,12 @@ async def test_keep_going_extends_the_budget_and_is_recorded_on_the_task(make_ap
     worker = await worker_for(app, STEP, STEP, STEP, call("finish", result="All found"), INVALID, max_steps=2)
     task_id = await worker.enqueue(OWNER, "Research it")
     card = await ask_card(app)
-    assert f"#{task_id}" in card[2] and "2 steps" in card[2]
+    assert f"#{ref(app, 'd', task_id)}" in card[2] and "2 steps" in card[2]
     keep, wrap = card[3]["reply_markup"].inline_keyboard[0]
     token = token_of(card)
     assert re.fullmatch(r"[0-9a-f]{16}", token)  # a random single-use token, not the task's step count
-    assert (keep.text, keep.callback_data) == ("Keep going (+2 steps)", f"desktop:more:{task_id}:{token}")
-    assert (wrap.text, wrap.callback_data) == ("Wrap up now", f"desktop:wrap:{task_id}:{token}")
+    assert (keep.text, keep.callback_data) == ("Keep going (+2 steps)", f"desktop:more:{ref(app, 'd', task_id)}:{token}")
+    assert (wrap.text, wrap.callback_data) == ("Wrap up now", f"desktop:wrap:{ref(app, 'd', task_id)}:{token}")
     assert (await task_row(app, task_id))["status"] == "running"  # paused before the wrap-up, not failed
 
     await press(app, card, 0, user=FRIEND)  # only the owner answers
@@ -127,11 +127,11 @@ async def test_desk_shows_the_budget_and_extension(make_app, browser):
     card = await ask_card(app)
     async with browser(app) as client:
         desk = (await client.get("/api/work/desk")).json()
-        assert desk["task"]["id"] == task_id and (desk["task"]["steps_budget"], desk["task"]["extra_steps"]) == (2, 0)
+        assert desk["task"]["id"] == ref(app, "d", task_id) and (desk["task"]["steps_budget"], desk["task"]["extra_steps"]) == (2, 0)
         await press(app, card, 0)
         await wait_task(worker)
         desk = (await client.get("/api/work/desk")).json()
-    entry = next(item for item in desk["history"] if item["id"] == task_id)
+    entry = next(item for item in desk["history"] if item["id"] == ref(app, "d", task_id))
     assert (entry["steps_budget"], entry["extra_steps"]) == (2, 2)
 
 
@@ -145,7 +145,7 @@ async def test_a_stale_or_replayed_tap_never_answers_a_later_pause(make_app):
     assert token_of(second) != token_of(first)
     await press(app, first, 0)  # the first card's Keep going again: replayed, or a delayed duplicate
     await press(app, first, 1)  # and its Wrap up now
-    await tap(app, f"desktop:more:{task_id}:{token_of(first)}")
+    await tap(app, f"desktop:more:{ref(app, 'd', task_id)}:{token_of(first)}")
     assert toasts(app)[-3:] == ["already handled"] * 3
     assert worker._budget_ask is not None and not worker._budget_ask[3].done()  # the second pause is still open
     await press(app, second, 1)

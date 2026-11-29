@@ -245,7 +245,7 @@ async def test_goal_checkin_respects_rhythm_and_opener_daily_limit(make_app):
 async def test_goals_owner_only_api(make_app, browser):
     app = make_app()
     now = app.dispatch.now()
-    rid = await app.dispatch.reminders.create((now + timedelta(hours=5)).replace(tzinfo=None).isoformat(), "Check budget")
+    rid = await app.store.public_id("r", await app.dispatch.reminders.create((now + timedelta(hours=5)).replace(tzinfo=None).isoformat(), "Check budget"))
 
     async with browser(app) as client:
         # Auth and same-origin JSON required

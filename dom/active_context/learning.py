@@ -14,6 +14,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from dom.active_context import control, db, picker, reading
 from dom.active_context import words as W
 from dom.active_context.seeds import SYNONYMS
+from dom.public_id import OUT_OF_DATE
 
 if TYPE_CHECKING:
     from dom.active_context.service import ActiveContext
@@ -93,16 +94,17 @@ class Learning:
         await self.app.store.pac_tx(lambda c: c.execute(
             "UPDATE pac_evidence SET proposal_id = ? WHERE entry_id = ? AND chat_id = ?",
             (proposal_id, entry["id"], chat_id)))
-        await self.app.store.record_owner_event(f"Proposed #{proposal_id}: a learning card")
+        await self.app.store.record_owner_event(f"Proposed #{await self.app.store.public_id('p', proposal_id)}: a learning card")
         owner = self.ac.owner_id
         if owner is None:
             return
         from dom.proposals import CARDS_KEY
         from dom.telegram.executor import send_text
 
+        ref = await self.app.store.public_id("p", proposal_id)
         markup = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="Allow", callback_data=f"pac:card:{proposal_id}:allow"),
-            InlineKeyboardButton(text="Not now", callback_data=f"pac:card:{proposal_id}:notnow"),
+            InlineKeyboardButton(text="Allow", callback_data=f"pac:card:{ref}:allow"),
+            InlineKeyboardButton(text="Not now", callback_data=f"pac:card:{ref}:notnow"),
         ]])
         try:
             sent = await send_text(
@@ -117,9 +119,12 @@ class Learning:
 
     async def callback(self, rest: str) -> str:
         raw, _, action = rest.partition(":")
-        if not raw.isdigit() or action not in ("allow", "notnow"):
+        if action not in ("allow", "notnow"):
             return "Unknown button"
-        return await self.decide(int(raw), action, via="note")
+        proposal_id = await self.app.store.resolve("p", raw)
+        if proposal_id is None:
+            return OUT_OF_DATE
+        return await self.decide(proposal_id, action, via="note")
 
     async def decide(self, proposal_id: int, action: str, *, via: str) -> str:
         """Allow writes (e:<id>, chat:<c>) = specific, origin `card`, compare-and-swapping the card's snapshot inside

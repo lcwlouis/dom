@@ -39,7 +39,7 @@ from test_owner_events import events
 from test_reminders import add as add_reminder
 from test_traits import put
 from test_usage import deliver, online
-from tghelpers import FRIEND, GROUP, NOW, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg, turn_requests
+from tghelpers import FRIEND, GROUP, NOW, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, ref, tg, turn_requests
 
 
 def _retry_after(seconds: int = 2) -> TelegramRetryAfter:
@@ -885,12 +885,12 @@ async def test_undeliverable_critical_reminder_shown_in_dm_dashboard_and_exclude
     app.bot.send_message = orig_send
     await owner.show_reminders(app)
     dm_text = app.bot.of("send", OWNER)[-1][2]
-    assert f"#{rem_id}" in dm_text and "undeliverable" in dm_text
+    assert f"#{ref(app, 'r', rem_id)}" in dm_text and "undeliverable" in dm_text
 
     async with browser(app) as client:
         # The reminders API lists it as undeliverable.
         listed, = (await client.get("/api/work/reminders")).json()["reminders"]
-        assert listed["id"] == rem_id and listed["importance"] == "critical" and listed["undeliverable"] is True
+        assert listed["id"] == ref(app, "r", rem_id) and listed["importance"] == "critical" and listed["undeliverable"] is True
 
         # Home page "Next reminder" excludes the undeliverable critical reminder.
         assert (await client.get("/api/home")).json()["today"]["next_reminder"] is None

@@ -110,6 +110,20 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
 ];
 
 /** Collect every CSP violation and every request that leaves Dom's origin. */
+/** The public ids the preview's seeded rows carry (tests/web_preview.py gives them the numbers its old links use), found by what each row says. */
+async function seeded(page: Page) {
+  const get = async (path: string) => (await page.request.get(path)).json();
+  const reminders: { id: string; text: string }[] = (await get("/api/work/reminders")).reminders;
+  const reminder = (text: string) => reminders.find((row) => row.text === text)!.id;
+  return {
+    desk: (await get("/api/work/desk")).history.find((row: { brief: string }) => row.brief.startsWith("Look up opening hours")).id as string,
+    own: (await get("/api/work/own")).tasks.find((row: { goal: string }) => row.goal.startsWith("Check the weather page")).id as string,
+    water: reminder("Water the plants"),
+    trains: reminder("Check train times for Saturday"),
+    charger: reminder("Pack a charger"),
+  };
+}
+
 async function watch(page: Page) {
   const problems: string[] = [];
   page.on("console", (message) => {
@@ -1727,6 +1741,7 @@ test.describe("interactions under the CSP", () => {
   test("work: a handoff answers, destructive actions ask first, a skill retires and comes back", async ({ page }) => {
     const problems = await watch(page);
     const dialog = page.getByRole("alertdialog");
+    const ids = await seeded(page);
 
     // The preview's handoff has no live worker behind it, so Dom says it already ended: a refusal, not a change.
     await page.goto("/app/work");
@@ -1736,7 +1751,7 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("status").filter({ hasText: "The handoff has already ended." })).toBeVisible();
     // One list holds both kinds; a finished task's row menu and its details' Delete both ask first.
     const list = page.getByRole("group", { name: "Tasks, newest first" });
-    await list.getByRole("button", { name: "Actions for desktop task 2" }).click();
+    await list.getByRole("button", { name: `Actions for desktop task ${ids.desk}` }).click();
     await page.getByRole("menuitem", { name: "Delete task" }).click();
     await dialog.getByRole("button", { name: "Keep it" }).click();
     await expect(dialog).toBeHidden();
@@ -1750,11 +1765,11 @@ test.describe("interactions under the CSP", () => {
     await list.getByRole("button", { name: /^Read about slow-travel itineraries/ }).click();
     await page.getByRole("region", { name: "Read about slow-travel itineraries" }).getByRole("button", { name: "Cancel task" }).click();
     await dialog.getByRole("button", { name: "Keep it" }).click();
-    await list.getByRole("button", { name: "Actions for own work task 2" }).click();
+    await list.getByRole("button", { name: `Actions for own work task ${ids.own}` }).click();
     await page.getByRole("menuitem", { name: "Delete task" }).click();
     await dialog.getByRole("button", { name: "Keep it" }).click();
     await list.getByRole("button", { name: /^Check the weather page for Saturday/ }).click();
-    const shot = page.getByRole("img", { name: "Screenshot weather.png from task 2" });
+    const shot = page.getByRole("img", { name: `Screenshot weather.png from task ${ids.own}` });
     await expect(shot).toBeVisible();
     await expect.poll(() => shot.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
 
@@ -1767,14 +1782,14 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("button", { name: "Retire trip-notes" })).toBeVisible();
 
     await page.goto("/app/work/reminders");
-    await page.getByRole("button", { name: "Delete reminder 3" }).click();
+    await page.getByRole("button", { name: "Delete reminder Pack a charger" }).click();
     await dialog.getByRole("button", { name: "Keep it" }).click();
-    await page.getByRole("button", { name: "Cancel reminder 3" }).click();
+    await page.getByRole("button", { name: "Cancel reminder Pack a charger" }).click();
     await dialog.getByRole("button", { name: "Keep it" }).click();
     await expect(page.getByText("Pack a charger")).toBeVisible();
     // Bulk: pick two, one confirm cancels both.
-    await page.getByRole("checkbox", { name: "Select reminder 1" }).click();
-    await page.getByRole("checkbox", { name: "Select reminder 2" }).click();
+    await page.getByRole("checkbox", { name: "Select reminder Water the plants" }).click();
+    await page.getByRole("checkbox", { name: "Select reminder Check train times for Saturday" }).click();
     await expect(page.getByText("2 selected")).toBeVisible();
     await page.getByRole("button", { name: "Cancel 2 reminders selected" }).click();
     await expect(dialog.getByText("Cancel 2 reminders?")).toBeVisible();
@@ -2008,9 +2023,10 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("status").filter({ hasText: "That proposal is gone." })).toBeVisible();
 
     // A reminder, by its ID.
-    await page.goto("/app/work/reminders?id=3");
-    await expect(page.locator("#reminder-row-3")).toBeFocused();
-    await expect(page.locator("#reminder-row-3")).toContainText("Pack a charger");
+    await page.goto("/app/work/reminders?id=3"); // an old link names it by its number
+    const charger = (await seeded(page)).charger;
+    await expect(page.locator(`#reminder-row-${charger}`)).toBeFocused();
+    await expect(page.locator(`#reminder-row-${charger}`)).toContainText("Pack a charger");
     await page.goto("/app/work/reminders?id=9999");
     await expect(page.getByRole("status").filter({ hasText: "That reminder is gone." })).toBeVisible();
 
@@ -2020,9 +2036,38 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("deep links: a public id opens its item like the plain number of an old link", async ({ page }) => {
+    const problems = await watch(page);
+    await page.clock.setFixedTime(PREVIEW_NOW);
+    const get = async (path: string) => (await page.request.get(path)).json();
+    const desk = await get("/api/work/desk");
+    const task = desk.history.find((row: { brief: string }) => row.brief.startsWith("Look up opening hours"));
+    expect(task.id).toMatch(/^d[0-9a-f]{15}$/);
+    await page.goto(`/app/work?task=${task.id}`);
+    await expect(page.getByRole("region", { name: "Look up opening hours for the library", exact: true })).toBeVisible();
+    const own = (await get("/api/work/own")).tasks.find((row: { goal: string }) => row.goal.startsWith("Check the weather page"));
+    expect(own.id).toMatch(/^s[0-9a-f]{15}$/);
+    await page.goto(`/app/work?own=${own.id}`);
+    await expect(page.getByRole("region", { name: "Check the weather page for Saturday" })).toBeVisible();
+    const reminder = (await get("/api/work/reminders")).reminders.find((row: { text: string }) => row.text.includes("Pack a charger"));
+    expect(reminder.id).toMatch(/^r[0-9a-f]{15}$/);
+    await page.goto(`/app/work/reminders?id=${reminder.id}`);
+    await expect(page.locator(`#reminder-row-${reminder.id}`)).toBeFocused();
+    const waiting = await get("/api/waiting");
+    const card = waiting.cards.find((item: { type: string }) => item.type === "proposal");
+    expect(card.id).toMatch(/^p[0-9a-f]{15}$/);
+    await page.goto(`/app/waiting?proposal=${card.id}`);
+    await expect(page.locator(`#waiting-proposal-${card.id}`)).toBeFocused();
+    // An id of another kind names nothing.
+    await page.goto(`/app/waiting?proposal=${reminder.id}`);
+    await expect(page.getByRole("status").filter({ hasText: "That proposal is gone." })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
   test("deep links: an ID no row can have says gone without asking the API, and the page still loads", async ({ page }) => {
     const problems = await watch(page);
     await page.clock.setFixedTime(PREVIEW_NOW);
+    const charger = (await seeded(page)).charger;
     const asked: string[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
@@ -2038,7 +2083,7 @@ test.describe("interactions under the CSP", () => {
       await expect(page.getByRole("status").filter({ hasText: "That task is gone." })).toBeVisible();
       await page.goto(`/app/work/reminders?id=${bad}`);
       await expect(page.getByRole("status").filter({ hasText: "That reminder is gone." })).toBeVisible();
-      await expect(page.locator("#reminder-row-3")).toContainText("Pack a charger");
+      await expect(page.locator(`#reminder-row-${charger}`)).toContainText("Pack a charger");
       await page.goto(`/app/waiting?proposal=${bad}`);
       await expect(page.getByRole("status").filter({ hasText: "That proposal is gone." })).toBeVisible();
       await expect(page.getByRole("heading", { name: "Memory", level: 2 })).toBeVisible();
@@ -2803,7 +2848,7 @@ test.describe("interactions under the CSP", () => {
     await page.route("**/api/waiting", async (route) => {
       const response = await route.fetch();
       const data = await response.json();
-      const card = { task_id: null, self_task_id: null, site: "", created_at: "2026-11-22T20:00:00+00:00", can_allow_always: true, dashboard_only: false };
+      const card = { site: "", created_at: "2026-11-22T20:00:00+00:00", can_allow_always: true, dashboard_only: false };
       data.desktop_permissions = [
         { ...card, id: 7001, action: "calendar_add", action_label: "Add a calendar event", google: true, detail: "Add: Dentist" },
         { ...card, id: 7002, action: "visit_site", action_label: "Visit unfamiliar sites", google: false, site: "example.org", detail: "" },
@@ -2824,7 +2869,7 @@ test.describe("interactions under the CSP", () => {
 
   test("waiting and access: an owner-started guest run offers no session, a guest's own request does", async ({ page }) => {
     const problems = await watch(page);
-    const card = { task_id: null, self_task_id: null, site: "", google: false, created_at: "2026-11-22T20:00:00+00:00", can_allow_always: false, dashboard_only: false, action: "guest_desktop" };
+    const card = { site: "", google: false, created_at: "2026-11-22T20:00:00+00:00", can_allow_always: false, dashboard_only: false, action: "guest_desktop" };
     const perms = [
       { ...card, id: 7101, action_label: "Guest asked for the desktop", detail: "Book club: compare two library apps", can_allow_session: true },
       { ...card, id: 7102, action_label: "Owner-started guest run", detail: "Book club: find the venue's hours", can_allow_session: false },
@@ -3144,14 +3189,15 @@ test.describe("interactions under the CSP", () => {
     const problems = await watch(page);
     await page.goto("/app/work");
     const list = page.getByRole("group", { name: "Tasks, newest first" });
+    const ids = await seeded(page);
     const row = list.getByRole("button", { name: /^Look up opening hours for the library/ });
     await expect(row).toContainText("Done");
     await expect(row).toContainText("The library opens at 9 am on weekdays.");
     await expect(list.getByRole("button", { name: /^Delete/ })).toHaveCount(0); // no bin on every row
     await expect(list.getByText("Own work", { exact: true })).toHaveCount(0);
-    const menu = list.getByRole("button", { name: "Actions for desktop task 2" });
+    const menu = list.getByRole("button", { name: `Actions for desktop task ${ids.desk}` });
     await menu.focus();
-    await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: "Actions for desktop task 2" })).toBeVisible();
+    await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: `Actions for desktop task ${ids.desk}` })).toBeVisible();
     await menu.press("Enter");
     await expect(page.getByRole("menuitem", { name: "Delete task" })).toBeFocused();
     await page.keyboard.press("Escape");

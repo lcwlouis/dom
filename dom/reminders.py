@@ -250,7 +250,8 @@ class Reminders:
         if not created:
             log.info("reminder #%s already holds this text and time; not created again", reminder_id)
             return reminder_id
-        await app.store.record_owner_event(f"Scheduled {importance} reminder #{reminder_id} for {due.isoformat()}")
+        await app.store.record_owner_event(
+            f"Scheduled {importance} reminder #{await app.store.public_id('r', reminder_id)} for {due.isoformat()}")
         return reminder_id
 
     async def active(self) -> list[dict]:
@@ -270,7 +271,7 @@ class Reminders:
                 self._deliveries.pop(reminder_id, None)
                 await self._clear_retry_state(reminder_id)
         if changed:
-            await app.store.record_owner_event(f"Cancelled reminder #{reminder_id}")
+            await app.store.record_owner_event(f"Cancelled reminder #{await app.store.public_id('r', reminder_id)}")
         return changed
 
     async def delete(self, reminder_id: int, expected_created_at: str) -> tuple[bool, str]:
@@ -282,13 +283,14 @@ class Reminders:
             return False, STALE_MESSAGE
         row = await app.store.get_reminder(owner, reminder_id)
         if row is None:
-            return False, f"Reminder #{reminder_id} not found."
+            return False, "Reminder not found."
         if not stamp_matches(row["created_at"], expected_created_at):
             return False, STALE_MESSAGE
+        ref = row["public_id"]
         if self.is_delivering(reminder_id):
-            return False, f"Cannot delete reminder #{reminder_id} while it is being delivered."
+            return False, f"Cannot delete reminder #{ref} while it is being delivered."
         event_at = datetime.now(timezone.utc).isoformat()
-        event_text = f"Deleted reminder #{reminder_id}"
+        event_text = f"Deleted reminder #{ref}"
         retry_key = self._retry_key(reminder_id)
         retry_value = await app.store.kv_get(retry_key)
         rows: dict[str, object] = {"reminder": row}
@@ -310,11 +312,11 @@ class Reminders:
         async with self._delivery_lock:
             if self.is_delivering(reminder_id):
                 await asyncio.to_thread(archive.rollback)
-                return False, f"Cannot delete reminder #{reminder_id} while it is being delivered."
+                return False, f"Cannot delete reminder #{ref} while it is being delivered."
             latest_row = await app.store.get_reminder(owner, reminder_id)
             if latest_row is None:
                 await asyncio.to_thread(archive.rollback)
-                return False, f"Reminder #{reminder_id} not found."
+                return False, f"Reminder #{ref} not found."
             if not stamp_matches(latest_row["created_at"], expected_created_at):
                 await asyncio.to_thread(archive.rollback)
                 return False, STALE_MESSAGE
@@ -339,11 +341,11 @@ class Reminders:
                 return False, "Could not delete reminder."
             if result != "deleted":
                 await asyncio.to_thread(archive.rollback)
-                return False, STALE_MESSAGE if result == "stale" else f"Reminder #{reminder_id} not found."
+                return False, STALE_MESSAGE if result == "stale" else f"Reminder #{ref} not found."
             self._deliveries.pop(reminder_id, None)
             await asyncio.to_thread(archive.commit)
         await asyncio.to_thread(prune_deletions, app.home.root)
-        return True, f"Deleted reminder #{reminder_id}."
+        return True, f"Deleted reminder #{ref}."
 
     async def _advance(self, row: dict, now: datetime) -> None:
         due = datetime.fromisoformat(row["due_at"])
@@ -507,7 +509,7 @@ class Reminders:
                 if should_notify:
                     log.error("critical reminder %s destination is undeliverable (%s); keeping active", reminder_id, type(exc).__name__)
                     notice = (
-                        f"Critical reminder #{reminder_id} is undeliverable ({type(exc).__name__}: {str(exc)[:120]}); "
+                        f"Critical reminder #{row['public_id']} is undeliverable ({type(exc).__name__}: {str(exc)[:120]}); "
                         f"kept active: {row['text'][:200]}"
                     )
                     try:
@@ -526,7 +528,7 @@ class Reminders:
             if should_notify:
                 log.error("critical reminder %s failed %s deliveries; will keep retrying", reminder_id, delivery.failures)
                 notice = (
-                    f"Critical reminder #{reminder_id} could not be delivered after {MAX_ATTEMPTS} attempts; "
+                    f"Critical reminder #{row['public_id']} could not be delivered after {MAX_ATTEMPTS} attempts; "
                     f"still retrying: {row['text'][:200]}"
                 )
                 try:
@@ -535,8 +537,8 @@ class Reminders:
                     log.exception("could not record owner event for critical reminder %s", reminder_id)
                 try:
                     await send_notice(
-                        self.app, owner, f"Reminder #{reminder_id} not delivered",
-                        [f"Failed {MAX_ATTEMPTS} times; still retrying.", row["text"]], path=f"/app/work/reminders?id={reminder_id}",
+                        self.app, owner, f"Reminder #{row['public_id']} not delivered",
+                        [f"Failed {MAX_ATTEMPTS} times; still retrying.", row["text"]], path=f"/app/work/reminders?id={row['public_id']}",
                         budget=FloodBudget(),
                     )
                 except Exception:
@@ -551,7 +553,7 @@ class Reminders:
         log.error("giving up on reminder %s after %s failed deliveries", reminder_id, delivery.failures)
         try:
             await self.app.store.record_owner_event(
-                f"Reminder #{reminder_id} was given up after {MAX_ATTEMPTS} failed deliveries: {row['text'][:200]}"
+                f"Reminder #{row['public_id']} was given up after {MAX_ATTEMPTS} failed deliveries: {row['text'][:200]}"
             )
         except Exception:
             log.exception("could not record the failed reminder %s", reminder_id)

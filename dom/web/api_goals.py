@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dom.goals import CATEGORIES, MAX_NOTE, MAX_TEXT, RHYTHMS, STATUSES
 from dom.web.model_settings import _input
-from dom.web.shared import owner_app
+from dom.web.shared import PublicRef, owner_app, ref_key
 
 router = APIRouter()
 PREFIX = "/api/goals"
@@ -22,7 +22,6 @@ JSON_POSTS = {
     f"{PREFIX}/unlink-reminder",
     f"{PREFIX}/delete",
 }
-ID = Field(gt=0, lt=2**63)
 
 
 class Strict(BaseModel):
@@ -37,7 +36,7 @@ class GoalCreate(Strict):
 
 
 class GoalUpdate(Strict):
-    id: int = ID
+    id: PublicRef
     text: str | None = Field(default=None, max_length=MAX_TEXT)
     category: str | None = Field(default=None, max_length=32)
     target_date: str | None = Field(default=None, max_length=16)
@@ -46,23 +45,23 @@ class GoalUpdate(Strict):
 
 
 class GoalStatus(Strict):
-    id: int = ID
+    id: PublicRef
     status: Literal["active", "paused", "done", "dropped"]
     note: str = Field(default="", max_length=MAX_NOTE)
 
 
 class GoalNote(Strict):
-    id: int = ID
+    id: PublicRef
     note: str = Field(min_length=1, max_length=MAX_NOTE)
 
 
 class GoalReminderLink(Strict):
-    goal_id: int = ID
-    reminder_id: int = ID
+    goal_id: PublicRef
+    reminder_id: PublicRef
 
 
 class GoalDelete(Strict):
-    id: int = ID
+    id: PublicRef
     expected: str = Field(max_length=64)
 
 
@@ -74,9 +73,18 @@ def _error_status(message: str) -> int:
     return 400
 
 
+def _public(goal: dict) -> dict:
+    """A goal as the page sees it: named by its public id, and so are the reminders linked to it."""
+    shown = {key: value for key, value in goal.items() if key != "public_id"}
+    shown["id"] = goal["public_id"]
+    shown["reminders"] = [{**{k: v for k, v in item.items() if k != "public_id"}, "id": item["public_id"]} for item in goal.get("reminders", [])]
+    shown["history"] = [{k: v for k, v in item.items() if k != "goal_id"} for item in goal.get("history", [])]
+    return shown
+
+
 async def _listing(app, status: str | None = None) -> dict:
     return {
-        "goals": await app.goals.list_all(status=status),
+        "goals": [_public(goal) for goal in await app.goals.list_all(status=status)],
         "categories": [c for c in CATEGORIES if c],
         "rhythms": [r for r in RHYTHMS if r],
         "statuses": list(STATUSES),
@@ -92,13 +100,13 @@ async def read_goals(request: Request, status: str = "") -> dict:
         raise HTTPException(400, str(exc)) from None
 
 
-@router.get(PREFIX + "/{goal_id:int}")
-async def read_goal(request: Request, goal_id: int) -> dict:
+@router.get(PREFIX + "/{ref}")
+async def read_goal(request: Request, ref: PublicRef) -> dict:
     app = owner_app(request)
-    goal = await app.goals.get(goal_id)
+    goal = await app.goals.get(await ref_key(app, "g", ref))
     if goal is None:
-        raise HTTPException(404, f"Goal #{goal_id} not found.")
-    return {"goal": goal}
+        raise HTTPException(404, f"Goal #{ref} not found.")
+    return {"goal": _public(goal)}
 
 
 @router.post(PREFIX + "/create")
@@ -115,7 +123,7 @@ async def create_goal(request: Request) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(_error_status(str(exc)), str(exc)) from None
-    return {"ok": True, "message": f"Added goal #{goal['id']}.", "goal": goal, **await _listing(app)}
+    return {"ok": True, "message": f"Added goal #{goal['public_id']}.", "goal": _public(goal), **await _listing(app)}
 
 
 @router.post(PREFIX + "/update")
@@ -125,7 +133,7 @@ async def update_goal(request: Request) -> dict:
     target = None if body.clear_target_date else (body.target_date if body.target_date is not None else ...)
     try:
         goal = await app.goals.update(
-            body.id,
+            await ref_key(app, "g", body.id),
             text=body.text,
             category=body.category,
             target_date=target,
@@ -134,7 +142,7 @@ async def update_goal(request: Request) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(_error_status(str(exc)), str(exc)) from None
-    return {"ok": True, "message": f"Updated goal #{goal['id']}.", "goal": goal, **await _listing(app)}
+    return {"ok": True, "message": f"Updated goal #{goal['public_id']}.", "goal": _public(goal), **await _listing(app)}
 
 
 @router.post(PREFIX + "/status")
@@ -142,10 +150,10 @@ async def set_goal_status(request: Request) -> dict:
     app = owner_app(request)
     body = await _input(request, GoalStatus)
     try:
-        goal = await app.goals.set_status(body.id, body.status, note=body.note, source="api")
+        goal = await app.goals.set_status(await ref_key(app, "g", body.id), body.status, note=body.note, source="api")
     except ValueError as exc:
         raise HTTPException(_error_status(str(exc)), str(exc)) from None
-    return {"ok": True, "message": f"Goal #{goal['id']} marked {body.status}.", "goal": goal, **await _listing(app)}
+    return {"ok": True, "message": f"Goal #{goal['public_id']} marked {body.status}.", "goal": _public(goal), **await _listing(app)}
 
 
 @router.post(PREFIX + "/note")
@@ -153,10 +161,10 @@ async def add_goal_note(request: Request) -> dict:
     app = owner_app(request)
     body = await _input(request, GoalNote)
     try:
-        goal = await app.goals.add_progress(body.id, body.note, source="api")
+        goal = await app.goals.add_progress(await ref_key(app, "g", body.id), body.note, source="api")
     except ValueError as exc:
         raise HTTPException(_error_status(str(exc)), str(exc)) from None
-    return {"ok": True, "message": f"Noted progress on goal #{goal['id']}.", "goal": goal, **await _listing(app)}
+    return {"ok": True, "message": f"Noted progress on goal #{goal['public_id']}.", "goal": _public(goal), **await _listing(app)}
 
 
 @router.post(PREFIX + "/link-reminder")
@@ -164,10 +172,12 @@ async def link_reminder(request: Request) -> dict:
     app = owner_app(request)
     body = await _input(request, GoalReminderLink)
     try:
-        goal = await app.goals.link_reminder(body.goal_id, body.reminder_id, source="api")
+        reminder_key = await ref_key(app, "r", body.reminder_id)
+        goal = await app.goals.link_reminder(await ref_key(app, "g", body.goal_id), reminder_key, source="api")
     except ValueError as exc:
         raise HTTPException(_error_status(str(exc)), str(exc)) from None
-    return {"ok": True, "message": f"Linked reminder #{body.reminder_id} to goal #{body.goal_id}.", "goal": goal, **await _listing(app)}
+    reminder = await app.store.public_id("r", reminder_key)
+    return {"ok": True, "message": f"Linked reminder #{reminder} to goal #{goal['public_id']}.", "goal": _public(goal), **await _listing(app)}
 
 
 @router.post(PREFIX + "/unlink-reminder")
@@ -175,17 +185,19 @@ async def unlink_reminder(request: Request) -> dict:
     app = owner_app(request)
     body = await _input(request, GoalReminderLink)
     try:
-        goal = await app.goals.unlink_reminder(body.goal_id, body.reminder_id, source="api")
+        reminder_key = await ref_key(app, "r", body.reminder_id)
+        goal = await app.goals.unlink_reminder(await ref_key(app, "g", body.goal_id), reminder_key, source="api")
     except ValueError as exc:
         raise HTTPException(_error_status(str(exc)), str(exc)) from None
-    return {"ok": True, "message": f"Unlinked reminder #{body.reminder_id} from goal #{body.goal_id}.", "goal": goal, **await _listing(app)}
+    reminder = await app.store.public_id("r", reminder_key)
+    return {"ok": True, "message": f"Unlinked reminder #{reminder} from goal #{goal['public_id']}.", "goal": _public(goal), **await _listing(app)}
 
 
 @router.post(PREFIX + "/delete")
 async def delete_goal(request: Request) -> dict:
     app = owner_app(request)
     body = await _input(request, GoalDelete)
-    ok, message = await app.goals.delete(body.id, body.expected)
+    ok, message = await app.goals.delete(await ref_key(app, "g", body.id), body.expected)
     if not ok:
         raise HTTPException(404 if "not found" in message.lower() else 409, message)
     return {"ok": True, "message": message, **await _listing(app)}

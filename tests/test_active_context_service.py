@@ -18,6 +18,7 @@ from dom.active_context.service import ActiveContext, PacTurn, View
 from dom.config import ActiveContextConfig
 from dom.models import StoredMessage
 from dom.telegram import handlers
+from test_owner_events import events
 from test_studio import studio_server  # noqa: F401 (a fixture)
 from tghelpers import GROUP, OWNER, tg
 
@@ -654,8 +655,10 @@ async def test_T7_a_card_after_two_days_never_for_a_leading_yep(pac):
     await observe(app, "at lunch with the team", entry=eat)
     proposals = app.store._conn.execute("SELECT kind FROM proposals").fetchall()
     assert [p[0] for p in proposals] == ["activity_level"]
-    assert "pac:card:" in json.dumps([b.callback_data for row in notes_sent(app)[-1][3]["reply_markup"].inline_keyboard
-                                      for b in row])
+    ref = await app.store.public_id("p", app.store._conn.execute("SELECT id FROM proposals").fetchone()[0])
+    assert [b.callback_data for row in notes_sent(app)[-1][3]["reply_markup"].inline_keyboard for b in row] == [
+        f"pac:card:{ref}:allow", f"pac:card:{ref}:notnow"]  # the button names the proposal by its public id
+    assert f"Proposed #{ref}: a learning card" in [e["text"] for e in await events(app)]
 
 
 async def test_T7_no_evidence_for_a_family_at_nothing(pac):
@@ -715,6 +718,8 @@ async def test_a_draft_never_moves_the_pick_and_needs_the_owners_approval(pac, m
     out = await app.store.pac_read(db.general_of, "out")
     assert pick["entry_id"] == out["id"]  # still the family's general entry (S2)
     pending = app.store._conn.execute("SELECT id, rev FROM pac_entries WHERE status = 'pending'").fetchone()
+    ref = app.store._conn.execute("SELECT public_id FROM proposals WHERE kind = 'activity_draft'").fetchone()[0]
+    assert f"Proposed #{ref}: a new activity sentence" in [e["text"] for e in await events(app)]
     assert await app.active_context.drafts.decide(pending["id"], pending["rev"] + 1, "approve", via="note") == \
         "That draft changed; see the dashboard"
     assert await app.active_context.drafts.decide(pending["id"], pending["rev"], "approve", via="note") == "Approved"

@@ -2,9 +2,10 @@ import type { ApproveAllResult } from "$lib/api";
 
 /**
  * What waits for the owner, laid out for review (the Waiting page and Memory's Waiting for you). Several approvable
- * edits and facts to one note read as one group, oldest first, which is the order Approve all applies them in.
+ * edits and facts to one note read as one group, oldest first, which is the order Approve all applies them in. Ids are
+ * opaque: the order is the one the server lists them in (oldest first), never one made from the ids.
  */
-export type Reviewable = { id: number; kind: string; title: string; file?: string };
+export type Reviewable = { id: string; kind: string; title: string; file?: string };
 export type Entry<T extends Reviewable> = { group: false; item: T } | { group: true; file: string; items: T[] };
 
 /** The items in their order, with every approvable item whose note has another one folded into that note's group. */
@@ -20,7 +21,7 @@ export function groupByNote<T extends Reviewable>(items: T[], approvable: (item:
     if (!same || same.length < 2) entries.push({ group: false, item });
     else if (!placed.has(item.file!)) {
       placed.add(item.file!);
-      entries.push({ group: true, file: item.file!, items: [...same].sort((a, b) => a.id - b.id) });
+      entries.push({ group: true, file: item.file!, items: same });
     }
   }
   return entries;
@@ -32,17 +33,17 @@ export function inGroup(title: string, file: string): string {
 }
 
 /** One line of Approve all's answer: what became of an item, and why when it was not approved. */
-export type Outcome = { id: number; title: string; status: "approved" | "failed" | "skipped"; why: string };
+export type Outcome = { id: string; title: string; status: "approved" | "failed" | "skipped"; why: string };
 
 /** Approve all for any number of ids: oldest first, in requests of at most `cap` (the server's limit), merged into one
  * answer. `post` sends one request and throws when it is refused (send() has toasted why): the ids not yet sent are
  * then reported as still pending. Null when the first request is refused, so nothing was decided. */
 export async function approveInBatches(
-  ids: number[],
+  ids: string[],
   cap: number,
-  post: (ids: number[]) => Promise<ApproveAllResult>,
+  post: (ids: string[]) => Promise<ApproveAllResult>,
 ): Promise<ApproveAllResult | null> {
-  const order = [...new Set(ids)].sort((a, b) => a - b);
+  const order = [...new Set(ids)]; // as the page lists them: oldest first
   const size = Math.max(1, cap);
   const merged: ApproveAllResult = { approved: [], failed: [], skipped: [] };
   for (let at = 0; at < order.length; at += size) {
@@ -69,16 +70,18 @@ export function approveAllMessage(result: ApproveAllResult): string {
   return message;
 }
 
-export function outcomes(result: ApproveAllResult, titles: Map<number, string>): Outcome[] {
-  const title = (id: number) => titles.get(id) ?? `Proposal #${id}`;
+export function outcomes(result: ApproveAllResult, titles: Map<string, string>): Outcome[] {
+  const title = (id: string) => titles.get(id) ?? `Proposal #${id}`;
+  const rank = [...titles.keys()]; // the page's order, oldest first
+  const place = (id: string) => (rank.includes(id) ? rank.indexOf(id) : rank.length);
   return [
     ...result.approved.map((id) => ({ id, title: title(id), status: "approved" as const, why: "" })),
     ...result.failed.map(({ id, message }) => ({ id, title: title(id), status: "failed" as const, why: message })),
     ...result.skipped.map(({ id, reason }) => ({ id, title: title(id), status: "skipped" as const, why: reason })),
-  ].sort((a, b) => a.id - b.id);
+  ].sort((a, b) => place(a.id) - place(b.id));
 }
 
 /** The ids Approve all left pending, with why: shown on their own items until the results are dismissed. */
-export function problems(result: ApproveAllResult): Record<number, string> {
+export function problems(result: ApproveAllResult): Record<string, string> {
   return Object.fromEntries(result.failed.map(({ id, message }) => [id, message]));
 }

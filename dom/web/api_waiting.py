@@ -11,22 +11,23 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
 
 from dom.plugins.manifest import NETWORK_NOTICE
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
 from dom.proposals import APPROVE_ALL_KINDS, APPROVE_ALL_MAX, MEMORY_FILES, soul_edit_lines
+from dom.public_id import GONE
 from dom.telegram import owner
 from dom.web.model_settings import _input
-from dom.web.shared import WHO, _proposals, decide_import_batch, owner_app
+from dom.web.shared import WHO, PublicRef, _proposals, decide_import_batch, linked_ref, owner_app, ref_key
 
 router = APIRouter()
 PREFIX = "/api/waiting"
 JSON_POSTS = {
     f"{PREFIX}/decide", f"{PREFIX}/approve-all", f"{PREFIX}/chat", f"{PREFIX}/import", f"{PREFIX}/delete", f"{PREFIX}/cancel-send",
 }
-ID = Field(gt=0, lt=2**63)
+ID = Field(gt=0, lt=2**63)  # a pending send's number (not a proposal's: proposals are named by public ids)
 KINDS = (
     "soul_edit", "skill", "plugin", "memory_fact", "memory_edit", "lan_address", "cross_chat", "chat_approval",
     "activity_draft", "activity_level",
@@ -43,19 +44,12 @@ class Filtered(Strict):
 
 
 class Decide(Filtered):
-    id: int = ID
+    id: PublicRef
     decision: Literal["approve", "reject"]
 
 
 class ApproveAll(Filtered):
-    ids: list[int] = Field(min_length=1, max_length=APPROVE_ALL_MAX)  # the proposals on screen; anything newer is left alone
-
-    @field_validator("ids")
-    @classmethod
-    def _ids(cls, ids: list[int]) -> list[int]:
-        if any(not 0 < item < 2**63 for item in ids):
-            raise ValueError("ids must be proposal ids")
-        return ids
+    ids: list[PublicRef] = Field(min_length=1, max_length=APPROVE_ALL_MAX)  # the proposals on screen; anything newer is left alone
 
 
 class ChatDecision(Filtered):
@@ -64,9 +58,9 @@ class ChatDecision(Filtered):
 
 
 class ImportDecision(Filtered):
-    id: int = ID
+    id: PublicRef
     decision: Literal["selected", "all", "reject"]
-    selected: list[int] = Field(default_factory=list, max_length=1000)
+    selected: list[PublicRef] = Field(default_factory=list, max_length=1000)
 
 
 class CancelSend(Filtered):
@@ -74,7 +68,7 @@ class CancelSend(Filtered):
 
 
 class Delete(Filtered):
-    id: int = ID
+    id: PublicRef
     expected: str = Field(max_length=64)  # the settled proposal's created-at stamp
 
 
@@ -90,7 +84,7 @@ def _trial(result: dict | None) -> dict | None:
 def _card(row: dict) -> dict:
     """One pending proposal: its label and title, and the part of its body that kind shows."""
     body, kind = row["body"], row["kind"]
-    card = {"type": "proposal", "id": row["id"], "kind": kind, "label": row["label"], "title": row["title"]}
+    card = {"type": "proposal", "id": row["public_id"], "kind": kind, "label": row["label"], "title": row["title"]}
     if kind == "soul_edit":
         card["diff"] = soul_edit_lines(body)
     elif kind == "skill":
@@ -126,13 +120,14 @@ def _card(row: dict) -> dict:
 async def _view(app, kind: str = "", source: str = "", linked: int | None = None) -> dict:
     data = await _proposals(app, kind, source, linked)
     cards = [
-        {"type": "import", "id": card["id"], "service": card["service"], "facts": [{"id": fact["id"], "text": fact["body"]["text"]} for fact in card["facts"]]}
+        {"type": "import", "id": card["id"], "service": card["service"], "facts": [{"id": fact["public_id"], "text": fact["body"]["text"]} for fact in card["facts"]]}
         if "facts" in card else _card(card)
         for card in data["cards"]
     ]
     desktop_permissions = await app.desktop_permissions.pending_requests() if not kind and not source else []
     secret_requests = await app.secret_requests.pending_list() if not kind and not source else []
     return {
+        "linked": await linked_ref(app, "p", linked),
         "count": data["count"] + len(desktop_permissions) + len(secret_requests),
         "kind": kind, "source": source, "kinds": list(KINDS), "approve_all_kinds": list(APPROVE_ALL_KINDS),
         "approve_all_max": APPROVE_ALL_MAX,
@@ -141,7 +136,7 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
         "desktop_permissions": desktop_permissions,
         "secret_requests": secret_requests,
         "settled": [
-            {"id": row["id"], "label": row["label"], "status": row["status"], "outcome": row["outcome"], "title": row["title"], "created_at": row["created_at"]}
+            {"id": row["public_id"], "label": row["label"], "status": row["status"], "outcome": row["outcome"], "title": row["title"], "created_at": row["created_at"]}
             for row in data["settled"]
         ],
         "notices": {"network": NETWORK_NOTICE, "storage": STORAGE_NOTICE},
@@ -150,17 +145,18 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
 
 @router.get(PREFIX)
 async def read_waiting(
-    request: Request, kind: str = "", source: str = "", id: int | None = Query(default=None, gt=0, lt=2**63),
+    request: Request, kind: str = "", source: str = "", id: PublicRef | None = None,
 ) -> dict:
     """The page; `id` (from a ?proposal= link) also brings that proposal under Settled when it is older than the latest."""
-    return await _view(owner_app(request), kind[:40], source[:80], id)
+    app = owner_app(request)
+    return await _view(app, kind[:40], source[:80], await ref_key(app, "p", id))
 
 
 @router.post(PREFIX + "/decide")
 async def decide(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Decide)
-    message = await app.proposals.decide(update.id, update.decision == "approve")
+    message = await app.proposals.decide(await ref_key(app, "p", update.id), update.decision == "approve")
     return {"ok": message in ("Approved", "Rejected"), "message": message, **await _view(app, update.kind, update.source)}
 
 
@@ -170,7 +166,16 @@ async def approve_all(request: Request) -> dict:
     `approved` ids, `failed` ({id, message}: still pending) and `skipped` ({id, reason}); `ok` means none failed."""
     app = owner_app(request)
     update = await _input(request, ApproveAll)
-    result = await app.proposals.approve_batch(update.ids)
+    resolved = {ref: await app.store.resolve("p", ref) for ref in update.ids}
+    result = await app.proposals.approve_batch([key for key in resolved.values() if key is not None])
+    refs = await app.store.public_ids("p", [*result["approved"], *(item["id"] for item in (*result["failed"], *result["skipped"]))])
+    result = {
+        "approved": [refs.get(key, GONE) for key in result["approved"]],
+        "failed": [{**item, "id": refs.get(item["id"], GONE)} for item in result["failed"]],
+        # An id that names nothing is reported under the id the page sent, never under a key this code made up.
+        "skipped": [*({**item, "id": refs.get(item["id"], GONE)} for item in result["skipped"]),
+                    *({"id": ref, "reason": "already handled"} for ref, key in resolved.items() if key is None)],
+    }
     message = f"Approved {len(result['approved'])}."
     if result["skipped"]:
         message += f" {len(result['skipped'])} skipped."
@@ -192,7 +197,7 @@ async def decide_chat(request: Request) -> dict:
 async def decide_import(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, ImportDecision)
-    message, _ = await decide_import_batch(app, update.id, update.decision, {str(item) for item in update.selected})
+    message, _ = await decide_import_batch(app, update.id, update.decision, update.selected)
     ok = message != "Already handled." and "still pending" not in message
     return {"ok": ok, "message": message, **await _view(app, update.kind, update.source)}
 
@@ -210,7 +215,7 @@ async def cancel_send(request: Request) -> dict:
 async def delete_settled(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Delete)
-    ok, message = await app.proposals.delete(update.id, update.expected)
+    ok, message = await app.proposals.delete(await ref_key(app, "p", update.id), update.expected)
     if not ok:
         raise HTTPException(404 if "not found" in message else 409, message)
     return {"ok": True, "message": message, **await _view(app, update.kind, update.source)}

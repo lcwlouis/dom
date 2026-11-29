@@ -158,6 +158,7 @@ async def test_report_desktop_task_does_not_feed_restart_text_to_model(make_app)
     app.client = CaptureClient()
     row = {
         "id": 9,
+        "public_id": "d000000000000009",
         "chat_id": OWNER,
         "status": "failed",
         "result": None,

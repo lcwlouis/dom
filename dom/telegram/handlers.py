@@ -24,6 +24,7 @@ from dom.active_context.service import ActiveContext
 from dom.claim import try_claim
 from dom.config import MODEL_ROLES, Config, load_config
 from dom.deletion import STALE_MESSAGE, hash_matches, stamp_matches, stamp_token
+from dom.public_id import OUT_OF_DATE
 from dom.dispatch import Dispatcher
 from dom.tracer import TraceWriter
 from dom import workspace
@@ -548,7 +549,7 @@ async def handle_message(app: App, message: Message) -> None:
     if command == "/ownwork":
         if owner_dm:
             args = msg.text.split()[1:]
-            if len(args) == 2 and args[0].lower() == "delete" and (task_id := _item_id(args[1])) is not None:
+            if len(args) == 2 and args[0].lower() == "delete" and (task_id := await app.store.resolve("s", args[1])) is not None:
                 if error := await _confirm_delete_own_task(app, task_id):
                     await _send(app, msg.chat_id, error)
             else:
@@ -562,7 +563,7 @@ async def handle_message(app: App, message: Message) -> None:
     if command == "/tasks":
         if owner_dm:
             args = msg.text.split()[1:]
-            if len(args) == 2 and args[0].lower() == "delete" and (task_id := _item_id(args[1])) is not None:
+            if len(args) == 2 and args[0].lower() == "delete" and (task_id := await app.store.resolve("d", args[1])) is not None:
                 if error := await _confirm_delete_desktop_task(app, task_id):
                     await _send(app, msg.chat_id, error)
             else:
@@ -604,7 +605,7 @@ async def handle_message(app: App, message: Message) -> None:
             return
         if command == "/reminders":
             args = msg.text.split()[1:]
-            if len(args) == 2 and args[0].lower() == "delete" and (item_id := _item_id(args[1])) is not None:
+            if len(args) == 2 and args[0].lower() == "delete" and (item_id := await app.store.resolve("r", args[1])) is not None:
                 if error := await _confirm_delete_reminder(app, item_id):
                     await _send(app, msg.chat_id, error)
             elif len(args) == 1 and args[0].lower() == "all":
@@ -616,7 +617,7 @@ async def handle_message(app: App, message: Message) -> None:
             return
         if command == "/proposals":
             args = msg.text.split()[1:]
-            if len(args) == 2 and args[0].lower() == "delete" and (item_id := _item_id(args[1])) is not None:
+            if len(args) == 2 and args[0].lower() == "delete" and (item_id := await app.store.resolve("p", args[1])) is not None:
                 if error := await _confirm_delete_proposal(app, item_id):
                     await _send(app, msg.chat_id, error)
             elif len(args) == 1 and args[0].lower() == "settled":
@@ -724,16 +725,27 @@ async def _toast(app: App, query: CallbackQuery, text: str | None = None) -> Non
 
 
 SETTLED = {"Expired": "Expired", "Approved": "✅ Approved", "Rejected": "❌ Rejected", "Cancelled": "Cancelled", "already handled": "Already handled"}
-_PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no):(\d+)$")
-_REMINDER_BUTTON = re.compile(r"^rem:cancel:(\d+)$")
+_PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no):([a-z0-9]+)$")
+_REMINDER_BUTTON = re.compile(r"^rem:cancel:([a-z0-9]+)$")
 _PROPOSAL_LABELS = {"approved": "✅ Approved", "rejected": "❌ Rejected", "expired": "Expired"}
 
 
-def _row_id(row: list[InlineKeyboardButton], pattern: re.Pattern) -> int | None:
+def _row_id(row: list[InlineKeyboardButton], pattern: re.Pattern) -> str | None:
+    """The id a row's button carries, as written (a public id, or an integer on a button sent before v0.9.2)."""
     for button in row:
         if (found := pattern.match(button.callback_data or "")) is not None:
-            return int(found.group(1))
+            return found.group(1)
     return None
+
+
+async def _row_ids(app: App, kind: str, rows: list[list[InlineKeyboardButton]], pattern: re.Pattern) -> dict[str, int]:
+    """Each id the keyboard's rows carry, with the row key it names; one that names nothing is left out."""
+    found: dict[str, int] = {}
+    for row in rows:
+        raw = _row_id(row, pattern)
+        if raw is not None and (key := await app.store.resolve(kind, raw)) is not None:
+            found[raw] = key
+    return found
 
 
 async def _settle_button(app: App, query: CallbackQuery, outcome: str, suffix: str = "") -> None:
@@ -746,21 +758,21 @@ async def _settle_button(app: App, query: CallbackQuery, outcome: str, suffix: s
         return
     markup = getattr(message, "reply_markup", None)
     rows = list(markup.inline_keyboard) if markup is not None else []
-    proposals = [pid for row in rows if (pid := _row_id(row, _PROPOSAL_BUTTON)) is not None]
-    statuses = await app.store.proposal_statuses(proposals)
-    reminders = [rid for row in rows if (rid := _row_id(row, _REMINDER_BUTTON)) is not None]
+    proposals = await _row_ids(app, "p", rows, _PROPOSAL_BUTTON)
+    statuses = await app.store.proposal_statuses(list(proposals.values()))
+    reminders = await _row_ids(app, "r", rows, _REMINDER_BUTTON)
     active = {row["id"] for row in await app.dispatch.reminders.active()} if reminders else set()
     numbered = len(proposals) > 1
     keyboard = []
     for row in rows:
         data = [button.callback_data or "" for button in row]
-        if (pid := _row_id(row, _PROPOSAL_BUTTON)) is not None and statuses.get(pid, "pending") != "pending":
-            text = _PROPOSAL_LABELS.get(statuses[pid], "Handled") + (f" #{pid}" if numbered else "")
+        if (raw := _row_id(row, _PROPOSAL_BUTTON)) is not None and statuses.get(proposals.get(raw), "pending") != "pending":
+            text = _PROPOSAL_LABELS.get(statuses[proposals[raw]], "Handled") + (f" #{raw}" if numbered else "")
             keyboard.append([InlineKeyboardButton(text=text, callback_data="noop")])
-        elif (rid := _row_id(row, _REMINDER_BUTTON)) is not None and rid not in active:
-            ended = "Cancelled" if query.data == f"rem:cancel:{rid}" else "Ended"  # another may have fired since
-            keyboard.append([InlineKeyboardButton(text=f"{ended} #{rid}", callback_data="noop")])
-        elif any(item.startswith("prop:all:") for item in data) and all(statuses.get(p) != "pending" for p in proposals):
+        elif (raw := _row_id(row, _REMINDER_BUTTON)) is not None and reminders.get(raw) not in active:
+            ended = "Cancelled" if query.data == f"rem:cancel:{raw}" else "Ended"  # another may have fired since
+            keyboard.append([InlineKeyboardButton(text=f"{ended} #{raw}", callback_data="noop")])
+        elif any(item.startswith("prop:all:") for item in data) and all(statuses.get(p) != "pending" for p in proposals.values()):
             continue  # nothing left on the page to approve
         else:
             keyboard.append(row)
@@ -993,13 +1005,13 @@ async def _confirm_delete_skill(app: App, name: str, expected_hash: str | None =
 async def _confirm_delete_reminder(app: App, reminder_id: int, expected_stamp: str | None = None) -> str | None:
     row = await app.store.get_reminder(app.owner_id, reminder_id)
     if row is None:
-        return f"Reminder #{reminder_id} not found."
+        return "That reminder is gone."
     if expected_stamp is not None and not stamp_matches(row["created_at"], expected_stamp):
         return STALE_MESSAGE
-    token = stamp_token(row["created_at"])
+    token, ref = stamp_token(row["created_at"]), row["public_id"]
     await owner.send_delete_confirm(
-        app, f"Delete reminder #{reminder_id}? A copy is saved to the deletion archive.",
-        f"rem:delyes:{reminder_id}:{token}", f"rem:delno:{reminder_id}",
+        app, f"Delete reminder #{ref}? A copy is saved to the deletion archive.",
+        f"rem:delyes:{ref}:{token}", f"rem:delno:{ref}",
     )
     return None
 
@@ -1007,15 +1019,15 @@ async def _confirm_delete_reminder(app: App, reminder_id: int, expected_stamp: s
 async def _confirm_delete_desktop_task(app: App, task_id: int, expected_stamp: str | None = None) -> str | None:
     row = await app.store.get_desktop_task(app.owner_id, task_id) if app.owner_id is not None else None
     if row is None:
-        return f"Desktop task #{task_id} not found."
+        return "That desktop task is gone."
     if row["status"] in ("queued", "running", "waiting_owner"):
-        return f"Cannot delete desktop task #{task_id} while it is {row['status'].replace('_', ' ')}."
+        return f"Cannot delete that desktop task while it is {row['status'].replace('_', ' ')}."
     if expected_stamp is not None and not stamp_matches(row["created_at"], expected_stamp):
         return STALE_MESSAGE
-    token = stamp_token(row["created_at"])
+    token, ref = stamp_token(row["created_at"]), row["public_id"]
     await owner.send_delete_confirm(
-        app, f"Delete desktop task #{task_id}? Its record and attachments are moved to the deletion archive.",
-        f"desktop:delyes:{task_id}:{token}", f"desktop:delno:{task_id}",
+        app, f"Delete desktop task #{ref}? Its record and attachments are moved to the deletion archive.",
+        f"desktop:delyes:{ref}:{token}", f"desktop:delno:{ref}",
     )
     return None
 
@@ -1023,15 +1035,15 @@ async def _confirm_delete_desktop_task(app: App, task_id: int, expected_stamp: s
 async def _confirm_delete_own_task(app: App, task_id: int, expected_stamp: str | None = None) -> str | None:
     row = await app.store.get_self_task(task_id)
     if row is None:
-        return f"Task #{task_id} not found."
+        return "That task is gone."
     if row["status"] in ("planned", "running"):
-        return f"Cannot delete task #{task_id} while it is {row['status']}."
+        return f"Cannot delete that task while it is {row['status']}."
     if expected_stamp is not None and not stamp_matches(row["announced_at"], expected_stamp):
         return STALE_MESSAGE
-    token = stamp_token(row["announced_at"])
+    token, ref = stamp_token(row["announced_at"]), row["public_id"]
     await owner.send_delete_confirm(
-        app, f"Delete self-directed task #{task_id} and its screenshots? They are moved to the deletion archive.",
-        f"own:delyes:{task_id}:{token}", f"own:delno:{task_id}",
+        app, f"Delete self-directed task #{ref} and its screenshots? They are moved to the deletion archive.",
+        f"own:delyes:{ref}:{token}", f"own:delno:{ref}",
     )
     return None
 
@@ -1039,15 +1051,15 @@ async def _confirm_delete_own_task(app: App, task_id: int, expected_stamp: str |
 async def _confirm_delete_proposal(app: App, proposal_id: int, expected_stamp: str | None = None) -> str | None:
     row = await app.store.get_proposal(proposal_id)
     if row is None:
-        return f"Proposal #{proposal_id} not found."
+        return "That proposal is gone."
     if row["status"] == "pending":
-        return f"Proposal #{proposal_id} is still pending. Approve or reject it before deleting."
+        return "That proposal is still pending. Approve or reject it before deleting."
     if expected_stamp is not None and not stamp_matches(row["created_at"], expected_stamp):
         return STALE_MESSAGE
-    token = stamp_token(row["created_at"])
+    token, ref = stamp_token(row["created_at"]), row["public_id"]
     await owner.send_delete_confirm(
-        app, f"Delete settled proposal #{proposal_id}? A copy is saved to the deletion archive.",
-        f"prop:delyes:{proposal_id}:{token}", f"prop:delno:{proposal_id}",
+        app, f"Delete settled proposal #{ref}? A copy is saved to the deletion archive.",
+        f"prop:delyes:{ref}:{token}", f"prop:delno:{ref}",
     )
     return None
 
@@ -1056,15 +1068,18 @@ async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
     action, _, payload = data.partition(":")
     if action == "all":
         first, _, last = payload.partition(":")
-        first_id, last_id = _item_id(first), _item_id(last)
-        if first_id is not None and last_id is not None:
-            outcome = await owner.approve_proposal_page(app, first_id, last_id)
-            await _toast(app, query, outcome)
-            await _settle_button(app, query, "already handled")
+        first_id, last_id = await app.store.resolve("p", first), await app.store.resolve("p", last)
+        if first_id is None or last_id is None:
+            await _toast(app, query, OUT_OF_DATE)
+            return
+        outcome = await owner.approve_proposal_page(app, first_id, last_id)
+        await _toast(app, query, outcome)
+        await _settle_button(app, query, "already handled")
         return
     raw_id, _, token = payload.partition(":")
-    proposal_id = _item_id(raw_id)
+    proposal_id = _item_id(raw_id) if action == "page" else await app.store.resolve("p", raw_id)  # a page number is no id
     if proposal_id is None:
+        await _toast(app, query, OUT_OF_DATE)
         return
     if action in ("yes", "no") and not token:
         outcome = await app.proposals.decide(proposal_id, action == "yes")
@@ -1080,7 +1095,7 @@ async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
         await _toast(app, query, None if row else "already handled")
         if row:
             await app.proposals.send(row, full=True)
-            await owner.record_event(app, f"Viewed proposal #{proposal_id}")
+            await owner.record_event(app, f"Viewed proposal #{await app.store.public_id('p', proposal_id)}")
         else:
             await _settle_button(app, query, "already handled")
     elif action == "del":
@@ -1090,7 +1105,7 @@ async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
         ok, message = await app.proposals.delete(proposal_id, token)
         await _toast(app, query, message)
         if ok:
-            await _settle_confirm(app, query, f"Deleted #{proposal_id}")
+            await _settle_confirm(app, query, f"Deleted #{raw_id}")
     elif action == "delno":
         await _toast(app, query, "Cancelled")
         await _settle_confirm(app, query, "Cancelled")
@@ -1162,8 +1177,11 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         ):
             return
         subaction, _, raw_id = raw_chat_id.partition(":")
-        request_id = _item_id(raw_id)
-        if subaction == "cancel" and request_id is not None:
+        request_id = await app.store.resolve("k", raw_id)
+        if subaction == "cancel":
+            if request_id is None:
+                await _toast(app, query, OUT_OF_DATE)
+                return
             cancelled = await app.secret_requests.cancel(request_id=request_id)
             await _toast(app, query, "Cancelled" if cancelled else "already handled")
         return
@@ -1197,8 +1215,10 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             return
         decision, _, payload = raw_chat_id.partition(":")
         raw_id, _, rest = payload.partition(":")
-        task_id = _item_id(raw_id)
-        if task_id is not None:
+        task_id = await app.store.resolve("d", raw_id)
+        if task_id is None:
+            await _toast(app, query, OUT_OF_DATE)
+        else:
             if decision == "cancel" and not rest and app.desktop_worker is not None:
                 changed = await app.desktop_worker.cancel(owner_id, task_id)
                 await _toast(app, query, "Cancelled" if changed else "already handled")
@@ -1216,7 +1236,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
                 ok, message = await owner.delete_desktop_task(app, task_id, rest)
                 await _toast(app, query, message)
                 if ok:
-                    await _settle_confirm(app, query, f"Deleted #{task_id}")
+                    await _settle_confirm(app, query, f"Deleted #{raw_id}")
             elif decision == "delno":
                 await _toast(app, query, "Cancelled")
                 await _settle_confirm(app, query, "Cancelled")
@@ -1228,8 +1248,10 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         ):
             return
         decision, _, raw_id = raw_chat_id.partition(":")
-        item_id = _item_id(raw_id)
-        if item_id is not None and decision in ("do", "no"):
+        item_id = await app.store.resolve("n", raw_id)
+        if item_id is None:
+            await _toast(app, query, OUT_OF_DATE)
+        elif decision in ("do", "no"):
             accept = decision == "do"
             ok, message, _ = await app.noticings.decide(item_id, accept=accept, settle_telegram=False)
             await _toast(app, query, message if ok else "already handled")
@@ -1246,8 +1268,10 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             return
         decision, _, payload = raw_chat_id.partition(":")
         raw_id, _, token = payload.partition(":")
-        item_id = _item_id(raw_id)
-        if item_id is not None:
+        item_id = await app.store.resolve("s", raw_id)
+        if item_id is None:
+            await _toast(app, query, OUT_OF_DATE)
+        else:
             if decision == "cancel" and not token:
                 changed = await app.self_work.cancel(item_id)
                 await _toast(app, query, "Cancelled" if changed else "already handled")
@@ -1259,7 +1283,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
                 ok, message = await app.self_work.delete(item_id, token)
                 await _toast(app, query, message)
                 if ok:
-                    await _settle_confirm(app, query, f"Deleted #{item_id}")
+                    await _settle_confirm(app, query, f"Deleted #{raw_id}")
             elif decision == "delno":
                 await _toast(app, query, "Cancelled")
                 await _settle_confirm(app, query, "Cancelled")
@@ -1332,14 +1356,17 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         if (
             query.from_user.is_bot or query.message is None
             or query.message.chat.id != owner_id or query.message.chat.type != "private"
-            or (item_id := _item_id(raw_id)) is None
         ):
+            return
+        item_id = await app.store.resolve("r", raw_id)
+        if item_id is None:
+            await _toast(app, query, OUT_OF_DATE)
             return
         if decision == "cancel" and not token:
             changed = await app.dispatch.reminders.cancel(item_id)
             outcome = "Cancelled" if changed else "already handled"
             await _toast(app, query, outcome)
-            await _settle_button(app, query, outcome, f" #{item_id}")
+            await _settle_button(app, query, outcome, f" #{raw_id}")
         elif decision == "del":
             error = await _confirm_delete_reminder(app, item_id, token or None)
             await _toast(app, query, error)
@@ -1347,7 +1374,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             ok, message = await app.dispatch.reminders.delete(item_id, token)
             await _toast(app, query, message)
             if ok:
-                await _settle_confirm(app, query, f"Deleted #{item_id}")
+                await _settle_confirm(app, query, f"Deleted #{raw_id}")
         elif decision == "delno":
             await _toast(app, query, "Cancelled")
             await _settle_confirm(app, query, "Cancelled")

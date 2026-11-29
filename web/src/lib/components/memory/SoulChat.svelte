@@ -4,7 +4,7 @@
   export type SoulTurn = {
     role: "owner" | "dom";
     text: string;
-    proposal?: { id: number; diff: string[]; file?: SoulFile } | null;
+    proposal?: { id: string; diff: string[]; file?: SoulFile } | null;
     failed?: string;
   };
   export type SoulFile = "SOUL.md" | "WORLD.md";
@@ -54,7 +54,7 @@
   let message = $state("");
   let tooLong = $state("");
   let deciding = $state(false);
-  let decided = $state<Record<number, string>>({}); // proposal id -> "Approved" / "Rejected"
+  let decided = $state<Record<string, string>>({}); // proposal id -> "Approved" / "Rejected"
   // svelte-ignore state_referenced_locally
   let shown = $state<SoulFile>(file); // the file beside the conversation; a proposal to the other one switches to it
   let files = $state<Partial<Record<SoulFile, MemoryFile>>>({});
@@ -136,7 +136,7 @@
     }
   }
 
-  async function decide(id: number, decision: "approve" | "reject", which: SoulFile) {
+  async function decide(id: string, decision: "approve" | "reject", which: SoulFile) {
     if (deciding) return;
     deciding = true;
     try {

@@ -9,12 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dom.noticings import KINDS, STATUSES
 from dom.web.model_settings import _input
-from dom.web.shared import owner_app
+from dom.web.shared import PublicRef, owner_app, ref_key
 
 router = APIRouter()
 PREFIX = "/api/noticings"
 JSON_POSTS = {f"{PREFIX}/decide", f"{PREFIX}/delete"}
-ID = Field(gt=0, lt=2**63)
 
 
 class Strict(BaseModel):
@@ -22,14 +21,14 @@ class Strict(BaseModel):
 
 
 class DecideNoticing(Strict):
-    id: int = ID
+    id: PublicRef
     decision: Literal["accept", "dismiss"]
     status: str = Field(default="", max_length=24)
     kind: str = Field(default="", max_length=24)
 
 
 class DeleteNoticing(Strict):
-    id: int = ID
+    id: PublicRef
     expected: str = Field(max_length=64)
     status: str = Field(default="", max_length=24)
     kind: str = Field(default="", max_length=24)
@@ -37,7 +36,7 @@ class DeleteNoticing(Strict):
 
 def _public_row(row: dict) -> dict:
     return {
-        "id": row["id"],
+        "id": row["public_id"],
         "day": row["day"],
         "kind": row["kind"],
         "title": row["title"],
@@ -81,7 +80,7 @@ async def decide_noticing(request: Request) -> dict:
     body = await _input(request, DecideNoticing)
     if (body.status and body.status not in STATUSES) or (body.kind and body.kind not in KINDS):
         raise HTTPException(400, "Unknown status or kind filter.")  # checked before anything is carried out
-    ok, message, row = await app.noticings.decide(body.id, accept=body.decision == "accept")
+    ok, message, row = await app.noticings.decide(await ref_key(app, "n", body.id), accept=body.decision == "accept")
     return {
         "ok": ok,
         "message": message,
@@ -94,7 +93,7 @@ async def decide_noticing(request: Request) -> dict:
 async def delete_noticing(request: Request) -> dict:
     app = owner_app(request)
     body = await _input(request, DeleteNoticing)
-    ok, message = await app.noticings.delete(body.id, body.expected)
+    ok, message = await app.noticings.delete(await ref_key(app, "n", body.id), body.expected)
     if not ok:
         raise HTTPException(404 if "not found" in message.lower() else 409, message)
     return {"ok": True, "message": message, **await _listing(app, status=body.status or None, kind=body.kind or None)}

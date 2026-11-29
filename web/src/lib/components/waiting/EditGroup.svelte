@@ -15,7 +15,7 @@
   // its own Approve and Reject at the right of its title, and Approve all for the group in the bar at the bottom.
   // Approve all asks first, as the page-wide one does, then applies them in this order, each merged into the note as
   // it is by then.
-  type Item = { id: number; kind: string; label: string; title: string; diff?: string[]; text?: string };
+  type Item = { id: string; kind: string; label: string; title: string; diff?: string[]; text?: string };
   let {
     file,
     items,
@@ -28,10 +28,10 @@
     file: string;
     items: Item[];
     busy: boolean;
-    problems?: Record<number, string>;
-    linked?: number | null;
-    ondecide: (id: number, approve: boolean) => void;
-    onapproveall: (ids: number[]) => void;
+    problems?: Record<string, string>;
+    linked?: string | null;
+    ondecide: (id: string, approve: boolean) => void;
+    onapproveall: (ids: string[]) => void;
   } = $props();
   const uid = $props.id();
   let confirming = $state(false);

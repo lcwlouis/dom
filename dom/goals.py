@@ -129,7 +129,7 @@ def due_for_checkin(goals: list[dict], now: datetime) -> dict | None:
 
 def checkin_opener_note(goal: dict) -> str:
     """Turn note for one gentle friend-like goal check-in opener (owner DM only)."""
-    bits = [f"goal #{goal['id']}: {escape(goal['text'])}"]
+    bits = [f"goal #{goal['public_id']}: {escape(goal['text'])}"]
     if goal.get("category"):
         bits.append(f"category: {escape(goal['category'])}")
     if goal.get("target_date"):
@@ -153,7 +153,7 @@ def prompt_block(goals: list[dict], scope: Scope, chat_id: int, owner_id: int | 
     for goal in goals:
         if goal.get("status") != "active":
             continue
-        parts = [f"#{goal['id']} {escape(goal['text'])}"]
+        parts = [f"#{goal['public_id']} {escape(goal['text'])}"]
         meta = []
         if goal.get("category"):
             meta.append(goal["category"])
@@ -211,7 +211,7 @@ class Goals:
         )
         if row is None:
             raise ValueError(f"at most {MAX_ACTIVE} active goals")
-        await self.app.store.record_owner_event(f"Added goal #{row['id']}: {cleaned[:120]}")
+        await self.app.store.record_owner_event(f"Added goal #{row['public_id']}: {cleaned[:120]}")
         return row
 
     async def get(self, goal_id: int) -> dict | None:
@@ -246,7 +246,7 @@ class Goals:
         self._require_owner()
         existing = await self.app.store.get_goal(goal_id)
         if existing is None:
-            raise ValueError(f"Goal #{goal_id} not found.")
+            raise ValueError("Goal not found.")
         new_text = existing["text"] if text is None else clean_text(text, MAX_TEXT)
         if not new_text:
             raise ValueError("goal text must be non-empty")
@@ -263,8 +263,8 @@ class Goals:
             source=source,
         )
         if row is None:
-            raise ValueError(f"Goal #{goal_id} not found.")
-        await self.app.store.record_owner_event(f"Updated goal #{goal_id}: {new_text[:120]}")
+            raise ValueError("Goal not found.")
+        await self.app.store.record_owner_event(f"Updated goal #{row['public_id']}: {new_text[:120]}")
         return row
 
     async def set_status(self, goal_id: int, status: object, *, note: object = "", source: str = "owner") -> dict:
@@ -275,10 +275,10 @@ class Goals:
             goal_id, new_status, cleaned_note, self._now().isoformat(), MAX_ACTIVE, source=source,
         )
         if row == "not_found":
-            raise ValueError(f"Goal #{goal_id} not found.")
+            raise ValueError("Goal not found.")
         if row == "limit":
             raise ValueError(f"at most {MAX_ACTIVE} active goals")
-        await self.app.store.record_owner_event(f"Marked goal #{goal_id} as {new_status}")
+        await self.app.store.record_owner_event(f"Marked goal #{row['public_id']} as {new_status}")
         return row
 
     async def add_progress(self, goal_id: int, note: object, *, source: str = "owner") -> dict:
@@ -288,9 +288,9 @@ class Goals:
             raise ValueError("progress note must be non-empty")
         row = await self.app.store.add_goal_progress(goal_id, cleaned_note, self._now().isoformat(), source=source)
         if row is None:
-            raise ValueError(f"Goal #{goal_id} not found.")
+            raise ValueError("Goal not found.")
         if source != "reflection":
-            await self.app.store.record_owner_event(f"Noted progress on goal #{goal_id}: {cleaned_note[:120]}")
+            await self.app.store.record_owner_event(f"Noted progress on goal #{row['public_id']}: {cleaned_note[:120]}")
         return row
 
     async def link_reminder(self, goal_id: int, reminder_id: int, *, source: str = "owner") -> dict:
@@ -299,13 +299,14 @@ class Goals:
             owner_id, goal_id, reminder_id, self._now().isoformat(), source=source,
         )
         if linked == "goal_not_found":
-            raise ValueError(f"Goal #{goal_id} not found.")
+            raise ValueError("Goal not found.")
         if linked == "reminder_not_found":
-            raise ValueError(f"Reminder #{reminder_id} not found.")
+            raise ValueError("Reminder not found.")
         row = await self.app.store.get_goal(goal_id)
         if row is None:
-            raise ValueError(f"Goal #{goal_id} not found.")
-        await self.app.store.record_owner_event(f"Linked reminder #{reminder_id} to goal #{goal_id}")
+            raise ValueError("Goal not found.")
+        await self.app.store.record_owner_event(
+            f"Linked reminder #{await self.app.store.public_id('r', reminder_id)} to goal #{row['public_id']}")
         return row
 
     async def unlink_reminder(self, goal_id: int, reminder_id: int, *, source: str = "owner") -> dict:
@@ -315,9 +316,10 @@ class Goals:
         )
         row = await self.app.store.get_goal(goal_id)
         if row is None:
-            raise ValueError(f"Goal #{goal_id} not found.")
+            raise ValueError("Goal not found.")
         if changed:
-            await self.app.store.record_owner_event(f"Unlinked reminder #{reminder_id} from goal #{goal_id}")
+            await self.app.store.record_owner_event(
+                f"Unlinked reminder #{await self.app.store.public_id('r', reminder_id)} from goal #{row['public_id']}")
         return row
 
     async def delete(self, goal_id: int, expected_created_at: str) -> tuple[bool, str]:
@@ -328,11 +330,12 @@ class Goals:
             return False, STALE_MESSAGE
         row = await app.store.get_goal(goal_id)
         if row is None:
-            return False, f"Goal #{goal_id} not found."
+            return False, "Goal not found."
         if not stamp_matches(row["created_at"], expected_created_at):
             return False, STALE_MESSAGE
+        ref = row["public_id"]
         event_at = datetime.now(timezone.utc).isoformat()
-        event_text = f"Deleted goal #{goal_id}"
+        event_text = f"Deleted goal #{ref}"
         try:
             archive = await asyncio.to_thread(
                 stage_deletion,
@@ -354,10 +357,10 @@ class Goals:
             return False, "Could not delete goal."
         if result != "deleted":
             await asyncio.to_thread(archive.rollback)
-            return False, STALE_MESSAGE if result == "stale" else f"Goal #{goal_id} not found."
+            return False, STALE_MESSAGE if result == "stale" else f"Goal #{ref} not found."
         await asyncio.to_thread(archive.commit)
         await asyncio.to_thread(prune_deletions, app.home.root)
-        return True, f"Deleted goal #{goal_id}."
+        return True, f"Deleted goal #{ref}."
 
     async def due_checkin(self, now: datetime) -> dict | None:
         if self.app.owner_id is None:

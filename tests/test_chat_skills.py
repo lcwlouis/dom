@@ -75,11 +75,11 @@ async def test_manage_creates_a_proposal_the_owner_must_approve(make_app, scope,
     args = {"name": "report", "description": "Summarise a web table", "body": BODY}
     result = json.loads(await SKILL_MANAGE_TOOL.handler(args, ctx(app, scope, chat, sender)))
     proposal, = await app.proposals.pending()
-    assert result["id"] == proposal["id"] and proposal["kind"] == "skill" and proposal["source"] == "chat"
+    assert result["id"] == proposal["public_id"] and proposal["kind"] == "skill" and proposal["source"] == "chat"
     assert skill_view(app.home, "report") is None
     (_, _, (filename, attached), _), = app.bot.of("document", OWNER)  # the card is short; the procedure is a file
     assert filename == "report.md" and BODY in attached and BODY not in app.bot.of("send", OWNER)[-1][2]
-    await press(app, f"prop:yes:{proposal['id']}")
+    await press(app, f"prop:yes:{proposal['public_id']}")
     assert skill_view(app.home, "report") == BODY
     # the card now says so, and its Approve and Reject buttons are gone
     (button,), = app.bot.of("markup")[-1][3].inline_keyboard
@@ -94,7 +94,7 @@ async def test_a_second_proposal_for_the_same_skill_waits_for_the_owner_to_decid
     first = json.loads(await SKILL_MANAGE_TOOL.handler(args, owner))
     again = await SKILL_MANAGE_TOOL.handler({**args, "name": " Report ", "body": BODY + " Revised."}, owner)
     assert again.startswith(f"error: proposal #{first['id']} for this skill already waits")
-    assert [row["id"] for row in await app.proposals.pending()] == [first["id"]]
+    assert [row["public_id"] for row in await app.proposals.pending()] == [first["id"]]
     await press(app, f"prop:no:{first['id']}")
     assert "id" in json.loads(await SKILL_MANAGE_TOOL.handler(args, owner))  # after the decision a revision is fine
 

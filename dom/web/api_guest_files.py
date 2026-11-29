@@ -55,7 +55,7 @@ async def list_guest_files(request: Request) -> dict:
             "token": token,
             # A task whose row is gone (the database was restored) keeps its pictures until they expire, so they are
             # still listed, with what is left to say about them.
-            "task": (row or {}).get("id"),
+            "task": (row or {}).get("public_id"),
             "chat": (row or {}).get("guest_chat_title") or None,
             "asker": (row or {}).get("guest_asker") or None,
             "brief": notice.shorten((row or {}).get("brief") or "", 200) or None,

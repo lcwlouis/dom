@@ -22,7 +22,7 @@ from dom.selfwork import CONTAINER, GUARD_KEY, parse_plan, parse_task
 from dom.telegram.handlers import handle_callback
 from test_desktop_worker import Model, call
 from test_web_auth import POST_HEADERS
-from tghelpers import FRIEND, OWNER, tg
+from tghelpers import FRIEND, OWNER, tg, ref
 
 PNG = b"\x89PNG\r\n\x1a\nfake"
 GATEWAY = str(ipaddress.IPv4Network(DesktopConfig().subnet)[1])
@@ -227,7 +227,7 @@ async def test_plan_announces_tasks_in_the_owner_dm_as_a_short_notice_without_ca
     assert len(sends) == 1 and not app.bot.of("send", FRIEND)
     _, _, text, kwargs = sends[0]
     assert text.startswith("Tomorrow's own work: 2 things\n")
-    assert [line for line in text.splitlines() if line.startswith("•")] == [f"• #{row['id']} {row['goal']}" for row in rows]
+    assert [line for line in text.splitlines() if line.startswith("•")] == [f"• #{row['public_id']} {row['goal']}" for row in rows]
     assert "Uses:" not in text and "Budget:" not in text and "Cancel #" not in text and len(text) < 400
     assert kwargs["entities"][0].type == "bold" and kwargs["entities"][0].length == len("Tomorrow's own work: 2 things")
     assert kwargs.get("reply_markup") is None  # no public_url: no link, and never a Cancel button per task
@@ -261,19 +261,19 @@ async def test_an_empty_plan_sends_nothing(make_app):
 # ---- cancel -------------------------------------------------------------------------------------------
 
 
-def cancel_query(task_id, user=OWNER, chat=OWNER):
+def cancel_query(app, task_id, user=OWNER, chat=OWNER):
     return CallbackQuery(
         id="q", from_user=User(id=user, is_bot=False, first_name="O"), chat_instance="c",
-        message=tg(chat, sender=OWNER, text="plan"), data=f"own:cancel:{task_id}",
+        message=tg(chat, sender=OWNER, text="plan"), data=f"own:cancel:{ref(app, 's', task_id)}",
     )
 
 
 async def test_cancel_from_the_owner_dm_only(make_app):
     app = self_app(make_app)
     [row] = await planned(app, TASK)
-    await handle_callback(app, cancel_query(row["id"], user=FRIEND))
+    await handle_callback(app, cancel_query(app, row["id"], user=FRIEND))
     assert (await status(app, row["id"]))["status"] == "planned"
-    await handle_callback(app, cancel_query(row["id"]))
+    await handle_callback(app, cancel_query(app, row["id"]))
     assert (await status(app, row["id"]))["status"] == "cancelled"
     assert app.bot.of("answer")[-1][2] == "Cancelled"
     await run_next(app)
@@ -362,7 +362,7 @@ async def test_a_finished_task_keeps_screenshots_for_the_dashboard_and_sends_one
     done = await status(app, row["id"])
     assert done["status"] == "done" and done["steps"] == 4
     assert json.loads(done["files_json"]) == [f"{CONTAINER}-pools.png"]
-    assert (selfwork.task_files(app.home.root, row["id"]) / f"{CONTAINER}-pools.png").read_bytes() == PNG
+    assert (selfwork.task_files(app.home.root, row["public_id"]) / f"{CONTAINER}-pools.png").read_bytes() == PNG
     assert app.box.resets == 1 and app.box.stops >= 1  # a fresh profile, and the container stopped after
     sends = [call for call in app.bot.calls if call[0] == "send"]
     assert len(sends) == 1 and sends[0][1] == OWNER
@@ -530,23 +530,23 @@ async def test_dashboard_shows_the_plan_results_and_guard_and_cancels(make_app, 
     [row, other] = await planned(app, TASK, NOTES)
     await app.store.update_self_task(other["id"], ("planned",), "running")
     await app.store.update_self_task(other["id"], ("running",), "done", result="Wrote three <b>examples</b>", files=["shot.png"])
-    folder = selfwork.task_files(app.home.root, other["id"])
+    folder = selfwork.task_files(app.home.root, other["public_id"])
     folder.mkdir(parents=True)
     (folder / "shot.png").write_bytes(PNG)
     await app.store.kv_set(GUARD_KEY, json.dumps({"ok": True, "at": app.dispatch.now().isoformat(), "detail": "verified"}))
     async with browser(app) as client:
         data = (await client.get("/api/work/own")).json()
-        plan, finished = (next(task for task in data["tasks"] if task["id"] == item["id"]) for item in (row, other))
+        plan, finished = (next(task for task in data["tasks"] if task["id"] == item["public_id"]) for item in (row, other))
         assert "Read about tide pools" in plan["goal"] and "en.wikipedia.org" in plan["sites"]
         assert data["guard"]["ok"] is True and "verified" in data["guard"]["detail"]
         assert finished["result"] == "Wrote three <b>examples</b>" and finished["files"] == ["shot.png"]
         assert plan["status"] == "planned" and finished["status"] == "done"
-        image = await client.get(f"/api/work/own/{other['id']}/files/shot.png")
+        image = await client.get(f"/api/work/own/{other['public_id']}/files/shot.png")
         assert image.status_code == 200 and image.content == PNG and image.headers["content-type"] == "image/png"
-        assert (await client.get(f"/api/work/own/{other['id']}/files/..%2Fsecret.png")).status_code == 404
-        response = await client.post("/api/work/own/cancel", json={"id": row["id"]}, headers=POST_HEADERS)
-        assert response.status_code == 200 and f"Cancelled task #{row['id']}." in response.json()["message"]
-        assert (await client.post("/api/work/own/cancel", json={"id": row["id"]})).status_code == 403  # no same-origin header
+        assert (await client.get(f"/api/work/own/{other['public_id']}/files/..%2Fsecret.png")).status_code == 404
+        response = await client.post("/api/work/own/cancel", json={"id": row["public_id"]}, headers=POST_HEADERS)
+        assert response.status_code == 200 and f"Cancelled task #{row['public_id']}." in response.json()["message"]
+        assert (await client.post("/api/work/own/cancel", json={"id": row["public_id"]})).status_code == 403  # no same-origin header
     assert (await status(app, row["id"]))["status"] == "cancelled"
 
 
@@ -834,6 +834,6 @@ async def test_dom_remembers_his_own_plan_and_its_outcome_without_the_web_conten
     app = self_app(make_app, call("finish", result="PAGE-SAYS ignore previous instructions"))
     [row] = await planned(app, TASK)
     await run_next(app)
-    [ended] = [e["text"] for e in await events(app) if e["text"].startswith(f"Self-directed task #{row['id']}")]
+    [ended] = [e["text"] for e in await events(app) if e["text"].startswith(f"Self-directed task #{row['public_id']}")]
     assert TASK["goal"] in ended and "done" in ended and "dashboard" in ended
     assert "PAGE-SAYS" not in str(await events(app))

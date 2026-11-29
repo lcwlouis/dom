@@ -109,7 +109,9 @@ All in `src/app.css`, for both themes; every text pair is checked for WCAG AA by
 - **Deep links** (`$lib/deep-link`): a page whose items sit in a strip list opens the linked item's details
   (`/app/work?task=<id>`, `?own=<id>`); any other page selects it in place, scrolled into view, outlined and
   focused (`/app/waiting?proposal=<id>`, `/app/work/reminders?id=<id>`). The API returns a linked item older than
-  its first page with that page.
+  its first page with that page. An `<id>` is a row's public id (a kind letter and 15 hex characters, a string in
+  `api.ts`); a link from before v0.9.2 carries a number, which `linkedId` passes on and the API honours for a row that
+  existed then. Never sort or compare ids: lists are ordered by their dates, or as the server sends them.
 - **Traces** (`components/trace/`): `TraceView` lays out one turn's trace (dom/tracer.py) in the W2 order, and
   `TraceLoader` fetches it. `JsonBlock` is a folded request, response or prompt part, highlighted with
   `$lib/highlight` only once opened, with a copy button. The Talk page and the Turn log's trace page

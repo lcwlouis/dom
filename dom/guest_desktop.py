@@ -161,7 +161,7 @@ class GuestDesktop:
             except ValueError as exc:
                 log.info("guest desktop task not queued during session: %s", exc)
                 return f"error: {exc}"
-            await app.store.record_owner_event(f"Auto-started guest desktop task #{task_id} (active session). {fenced}")
+            await app.store.record_owner_event(f"Auto-started guest desktop task #{await app.store.public_id('d', task_id)} (active session). {fenced}")
             return "Started the guest desktop task under this chat's active session. Tell them you're checking and will send the answer when it's ready."
         self._pending.add(ctx.chat_id)
         app.dispatch._spawn(self._ask(ctx.chat_id, ctx.scope, title, asker, text))
@@ -295,7 +295,7 @@ class GuestDesktop:
                 if not owner_run:
                     await self.say(chat_id, NOTE_NO, NO)
                 return
-            await app.store.record_owner_event(f"Allowed guest desktop task #{task_id}. {fenced}")
+            await app.store.record_owner_event(f"Allowed guest desktop task #{await app.store.public_id('d', task_id)}. {fenced}")
         except Exception as exc:
             log.warning("guest desktop request failed (%s)", type(exc).__name__)
         finally:
@@ -332,19 +332,19 @@ class GuestDesktop:
     async def report(self, row: dict, files: tuple[SendFile, ...] = ()) -> None:
         """A guest task ended: the owner gets a short notice (the full task is on the Work page), and the chat gets
         an answer Dom writes from the result (plus verified PNG screenshots if allowed for this chat)."""
-        app, chat_id, task_id = self.app, row["guest_chat_id"], row["id"]
+        app, chat_id, task_id, ref = self.app, row["guest_chat_id"], row["id"], row["public_id"]
         status = row["status"]
         title = row["guest_chat_title"] or str(chat_id)
         word = {"done": "Done", "cancelled": "Cancelled"}.get(status, "Stopped")
         detail = notice.first_sentence(redact_secrets(row["error"] or row["result"] or "", app.config)) if status != "done" else ""
         try:
             await notice.send_notice(
-                app, app.owner_id, f"{word}: guest task #{task_id} for {title}", [detail] if detail else [],
-                path=f"/app/work?task={task_id}", tag="task for a chat",
+                app, app.owner_id, f"{word}: guest task #{ref} for {title}", [detail] if detail else [],
+                path=f"/app/work?task={ref}", tag="task for a chat",
             )
         except Exception as exc:
             log.warning("could not tell the owner about guest task %s (%s)", task_id, type(exc).__name__)
-        await app.store.record_owner_event(f"Guest desktop task #{task_id} {status}")
+        await app.store.record_owner_event(f"Guest desktop task #{ref} {status}")
         if status == "done":
             await self._keep(row, await self._answer(row, files=files))
         elif status == "cancelled":

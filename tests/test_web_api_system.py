@@ -9,7 +9,7 @@ import pytest
 from test_plugin_surfaces import SURFACES, fake_runner
 from test_plugin_tools import draft, status
 from test_web_api_memory_chats import JSON
-from tghelpers import GROUP, OWNER
+from tghelpers import GROUP, OWNER, ref
 
 HASH = "a" * 64
 WRITES = [
@@ -67,7 +67,7 @@ async def test_waiting_lists_every_kind_with_only_what_the_old_page_showed(make_
         assert by_kind["import"]["facts"][0]["text"] == "Likes tea" and by_kind["import"]["service"] == "ChatGPT"
         assert "body" not in by_kind["soul_edit"] and "body_json" not in by_kind["soul_edit"]
         only = (await client.get("/api/waiting", params={"kind": "soul_edit"})).json()
-        assert [card["id"] for card in only["cards"]] == [soul] and only["chats"] == []
+        assert [card["id"] for card in only["cards"]] == [ref(app, "p", soul)] and only["chats"] == []
 
 
 async def test_deciding_a_proposal_writes_through_and_keeps_the_filter(make_app, browser):
@@ -78,12 +78,12 @@ async def test_deciding_a_proposal_writes_through_and_keeps_the_filter(make_app,
     async with browser(app) as client:
         for bad in ({"id": 0, "decision": "approve"}, {"id": 2**63, "decision": "approve"}, {"id": 1, "decision": "maybe"}, {"id": 1, "decision": "approve", "x": 1}):
             assert (await client.post("/api/waiting/decide", headers=JSON, json=bad)).status_code == 422
-        done = (await client.post("/api/waiting/decide", headers=JSON, json={"id": first, "decision": "approve", "kind": "lan_address"})).json()
+        done = (await client.post("/api/waiting/decide", headers=JSON, json={"id": ref(app, "p", first), "decision": "approve", "kind": "lan_address"})).json()
         assert done["ok"] is True and done["message"] == "Approved" and done["kind"] == "lan_address"
         assert [card["kind"] for card in done["cards"]] == ["lan_address"]
         assert [row["id"] for row in await app.proposals.pending()] != [first]
         assert app.home.read_memory_file("SOUL.md") == "New line"
-        again = (await client.post("/api/waiting/decide", headers=JSON, json={"id": first, "decision": "approve"})).json()
+        again = (await client.post("/api/waiting/decide", headers=JSON, json={"id": ref(app, "p", first), "decision": "approve"})).json()
         assert again["ok"] is False and again["message"] == "already handled"
 
 
@@ -128,11 +128,11 @@ async def test_a_settled_proposal_is_deleted_only_with_its_stamp(make_app, brows
     async with browser(app) as client:
         settled, = (await client.get("/api/waiting")).json()["settled"]
         assert settled["status"] == "rejected" and settled["label"].startswith("Soul edit")
-        wrong = await client.post("/api/waiting/delete", headers=JSON, json={"id": proposal, "expected": "not the stamp"})
+        wrong = await client.post("/api/waiting/delete", headers=JSON, json={"id": ref(app, "p", proposal), "expected": "not the stamp"})
         assert wrong.status_code == 409
-        missing = await client.post("/api/waiting/delete", headers=JSON, json={"id": proposal + 50, "expected": settled["created_at"]})
+        missing = await client.post("/api/waiting/delete", headers=JSON, json={"id": "p" + "f" * 15, "expected": settled["created_at"]})
         assert missing.status_code == 404
-        done = (await client.post("/api/waiting/delete", headers=JSON, json={"id": proposal, "expected": settled["created_at"]})).json()
+        done = (await client.post("/api/waiting/delete", headers=JSON, json={"id": ref(app, "p", proposal), "expected": settled["created_at"]})).json()
         assert done["ok"] is True and done["settled"] == []
 
 
@@ -147,10 +147,10 @@ async def test_a_link_brings_an_older_settled_proposal_beyond_the_latest(make_ap
     pending = await app.proposals.create("memory_fact", "Still open", {"file": "NOTES.md", "text": "open"}, "reflection")
     async with browser(app) as client:
         latest = (await client.get("/api/waiting")).json()["settled"]
-        assert len(latest) == 50 and old not in {row["id"] for row in latest}
-        linked = (await client.get(f"/api/waiting?id={old}")).json()["settled"]
-        assert len(linked) == 51 and linked[-1]["id"] == old
-        assert {row["id"] for row in (await client.get(f"/api/waiting?id={pending}")).json()["settled"]} == {row["id"] for row in latest}
+        assert len(latest) == 50 and ref(app, "p", old) not in {row["id"] for row in latest}
+        linked = (await client.get(f"/api/waiting?id={ref(app, 'p', old)}")).json()["settled"]
+        assert len(linked) == 51 and linked[-1]["id"] == ref(app, "p", old)
+        assert {row["id"] for row in (await client.get(f"/api/waiting?id={ref(app, 'p', pending)}")).json()["settled"]} == {row["id"] for row in latest}
         assert len((await client.get("/api/waiting?id=999999")).json()["settled"]) == 50
         for bad in ("0", "-1", str(2**63), "x"):
             assert (await client.get(f"/api/waiting?id={bad}")).status_code == 422

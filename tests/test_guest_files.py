@@ -15,7 +15,7 @@ from dom.deletion import deleted_root
 from dom.desktop import guest_files
 from dom.desktop.guest_files import GuestFileError, PNG
 from dom.workspace import ensure_workspace
-from tghelpers import GROUP, OWNER, png
+from tghelpers import GROUP, OWNER, png, ref
 
 SHOT = png()
 TOKEN, OTHER = "0123456789abcdef", "fedcba9876543210"
@@ -457,7 +457,7 @@ async def test_the_dashboard_lists_serves_and_deletes_guest_screenshots_apart_fr
         by_token = {item["token"]: item for item in listing["tasks"]}
         assert listing["keep_days"] == 14 and listing["bytes"] == 2 * len(SHOT)
         assert (by_token[token]["task"], by_token[token]["chat"], by_token[token]["asker"], by_token[token]["brief"]) == (
-            task_id, "Book club", "Sam", "show the front page",
+            ref(app, "d", task_id), "Book club", "Sam", "show the front page",
         )
         assert by_token[token]["files"] == [{"name": "1-front.png", "size": len(SHOT)}]
         assert by_token[OTHER]["task"] is None and by_token[OTHER]["chat"] is None and by_token[OTHER]["files"][0]["name"] == "1-orphan.png"

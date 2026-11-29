@@ -90,22 +90,24 @@
   let deleting = $state<WaitingData["settled"][number] | null>(null);
   let confirmAll = $state(false);
   let results = $state<Outcome[] | null>(null);
-  let pending = $state<Record<number, string>>({}); // what Approve all left pending, by id, with why
+  let pending = $state<Record<string, string>>({}); // what Approve all left pending, by id, with why
 
   // A link may name one proposal (?proposal=<id>, from a Telegram notice): select its card in place, or its line
   // under Settled once decided. An import's card answers for each of its facts.
-  const linked = linkedId("proposal");
+  let linked = $state(linkedId("proposal")); // a link made before v0.9.2 names it by its number: the answer says its public id
   let gone = $state(false);
   let settledOpen = $state(false);
-  const holds = (card: WaitingCard, id: number) => card.id === id || (card.type === "import" && card.facts.some((fact) => fact.id === id));
+  const holds = (card: WaitingCard, id: string) => card.id === id || (card.type === "import" && card.facts.some((fact) => fact.id === id));
   onMount(async () => {
     await page.load(linked ? `?id=${linked}` : ""); // so a settled one older than the latest still comes
     if (linked === null || page.data === null) return;
-    const card = page.data.cards.find((item) => holds(item, linked));
+    if (page.data.linked) linked = page.data.linked;
+    const named = linked;
+    const card = page.data.cards.find((item) => holds(item, named));
     if (card) reveal(`waiting-${card.type}-${card.id}`);
-    else if (page.data.settled.some((row) => row.id === linked)) {
+    else if (page.data.settled.some((row) => row.id === named)) {
       settledOpen = true;
-      reveal(`settled-${linked}`);
+      reveal(`settled-${named}`);
     } else gone = true;
   });
 
@@ -124,13 +126,13 @@
   const soleGroup = $derived(memory.length === 1 && memory[0].group && memory[0].items.length === everyApprovable.length);
   const urgent = $derived((page.data?.desktop_permissions?.length ?? 0) + (page.data?.secret_requests?.length ?? 0));
 
-  function decide(id: number, approve: boolean) {
+  function decide(id: string, approve: boolean) {
     page.write("/api/waiting/decide", { id, decision: approve ? "approve" : "reject", ...filter() });
   }
 
   /** Approve the named edits and facts, then name what became of each: approved ones leave the list. More than the
    * server takes at once go as several requests, oldest first, read as one answer. */
-  async function approveAll(ids: number[]) {
+  async function approveAll(ids: string[]) {
     const titles = new Map(proposals.map((card) => [card.id, card.title]));
     const cap = page.data?.approve_all_max ?? ids.length;
     const answer = await page.batch((write) =>
@@ -164,7 +166,7 @@
     }
   }
 
-  async function cancelSecretRequest(id: number) {
+  async function cancelSecretRequest(id: string) {
     try {
       await send<{ ok: boolean }>("/api/secrets/request/cancel", { request_id: id });
       toast.show("ok", "Secret request cancelled.");
@@ -188,7 +190,7 @@
   </div>
 {/snippet}
 
-{#snippet decideBar(id: number)}
+{#snippet decideBar(id: string)}
   <Button disabled={page.busy} onclick={() => decide(id, true)}>Approve</Button>
   <Button variant="destructive" disabled={page.busy} onclick={() => decide(id, false)}>Reject</Button>
 {/snippet}

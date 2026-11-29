@@ -194,11 +194,11 @@ async def search_all(
     result["brief"], result["skill"] = found_briefs, found_skills
 
     result["reminder"] = [
-        Hit("reminder", one_line(row["text"], 80), row["text"], str(row["id"]), row["due_at"])
+        Hit("reminder", one_line(row["text"], 80), row["text"], row["public_id"], row["due_at"])
         for row in await store.list_reminders(owner, limit=200) if _matches(tokens, row["text"])
     ]
     result["task"] = [
-        Hit("task", one_line(row["brief"], 80), snippet(f"{row['brief']} {row.get('result') or ''}", tokens), str(row["id"]), row["created_at"])
+        Hit("task", one_line(row["brief"], 80), snippet(f"{row['brief']} {row.get('result') or ''}", tokens), row["public_id"], row["created_at"])
         for row in await store.desktop_tasks(owner, limit=200) if _matches(tokens, row["brief"], row.get("result") or "")
     ]
     for row in await store.list_plugins():

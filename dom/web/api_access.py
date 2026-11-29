@@ -24,7 +24,7 @@ from dom.desktop.permissions import (
 )
 from dom.secrets import SECRET_VALUE_LIMIT, SecretStoreError
 from dom.web.model_settings import _input
-from dom.web.shared import owner_app
+from dom.web.shared import PublicRef, owner_app, ref_key
 
 router = APIRouter()
 PREFIX = "/api/access"
@@ -94,12 +94,12 @@ class DecidePermissionInput(Strict):
 
 class SecretLookupInput(Strict):
     token: str | None = Field(default=None, max_length=256)
-    request_id: int | None = Field(default=None, gt=0, lt=2**63)
+    request_id: PublicRef | None = None
 
 
 class SecretSubmitInput(Strict):
     token: str | None = Field(default=None, max_length=256)
-    request_id: int | None = Field(default=None, gt=0, lt=2**63)
+    request_id: PublicRef | None = None
     value: str | None = Field(default=None, max_length=SECRET_VALUE_LIMIT)
     site: str | None = Field(default=None, max_length=253)
     username: str | None = Field(default=None, max_length=320)
@@ -108,7 +108,7 @@ class SecretSubmitInput(Strict):
 
 class SecretCancelInput(Strict):
     token: str | None = Field(default=None, max_length=256)
-    request_id: int | None = Field(default=None, gt=0, lt=2**63)
+    request_id: PublicRef | None = None
 
 
 async def _access_view(app, *, action: str = "", status: str = "") -> dict:
@@ -277,7 +277,7 @@ async def lookup_secret_request(request: Request) -> dict:
     body = await _input(request, SecretLookupInput)
     if not body.token and body.request_id is None:
         raise HTTPException(422, "Provide a request token or id.")
-    info = await app.secret_requests.lookup(token=body.token, request_id=body.request_id)
+    info = await app.secret_requests.lookup(token=body.token, request_id=await ref_key(app, "k", body.request_id))
     if info is None:
         raise HTTPException(410, "This secret request has expired or was already used.")
     return {"ok": True, "request": info}
@@ -292,7 +292,7 @@ async def submit_secret_request(request: Request) -> dict:
     try:
         result = await app.secret_requests.submit(
             token=body.token,
-            request_id=body.request_id,
+            request_id=await ref_key(app, "k", body.request_id),
             value=body.value,
             site=body.site,
             username=body.username,
@@ -313,5 +313,5 @@ async def cancel_secret_request(request: Request) -> dict:
     body = await _input(request, SecretCancelInput)
     if not body.token and body.request_id is None:
         raise HTTPException(422, "Provide a request token or id.")
-    cancelled = await app.secret_requests.cancel(token=body.token, request_id=body.request_id)
+    cancelled = await app.secret_requests.cancel(token=body.token, request_id=await ref_key(app, "k", body.request_id))
     return {"ok": cancelled, "message": "Cancelled." if cancelled else "Already handled."}

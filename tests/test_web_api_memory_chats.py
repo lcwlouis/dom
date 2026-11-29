@@ -15,7 +15,7 @@ from dom.memory_import import MAX_DOCUMENT_BYTES
 from test_stickers import SET, sticker_bot
 from test_traits import put
 from test_web_auth import ORIGIN
-from tghelpers import FRIEND, GROUP, OWNER
+from tghelpers import FRIEND, GROUP, OWNER, ref
 
 JSON = {"Origin": ORIGIN, "Content-Type": "application/json"}
 
@@ -245,10 +245,10 @@ async def test_deciding_a_soul_edit_goes_through_the_proposals_store(make_app, b
     edit = await app.proposals.create("soul_edit", "Tea", {"old": "An old line", "new": "Tea"}, "reflection", notify=False)
     async with browser(app) as client:
         assert (await client.post("/api/memory/proposal", headers=JSON, json={"id": 999, "decision": "approve"})).status_code == 404
-        response = await client.post("/api/memory/proposal", headers=JSON, json={"id": edit, "decision": "approve"})
+        response = await client.post("/api/memory/proposal", headers=JSON, json={"id": ref(app, "p", edit), "decision": "approve"})
         assert response.status_code == 200 and response.json()["message"] == "Approved" and response.json()["edits"] == []
         assert app.home.read("SOUL.md") == "Tea"
-        assert (await client.post("/api/memory/proposal", headers=JSON, json={"id": edit, "decision": "reject"})).status_code == 404
+        assert (await client.post("/api/memory/proposal", headers=JSON, json={"id": ref(app, "p", edit), "decision": "reject"})).status_code == 404
 
 
 async def test_the_memory_decision_route_never_decides_other_kinds(make_app, browser):
@@ -257,7 +257,7 @@ async def test_the_memory_decision_route_never_decides_other_kinds(make_app, bro
     other = await app.proposals.create("skill", "Skill: report", skill, "chat", draft=False, notify=False)
     async with browser(app) as client:
         for decision in ("approve", "reject"):
-            response = await client.post("/api/memory/proposal", headers=JSON, json={"id": other, "decision": decision})
+            response = await client.post("/api/memory/proposal", headers=JSON, json={"id": ref(app, "p", other), "decision": decision})
             assert response.status_code == 404
     assert [row["id"] for row in await app.proposals.pending()] == [other]
 

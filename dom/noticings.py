@@ -31,6 +31,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom import goals as goals_mod
+from dom import public_id
 from dom import notes, reflection, selfwork
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
@@ -80,7 +81,7 @@ REFLECT_FRAME = (
 )
 
 REFLECT_FORMAT = (
-    'Return only JSON: {"goal_updates": [{"goal_id": 1, "note": "short progress update"}], '
+    'Return only JSON: {"goal_updates": [{"goal_id": "g0123456789abcde", "note": "short progress update"}], '
     '"noticings": [{"kind": "deadline|help|followup|idea", "title": "short one-line title", '
     '"body": "casual friend-voice message like \'saw this, want me to...?\'", '
     '"action_kind": "chat|reminder|self_work|cross_chat|brief", "action_payload": {}, '
@@ -270,7 +271,7 @@ def validate_noticing_item(
                 "importance": payload.get("importance") if payload.get("importance") in ("critical", "normal", "casual") else "normal",
                 "repeat": payload.get("repeat") if payload.get("repeat") in ("", "daily", "weekdays", "weekly") else "",
             }
-            if type(payload.get("goal_id")) is int and payload["goal_id"] > 0:
+            if public_id.kind_of(payload.get("goal_id")) == "g":  # a goal's public id; a number is not one the model was given
                 clean_payload["goal_id"] = payload["goal_id"]
             payload = clean_payload
     elif action_kind == "cross_chat":
@@ -344,10 +345,10 @@ def _read_r13_notes(home: Home, owner_id: int, approved_group_ids: set[str]) -> 
     return "\n\n".join(sections)[:6000], group_lines
 
 
-def card_markup(noticing_id: int) -> InlineKeyboardMarkup:
+def card_markup(public_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="Let's do it", callback_data=f"notice:do:{noticing_id}"),
-        InlineKeyboardButton(text="Not now", callback_data=f"notice:no:{noticing_id}"),
+        InlineKeyboardButton(text="Let's do it", callback_data=f"notice:do:{public_id}"),
+        InlineKeyboardButton(text="Not now", callback_data=f"notice:no:{public_id}"),
     ]])
 
 
@@ -510,7 +511,7 @@ class Noticings:
             return []
 
         # Apply validated goal progress updates (active goals only, never verbatim group text).
-        active_ids = {int(g["id"]) for g in active_goals}
+        active_ids = {g["public_id"]: int(g["id"]) for g in active_goals}
         raw_updates = data.get("goal_updates")
         if isinstance(raw_updates, list):
             seen_goals: set[int] = set()
@@ -518,7 +519,8 @@ class Noticings:
                 if not isinstance(item, dict):
                     continue
                 gid = item.get("goal_id")
-                if type(gid) is not int or gid not in active_ids or gid in seen_goals:
+                gid = active_ids.get(gid) if isinstance(gid, str) else None
+                if gid is None or gid in seen_goals:
                     continue
                 note = goals_mod.clean_text(item.get("note"), goals_mod.MAX_NOTE)
                 if not note or contains_group_verbatim(note, group_texts):
@@ -585,7 +587,7 @@ class Noticings:
                 f"<group_note>{escape(line[:200])}</group_note>" for line in group_note_lines[:15]
             )
         goals_xml = "\n".join(
-            f'<goal id="{g["id"]}" category="{escape(g.get("category") or "")}" '
+            f'<goal id="{g["public_id"]}" category="{escape(g.get("category") or "")}" '
             f'target_date="{escape(g.get("target_date") or "")}">'
             f'{escape(g["text"])}'
             + (f' (progress: {escape(g["progress_note"])})' if g.get("progress_note") else "")
@@ -593,7 +595,7 @@ class Noticings:
             for g in active_goals
         )
         self_xml = "\n".join(
-            f"- #{t['id']} {escape(t['goal'])} ({t['status']})" for t in recent_self
+            f"- #{t['public_id']} {escape(t['goal'])} ({t['status']})" for t in recent_self
         )
         dismissed_xml = "\n".join(
             f"- [{d['kind']}] {escape(d['title'])}" for d in dismissed
@@ -638,7 +640,7 @@ class Noticings:
             row = await app.store.decide_noticing(noticing_id, "dismissed", "Dismissed", now)
             if row is None:
                 return False, "Already handled.", None
-            await app.store.record_owner_event(f"Owner said 'Not now' to noticing #{noticing_id} ({row['kind']}): {row['title']}")
+            await app.store.record_owner_event(f"Owner said 'Not now' to noticing #{row['public_id']} ({row['kind']}): {row['title']}")
             if settle_telegram:
                 await self._settle_card(row.get("opener_msg_id"), "Not now")
             return True, "Dismissed.", row
@@ -677,14 +679,15 @@ class Noticings:
                     payload.get("importance", "normal"),
                     payload.get("repeat", ""),
                 )
-                goal_id = payload.get("goal_id")
-                if type(goal_id) is int and goal_id > 0:
+                goal_id = await app.store.resolve("g", payload.get("goal_id"))
+                if goal_id is not None:
                     try:
                         await app.goals.link_reminder(goal_id, rid, source="dom")
                     except ValueError:
                         pass
-                outcome = f"Scheduled reminder #{rid}."
-                await self._notify_owner_dm(f"Done, set reminder #{rid}: {payload.get('text', '')}")
+                ref = await app.store.public_id("r", rid)
+                outcome = f"Scheduled reminder #{ref}."
+                await self._notify_owner_dm(f"Done, set reminder #{ref}: {payload.get('text', '')}")
                 return outcome
             except ValueError as exc:
                 log.info("noticing #%s reminder payload could not run directly (%s); falling back to chat", row["id"], exc)
@@ -697,7 +700,7 @@ class Noticings:
                 start = now + timedelta(hours=app.config.self_work.delay_hours)
                 if await app.self_work._announce(f"On it: {row['title']}", rows, start):
                     await app.store.schedule_self_tasks([rows[0]["id"]], start)
-                    return f"Planned Own work task #{rows[0]['id']}."
+                    return f"Planned Own work task #{rows[0]['public_id']}."
                 await app.store.update_self_task(
                     rows[0]["id"], ("planned",), "refused",
                     error="the plan could not be announced in the owner's DM",
@@ -716,13 +719,13 @@ class Noticings:
                     log.info("noticing #%s cross-chat target refused (%s); falling back to chat", row["id"], exc)
                 else:
                     await app.store.record_owner_event(
-                        f"Owner said 'Let's do it' to noticing #{row['id']} ({row['title']}): {result}"
+                        f"Owner said 'Let's do it' to noticing #{row['public_id']} ({row['title']}): {result}"
                     )
                     return result
 
         # Default / fallback: follow up in the owner DM using Dom's existing tools (in a background task).
         await app.store.record_owner_event(
-            f"Owner said 'Let's do it' to noticing #{row['id']} ({row['title']}): {row['body']}"
+            f"Owner said 'Let's do it' to noticing #{row['public_id']} ({row['title']}): {row['body']}"
         )
         app.dispatch._spawn(self._act_in_chat(row), committed=True)
         return "Following up in your DM."
@@ -785,11 +788,12 @@ class Noticings:
             return False, STALE_MESSAGE
         row = await app.store.get_noticing(noticing_id)
         if row is None:
-            return False, f"Noticing #{noticing_id} not found."
+            return False, "Noticing not found."
         if not stamp_matches(row["created_at"], expected_created_at):
             return False, STALE_MESSAGE
+        ref = row["public_id"]
         event_at = datetime.now(timezone.utc).isoformat()
-        event_text = f"Deleted noticing #{noticing_id}"
+        event_text = f"Deleted noticing #{ref}"
         try:
             archive = await asyncio.to_thread(
                 stage_deletion,
@@ -811,7 +815,7 @@ class Noticings:
             return False, "Could not delete noticing."
         if result != "deleted":
             await asyncio.to_thread(archive.rollback)
-            return False, STALE_MESSAGE if result == "stale" else f"Noticing #{noticing_id} not found."
+            return False, STALE_MESSAGE if result == "stale" else f"Noticing #{ref} not found."
         await asyncio.to_thread(archive.commit)
         await asyncio.to_thread(prune_deletions, app.home.root)
-        return True, f"Deleted noticing #{noticing_id}."
+        return True, f"Deleted noticing #{ref}."

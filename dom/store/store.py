@@ -25,6 +25,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from dom.active_context import control
 from dom.deletion import hash_matches, stamp_matches
+from dom import public_id as opaque
 from dom.style import BASELINE, TURN_GAP, Line, RoomStyle, measure_room
 from dom.models import (
     VISIBILITY_OWNER_PRIVATE,
@@ -97,6 +98,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (45, "0044_cross_chat_undo.sql"),
     (46, "0045_active_context.sql"),
     (47, "0046_memory_doctor.sql"),
+    (48, "0047_public_ids.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -2887,6 +2889,51 @@ class Store:
 
         await self._run(prune)
 
+    # ---- public ids (dom/public_id.py) --------------------------------------
+
+    async def resolve(self, kind: str, raw: object) -> int | None:
+        """The integer key a button, link, API body or model argument names, or None. `raw` is a public id of this
+        kind, or a plain integer from before the update, honoured only up to the table's `id_cutover`."""
+        parsed = opaque.parse(kind, raw)
+        if parsed is None:
+            return None
+        table = opaque.KINDS[kind]
+
+        def select() -> int | None:
+            if isinstance(parsed, int):
+                row = self._conn.execute("SELECT max_id FROM id_cutover WHERE tbl = ?", (table,)).fetchone()
+                return parsed if row is not None and parsed <= row[0] else None
+            row = self._conn.execute(f"SELECT id FROM {table} WHERE public_id = ?", (parsed,)).fetchone()
+            return row[0] if row is not None else None
+
+        return await self._run(select)
+
+    async def public_ids(self, kind: str, ids: Iterable[int]) -> dict[int, str]:
+        """The public id of each row key that exists."""
+        keys = sorted(set(ids))
+        table = opaque.KINDS[kind]
+
+        def select() -> dict[int, str]:
+            found: dict[int, str] = {}
+            for start in range(0, len(keys), 500):
+                chunk = keys[start:start + 500]
+                marks = ", ".join("?" for _ in chunk)
+                found |= {row[0]: row[1] for row in self._conn.execute(
+                    f"SELECT id, public_id FROM {table} WHERE id IN ({marks})", chunk)}
+            return found
+
+        return await self._run(select) if keys else {}
+
+    async def public_id(self, kind: str, row_id: int) -> str:
+        """The public id of one row. A row that is gone reads "(gone)", never its key, so a caller naming it in a
+        message or an event never fails over a row deleted a moment ago and never lets an integer out."""
+        return (await self.public_ids(kind, [row_id])).get(row_id, opaque.GONE)
+
+    def _public_id_in(self, conn: sqlite3.Connection, kind: str, row_id: int) -> str:
+        """`public_id` for code already inside a transaction (an event or a history note written with the row)."""
+        row = conn.execute(f"SELECT public_id FROM {opaque.KINDS[kind]} WHERE id = ?", (row_id,)).fetchone()
+        return row[0] if row is not None else opaque.GONE
+
     # ---- desktop tasks -----------------------------------------------------
 
     async def enqueue_desktop_task(
@@ -3008,12 +3055,13 @@ class Store:
                 conn.execute(
                     "UPDATE self_tasks SET status = 'expired', finished_at = ? WHERE status = 'planned'", (_now(),),
                 )
-                return [dict(conn.execute(
+                # Read the row back: RETURNING shows it before the trigger that gives it its public id.
+                return [dict(conn.execute("SELECT * FROM self_tasks WHERE id = ?", (conn.execute(
                     "INSERT INTO self_tasks (goal, why, tools_json, sites_json, minutes, steps_budget, announced_at, not_before) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                     (task["goal"], task["why"], json.dumps(task["tools"]), json.dumps(task["sites"]), task["minutes"],
                      task["steps"], announced_at.isoformat(), not_before.isoformat()),
-                ).fetchone()) for task in tasks]
+                ).fetchone()[0],)).fetchone()) for task in tasks]
 
         return await self._run(add)
 
@@ -3423,20 +3471,23 @@ class Store:
                 kind_label = "video note" if body.get("video_note") else "voice note" if body.get("voice") else "message"
                 title = f'Send a {kind_label} to "{body["target_title"]}"'
                 proposal_source = UNDO_SENT_SOURCE if undo_seconds is not None else AUTO_SENT_SOURCE if auto_approved else "message_chat"
-                proposal_id = conn.execute(
+                proposal_row = conn.execute(
                     "INSERT INTO proposals (kind, title, body_json, source, created_at, status, decided_at) "
                     "VALUES ('cross_chat', ?, ?, ?, ?, ?, ?) RETURNING id",
                     (title, json.dumps(body), proposal_source, at,
                      "approved" if auto_approved else "pending", at if auto_approved else None),
-                ).fetchone()[0]
+                ).fetchone()
+                proposal_id = proposal_row[0]
+                # read after the insert: RETURNING shows the row before the AFTER INSERT trigger gave it its public id
+                proposal_ref = conn.execute("SELECT public_id FROM proposals WHERE id = ?", (proposal_id,)).fetchone()[0]
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
                 # Auto-approved only means queued: the worker's own `sent` transition says when it was delivered.
                 if undo_seconds is not None:
-                    event = f"Queued #{proposal_id} to send in {undo_seconds} s unless you cancel it: {title}"
+                    event = f"Queued #{proposal_ref} to send in {undo_seconds} s unless you cancel it: {title}"
                 elif auto_approved:
-                    event = f"Queued #{proposal_id} without a card: {title}"
+                    event = f"Queued #{proposal_ref} without a card: {title}"
                 else:
-                    event = f"Proposed #{proposal_id}: {title}"
+                    event = f"Proposed #{proposal_ref}: {title}"
                 self._insert_owner_event(conn, event, at)
             self._append_owner_event_transcript(event, at)
 
@@ -3508,7 +3559,7 @@ class Store:
                     (CARD_AFTER_UNDO_SOURCE, at, row["proposal_id"]),
                 )
                 title = json.loads(row["proposal_body_json"]).get("target_title") or str(row["target_chat_id"])
-                event = f'The send to "{title}" was not sent by itself ({why}), so it waits for your OK as #{row["proposal_id"]}'
+                event = f'The send to "{title}" was not sent by itself ({why}), so it waits for your OK as #{self._public_id_in(conn, "p", row["proposal_id"])}'
                 self._insert_owner_event(conn, event, at)
             self._append_owner_event_transcript(event, at)
             return True
@@ -3900,7 +3951,7 @@ class Store:
                     if kv is not None:
                         key, update = kv
                         self._write_kv(conn, {key: update(self._kv_get(key))})
-                event = f"{status.capitalize()} proposal #{proposal_id}" if row and row["kind"] == "cross_chat" else None
+                event = f"{status.capitalize()} proposal #{self._public_id_in(conn, 'p', proposal_id)}" if row and row["kind"] == "cross_chat" else None
                 if event and self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
             if event:
@@ -4465,7 +4516,7 @@ class Store:
         owner = str(self.owner_id) if self.owner_id is not None else ""
         goal["reminders"] = [
             dict(r) for r in conn.execute(
-                "SELECT r.id, r.text, r.due_at, r.importance, r.repeat, r.status, gr.created_at AS linked_at "
+                "SELECT r.id, r.public_id, r.text, r.due_at, r.importance, r.repeat, r.status, gr.created_at AS linked_at "
                 "FROM goal_reminders gr JOIN reminders r ON r.id = gr.reminder_id "
                 "WHERE gr.goal_id = ? AND r.chat_id = ? ORDER BY r.due_at ASC, r.id ASC",
                 (gid, owner),
@@ -4658,7 +4709,7 @@ class Store:
                     conn.execute(
                         "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
                         "VALUES (?, 'reminder_linked', ?, ?, ?)",
-                        (goal_id, f"reminder #{reminder_id}", source, at),
+                        (goal_id, f"reminder #{self._public_id_in(conn, 'r', reminder_id)}", source, at),
                     )
                 return "linked"
 
@@ -4678,7 +4729,7 @@ class Store:
                 conn.execute(
                     "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
                     "VALUES (?, 'reminder_unlinked', ?, ?, ?)",
-                    (goal_id, f"reminder #{reminder_id}", source, at),
+                    (goal_id, f"reminder #{self._public_id_in(conn, 'r', reminder_id)}", source, at),
                 )
                 return True
 
@@ -5443,7 +5494,7 @@ class Store:
     async def pending_secret_requests(self, now: str) -> list[dict[str, Any]]:
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
-                "SELECT id, label, reason, target, target_key, status, card_message_id, created_at, expires_at "
+                "SELECT id, public_id, label, reason, target, target_key, status, card_message_id, created_at, expires_at "
                 "FROM secret_requests WHERE status = 'pending' AND expires_at > ? ORDER BY id DESC",
                 (now,),
             )

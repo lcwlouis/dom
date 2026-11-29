@@ -368,9 +368,9 @@ async def viewer_done(request: Request):
     if app.desktop_worker is None:
         raise HTTPException(409, "The desktop is off.")
     body = await _json_body(request)
-    task_id = body.get("task_id")
+    task_id = await app.store.resolve("d", body.get("task_id"))
     steps = body.get("steps")
-    if set(body) != {"task_id", "steps"} or type(task_id) is not int or not 0 < task_id < 2**63 or type(steps) is not int or steps < 0:
+    if set(body) != {"task_id", "steps"} or task_id is None or type(steps) is not int or steps < 0:
         raise HTTPException(422, "Invalid handoff confirmation.")
     resumed = await app.desktop_worker.resume(app.owner_id, task_id, steps)
     return JSONResponse({

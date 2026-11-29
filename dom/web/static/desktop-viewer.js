@@ -628,7 +628,7 @@ let countdownSeconds = null;
 
 if (body.dataset.handoffTask) {
     currentHandoff = {
-        task_id: Number(body.dataset.handoffTask),
+        task_id: body.dataset.handoffTask,
         steps: Number(body.dataset.handoffSteps || 0),
         reason: handoffReasonEl.textContent || "",
     };

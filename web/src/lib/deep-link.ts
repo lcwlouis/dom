@@ -4,17 +4,18 @@ import { tick } from "svelte";
 // items are not in a strip list selects the item in place: scrolled to the middle of the screen, outlined, and
 // focused, so a keyboard or screen reader starts there.
 
-/** A row ID from a link: a positive safe integer, or 0 when the text can't be one (the API would refuse it). */
-export function parseId(value: string): number {
-  const id = /^\d{1,16}$/.test(value) ? Number(value) : 0;
-  return Number.isSafeInteger(id) ? id : 0;
+/** A row's id from a link: its public id (a kind letter and 15 hex characters), or the plain number a link sent
+ * before v0.9.2 carried; "" when the text can't be either (the API would refuse it). */
+export function parseId(value: string): string {
+  if (/^[a-z][0-9a-f]{15}$/.test(value)) return value;
+  return /^\d{1,19}$/.test(value) && BigInt(value) > 0n && BigInt(value) < 2n ** 63n ? value : "";
 }
 
 /**
- * What a link names in `?name=`: null with no such parameter, 0 when it can't name a row (so the page says "gone"
- * without asking the API), or the ID.
+ * What a link names in `?name=`: null with no such parameter, "" when it can't name a row (so the page says "gone"
+ * without asking the API), or the id.
  */
-export function linkedId(name: string, params = new URLSearchParams(location.search)): number | null {
+export function linkedId(name: string, params = new URLSearchParams(location.search)): string | null {
   const value = params.get(name);
   return value === null ? null : parseId(value);
 }

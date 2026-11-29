@@ -402,7 +402,7 @@ async def _propose_memory_edit(args: dict, ctx: TurnCtx) -> str:
         proposal_id = await app.proposals.create("memory_edit", "", payload, "chat")
     except (OSError, ValueError) as error:
         return f"error: {error}"
-    return json.dumps({"id": proposal_id, "status": "waiting for the owner's approval"})
+    return json.dumps({"id": await app.store.public_id("p", proposal_id), "status": "waiting for the owner's approval"})
 
 
 PROPOSE_MEMORY_EDIT_TOOL = Tool(

@@ -146,7 +146,7 @@ async def home(app: App) -> dict:
             "count": len(pending_noticings),
             "items": [
                 {
-                    "id": item["id"], "kind": item["kind"], "title": item["title"],
+                    "id": item["public_id"], "kind": item["kind"], "title": item["title"],
                     "body": item["body"], "source_label": item["source_label"], "created_at": item["created_at"],
                 }
                 for item in pending_noticings[:3]

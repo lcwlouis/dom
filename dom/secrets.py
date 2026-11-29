@@ -582,8 +582,9 @@ class SecretRequests:
             created_at=now.isoformat(),
             expires_at=expires_at,
         )
-        await app.store.record_owner_event(f"Dom requested secret '{clean_label}' (#{request_id})")
-        await self._send_card(request_id, clean_label, clean_reason, target, target_key, token)
+        ref = await app.store.public_id("k", request_id)
+        await app.store.record_owner_event(f"Dom requested secret '{clean_label}' (#{ref})")
+        await self._send_card(ref, request_id, clean_label, clean_reason, target, target_key, token)
         return {"request_id": request_id, "status": "requested", "label": clean_label}
 
     @staticmethod
@@ -596,6 +597,7 @@ class SecretRequests:
 
     async def _send_card(
         self,
+        ref: str,
         request_id: int,
         label: str,
         reason: str,
@@ -612,7 +614,7 @@ class SecretRequests:
         buttons: list[InlineKeyboardButton] = []
         if link:
             buttons.append(InlineKeyboardButton(text="Enter secret securely", url=link))
-        buttons.append(InlineKeyboardButton(text="Cancel", callback_data=f"sreq:cancel:{request_id}"))
+        buttons.append(InlineKeyboardButton(text="Cancel", callback_data=f"sreq:cancel:{ref}"))
         details = [
             reason,
             self._destination_text(target, target_key),
@@ -657,7 +659,7 @@ class SecretRequests:
         rows = await self.app.store.pending_secret_requests(self._now().isoformat())
         return [
             {
-                "id": row["id"],
+                "id": row["public_id"],
                 "label": row["label"],
                 "reason": row["reason"],
                 "target": row["target"],
@@ -685,7 +687,7 @@ class SecretRequests:
         elif row["target"] == "secret":
             overwrites = await self.app.secrets.exists("owner_secret", row["target_key"])
         return {
-            "id": row["id"],
+            "id": row["public_id"],
             "label": row["label"],
             "reason": row["reason"],
             "target": row["target"],
@@ -779,7 +781,7 @@ class SecretRequests:
         await self._settle_card(row.get("card_message_id"), "✅ Secret set")
         # Dom learns ONLY that the secret is set, never its value.
         await app.store.record_owner_event(f"Owner provided secret '{label}' (status: set).")
-        return {"ok": True, "id": row["id"], "label": label, "status": "set"}
+        return {"ok": True, "id": row["public_id"], "label": label, "status": "set"}
 
     async def cancel(self, *, token: str | None = None, request_id: int | None = None) -> bool:
         now_iso = self._now().isoformat()
@@ -794,5 +796,5 @@ class SecretRequests:
         if not changed:
             return False
         await self._settle_card(row.get("card_message_id"), "❌ Cancelled")
-        await self.app.store.record_owner_event(f"Owner cancelled secret request '{row['label']}' (#{row['id']}).")
+        await self.app.store.record_owner_event(f"Owner cancelled secret request '{row['label']}' (#{row['public_id']}).")
         return True

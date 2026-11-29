@@ -19,7 +19,7 @@ from test_openers import always_try, record as opener_record
 from test_traits import put
 from test_usage import chat, completion, usage_rows
 from test_web_api_memory_chats import JSON
-from tghelpers import FINAL, FRIEND, GROUP, OWNER, NOW
+from tghelpers import FINAL, FRIEND, GROUP, OWNER, NOW, ref
 
 
 async def add_msg(app, chat_id, text, msg_id, *, role="user", sender=None, delta=timedelta()):
@@ -58,7 +58,7 @@ async def test_reflection_caps_noticings_at_three_updates_goals_and_tracks_spend
 
     five_noticings = {
         "goal_updates": [
-            {"goal_id": goal["id"], "note": "Gathered tax receipts"},
+            {"goal_id": goal["public_id"], "note": "Gathered tax receipts"},
             {"goal_id": 9999, "note": "Unknown goal ignored"},
         ],
         "noticings": [
@@ -264,7 +264,7 @@ async def test_at_most_one_noticing_opener_per_day_as_telegram_card(make_app):
     assert "grinder" in text
     markup = kw["reply_markup"]
     buttons = [(b.text, b.callback_data) for b in markup.inline_keyboard[0]]
-    assert buttons == [("Let's do it", f"notice:do:{created[1]['id']}"), ("Not now", f"notice:no:{created[1]['id']}")]
+    assert buttons == [("Let's do it", f"notice:do:{created[1]['public_id']}"), ("Not now", f"notice:no:{created[1]['public_id']}")]
 
     # Owner replies, 3h pass on the SAME day -> second noticing MUST NOT go out as a second noticing opener!
     await opener_record(app, 6000, chat_id=OWNER, minutes_ago=0)
@@ -283,7 +283,7 @@ async def test_at_most_one_noticing_opener_per_day_as_telegram_card(make_app):
     await openers.maybe(now())
     last_send = app.bot.of("send", OWNER)[-1]
     assert "passport" in last_send[2]
-    assert last_send[3]["reply_markup"].inline_keyboard[0][0].callback_data == f"notice:do:{created[0]['id']}"
+    assert last_send[3]["reply_markup"].inline_keyboard[0][0].callback_data == f"notice:do:{created[0]['public_id']}"
 
 
 async def test_not_now_button_dismisses_settles_card_and_feeds_preferences(make_app):
@@ -301,18 +301,18 @@ async def test_not_now_button_dismisses_settles_card_and_feeds_preferences(make_
     )
 
     # Non-owner tap is ignored
-    await handle_callback(app, make_callback(f"notice:no:{item['id']}", user_id=FRIEND, chat_id=FRIEND))
+    await handle_callback(app, make_callback(f"notice:no:{ref(app, 'n', item['id'])}", user_id=FRIEND, chat_id=FRIEND))
     assert (await app.noticings.get(item["id"]))["status"] == "pending"
 
     # Owner taps "Not now"
-    await handle_callback(app, make_callback(f"notice:no:{item['id']}", user_id=OWNER, chat_id=OWNER, msg_id=5555))
+    await handle_callback(app, make_callback(f"notice:no:{ref(app, 'n', item['id'])}", user_id=OWNER, chat_id=OWNER, msg_id=5555))
     settled = await app.noticings.get(item["id"])
     assert settled["status"] == "dismissed"
     assert app.bot.of("answer")[-1][2] == "Dismissed."
     assert app.bot.of("markup")[-1][3].inline_keyboard[0][0].text == "Not now"
 
     # Double tap answers "already handled"
-    await handle_callback(app, make_callback(f"notice:no:{item['id']}", user_id=OWNER, chat_id=OWNER, msg_id=5555))
+    await handle_callback(app, make_callback(f"notice:no:{ref(app, 'n', item['id'])}", user_id=OWNER, chat_id=OWNER, msg_id=5555))
     assert app.bot.of("answer")[-1][2] == "already handled"
 
     # Next night's reflection sees the dismissed preference in <dismissed_preferences>
@@ -348,7 +348,7 @@ async def test_lets_do_it_flows_reminder_self_work_cross_chat_and_chat(make_app)
                     "text": "Renew ID card",
                     "importance": "normal",
                     "repeat": "",
-                    "goal_id": goal["id"],
+                    "goal_id": goal["public_id"],
                 }),
                 "source_kind": "owner_dm", "source_chat_id": str(OWNER), "source_msg_id": 1, "source_label": "Your DM",
             },
@@ -385,20 +385,20 @@ async def test_lets_do_it_flows_reminder_self_work_cross_chat_and_chat(make_app)
     )
 
     # 1. Tap "Let's do it" on reminder noticing
-    await handle_callback(app, make_callback(f"notice:do:{items[0]['id']}", msg_id=5101))
+    await handle_callback(app, make_callback(f"notice:do:{ref(app, 'n', items[0]['id'])}", msg_id=5101))
     rems = await app.dispatch.reminders.active()
     assert len(rems) == 1 and rems[0]["text"] == "Renew ID card"
     assert [r["id"] for r in (await app.goals.get(goal["id"]))["reminders"]] == [rems[0]["id"]]
     assert app.bot.of("markup")[-1][3].inline_keyboard[0][0].text == "✅ Let's do it"
 
     # 2. Tap "Let's do it" on Own work idea noticing
-    await handle_callback(app, make_callback(f"notice:do:{items[1]['id']}", msg_id=5102))
+    await handle_callback(app, make_callback(f"notice:do:{ref(app, 'n', items[1]['id'])}", msg_id=5102))
     tasks = await app.store.self_tasks()
     assert len(tasks) == 1 and tasks[0]["status"] == "planned"
     assert tasks[0]["goal"] == "Check local trail status"
 
     # 3. Tap "Let's do it" on cross_chat noticing -> approval card created, ZERO direct messages sent to GROUP!
-    await handle_callback(app, make_callback(f"notice:do:{items[2]['id']}", msg_id=5103))
+    await handle_callback(app, make_callback(f"notice:do:{ref(app, 'n', items[2]['id'])}", msg_id=5103))
     assert app.bot.of("send", GROUP) == []
     pending_props = [p for p in await app.proposals.pending() if p["kind"] == "cross_chat"]
     assert len(pending_props) == 1
@@ -416,7 +416,7 @@ async def test_lets_do_it_flows_reminder_self_work_cross_chat_and_chat(make_app)
         app.dispatch.now().isoformat(),
     )
     app.script.contents = [json.dumps({"no_response": False, "bubbles": [{"text": "Here is your packing list!"}]})]
-    await handle_callback(app, make_callback(f"notice:do:{chat_item['id']}", msg_id=5104))
+    await handle_callback(app, make_callback(f"notice:do:{ref(app, 'n', chat_item['id'])}", msg_id=5104))
     # Wait for spawned background follow-up task to finish
     if app.dispatch._tasks:
         await asyncio.gather(*list(app.dispatch._tasks), return_exceptions=True)
@@ -440,8 +440,8 @@ async def test_noticings_owner_only_api_and_home_for_you(make_app, browser):
 
     async with browser(app) as client:
         assert (await client.get("/api/noticings", headers={"Authorization": ""})).status_code == 403
-        assert (await client.post("/api/noticings/decide", json={"id": item["id"], "decision": "dismiss"})).status_code == 403
-        assert (await client.post("/api/noticings/decide", json={"id": item["id"], "decision": "dismiss"}, headers={"Origin": "https://evil.example.org"})).status_code == 403
+        assert (await client.post("/api/noticings/decide", json={"id": item["public_id"], "decision": "dismiss"})).status_code == 403
+        assert (await client.post("/api/noticings/decide", json={"id": item["public_id"], "decision": "dismiss"}, headers={"Origin": "https://evil.example.org"})).status_code == 403
 
         # Home exposes "for_you" pending items
         home_data = (await client.get("/api/home")).json()
@@ -451,18 +451,18 @@ async def test_noticings_owner_only_api_and_home_for_you(make_app, browser):
         # List with filter
         listed = (await client.get("/api/noticings?status=pending&kind=idea")).json()
         assert listed["pending_count"] == 1
-        assert listed["noticings"][0]["id"] == item["id"]
+        assert listed["noticings"][0]["id"] == item["public_id"]
 
         # Decide dismiss via API -> settles Telegram card too!
-        decided = await client.post("/api/noticings/decide", json={"id": item["id"], "decision": "dismiss"}, headers=JSON)
+        decided = await client.post("/api/noticings/decide", json={"id": item["public_id"], "decision": "dismiss"}, headers=JSON)
         assert decided.status_code == 200
         body = decided.json()
         assert body["ok"] is True and body["noticing"]["status"] == "dismissed" and body["pending_count"] == 0
         assert any(call[2] == 7777 for call in app.bot.of("markup"))
 
         # Delete with stale check
-        assert (await client.post("/api/noticings/delete", json={"id": item["id"], "expected": "wrong"}, headers=JSON)).status_code == 409
-        deleted = await client.post("/api/noticings/delete", json={"id": item["id"], "expected": item["created_at"]}, headers=JSON)
+        assert (await client.post("/api/noticings/delete", json={"id": item["public_id"], "expected": "wrong"}, headers=JSON)).status_code == 409
+        deleted = await client.post("/api/noticings/delete", json={"id": item["public_id"], "expected": item["created_at"]}, headers=JSON)
         assert deleted.status_code == 200 and deleted.json()["noticings"] == []
 
 
