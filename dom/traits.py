@@ -15,7 +15,7 @@ from math import isfinite
 from typing import TYPE_CHECKING
 
 from dom.config import OUTFIT_NAME
-from dom.home import Home, PrivateAccessError
+from dom.home import Home, PrivateAccessError, parse_front_matter
 
 if TYPE_CHECKING:
     from dom.store import Store
@@ -140,7 +140,7 @@ class Vibe:
     mode: str
     preset: Preset | None = None
     reason: str = ""
-    source: str = ""  # auto only: "reflection", "random" or "switch"
+    source: str = ""  # auto only: "reflection" or "switch"
     since: datetime | None = None
 
 
@@ -183,7 +183,7 @@ async def seed_starter_presets(home: Home, store: Store) -> list[str]:
     A starter preset that is missing and was never seeded is copied in and recorded in the kv list `presets:seeded`,
     so one the owner later deletes is never put back. A home from before the list holds `assistant` and `classic`
     already (or the owner removed them), so those count as seeded. `classic` gains its `moods` only while it is still
-    the unedited starter file; an edited one is left alone (see `classic_without_moods`)."""
+    the unedited starter file; an edited one is left alone until the owner taps "Add the moods" (`add_classic_moods`)."""
     raw = decode_list(await store.kv_get(SEEDED_KEY))
     seeded = raw if raw is not None else list(LEGACY_STARTERS)
     present = set(home.preset_names())
@@ -227,6 +227,28 @@ def classic_without_moods(home: Home) -> bool:
     """True when `classic` is installed but lists no moods (an owner-edited copy), so the daily pick treats it as a wildcard."""
     preset = load_preset(home, CLASSIC) if CLASSIC in home.preset_names() else None
     return preset is not None and not preset.moods
+
+
+class MoodsRefused(ValueError):
+    """Why the moods were not added to `classic`, in words for the owner."""
+
+
+def add_classic_moods(home: Home) -> None:
+    """Give an owner's own `classic` the starter's `moods:` line, and change nothing else in it.
+
+    The one place an owner file changes at the owner's tap: the line goes in just before the front matter closes, every
+    other byte stays, and the file is replaced atomically. Refused when `classic` is missing, already has a `moods` key
+    (even an empty one), or has no front matter that can be read."""
+    text = _read_preset_text(home, CLASSIC)
+    if not text:
+        raise MoodsRefused("There is no Classic preset to add the moods to.")
+    if not text.startswith("---\n") or "\n---" not in text[4:]:
+        raise MoodsRefused("Classic's front matter can't be read, so Dom left it alone. Add a moods line by hand (docs/presets.md).")
+    if "moods" in home.preset(CLASSIC)[0]:
+        raise MoodsRefused("Classic already has a moods line, so Dom left it alone.")
+    starter = parse_front_matter(_starter_presets()[CLASSIC])[0]["moods"]
+    end = 4 + text[4:].index("\n---")  # where the closing line starts, as parse_front_matter finds it
+    home.write_preset(CLASSIC, f"{text[:end]}\nmoods: {starter}{text[end:]}")
 
 
 # ---- Dom's own daily pick (`auto`) --------------------------------------------------------------
@@ -309,16 +331,17 @@ async def pick_for_mood(
     chosen = mood_choice(vibe_choices(home), mood, recent, rng)
     if chosen is None:
         return None
-    reason = f"you're feeling {mood} today" if mood else "no mood to go on"
+    reason = f"you're feeling {mood} today" if mood else ""  # with no mood there is nothing to say about the pick
     await record_pick(store, chosen, reason, "reflection", since=since, now=now, mood=mood or "")
     return chosen
 
 
-async def pick_history(home: Home, store: Store, now: datetime, count: int = 14) -> list[dict]:
-    """The last `count` picks that have started, newest first, for the dashboard: when, which preset, the mood, who."""
-    started = [pick for pick in await _picks(store) if pick["since"] <= now]
+async def pick_history(home: Home, store: Store, now: datetime, days: int = 7) -> list[dict]:
+    """The picks that started in the last `days` days, newest first, for the dashboard: when, which preset, the mood, who."""
     history = []
-    for pick in reversed(started[-count:]):
+    for pick in reversed(await _picks(store)):
+        if not now - timedelta(days=days) <= pick["since"] <= now:
+            continue
         preset = await asyncio.to_thread(load_preset, home, pick["name"])
         history.append({
             "since": pick["since"], "name": pick["name"], "title": preset.title if preset else pick["name"],
@@ -345,7 +368,7 @@ async def vibe(home: Home, store: Store, now: datetime | None = None) -> Vibe:
         return Vibe("auto")
     preset = await asyncio.to_thread(load_preset, home, pick["name"])
     if preset is not None:
-        preset = replace(preset, picked=pick["reason"] or "your own pick")
+        preset = replace(preset, picked=pick["reason"])
     return Vibe("auto", preset, pick["reason"], pick["source"], pick["since"])
 
 

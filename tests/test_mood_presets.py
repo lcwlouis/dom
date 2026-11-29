@@ -10,8 +10,8 @@ import pytest
 from dom import reflection, traits
 from dom.models import StoredMessage
 from dom.traits import (
-    AUTO_PICKS_KEY, SEEDED_KEY, UNEDITED_CLASSIC, classic_without_moods, load_preset, mood_choice, pick_for_mood,
-    pick_history, record_pick, seed_starter_presets, vibe_choices,
+    AUTO_PICKS_KEY, SEEDED_KEY, UNEDITED_CLASSIC, MoodsRefused, add_classic_moods, classic_without_moods, load_preset,
+    mood_choice, pick_for_mood, pick_history, record_pick, seed_starter_presets, vibe_choices,
 )
 from test_traits import put
 from tghelpers import GROUP, OWNER
@@ -195,6 +195,35 @@ async def test_a_repeat_followed_by_malformed_answers_keeps_the_repeat(make_app)
     assert "again" in app.home.read("memory/JOURNAL.md")
 
 
+async def test_a_repeat_whose_retry_raises_keeps_the_first_entry(make_app, monkeypatch):
+    same = "spent the afternoon sorting receipts and answering emails about invoices again"
+    app = make_app(contents=(entry(same),))
+    put(app.home, "memory/JOURNAL.md", YESTERDAY)
+    complete = app.client.complete
+    calls = []
+
+    async def second_call_fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("the model is down")
+        return await complete(*args, **kwargs)
+
+    monkeypatch.setattr(app.client, "complete", second_call_fails)
+    await reflection.run(app)
+    assert len(calls) == 2 and app.home.read("memory/JOURNAL.md").count("sorting receipts") == 2
+
+
+async def test_a_first_call_that_raises_still_raises(make_app, monkeypatch):
+    app = make_app(contents=())
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("the model is down")
+
+    monkeypatch.setattr(app.client, "complete", down)
+    with pytest.raises(RuntimeError):  # nothing usable to keep: the failure is not swallowed
+        await reflection.run(app)
+
+
 def test_the_overlap_is_the_jaccard_of_the_entry_lines_long_words():
     def made(text, mood="calm"):
         return f"mood: {mood}\nentry: {text}\nnudges: {{}}"
@@ -235,7 +264,7 @@ async def test_an_empty_day_says_so(make_app):
 
 # ---- the dashboard ------------------------------------------------------------------------------
 
-async def test_home_shows_the_last_picks_with_their_moods_and_the_classic_notice(make_app):
+async def test_home_shows_the_last_week_of_picks_without_todays_and_the_classic_notice(make_app):
     from dom.web import api
 
     app = make_app()
@@ -243,20 +272,37 @@ async def test_home_shows_the_last_picks_with_their_moods_and_the_classic_notice
     put(app.home, "presets/classic.md", "---\ntitle: Classic\ntraits:\n---\n")  # edited: no moods
     await app.store.kv_set("preset:global", "auto")
     now = app.dispatch.now()
-    for day, (name, mood) in enumerate([("low-battery", "tired"), ("hyped", "excited"), ("dry", "grumpy")]):
+    picks = [(10, "classic", "calm"), (3, "low-battery", "tired"), (2, "hyped", "excited"), (1, "dry", "grumpy")]
+    for days, name, mood in picks:
         await record_pick(
             app.store, load_preset(app.home, name), f"you're feeling {mood} today", "reflection",
-            since=now - timedelta(days=3 - day), now=now, mood=mood,
+            since=now - timedelta(days=days), now=now, mood=mood,
         )
     await record_pick(  # one that has not started yet is not history
         app.store, load_preset(app.home, "dry"), "later", "reflection", since=now + timedelta(hours=9), now=now, mood="curious",
     )
     vibe = (await api.home(app))["vibe"]
-    assert [(item["title"], item["mood"]) for item in vibe["history"]] == [("Dry", "grumpy"), ("Hyped", "excited"), ("Low battery", "tired")]
-    assert "lists no moods" in vibe["notice"]
+    # the card's headline is today's pick (Dry), so the strip starts before it; the 10-day-old one is past the week
+    assert vibe["title"] == "Dry"
+    assert [(item["title"], item["mood"]) for item in vibe["history"]] == [("Hyped", "excited"), ("Low battery", "tired")]
+    assert "lists no moods" in vibe["notice"] and "One tap adds" in vibe["notice"]
+    await app.store.kv_set("preset:global", "classic")  # fixed by the owner: the headline is not a pick, so every pick shows
+    assert [item["title"] for item in (await api.home(app))["vibe"]["history"]] == ["Dry", "Hyped", "Low battery"]
     put(app.home, "presets/classic.md", written(app, "classic").replace("traits:", "moods: [calm]\ntraits:"))
     assert (await api.home(app))["vibe"]["notice"] == ""
-    assert len(await pick_history(app.home, app.store, now, count=2)) == 2
+    assert len(await pick_history(app.home, app.store, now, days=1)) == 1
+
+
+async def test_a_pick_with_no_mood_says_nothing_about_one(make_app):
+    app = make_app()
+    install_starters(app)
+    await app.store.kv_set("preset:global", "auto")
+    now = app.dispatch.now()
+    await pick_for_mood(app.home, app.store, None, now=now)
+    current = await traits.vibe(app.home, app.store, now)
+    assert current.reason == "" and current.preset.picked == ""  # prompt.py adds its "you chose this yourself" line only for a reason
+    [item] = await pick_history(app.home, app.store, now)
+    assert item["mood"] == ""
 
 
 async def test_the_history_survives_a_pick_for_a_deleted_preset(make_app):
@@ -268,3 +314,48 @@ async def test_the_history_survives_a_pick_for_a_deleted_preset(make_app):
     [item] = await pick_history(app.home, app.store, now)
     assert (item["name"], item["title"], item["mood"]) == ("dry", "dry", "")
     assert await app.store.kv_get(AUTO_PICKS_KEY)
+
+
+# ---- "Add the moods": the one tap that gives an owner's own Classic its moods ---------------------
+
+REAL_CLASSIC = "---\ntitle: Classic\ndescription: Dom's usual voice.\noutfits: [classic]\ntraits:\n---\n"
+HEAVILY_EDITED = (
+    "---\ntitle: My Classic\n# my own note\ndescription: dry but kind\noutfits: [classic, cosy]\n"
+    "traits:\n  humor: 0.8\n  sarcasm: 0.3\n---\nTalk like a friend who has had coffee.\n\n---\nand a rule\n"
+)
+
+
+@pytest.mark.parametrize("text", [REAL_CLASSIC, HEAVILY_EDITED])
+def test_add_the_moods_inserts_one_line_and_changes_nothing_else(make_app, text):
+    app = make_app()
+    put(app.home, "presets/classic.md", text)
+    assert classic_without_moods(app.home)
+    add_classic_moods(app.home)
+    after = written(app, "classic")
+    assert set(load_preset(app.home, "classic").moods) == TABLE["classic"] and not classic_without_moods(app.home)
+    kept = after.splitlines(keepends=True)
+    [added] = [line for line in kept if line.startswith("moods:")]
+    kept.remove(added)
+    assert "".join(kept) == text  # every other line, byte for byte
+    assert load_preset(app.home, "classic").traits == traits.normalise(app.home.preset("classic")[0].get("traits", {}))
+    assert not list((app.home.root / "presets").glob("*.tmp")) and sorted(p.name for p in (app.home.root / "presets").iterdir()) == ["classic.md"]
+
+
+@pytest.mark.parametrize("text", [
+    "---\ntitle: Classic\nmoods: [calm]\ntraits:\n---\n",  # already has moods
+    "---\ntitle: Classic\nmoods:\ntraits:\n---\n",  # an empty moods key is still the owner's
+    "title: Classic\nno front matter at all\n",
+    "---\ntitle: Classic\nnever closed\n",
+    "",
+])
+def test_add_the_moods_refuses_what_it_cannot_do_safely_and_writes_nothing(make_app, text):
+    app = make_app()
+    put(app.home, "presets/classic.md", text)
+    with pytest.raises(MoodsRefused):
+        add_classic_moods(app.home)
+    assert written(app, "classic") == text
+
+
+def test_add_the_moods_refuses_without_a_classic(make_app):
+    with pytest.raises(MoodsRefused):
+        add_classic_moods(make_app().home)

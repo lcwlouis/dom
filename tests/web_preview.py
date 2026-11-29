@@ -319,9 +319,12 @@ async def seed(app: handlers.App) -> None:
         "\nmoods: [calm, content, relaxed]\ntraits:\n  humor: 0.6\n---\n"
     ))
     app.home.write_preset("smooth", "---\ntitle: Smooth\ndescription: Calm and easy.\nmoods: [tired, sad]\ntraits:\n  humor: 0.4\n---\n")
-    for days, (name, mood) in zip((5, 4, 3, 2, 1), (("smooth", "tired"), ("classic", "relaxed"), ("classic", "content"), ("smooth", "sad"), ("classic", "calm"))):
-        await traits.record_pick(store, traits.load_preset(app.home, name), f"you're feeling {mood} today", "reflection",
-                                 since=now.replace(hour=8, minute=4) - timedelta(days=days), now=now, mood=mood)
+    for days, (name, mood, source) in zip((5, 4, 3, 2, 1), (
+        ("smooth", "tired", "reflection"), ("classic", "relaxed", "reflection"), ("classic", "content", "reflection"),
+        ("smooth", "", "switch"), ("smooth", "sad", "reflection"),
+    )):
+        await traits.record_pick(store, traits.load_preset(app.home, name), f"you're feeling {mood} today" if mood else "a switch",
+                                 source, since=now.replace(hour=8, minute=4) - timedelta(days=days), now=now, mood=mood)
     await traits.record_pick(store, traits.load_preset(app.home, "classic"), "A slow Sunday.", "reflection",
                              since=now.replace(hour=8, minute=4), now=now, mood="relaxed")
     await owner.set_global_preset(app, traits.AUTO, "The owner")

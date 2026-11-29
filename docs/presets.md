@@ -30,7 +30,7 @@ Send `/preset`, tap **Everywhere**, then **Auto (Dom picks daily)**. Or choose *
 
 To stop pinning a chat to a preset, choose "Same as everywhere" for it on the dashboard, or **None** in its `/preset` list.
 
-Dom's picks are kept in the `kv` table under `preset:auto`: the last 30, each with its mood and who picked it. Home shows the last 14 as a strip on the vibe card.
+Dom's picks are kept in the `kv` table under `preset:auto`: the last 30, each with its mood and who picked it. Home's vibe card lists the earlier picks of the last 7 days as a strip (today's is the card's headline), each with the mood it was picked for, or "switched" when Dom switched mid-day.
 
 ## The starter presets
 
@@ -44,4 +44,4 @@ A new home starts with `classic`, `assistant` and four mood presets, each a few 
 | `dry` | irritated, grumpy, quietly amused | deadpan, a little contrary, kind underneath |
 | `heads-down` | restless, anxious, curious | distracted and brief |
 
-At start Dom adds any starter preset that is missing from an existing home, once: the names he has added are kept in the `kv` entry `presets:seeded`, so **a preset you delete is never put back**. To remove one of the four new presets, delete its file in `presets/`. `classic` gains its `moods` only while it is still the unedited starter file; an edited `classic` is left alone, and Home says it lists no moods (add a `moods:` line to bring it back into the table).
+At start Dom adds any starter preset that is missing from an existing home, once: the names he has added are kept in the `kv` entry `presets:seeded`, so **a preset you delete is never put back**. To remove one of the four new presets, delete its file in `presets/`. `classic` gains its `moods` only while it is still the unedited starter file; Dom never changes a file of yours by himself, so an edited `classic` (one with an `outfits:` line counts) is left alone, and Home says it lists no moods. Tap **Add the moods** in that notice and Dom inserts `moods: [calm, content, relaxed, thoughtful]` into `classic`'s front matter and leaves every other line exactly as it was. It refuses, and writes nothing, when `classic` already has a `moods:` line or its front matter can't be read; you can also add the line by hand.

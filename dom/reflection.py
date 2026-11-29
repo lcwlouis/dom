@@ -192,6 +192,11 @@ async def _ask(
                     request.append({"role": "user", "content": "Please answer again with only the required JSON object."})
     except ModelCallSkipped:
         return repeated or (None, None, None)
+    except Exception:
+        if repeated is None:
+            raise
+        log.exception("asking again for a journal entry failed; keeping the first one")
+        return repeated
     if repeated:
         return repeated
     log.warning("%s reflection skipped after two malformed replies", "private" if private else "public")
