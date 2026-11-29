@@ -455,7 +455,7 @@ async def test_reachable_lan_refuses_to_start_and_alerts_owner_once(tmp_path):
     sandbox = LocalSandbox(local_config(tmp_path), run=docker)
     sandbox.alert = alert
     for _ in range(2):
-        assert await start_failing(sandbox) == "LAN reachable from the sandbox — run dom desktop-setup"
+        assert await start_failing(sandbox) == "LAN reachable from the sandbox; run dom desktop-setup"
         assert sandbox.status() == "error"
     assert docker.started() == []
     assert len(docker.probes()) == 2  # a failed start is verified again

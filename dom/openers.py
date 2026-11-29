@@ -33,8 +33,8 @@ LAST_ATTEMPT = "opener:last_attempt"
 LAST_MESSAGE = "opener:last_msg_id"
 SENT_COUNT = "opener:sent"
 NOTE = (
-    "Nobody has written for a while. If you have something real to say to your friend right now — "
-    "a morning text, a follow-up on something from your notes, something you looked up — say it. "
+    "Nobody has written for a while. If you have something real to say to your friend right now "
+    "(a morning text, a follow-up on something from your notes, something you looked up), say it. "
     "Otherwise answer no_response."
 )
 

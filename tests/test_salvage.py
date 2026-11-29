@@ -278,7 +278,8 @@ async def test_a_prose_reply_is_sent_as_bubbles_in_each_chat_type(make_app, chat
     app = make_app(contents=(TWO_PARAGRAPHS,))
     await online(app, chat)
     app.dispatch.jev = fake = FakeJev(count=2)
-    await deliver(app, tg(chat_id=chat, sender=sender))
+    # A message long enough that the two-bubble answer keeps to the room's length (W1's gate).
+    await deliver(app, tg(chat_id=chat, sender=sender, text="we're doing the picnic tonight, you in"))
     assert [c[2] for c in app.bot.of("send", chat)] == ["Yeah, that sounds great. I will bring snacks!", "See you at eight."]
     assert len(app.script.requests) == 1
     [(state, _)] = fake.calls
@@ -319,3 +320,9 @@ async def test_rescued_prose_drops_a_paragraph_that_imitates_media():
 def test_only_media_imitations_count_as_fake(text, fake):
     from dom.actions import fake_media
     assert fake_media(text) is fake
+
+
+async def test_rescued_prose_has_its_dashes_rewritten():
+    """P1: rescued prose is a reply the model composed, so its dashes go as they do in parsed actions."""
+    saved = await rescue(FakeJev(), "Honestly — I loved it. Pages 3–5 were the best — The ending too.")
+    assert texts(saved) == ["Honestly, I loved it. Pages 3-5 were the best. The ending too."]

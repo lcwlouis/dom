@@ -44,7 +44,7 @@ WORKSPACE_PROBE = (
 )
 CONTAINER_MEMORY_MB = 1600  # the --memory limit of a local container
 SECCOMP_PROFILE = Path(__file__).resolve().with_name("seccomp-chromium.json")
-LAN_REACHABLE = "LAN reachable from the sandbox — run dom desktop-setup"
+LAN_REACHABLE = "LAN reachable from the sandbox; run dom desktop-setup"
 REMOTE_UNCONFIRMED = (
     "remote desktop not started: set [desktop] remote_isolation_confirmed = true once the remote host blocks access to your LAN"
 )
@@ -442,7 +442,7 @@ class LocalSandbox:
             network.verify_network(details, settings.subnet)
             gateway = network.gateway(details, settings.subnet)
         except (ValueError, LookupError, TypeError):
-            raise SandboxError("desktop network missing or not the configured IPv4 bridge — run dom desktop-setup") from None
+            raise SandboxError("desktop network missing or not the configured IPv4 bridge; run dom desktop-setup") from None
         if (await self._docker("image", "inspect", settings.probe_image))[0]:
             raise SandboxError(f"probe image not present: docker pull {settings.probe_image}")
         try:

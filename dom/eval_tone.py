@@ -1,0 +1,244 @@
+"""`dom eval tone` and `dom eval pairs`: how Dom's replies read against the people in his chats (W1).
+
+Both open state.db read-only (SQLite's `mode=ro`): they write nothing to it, need no running bot and no settings, and
+work on an install that runs an older release (only columns every schema since v0.9.1 has are read). `tone` prints
+numbers only, never a message, a name or an id, so it is safe to run anywhere. `pairs` writes a page of real messages
+for the owner's blind check, and only inside the home it reads."""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import sqlite3
+import tempfile
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from dom.store.store import style_lines
+from dom.style import Line, tells, turns
+
+STYLE_STEP = "Style put back"  # the turn-log step run_turn records for a style put-back
+
+
+def connect(home: Path) -> sqlite3.Connection:
+    """A read-only connection to the home's state.db. Raises FileNotFoundError when there is none."""
+    path = Path(home) / "state.db"
+    if not path.is_file():
+        raise FileNotFoundError(f"no database at {path}")
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
+
+
+def _since(days: float, now: datetime) -> str:
+    return (now - timedelta(days=days)).astimezone(timezone.utc).isoformat()
+
+
+def put_back_rate(conn: sqlite3.Connection, since: str, chat_id: str | None = None) -> float | None:
+    """The share of answered turns since `since` whose reply was put back for style."""
+    where, args = "at >= ?", [since]
+    if chat_id is not None:
+        where += " AND chat_id = ?"
+        args.append(chat_id)
+    try:
+        answered, restyled = conn.execute(
+            f"SELECT SUM(trace LIKE '%\"final\"%'), SUM(trace LIKE '%\"{STYLE_STEP}\"%') FROM turns WHERE {where}",
+            args,
+        ).fetchone()
+    except sqlite3.Error:  # an install without the turn log
+        return None
+    return (restyled or 0) / answered if answered else None
+
+
+def _pct(value: float | None) -> str:
+    return "-" if value is None else f"{100 * value:.1f}%"
+
+
+def _num(value: float | None, unit: str = "") -> str:
+    return "-" if value is None else f"{value:.2f}{unit}" if isinstance(value, float) else f"{value}{unit}"
+
+
+def _chars(value: float | None) -> str:
+    return "-" if value is None else f"{value:.0f} chars"
+
+
+def _points(value: float | None) -> str:
+    return "-" if value is None else f"{100 * value:+.1f} points"
+
+
+Row = tuple[str, str | None, str | None, Callable[[float | None], str], str]
+# label, Dom's key, the room's key, format, target (the plan's, for the reader to compare)
+ROWS: tuple[Row, ...] = (
+    ("messages", "dom_messages", "room_messages", _num, ""),
+    ("em or en dash", "dom_dash_rate", "room_dash_rate", _pct, "0%"),
+    ("bubbles per reply (room: messages per turn)", "dom_messages_per_turn", "room_messages_per_turn", _num, "<= 1.6"),
+    ("one-message turns", "dom_single_share", "room_single_share", _pct, ""),
+    ("median message length", "dom_median_length", "room_median_length", _chars, ""),
+    ("median reply / message answered", "median_reply_ratio", None, lambda v: _num(v, "x"), "<= 1.5x"),
+    ("length correlation, answered vs reply", "length_correlation", None, _num, ">= 0.25"),
+    ("median reply to a message of <= 20 chars", "median_reply_to_short", None, _chars, "<= 35"),
+    ("lowercase start", "dom_lowercase_start", "room_lowercase_start", _pct, ""),
+    ("lowercase start, Dom minus room", "lowercase_start_delta", None, _points, "within 20 points"),
+    ("trailing skull", "dom_trailing_skull", "room_trailing_skull", _pct, "<= 1%"),
+    ("'not X, Y' contrasts", "dom_not_x_y", "room_not_x_y", _pct, ""),
+    ("laughs: lol", "dom_laugh_lol", "room_laugh_lol", _pct, ""),
+    ("laughs: lmao", "dom_laugh_lmao", "room_laugh_lmao", _pct, ""),
+    ("laughs: haha", "dom_laugh_haha", "room_laugh_haha", _pct, ""),
+    ("laughs: crying-laughing emoji", "dom_laugh_😂", "room_laugh_😂", _pct, ""),
+    ("laughs: skull", "dom_laugh_💀", "room_laugh_💀", _pct, ""),
+    ("particles per 100 messages", "dom_particles_per_100", "room_particles_per_100", _num, ""),
+    ("particles, Dom minus room", "particles_delta", None, _num, "within 1 (W7)"),
+    ("bubbles reusing a recent phrase", "recycled_rate", None, _pct, ""),
+    ("most-used phrase on the worst day", "top_phrase_per_day", None, _num, "<= 3"),
+    ("style put-backs", "put_backs", None, _pct, "<= 15% of replies"),
+)
+
+
+def _block(title: str, scores: dict[str, float | None]) -> list[str]:
+    out = [title, f"  {'':46} {'Dom':>14} {'room':>14}   target"]
+    for label, mine, theirs, fmt, target in ROWS:
+        room = fmt(scores.get(theirs)) if theirs else ""
+        out.append(f"  {label:46} {fmt(scores.get(mine)):>14} {room:>14}   {target}".rstrip())
+    return out
+
+
+def tone_report(home: Path, *, days: float = 3, chat: str | None = None, now: datetime | None = None) -> str:
+    """The tell scores over the last `days`, overall and per chat, as text holding numbers only. Chats are numbered
+    by how much was said in them, so no id or name appears."""
+    now = now or datetime.now(timezone.utc)
+    since = _since(days, now)
+    conn = connect(home)
+    try:
+        lines = style_lines(conn, chat_id=chat, since=since)
+        overall = {**tells(lines), "put_backs": put_back_rate(conn, since, chat)}
+        by_chat: dict[str, list[Line]] = {}
+        for line in lines:
+            by_chat.setdefault(line.chat, []).append(line)
+        ranked = sorted(by_chat.items(), key=lambda item: len(item[1]), reverse=True)
+        per_chat = [
+            (n, "group" if key.startswith("-") else "dm", {**tells(said), "put_backs": put_back_rate(conn, since, key)})
+            for n, (key, said) in enumerate(ranked, start=1)
+        ]
+    finally:
+        conn.close()
+    out = [f"dom eval tone: the last {days:g} days, {len(by_chat)} chats", ""]
+    out += _block("overall", overall)
+    for n, kind, scores in per_chat:
+        out += ["", *_block(f"chat {n} ({kind})", scores)]
+    return "\n".join(out)
+
+
+# --- The owner's blind pairs -------------------------------------------------------------------------------------
+
+def _replies(lines: Sequence[Line]) -> dict[str, dict[str, list[tuple[str, str]]]]:
+    """Per chat, the replies that directly answer someone else, by who wrote them: (the message answered, the reply)."""
+    found: dict[str, dict[str, list[tuple[str, str]]]] = {}
+    previous: dict[str, list[Line]] = {}
+    for turn in turns(lines):
+        before = previous.get(turn[0].chat)
+        previous[turn[0].chat] = turn
+        if before is None or turn[0].who == "bot" or before[0].who == "bot":
+            continue
+        if before[0].who == turn[0].who and before[0].sender == turn[0].sender:
+            continue
+        asked = before[-1].text.strip()
+        said = "\n".join(line.text.strip() for line in turn if line.text.strip())
+        if asked and said:
+            found.setdefault(turn[0].chat, {}).setdefault(turn[0].who, []).append((asked, said))
+    return found
+
+
+def pick_pairs(lines: Sequence[Line], count: int, rng: random.Random) -> list[dict]:
+    """Up to `count` pairs, each a person's reply and Dom's reply from the same chat, the two in a random order."""
+    pairs = []
+    for found in _replies(lines).values():
+        human, dom = list(found.get("human", [])), list(found.get("dom", []))
+        rng.shuffle(human)
+        rng.shuffle(dom)
+        for person, bot in zip(human, dom):
+            sides = [("person", person), ("dom", bot)]
+            rng.shuffle(sides)
+            pairs.append({"sides": [{"who": who, "asked": asked, "said": said} for who, (asked, said) in sides]})
+    rng.shuffle(pairs)
+    return pairs[:count]
+
+
+_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which one is the person?</title>
+<style>
+body{{font:16px/1.45 system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;color:#1d1d1f;background:#fafafa}}
+h1{{font-size:1.4rem}} .pair{{background:#fff;border:1px solid #ddd;border-radius:12px;padding:1rem;margin:1rem 0}}
+.sides{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:1rem}}
+.asked{{color:#666;font-size:.9rem;white-space:pre-wrap;border-left:3px solid #ccc;padding-left:.5rem;margin-bottom:.5rem}}
+.said{{white-space:pre-wrap;margin-bottom:.75rem}} button{{font:inherit;padding:.4rem .9rem;border-radius:8px;border:1px solid #888;background:#fff;cursor:pointer}}
+button[aria-pressed=true]{{background:#1d1d1f;color:#fff}} #score{{font-weight:600}}
+</style></head><body>
+<h1>Which one is the person?</h1>
+<p>Each pair is two replies from the same chat: one a person wrote, one Dom wrote. Pick the person. Names and times are
+left out. This page stays on this machine; delete it when you are done.</p>
+<div id="pairs"></div>
+<p><button id="done" type="button">Show the score</button> <span id="score" role="status"></span></p>
+<script>
+const PAIRS = {data};
+const picks = new Array(PAIRS.length).fill(null);
+const root = document.getElementById("pairs");
+PAIRS.forEach((pair, i) => {{
+  const box = document.createElement("section"); box.className = "pair";
+  box.innerHTML = `<h2 style="font-size:1rem">Pair ${{i + 1}}</h2><div class="sides"></div>`;
+  pair.sides.forEach((side, j) => {{
+    const col = document.createElement("div");
+    const asked = document.createElement("div"); asked.className = "asked"; asked.textContent = side.asked;
+    const said = document.createElement("div"); said.className = "said"; said.textContent = side.said;
+    const pick = document.createElement("button"); pick.type = "button"; pick.textContent = "This is the person";
+    pick.setAttribute("aria-pressed", "false");
+    pick.addEventListener("click", () => {{
+      picks[i] = j;
+      box.querySelectorAll("button").forEach((b, k) => b.setAttribute("aria-pressed", String(k === j)));
+    }});
+    col.append(asked, said, pick); box.querySelector(".sides").append(col);
+  }});
+  root.append(box);
+}});
+document.getElementById("done").addEventListener("click", () => {{
+  const answered = picks.filter(p => p !== null).length;
+  const fooled = picks.filter((p, i) => p !== null && PAIRS[i].sides[p].who === "dom").length;
+  document.getElementById("score").textContent =
+    `Dom picked as the person in ${{fooled}} of ${{answered}} answered pairs (${{answered ? Math.round(100 * fooled / answered) : 0}}%).`;
+}});
+</script></body></html>
+"""
+
+
+def pairs_page(pairs: list[dict]) -> str:
+    data = json.dumps(pairs, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return _PAGE.format(data=data)
+
+
+def write_pairs(home: Path, out: Path, *, days: float = 14, count: int = 40, seed: int | None = None) -> int:
+    """Write the blind-pairs page to `out`, a file inside `home` readable by its owner only; returns how many pairs it
+    holds."""
+    home, out = Path(home).resolve(), Path(out).resolve()
+    if not out.is_relative_to(home):
+        raise ValueError(f"the page holds real messages, so it is written only inside the home ({home})")
+    if out.is_dir():
+        raise ValueError(f"{out} is a directory: give the page's file name")
+    conn = connect(home)
+    try:
+        lines = style_lines(conn, since=_since(days, datetime.now(timezone.utc)))
+    finally:
+        conn.close()
+    pairs = pick_pairs(lines, count, random.Random(seed))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)  # created 0600
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as page:
+            page.write(pairs_page(pairs))
+        os.chmod(temp, 0o600)
+        os.replace(temp, out)
+    finally:
+        temp.unlink(missing_ok=True)
+    return len(pairs)

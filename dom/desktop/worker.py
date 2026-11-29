@@ -1218,7 +1218,7 @@ class DesktopWorker:
                 except Exception:
                     log.warning("could not send focus-theft security alert to owner DM")
                 return "Blocked: focus left the password field while typing; cleared input and aborted."
-            # B2(a): Always submit — the model cannot leave the password sitting in the field.
+            # B2(a): Always submit: the model cannot leave the password sitting in the field.
             await vnc_type_text(client, "", clear=False, submit=True)
             exposed = False
             # B2(b): If a password field still holds a value after submit (e.g. failed login), clear it over VNC.

@@ -159,5 +159,5 @@ async def status_text(app: App) -> str:
     for event in await app.event_days.listing(now):
         if event["cancelled_at"] is None and event["day"] >= app.event_days.local_date(now).isoformat():
             lines.append(f"Event day {event['day']}: {event['title']} (limits up to {event['multiplier']:g}×)"
-                         + (" — on now" if event["active"] else ""))
+                         + (", on now" if event["active"] else ""))
     return "\n".join(lines)

@@ -415,7 +415,7 @@ class Booking:
         if counter_proposed:
             return (
                 f"Offer {offer_id} (counter-proposal), {minutes} minutes, open for {OFFER_HOURS} hours. "
-                "No times are free in the requested range — tell the friend that time doesn't work and counter-propose "
+                "No times are free in the requested range. Tell the friend that time doesn't work and counter-propose "
                 "exactly these alternative times and nothing else:\n"
                 + "\n".join(lines)
                 + f"\nWhen the friend picks one, call booking pick with offer {offer_id} and its number, then say you will check and get back "
@@ -749,7 +749,7 @@ async def offered(app: App, scope: Scope) -> list[Tool]:
         description=(
             "Set up a meeting between the owner and the person asking, within the times the owner is willing to meet. offer: "
             "find up to three free times of `minutes` (optionally after or before an ISO date); if the requested range has no "
-            "free slots, it automatically returns alternative times to counter-propose — say those times and only those. "
+            "free slots, it automatically returns alternative times to counter-propose; say those times and only those. "
             "pick: the friend chose one (offer id and slot number, plus their email only if they gave it, and context for what it is "
             "about); the owner is asked, so tell the friend you will check, never that it is booked. Never state, guess or hint at "
             "the owner's schedule or availability yourself: times come from this tool or not at all. If it says there are no times "

@@ -779,7 +779,7 @@ class SecretRequests:
         if not await app.store.complete_secret_request(row["id"], "submitted", now_iso):
             log.warning("secret request #%s was set but its row could not be marked submitted", row["id"])
         await self._settle_card(row.get("card_message_id"), "✅ Secret set")
-        # Dom learns ONLY that the secret is set — never its value.
+        # Dom learns ONLY that the secret is set, never its value.
         await app.store.record_owner_event(f"Owner provided secret '{label}' (status: set).")
         return {"ok": True, "id": row["public_id"], "label": label, "status": "set"}
 

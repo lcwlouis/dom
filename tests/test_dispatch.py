@@ -1563,3 +1563,96 @@ async def test_a_migrated_reply_under_a_status_is_rechecked_and_linked(setup_dis
     )
     await dispatch._handle_mid_reply_migration(old, new, waits)
     assert sent == ([(new, (7, 9))] if valid else [])
+
+
+async def test_a_reply_turn_carries_the_room_line_and_is_held_to_the_rooms_length(setup_dispatch):
+    """W1: the note describes how the room texts, and a long reply to a short message is put back once."""
+    long = json.dumps({"bubbles": [{"text": "so the thing about that is a very long story about the market " * 3}]})
+    app, _, _ = await online_with(
+        setup_dispatch, long, json.dumps({"bubbles": [{"text": "all good"}]}), chat_id=FRIEND,
+    )
+    await deliver(app, 42, chat_id=FRIEND, sender=FRIEND, text="hey")
+    requests = turn_requests(app)
+    note = requests[0]["messages"][-1]["content"]
+    assert "this room: short messages (about 30 characters)" in note  # too few messages: the measured baseline
+    put_back = [r for r in app.script.requests if "yours is" in r["messages"][-1]["content"]]
+    assert len(requests) == 1 and len(put_back) == 1  # one put-back, tools withheld
+    assert [c[2] for c in app.bot.of("send", FRIEND)] == ["all good"]
+
+
+async def test_a_burst_is_answered_as_one_for_the_style_gates(setup_dispatch):
+    """S2: the length and bubble checks read every unread message the turn answers, not only the newest."""
+    reply = json.dumps({"bubbles": [{"text": "trip was great, " * 3}, {"text": "food: amazing"}, {"text": "hotel: fine"}]})
+    app, _, _ = await online_with(setup_dispatch, reply, chat_id=FRIEND)
+    for msg_id, text in ((41, "how was the trip"), (42, "and the food?"), (43, "and the hotel?")):
+        await handle_message(app, tg(msg_id=msg_id, chat_id=FRIEND, sender=FRIEND, text=text))
+    await drain_dispatch(app.dispatch)
+    assert len(app.script.requests) == 1  # twice the burst, not twice "and the hotel?": no put-back
+    assert len(app.bot.of("send", FRIEND)) == 3  # two questions asked: more than two bubbles may go
+
+
+async def test_unread_human_texts_are_what_a_turn_answers(setup_dispatch):
+    app, _, _ = await setup_dispatch(chat_id=GROUP)
+    for msg_id, text, sender in ((1, "first", FRIEND), (2, "a bot line", 999), (3, "second", FRIEND), (4, "later", FRIEND)):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), msg_id=msg_id, text=text, role="user", sender_user_id=sender, is_bot=sender == 999,
+            visibility_scope=f"chat:{GROUP}", created_at="2026-11-20T10:00:00+00:00",
+        ))
+    await app.store.mark_chat_read(GROUP, 1)
+    assert await app.store.unread_human_texts(GROUP, 3, None) == ["second"]
+
+
+async def test_a_catch_up_turn_answers_the_newest_burst_not_the_backlog(setup_dispatch):
+    """Re-check S-2: after Dom was away, the backlog from everyone is not what the style gates measure against."""
+    app, _, _ = await setup_dispatch(chat_id=GROUP)
+    rows = (
+        (1, "what did everyone think of the long thing we talked about yesterday?", 4242, "09:00"),
+        (2, "and who is coming on saturday?", FRIEND, "10:00"),
+        (3, "hey", FRIEND, "10:30"),
+        (4, "you up", FRIEND, "10:33"),
+    )
+    for msg_id, text, sender, at in rows:
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), msg_id=msg_id, text=text, role="user", sender_user_id=sender,
+            visibility_scope=f"chat:{GROUP}", created_at=f"2026-11-20T{at}:00+00:00",
+        ))
+    assert await app.store.unread_human_texts(GROUP, 4, None) == ["hey", "you up"]  # 30 min gap ends the burst
+    assert await app.store.unread_human_texts(GROUP, 2, None) == ["and who is coming on saturday?"]  # another sender
+
+
+async def test_the_owner_asking_what_the_note_answers_is_not_length_put_back(setup_dispatch, monkeypatch):
+    """S2: an answer built from the turn note's own facts (the agenda here) to the owner's question may run long."""
+    agenda = json.dumps({"bubbles": [{"text": "you've got the dentist at 9, lunch with the team at 1 and gym at 6 " * 2}]})
+    app, _, _ = await online_with(setup_dispatch, agenda, chat_id=OWNER)
+
+    async def turn_note(scope, chat_id):
+        return "agenda today: 09:00 dentist, 13:00 team lunch, 18:00 gym"
+
+    monkeypatch.setattr(app.google, "turn_note", turn_note)
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="what's on today?")
+    assert len(app.script.requests) == 1
+    monkeypatch.setattr(app.google, "turn_note", lambda scope, chat_id: asyncio.sleep(0, ""))
+    app.script.contents[:] = [agenda, json.dumps({"bubbles": [{"text": "busy day"}]})]
+    await deliver(app, 6, chat_id=OWNER, sender=OWNER, text="what's on today?")
+    assert len(app.script.requests) == 3  # nothing in the note to answer from: put back once
+
+
+async def test_all_chats_are_read_for_the_room_only_when_this_chat_has_too_few(setup_dispatch, monkeypatch):
+    """N3."""
+    app, _, _ = await setup_dispatch(chat_id=GROUP)
+    for n in range(20):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), msg_id=n + 1, text=f"message {n}", role="user", sender_user_id=FRIEND,
+            visibility_scope=f"chat:{GROUP}", created_at=f"2026-11-20T10:{n:02d}:00+00:00",
+        ))
+    reads = []
+    room_lines = app.store.room_lines
+
+    async def counted(chat_id, *, private, limit=400):
+        reads.append(chat_id)
+        return await room_lines(chat_id, private=private, limit=limit)
+
+    monkeypatch.setattr(app.store, "room_lines", counted)
+    assert (await app.store.room_style(GROUP, private=False)).measured == 20 and reads == [GROUP]
+    reads.clear()
+    assert (await app.store.room_style(FRIEND, private=False)).measured == 20 and reads == [FRIEND, None]
