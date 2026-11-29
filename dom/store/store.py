@@ -2351,10 +2351,11 @@ class Store:
 
     async def recent_dom_bubbles(self, limit: int = 100, *, private: bool) -> tuple[str, ...]:
         """Dom's newest `limit` bubbles across chats, newest first, for the repeat gate. Their text never reaches a
-        prompt; `private` False leaves out the owner's private scopes all the same."""
+        prompt; `private` False leaves out the owner's private scopes all the same, and a reply composed under an
+        activity status (PAC §6.5: it stays in the chat that heard it) is never read here."""
         hide = "" if private else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         return await self._run(lambda: tuple(row[0] for row in self._conn.execute(
-            "SELECT text FROM messages WHERE role = 'assistant' AND is_deleted = 0 AND pac_seen < 2 AND text != '' "
+            "SELECT text FROM messages WHERE role = 'assistant' AND is_deleted = 0 AND pac_seen = 0 AND text != '' "
             f"AND NOT (media_json IS NOT NULL AND text LIKE '[%'){hide} ORDER BY id DESC LIMIT ?", (limit,),
         )))
 

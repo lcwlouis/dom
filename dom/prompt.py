@@ -175,8 +175,7 @@ class PromptSnapshot:
         since = self.stale_since.astimezone(tz)
         return (
             f'<notes_changed since="{since:%H:%M}">\n'
-            "Changed since the notes above were loaded: new lines are not in them yet, and removed lines are still in "
-            "them though the notes no longer hold them (they may have moved, been merged or been archived).\n"
+            "Saved since the notes above were loaded, and not in them yet.\n"
             f"{_changes_text(self.changed)}\n</notes_changed>"
         )
 
@@ -203,20 +202,7 @@ def _changes_text(changed: dict[str, NoteChange]) -> str:
             continue
         out.append(f"{rel}:")
         out.extend(f"  new: {escape(line)}" for line in change.added)
-        out.extend(f"  removed from the notes: {escape(line)}" for line in change.removed)
     return "\n".join(out)
-
-
-def _not_moved(changes: dict[str, NoteChange]) -> dict[str, NoteChange]:
-    """`changes` without removed lines that another file gained in the same snapshot: a line the memory doctor or the
-    import organizer moved is still true."""
-    gained = {line for change in changes.values() for line in change.added}
-    kept = {}
-    for rel, change in changes.items():
-        change = NoteChange(change.added, tuple(line for line in change.removed if line not in gained), change.joined)
-        if change.added or change.removed:
-            kept[rel] = change
-    return kept
 
 
 class PromptCache:
@@ -294,15 +280,18 @@ class PromptCache:
                 rel: NoteChange(tuple(_lines(text)), (), joined=True) for rel, text in live_notes.items()
                 if rel not in held.files and _lines(text)
             })
-        changes = _not_moved(changes)
         memory_change = changes.pop("memory/MEMORY.md", None)
         edited = {rel: change for rel, change in changes.items() if not change.joined}
         joined = {rel: change for rel, change in changes.items() if change.joined}
-        # Too much to say in a turn note: load the new text into the prompt now, as a trim would. The chat's notes and
-        # MEMORY.md (in every chat's prefix) each reload only for their own changes.
-        if len(_changes_text(edited)) > CHANGED_LINES_LIMIT or len(_changes_text(joined)) > JOINED_LINES_LIMIT:
+        # The prompt reloads (as a trim would) when the turn note can't carry the change: a line gone from what this
+        # chat may see (deleted, moved, or retagged to a narrower audience, which must take effect now, never be held
+        # or quoted back), or more than the block's room. The chat's notes and MEMORY.md (in every chat's prefix)
+        # each reload only for their own changes; added lines alone go in the block.
+        if (any(change.removed for change in edited.values()) or len(_changes_text(edited)) > CHANGED_LINES_LIMIT
+                or len(_changes_text(joined)) > JOINED_LINES_LIMIT):
             held, edited, joined = None, {}, {}
-        if memory_change is not None and len(_changes_text({"memory/MEMORY.md": memory_change})) > CHANGED_LINES_LIMIT:
+        if memory_change is not None and (memory_change.removed or len(
+                _changes_text({"memory/MEMORY.md": memory_change})) > CHANGED_LINES_LIMIT):
             self._memory = memory = _MemorySnap(live_memory, now)
             memory_change = None
         changed = {**({"memory/MEMORY.md": memory_change} if memory_change else {}), **edited, **joined}

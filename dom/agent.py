@@ -356,7 +356,9 @@ async def run_turn(
         try:
             fixed = _final(await complete(nudge, WithheldTools(schemas)))
         except (ModelCallSkipped, ChatBudgetExhausted):
-            raise  # a spend or chat cap stops the turn, as it does in every other round
+            # the first answer is whole and already paid for: a cap reached by the optional rewording sends it as is
+            log.info("style nudge stopped by a spend cap in chat %s; the first answer goes out", ctx.chat_id)
+            fixed = None
         except Exception as exc:  # a long reply is a lesser fault than losing it
             log.warning("style nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
             fixed = None

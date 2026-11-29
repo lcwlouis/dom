@@ -160,3 +160,14 @@ async def test_the_pairs_page_is_a_private_file_and_no_temp_file_is_left(tmp_pat
     with pytest.raises(OSError):
         eval_tone.write_pairs(tmp_path, folder / "again.html", count=3)
     assert sorted(p.name for p in folder.iterdir()) == ["pairs.html"]
+
+
+async def test_the_repeat_gate_never_reads_a_reply_composed_under_an_activity_status(tmp_path):
+    """Gate (Sol): PAC §6.5 keeps such a reply in the chat that heard it."""
+    store = Store(tmp_path, owner_id=OWNER)
+    try:
+        await fill(store)
+        store._conn.execute("UPDATE messages SET pac_seen = 1 WHERE text = 'hidden reply — 19 lol'")
+        assert "hidden reply — 19 lol" not in await store.recent_dom_bubbles(100, private=True)
+    finally:
+        store.close()

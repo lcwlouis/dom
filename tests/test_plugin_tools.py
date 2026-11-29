@@ -31,7 +31,9 @@ async def draft(app, *, manifest=MANIFEST, source="print('<tag>')\n"):
     result = await DRAFT_PLUGIN_TOOL.handler({
         "name": "convert", "description": "Convert units", "files": {"main.py": source}, "manifest_toml": manifest,
     }, ctx(app))
-    return json.loads(result)["id"]
+    handle = json.loads(result)["id"]
+    assert isinstance(handle, str) and handle.startswith("p") and len(handle) == 16  # the model sees a public id
+    return await app.store.resolve("p", handle)
 
 
 async def status(app):

@@ -30,8 +30,8 @@ makan (eat) · tapao (takeaway) · atas (posh) · cheem (deep, hard to follow) �
 - Money: GST (the rate has changed over the years, so leave the number out); CPF
   contributions; the year-end bonus or 13th month (AWS, not compulsory); PayNow
   transfers by phone number.
-- School and work: PSLE, secondary school exams (the SEC, formerly O and N levels), JC or polytechnic or ITE, A levels; first job.
-- National Service for male citizens and second-generation PRs: NSF, then NSman, with IPPT (a fitness test)
+- School and work: PSLE, secondary school exams (O and N levels; the SEC from 2027), JC or polytechnic or ITE, A levels; first job.
+- National Service for male citizens and many male PRs: NSF, then NSman, with IPPT (a fitness test)
   and in-camp training.
 - Weather: hot and humid all year, short afternoon thunderstorms are common, haze
   some years, mostly August to October.

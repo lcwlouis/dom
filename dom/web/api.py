@@ -116,7 +116,7 @@ async def home(app: App) -> dict:
                 if (at := pick["since"].astimezone(tz)) and not (vibe.mode == "auto" and pick["since"] == vibe.since)
             ],
             "notice": (
-                "Your Classic preset lists no moods, so Dom only picks it when nothing else suits. "
+                "Your Classic preset lists no moods, so Dom picks it when nothing else suits and now and then at random. "
                 "One tap adds a moods line (calm, content, relaxed, thoughtful) and leaves the rest of the file as it is."
             ) if vibe.mode == "auto" and traits.classic_without_moods(app.home) else "",
         },
