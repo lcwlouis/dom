@@ -20,8 +20,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom import memory_export, memory_import
-from dom.home import MAX_SOUL_EDIT, WORLD, content_version
+from dom import guard, memory_export, memory_import
+from dom.home import LOCAL, MAX_SOUL_EDIT, WORLD, content_version
 from dom.proposals import APPROVE_ALL_MAX, soul_edit_lines
 from dom.telegram import owner
 from dom.web.model_settings import _input
@@ -234,6 +234,11 @@ async def save_file(request: Request) -> dict:
     if listed["readonly"]:  # the journal archive and the former files are the record: read, never rewritten here
         raise HTTPException(403, f"{listed['label']} is read-only.")
     content = update.content.replace("\r\n", "\n").replace("\r", "\n")
+    if update.file == LOCAL:  # read in every chat, groups included: private notes and credentials must not get in
+        try:
+            await asyncio.to_thread(guard.check_local_private_text, app.config, app.home, [content])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
     home = app.home.scoped(allow_private=update.file.startswith("private/"))
     try:
         result = home.save_memory(update.file, content, update.version, today=_today(app))

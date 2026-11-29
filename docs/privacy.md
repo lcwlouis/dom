@@ -90,6 +90,8 @@ v0.8.4 code backs them up with source tags (see `docs/memory-format.md`):
 - a group's memory pass is shown only the lines it may use and cannot replace, remove or pin a line tagged to another
   chat;
 - `MEMORY.md` is read by every chat and refuses chat-tagged lines;
+- The local pack (`memory/LOCAL.md`, see `docs/memory-format.md`) is public text read in every chat's prompt, so a save
+  from the dashboard is refused when it holds an instance credential or a line of the owner's private notes;
 - Dom's life sheet (`memory/WORLD.md`, see `docs/memory-format.md`) and the place notes it links are read through the
   same filter, in code, for every chat: a line tagged to another chat never reaches a group's or friend's prompt, and the
   owner's DM reads all of it. The variety hints are built only from Dom's own recent messages in the chat being

@@ -11,7 +11,7 @@ from xml.sax.saxutils import escape, quoteattr
 from dom.actions import REACTIONS
 from dom.anthropic_api import CACHE_PLAN_KEY
 from dom import notes as note_lines
-from dom.home import Home, PrivateAccessError
+from dom.home import LOCAL, Home, PrivateAccessError
 from dom.journal_archive import recent_life
 from dom.models import Scope
 from dom.skills import prompt_block
@@ -256,6 +256,8 @@ def prefix_blocks(
         ("MEMORY.md", memory),
         ("HABITS.md", _file(home, "memory/HABITS.md")),
     ]
+    if local := _read_note(home, LOCAL).strip():  # a home with no local pack carries no empty block
+        blocks.append(("LOCAL.md", _format_file(LOCAL, local)))
     if skills := prompt_block(home):  # changes only when the owner approves a skill, like memory
         blocks.append(("Skills", skills))
     if capabilities:
