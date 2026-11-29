@@ -48,6 +48,10 @@ checked by the leak guard and a second pinned check before it goes out. If eithe
 it back, Jev is down or too slow), the reply is held, never sent unchecked. Media made after the reply is checked
 again just before it is sent, and dropped if what that chat may know changed meanwhile (a Pause, Undo or Too much).
 
+A message Dom drafts for another chat (a relay, or your own `/relay`) is never composed from a status and is never
+linked to one. Its leak score treats the lines withdrawn in the chat it goes to as private, as for a reply, so a
+relay restating a line you took back there gets an approval card instead of sending itself.
+
 ## The Carried history
 
 **Memory → Carried history** keeps, for you alone, every status any chat heard: which chat heard which sentence, from
@@ -61,7 +65,9 @@ What happens to Dom's replies from then:
   knowledge or his reflections.
 - **A status you withdrew** (Undo of a shown line, Too much, Say less, That's wrong, Clear, Pause, turning the chat
   off, or Withdraw later from the history): Dom's replies from then are hidden everywhere, that chat's search
-  included. That is final: deleting the record or undoing the withdrawal never brings them back.
+  included. That is final: deleting the record or undoing the withdrawal never brings them back. Unapproving a
+  turned-on chat, Dom leaving it, blocking it or returning it to pending turns it off the same way: what it heard is
+  withdrawn, and the history says so.
 
 ## Health
 

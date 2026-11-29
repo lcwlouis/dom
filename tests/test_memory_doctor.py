@@ -1,6 +1,7 @@
 """The memory doctor (dom/memory_doctor.py): fixes filed as memory-edit proposals, never written; contradictions asked
 of the owner in the DM; incremental, capped and outage-safe Jev use; and the audit's false positives kept quiet."""
 
+import asyncio
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -13,7 +14,7 @@ from dom.memory_doctor import SOURCE, STATE_KEY, MemoryDoctor, parse_lines
 from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL, NoteUnreadable, resolve_note_path
 from dom.models import StoredMessage
 from dom.telegram.handlers import handle_callback
-from dom.usage import ModelCallSkipped
+from dom.usage import ModelCallSkipped, check_model_allowed
 from test_memory_edit import _ctx
 from test_owner_controls import callback
 from test_traits import put
@@ -161,6 +162,47 @@ async def test_it_runs_only_in_downtime_and_after_the_organizer(make_app):
     assert len(await doctor_rows(app)) == 1
     await app.memory_doctor.tick()  # not again before RUN_EVERY
     assert json.loads(await app.store.kv_get(STATE_KEY))["last_run"] == NOW.isoformat()
+
+
+async def test_a_failed_run_reaches_dom_once_shows_on_the_health_line_and_tries_again(make_app, monkeypatch):
+    from test_owner_events import events
+
+    app = doctor_app(make_app)
+    await downtime(app)
+    put(app.home, "private/USER.md", "- - Walks the dog\n")
+    calls = 0
+
+    def broken():
+        nonlocal calls
+        calls += 1
+        raise OSError("the notes folder is\nnot readable")
+
+    monkeypatch.setattr(app.memory_doctor, "_read", broken)
+    await app.memory_doctor.tick()
+    failures = [row["text"] for row in await events(app) if "memory check" in row["text"]]
+    assert failures == ["The memory check failed: the notes folder is not readable; it will try again."]
+    summary = await app.memory_doctor.summary()
+    assert summary["failed_at"] == NOW.isoformat() and summary["failure"] == "the notes folder is not readable"
+    assert summary["last_run"] is None
+
+    await app.memory_doctor.tick()  # not again before RETRY_AFTER
+    assert calls == 1
+    app.dispatch.now.at = NOW + memory_doctor.RETRY_AFTER
+    await downtime(app)
+    app.memory_doctor.run_now()  # Run now fails the same way: no second event
+    await app.memory_doctor.tick()
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert calls >= 2
+    assert len([row for row in await events(app) if "memory check" in row["text"]]) == 1
+
+    monkeypatch.undo()
+    app.dispatch.now.at = NOW + 3 * memory_doctor.RETRY_AFTER
+    await downtime(app)
+    await app.memory_doctor.tick()
+    summary = await app.memory_doctor.summary()
+    assert summary["failed_at"] is None and summary["failure"] is None and summary["last_run"]
+    assert len(await doctor_rows(app)) == 1
 
 
 async def test_journals_former_files_and_world_are_never_read(make_app):
@@ -457,6 +499,28 @@ async def test_held_by_the_spend_rules_nothing_is_paid_and_it_tries_later(make_a
     await app.memory_doctor.run()
     assert json.loads(await app.store.kv_get(STATE_KEY))["status"] == "held"
     assert await app.store._run(lambda: app.store._conn.execute("SELECT COUNT(*) FROM doctor_verdicts").fetchone()[0]) == 0
+
+
+class CheckedJev(DoctorJev):
+    """DoctorJev under the spend rules, as the real client is: each decision checks them before it is paid for."""
+
+    async def decide(self, state, questions):
+        await check_model_allowed()
+        return await super().decide(state, questions)
+
+
+@pytest.mark.parametrize("limit", [{"monthly_spend_cap_usd": 0.01}, {"area_spend_caps_usd": {"memory": 0.01}}])
+async def test_a_monthly_or_memory_limit_holds_the_doctor_back_despite_the_owner_dm_exemption(make_app, limit):
+    jev = CheckedJev(lines={"can read photos": "capability"})
+    app = doctor_app(make_app, jev)
+    assert not app.config.cap_owner_dm  # the owner DM's daily exemption is no pass for background work
+    app.config = app.config.model_copy(update=limit)
+    await app.dispatch.usage.record("memory", "mock", "example.org", {"cost": 1.0})
+    put(app.home, "private/USER.md", "## About Dom\n- can read photos\n")
+    await app.memory_doctor.run()
+    assert jev.calls == []
+    assert json.loads(await app.store.kv_get(STATE_KEY))["status"] == "held"  # it tries again later
+    assert await doctor_rows(app) == []
 
 
 async def test_the_days_fixes_are_capped(make_app):

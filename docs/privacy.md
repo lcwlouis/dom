@@ -494,8 +494,10 @@ beyond the models listed above.
     down (or is found more than 30 s late), or whose preview may not have
     reached you, becomes a normal approval card instead. It is sent once, and a
     Cancel that comes too late says it was already sent. At most three can wait
-    at once. Drafts started anywhere else (a noticing follow-up, a group's or a
-    friend's turn, an opener or plan) always get a card.
+    at once. A draft Dom starts in your DM outside a reply to you (a noticing
+    follow-up, an opener or a plan) always gets a card. Groups and friends'
+    DMs can't draft one at all: the tool isn't offered there, and code refuses
+    it.
   - **Your own `/relay <chat> <text>`** (groups only) in the owner DM: your typed text,
     verbatim, to the approved group whose title matches exactly (an ambiguous
     match gets a reply listing the candidates, and `/relay "Title" text` picks
@@ -510,6 +512,8 @@ beyond the models listed above.
   leak check was unavailable. A score that is
   high or missing (Jev down, or the spend cap skipped it) gives a draft its
   usual card and makes `/relay` refuse; Dom never sends on a missing score. The
+  score's private terms include the activity lines withdrawn in the chat it
+  goes to (see below), so a draft restating one scores as a leak. The
   history words an undo send as "Sent with undo" (source `message_chat_undo`), "Cancelled"
   or, when it fell back to a card, "Became a card, then approved" or "rejected"
   (source `message_chat_undo_card`), never as approved by you, and one still
@@ -525,7 +529,11 @@ beyond the models listed above.
   owner-only: code refuses it outside your DM and withholds it from subscription
   agents. Replies Dom sent under a status stay out of other chats, your DM's
   search, the knowledge index and reflection; a withdrawn status hides them
-  everywhere. See [Activity sharing](activity-sharing.md).
+  everywhere. Unapproving, leaving, blocking or returning a turned-on chat to
+  pending withdraws what it heard, as turning it off does. A message Dom drafts
+  for another chat, or your `/relay`, is never composed from a status and never
+  linked to one, but a line withdrawn in its target chat is a private term for
+  its leak score, as for a reply. See [Activity sharing](activity-sharing.md).
 - **"Elsewhere" notes.** After a conversation in a group or friend DM, Dom can
   keep a one-line, facts-only note of it. These notes go into the owner DM's
   prompt only, and so to the chat model when the owner DM is answered. Other chats learn only that Dom "was just in another conversation",

@@ -175,7 +175,8 @@ their own wording, which never changes, so they stay skipped.
 
 The organizer works through the approved facts in batches of 20 during Dom's downtime, one model call per batch (plus
 at most one condense call, below) and at most two Jev decisions (below), each under the spend rules and recorded as
-memory usage. It sees only your own notes: `USER.md` and `NOTES.md` in full and the project, goal and place notes with
+memory usage. They are background work, so they stop at the monthly spend cap and at the memory area's monthly limit
+even though they run for your DM, where the daily cap doesn't apply unless `cap_owner_dm` is on. It sees only your own notes: `USER.md` and `NOTES.md` in full and the project, goal and place notes with
 their lines, all of them while they fit in 6,000 characters; past that, the notes the batch's facts name (by the
 note's name, or a line sharing words with a fact) come first, and the rest are listed by name only. Each note comes
 with its limit and the characters left, and one with less than about a line left (80 characters) is marked full. It
@@ -413,6 +414,12 @@ is recorded once in `doctor_findings` by its kind and its exact line, so a fix y
 finding is settled when you decide its fix (or answer its question), and its note text is blanked 30 days later.
 Its fixes waiting for you don't count toward the 10 memory edits Dom may have waiting from his own chat turns, so an
 answer in words still gets its card. **Run now** on the Memory page's health line starts a run at once.
+
+**Spend and failures.** The doctor is background work: like the organizer and its Jev judge, it stops at the monthly
+spend cap and at the memory area's monthly limit even in your DM, where the daily cap doesn't apply unless
+`cap_owner_dm` is on. A run that fails tells Dom in your DM ("The memory check failed: <reason>; it will try again"),
+once until a run succeeds again, shows on the health line as the last attempt failing, with its time, and is tried
+again at a downtime at least 30 minutes later.
 
 ## Former files
 

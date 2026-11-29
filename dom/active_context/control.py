@@ -297,15 +297,20 @@ def _chat_off_rows(conn: sqlite3.Connection, chat_id: int, now: datetime) -> Non
     conn.execute("DELETE FROM pac_evidence WHERE chat_id = ?", (chat_id,))
 
 
-def chat_off(conn: sqlite3.Connection, chat_id: int, via: str, now: datetime, env: dict) -> Result:
-    """Turning a chat off withdraws what it hears (owner decision Q1: fails closed)."""
+def chat_off(conn: sqlite3.Connection, chat_id: int, via: str, now: datetime, env: dict | None) -> Result:
+    """Turning a chat off withdraws what it hears (owner decision Q1: fails closed). `env` None is the store taking
+    the chat out of the approved chats in this transaction (`via` "unapproved"): only this chat is recomputed, and its
+    view empties whatever the mode, since it is no longer approved."""
     row = conn.execute("SELECT pac_on FROM chats WHERE chat_id = ?", (str(chat_id),)).fetchone()
     if row is None or not row["pac_on"]:
         return Result(False, "Already off")
     event_id = db.event(conn, "chat_off", now, stage=via, target=f"chat|{chat_id}|off")
     _chat_off_rows(conn, chat_id, now)
     ctx = db.Ctx(now, withdraw=("chat_off", via), event_id=event_id)
-    _recompute(conn, ctx, env)
+    if env is None:
+        db.recompute(conn, ctx, mode="on", owner_id=None, chats=[int(chat_id)])
+    else:
+        _recompute(conn, ctx, env)
     return Result(True, "Turned off", events=[event_id], ctx=ctx)
 
 

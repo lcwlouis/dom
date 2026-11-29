@@ -27,7 +27,8 @@ HOW_WORDS = {
     "undo": "Undo", "too_much": "Too much", "less": "Say less", "wrong": "That's wrong", "clear": "Clear",
     "pause": "Pause", "chat_off": "turning the chat off", "withdraw": "Withdraw",
 }
-VIA_WORDS = {"note": "from the note", "words": "in your words", "dashboard": "from here", "asked": "you confirmed Dom's question"}
+VIA_WORDS = {"note": "from the note", "words": "in your words", "dashboard": "from here", "asked": "you confirmed Dom's question",
+             "unapproved": "when it left your approved chats"}
 
 
 def statuses(

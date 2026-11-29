@@ -948,7 +948,7 @@ class MemoryImport:
             judged.update(questions)  # nobody to ask: they stay the owner's, as in v0.9.0
         elif pairs:
             step = fact_judge.MAX_QUESTIONS
-            allowed = partial(app.dispatch.turn_allowed, app.owner_id, "owner_dm")
+            allowed = partial(app.dispatch.background_allowed, app.owner_id)
             for start in range(0, len(pairs), step):
                 try:
                     with model_request("memory", app.owner_id, allowed):
@@ -1131,7 +1131,7 @@ class MemoryImport:
         app = self.app
         client = self._model_client()
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-        with model_request("memory", app.owner_id, partial(app.dispatch.turn_allowed, app.owner_id, "owner_dm")):
+        with model_request("memory", app.owner_id, partial(app.dispatch.background_allowed, app.owner_id)):
             await check_model_allowed()
             reply = await client.complete(messages, [], once=True)
         plan = json.loads(unfence(str(reply.get("content") or "")))
@@ -1155,7 +1155,7 @@ class MemoryImport:
         app = self.app
         pairs = [(_clean_bullet(facts.facts[i]) or facts.facts[i], said) for i, said in questions]
         try:
-            with model_request("memory", app.owner_id, partial(app.dispatch.turn_allowed, app.owner_id, "owner_dm")):
+            with model_request("memory", app.owner_id, partial(app.dispatch.background_allowed, app.owner_id)):
                 verdicts = await fact_judge.confirm(jev, pairs)
         except ModelCallSkipped:
             facts.held_back.update(i for i, _ in questions)

@@ -3680,6 +3680,23 @@ for (const scheme of ["dark", "light"] as const) {
         expect(problems).toEqual([]);
       });
 
+      test(`memory: a failed check shows on the health line with its time and reason (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        await page.clock.setFixedTime(PREVIEW_NOW);
+        const index = await (await page.request.get("/api/memory")).json();
+        const failed_at = new Date(PREVIEW_NOW.getTime() - 40 * 60_000).toISOString();
+        const doctor = { ...index.doctor, failed_at, failure: "the notes folder is not readable" };
+        await page.route("**/api/memory", (route) => route.fulfill({ json: { ...index, doctor } }));
+        await page.goto("/app/memory");
+        const health = page.getByRole("region", { name: "Memory health" });
+        await expect(health).toContainText("Last attempt failed 40 min. ago: the notes folder is not readable. He tries again at his next downtime.");
+        await expect(health.locator(`time[datetime="${failed_at}"]`)).toBeVisible();
+        expect(await health.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+        await page.evaluate(() => document.fonts.ready);
+        await expect(health).toHaveScreenshot(`memory-health-failed-${device}-${scheme}.png`);
+        expect(problems).toEqual([]);
+      });
+
       test(`memory: facts Dom thinks are already in your notes wait for It's there or Add it (${device} ${scheme})`, async ({ page }) => {
         const problems = await watch(page);
         const index = await (await page.request.get("/api/memory")).json();

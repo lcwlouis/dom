@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CircleX from "@lucide/svelte/icons/circle-x";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Stethoscope from "@lucide/svelte/icons/stethoscope";
   import type { MemoryHealth } from "$lib/api";
@@ -8,7 +9,8 @@
   import { cn } from "$lib/utils";
 
   // The Memory page's health line (dom/memory_doctor.py): when Dom last checked his notes, what that left for the
-  // owner (fixes in Waiting for you above, questions in the DM), the notes almost full, and Run now.
+  // owner (fixes in Waiting for you above, questions in the DM), a last attempt that failed, the notes almost full,
+  // and Run now.
   let {
     health,
     busy = false,
@@ -63,6 +65,15 @@
         <span class="text-foreground">Checked <time datetime={health.last_run}>{ago(health.last_run)}</time></span>{#each left as part (part)}{" · "}{part}{/each}
       {/if}
     </p>
+    {#if health.enabled && !health.running && health.failed_at}
+      <p class="flex items-start gap-1.5">
+        <CircleX class="mt-0.5 size-4 shrink-0 text-status-failed" aria-hidden="true" />
+        <span>
+          <span class="text-foreground">Last attempt failed <time datetime={health.failed_at}>{ago(health.failed_at)}</time></span><!--
+          --><span class="text-muted-foreground">{#if health.failure}: <span class="break-words">{health.failure}</span>{/if}. He tries again at his next downtime.</span>
+        </span>
+      </p>
+    {/if}
     {#if health.full.length}
       <p>
         Almost full:
