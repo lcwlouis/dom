@@ -167,8 +167,10 @@ async def desk_cancel(request: Request) -> dict:
     update = await _input(request, Cancel)
     if app.desktop_worker is None or app.owner_id is None:
         raise HTTPException(409, "The desktop is off.")
-    cancelled = await app.desktop_worker.cancel(app.owner_id, await ref_key(app, "d", update.id))
-    message = f"Cancelled desktop task #{update.id}." if cancelled else f"Desktop task #{update.id} had already finished."
+    key = await ref_key(app, "d", update.id)
+    cancelled = await app.desktop_worker.cancel(app.owner_id, key)
+    ref = await app.store.public_id("d", key)  # a number from an old tab never comes back as one
+    message = f"Cancelled desktop task #{ref}." if cancelled else f"Desktop task #{ref} had already finished."
     return {"ok": cancelled, "message": message, **await _desk(app, _lane(app, ""))}
 
 
@@ -221,8 +223,10 @@ async def own_file(request: Request, ref: PublicRef, name: str):
 async def cancel_own(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Cancel)
-    cancelled = await app.self_work.cancel(await ref_key(app, "s", update.id))
-    message = f"Cancelled task #{update.id}." if cancelled else f"Task #{update.id} had already finished."
+    key = await ref_key(app, "s", update.id)
+    cancelled = await app.self_work.cancel(key)
+    ref = await app.store.public_id("s", key)
+    message = f"Cancelled task #{ref}." if cancelled else f"Task #{ref} had already finished."
     return {"ok": cancelled, "message": message, **await _own(app)}
 
 
@@ -275,8 +279,10 @@ async def read_reminders(request: Request, id: PublicRef | None = None) -> dict:
 async def cancel_reminder(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Cancel)
-    changed = await app.dispatch.reminders.cancel(await ref_key(app, "r", update.id))
-    message = f"Cancelled reminder #{update.id}." if changed else f"Reminder #{update.id} is no longer active."
+    key = await ref_key(app, "r", update.id)
+    changed = await app.dispatch.reminders.cancel(key)
+    ref = await app.store.public_id("r", key)
+    message = f"Cancelled reminder #{ref}." if changed else f"Reminder #{ref} is no longer active."
     return {"ok": bool(changed), "message": message, **await _reminder_rows(app)}
 
 

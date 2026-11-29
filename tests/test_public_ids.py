@@ -13,7 +13,7 @@ import pytest
 from dom import public_id
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database
 from test_owner_events import press
-from tghelpers import OWNER
+from tghelpers import OWNER, ref, update_happened
 
 TABLES = public_id.KINDS  # letter -> table
 FORMAT = re.compile(r"^[pdsrgnk][0-9a-f]{15}$")
@@ -144,7 +144,7 @@ async def test_resolve_honours_a_legacy_integer_only_up_to_the_cutover(make_app)
     assert await store.resolve("r", "r" + "0" * 15) is None  # well-formed, names nothing
     assert await store.resolve("r", "nonsense") is None
     assert await store.public_ids("r", [old[0], new[0], 999]) == {old[0]: old_ref, new[0]: new_ref}
-    assert await store.public_id("r", 999) == "999"  # a row that is gone: the caller still has something to print
+    assert await store.public_id("r", 999) == public_id.GONE  # a row that is gone: never its integer
 
 
 # ---- every builder ------------------------------------------------------------------------------------------------
@@ -303,8 +303,8 @@ def test_a_folder_named_by_the_old_integer_still_serves_its_files_and_the_new_on
     legacy.mkdir(parents=True)
     (legacy / "a.png").write_bytes(b"old")
     assert selfwork.read_task_file(tmp_path, "s0123456789abcde", "a.png", 7) == b"old"
-    with pytest.raises(FileNotFoundError):  # no legacy id for a row made after the update: the stale folder is not read
-        selfwork.read_task_file(tmp_path, "s0123456789abcde", "a.png", None)
+    with pytest.raises(FileNotFoundError):  # another row's integer folder is not this row's
+        selfwork.read_task_file(tmp_path, "s0123456789abcde", "a.png", 8)
     fresh = tmp_path / selfwork.FILES_DIR / "s0123456789abcde"
     fresh.mkdir()
     (fresh / "a.png").write_bytes(b"new")
@@ -326,6 +326,8 @@ async def a_noticing(app, title="Compare grinders"):
 async def test_a_noticing_card_button_answers_in_both_forms(make_app, form):
     app = make_app()
     item = await a_noticing(app)
+    if form == "number":
+        update_happened(app)
     data = f"notice:no:{item['public_id'] if form == 'public' else item['id']}"
     await press(app, data)
     assert (await app.store.get_noticing(item["id"]))["status"] == "dismissed"
@@ -337,6 +339,8 @@ async def test_an_own_work_cancel_button_answers_in_both_forms(make_app, form):
     now = app.dispatch.now()
     [task] = await app.store.add_self_tasks(
         [{"goal": "Look at tide pools", "why": "w", "tools": [], "sites": [], "minutes": 5, "steps": 5}], now, now)
+    if form == "number":
+        update_happened(app)
     await press(app, f"own:cancel:{task['public_id'] if form == 'public' else task['id']}")
     assert (await app.store.get_self_task(task["id"]))["status"] == "cancelled"
 
@@ -349,6 +353,8 @@ async def test_a_secret_request_cancel_button_answers_in_both_forms(make_app, fo
     assert FORMAT.match(ref)
     (sent,) = [call for call in app.bot.of("send", OWNER) if call[3].get("reply_markup")]
     assert sent[3]["reply_markup"].inline_keyboard[0][-1].callback_data == f"sreq:cancel:{ref}"
+    if form == "number":
+        update_happened(app)
     await press(app, f"sreq:cancel:{ref if form == 'public' else created['request_id']}")
     assert (await app.store.get_secret_request(created["request_id"]))["status"] == "cancelled"
 
@@ -360,6 +366,8 @@ async def test_a_desktop_task_delete_button_answers_in_both_forms(make_app, form
     task = await app.store.enqueue_desktop_task(OWNER, "look it up")
     await app.store.update_desktop_task(task, OWNER, ("queued",), "done", result="ok")
     row = await app.store.get_desktop_task(OWNER, task)
+    if form == "number":
+        update_happened(app)
     key = row["public_id"] if form == "public" else task
     await press(app, f"desktop:del:{key}:{stamp_token(row['created_at'])}")
     sent = app.bot.of("send", OWNER)[-1][3]["reply_markup"].inline_keyboard[0]
@@ -374,6 +382,7 @@ async def test_the_goal_routes_take_a_public_id_a_plain_number_and_refuse_junk(m
     from test_web_auth import POST_HEADERS
     app = make_app()
     goal = await app.goals.create("Read more")
+    update_happened(app)
     async with browser(app) as client:
         for key in (goal["public_id"], str(goal["id"]), goal["id"]):  # a tab opened before the update sends a number
             path = f"/api/goals/{key}"
@@ -390,9 +399,171 @@ async def test_the_goal_routes_take_a_public_id_a_plain_number_and_refuse_junk(m
 async def test_an_old_number_above_the_cutover_is_not_found_over_the_api(make_app, browser):
     from test_web_auth import POST_HEADERS
     app = make_app()
-    goal = await app.goals.create("Read more")
-    app.store._conn.execute("UPDATE id_cutover SET max_id = 0")
+    goal = await app.goals.create("Read more")  # a new home: the cutover is 0
     async with browser(app) as client:
         assert (await client.get(f"/api/goals/{goal['id']}")).status_code == 404
         assert (await client.post("/api/goals/note", headers=POST_HEADERS, json={"id": goal["id"], "note": "x"})).status_code == 404
         assert (await client.get(f"/api/goals/{goal['public_id']}")).status_code == 200
+
+
+# ---- a button whose id names nothing answers -----------------------------------------------------------------------------
+
+NOTHING = {"p": "p", "d": "d", "s": "s", "r": "r", "g": "g", "n": "n", "k": "k"}
+
+
+def toasts(app):
+    return [call[2] for call in app.bot.calls if call[0] == "answer"]
+
+
+@pytest.mark.parametrize("data", [
+    "prop:yes:{p}", "prop:no:{p}", "prop:show:{p}", "prop:del:{p}", "prop:delyes:{p}:tok", "prop:all:{p}:{p}",
+    "desktop:cancel:{d}", "desktop:del:{d}:tok", "desktop:delyes:{d}:tok",
+    "own:cancel:{s}", "own:del:{s}:tok", "own:delyes:{s}:tok",
+    "notice:do:{n}", "notice:no:{n}", "sreq:cancel:{k}",
+    "rem:cancel:{r}", "rem:del:{r}:tok", "rem:delyes:{r}:tok",
+    "pac:card:{p}:allow", "pac:card:{p}:notnow",
+    "rem:cancel:7", "own:cancel:7", "prop:yes:7",  # a number from before the update, on a home with no such row
+])
+async def test_a_button_that_names_nothing_answers_that_it_is_out_of_date(make_app, data):
+    app = make_app()
+    nothing = {kind: kind + "0" * 15 for kind in NOTHING}
+    await press(app, data.format(**nothing))
+    assert toasts(app) == [public_id.OUT_OF_DATE] == ["This button is out of date"]
+
+
+async def test_a_button_pressed_by_a_stranger_gets_no_out_of_date_answer(make_app):
+    app = make_app()
+    await press(app, "rem:cancel:r" + "0" * 15, sender=4242)
+    assert toasts(app) == []
+
+
+async def test_the_learning_card_buttons_carry_the_proposal_public_id_in_both_forms(make_app):
+    app = make_app()
+    proposal = await app.store.create_proposal("activity_level", "Let them hear it?", {"entry_id": 1, "chat_id": 5, "snapshot": None, "predicate": "p"}, "pac:1:5", "2026-01-01T00:00:00+00:00")
+    ref = await app.store.public_id("p", proposal)
+    learning = app.active_context.learning
+    assert await learning.callback(f"{ref}:bogus") == "Unknown button"
+    assert await learning.callback(f"{'p' + '0' * 15}:allow") == public_id.OUT_OF_DATE
+    assert await learning.callback(f"{proposal}:allow") == public_id.OUT_OF_DATE  # a number a new home never issued
+    update_happened(app)
+    assert await learning.callback(f"{proposal}:notnow") != public_id.OUT_OF_DATE  # an old card still answers
+    assert await learning.callback(f"{ref}:notnow") == "Already handled"  # by its public id, now settled
+
+
+# ---- no integer key reaches the model or the owner ---------------------------------------------------------------------------
+
+BARE_NUMBER = re.compile(r"#\d")
+
+
+async def owner_event_texts(app):
+    rows = await app.store._run(
+        app.store._conn.execute, "SELECT text FROM messages WHERE chat_id = ? AND role = 'event' ORDER BY id", (str(OWNER),))
+    return [row["text"] for row in rows.fetchall()]
+
+
+async def test_owner_events_and_notes_for_the_seven_kinds_never_carry_an_integer_key(make_app):
+    from datetime import datetime, timedelta, timezone
+
+    app = make_app()
+    group = -2002
+    await app.store.set_chat_auth_status(str(group), "approved", title="Book Club")
+    at = datetime.now(timezone.utc)
+    when = (at + timedelta(days=3)).isoformat()
+
+    goal = await app.goals.create("Run a 10k")
+    await app.goals.update(goal["id"], text="Run a 10k by June")
+    await app.goals.add_progress(goal["id"], "5k done")
+    reminder = await app.dispatch.reminders.create(when, "Run", "normal", "")
+    await app.goals.link_reminder(goal["id"], reminder)
+    await app.goals.unlink_reminder(goal["id"], reminder)
+    await app.goals.set_status(goal["id"], "done")
+    await app.dispatch.reminders.cancel(reminder)
+
+    body = {"source_chat_id": OWNER, "target_chat_id": group, "text": "hi", "reason": "r", "target_title": "Book Club"}
+    day = at.replace(hour=0, minute=0, second=0).isoformat()
+    for flags in ({"undo_seconds": 30, "auto_approved": True}, {"auto_approved": True}, {}):
+        await app.store.create_cross_chat_card(dict(body), at.isoformat(), day, **flags)
+    pending = next(row for row in await app.store.pending_proposals() if row["kind"] == "cross_chat")
+    await app.store.decide_proposal(pending["id"], "approved", at.isoformat(), lambda kind, body: None)
+    queued = (await app.store.pending_cross_chat_sends())[0]
+    await app.store.demote_cross_chat_send(queued["id"], at.isoformat(), "test")
+
+    texts = await owner_event_texts(app)
+    history = [row["note"] for row in app.store._conn.execute("SELECT note FROM goal_history")]
+    assert any(text.startswith(("Queued #p", "Proposed #p", "Approved proposal #p")) for text in texts)
+    assert any("waits for your OK as #p" in text for text in texts)
+    assert any(note.startswith("reminder #r") for note in history)
+    leaks = [text for text in [*texts, *history] if BARE_NUMBER.search(text)]
+    assert not leaks, leaks
+
+
+async def test_a_device_proposal_names_its_proposal_by_public_id(make_app):
+    from dom import devices
+
+    app = make_app()
+    device = devices.Device(address="192.0.2.9", macs={"aa:bb"})
+    made = await devices._propose(app, "192.0.2.5", device, ["config.toml"])
+    again = await devices._propose(app, "192.0.2.5", device, ["config.toml"])
+    (row,) = await app.proposals.pending()
+    assert f"#{row['public_id']}" in made and f"#{row['public_id']}" in again
+    assert not BARE_NUMBER.search(made + again)
+
+
+async def test_a_row_that_is_gone_reads_gone_never_its_integer(make_app):
+    app = make_app()
+    assert await app.store.public_id("p", 31337) == "(gone)"
+    assert await app.store.public_ids("p", [31337]) == {}
+
+
+# ---- the dashboard -----------------------------------------------------------------------------------------------------------
+
+async def test_the_approve_all_answer_reports_an_unresolved_id_as_the_page_sent_it(make_app, browser):
+    from test_web_auth import POST_HEADERS
+    app = make_app()
+    nothing = "p" + "0" * 15
+    async with browser(app) as client:
+        data = (await client.post("/api/waiting/approve-all", json={"ids": [nothing, "12"]}, headers=POST_HEADERS)).json()
+    assert {item["id"] for item in data["skipped"]} == {nothing, "12"}
+    assert "0" not in [item["id"] for item in data["skipped"]]
+
+
+async def test_the_desktop_permission_answers_carry_no_task_keys(make_app):
+    app = make_app()
+    assert all("task_id" not in row and "self_task_id" not in row for row in await app.desktop_permissions.pending_requests())
+    assert all("task_id" not in row and "self_task_id" not in row for row in await app.desktop_permissions.history())
+
+
+async def test_a_self_work_row_above_the_cutover_still_finds_and_archives_its_integer_folder(make_app, browser):
+    """v0.9.1 after a rollback makes rows past the cutover and names their folder by the integer key."""
+    from dom import selfwork
+    from dom.deletion import stamp_token
+    app = make_app()
+    now = app.dispatch.now()
+    [task] = await app.store.add_self_tasks(
+        [{"goal": "Look at tide pools", "why": "w", "tools": [], "sites": [], "minutes": 5, "steps": 5}], now, now)
+    await app.store.update_self_task(task["id"], ("planned",), "done", result="ok", files=["shot.png"])
+    assert await app.store.resolve("s", task["id"]) is None  # past the cutover: the number alone names nothing
+    folder = app.home.root / selfwork.FILES_DIR / str(task["id"])
+    folder.mkdir(parents=True)
+    (folder / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\nold")
+    async with browser(app) as client:
+        image = await client.get(f"/api/work/own/{task['public_id']}/files/shot.png")
+    assert image.status_code == 200 and image.content.endswith(b"old")
+    row = await app.store.get_self_task(task["id"])
+    ok, message = await app.self_work.delete(task["id"], stamp_token(row["announced_at"]))
+    assert ok, message
+    assert not folder.exists()  # moved to the deletion archive with the row
+
+
+async def test_an_answer_names_the_row_by_its_public_id_even_when_an_old_tab_sent_its_number(make_app, browser):
+    from test_web_auth import POST_HEADERS
+    app = make_app()
+    reminder = await app.dispatch.reminders.create("2099-01-01T09:00:00", "Water the plants")
+    goal = await app.goals.create("Read more")
+    update_happened(app)
+    async with browser(app) as client:
+        linked = (await client.post("/api/goals/link-reminder", headers=POST_HEADERS,
+                                    json={"goal_id": goal["id"], "reminder_id": reminder})).json()
+        cancelled = (await client.post("/api/work/reminders/cancel", headers=POST_HEADERS, json={"id": reminder})).json()
+    assert linked["message"] == f"Linked reminder #{ref(app, 'r', reminder)} to goal #{goal['public_id']}."
+    assert cancelled["message"] == f"Cancelled reminder #{ref(app, 'r', reminder)}."

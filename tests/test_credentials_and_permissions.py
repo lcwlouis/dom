@@ -40,7 +40,7 @@ from dom.web.api_system import restart_refusal
 from dom.web.app import create_app
 from dom.web.auth import Auth
 from test_desktop_worker import Sandbox, adopt, call, task_row, wait_status, wait_task, worker_for
-from tghelpers import FRIEND, GROUP, OWNER, Clock, tg
+from tghelpers import FRIEND, GROUP, OWNER, Clock, tg, ref
 
 
 # ---- Helpers -----------------------------------------------------------------------------------------------------
@@ -651,7 +651,7 @@ async def test_e101_request_secret_scope_guardrails_and_submission(make_app):
 
     # Cancel via Telegram callback.
     c_req = await app.secret_requests.create(label="Cancel me", reason="never mind")
-    await handle_callback(app, _owner_callback(f"sreq:cancel:{c_req['request_id']}"))
+    await handle_callback(app, _owner_callback(f"sreq:cancel:{ref(app, 'k', c_req['request_id'])}"))
     assert await app.secret_requests.lookup(request_id=c_req["request_id"]) is None
 
 
@@ -716,17 +716,17 @@ async def test_dashboard_access_and_secret_entry_api(make_app):
         shell = (await client.get("/api/shell", headers={"Authorization": f"Bearer {token}"})).json()
         assert shell["waiting"] >= 1
 
-        lookup = await client.post("/api/secrets/request/lookup", headers=headers, json={"request_id": req["request_id"]})
+        lookup = await client.post("/api/secrets/request/lookup", headers=headers, json={"request_id": ref(app, "k", req["request_id"])})
         assert lookup.status_code == 200 and lookup.json()["request"]["label"] == "API Key"
 
         sub = await client.post(
             "/api/secrets/request/submit", headers=headers,
-            json={"request_id": req["request_id"], "value": "TOP_SECRET_API_KEY"},
+            json={"request_id": ref(app, "k", req["request_id"]), "value": "TOP_SECRET_API_KEY"},
         )
         assert sub.status_code == 200 and "TOP_SECRET_API_KEY" not in sub.text
 
         # Second lookup returns 410 Gone.
-        assert (await client.post("/api/secrets/request/lookup", headers=headers, json={"request_id": req["request_id"]})).status_code == 410
+        assert (await client.post("/api/secrets/request/lookup", headers=headers, json={"request_id": ref(app, "k", req["request_id"])})).status_code == 410
 
 
 # ---- 7. Security review regression tests (B1-B2, S1-S8, Nits) ---------------------------------------------------

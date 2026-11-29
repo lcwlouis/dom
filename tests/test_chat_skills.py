@@ -79,7 +79,7 @@ async def test_manage_creates_a_proposal_the_owner_must_approve(make_app, scope,
     assert skill_view(app.home, "report") is None
     (_, _, (filename, attached), _), = app.bot.of("document", OWNER)  # the card is short; the procedure is a file
     assert filename == "report.md" and BODY in attached and BODY not in app.bot.of("send", OWNER)[-1][2]
-    await press(app, f"prop:yes:{proposal['id']}")
+    await press(app, f"prop:yes:{proposal['public_id']}")
     assert skill_view(app.home, "report") == BODY
     # the card now says so, and its Approve and Reject buttons are gone
     (button,), = app.bot.of("markup")[-1][3].inline_keyboard

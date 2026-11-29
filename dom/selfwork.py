@@ -149,16 +149,16 @@ def task_files(home: Path, public_id: str) -> Path:
     return home / FILES_DIR / public_id
 
 
-def task_folders(home: Path, public_id: str, legacy_id: int | None = None) -> list[Path]:
-    """Where a task's files may be: its public id's folder first, then the folder named by its integer id before
-    v0.9.2 (those are not renamed). `legacy_id` is given only for a task old enough to have had one."""
-    return [task_files(home, public_id), *([home / FILES_DIR / str(legacy_id)] if legacy_id is not None else [])]
+def task_folders(home: Path, public_id: str, task_id: int) -> list[Path]:
+    """Where a task's files may be: its public id's folder first, then the folder named by its integer key (a task
+    from before v0.9.2, or one made by v0.9.1 after a rollback: those folders are not renamed)."""
+    return [task_files(home, public_id), home / FILES_DIR / str(task_id)]
 
 
-def read_task_file(home: Path, public_id: str, name: str, legacy_id: int | None = None) -> bytes:
+def read_task_file(home: Path, public_id: str, name: str, task_id: int) -> bytes:
     """A task's saved file, never through a symlink: a link in the folder could otherwise serve .env or private notes."""
     root = (home / FILES_DIR).resolve()
-    for folder in task_folders(home, public_id, legacy_id):
+    for folder in task_folders(home, public_id, task_id):
         path = folder / name
         if folder.is_symlink() or path.is_symlink() or not path.resolve().is_relative_to(root):
             continue
@@ -316,15 +316,14 @@ class SelfWork:
             return False, STALE_MESSAGE
         row = await self.app.store.get_self_task(task_id)
         if row is None:
-            return False, f"Task #{task_id} not found."
+            return False, "Task not found."
         ref = row["public_id"]
         if row["status"] in ("planned", "running") or (self._running == task_id and self.busy()):
             return False, f"Cannot delete task #{ref} while it is {row['status']}."
         if not stamp_matches(row["announced_at"], expected_announced_at):
             return False, STALE_MESSAGE
         scoped = self.app.home.scoped(allow_private=False)
-        legacy = task_id if await self.app.store.resolve("s", task_id) is not None else None
-        folders = [scoped._regular_path(f"{FILES_DIR}/{folder.name}") for folder in task_folders(self.app.home.root, ref, legacy)]
+        folders = [scoped._regular_path(f"{FILES_DIR}/{folder.name}") for folder in task_folders(self.app.home.root, ref, task_id)]
         for folder in folders:
             if folder.exists() and (folder.is_symlink() or not folder.is_dir()):
                 raise ValueError("Task files path must be a regular directory.")
@@ -363,7 +362,7 @@ class SelfWork:
                 return False, STALE_MESSAGE
             if result == "active":
                 return False, f"Cannot delete task #{ref} while it is active."
-            return False, f"Task #{task_id} not found."
+            return False, "Task not found."
         await asyncio.to_thread(archive.commit)
         await asyncio.to_thread(prune_deletions, self.app.home.root)
         return True, f"Deleted task #{ref}."

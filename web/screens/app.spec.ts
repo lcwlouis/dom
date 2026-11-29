@@ -1782,14 +1782,14 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("button", { name: "Retire trip-notes" })).toBeVisible();
 
     await page.goto("/app/work/reminders");
-    await page.getByRole("button", { name: `Delete reminder ${ids.charger}` }).click();
+    await page.getByRole("button", { name: "Delete reminder Pack a charger" }).click();
     await dialog.getByRole("button", { name: "Keep it" }).click();
-    await page.getByRole("button", { name: `Cancel reminder ${ids.charger}` }).click();
+    await page.getByRole("button", { name: "Cancel reminder Pack a charger" }).click();
     await dialog.getByRole("button", { name: "Keep it" }).click();
     await expect(page.getByText("Pack a charger")).toBeVisible();
     // Bulk: pick two, one confirm cancels both.
-    await page.getByRole("checkbox", { name: `Select reminder ${ids.water}` }).click();
-    await page.getByRole("checkbox", { name: `Select reminder ${ids.trains}` }).click();
+    await page.getByRole("checkbox", { name: "Select reminder Water the plants" }).click();
+    await page.getByRole("checkbox", { name: "Select reminder Check train times for Saturday" }).click();
     await expect(page.getByText("2 selected")).toBeVisible();
     await page.getByRole("button", { name: "Cancel 2 reminders selected" }).click();
     await expect(dialog.getByText("Cancel 2 reminders?")).toBeVisible();
@@ -2848,7 +2848,7 @@ test.describe("interactions under the CSP", () => {
     await page.route("**/api/waiting", async (route) => {
       const response = await route.fetch();
       const data = await response.json();
-      const card = { task_id: null, self_task_id: null, site: "", created_at: "2026-11-22T20:00:00+00:00", can_allow_always: true, dashboard_only: false };
+      const card = { site: "", created_at: "2026-11-22T20:00:00+00:00", can_allow_always: true, dashboard_only: false };
       data.desktop_permissions = [
         { ...card, id: 7001, action: "calendar_add", action_label: "Add a calendar event", google: true, detail: "Add: Dentist" },
         { ...card, id: 7002, action: "visit_site", action_label: "Visit unfamiliar sites", google: false, site: "example.org", detail: "" },
@@ -2869,7 +2869,7 @@ test.describe("interactions under the CSP", () => {
 
   test("waiting and access: an owner-started guest run offers no session, a guest's own request does", async ({ page }) => {
     const problems = await watch(page);
-    const card = { task_id: null, self_task_id: null, site: "", google: false, created_at: "2026-11-22T20:00:00+00:00", can_allow_always: false, dashboard_only: false, action: "guest_desktop" };
+    const card = { site: "", google: false, created_at: "2026-11-22T20:00:00+00:00", can_allow_always: false, dashboard_only: false, action: "guest_desktop" };
     const perms = [
       { ...card, id: 7101, action_label: "Guest asked for the desktop", detail: "Book club: compare two library apps", can_allow_session: true },
       { ...card, id: 7102, action_label: "Owner-started guest run", detail: "Book club: find the venue's hours", can_allow_session: false },

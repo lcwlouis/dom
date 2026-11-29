@@ -239,7 +239,7 @@ from dom.config import WebConfig
 from dom.desktop.fleet import DesktopFleet
 from dom.desktop.worker import DesktopWorker
 from test_desktop_worker import call
-from tghelpers import OWNER
+from tghelpers import OWNER, ref
 
 
 class Box:
@@ -519,7 +519,9 @@ async def test_owner_task_list_and_status_name_the_container(make_app):
     assert "· queued · look at prices" in text or "· running · look at prices" in text
     assert "on shop · " in text and "read manuals" in text
     view = await owner.render_status(app)
-    assert "Desktop task #2 on shop" in view.plain and "Desktop task #1 ·" in view.plain
+    first, second = ref(app, "d", 1), ref(app, "d", 2)
+    assert f"Desktop task #{second} on shop" in view.plain and f"Desktop task #{first} ·" in view.plain
+    assert "Desktop task #1" not in view.plain and "Desktop task #2" not in view.plain
     await settle(app, fleet)
 
 

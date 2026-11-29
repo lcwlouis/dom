@@ -788,7 +788,7 @@ class Noticings:
             return False, STALE_MESSAGE
         row = await app.store.get_noticing(noticing_id)
         if row is None:
-            return False, f"Noticing #{noticing_id} not found."
+            return False, "Noticing not found."
         if not stamp_matches(row["created_at"], expected_created_at):
             return False, STALE_MESSAGE
         ref = row["public_id"]

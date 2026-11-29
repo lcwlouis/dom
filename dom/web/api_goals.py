@@ -172,10 +172,12 @@ async def link_reminder(request: Request) -> dict:
     app = owner_app(request)
     body = await _input(request, GoalReminderLink)
     try:
-        goal = await app.goals.link_reminder(await ref_key(app, "g", body.goal_id), await ref_key(app, "r", body.reminder_id), source="api")
+        reminder_key = await ref_key(app, "r", body.reminder_id)
+        goal = await app.goals.link_reminder(await ref_key(app, "g", body.goal_id), reminder_key, source="api")
     except ValueError as exc:
         raise HTTPException(_error_status(str(exc)), str(exc)) from None
-    return {"ok": True, "message": f"Linked reminder #{body.reminder_id} to goal #{body.goal_id}.", "goal": _public(goal), **await _listing(app)}
+    reminder = await app.store.public_id("r", reminder_key)
+    return {"ok": True, "message": f"Linked reminder #{reminder} to goal #{goal['public_id']}.", "goal": _public(goal), **await _listing(app)}
 
 
 @router.post(PREFIX + "/unlink-reminder")
@@ -183,10 +185,12 @@ async def unlink_reminder(request: Request) -> dict:
     app = owner_app(request)
     body = await _input(request, GoalReminderLink)
     try:
-        goal = await app.goals.unlink_reminder(await ref_key(app, "g", body.goal_id), await ref_key(app, "r", body.reminder_id), source="api")
+        reminder_key = await ref_key(app, "r", body.reminder_id)
+        goal = await app.goals.unlink_reminder(await ref_key(app, "g", body.goal_id), reminder_key, source="api")
     except ValueError as exc:
         raise HTTPException(_error_status(str(exc)), str(exc)) from None
-    return {"ok": True, "message": f"Unlinked reminder #{body.reminder_id} from goal #{body.goal_id}.", "goal": _public(goal), **await _listing(app)}
+    reminder = await app.store.public_id("r", reminder_key)
+    return {"ok": True, "message": f"Unlinked reminder #{reminder} from goal #{goal['public_id']}.", "goal": _public(goal), **await _listing(app)}
 
 
 @router.post(PREFIX + "/delete")

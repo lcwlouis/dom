@@ -145,7 +145,7 @@ async def test_a_stale_or_replayed_tap_never_answers_a_later_pause(make_app):
     assert token_of(second) != token_of(first)
     await press(app, first, 0)  # the first card's Keep going again: replayed, or a delayed duplicate
     await press(app, first, 1)  # and its Wrap up now
-    await tap(app, f"desktop:more:{task_id}:{token_of(first)}")
+    await tap(app, f"desktop:more:{ref(app, 'd', task_id)}:{token_of(first)}")
     assert toasts(app)[-3:] == ["already handled"] * 3
     assert worker._budget_ask is not None and not worker._budget_ask[3].done()  # the second pause is still open
     await press(app, second, 1)

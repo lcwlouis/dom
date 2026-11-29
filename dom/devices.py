@@ -199,13 +199,13 @@ async def _propose(app: App, old: str, device: Device, places: list[str]) -> str
     for row in await app.proposals.pending():
         body = json.loads(row["body_json"])
         if row["kind"] == "lan_address" and body.get("old") == old and body.get("new") == device.address:
-            return f"moved to {device.address}; proposal #{row['id']} is waiting for the owner's approval"
+            return f"moved to {device.address}; proposal #{row['public_id']} is waiting for the owner's approval"
     name = next((name for name in sorted(device.names) if mdns_name(name)), "")
     proposal_id = await app.proposals.create(
         "lan_address", f"LAN address change: {old} → {device.address}",
         {"old": old, "new": device.address, "places": places, "name": name, "macs": sorted(device.macs)}, SOURCE,
     )
-    return f"moved to {device.address}; proposed the config change as #{proposal_id} for the owner's approval"
+    return f"moved to {device.address}; proposed the config change as #{await app.store.public_id('p', proposal_id)} for the owner's approval"
 
 
 async def find(app: App) -> str:

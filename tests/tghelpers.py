@@ -166,3 +166,13 @@ def ref(app, kind: str, key: int) -> str:
     from dom import public_id
 
     return app.store._conn.execute(f"SELECT public_id FROM {public_id.KINDS[kind]} WHERE id = ?", (key,)).fetchone()[0]
+
+
+def update_happened(app) -> None:
+    """The rows made so far stand for rows from before v0.9.2, so a plain number in an old button or link still names
+    them (`id_cutover` holds each table's largest id at that moment). A new home has none: its tests use public ids."""
+    from dom import public_id
+
+    for table in public_id.KINDS.values():
+        app.store._conn.execute(
+            "UPDATE id_cutover SET max_id = (SELECT COALESCE(MAX(id), 0) FROM " + table + ") WHERE tbl = ?", (table,))

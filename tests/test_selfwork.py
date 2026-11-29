@@ -22,7 +22,7 @@ from dom.selfwork import CONTAINER, GUARD_KEY, parse_plan, parse_task
 from dom.telegram.handlers import handle_callback
 from test_desktop_worker import Model, call
 from test_web_auth import POST_HEADERS
-from tghelpers import FRIEND, OWNER, tg
+from tghelpers import FRIEND, OWNER, tg, ref
 
 PNG = b"\x89PNG\r\n\x1a\nfake"
 GATEWAY = str(ipaddress.IPv4Network(DesktopConfig().subnet)[1])
@@ -261,19 +261,19 @@ async def test_an_empty_plan_sends_nothing(make_app):
 # ---- cancel -------------------------------------------------------------------------------------------
 
 
-def cancel_query(task_id, user=OWNER, chat=OWNER):
+def cancel_query(app, task_id, user=OWNER, chat=OWNER):
     return CallbackQuery(
         id="q", from_user=User(id=user, is_bot=False, first_name="O"), chat_instance="c",
-        message=tg(chat, sender=OWNER, text="plan"), data=f"own:cancel:{task_id}",
+        message=tg(chat, sender=OWNER, text="plan"), data=f"own:cancel:{ref(app, 's', task_id)}",
     )
 
 
 async def test_cancel_from_the_owner_dm_only(make_app):
     app = self_app(make_app)
     [row] = await planned(app, TASK)
-    await handle_callback(app, cancel_query(row["id"], user=FRIEND))
+    await handle_callback(app, cancel_query(app, row["id"], user=FRIEND))
     assert (await status(app, row["id"]))["status"] == "planned"
-    await handle_callback(app, cancel_query(row["id"]))
+    await handle_callback(app, cancel_query(app, row["id"]))
     assert (await status(app, row["id"]))["status"] == "cancelled"
     assert app.bot.of("answer")[-1][2] == "Cancelled"
     await run_next(app)

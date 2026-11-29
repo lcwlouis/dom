@@ -410,12 +410,12 @@ class Assistant:
             key = f"reminder:{row['id']}:{row['due_at']}"
             if row["importance"] != "casual" and due is not None and due - now <= SOON and key not in shown:
                 late = "overdue since " if due <= now else "due "
-                reminders.append((key, row["text"], f"- #{row['id']} {late}{self._clock(due, tz, today)}: {_clip(row['text'])}"))
+                reminders.append((key, row["text"], f"- #{row['public_id']} {late}{self._clock(due, tz, today)}: {_clip(row['text'])}"))
         for goal in self._stale(await app.goals.active(), now):
             key = f"goal:{goal['id']}"
             if key not in shown:
                 days = (now - _stamp(goal["updated_at"])).days
-                goals.append((key, goal["text"], f"- #{goal['id']} {_clip(goal['text'])}, no update for {days} days"))
+                goals.append((key, goal["text"], f"- #{goal['public_id']} {_clip(goal['text'])}, no update for {days} days"))
         reminders, goals = reminders[:MAX_LINES], goals[:MAX_LINES]
         # What this turn could raise: it counts as raised only when the delivered reply refers to it.
         offered = {key: _phrase(text) for key, text, _ in [*reminders, *goals] if _phrase(text)}

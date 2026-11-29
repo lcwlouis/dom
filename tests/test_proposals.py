@@ -7,7 +7,7 @@ from dom import reflection
 from dom.telegram import handlers
 from test_owner_events import events, press
 from test_traits import put
-from tghelpers import FRIEND, GROUP, OWNER, tg
+from tghelpers import FRIEND, GROUP, OWNER, tg, ref
 
 
 async def soul_edit(app):
@@ -40,7 +40,7 @@ async def test_approve_applies_once_even_with_two_taps(make_app):
     proposal_id = await app.proposals.create(
         "memory_fact", "Prefers tea", {"file": "USER.md", "text": "Prefers tea"}, "example",
     )
-    await asyncio.gather(*(press(app, f"prop:yes:{proposal_id}") for _ in range(2)))
+    await asyncio.gather(*(press(app, f"prop:yes:{ref(app, 'p', proposal_id)}") for _ in range(2)))
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Prefers tea"
     assert {call[2] for call in app.bot.of("answer")} == {"Approved", "already handled"}
     assert any("Approved" in event["text"] for event in await events(app))
@@ -49,10 +49,10 @@ async def test_approve_applies_once_even_with_two_taps(make_app):
 async def test_reject_leaves_files_unchanged_and_non_owner_tap_is_ignored(make_app):
     app = make_app()
     proposal_id = await soul_edit(app)
-    await press(app, f"prop:yes:{proposal_id}", FRIEND)
+    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}", FRIEND)
     assert app.bot.of("answer") == []
     assert app.home.read("SOUL.md") == "A curious friend."
-    await press(app, f"prop:no:{proposal_id}")
+    await press(app, f"prop:no:{ref(app, 'p', proposal_id)}")
     assert app.home.read("SOUL.md") == "A curious friend."
     assert app.bot.of("answer")[-1][2] == "Rejected"
     assert await app.proposals.pending() == []
@@ -63,13 +63,13 @@ async def test_soul_edit_requires_exact_unique_old_text(make_app, soul):
     app = make_app()
     proposal_id = await soul_edit(app)
     put(app.home, "SOUL.md", soul)
-    await press(app, f"prop:yes:{proposal_id}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}")
     assert app.home.read("SOUL.md") == soul
     assert app.bot.of("answer")[-1][2] == "SOUL.md must contain the old text exactly once"
     assert [row["id"] for row in await app.proposals.pending()] == [proposal_id]
 
     put(app.home, "SOUL.md", "A curious friend.")
-    await press(app, f"prop:yes:{proposal_id}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}")
     assert app.home.read("SOUL.md") == "A thoughtful friend."
 
 
@@ -79,7 +79,7 @@ async def test_memory_fact_over_limit_stays_pending(make_app):
     proposal_id = await app.proposals.create(
         "memory_fact", "A fact", {"file": "USER.md", "text": "A fact"}, "example",
     )
-    await press(app, f"prop:yes:{proposal_id}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}")
     assert "over limit" in app.bot.of("answer")[-1][2]
     assert [row["id"] for row in await app.proposals.pending()] == [proposal_id]
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "x" * 1375
@@ -93,7 +93,7 @@ async def test_daily_expiry_only_expires_proposals_older_than_14_days(make_app):
     app.dispatch.now.advance(days=14)
     await app.dispatch.jobs.tick()
     assert [row["id"] for row in await app.proposals.pending()] == [current]
-    await press(app, f"prop:yes:{old}")
+    await press(app, f"prop:yes:{ref(app, 'p', old)}")
     assert app.bot.of("answer")[-1][2] == "already handled"
 
 
@@ -147,7 +147,7 @@ async def test_bulk_approval_applies_memory_facts_but_never_a_soul_edit(make_app
     await press(app, bulk)  # only the soul edit is left: still never applied in bulk
     assert app.home.read("SOUL.md") == "A curious friend."
     assert [row["id"] for row in await app.proposals.pending()] == [soul_id]
-    await press(app, f"prop:yes:{soul_id}")
+    await press(app, f"prop:yes:{ref(app, 'p', soul_id)}")
     assert app.home.read("SOUL.md") == "A thoughtful friend."
 
 
@@ -183,7 +183,7 @@ async def test_soul_edit_that_would_overflow_soul_when_applied_stays_pending(mak
     app = make_app()
     proposal_id = await soul_edit(app)
     put(app.home, "SOUL.md", "A curious friend." + "x" * 5990)
-    await press(app, f"prop:yes:{proposal_id}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}")
     assert "6000" in app.bot.of("answer")[-1][2]
     assert app.home.read("SOUL.md").endswith("x" * 5990) and "curious" in app.home.read("SOUL.md")
     assert [row["id"] for row in await app.proposals.pending()] == [proposal_id]

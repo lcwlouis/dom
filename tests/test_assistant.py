@@ -12,7 +12,7 @@ from dom.google import GoogleError
 from dom.presence import parse_habits
 from dom.telegram import owner as owner_commands
 from test_usage import online, usage_rows
-from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, turn_requests
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, ref, turn_requests
 
 PLAN = json.dumps({"no_response": False, "react": None, "bubbles": [{"text": "morning! here's your day"}]})
 NO_RESPONSE = '{"no_response": true}'
@@ -563,9 +563,36 @@ async def test_the_follow_through_block_lists_due_reminders_and_stale_goals(make
         ((app.dispatch.now() - timedelta(days=9)).isoformat(), stale["id"]),
     )
     block = await app.assistant.turn_note("owner_dm", OWNER)
-    assert f"#{soon}" in block and "Soon thing" in block and "Stale goal" in block and "9 days" in block
+    assert "Soon thing" in block and "Stale goal" in block and "9 days" in block
     assert "Far thing" not in block and "Fresh goal" not in block
     assert "never a nag" in block and "twice in a day" in block
+
+
+async def test_the_follow_through_block_names_rows_by_public_id_and_the_model_can_hand_them_back(make_app):
+    """A row made after the update has no number the model could use: the block shows its public id, the model passes
+    that back to a tool, and it resolves (a bare `#<digits>` would name nothing)."""
+    from dom.tools import GOALS_TOOL, REMIND_TOOL, TurnCtx
+
+    app = await ready(make_app)
+    soon = await remind(app, "Soon thing", hours=5)
+    stale = await app.goals.create("Stale goal")
+    await app.store._run(
+        app.store._conn.execute, "UPDATE goals SET updated_at = ? WHERE id = ?",
+        ((app.dispatch.now() - timedelta(days=9)).isoformat(), stale["id"]),
+    )
+    block = await app.assistant.turn_note("owner_dm", OWNER)
+    assert not re.search(r"#\d", block), block
+    reminder_ref = ref(app, "r", soon)
+    goal_ref = ref(app, "g", stale["id"])
+    assert f"#{reminder_ref} " in block and f"#{goal_ref} " in block
+    shown = {kind: re.search(rf"#({kind}[0-9a-f]{{15}})", block).group(1) for kind in "rg"}
+    assert await app.store.resolve("r", shown["r"]) == soon and await app.store.resolve("g", shown["g"]) == stale["id"]
+    ctx = TurnCtx(store=app.store, home=app.home, chat_id=OWNER, owner_id=OWNER, scope="owner_dm", sender_id=OWNER,
+                  reminders=app.dispatch.reminders, app=app)
+    noted = json.loads(await GOALS_TOOL.handler({"action": "note", "goal_id": shown["g"], "note": "walked"}, ctx))
+    assert noted["id"] == goal_ref
+    assert not (await REMIND_TOOL.handler(
+        {"when": "2099-01-01T09:00:00+00:00", "text": "Again", "goal_id": shown["g"]}, ctx)).startswith("error")
 
 
 async def test_an_item_is_marked_only_once_a_delivered_reply_raises_it(make_app):

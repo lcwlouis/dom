@@ -521,7 +521,7 @@ class Proposals:
             return False, STALE_MESSAGE
         row = await app.store.get_proposal(proposal_id)
         if row is None:
-            return False, f"Proposal #{proposal_id} not found."
+            return False, "Proposal not found."
         ref = row["public_id"]
         if row["status"] == "pending":
             return False, f"Proposal #{ref} is still pending. Approve or reject it before deleting."

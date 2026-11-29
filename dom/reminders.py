@@ -283,7 +283,7 @@ class Reminders:
             return False, STALE_MESSAGE
         row = await app.store.get_reminder(owner, reminder_id)
         if row is None:
-            return False, f"Reminder #{reminder_id} not found."
+            return False, "Reminder not found."
         if not stamp_matches(row["created_at"], expected_created_at):
             return False, STALE_MESSAGE
         ref = row["public_id"]

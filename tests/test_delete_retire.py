@@ -337,12 +337,12 @@ async def test_reminder_delete_stale_id_reuse_and_in_use(make_app, browser):
 
     async with browser(app) as client:
         assert [item["text"] for item in (await client.get("/api/work/reminders")).json()["reminders"]] == ["First reminder"]
-        assert (await act(client, REMINDER_DELETE, {"id": r1, "expected": row1["created_at"]}, headers={})).status_code == 403
+        assert (await act(client, REMINDER_DELETE, {"id": ref(app, "r", r1), "expected": row1["created_at"]}, headers={})).status_code == 403
 
         # Refuses while mid-delivery
         app.dispatch.reminders._in_flight.add(r1)
         try:
-            busy = await act(client, REMINDER_DELETE, {"id": r1, "expected": row1["created_at"]})
+            busy = await act(client, REMINDER_DELETE, {"id": ref(app, "r", r1), "expected": row1["created_at"]})
             assert busy.status_code == 409 and "delivered" in detail(busy).lower()
             assert _new_archives(app.home.root, before) == []
         finally:
@@ -350,7 +350,7 @@ async def test_reminder_delete_stale_id_reuse_and_in_use(make_app, browser):
 
         # Delete r1 succeeds
         r1_ref = ref(app, "r", r1)
-        deleted = await act(client, REMINDER_DELETE, {"id": r1, "expected": row1["created_at"]})
+        deleted = await act(client, REMINDER_DELETE, {"id": ref(app, "r", r1), "expected": row1["created_at"]})
         assert deleted.status_code == 200 and f"Deleted reminder #{r1_ref}." in deleted.json()["message"]
         assert await app.store.get_reminder(OWNER, r1) is None
         assert len(_new_archives(app.home.root, before)) == 1
@@ -363,17 +363,17 @@ async def test_reminder_delete_stale_id_reuse_and_in_use(make_app, browser):
         assert row_reused["created_at"] != row1["created_at"]
 
         # Stale confirmation bound to old created_at is refused!
-        stale = await act(client, REMINDER_DELETE, {"id": reused, "expected": row1["created_at"]})
+        stale = await act(client, REMINDER_DELETE, {"id": ref(app, "r", reused), "expected": row1["created_at"]})
         assert stale.status_code == 409 and STALE_MESSAGE in detail(stale)
         assert await app.store.get_reminder(OWNER, reused) is not None
 
         # Stale DM callback bound to old created_at fingerprint is refused too!
-        await press(app, f"rem:delyes:{reused}:{stamp_token(row1['created_at'])}")
+        await press(app, f"rem:delyes:{ref(app, 'r', reused)}:{stamp_token(row1['created_at'])}")
         assert app.bot.of("answer")[-1][2] == STALE_MESSAGE
         assert await app.store.get_reminder(OWNER, reused) is not None
 
         # Valid DM delete confirm succeeds
-        await handlers.handle_message(app, tg(OWNER, OWNER, f"/reminders delete {reused}"))
+        await handlers.handle_message(app, tg(OWNER, OWNER, f"/reminders delete {ref(app, 'r', reused)}"))
         yes_btn = app.bot.of("send", OWNER)[-1][3]["reply_markup"].inline_keyboard[0][0]
         await press(app, yes_btn.callback_data)
         assert await app.store.get_reminder(OWNER, reused) is None
@@ -399,21 +399,21 @@ async def test_desktop_task_delete_archives_outside_home_inbox_and_refuses_stale
     async with browser(app) as client:
         history = (await client.get("/api/work/desk")).json()["history"]
         assert [task["brief"] for task in history] == ["Finished task"]
-        assert (await act(client, DESK_DELETE, {"id": done_id, "expected": done_row["created_at"]}, headers={})).status_code == 403
+        assert (await act(client, DESK_DELETE, {"id": ref(app, "d", done_id), "expected": done_row["created_at"]}, headers={})).status_code == 403
 
         # Active refused
-        refused = await act(client, DESK_DELETE, {"id": active_id, "expected": active_row["created_at"]})
+        refused = await act(client, DESK_DELETE, {"id": ref(app, "d", active_id), "expected": active_row["created_at"]})
         assert refused.status_code == 409 and "queued" in detail(refused).lower()
         assert _new_archives(app.home.root, before) == []
 
         # Stale created_at refused
-        stale = await act(client, DESK_DELETE, {"id": done_id, "expected": "2000-01-01T00:00:00+00:00"})
+        stale = await act(client, DESK_DELETE, {"id": ref(app, "d", done_id), "expected": "2000-01-01T00:00:00+00:00"})
         assert stale.status_code == 409 and STALE_MESSAGE in detail(stale)
         assert inbox.exists()
 
         # Matching created_at moves outside-home inbox folder into archive and deletes row
         done_ref = ref(app, "d", done_id)
-        deleted = await act(client, DESK_DELETE, {"id": done_id, "expected": done_row["created_at"]})
+        deleted = await act(client, DESK_DELETE, {"id": ref(app, "d", done_id), "expected": done_row["created_at"]})
         assert deleted.status_code == 200 and f"Deleted desktop task #{done_ref}." in deleted.json()["message"]
         assert await app.store.get_desktop_task(OWNER, done_id) is None
         assert not inbox.exists()
@@ -444,19 +444,19 @@ async def test_self_work_delete_dashboard_and_ownwork_dm_command(make_app, brows
     async with browser(app) as client:
         tasks = (await client.get("/api/work/own")).json()["tasks"]
         assert {task["goal"] for task in tasks} >= {"Web delete", "Active plan"}
-        assert (await act(client, OWN_DELETE, {"id": done_web["id"], "expected": done_web["announced_at"]}, headers={})).status_code == 403
+        assert (await act(client, OWN_DELETE, {"id": ref(app, "s", done_web["id"]), "expected": done_web["announced_at"]}, headers={})).status_code == 403
 
         # Active refused
-        refused = await act(client, OWN_DELETE, {"id": planned["id"], "expected": planned["announced_at"]})
+        refused = await act(client, OWN_DELETE, {"id": ref(app, "s", planned["id"]), "expected": planned["announced_at"]})
         assert refused.status_code == 409 and "planned" in detail(refused).lower()
 
         # Stale refused
-        stale = await act(client, OWN_DELETE, {"id": done_web["id"], "expected": "1999-01-01T00:00:00+00:00"})
+        stale = await act(client, OWN_DELETE, {"id": ref(app, "s", done_web["id"]), "expected": "1999-01-01T00:00:00+00:00"})
         assert stale.status_code == 409 and STALE_MESSAGE in detail(stale)
         assert shots.exists()
 
         # Valid web delete archives screenshots and removes row
-        deleted = await act(client, OWN_DELETE, {"id": done_web["id"], "expected": done_web["announced_at"]})
+        deleted = await act(client, OWN_DELETE, {"id": ref(app, "s", done_web["id"]), "expected": done_web["announced_at"]})
         assert deleted.status_code == 200 and f"Deleted task #{done_web['public_id']}." in deleted.json()["message"]
         assert await app.store.get_self_task(done_web["id"]) is None
         assert not shots.exists()
@@ -475,7 +475,7 @@ async def test_self_work_delete_dashboard_and_ownwork_dm_command(make_app, brows
     await press(app, del_btn.callback_data)
     yes_btn = app.bot.of("send", OWNER)[-1][3]["reply_markup"].inline_keyboard[0][0]
     # Stale token refused
-    await press(app, f"own:delyes:{done_dm['id']}:0000000000000000")
+    await press(app, f"own:delyes:{ref(app, 's', done_dm['id'])}:0000000000000000")
     assert app.bot.of("answer")[-1][2] == STALE_MESSAGE
     assert await app.store.get_self_task(done_dm["id"]) is not None
     # Non-owner ignored
@@ -501,20 +501,20 @@ async def test_proposals_delete_settled_only_and_stale_refusal(make_app, browser
     settled_row = await app.store.get_proposal(settled_id)
 
     async with browser(app) as client:
-        assert (await act(client, PROPOSAL_DELETE, {"id": settled_id, "expected": settled_row["created_at"]}, headers={})).status_code == 403
+        assert (await act(client, PROPOSAL_DELETE, {"id": ref(app, "p", settled_id), "expected": settled_row["created_at"]}, headers={})).status_code == 403
 
         # Pending refused
-        refused = await act(client, PROPOSAL_DELETE, {"id": pending_id, "expected": pending_row["created_at"]})
+        refused = await act(client, PROPOSAL_DELETE, {"id": ref(app, "p", pending_id), "expected": pending_row["created_at"]})
         assert refused.status_code == 409 and "pending" in detail(refused).lower()
         assert _new_archives(app.home.root, before) == []
 
         # Stale refused
-        stale = await act(client, PROPOSAL_DELETE, {"id": settled_id, "expected": "1999-01-01T00:00:00+00:00"})
+        stale = await act(client, PROPOSAL_DELETE, {"id": ref(app, "p", settled_id), "expected": "1999-01-01T00:00:00+00:00"})
         assert stale.status_code == 409 and STALE_MESSAGE in detail(stale)
 
         # Settled deletes with archive and owner event
         settled_ref = ref(app, "p", settled_id)
-        deleted = await act(client, PROPOSAL_DELETE, {"id": settled_id, "expected": settled_row["created_at"]})
+        deleted = await act(client, PROPOSAL_DELETE, {"id": ref(app, "p", settled_id), "expected": settled_row["created_at"]})
         assert deleted.status_code == 200 and f"Deleted proposal #{settled_ref}." in deleted.json()["message"]
         assert await app.store.get_proposal(settled_id) is None
         (archive,) = _new_archives(app.home.root, before)
@@ -719,7 +719,7 @@ async def test_owner_delete_flow_retries_on_telegram_retry_after(make_app):
     # Delete confirm send + Cancel settle + Confirm settle all retry on TelegramRetryAfter so no live delete buttons remain.
     rem_id = await app.dispatch.reminders.create("2026-06-01T12:00", "Flood test reminder")
     send_fail = True
-    await handlers.handle_message(app, tg(OWNER, OWNER, f"/reminders delete {rem_id}"))
+    await handlers.handle_message(app, tg(OWNER, OWNER, f"/reminders delete {ref(app, 'r', rem_id)}"))
     yes_btn, no_btn = app.bot.of("send", OWNER)[-1][3]["reply_markup"].inline_keyboard[0]
 
     edit_fail = True

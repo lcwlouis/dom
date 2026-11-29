@@ -174,7 +174,7 @@ async def test_reject_discards_proposal_leaves_file_unchanged_and_records_event(
         _ctx(app),
     )
     proposal_id = await _key(app, raw)
-    await press(app, f"prop:no:{proposal_id}")
+    await press(app, f"prop:no:{ref(app, 'p', proposal_id)}")
 
     assert app.bot.of("answer")[-1][2] == "Rejected"
     assert app.home.scoped(allow_private=True).read("private/NOTES.md") == "- Keep this intact"
@@ -261,7 +261,7 @@ async def test_dashboard_renders_memory_edit_diff_and_approves(make_app, browser
         assert "-- Drinks coffee" in card["diff"]
         assert "+- Drinks oolong" in card["diff"]
 
-        response = await client.post("/api/waiting/decide", json={"id": proposal_id, "decision": "approve"}, headers=POST_HEADERS)
+        response = await client.post("/api/waiting/decide", json={"id": ref(app, "p", proposal_id), "decision": "approve"}, headers=POST_HEADERS)
         assert response.status_code == 200
         assert response.json()["message"] == "Approved"
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Drinks oolong"
@@ -290,7 +290,7 @@ async def test_stale_file_refusal_on_approve(make_app):
     # The very line the proposal replaces changes before the owner approves.
     put(app.home, "private/USER.md", "- Original line, reworded meanwhile")
 
-    await press(app, f"prop:yes:{proposal_id}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}")
     toast = app.bot.of("answer")[-1][2]
     assert "changed" in toast
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Original line, reworded meanwhile"
@@ -859,7 +859,7 @@ async def test_approve_all_leaves_imported_facts_to_the_import_review(make_app, 
     )
     plain = await app.proposals.create("memory_fact", "Likes jazz", {"file": "NOTES.md", "text": "Likes jazz"}, "example")
     async with browser(app) as client:
-        data = (await client.post("/api/waiting/approve-all", json={"ids": [imported, plain]}, headers=POST_HEADERS)).json()
+        data = (await client.post("/api/waiting/approve-all", json={"ids": [ref(app, "p", imported), ref(app, "p", plain)]}, headers=POST_HEADERS)).json()
     assert data["approved"] == [ref(app, "p", plain)]
     assert data["skipped"] == [{"id": ref(app, "p", imported), "reason": "decided in the import review"}]
     assert imported in [row["id"] for row in await app.proposals.pending()]  # still pending, nothing staged
@@ -929,7 +929,7 @@ async def test_approve_all_applies_the_named_memory_edits_in_order_and_reports_e
 
     async with browser(app) as client:
         response = await client.post(
-            "/api/waiting/approve-all", json={"ids": [ids[3], ids[0], ids[1], ids[2], soul, 999999]}, headers=POST_HEADERS,
+            "/api/waiting/approve-all", json={"ids": [*(ref(app, "p", ids[n]) for n in (3, 0, 1, 2)), ref(app, "p", soul), "999999"]}, headers=POST_HEADERS,
         )
         assert response.status_code == 200
         data = response.json()
@@ -952,7 +952,7 @@ async def test_approve_all_only_touches_the_ids_it_was_given(make_app, browser):
     first = await _propose_replace(app, "Pat likes", "Patricia likes")
     unseen = await _propose_replace(app, "Pat runs", "Patricia runs")  # arrived after the page rendered
     async with browser(app) as client:
-        data = (await client.post("/api/waiting/approve-all", json={"ids": [first]}, headers=POST_HEADERS)).json()
+        data = (await client.post("/api/waiting/approve-all", json={"ids": [ref(app, "p", first)]}, headers=POST_HEADERS)).json()
     assert data["approved"] == [ref(app, "p", first)]
     assert [row["id"] for row in await app.proposals.pending()] == [unseen]
 
@@ -965,7 +965,7 @@ async def test_approve_all_reports_a_refused_edit_and_keeps_it_pending(make_app,
     clash = await _propose_replace(app, "Pat likes tea", "Pat likes green tea")
     last = await _propose_replace(app, "Pat reads", "Patricia reads")
     async with browser(app) as client:
-        data = (await client.post("/api/waiting/approve-all", json={"ids": [first, clash, last]}, headers=POST_HEADERS)).json()
+        data = (await client.post("/api/waiting/approve-all", json={"ids": [ref(app, "p", item) for item in (first, clash, last)]}, headers=POST_HEADERS)).json()
     assert data["ok"] is False
     assert data["approved"] == [ref(app, "p", first), ref(app, "p", last)]
     assert [item["id"] for item in data["failed"]] == [ref(app, "p", clash)]

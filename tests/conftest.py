@@ -57,9 +57,6 @@ async def make_app(tmp_path):
         script = ModelScript(*contents)
         client = ChatClient(endpoint, None, httpx.AsyncClient(transport=httpx.MockTransport(script)), sleep=no_sleep)
         store = Store(tmp_path, owner_id=owner_id)
-        # The rows these tests make stand for rows that existed before v0.9.2, so a plain number in a button or link
-        # still names them. test_public_ids.py sets the real cutover (0 on a new home) where that is the point.
-        store._conn.execute("UPDATE id_cutover SET max_id = ?", (2**62,))
         app = handlers.App(
             config=config, home=Home(tmp_path), store=store, client=client,
             bot=FakeBot(), bot_username="dombot", sleep=no_sleep, bot_id=BOT_USER.id,

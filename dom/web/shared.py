@@ -603,9 +603,8 @@ async def own_work_file(request: Request, ref: str, name: str):
     row = await app.store.get_self_task(key)
     if row is None:
         raise HTTPException(404)
-    legacy = key if await app.store.resolve("s", key) is not None else None  # a folder named by the integer id, from before v0.9.2
     try:
-        data = await asyncio.to_thread(selfwork.read_task_file, app.home.root, row["public_id"], name, legacy)
+        data = await asyncio.to_thread(selfwork.read_task_file, app.home.root, row["public_id"], name, key)
     except OSError:
         raise HTTPException(404) from None
     return Response(data, media_type="image/png")

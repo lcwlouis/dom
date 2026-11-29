@@ -624,8 +624,6 @@ export type DesktopActionItem = {
 export type SiteRule = { site: string; action: "visit_site" | "fill_login" | "download" | "upload"; policy: PermissionPolicy; updated_at: string };
 export type PendingPermission = {
   id: number;
-  task_id: number | null;
-  self_task_id: number | null;
   action: DesktopAction;
   action_label: string;
   google: boolean;
@@ -639,8 +637,6 @@ export type PendingPermission = {
 };
 export type PermissionHistoryRow = {
   id: number;
-  task_id: number | null;
-  self_task_id: number | null;
   action: DesktopAction;
   action_label: string;
   google: boolean;

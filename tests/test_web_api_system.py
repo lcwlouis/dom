@@ -78,12 +78,12 @@ async def test_deciding_a_proposal_writes_through_and_keeps_the_filter(make_app,
     async with browser(app) as client:
         for bad in ({"id": 0, "decision": "approve"}, {"id": 2**63, "decision": "approve"}, {"id": 1, "decision": "maybe"}, {"id": 1, "decision": "approve", "x": 1}):
             assert (await client.post("/api/waiting/decide", headers=JSON, json=bad)).status_code == 422
-        done = (await client.post("/api/waiting/decide", headers=JSON, json={"id": first, "decision": "approve", "kind": "lan_address"})).json()
+        done = (await client.post("/api/waiting/decide", headers=JSON, json={"id": ref(app, "p", first), "decision": "approve", "kind": "lan_address"})).json()
         assert done["ok"] is True and done["message"] == "Approved" and done["kind"] == "lan_address"
         assert [card["kind"] for card in done["cards"]] == ["lan_address"]
         assert [row["id"] for row in await app.proposals.pending()] != [first]
         assert app.home.read_memory_file("SOUL.md") == "New line"
-        again = (await client.post("/api/waiting/decide", headers=JSON, json={"id": first, "decision": "approve"})).json()
+        again = (await client.post("/api/waiting/decide", headers=JSON, json={"id": ref(app, "p", first), "decision": "approve"})).json()
         assert again["ok"] is False and again["message"] == "already handled"
 
 
@@ -128,11 +128,11 @@ async def test_a_settled_proposal_is_deleted_only_with_its_stamp(make_app, brows
     async with browser(app) as client:
         settled, = (await client.get("/api/waiting")).json()["settled"]
         assert settled["status"] == "rejected" and settled["label"].startswith("Soul edit")
-        wrong = await client.post("/api/waiting/delete", headers=JSON, json={"id": proposal, "expected": "not the stamp"})
+        wrong = await client.post("/api/waiting/delete", headers=JSON, json={"id": ref(app, "p", proposal), "expected": "not the stamp"})
         assert wrong.status_code == 409
-        missing = await client.post("/api/waiting/delete", headers=JSON, json={"id": proposal + 50, "expected": settled["created_at"]})
+        missing = await client.post("/api/waiting/delete", headers=JSON, json={"id": "p" + "f" * 15, "expected": settled["created_at"]})
         assert missing.status_code == 404
-        done = (await client.post("/api/waiting/delete", headers=JSON, json={"id": proposal, "expected": settled["created_at"]})).json()
+        done = (await client.post("/api/waiting/delete", headers=JSON, json={"id": ref(app, "p", proposal), "expected": settled["created_at"]})).json()
         assert done["ok"] is True and done["settled"] == []
 
 

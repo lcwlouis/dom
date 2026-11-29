@@ -13,7 +13,7 @@ from dom.telegram.handlers import handle_callback, handle_message
 from dom.tools import TurnCtx, enabled_tools
 from test_owner_controls import callback
 from test_web_auth import POST_HEADERS
-from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg, ref
 
 
 async def approve_chat(app, chat, title=None):
@@ -289,7 +289,7 @@ async def test_card_has_exact_text_telegram_approval_sends_once_and_the_api_reje
     assert text in notice[2] and "Book Club" in notice[2] and "Expires in 2 h" in notice[2]
     assert "Leak check unavailable" in notice[2]
     assert not app.bot.of("send", GROUP)
-    query = callback(app, OWNER, f"prop:yes:{card['id']}")
+    query = callback(app, OWNER, f"prop:yes:{ref(app, 'p', card['id'])}")
     await handle_callback(app, query)
     await handle_callback(app, query)
     await process_ready(app)
@@ -306,7 +306,7 @@ async def test_card_has_exact_text_telegram_approval_sends_once_and_the_api_reje
         waiting = (await client.get("/api/waiting")).json()
         card, = waiting["cards"]
         assert card["kind"] == "cross_chat" and "coordinating the plan" in card["text"] and "Confirm the plan" in card["reason"]
-        denied = await client.post("/api/waiting/decide", json={"id": pending["id"], "decision": "reject"}, headers=POST_HEADERS)
+        denied = await client.post("/api/waiting/decide", json={"id": pending["public_id"], "decision": "reject"}, headers=POST_HEADERS)
         assert denied.status_code == 200 and denied.json()["ok"] is True
         log = (await client.get("/api/system/turns")).json()
         assert any("coordinating the plan" in item["text"] for item in log["cross_chat"])
@@ -324,7 +324,7 @@ async def test_approve_all_skips_cross_chat_and_card_expires(make_app):
     await owner.show_proposals(app)
     [listing] = app.bot.of("send", OWNER)
     controls = listing[3]["reply_markup"].inline_keyboard
-    assert not any(b.callback_data == f"prop:yes:{card['id']}" for row in controls for b in row)
+    assert not any(b.callback_data == f"prop:yes:{ref(app, 'p', card['id'])}" for row in controls for b in row)
     await process_ready(app)
     app.dispatch.now.advance(hours=2)
     await process_ready(app)

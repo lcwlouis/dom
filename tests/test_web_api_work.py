@@ -11,7 +11,7 @@ from dom.skills import Skill, is_retired, skill_hash, write_skill
 from test_desktop_worker import call, wait_status, wait_task, worker_for
 from test_web_api_memory_chats import JSON
 from test_web_desktop import two_containers
-from tghelpers import OWNER, ref
+from tghelpers import OWNER, ref, update_happened
 
 WRITES = [
     ("/api/work/desk/computer", {"action": "start"}),
@@ -129,11 +129,11 @@ async def test_desk_handoff_resumes_through_done_and_a_stale_one_says_so(make_ap
     async with browser(app) as client:
         desk = (await client.get("/api/work/desk")).json()
         assert desk["task"]["status"] == "waiting_owner" and desk["task"]["error"] == "Sign in <here>"
-        assert (await client.post("/api/work/desk/done", headers=JSON, json={"task_id": task_id})).status_code == 422
-        done = await client.post("/api/work/desk/done", headers=JSON, json={"task_id": task_id, "steps": row["steps"]})
+        assert (await client.post("/api/work/desk/done", headers=JSON, json={"task_id": ref(app, "d", task_id)})).status_code == 422
+        done = await client.post("/api/work/desk/done", headers=JSON, json={"task_id": ref(app, "d", task_id), "steps": row["steps"]})
         assert done.status_code == 200 and done.json()["ok"] is True and done.json()["message"] == "Task resumed."
         await wait_task(worker)
-        again = await client.post("/api/work/desk/done", headers=JSON, json={"task_id": task_id, "steps": row["steps"]})
+        again = await client.post("/api/work/desk/done", headers=JSON, json={"task_id": ref(app, "d", task_id), "steps": row["steps"]})
         assert again.json()["ok"] is False and again.json()["message"] == "The handoff has already ended."
     assert any("Resumed desktop task" in e.text for e in await app.store.get_recent_chat_window(str(OWNER), 10))
 
@@ -148,11 +148,11 @@ async def test_desk_history_delete_refuses_active_and_stale_rows(make_app, brows
         history = (await client.get("/api/work/desk")).json()["history"]
         assert [item["id"] for item in history] == [ref(app, "d", done)] and history[0]["result"] == "All set"
         assert history[0]["created_at"] == row["created_at"]
-        remove = lambda task, expected: client.post("/api/work/desk/delete", headers=JSON, json={"id": task, "expected": expected})  # noqa: E731
+        remove = lambda task, expected: client.post("/api/work/desk/delete", headers=JSON, json={"id": ref(app, "d", task) if isinstance(task, int) else task, "expected": expected})  # noqa: E731
         busy = await remove(active, (await app.store.get_desktop_task(OWNER, active))["created_at"])
         assert busy.status_code == 409
         assert (await remove(done, "2000-01-01T00:00:00+00:00")).status_code == 409
-        assert (await remove(done + 99, "x")).status_code == 404
+        assert (await remove("d" + "f" * 15, "x")).status_code == 404
         assert await app.store.get_desktop_task(OWNER, done) is not None
         ok = await remove(done, row["created_at"])
         assert ok.status_code == 200 and ok.json()["message"] == f"Deleted desktop task #{row['public_id']}." and ok.json()["history"] == []
@@ -180,13 +180,13 @@ async def test_own_work_lists_tasks_serves_screenshots_and_cancels(make_app, bro
         done = next(t for t in own["tasks"] if t["id"] == finished["public_id"])
         assert done["result"] == "Found notes" and done["files"] == ["shot.png"] and done["tools"] == ["browse"]
         assert "tools_json" not in done
-        image = await client.get(f"/api/work/own/{finished['id']}/files/shot.png")
+        image = await client.get(f"/api/work/own/{finished['public_id']}/files/shot.png")
         assert image.status_code == 200 and image.headers["content-type"] == "image/png"
-        assert (await client.get(f"/api/work/own/{finished['id']}/files/..%2Fx.png")).status_code == 404
-        assert (await client.get(f"/api/work/own/{finished['id']}/files/missing.png")).status_code == 404
+        assert (await client.get(f"/api/work/own/{finished['public_id']}/files/..%2Fx.png")).status_code == 404
+        assert (await client.get(f"/api/work/own/{finished['public_id']}/files/missing.png")).status_code == 404
         (app.home.root / "secret.txt").write_text("not for the browser")
         (shots / "link.png").symlink_to(app.home.root / "secret.txt")  # a link in the task folder is never followed
-        assert (await client.get(f"/api/work/own/{finished['id']}/files/link.png")).status_code == 404
+        assert (await client.get(f"/api/work/own/{finished['public_id']}/files/link.png")).status_code == 404
         assert (await client.get(f"/own-work/{finished['id']}/files/link.png")).status_code == 404
 
         cancelled = await client.post("/api/work/own/cancel", headers=JSON, json={"id": planned["public_id"]})
@@ -254,9 +254,9 @@ async def test_reminders_list_cancel_and_delete_with_the_stamp(make_app, browser
         again = await client.post("/api/work/reminders/cancel", headers=JSON, json={"id": ref(app, "r", first)})
         assert again.json()["ok"] is False and "no longer active" in again.json()["message"]
 
-        remove = lambda reminder, expected: client.post("/api/work/reminders/delete", headers=JSON, json={"id": reminder, "expected": expected})  # noqa: E731
+        remove = lambda reminder, expected: client.post("/api/work/reminders/delete", headers=JSON, json={"id": ref(app, "r", reminder) if isinstance(reminder, int) else reminder, "expected": expected})  # noqa: E731
         assert (await remove(ref(app, "r", first), "1999-01-01T00:00:00+00:00")).status_code == 409
-        assert (await remove(9999, "x")).status_code == 404
+        assert (await remove("r" + "f" * 15, "x")).status_code == 404
         ok = await remove(ref(app, "r", first), row["created_at"])
         assert ok.status_code == 200 and [r["id"] for r in ok.json()["reminders"]] == [ref(app, "r", second)]
         assert await app.store.get_reminder(OWNER, first) is None
@@ -415,10 +415,10 @@ async def test_a_link_to_an_older_task_or_reminder_brings_it_with_the_page(make_
     async with browser(app) as client:
         plain = [row["id"] for row in (await client.get("/api/work/desk")).json()["history"]]
         assert desk_ids[0] not in plain and len(plain) == 19  # the last 20, less the one running
-        linked = [row["id"] for row in (await client.get("/api/work/desk", params={"task": desk_ids[0]})).json()["history"]]
+        linked = [row["id"] for row in (await client.get("/api/work/desk", params={"task": ref(app, "d", desk_ids[0])})).json()["history"]]
         assert linked == [*plain, ref(app, "d", desk_ids[0])]
         # The task now is the desk's own; a link to it, or to nothing, adds no row.
-        for other in (active, 99_999):
+        for other in (ref(app, "d", active), "d" + "f" * 15):
             assert [row["id"] for row in (await client.get("/api/work/desk", params={"task": other})).json()["history"]] == plain
         assert (await client.get("/api/work/desk", params={"task": 0})).status_code == 422
 
@@ -430,4 +430,5 @@ async def test_a_link_to_an_older_task_or_reminder_brings_it_with_the_page(make_
         assert oldest not in [r["id"] for r in (await client.get("/api/work/reminders")).json()["reminders"]]
         assert oldest in [r["id"] for r in (await client.get("/api/work/reminders", params={"id": oldest})).json()["reminders"]]
         # An old link names a row by its number: still honoured for a row from before the update.
+        update_happened(app)
         assert first in [t["id"] for t in (await client.get("/api/work/own", params={"own": own[0]["id"]})).json()["tasks"]]

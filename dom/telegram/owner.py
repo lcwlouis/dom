@@ -491,7 +491,7 @@ async def delete_desktop_task(app: App, task_id: int, expected_created_at: str) 
         return False, STALE_MESSAGE
     row = await app.store.get_desktop_task(app.owner_id, task_id)
     if row is None:
-        return False, f"Desktop task #{task_id} not found."
+        return False, "Desktop task not found."
     ref = row["public_id"]
     if row["status"] in DESKTOP_ACTIVE:
         return False, f"Cannot delete desktop task #{ref} while it is {row['status'].replace('_', ' ')}."
@@ -746,7 +746,7 @@ async def render_status(app: App) -> View:
         footer += f"\nStudio: {note}"
     current = await app.store.desktop_tasks(app.owner_id, active=True) if app.owner_id is not None else []
     for task in current:
-        footer += f"\nDesktop task #{task['id']}{_container_tag(task)} · {task['status'].replace('_', ' ')} · {task['steps']} steps"
+        footer += f"\nDesktop task #{task['public_id']}{_container_tag(task)} · {task['status'].replace('_', ' ')} · {task['steps']} steps"
     if app.config.active_context.mode != "off":
         # What other chats know, from view_for (PAC §9.2).
         try:

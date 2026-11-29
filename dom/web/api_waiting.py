@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from dom.plugins.manifest import NETWORK_NOTICE
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
 from dom.proposals import APPROVE_ALL_KINDS, APPROVE_ALL_MAX, MEMORY_FILES, soul_edit_lines
+from dom.public_id import GONE
 from dom.telegram import owner
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, PublicRef, _proposals, decide_import_batch, linked_ref, owner_app, ref_key
@@ -165,13 +166,15 @@ async def approve_all(request: Request) -> dict:
     `approved` ids, `failed` ({id, message}: still pending) and `skipped` ({id, reason}); `ok` means none failed."""
     app = owner_app(request)
     update = await _input(request, ApproveAll)
-    keys = [await ref_key(app, "p", ref) for ref in update.ids]
-    result = await app.proposals.approve_batch(keys)
+    resolved = {ref: await app.store.resolve("p", ref) for ref in update.ids}
+    result = await app.proposals.approve_batch([key for key in resolved.values() if key is not None])
     refs = await app.store.public_ids("p", [*result["approved"], *(item["id"] for item in (*result["failed"], *result["skipped"]))])
     result = {
-        "approved": [refs.get(key, str(key)) for key in result["approved"]],
-        "failed": [{**item, "id": refs.get(item["id"], str(item["id"]))} for item in result["failed"]],
-        "skipped": [{**item, "id": refs.get(item["id"], str(item["id"]))} for item in result["skipped"]],
+        "approved": [refs.get(key, GONE) for key in result["approved"]],
+        "failed": [{**item, "id": refs.get(item["id"], GONE)} for item in result["failed"]],
+        # An id that names nothing is reported under the id the page sent, never under a key this code made up.
+        "skipped": [*({**item, "id": refs.get(item["id"], GONE)} for item in result["skipped"]),
+                    *({"id": ref, "reason": "already handled"} for ref, key in resolved.items() if key is None)],
     }
     message = f"Approved {len(result['approved'])}."
     if result["skipped"]:

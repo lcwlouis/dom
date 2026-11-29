@@ -246,7 +246,7 @@ class Goals:
         self._require_owner()
         existing = await self.app.store.get_goal(goal_id)
         if existing is None:
-            raise ValueError(f"Goal #{goal_id} not found.")
+            raise ValueError("Goal not found.")
         new_text = existing["text"] if text is None else clean_text(text, MAX_TEXT)
         if not new_text:
             raise ValueError("goal text must be non-empty")
@@ -263,7 +263,7 @@ class Goals:
             source=source,
         )
         if row is None:
-            raise ValueError(f"Goal #{goal_id} not found.")
+            raise ValueError("Goal not found.")
         await self.app.store.record_owner_event(f"Updated goal #{row['public_id']}: {new_text[:120]}")
         return row
 
@@ -275,7 +275,7 @@ class Goals:
             goal_id, new_status, cleaned_note, self._now().isoformat(), MAX_ACTIVE, source=source,
         )
         if row == "not_found":
-            raise ValueError(f"Goal #{goal_id} not found.")
+            raise ValueError("Goal not found.")
         if row == "limit":
             raise ValueError(f"at most {MAX_ACTIVE} active goals")
         await self.app.store.record_owner_event(f"Marked goal #{row['public_id']} as {new_status}")
@@ -288,7 +288,7 @@ class Goals:
             raise ValueError("progress note must be non-empty")
         row = await self.app.store.add_goal_progress(goal_id, cleaned_note, self._now().isoformat(), source=source)
         if row is None:
-            raise ValueError(f"Goal #{goal_id} not found.")
+            raise ValueError("Goal not found.")
         if source != "reflection":
             await self.app.store.record_owner_event(f"Noted progress on goal #{row['public_id']}: {cleaned_note[:120]}")
         return row
@@ -299,12 +299,12 @@ class Goals:
             owner_id, goal_id, reminder_id, self._now().isoformat(), source=source,
         )
         if linked == "goal_not_found":
-            raise ValueError(f"Goal #{goal_id} not found.")
+            raise ValueError("Goal not found.")
         if linked == "reminder_not_found":
-            raise ValueError(f"Reminder #{reminder_id} not found.")
+            raise ValueError("Reminder not found.")
         row = await self.app.store.get_goal(goal_id)
         if row is None:
-            raise ValueError(f"Goal #{goal_id} not found.")
+            raise ValueError("Goal not found.")
         await self.app.store.record_owner_event(
             f"Linked reminder #{await self.app.store.public_id('r', reminder_id)} to goal #{row['public_id']}")
         return row
@@ -316,7 +316,7 @@ class Goals:
         )
         row = await self.app.store.get_goal(goal_id)
         if row is None:
-            raise ValueError(f"Goal #{goal_id} not found.")
+            raise ValueError("Goal not found.")
         if changed:
             await self.app.store.record_owner_event(
                 f"Unlinked reminder #{await self.app.store.public_id('r', reminder_id)} from goal #{row['public_id']}")
@@ -330,7 +330,7 @@ class Goals:
             return False, STALE_MESSAGE
         row = await app.store.get_goal(goal_id)
         if row is None:
-            return False, f"Goal #{goal_id} not found."
+            return False, "Goal not found."
         if not stamp_matches(row["created_at"], expected_created_at):
             return False, STALE_MESSAGE
         ref = row["public_id"]

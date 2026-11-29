@@ -6,7 +6,7 @@ from test_desktop_worker import call, wait_task, worker_for
 from test_owner_events import press
 from test_web_auth import ORIGIN, POST_HEADERS, TOKEN
 from test_web_desktop import dashboard
-from tghelpers import FRIEND, OWNER
+from tghelpers import FRIEND, OWNER, ref
 
 
 @pytest.mark.parametrize("name", ["../private", "a/b", r"a\b", ".", "-start", "UPPER", "a" * 65])
@@ -65,9 +65,9 @@ async def test_approval_from_owner_dm_writes_skill(make_app):
     assert not target.exists()
     sent = app.bot.of("send", OWNER)[0][2]
     assert "New skill" in sent and "Use the text view." in app.bot.of("document", OWNER)[0][2][1]
-    await press(app, f"prop:yes:{proposal_id}", FRIEND)
+    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}", FRIEND)
     assert not target.exists()
-    await press(app, f"prop:yes:{proposal_id}")
+    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}")
     assert target.read_text().startswith("---\nname: browse\n")
     assert skills_list(app.home) == [{"name": "browse", "description": 'Read "text" safely'}]
     assert skill_view(app.home, "browse") == "Use the text view."
@@ -89,7 +89,7 @@ async def test_dashboard_skill_edit_shows_full_text_and_diff_then_applies(make_a
         assert "+Use the new tool." in card["diff"]
         assert "<example>" in card["text"]
         assert (await client.post(
-            "/api/waiting/decide", json={"id": proposal_id, "decision": "approve"}, headers=auth | POST_HEADERS,
+            "/api/waiting/decide", json={"id": ref(app, 'p', proposal_id), "decision": "approve"}, headers=auth | POST_HEADERS,
         )).json()["message"] == "Approved"
     assert skill_view(app.home, "browse") == "Use the new tool.\n<example>"
 

@@ -162,7 +162,7 @@ async def test_dashboard_done_resumes_task_with_csrf(make_app, monkeypatch):
         assert desk["viewer"] == "/desktop/vnc/index.html"
         worker.handoff_host = "login.example.org"
         assert (await client.get("/api/work/desk", headers=auth)).json()["handoff_host"] == "login.example.org"
-        done, body = "/api/work/desk/done", {"task_id": task_id, "steps": row["steps"]}
+        done, body = "/api/work/desk/done", {"task_id": ref(app, "d", task_id), "steps": row["steps"]}
         assert (await client.post(done, json=body, headers=POST_HEADERS)).status_code == 403
         assert (await client.post(done, json=body, headers=auth)).status_code == 403
         assert (await client.post(done, json=body, headers=auth | {"HX-Request": "true"})).status_code == 403
@@ -747,7 +747,7 @@ async def test_phone_mode_restores_1280x1024_and_clears_clipboard_on_done_timeou
         if end_by == "viewer_done":
             done = await browser.post(
                 "/desktop/viewer/done",
-                json={"task_id": task_id, "steps": row["steps"]},
+                json={"task_id": ref(app, "d", task_id), "steps": row["steps"]},
                 headers=headers,
             )
             assert done.status_code == 200
@@ -886,7 +886,7 @@ async def test_resize_race_handoff_ends_while_resize_in_flight(make_app, monkeyp
 
         # Owner finishes handoff while phone-mode resize is still in flight; resume must not block on _screen_lock.
         done = await asyncio.wait_for(
-            browser.post("/desktop/viewer/done", json={"task_id": task_id, "steps": row["steps"]}, headers=headers),
+            browser.post("/desktop/viewer/done", json={"task_id": ref(app, "d", task_id), "steps": row["steps"]}, headers=headers),
             timeout=2,
         )
         assert done.status_code == 200 and done.json()["ok"] is True

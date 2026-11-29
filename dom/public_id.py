@@ -20,6 +20,8 @@ KINDS = {
     "p": "proposals", "d": "desktop_tasks", "s": "self_tasks", "r": "reminders",
     "g": "goals", "n": "noticings", "k": "secret_requests",
 }
+OUT_OF_DATE = "This button is out of date"  # the toast for a button whose id resolves to nothing
+GONE = "(gone)"  # what a message or an event says for a row that no longer exists: never its integer key
 LEGACY_MAX_DIGITS = 19  # a SQLite integer key never has more
 
 _PUBLIC = re.compile(r"([a-z])[0-9a-f]{15}")

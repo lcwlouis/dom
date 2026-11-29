@@ -102,7 +102,7 @@
           <Card.Content class="flex flex-wrap items-center gap-x-4 gap-y-3">
             <Checkbox
               id={`reminder-${row.id}`}
-              aria-label={`Select reminder ${row.id}`}
+              aria-label={`Select reminder ${row.text}`}
               checked={selected.includes(row.id)}
               onCheckedChange={(on) => toggle(row.id, on === true)}
             />
@@ -110,7 +110,7 @@
             <div class="min-w-0 flex-1">
               <p class="font-medium break-words">{row.text}</p>
               <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-                <span class="font-mono">#{row.id} · {row.due}</span>
+                <span class="font-mono">{row.due}</span>
                 <span>{row.importance}{row.repeat ? `, ${row.repeat}` : ""}</span>
                 <Badge variant={tone(row)}>{label(row)}</Badge>
               </p>
@@ -118,9 +118,9 @@
             <!-- On a phone the buttons take their own line, so the reminder's text keeps the width. -->
             <div class="flex gap-2 max-sm:basis-full max-sm:justify-end">
               {#if row.status === "active"}
-                <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Cancel reminder ${row.id}`} onclick={() => (cancelling = row)}>Cancel</Button>
+                <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Cancel reminder ${row.text}`} onclick={() => (cancelling = row)}>Cancel</Button>
               {/if}
-              <Button variant="destructive" size="sm" disabled={page.busy} aria-label={`Delete reminder ${row.id}`} onclick={() => (deleting = row)}>Delete</Button>
+              <Button variant="destructive" size="sm" disabled={page.busy} aria-label={`Delete reminder ${row.text}`} onclick={() => (deleting = row)}>Delete</Button>
             </div>
           </Card.Content>
         </Card.Root>
@@ -131,7 +131,7 @@
 
 <Confirm
   bind:open={() => cancelling !== null, (open) => !open && (cancelling = null)}
-  title={`Cancel reminder #${cancelling?.id}?`}
+  title="Cancel this reminder?"
   description="Dom won't remind you of this. It stays in the list as cancelled."
   keep="Keep it"
   action="Cancel reminder"
@@ -139,7 +139,7 @@
 />
 <Confirm
   bind:open={() => deleting !== null, (open) => !open && (deleting = null)}
-  title={`Delete reminder #${deleting?.id}?`}
+  title="Delete this reminder?"
   description="A copy is saved to the deletion archive."
   keep="Keep it"
   action="Delete reminder"

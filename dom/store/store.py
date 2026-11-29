@@ -2826,9 +2826,14 @@ class Store:
         return await self._run(select) if keys else {}
 
     async def public_id(self, kind: str, row_id: int) -> str:
-        """The public id of one row. A row that is gone falls back to its key, so a caller naming it in a message or
-        an event never fails over a row deleted a moment ago."""
-        return (await self.public_ids(kind, [row_id])).get(row_id, str(row_id))
+        """The public id of one row. A row that is gone reads "(gone)", never its key, so a caller naming it in a
+        message or an event never fails over a row deleted a moment ago and never lets an integer out."""
+        return (await self.public_ids(kind, [row_id])).get(row_id, opaque.GONE)
+
+    def _public_id_in(self, conn: sqlite3.Connection, kind: str, row_id: int) -> str:
+        """`public_id` for code already inside a transaction (an event or a history note written with the row)."""
+        row = conn.execute(f"SELECT public_id FROM {opaque.KINDS[kind]} WHERE id = ?", (row_id,)).fetchone()
+        return row[0] if row is not None else opaque.GONE
 
     # ---- desktop tasks -----------------------------------------------------
 
@@ -3367,20 +3372,21 @@ class Store:
                 kind_label = "video note" if body.get("video_note") else "voice note" if body.get("voice") else "message"
                 title = f'Send a {kind_label} to "{body["target_title"]}"'
                 proposal_source = UNDO_SENT_SOURCE if undo_seconds is not None else AUTO_SENT_SOURCE if auto_approved else "message_chat"
-                proposal_id = conn.execute(
+                proposal_row = conn.execute(
                     "INSERT INTO proposals (kind, title, body_json, source, created_at, status, decided_at) "
-                    "VALUES ('cross_chat', ?, ?, ?, ?, ?, ?) RETURNING id",
+                    "VALUES ('cross_chat', ?, ?, ?, ?, ?, ?) RETURNING id, public_id",
                     (title, json.dumps(body), proposal_source, at,
                      "approved" if auto_approved else "pending", at if auto_approved else None),
-                ).fetchone()[0]
+                ).fetchone()
+                proposal_id, proposal_ref = proposal_row
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
                 # Auto-approved only means queued: the worker's own `sent` transition says when it was delivered.
                 if undo_seconds is not None:
-                    event = f"Queued #{proposal_id} to send in {undo_seconds} s unless you cancel it: {title}"
+                    event = f"Queued #{proposal_ref} to send in {undo_seconds} s unless you cancel it: {title}"
                 elif auto_approved:
-                    event = f"Queued #{proposal_id} without a card: {title}"
+                    event = f"Queued #{proposal_ref} without a card: {title}"
                 else:
-                    event = f"Proposed #{proposal_id}: {title}"
+                    event = f"Proposed #{proposal_ref}: {title}"
                 self._insert_owner_event(conn, event, at)
             self._append_owner_event_transcript(event, at)
 
@@ -3452,7 +3458,7 @@ class Store:
                     (CARD_AFTER_UNDO_SOURCE, at, row["proposal_id"]),
                 )
                 title = json.loads(row["proposal_body_json"]).get("target_title") or str(row["target_chat_id"])
-                event = f'The send to "{title}" was not sent by itself ({why}), so it waits for your OK as #{row["proposal_id"]}'
+                event = f'The send to "{title}" was not sent by itself ({why}), so it waits for your OK as #{self._public_id_in(conn, "p", row["proposal_id"])}'
                 self._insert_owner_event(conn, event, at)
             self._append_owner_event_transcript(event, at)
             return True
@@ -3844,7 +3850,7 @@ class Store:
                     if kv is not None:
                         key, update = kv
                         self._write_kv(conn, {key: update(self._kv_get(key))})
-                event = f"{status.capitalize()} proposal #{proposal_id}" if row and row["kind"] == "cross_chat" else None
+                event = f"{status.capitalize()} proposal #{self._public_id_in(conn, 'p', proposal_id)}" if row and row["kind"] == "cross_chat" else None
                 if event and self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
             if event:
@@ -4602,7 +4608,7 @@ class Store:
                     conn.execute(
                         "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
                         "VALUES (?, 'reminder_linked', ?, ?, ?)",
-                        (goal_id, f"reminder #{reminder_id}", source, at),
+                        (goal_id, f"reminder #{self._public_id_in(conn, 'r', reminder_id)}", source, at),
                     )
                 return "linked"
 
@@ -4622,7 +4628,7 @@ class Store:
                 conn.execute(
                     "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
                     "VALUES (?, 'reminder_unlinked', ?, ?, ?)",
-                    (goal_id, f"reminder #{reminder_id}", source, at),
+                    (goal_id, f"reminder #{self._public_id_in(conn, 'r', reminder_id)}", source, at),
                 )
                 return True
 

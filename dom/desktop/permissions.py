@@ -807,8 +807,6 @@ class DesktopPermissions:
         return [
             {
                 "id": row["id"],
-                "task_id": row["task_id"],
-                "self_task_id": row["self_task_id"],
                 "action": row["action"],
                 "action_label": ACTION_META.get(row["action"], {}).get("label", row["action"]),
                 "google": row["action"] in GOOGLE_ACTIONS,
@@ -833,8 +831,6 @@ class DesktopPermissions:
         return [
             {
                 "id": row["id"],
-                "task_id": row["task_id"],
-                "self_task_id": row["self_task_id"],
                 "action": row["action"],
                 "action_label": ACTION_META.get(row["action"], {}).get("label", row["action"]),
                 "google": row["action"] in GOOGLE_ACTIONS,
