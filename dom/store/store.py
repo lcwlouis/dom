@@ -3373,11 +3373,23 @@ class Store:
         return await self._run(change)
 
     async def prune_cross_chat(self, before: datetime) -> None:
-        await self._run(
-            self._conn.execute,
-            "DELETE FROM cross_chat WHERE created_at < ? AND status IN ('sent', 'dropped')",
-            (before.astimezone(timezone.utc).isoformat(),),
-        )
+        """Drop old finished messages to other chats. An undo send's proposal has no other record of how it ended, so
+        its outcome (sent, or dropped and why) is copied into the proposal's body first, in the same transaction."""
+        cutoff = before.astimezone(timezone.utc).isoformat()
+
+        def prune() -> None:
+            with self._tx() as conn:
+                for row in conn.execute(
+                    "SELECT p.id, p.body_json, c.status, c.drop_reason FROM cross_chat c JOIN proposals p "
+                    "ON p.id = c.proposal_id WHERE c.created_at < ? AND c.status IN ('sent', 'dropped') AND p.source = ?",
+                    (cutoff, UNDO_SENT_SOURCE),
+                ).fetchall():
+                    body = json.loads(row["body_json"] or "{}")
+                    body["send_outcome"] = {"status": row["status"], "drop_reason": row["drop_reason"]}
+                    conn.execute("UPDATE proposals SET body_json = ? WHERE id = ?", (json.dumps(body), row["id"]))
+                conn.execute("DELETE FROM cross_chat WHERE created_at < ? AND status IN ('sent', 'dropped')", (cutoff,))
+
+        await self._run(prune)
 
     async def create_proposal(
         self, kind: str, title: str, body: dict, source: str, at: str, *, since: str | None = None,
@@ -3489,7 +3501,7 @@ class Store:
     _SETTLED = (
         "SELECT p.*, c.status AS send_status, c.drop_reason AS send_drop_reason FROM proposals p "
         "LEFT JOIN cross_chat c ON c.proposal_id = p.id WHERE p.status != 'pending' "
-        "AND NOT (p.source = ? AND c.status IN ('queued', 'sending'))"
+        "AND NOT (p.source = ? AND COALESCE(c.status, '') IN ('queued', 'sending'))"
     )
 
     async def settled_proposals(self, limit: int = 50) -> list[dict[str, Any]]:

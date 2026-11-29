@@ -64,9 +64,17 @@ def settled_outcome(row: dict) -> str:
     if row["source"] == CARD_AFTER_UNDO_SOURCE:
         return f"Became a card, then {row['status']}"
     if row["source"] == UNDO_SENT_SOURCE:
-        if row.get("send_status") == "sent":
+        if row["status"] == "rejected":
+            return "Cancelled"
+        status, reason = row.get("send_status"), row.get("send_drop_reason")
+        if status is None:  # its message row was pruned: the outcome was kept in the proposal's body
+            kept = (json.loads(row.get("body_json") or "{}") or {}).get("send_outcome") or {}
+            status, reason = kept.get("status"), kept.get("drop_reason")
+        if status == "sent":
             return "Sent with undo"
-        return "Cancelled" if row["status"] == "rejected" else "Not sent"
+        if reason == "may not have been sent":
+            return "May not have been sent"
+        return "Not sent"
     return row["status"]
 
 

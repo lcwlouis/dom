@@ -442,6 +442,22 @@ async def test_the_history_says_what_became_of_each_send_and_never_lists_one_sti
     assert len(owner_list) == 2
 
 
+async def test_a_sent_undo_message_keeps_its_history_after_its_message_row_is_pruned(make_app, client):
+    """The finished message rows go after 30 days; the history still says what happened to each undo send."""
+    app = await ready(make_app, client)
+    await draft(app, text="cancel me")
+    await draft(app, text="send me")
+    await process_ready(app)
+    first, _ = (await app.store.cross_chat_items())[:2]
+    await app.dispatch.cross_chat.cancel_send(first["id"])
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    await app.store.prune_cross_chat(app.dispatch.now() + timedelta(days=31))
+    assert await app.store.cross_chat_items() == []
+    settled = await app.proposals.settled()
+    assert sorted(settled_outcome(row) for row in settled) == ["Cancelled", "Sent with undo"]
+
+
 # ---- the dashboard -------------------------------------------------------------------------------------------------
 
 
