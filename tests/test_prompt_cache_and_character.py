@@ -268,7 +268,7 @@ async def test_hashes_hold_when_notes_and_memory_change_until_trim_and_hour(make
     assert "<notes_changed since=" in note
     for rel in ("memory/MEMORY.md", "private/USER.md", "private/NOTES.md", f"memory/chats/{OWNER}.md"):
         assert rel in note
-    assert "new: - notes v2" in note and "no longer true: - notes v1" in note
+    assert "new: - notes v2" in note and "removed from the notes: - notes v1" in note
     assert "read_notes" not in note
 
     # Turn 3 (after window trim, still < 1 hour): per-chat notes swapped in, MEMORY.md still cached!
@@ -279,7 +279,7 @@ async def test_hashes_hold_when_notes_and_memory_change_until_trim_and_hour(make
     assert "- world v1" in reqs[2]["messages"][0]["content"]
     # MEMORY.md is still behind disk, so the turn note still lists its changed lines, and only those.
     note = reqs[2]["messages"][1]["content"].rsplit("</chat_window>", 1)[1]
-    assert "new: - world v2" in note and "no longer true: - world v1" in note
+    assert "new: - world v2" in note and "removed from the notes: - world v1" in note
     assert "notes v" not in note
 
     # Turn 4 (> 1 hour later): MEMORY.md refreshes, nothing is stale anymore.
@@ -323,7 +323,9 @@ async def test_group_user_prefix_hash_holds_even_when_new_participant_joins_befo
     assert calls[0]["tools_hash"] == calls[1]["tools_hash"]
     assert calls[0]["user_prefix_hash"] == calls[1]["user_prefix_hash"]
     note = reqs[1]["messages"][1]["content"].rsplit("</chat_window>", 1)[1]
-    assert "new: - group note v2" in note and "new: - sam fresh note" in note
+    assert "new: - group note v2" in note
+    # a joiner's lines are not news, only not in the notes above (review #151 S2)
+    assert "memory/people/333.md (not in the notes above):\n  - sam fresh note" in note and "new: - sam" not in note
 
     # Hourly cadence swapped the fresh notes in.
     assert calls[2]["user_prefix_hash"] != calls[1]["user_prefix_hash"]
@@ -358,7 +360,7 @@ async def test_a_line_saved_mid_hour_reaches_the_next_turn_note_and_the_prefix_b
     await _turn(app, OWNER, OWNER, 2)
     first, second = turn_requests(app)[:2]
     note = _changed_note(app)
-    assert "new: - got a puppy" in note and "no longer true: - plays chess" in note
+    assert "new: - got a puppy" in note and "removed from the notes: - plays chess" in note
     assert "likes tea" not in note  # an unchanged line is not repeated
     assert first["messages"][0] == second["messages"][0]
     assert first["tools"] == second["tools"]
@@ -539,3 +541,53 @@ async def test_self_inspect_returns_recent_timings_only_in_owner_dm(make_app):
 
     assert "include_timings" in SELF_INSPECT_TOOL.description
     assert "why a reply was slow" in SELF_INSPECT_TOOL.description
+
+
+def _cache_snapshot(app, cache, participants=(), minutes=0, scope="group", chat=GROUP):
+    from dom.prompt import PromptCache  # noqa: F401  (the cache under test is passed in)
+
+    return cache.snapshot(app.home, scope, chat, list(participants), BASE + timedelta(minutes=minutes))
+
+
+def test_a_small_memory_change_stays_in_the_block_when_the_chats_notes_reload(make_app):
+    """Review #151 S3: an over-cap change to the chat's notes reloads them, never MEMORY.md (every chat's prefix)."""
+    from dom.prompt import PromptCache
+
+    app, cache = make_app(), PromptCache()
+    _write(app, "memory/MEMORY.md", "- shared v1\n")
+    _write(app, f"memory/chats/{GROUP}.md", "- group v1\n")
+    first = _cache_snapshot(app, cache)
+    _write(app, "memory/MEMORY.md", "- shared v1\n- shared v2\n")
+    _write(app, f"memory/chats/{GROUP}.md", "".join(f"- fact {n} " + "x" * 80 + "\n" for n in range(25)))
+    snap = _cache_snapshot(app, cache, minutes=1)
+    assert snap.memory_text == first.memory_text  # MEMORY.md still held: the system prefix holds
+    assert list(snap.changed) == ["memory/MEMORY.md"] and snap.changed["memory/MEMORY.md"].added == ("- shared v2",)
+    assert any("fact 24" in block for block in snap.notes_blocks)  # the chat's notes reloaded
+
+
+def test_a_newcomers_long_note_is_carried_in_the_block_without_reloading_the_notes(make_app):
+    """Review #151 S1: a person new to the chat with a note over 1,500 characters doesn't bust the chat's prefix."""
+    from dom.prompt import PromptCache
+
+    app, cache = make_app(), PromptCache()
+    _write(app, f"memory/chats/{GROUP}.md", "- group v1\n")
+    first = _cache_snapshot(app, cache, participants=[FRIEND])
+    _write(app, "memory/people/333.md", "".join(f"- sam fact {n} " + "y" * 60 + "\n" for n in range(25)))
+    snap = _cache_snapshot(app, cache, participants=[FRIEND, 333], minutes=1)
+    assert snap.notes_blocks == first.notes_blocks
+    assert snap.changed["memory/people/333.md"].joined and "not in the notes above" in snap.changed_block(timezone.utc)
+
+
+def test_a_line_moved_to_another_note_is_not_reported_removed(make_app):
+    """Review #151 S4: the memory doctor or organizer moving a line doesn't make it look untrue."""
+    from dom.prompt import PromptCache
+
+    app, cache = make_app(), PromptCache()
+    _write(app, "memory/MEMORY.md", "- shared\n")
+    _write(app, f"memory/chats/{GROUP}.md", "- sam's birthday is 3 May\n- group v1\n")
+    _cache_snapshot(app, cache)
+    _write(app, "memory/MEMORY.md", "- shared\n- sam's birthday is 3 May\n")
+    _write(app, f"memory/chats/{GROUP}.md", "- group v1\n")
+    snap = _cache_snapshot(app, cache, minutes=1)
+    assert all(not change.removed for change in snap.changed.values())
+    assert "removed from the notes" not in snap.changed_block(timezone.utc)

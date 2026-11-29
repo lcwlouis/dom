@@ -20,7 +20,8 @@ from dom.traits import Preset, normalise
 MEMORY_REFRESH_INTERVAL = timedelta(hours=1)
 NOTES_REFRESH_INTERVAL = timedelta(hours=1)
 # Longest changed-lines block a turn note carries; past it the chat's notes are loaded into the prompt instead.
-CHANGED_LINES_LIMIT = 1500
+CHANGED_LINES_LIMIT = 1500  # changed lines one turn note may carry for the chat's notes, and again for MEMORY.md
+JOINED_LINES_LIMIT = 3000  # the notes of people new to the chat since its notes were loaded, carried in the turn note
 
 MACHINERY_RULE = (
     "Never speak of your own machinery in replies: no online minutes left, restarts, versions, timings or tool names. "
@@ -153,9 +154,11 @@ class _NotesSnap:
 
 @dataclass(frozen=True)
 class NoteChange:
-    """What a held note file gained or lost on disk since the prompt loaded it, line by line."""
+    """What a held note file gained or lost on disk since the prompt loaded it, line by line. `joined`: a file the
+    prompt doesn't hold at all (a person new to the chat), whose lines are not news, only not in the notes above."""
     added: tuple[str, ...]
     removed: tuple[str, ...]
+    joined: bool = False
 
 
 @dataclass(frozen=True)
@@ -172,7 +175,8 @@ class PromptSnapshot:
         since = self.stale_since.astimezone(tz)
         return (
             f'<notes_changed since="{since:%H:%M}">\n'
-            "Saved after the notes above were loaded: new lines are not in them, and lines no longer true still are.\n"
+            "Changed since the notes above were loaded: new lines are not in them yet, and removed lines are still in "
+            "them though the notes no longer hold them (they may have moved, been merged or been archived).\n"
             f"{_changes_text(self.changed)}\n</notes_changed>"
         )
 
@@ -193,10 +197,26 @@ def _diff(held: str, live: str) -> NoteChange | None:
 def _changes_text(changed: dict[str, NoteChange]) -> str:
     out: list[str] = []
     for rel, change in changed.items():
-        out.append(rel)
-        out.extend(f"new: {escape(line)}" for line in change.added)
-        out.extend(f"no longer true: {escape(line)}" for line in change.removed)
+        if change.joined:
+            out.append(f"{rel} (not in the notes above):")
+            out.extend(f"  {escape(line)}" for line in change.added)
+            continue
+        out.append(f"{rel}:")
+        out.extend(f"  new: {escape(line)}" for line in change.added)
+        out.extend(f"  removed from the notes: {escape(line)}" for line in change.removed)
     return "\n".join(out)
+
+
+def _not_moved(changes: dict[str, NoteChange]) -> dict[str, NoteChange]:
+    """`changes` without removed lines that another file gained in the same snapshot: a line the memory doctor or the
+    import organizer moved is still true."""
+    gained = {line for change in changes.values() for line in change.added}
+    kept = {}
+    for rel, change in changes.items():
+        change = NoteChange(change.added, tuple(line for line in change.removed if line not in gained), change.joined)
+        if change.added or change.removed:
+            kept[rel] = change
+    return kept
 
 
 class PromptCache:
@@ -256,15 +276,12 @@ class PromptCache:
         held = self._notes.get(key)
         if held is not None and (held.trim_seq != trim_seq or now - held.captured_at >= self.notes_interval):
             held = None  # a trim or the hourly refresh loads the notes into the prompt afresh
-        changed: dict[str, NoteChange] = {}
-        loaded_at: list[datetime] = []
+        changes: dict[str, NoteChange] = {}
         if change := _diff(memory.content, live_memory):
-            changed["memory/MEMORY.md"] = change
-            loaded_at.append(memory.captured_at)
+            changes["memory/MEMORY.md"] = change
         if held is not None:
             public = home.scoped(allow_private=False)
             private = home.scoped(allow_private=True) if allow_private else public
-            file_changes: dict[str, NoteChange] = {}
             for rel, text in held.files.items():
                 # a held file the live read leaves out (a person no longer in the chat, an emptied note) is read
                 # directly: only its own lines count as removed
@@ -272,19 +289,25 @@ class PromptCache:
                     private if rel.startswith("private/") else public, rel, chat_id, everything=scope == "owner_dm",
                 )
                 if change := _diff(text, live):
-                    file_changes[rel] = change
-            file_changes.update({
-                rel: NoteChange(tuple(_lines(text)), ()) for rel, text in live_notes.items()
+                    changes[rel] = change
+            changes.update({
+                rel: NoteChange(tuple(_lines(text)), (), joined=True) for rel, text in live_notes.items()
                 if rel not in held.files and _lines(text)
             })
-            if file_changes:
-                changed.update(file_changes)
-                loaded_at.append(held.captured_at)
-        if len(_changes_text(changed)) > CHANGED_LINES_LIMIT:
-            # too much to say in a turn note: load the new notes into the prompt now, as a trim would
-            if "memory/MEMORY.md" in changed:
-                self._memory = memory = _MemorySnap(live_memory, now)
-            held, changed, loaded_at = None, {}, []
+        changes = _not_moved(changes)
+        memory_change = changes.pop("memory/MEMORY.md", None)
+        edited = {rel: change for rel, change in changes.items() if not change.joined}
+        joined = {rel: change for rel, change in changes.items() if change.joined}
+        # Too much to say in a turn note: load the new text into the prompt now, as a trim would. The chat's notes and
+        # MEMORY.md (in every chat's prefix) each reload only for their own changes.
+        if len(_changes_text(edited)) > CHANGED_LINES_LIMIT or len(_changes_text(joined)) > JOINED_LINES_LIMIT:
+            held, edited, joined = None, {}, {}
+        if memory_change is not None and len(_changes_text({"memory/MEMORY.md": memory_change})) > CHANGED_LINES_LIMIT:
+            self._memory = memory = _MemorySnap(live_memory, now)
+            memory_change = None
+        changed = {**({"memory/MEMORY.md": memory_change} if memory_change else {}), **edited, **joined}
+        loaded_at = ([memory.captured_at] if memory_change else []) + (
+            [held.captured_at] if held is not None and (edited or joined) else [])
         if held is None:
             rendered = tuple(_format_file(rel, text) for rel, text in live_notes.items())
             self._notes[key] = _NotesSnap(rendered, live_notes, now, trim_seq)
