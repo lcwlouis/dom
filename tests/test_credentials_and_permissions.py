@@ -104,10 +104,12 @@ def _owner_callback(data: str, *, chat_id: int = OWNER, user_id: int = OWNER, is
 
 
 async def _wait_for_pending_perm(app) -> dict:
-    async with asyncio.timeout(2):
-        while not (pending := await app.desktop_permissions.pending_requests()):
+    """The first pending request, once its card is out. The request row is written before the card is sent, so a test
+    that reads the card on seeing the row races the send on a busy machine. The timeout only ends a hang."""
+    async with asyncio.timeout(30):
+        while not any(row["card_message_id"] for row in await app.store.pending_desktop_permission_requests()):
             await asyncio.sleep(0.005)
-        return pending[0]
+        return (await app.desktop_permissions.pending_requests())[0]
 
 
 # ---- 1. Encrypted SecretStore & key rotation --------------------------------------------------------------------

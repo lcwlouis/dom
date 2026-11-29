@@ -93,6 +93,10 @@ async def test_spend_view_flags_an_estimate_where_it_is_part_of_the_figure(dashb
     assert {item["area"] for item in view["areas"] if item["estimated"]} == {"search", "memory"}
     # The caps read the same numbers, estimate included.
     assert view["month"]["spent"] == pytest.approx(0.75)
+    # The 30-day series marks each day that holds an estimate (last month's too, it is inside the 30 days), no other.
+    marked = {day["date"] for day in view["daily"] if day["estimated"]}
+    assert marked == {"2025-12-26", "2026-01-12", "2026-01-15"}
+    assert len(view["daily"]) == 30
 
 
 async def test_spend_view_shows_today_the_month_each_area_and_a_30_day_series(dashboard):

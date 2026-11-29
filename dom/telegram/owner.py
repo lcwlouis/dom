@@ -734,7 +734,8 @@ async def render_status(app: App) -> View:
     fallback = ""
     if fallback_at is not None and fallback_at.astimezone(tz).date() == app.dispatch.now().astimezone(tz).date():
         fallback = f" (fallback at {fallback_at.astimezone(tz):%H:%M})"
-    footer += f"\nToday: {count} calls · ${spent:.2f}\nLast reply: {model or '—'}{fallback}"
+    guess = "≈" if await app.dispatch.usage.today_estimated(tz) else ""  # some of it counts at the dearest rate
+    footer += f"\nToday: {count} calls · {guess}${spent:.2f}\nLast reply: {model or '—'}{fallback}"
     if budget := await app.dispatch.provider_budget_status():
         footer += f"\n{budget}"
     if note := await unserved_note(app):

@@ -173,6 +173,7 @@
 {:else}
   {@const data = view}
   {@const plot = chart(data)}
+  {@const estimates = data.daily.some((day) => day.estimated)}
   <div class="grid gap-4 md:grid-cols-2">
     {@render meter("spend-today", "Today", data.today.spent, data.today.estimated, data.today.cap, data.today.left, "No daily cap.", "")}
     {@render meter(
@@ -213,25 +214,33 @@
   <Card.Root class="mt-4" aria-labelledby="spend-chart-title">
     <Card.Header>
       <Card.Title id="spend-chart-title" class="text-lg">Last 30 days</Card.Title>
-      <Card.Description>Daily spend by area{data.today.cap ? ", with the daily cap as a dashed line" : ""}.</Card.Description>
+      <Card.Description>
+        Daily spend by area{data.today.cap ? ", with the daily cap as a dashed line" : ""}.
+        {#if estimates}<EstimateMark /> marks a day that includes an estimated cost.{/if}
+      </Card.Description>
     </Card.Header>
     <Card.Content>
       <figure>
         <div class="flex justify-between text-xs text-muted-foreground" aria-hidden="true">
           <span class="font-mono">{money(plot.top)}</span>
-          <span>{hovered ? `${dayLabel(hovered)}: ${money(data.daily.find((day) => day.date === hovered)?.spent ?? 0)}` : ""}</span>
+          <span>
+            {#if hovered}
+              {@const day = data.daily.find((day) => day.date === hovered)}
+              {dayLabel(hovered)}: {#if day?.estimated}<EstimateMark />{/if}{money(day?.spent ?? 0)}
+            {/if}
+          </span>
         </div>
         <svg
           viewBox={`0 0 ${BAR * data.daily.length} ${HEIGHT}`}
           preserveAspectRatio="none"
           class="mt-1 h-44 w-full"
           role="img"
-          aria-label={`Daily spend by area over the last 30 days, from ${money(0)} to ${money(plot.top)}. The table below has every figure.`}
+          aria-label={`Daily spend by area over the last 30 days, from ${money(0)} to ${money(plot.top)}.${estimates ? " Days marked ≈ include an estimated cost." : ""} The table below has every figure.`}
         >
           <line x1="0" x2={BAR * data.daily.length} y1={HEIGHT - 0.25} y2={HEIGHT - 0.25} class="stroke-line" stroke-width="0.5" vector-effect="non-scaling-stroke" />
           {#each plot.days as day (day.date)}
             <g role="presentation" onpointerenter={() => (hovered = day.date)} onpointerleave={() => (hovered = null)}>
-              <title>{dayLabel(day.date)}: {money(day.spent)}{day.parts.map((part) => `\n${part.label}: ${money(part.spent)}`).join("")}</title>
+              <title>{dayLabel(day.date)}: {day.estimated ? "≈" : ""}{money(day.spent)}{day.parts.map((part) => `\n${part.label}: ${money(part.spent)}`).join("")}</title>
               <!-- A taller hit target than the bar itself. -->
               <rect x={day.x} y="0" width={BAR} height={HEIGHT} class="fill-transparent" />
               {#each day.parts as part (part.area)}
@@ -243,6 +252,14 @@
             <line x1="0" x2={BAR * data.daily.length} y1={plot.cap} y2={plot.cap} class="stroke-muted-foreground" stroke-width="1" stroke-dasharray="4 3" vector-effect="non-scaling-stroke" />
           {/if}
         </svg>
+        {#if estimates}
+          <!-- One mark under each day that holds an estimate, centred on its bar (the table says it too). -->
+          <div class="relative mt-1 h-4 text-xs leading-4 text-muted-foreground" aria-hidden="true">
+            {#each data.daily as day, index (day.date)}
+              {#if day.estimated}<span class="absolute -translate-x-1/2" style:left={`${((index + 0.5) / data.daily.length) * 100}%`}><EstimateMark /></span>{/if}
+            {/each}
+          </div>
+        {/if}
         <div class="mt-1 flex justify-between text-xs text-muted-foreground" aria-hidden="true">
           <span>{dayLabel(data.daily[0]?.date ?? data.month_ends)}</span>
           <span>{dayLabel(data.daily.at(-1)?.date ?? data.month_ends)}</span>
@@ -274,7 +291,7 @@
                 <tr class="border-t">
                   <th scope="row" class="py-1.5 pr-3 text-left font-normal">{dayLabel(day.date)}</th>
                   {#each data.areas as area (area.area)}<td class="px-2 py-1.5 text-right font-mono">{money(day.areas[area.area] ?? 0)}</td>{/each}
-                  <td class="py-1.5 pl-3 text-right font-mono">{money(day.spent)}</td>
+                  <td class="py-1.5 pl-3 text-right font-mono">{#if day.estimated}<EstimateMark />{/if}{money(day.spent)}</td>
                 </tr>
               {/each}
             </tbody>

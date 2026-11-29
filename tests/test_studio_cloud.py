@@ -42,12 +42,16 @@ def wav_with_c2pa(pcm=PCM):
 
 
 class LoopbackProvider(httpx.AsyncHTTPTransport):
-    def __init__(self, port):
+    """Sends every request to the fixture server by the exact address it is bound to. "localhost" would resolve to
+    ::1 first while the server listens on 127.0.0.1, so another process's listener on [::1]:port (a parallel test run)
+    could take the connection and drop it."""
+
+    def __init__(self, address):
         super().__init__(trust_env=False)
-        self.port = port
+        self.host, self.port = address
 
     async def handle_async_request(self, request):
-        request.url = request.url.copy_with(scheme="http", host="localhost", port=self.port)
+        request.url = request.url.copy_with(scheme="http", host=self.host, port=self.port)
         return await super().handle_async_request(request)
 
 
@@ -83,9 +87,9 @@ async def cloud_server(monkeypatch):
     runner = web.AppRunner(server)
     await runner.setup()
     with socket.socket() as listener:
-        listener.bind(("localhost", 0))
+        listener.bind(("127.0.0.1", 0))
         await web.SockSite(runner, listener).start()
-        async with httpx.AsyncClient(transport=LoopbackProvider(listener.getsockname()[1]), follow_redirects=True) as http:
+        async with httpx.AsyncClient(transport=LoopbackProvider(listener.getsockname()), follow_redirects=True) as http:
             yield http, seen, overrides
         await runner.cleanup()
 

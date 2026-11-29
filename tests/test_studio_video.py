@@ -308,32 +308,42 @@ async def test_video_note_encode_refuses_garbage():
         await asyncio.wait_for(cloud.video_note(b"not a video", b"not audio", 0.1), 30)
 
 
+def long_video_deadline(monkeypatch, app, *, voice=602.0, seconds=601.5):
+    """The studio timeouts with a long, recognisable video deadline, and the list the render's video deadline lands in.
+
+    A deadline short enough to wait for is shared with the voice line and its ffmpeg decode, so on a loaded machine it
+    can pass before the job is even accepted, and then nothing is billed. Keep the real, long deadline and bring it
+    forward to the moment under test instead: `deadlines[0].reschedule(...)` ends the render as the deadline would."""
+    deadlines = []
+    real_timeout = asyncio.timeout
+
+    def recording_timeout(delay):
+        deadline = real_timeout(delay)
+        if delay == seconds:
+            deadlines.append(deadline)
+        return deadline
+
+    monkeypatch.setattr(asyncio, "timeout", recording_timeout)
+    return app.config.studio.timeouts.model_copy(update={"voice": voice, "video_notes": seconds}), deadlines
+
+
+async def until(condition):
+    """Wait for `condition()`. The timeout only ends a hang."""
+    async with asyncio.timeout(30):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
 @needs_ffmpeg
 async def test_a_job_past_the_deadline_is_reconciled_in_the_background(make_app, cloud_server, clip, monkeypatch):
     monkeypatch.setattr(cloud, "RECONCILE_POLL_SECONDS", 0.01)
     app = make_app()
     portrait(app)
     state = serve_video(cloud_server, clip, polls=10**6)
-    # The production deadline is shared with the voice line and its ffmpeg decode, so one short enough to test can pass
-    # before the job is even accepted on a loaded machine, and then nothing is billed. Keep the real, long deadline and
-    # bring it forward to the moment under test instead: the first poll of the accepted job, where it would end the render.
-    deadline_seconds = 601.5
-    timeouts = app.config.studio.timeouts.model_copy(update={"video_notes": deadline_seconds})
+    timeouts, deadlines = long_video_deadline(monkeypatch, app)
     configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(VIDEO,), timeouts=timeouts)
-    deadlines = []
-    real_timeout = asyncio.timeout
-
-    def recording_timeout(delay):
-        deadline = real_timeout(delay)
-        if delay == deadline_seconds:
-            deadlines.append(deadline)
-        return deadline
-
-    monkeypatch.setattr(asyncio, "timeout", recording_timeout)
     attempt = asyncio.ensure_future(render(app, "video_note", "Hi", "casual"))
-    async with real_timeout(30):
-        while not state["polls"]:
-            await asyncio.sleep(0.01)
+    await until(lambda: state["polls"])  # the first poll of the accepted job, where the deadline would end the render
     assert len(deadlines) == 1  # the render runs under the configured video deadline
     deadlines[0].reschedule(asyncio.get_running_loop().time())
     assert await asyncio.wait_for(attempt, 30) is None
@@ -375,26 +385,27 @@ def test_video_plan_requires_portrait_and_audio_and_estimates_from_track_duratio
 @needs_ffmpeg
 async def test_voice_and_avatar_share_the_video_deadline(make_app, cloud_server, clip, monkeypatch):
     app = make_app()
-    timeouts = app.config.studio.timeouts.model_copy(update={"voice": 1, "video_notes": 0.85})
+    timeouts, deadlines = long_video_deadline(monkeypatch, app)
     configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(VIDEO,), timeouts=timeouts)
     portrait(app)
-    serve_video(cloud_server, clip, polls=0)
-    create = cloud_server[2]["/api/v1/videos"]
-    monkeypatch.setattr(cloud, "VIDEO_POLL_SECONDS", 0.45)
+    state = serve_video(cloud_server, clip, polls=10**6)
+    monkeypatch.setattr(cloud, "VIDEO_POLL_SECONDS", 0.01)
+    running_at_voice = []
 
-    async def delayed_voice(request):
-        await asyncio.sleep(0.3)
+    async def voice(request):
+        running_at_voice.append(len(deadlines))  # the video deadline already runs while the voice line is made
         return web.Response(body=PCM, content_type="audio/pcm")
 
-    async def delayed_create(request):
-        await asyncio.sleep(0.22)
-        return await create(request)
-
-    cloud_server[2]["/api/v1/audio/speech"] = delayed_voice
-    cloud_server[2]["/api/v1/videos"] = delayed_create
-    assert await render(app, "video_note", "Hello", "casual") is None
+    cloud_server[2]["/api/v1/audio/speech"] = voice
+    attempt = asyncio.ensure_future(render(app, "video_note", "Hello", "casual"))
+    await until(lambda: state["polls"])
+    assert running_at_voice == [1] and len(deadlines) == 1
+    # The one deadline, started before the voice, is what ends the avatar's wait: it leaves the accepted job's estimate.
+    deadlines[0].reschedule(asyncio.get_running_loop().time())
+    assert await asyncio.wait_for(attempt, 30) is None
     assert created(cloud_server)
     assert [row[6] for row in usage_rows(app) if row[0] == "studio_video"] == [ESTIMATE]
+    await app.cloud_studio.aclose()
 
 
 @needs_ffmpeg
