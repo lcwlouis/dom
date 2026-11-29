@@ -10,9 +10,12 @@ A text becomes tokens of five kinds, each with the flags of the clause it stands
   "7pm" or "19:00") and numbers, each matched whole: "may" is May only next to a day or a year;
 - **people**: person words (mother, dad, sister, friend…) and the names used as a person (possessive, the subject of
   a line, after a person word or "with"); **names** are the capitalised words, which never match by prefix;
-- **flags**: a negation (not, never, doesn't…) marks the rest of its clause, a change marker (used to, stopped, quit,
-  ex-, former, until, no longer…) its whole clause, and a contrast ("over" after a preference, "than", "rather",
-  "instead") the rest of it. A clause ends at . ; ! ? or "but", "although", "though", "whereas", "however".
+- **flags**: a negation (not, never, doesn't…) marks the rest of its clause, and a frequency word (rarely, hardly…)
+  the whole of it; a change (used to, stopped, quit, ex-, former, until, no longer, left, sold, cancelled…) or a
+  simple past (lived, was, had, played…; not after "has"/"have", nor "was born") marks its whole clause; a wish
+  (wants to, hopes to, would love to) has its own flag; and a contrast ("over" after a preference, "than", "rather",
+  "instead") marks the rest of it. A clause ends at . ; ! ? ( ) or "but", "although", "though", "whereas", "however",
+  and at a comma or "and" that opens a new verb ("Lives in Singapore, moved there in 2020" is two clauses).
 
 A line carries a fact when it holds at least CARRIES of the fact's content words and fixed tokens, each with the same
 flags, and nothing in it contradicts the fact: every fixed token, name and person of the fact is there, the line adds
@@ -20,18 +23,20 @@ no person the fact lacks, and the two agree on predicates (a line with predicate
 without any carries a fact with a positive or neutral one, "Coffee: black" for "Prefers black coffee", but never one
 with a negative one such as "hates" or "allergic", nor the other way round).
 
-Known limits, by design on the safe side: a synonym ("Drinks tea" for "Enjoys tea" is fine, "Fond of tea" for "Likes
-tea" is not) leaves the fact queued, and so does a line that merges a contrast or a change into the same clause. On
-the other side, a line that names the same things without a predicate of its own carries the fact, and a name used
-as a person in a way the rules above don't see (an unrelated "Sam" mid-line) doesn't count as a person. That is why
-the check is the second judge, never the only one.
+This is a heuristic over words, not an understanding of the sentence, and it has gaps both ways. On the safe side a
+synonym ("Fond of tea" for "Likes tea") or an unusual phrasing leaves the fact queued or sends it to the owner. On the
+other side some opposite lines still read as the same fact: one with no verb of its own ("Thai food upsets him" for
+"Likes Thai food"), a person named mid-line without a cue, a modifier such as "late wife" or "sister-in-law", and
+some changes written as plain verbs ("Stopped using Android" for "Switched to Android"). That is why the check is the
+second judge, never the only one: a fact leaves the queue only when the organizer model ties a line to it (or names
+it as known) and this check agrees, and the owner decides every disagreement.
 """
 
 from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 # A line carries a fact when it holds at least 70% of the fact's content words and fixed tokens (and nothing in it
@@ -67,7 +72,8 @@ _SCAN = re.compile(
     r"|(?P<clock>\b(?P<ch>\d{1,2})(?::(?P<cm>\d{2}))?\s*(?P<ap>[ap])\.?m\b\.?|\b(?P<ch24>\d{1,2}):(?P<cm24>\d{2})\b)"
     r"|(?P<word>[^\W\d_]+(?:['’][^\W\d_]+)?)"
     r"|(?P<num>\d+)"
-    r"|(?P<end>[.;!?]+)",
+    r"|(?P<end>[.;!?()]+)"
+    r"|(?P<comma>,)",
     re.IGNORECASE,
 )
 _APOSTROPHES = re.compile(r"['’]")
@@ -84,7 +90,7 @@ _CHANGES = frozenset({
     "stopped", "stop", "stops", "quit", "quits", "quitting", "ex", "former", "formerly", "previously", "until", "till",
     "anymore", "retired",
     # Verbs that end or turn down what the fact says ("Left Google", "Sold the car", "Cancelled the 5 December
-    # appointment"), and wishes, which aren't the fact itself ("Wishes to work remotely").
+    # appointment"). Wishes have their own flag (_WISHES below).
     "left", "sold", "cancelled", "canceled", "cancels", "dropped", "switched", "rejected", "declined", "outgrew",
     "avoid", "avoids", "avoided", "avoiding", "skip", "skips", "skipped", "skipping",
 })
@@ -124,6 +130,10 @@ _PREDICATES = {
     }.items()
     for surface in surfaces
 }
+# Words that open a clause of their own after a comma or "and": "Lives in Singapore, moved there in 2020" holds two
+# facts, and the past of the second doesn't mark the first.
+_VERB_STARTS = (frozenset(_PREDICATES) | _PAST | _NEGATIONS | _CHANGES | _WISHES
+                | frozenset({"is", "are", "has", "have", "used", "no", "would", "went", "got", "became"}))
 _PREFERENCES = frozenset({"like", "love", "enjoy", "prefer", "adore"})  # after one, "over" is a contrast
 _NEGATIVE = frozenset({"hate", "dislike", "detest", "loathe", "allergic"})
 _RELATIONS = (
@@ -173,12 +183,15 @@ PREFIX_LETTERS = 6
 @dataclass(frozen=True)
 class Tokens:
     """A text's tokens (see the module doc). Each of `content`, `fixed` and `predicates` holds (token, flags) pairs,
-    where flags is "" or some of "n" (negated), "c" (changed) and "x" (contrasted)."""
+    where flags is "" or some of "n" (negated), "c" (changed, or a simple past), "x" (contrasted) and "w" (a wish).
+    `clauses` holds each clause's predicates."""
     content: frozenset[tuple[str, str]] = frozenset()
     fixed: frozenset[tuple[str, str]] = frozenset()
     predicates: frozenset[tuple[str, str]] = frozenset()
     names: frozenset[str] = frozenset()
     people: frozenset[str] = frozenset()
+    # Each clause's predicates, so a negative predicate in one clause ("…and hates cats") doesn't touch another.
+    clauses: frozenset[frozenset[str]] = frozenset()
 
     @property
     def words(self) -> frozenset[str]:
@@ -249,6 +262,8 @@ def _scan(text: str) -> list[tuple[str, object]]:
             items.append(("word", (raw[:-2] if possessive else raw, possessive)))
         elif group == "num":
             items.append(("fixed", [_number(match["num"])]))
+        elif group == "comma":
+            items.append(("comma", None))
         else:
             items.append(("end", None))
     return items
@@ -257,23 +272,50 @@ def _scan(text: str) -> list[tuple[str, object]]:
 def _clauses(items: list[tuple[str, object]]) -> list[tuple[bool, list[tuple[str, object]]]]:
     """The items split into clauses, each with whether it starts a sentence (where a capitalised word is no name)."""
     clauses: list[tuple[bool, list[tuple[str, object]]]] = [(True, [])]
-    for kind, value in items:
+
+    def starts_verb(at: int) -> bool:  # the next words open a clause of their own ("…, moved there in 2020")
+        following = [value[0].casefold() for kind, value in items[at + 1:at + 3] if kind == "word"]
+        return bool(following) and (following[0] in _VERB_STARTS or (
+            following[0] in ("and", "but") and len(following) > 1 and following[1] in _VERB_STARTS))
+
+    for at, (kind, value) in enumerate(items):
         if kind == "end":
             clauses.append((True, []))
         elif kind == "word" and value[0].casefold() in _BREAKS:
+            clauses.append((False, []))
+        elif kind == "comma":
+            if starts_verb(at):
+                clauses.append((False, []))
+        elif kind == "word" and value[0].casefold() == "and" and starts_verb(at) and clauses[-1][1]:
             clauses.append((False, []))
         else:
             clauses[-1][1].append((kind, value))
     return [clause for clause in clauses if clause[1]]
 
 
-def tokens(text: str) -> Tokens:
+_PERFECT = frozenset({"has", "have", "ive", "weve", "theyve", "youve", "hes", "shes"})
+_PERFECT_BETWEEN = frozenset({"always", "long", "also", "just", "already", "ever", "recently", "mostly", "only"})
+_FREQUENCY = frozenset({"rarely", "barely", "hardly", "seldom", "scarcely"})
+
+
+def _perfect(lows: list[str], i: int, possessive: Sequence[bool] = ()) -> bool:
+    """Whether the verb at `i` follows "has"/"have" (a present perfect, still true), adverbs allowed between. "He's"
+    and "she's" are split like a possessive, so they count as "he has"."""
+    j = i - 1
+    while j >= 0 and lows[j] in _PERFECT_BETWEEN:
+        j -= 1
+    return j >= 0 and (lows[j] in _PERFECT or (lows[j] in ("he", "she", "it") and j < len(possessive) and possessive[j]))
+
+
+def tokens(text: str, *, wish: bool = False) -> Tokens:
+    """The tokens of `text`. With `wish`, every clause reads as a wish too (a goal note's lines are goals)."""
     content: set[tuple[str, str]] = set()
     fixed: set[tuple[str, str]] = set()
     predicates: set[tuple[str, str]] = set()
     names: set[str] = set()
     people: set[str] = set()
     every: list[str] = []
+    clause_sets: list[set[str]] = []
     for starts, clause in _clauses(_scan(text)):
         # Each item's word as compared (lower case, no apostrophes), as written, and whether it was possessive.
         words = [(_APOSTROPHES.sub("", value[0].casefold()), *value) if kind == "word" else ("", "", False)
@@ -292,16 +334,21 @@ def tokens(text: str) -> Tokens:
             low in _WISH_PAIRS and i + 1 < len(lows) and (lows[i + 1] == _WISH_PAIRS[low] if isinstance(
                 _WISH_PAIRS[low], str) else lows[i + 1] in _WISH_PAIRS[low]) for i, low in enumerate(lows))
         # "was born" is a fixed fact, not a past one.
-        past = any(low in _PAST and (i == 0 or lows[i - 1] not in ("has", "have", "ive", "weve", "theyve"))
+        past = any(low in _PAST and not _perfect(lows, i, [p for _, _, p in words])
                    and not (low in ("was", "were") and i + 1 < len(lows) and lows[i + 1] == "born")
                    for i, low in enumerate(lows))
+        wished = wished or wish
         changed = bool(markers - {i for i, low in enumerate(lows) if low in _WISHES}) or past
-        negated = contrasted = False
+        clause_predicates: set[str] = set()
+        clause_sets.append(clause_predicates)
+        negated = any(low in _FREQUENCY for low in lows)  # "rarely" denies its whole clause, before or after the verb
+        contrasted = False
         predicate = ""  # the clause's last predicate
         after_predicate = False  # a content word came after it
         first_word = next((i for i, (kind, _) in enumerate(clause) if kind == "word"), None)
         for i, (kind, value) in enumerate(clause):
             if i in markers:
+                every.append(words[i][0])  # a fact of marker words only ("Retired") is still compared by its words
                 continue
             flags = ("n" if negated else "") + ("c" if changed else "") + ("x" if contrasted else "") + ("w" if wished else "")
             if kind == "fixed":
@@ -325,6 +372,7 @@ def tokens(text: str) -> Tokens:
                     continue
                 predicate, after_predicate = _PREDICATES[low], False
                 predicates.add((predicate, flags))
+                clause_predicates.add(predicate)
             elif low not in _STOP:
                 after_predicate = True
                 if low in _PEOPLE:
@@ -342,7 +390,8 @@ def tokens(text: str) -> Tokens:
                 content.add((word, flags))
     if not (content or fixed or predicates):  # a fact of stop words only ("Likes it") is compared by all its words
         return Tokens(frozenset((_stem(word), "") for word in every if word))
-    return Tokens(frozenset(content), frozenset(fixed), frozenset(predicates), frozenset(names), frozenset(people))
+    return Tokens(frozenset(content), frozenset(fixed), frozenset(predicates), frozenset(names), frozenset(people),
+                  frozenset(frozenset(c) for c in clause_sets if c))
 
 
 def _as_tokens(value: Tokens | str) -> Tokens:
@@ -365,9 +414,11 @@ def _same(a: str, b: str) -> bool:
 
 def _predicates_agree(fact: Tokens, line: Tokens) -> bool:
     if fact.predicates and line.predicates:
-        # The line has the fact's predicates and adds no negative one ("Hates working from home" isn't "Works from home").
-        extra = {word for word, _ in line.predicates} - {word for word, _ in fact.predicates}
-        return fact.predicates <= line.predicates and not extra & _NEGATIVE
+        # The line has the fact's predicates, and the clause that holds them adds no negative one ("Hates working from
+        # home" isn't "Works from home", while "Loves dogs and hates cats" still carries "Loves dogs").
+        wanted = {word for word, _ in fact.predicates}
+        return fact.predicates <= line.predicates and (not line.clauses or any(
+            wanted <= clause and not (clause - wanted) & _NEGATIVE for clause in line.clauses))
     one = fact.predicates or line.predicates
     return not any(word in _NEGATIVE for word, _ in one)
 
@@ -408,7 +459,7 @@ def join(parts: Iterable[Tokens]) -> Tokens:
     """What several lines hold together (a fact the plan split over a note line and a reminder)."""
     parts = list(parts)
     return Tokens(*(frozenset().union(*(getattr(part, name) for part in parts))
-                    for name in ("content", "fixed", "predicates", "names", "people")))
+                    for name in ("content", "fixed", "predicates", "names", "people", "clauses")))
 
 
 def carries(fact: Tokens | str, line: Tokens | str) -> bool:

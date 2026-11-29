@@ -210,14 +210,12 @@ predicates agree, and the line adds no person the fact lacks ("Mother is allergi
 "Allergic to penicillin"). So a fact of up to three such words needs all of them ("Plays tennis on Sundays" doesn't
 carry "Plays chess on Sundays"), and a longer one may lose under a third to rewording ("Reads mysteries every night
 before bed" carries "Reads mysteries at night"). The check leans strict because a wrong "carries" could drop a fact,
-while a wrong "doesn't" only keeps it queued or asks you. Its known limits: a synonym ("Fond of tea" for "Likes tea",
-"Moved away from Berlin" for "Used to live in Berlin") is not recognised, so the fact stays queued or comes to you; a
-line that names the same things without a predicate of its own carries a fact with a positive one; a name used as a
-person in a way the rules above don't see (an unrelated "Sam" mid-line) doesn't count as one; two clauses joined by a
-comma ("Lives in New Jersey, works in New York") read as one; and modifiers such as "late wife" or "sister-in-law" are
-not seen. A simple past ("lived", "was", "had", "played") against a present, a wish ("wants to", "hopes to", "would
-love to") and an added negative predicate ("Hates working from home") are handled. That is why the check is a second
-judge and never the only one.
+while a wrong "doesn't" only keeps it queued or asks you. It is a heuristic over words, not an understanding of the sentence, and it has gaps both ways (the
+module doc of `dom/fact_match.py` lists what it reads). On the safe side a synonym ("Fond of tea" for "Likes tea") or
+an unusual phrasing keeps the fact queued or brings it to you. On the other side some opposite lines still read as the
+same fact: one with no verb of its own ("Thai food upsets him" for "Likes Thai food"), a person named mid-line without
+a cue, a modifier such as "late wife" or "sister-in-law", and some changes written as plain verbs. That is why the
+check is a second judge and never the only one.
 
 A fact leaves the queue only when:
 

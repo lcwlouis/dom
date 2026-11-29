@@ -373,7 +373,7 @@ class _Plan:
     def __init__(self, batch: Sequence[dict[str, Any]], home):
         self.home = home
         self.facts = [item["text"] for item in batch]
-        self.wanted = [fact_match.tokens(fact) for fact in self.facts]
+        self.wanted = [fact_match.tokens(_clean_bullet(fact) or fact) for fact in self.facts]  # without pasted tags
         self.by_key = {_key(fact): i for i, fact in enumerate(self.facts)}
         self.capability = {i for i, fact in enumerate(self.facts) if _states_own_capability(fact)}
         self.added = {i for i, item in enumerate(batch) if item.get("add")}  # the owner said "Add it"
@@ -439,7 +439,10 @@ class _Plan:
             for part in (text, *text.splitlines()):
                 if _key(_clean_bullet(part)) in self.by_key:
                     ids.add(self.by_key[_key(_clean_bullet(part))])
-        tokens = fact_match.tokens(f"{text} {also}" if also else text)
+        source = f"{text} {also}" if also else text
+        tokens = fact_match.tokens(source)
+        if rel.startswith("memory/goals/"):  # a goal note's line is a goal: "Learn Spanish" carries "Wants to learn Spanish"
+            tokens = fact_match.join([tokens, fact_match.tokens(source, wish=True)])
         settled = self.capability | self.known | set(self.disputed)
         ids = {i for i in ids - settled if fact_match.coverage(self.wanted[i], tokens) > 0}
         return _Line(rel, text, ids, tokens)
@@ -472,6 +475,11 @@ class _Plan:
         if rel not in self.out.versions:
             version = content_version(self.home.read(rel))
             self.out.versions[rel] = [version, version]
+
+    def had(self, line: _Line) -> None:
+        """`line` was already in its note word for word: its facts count it, and no note was changed."""
+        for i in line.ids:
+            self.got[i] = fact_match.join([self.got[i], line.tokens])
 
     def wrote(self, line: _Line, content: str | None = None) -> None:
         for i in line.ids:
@@ -970,8 +978,9 @@ class MemoryImport:
         # 4. The owner's "Add it": he has judged the fact new, so when no line of the plan placed it, it is written to
         # NOTES.md in its own words (a full note holds it as full, like any other line).
         for i in sorted(facts.added - facts.capability):
-            if not facts._carried(i, (), facts.got[i]):
-                self._write_line(home, facts, facts.line("private/NOTES.md", facts.facts[i], ids={i}))
+            if not facts._carried(i, (), facts.got[i]) and (text := _clean_bullet(facts.facts[i])):
+                # Cleaned like every organizer line: a pasted tag ({any}, {chat …}, {core …}) never comes along.
+                self._write_line(home, facts, facts.line("private/NOTES.md", text, ids={i}))
         return facts.outcome()
 
     @staticmethod
@@ -982,7 +991,7 @@ class MemoryImport:
         if _key(line.text) in _existing_keys(home.read(line.rel)):
             # The note already has this exact line: the model named it for these facts and the check carries them, so
             # they are placed, and a second copy (which would only eat the note's room) is not written.
-            facts.wrote(line)
+            facts.had(line)
             return
         try:
             res = home.memory_write(line.rel, "add", line.text)
@@ -1041,6 +1050,14 @@ class MemoryImport:
         def ids(lines: list[_Line]) -> set[int]:
             return set().union(*(line.ids for line in lines))
 
+        # A line the rewrite repeats from the file word for word places the facts the plan tied to it and it carries,
+        # as the same line does in any other note (nothing is written for it).
+        for raw in proposed.splitlines():
+            bullet = _clean_bullet(raw)
+            if bullet and _line_key(raw) in present:
+                line = facts.line(rel, bullet, entry)
+                line.ids = {i for i in line.ids if facts._carried(i, [line])}
+                facts.had(line)
         rows, new, dropped, keeps = candidate(proposed)
         if new and not keeps:
             log.warning("import organizer USER.md rewrite refused: it drops a line already in the file")

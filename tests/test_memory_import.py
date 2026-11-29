@@ -1027,6 +1027,73 @@ async def test_add_it_queues_the_fact_again_and_the_organizer_must_write_it(make
     assert private(app).read("private/NOTES.md") == "- Has a dog\n- Has a dog named Rex"
 
 
+async def test_add_it_writes_the_fact_without_its_pasted_tags(make_app):
+    """Gate round 5: an imported fact that carries note tags is written cleaned, like any organizer line."""
+    from dom.memory_import import fact_id
+
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- Has a dog")
+    await stage_all(app, "Fond of tea {core owner 2026-01-01: pinned} {any}")
+    (item,) = await app.memory_import.staged()
+    known = json.dumps({"known": [{"fact": 1, "line": "- Has a dog"}]})
+    app.script.contents = [known, known]
+    await app.memory_import.tick()
+    assert await app.memory_import.decide_disputed(fact_id(item["text"]), False)
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert private(app).read("private/NOTES.md") == "- Has a dog\n- Fond of tea"
+
+
+async def test_add_it_writes_a_fact_made_only_of_a_change_word(make_app):
+    from dom.memory_import import fact_id
+
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- Has a dog")
+    await stage_all(app, "Retired")
+    known = json.dumps({"known": [{"fact": 1, "line": "- Has a dog"}]})
+    app.script.contents = [known, known]
+    await app.memory_import.tick()
+    assert await app.memory_import.decide_disputed(fact_id("Retired"), False)
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert private(app).read("private/NOTES.md") == "- Has a dog\n- Retired"
+
+
+async def test_a_user_md_line_the_rewrite_repeats_places_its_fact(make_app):
+    app = make_app()
+    await downtime(app)
+    app.home.scoped(allow_private=True)._write_regular("private/USER.md", "- Likes tea\n")
+    await stage_all(app, "Likes tea")
+    app.script.contents = [json.dumps({"user_md": {"text": "- Likes tea", "facts": [1]}})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert private(app).read("private/USER.md").count("Likes tea") == 1
+
+
+async def test_a_line_already_in_a_note_is_not_reported_as_an_update(make_app):
+    app = make_app()
+    await downtime(app)
+    app.home.scoped(allow_private=True)._write_regular("private/NOTES.md", "# Notes\n\n- Likes tea\n")
+    await stage_all(app, "Likes tea")
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Likes tea", "facts": [1]}]})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert "Updated" not in organized_notices(app)[0]
+
+
+async def test_a_wish_filed_as_a_goal_line_is_placed(make_app):
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Wants to learn Spanish")
+    app.script.contents = [json.dumps({"entities": [
+        {"kind": "goals", "slug": "learn-spanish", "lines": [{"text": "Learn Spanish", "facts": [1]}]},
+    ]})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+
+
 async def test_add_it_keeps_the_organizers_own_line_when_it_carries_the_fact(make_app):
     from dom.memory_import import fact_id
 

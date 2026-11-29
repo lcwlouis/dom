@@ -24,6 +24,17 @@ SAME = [
     ("Lives in Berlin", "Has lived in Berlin since 2019"),  # the present perfect is still true
     ("Born in Singapore", "Was born in Singapore"),  # "was born" is a fixed fact, not a past one
     ("Wants to visit Japan", "Hopes to visit Japan"),  # a wish carries a wish
+    # Gate round 5: merged lines keep their first fact, the perfect allows an adverb, and a marker-only fact is itself.
+    ("Lives in Singapore", "Lives in Singapore (moved there in 2020)"),
+    ("Lives in Singapore", "Lives in Singapore, moved there in 2020"),
+    ("Is vegetarian", "Is vegetarian (was vegan until 2022)"),
+    ("Plays guitar", "Plays guitar and was in a band at uni"),
+    ("Loves dogs", "Loves dogs and hates cats"),
+    ("Likes tea", "Likes tea, dislikes coffee"),
+    ("Lives in Berlin", "Has always lived in Berlin"),
+    ("Works at Google", "Has also worked at Google"),
+    ("Lives in Berlin", "He's lived in Berlin since 2019"),
+    ("Retired", "Retired"),
     ("Works at Google as an engineer", "Engineer at Google"),
     ("Mum's birthday is on 12 March", "Mother's birthday: March 12th"),
     ("Wakes at 7am", "Wakes up at 07:00 on weekdays"),
@@ -102,6 +113,9 @@ ROUND4 = [
     ("Wants to visit Japan", "Visited Japan"),
     ("Works from home", "Hates working from home"),
     ("Allergic to peanuts", "Outgrew a peanut allergy"),
+    # Gate round 5: "rarely" after the verb still denies it.
+    ("Drinks alcohol", "Drinks alcohol rarely"),
+    ("Eats meat", "Eats meat very rarely"),
 ]
 # And the rules behind them, each the other way round or in another form.
 RULES = [
@@ -169,3 +183,12 @@ def test_the_shortest_carrier_is_a_lower_bound_on_any_line_for_the_fact():
     assert shortest("Allergic to penicillin") == len("penici")
     for fact, line in SAME:
         assert shortest(fact) <= len(line), fact
+
+
+def test_a_goal_notes_line_carries_the_wish_it_files():
+    from dom.fact_match import join
+
+    line = "Learn Spanish"
+    as_goal = join([tokens(line), tokens(line, wish=True)])
+    assert carries("Wants to learn Spanish", as_goal) and carries("Learning Spanish", as_goal)
+    assert not carries("Wants to learn Spanish", line)  # outside a goal note, a plain line is no wish
