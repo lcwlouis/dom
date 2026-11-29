@@ -240,6 +240,18 @@ async def test_fallback_usage_and_status_footer(make_app):
     assert "Last reply: primary" in status.plain and "fallback at" not in status.plain
 
 
+async def test_status_marks_todays_spend_as_an_estimate_only_when_it_holds_one(make_app):
+    app = make_app()
+    await app.dispatch.usage.record("chat", "m", "h", {"cost": 0.25}, chat_id=GROUP)
+    assert "Today: 1 calls · $0.25" in (await render_status(app)).plain
+    await app.dispatch.usage.record("chat", "m", "h", {"cost": 0.25}, chat_id=GROUP, estimated=True)
+    status = await render_status(app)
+    for body in (status.plain, status.markdown):
+        assert "Today: 2 calls · ≈$0.50" in body
+    app.dispatch.now.advance(hours=24)  # yesterday's estimate is not tomorrow's
+    assert "Today: 0 calls · $0.00" in (await render_status(app)).plain
+
+
 async def test_memory_pass_fallback_does_not_change_last_reply(make_app):
     app = make_app()
     await online(app)

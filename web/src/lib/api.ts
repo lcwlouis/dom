@@ -849,7 +849,7 @@ export type SpendView = {
   month_ends: string;
   cap_owner_dm: boolean;
   areas: (Money & { area: SpendArea; label: string; help: string })[];
-  daily: { date: string; spent: number; areas: Record<SpendArea, number> }[];
+  daily: { date: string; spent: number; estimated: boolean; areas: Record<SpendArea, number> }[];
   help: Record<"daily_spend_cap_usd" | "monthly_spend_cap_usd" | "cap_owner_dm" | "area_caps", string>;
   one_off_room: number | null;
 };

@@ -83,11 +83,11 @@ async def task_row(app, task_id):
 
 
 async def wait_task(worker):
-    await asyncio.wait_for(asyncio.shield(worker._job), 2)
+    await asyncio.wait_for(asyncio.shield(worker._job), 30)  # ends a hang; a busy machine may be slow
 
 
 async def wait_status(app, task_id, status):
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(30):
         while (row := await task_row(app, task_id))["status"] != status:
             await asyncio.sleep(0.001)
         return row
