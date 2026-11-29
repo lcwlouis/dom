@@ -101,6 +101,11 @@ v0.8.4 code backs them up with source tags (see `docs/memory-format.md`):
 - the journal archive (`memory/journal/`, `private/journal/`) and the "recent life" summaries made from it are
   owner-DM only, because the diary mentions people from every chat. The private archive never leaves
   the owner's scope.
+- the memory doctor (`docs/memory-format.md`, "The memory doctor") reads every note but only proposes edits within a
+  line's own note, for the owner to approve: it never moves a line into another note, and removes a duplicate only when
+  the line it keeps is read everywhere the copy is. Its questions about two disagreeing lines go only to the owner's
+  DM, and only for lines the owner's DM may show: never a line tagged to another chat, nor a group's or friend's chat
+  notes. Jev sees the lines it judges, as it does for triage.
 
 ## Media Dom sees and sends
 

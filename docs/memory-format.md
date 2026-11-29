@@ -360,6 +360,54 @@ overall and per import source, never a fact's text.
   facts that fail and are retried (at most three tries each) or that are re-planned once after finding a note full,
   plus at most two Jev decisions per batch.
 
+## The memory doctor
+
+While Dom is offline or asleep, and once the import organizer has nothing left to try, the memory doctor
+(`dom/memory_doctor.py`) reads every note: `USER.md`, `NOTES.md`, `MEMORY.md`, people, chats, places, projects and
+goals. It never reads a journal, `WORLD.md` or a former file, and it never writes a note. Each fix is a memory edit
+proposal (source `memory-doctor`) with a reason, one per line, grouped by note under Waiting for you on the Memory and
+Waiting pages, where a note's **Approve all** takes them together. Approving one is the same as approving any memory
+edit, so a removed line lands in the note's former file. It runs only while **Let Dom edit his own memory**
+(`memory_self_edit`) is on, the switch that lets Dom propose note edits at all.
+
+What it looks for:
+
+| Check | How | The fix |
+| --- | --- | --- |
+| Two lines that disagree | Lines about one subject (the note's person, place or project, a linked entity, or two rare words in common) with a conflict the word check sees (another date, month, name or number, an open status against a done one, a negation), confirmed by Jev | A question to you in your DM (below) |
+| Lines about what Dom can do | A line under a heading about Dom, or naming Dom or an assistant with words like can, sees, connected, access, is read by Jev with its heading. Your own rules about Dom ("never call me X") stay | Remove the line: Dom's capability sheet says what he can do |
+| A previous assistant's residue | To-do wording ("unanswered", "reminder delivered", "item completed", "offered to"), ids from another system (`goal_2a79f`), an assistant's name as the one acting, judged by Jev | Remove the line |
+| Duplicates | The same text twice, or two lines sharing at least two rare words that Jev says repeat each other | Remove the copy, only when the line kept is read everywhere the copy is (a `MEMORY.md` line is read in every chat, a private note only in your DM), and never a core memory |
+| Out-of-date lines | A past date in a line about a plan, "next week" or "tomorrow" in a line at least 21 days old, "pending" or "preparing v2" in one at least 30 days old, confirmed by Jev with today's date. Lines with `(until …)` are left to the code that moves them out | Remove the line |
+| Export dates | When at least five approved facts from one import, and half of them, end with the same `(Sep 2026)`, that is the day the other assistant exported them; a line that uses it as a start date ("since Sep 2026", "started Sep 2026") | The same line without that date |
+| Double bullets | `- - text` | `- text` |
+| Notes almost full | A capped note past 90% of its limit | One notice to you, and the Memory health line; it warns again only after the note drops below 85% |
+
+It stays quiet on what the audit of a real home showed to be fine: an entity link with no note file (entities can
+live in the index alone), a group's line that carries its own `{chat <id>}` tag, untagged lines in place, project and
+goal notes (they are yours by design), and journals and former files (records, never fixed).
+
+**Two lines that disagree.** Only you know which is right, so Dom asks: one short message in your DM with both
+lines and their notes, and three buttons, **1 is right**, **2 is right** and **Both are true**. A tap on 1 or 2 files
+the removal of the other line as a memory edit and approves it in the same tap, so it is checked and recorded like any
+approval; **Both are true** leaves the notes alone and that pair is never asked again. You can also answer in words:
+the question is in the DM's history, so Dom reads your answer in his next turn and proposes the edit with the usual
+approval card. He asks at most 3 questions a day, one at a time, at least 3 hours apart, when he is online in your DM
+and it has been quiet for 15 minutes. A question unanswered for 2 days stops waiting so the next can come (its
+buttons still work). A pair is asked only when the DM may show both lines: never a line tagged to a group or another
+chat.
+
+**Cost and pace.** A run starts at most every 6 hours. Lines go to Jev (the decisions model triage uses) 20 to a
+decision, at most 10 decisions a run, each recorded as memory usage and under the spend rules; a decision the spend
+rules hold back, or a Jev outage, ends the run (nothing is lost: the next run, after at least 30 minutes, picks up
+there). Jev's answers are kept in `doctor_verdicts` by the text it judged, so a line is paid for once; the content
+checks look again only at notes that changed since their last full check (a pair needs one of its lines in one), and
+the out-of-date check reads every note but asks Jev about a line again only in a new month. At most 12 fixes are
+filed a day, and none while 20 of its fixes wait for you. Without Jev only the checks that need no model run (double
+bullets, export dates, exact duplicates, full notes). Each problem is recorded once in `doctor_findings` by its kind
+and its exact line, so a fix you rejected is never proposed again; a finding's note text is blanked 30 days after it is
+settled. **Run now** on the Memory page's health line starts a run at once.
+
 ## Former files
 
 When the memory pass replaces or removes a line, or a line expires, the old line is appended to `<file>.former.md`

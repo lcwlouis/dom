@@ -829,6 +829,7 @@ class Dispatcher:
         self._spawn(news.tick(self.app))  # the overnight news: searches and a call, so also on its own
         await self.jobs.tick()
         self._spawn(self.app.memory_import.tick())
+        self._spawn(self.app.memory_doctor.tick())  # after the organizer's tick: it waits while that has work
         await self.openers.maybe(self.now())
         await self.app.assistant.tick(self.now())
         if self._closing:

@@ -153,6 +153,25 @@ class Computer:
         pass
 
 
+async def _memory_health(app, now: datetime) -> None:
+    """The memory doctor's last run, two hours ago: nothing left to fix, one question asked in the DM, and NOTES.md
+    almost full (dom/memory_doctor.py). It files no proposal here, so Waiting for you keeps its own fixtures."""
+    from dom import memory_doctor
+
+    at = (now - timedelta(hours=2)).astimezone(timezone.utc).isoformat()
+    question = await app.store.add_doctor_finding({
+        "key": "preview-question", "kind": "contradiction", "file": "private/USER.md", "line": "- Likes long walks",
+        "other_file": "memory/MEMORY.md", "other_line": "- Check weekday times.", "reason": "Two lines disagree.",
+        "status": "question", "created_at": at,
+    })
+    await app.store.update_doctor_finding(question, status="asked", asked_at=at)
+    await app.store.kv_set(memory_doctor.STATE_KEY, json.dumps({
+        "last_run": (now - timedelta(hours=2)).isoformat(), "status": "done",
+        "counts": {"notes": 8, "lines": 22, "checked": 8, "filed": 0, "questions": 1, "decisions": 2},
+        "full": [{"file": "private/NOTES.md", "used": 2010, "limit": 2200}],
+    }))
+
+
 def _fictional_photo() -> bytes:
     """A made-up picture of a place: sky above, water below, a blue chair. No real photo is ever in the preview."""
     import io
@@ -410,6 +429,7 @@ async def seed(app: handlers.App) -> None:
     app.home._write_regular("memory/places/the-harbour-cafe.md", "- A small cafe on the water with blue chairs {any} {entities place:the-harbour-cafe}\n")
     app.home._write_regular("memory/places/the-bakery.md", "- The bakery downstairs, open from six {any}\n")
     await app.place_photos.save("the-harbour-cafe", _fictional_photo())
+    await _memory_health(app, now)
     app.home.scoped(allow_private=True)._write_regular("private/USER.md", "- Likes long walks\n")
     # The shared workspace (W3): a document Dom was sent, a note of his and a picture.
     workspace = ensure_workspace(app.home.root)

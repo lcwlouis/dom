@@ -82,7 +82,11 @@
   let revision = $state("");
   let failed = $state("");
   // Google sends the owner back here with ?google=connected or ?google=failed: open the tab that shows it.
-  let section = $state(new URLSearchParams(location.search).has("google") ? "services" : "models");
+  // ?section= opens one section (the Memory page links to What Dom may do); ?google, from Google's sign-in, Services.
+  const PAGE_SECTIONS = ["models", "providers", "permissions", "services"];
+  const opened = new URLSearchParams(location.search);
+  const asked = opened.get("section") ?? "";
+  let section = $state(opened.has("google") ? "services" : PAGE_SECTIONS.includes(asked) ? asked : "models");
   // One edit at a time across both tabs: each save takes the revision the last one returned.
   type Editing = { role: SettingsRole; adding?: boolean } | { provider: ProviderSetup | null } | { studio: StudioChain; index: number | null } | { stt: true };
   let editing = $state<Editing | null>(null);

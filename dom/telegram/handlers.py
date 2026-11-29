@@ -44,6 +44,7 @@ from dom.llm import ChatClient, FallbackClient, routed_client
 from dom.media import MediaDescriber
 from dom.stt import SttClient
 from dom.media_files import MediaFiles
+from dom.memory_doctor import CALLBACK as DOCTOR_CALLBACK, MemoryDoctor
 from dom.memory_import import MemoryImport
 from dom.models import IncomingMessage, StoredMessage
 from dom.presence import Presence
@@ -113,6 +114,7 @@ class App:
     proposals: Proposals = field(init=False)
     stickers: Stickers = field(init=False)
     memory_import: MemoryImport = field(init=False)
+    memory_doctor: MemoryDoctor = field(init=False)  # checks the notes in downtime, files fixes as proposals
     plugins: PluginRegistry = field(init=False)
     plugin_runner: PluginRunner = field(init=False)
     self_work: SelfWork = field(init=False)
@@ -149,6 +151,7 @@ class App:
             request_context=lambda: self.dispatch.sticker_media_request(),
         )
         self.memory_import = MemoryImport(self)
+        self.memory_doctor = MemoryDoctor(self)
         presence = Presence(self.store, ZoneInfo(self.config.timezone), Random(), now)
         if self.config.t3.enabled:
             self.t3 = Bridge(self)
@@ -1138,6 +1141,17 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         if subaction == "cancel" and request_id is not None:
             cancelled = await app.secret_requests.cancel(request_id=request_id)
             await _toast(app, query, "Cancelled" if cancelled else "already handled")
+        return
+    if action == DOCTOR_CALLBACK:
+        if (
+            query.from_user.is_bot or query.message is None
+            or query.message.chat.id != owner_id or query.message.chat.type != "private"
+        ):
+            return
+        choice, _, raw_id = raw_chat_id.partition(":")
+        finding_id = _item_id(raw_id)
+        if finding_id is not None:
+            await _toast(app, query, await app.memory_doctor.answer(finding_id, choice, query.message.message_id))
         return
     if action == "undo":
         if (

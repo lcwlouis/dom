@@ -37,6 +37,8 @@ _EDITABLE_EXACT = {
 }
 _PERSON_NOTE = re.compile(r"\A(?:memory/)?people/(0|[1-9][0-9]*|handle_[a-z0-9_]+)\.md\Z", re.ASCII)
 _CHAT_NOTE = re.compile(r"\A(?:memory/)?chats/(-?[1-9][0-9]*)\.md\Z", re.ASCII)
+# A place, project or goal note (`memory/places/<slug>.md`); a slug has no dot, so never a `.former.md` record.
+_ENTITY_NOTE = re.compile(r"\A(?:memory/)?(places|projects|goals)/([a-z0-9][a-z0-9-]{0,63})\.md\Z", re.ASCII)
 _DATE_HEADING = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z")
 _CLAUSE_SPLIT = re.compile(r"(?:[.;!?]+|:)\s+")
 _SENTENCE_SPLIT = re.compile(r"[.;!?]+\s+")
@@ -63,6 +65,8 @@ def resolve_note_path(file: object) -> str:
         return f"memory/people/{match.group(1)}.md"
     if match := _CHAT_NOTE.fullmatch(name):
         return f"memory/chats/{match.group(1)}.md"
+    if match := _ENTITY_NOTE.fullmatch(name):
+        return f"memory/{match.group(1)}/{match.group(2)}.md"
     raise ValueError(f"{file!r} is not an editable note")
 
 
@@ -380,7 +384,8 @@ PROPOSE_MEMORY_EDIT_TOOL = Tool(
     name="propose_memory_edit",
     description=(
         "Owner's DM only. Propose an edit to one of your notes (private/USER.md, private/NOTES.md, "
-        "private/JOURNAL.md, memory/JOURNAL.md, memory/MEMORY.md, memory/people/<id>.md, or memory/chats/<id>.md) "
+        "private/JOURNAL.md, memory/JOURNAL.md, memory/MEMORY.md, memory/people/<id>.md, memory/chats/<id>.md, or a "
+        "place, project or goal note: memory/places/<slug>.md, memory/projects/<slug>.md, memory/goals/<slug>.md) "
         "with a one-line reason. Sends an approval card with a diff; nothing changes until the owner approves. "
         "Never move private notes into public memory/ files. SOUL.md, HABITS.md, config, skills and plugins cannot "
         "be edited here."
@@ -392,7 +397,8 @@ PROPOSE_MEMORY_EDIT_TOOL = Tool(
                 "type": "string",
                 "description": (
                     "Note path: private/USER.md, private/NOTES.md, private/JOURNAL.md, memory/JOURNAL.md, "
-                    "memory/MEMORY.md, memory/people/<id>.md, or memory/chats/<id>.md."
+                    "memory/MEMORY.md, memory/people/<id>.md, memory/chats/<id>.md, memory/places/<slug>.md, "
+                    "memory/projects/<slug>.md or memory/goals/<slug>.md."
                 ),
             },
             "op": {
