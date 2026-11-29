@@ -34,9 +34,14 @@ GUEST = "guest"
 # Run in a throwaway container with the workspace mounted: the id of the desktop's own user, then a write and a delete in
 # the folder made as that user. The image starts as root but runs the browser and its file tools as `$USER` (gem), so
 # root's id is not the one the folder's owner has to match.
+# The desktop's user. The sandbox image creates it (USER, with uid USER_UID and gid USER_GID) in its entrypoint, which
+# this probe skips with `--entrypoint sh`, so the uid comes from the image's env; an image without USER_UID names a user
+# that already exists. The write test runs as that uid with setpriv (the image has no su).
 WORKSPACE_PROBE = (
-    'u="${USER:-gem}"; id -u "$u" || exit 1; '
-    'su -s /bin/sh "$u" -c \'f=/workspace/.dom-probe-$$; : > "$f" && rm -f "$f"\''
+    'uid="${USER_UID:-}"; gid="${USER_GID:-}"; '
+    'if [ -z "$uid" ]; then uid=$(id -u "${USER:-gem}") || exit 1; gid=$(id -g "${USER:-gem}") || exit 1; fi; '
+    '[ -n "$gid" ] || gid="$uid"; echo "$uid"; '
+    'setpriv --reuid="$uid" --regid="$gid" --clear-groups sh -c \'f=/workspace/.dom-probe-$$; : > "$f" && rm -f "$f"\''
 )
 CONTAINER_MEMORY_MB = 1600  # the --memory limit of a local container
 SECCOMP_PROFILE = Path(__file__).resolve().with_name("seccomp-chromium.json")

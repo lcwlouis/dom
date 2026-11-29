@@ -796,21 +796,40 @@ async def test_a_document_that_never_lands_gets_no_follow_up(make_app, monkeypat
     assert app.dispatch._landing_missed == set()
 
 
-def test_the_workspace_probe_measures_the_desktops_own_user_not_the_root_the_image_starts_as(tmp_path):
-    """The image starts as root and runs the browser and its file tools as `gem` (its USER env): a probe that printed
-    `id -u` read root (uid 0) on a Pi whose desktop user is 1000, the folder's owner, and left the workspace out."""
+def _run_probe(tmp_path, env, id_script='#!/bin/sh\necho "id: no such user" >&2\nexit 1\n'):
+    """WORKSPACE_PROBE in a shell whose `id` and `setpriv` are stubs: setpriv logs its arguments and runs nothing."""
     from dom.desktop.sandbox import WORKSPACE_PROBE
 
     stubs = tmp_path / "bin"
-    stubs.mkdir()
-    (stubs / "id").write_text('#!/bin/sh\n[ "$1" = -u ] && [ "$2" = gem ] && echo 1000 && exit 0\necho 0\n')
-    (stubs / "su").write_text('#!/bin/sh\necho "su $*" >> "$SU_LOG"\nexit 0\n')
+    stubs.mkdir(exist_ok=True)
+    (stubs / "id").write_text(id_script)
+    (stubs / "setpriv").write_text('#!/bin/sh\necho "setpriv $*" >> "$PROBE_LOG"\nexit 0\n')
     for stub in stubs.iterdir():
         stub.chmod(0o755)
-    log = tmp_path / "su.log"
+    log = tmp_path / "probe.log"
     result = subprocess.run(
         ["sh", "-c", WORKSPACE_PROBE], capture_output=True, text=True,
-        env={"PATH": f"{stubs}:/usr/bin:/bin", "USER": "gem", "SU_LOG": str(log)},
+        env={"PATH": f"{stubs}:/usr/bin:/bin", "PROBE_LOG": str(log), **env},
     )
+    return result, log.read_text() if log.exists() else ""
+
+
+def test_the_workspace_probe_uses_the_images_desktop_uid_before_its_entrypoint_made_the_user(tmp_path):
+    """The sandbox image makes its desktop user `gem` (uid USER_UID) in its entrypoint, which the probe skips, so `gem`
+    doesn't exist yet and the image has no `su`: a probe that asked `id -u gem` or ran `su` failed on every host and
+    left the workspace out (the Pi, 2026-11-29). The uid comes from USER_UID and the write runs as it with setpriv."""
+    result, log = _run_probe(tmp_path, {"USER": "gem", "USER_UID": "1000", "USER_GID": "1000"})
     assert result.returncode == 0 and result.stdout.split()[0] == "1000"
-    assert "gem" in log.read_text() and "/workspace" in log.read_text()  # the write is made as that user too
+    assert "--reuid=1000 --regid=1000 --clear-groups" in log and "/workspace" in log
+
+
+def test_without_user_uid_the_probe_names_an_existing_user(tmp_path):
+    id_script = '#!/bin/sh\n[ "$2" = gem ] && { [ "$1" = -u ] && echo 1001 || echo 1002; exit 0; }\nexit 1\n'
+    result, log = _run_probe(tmp_path, {"USER": "gem"}, id_script)
+    assert result.returncode == 0 and result.stdout.split()[0] == "1001"
+    assert "--reuid=1001 --regid=1002" in log
+
+
+def test_the_probe_fails_when_it_cannot_tell_the_desktops_user(tmp_path):
+    result, log = _run_probe(tmp_path, {"USER": "gem"})
+    assert result.returncode != 0 and not log
