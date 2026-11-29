@@ -39,7 +39,7 @@ BOOT_ID = uuid.uuid4().hex  # new in every process, so the page can tell a resta
 RESTART_DELAY = 0.5  # seconds: the answer reaches the page before the shutdown starts
 MODEL_CALL_KEYS = (
     "kind", "model", "host", "fallback", "duration_ms", "status", "input_tokens", "output_tokens", "cached_tokens",
-    "gap_ms", "between_tokens", "system_hash", "tools_hash", "user_hash", "user_prefix_hash",
+    "gap_ms", "between_tokens", "first_byte_ms", "deadline", "system_hash", "tools_hash", "user_hash", "user_prefix_hash",
 )
 
 
