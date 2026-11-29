@@ -10,6 +10,7 @@ shows Dom's replies; the dashboard is not a place to read friends' chats.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import datetime, timezone
@@ -18,7 +19,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom import tracer, turn_log
+from dom import tracer, traits, turn_log
 from dom.reachability import check_reachability
 from dom.telegram import owner
 from dom.traits import NAMES
@@ -33,7 +34,7 @@ log = logging.getLogger("dom.web")
 JSON_POSTS = {
     "/api/chats/action", "/api/chats/preset", "/api/chats/traits", "/api/chats/traits/reset",
     "/api/chats/reachability", "/api/chats/hide", "/api/chats/forget", "/api/chats/fresh",
-    "/api/stickers", "/api/stickers/refresh",
+    "/api/stickers", "/api/stickers/refresh", "/api/presets/classic-moods",
 }
 ChatId = int
 
@@ -339,6 +340,22 @@ async def set_preset(request: Request) -> dict:
     if message is None:
         raise HTTPException(422, "Preset or chat unavailable.")
     return await _done(app, message)
+
+
+@router.post("/api/presets/classic-moods")
+async def add_classic_moods(request: Request) -> dict:
+    """The Home notice's "Add the moods" button: the one tap that changes an owner's Classic file (traits.add_classic_moods)."""
+    app = owner_app(request)
+    await _input(request, Nothing)
+    try:
+        await asyncio.to_thread(traits.add_classic_moods, app.home)
+    except traits.MoodsRefused as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except OSError:
+        log.exception("could not add the moods to the Classic preset")
+        raise HTTPException(500, "Couldn't save Classic. Nothing was changed.") from None
+    log.info("the owner added the moods to the Classic preset")
+    return {"message": "Added the moods to Classic."}
 
 
 @router.post("/api/chats/traits")

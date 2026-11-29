@@ -7,13 +7,15 @@ import json
 import logging
 import random
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from importlib import resources
 from math import isfinite
 from typing import TYPE_CHECKING
 
 from dom.config import OUTFIT_NAME
-from dom.home import Home, PrivateAccessError
+from dom.home import Home, PrivateAccessError, parse_front_matter
 
 if TYPE_CHECKING:
     from dom.store import Store
@@ -31,9 +33,18 @@ ASSISTANT = "assistant"  # task-driven, never a vibe
 TASK_KEY = "preset:task"
 TASK_QUIET = timedelta(minutes=30)
 MAX_REASON = 160
-# Odds for the random fallback: the base preset most often, a joke preset rarely, any other preset in between.
-RANDOM_WEIGHTS = {"classic": 6.0, "fboy": 1.0}
-DEFAULT_WEIGHT = 3.0
+CLASSIC = "classic"  # the base preset: the pick when no preset suits the mood
+# Dom's daily pick is a table: a preset lists the journal moods it suits (`moods:` in its front matter) and tonight's
+# mood picks from those. A preset without `moods` (an owner's own, such as a joke preset) stays in the pick as a rare
+# wildcard beside the matches, so it is never lost and never takes over.
+MOOD_WEIGHT = 6.0
+WILDCARD_WEIGHT = 0.5
+RECENT = timedelta(days=2)  # a matching preset worn in this long is passed over when another one matches too
+MAX_PICKS = 30  # picks kept: the history on Home, and what the two-day rule looks at
+SEEDED_KEY = "presets:seeded"
+# The starter presets before moods existed. A home whose copy is still byte-for-byte this one has never been edited.
+UNEDITED_CLASSIC = "---\ntitle: Classic\ndescription: Dom's usual voice.\ntraits:\n---\n"
+LEGACY_STARTERS = (ASSISTANT, CLASSIC)  # in homes from before `presets:seeded`: present or deliberately deleted
 
 
 def numeric(value: object) -> float | None:
@@ -92,6 +103,7 @@ class Preset:
     overlay: str
     outfits: tuple[str, ...] = ()
     picked: str = ""  # why Dom picked it himself today; empty when somebody set it
+    moods: tuple[str, ...] = ()  # the journal moods it suits; empty: a wildcard in the daily pick
 
 
 def load_preset(home: Home, name: str) -> Preset | None:
@@ -106,15 +118,19 @@ def load_preset(home: Home, name: str) -> Preset | None:
     overlay = body.strip()
     if len(overlay) > MAX_OVERLAY:
         log.warning("preset %r overlay truncated to %s characters", name, MAX_OVERLAY)
-    raw_outfits = meta.get("outfits")
-    outfits = ()
-    if isinstance(raw_outfits, str) and raw_outfits.startswith("[") and raw_outfits.endswith("]"):
-        names = (item.strip().strip("'\"") for item in raw_outfits[1:-1].split(","))
-        outfits = tuple(dict.fromkeys(name for name in names if re.fullmatch(OUTFIT_NAME, name)))
+    outfits = tuple(dict.fromkeys(item for item in _listed(meta.get("outfits")) if re.fullmatch(OUTFIT_NAME, item)))
+    moods = tuple(dict.fromkeys(item.lower() for item in _listed(meta.get("moods")) if re.fullmatch(r"[A-Za-z][A-Za-z ]*", item)))
     return Preset(
         name, str(meta.get("title") or name), str(meta.get("description") or ""),
-        normalise(meta.get("traits", {})), overlay[:MAX_OVERLAY], outfits=outfits,
+        normalise(meta.get("traits", {})), overlay[:MAX_OVERLAY], outfits=outfits, moods=moods,
     )
+
+
+def _listed(raw: object) -> list[str]:
+    """The items of a front matter list written as `[a, b]` (the minimal parser keeps it as one string)."""
+    if not isinstance(raw, str) or not (raw.startswith("[") and raw.endswith("]")):
+        return []
+    return [item.strip().strip("'\"") for item in raw[1:-1].split(",")]
 
 
 @dataclass(frozen=True)
@@ -124,7 +140,7 @@ class Vibe:
     mode: str
     preset: Preset | None = None
     reason: str = ""
-    source: str = ""  # auto only: "reflection", "random" or "switch"
+    source: str = ""  # auto only: "reflection" or "switch"
     since: datetime | None = None
 
 
@@ -154,6 +170,87 @@ async def effective(home: Home, store: Store, chat_id: int) -> dict[str, float]:
     return sliders
 
 
+# ---- the starter presets ------------------------------------------------------------------------
+
+def _starter_presets() -> dict[str, str]:
+    with resources.as_file(resources.files("dom") / "starter_home" / "presets") as folder:
+        return {path.stem: path.read_text(encoding="utf-8") for path in sorted(folder.glob("*.md"))}
+
+
+async def seed_starter_presets(home: Home, store: Store) -> list[str]:
+    """Bring a home up to this version's starter presets, once each, and return the names added.
+
+    A starter preset that is missing and was never seeded is copied in and recorded in the kv list `presets:seeded`,
+    so one the owner later deletes is never put back. A home from before the list holds `assistant` and `classic`
+    already (or the owner removed them), so those count as seeded. `classic` gains its `moods` only while it is still
+    the unedited starter file; an edited one is left alone until the owner taps "Add the moods" (`add_classic_moods`)."""
+    raw = decode_list(await store.kv_get(SEEDED_KEY))
+    seeded = raw if raw is not None else list(LEGACY_STARTERS)
+    present = set(home.preset_names())
+    added = []
+    for name, text in _starter_presets().items():
+        if name in present or name in seeded:
+            continue
+        home.write_preset(name, text)
+        seeded.append(name)
+        added.append(name)
+    for name in present:
+        if name not in seeded:
+            seeded.append(name)  # a preset the owner made with a starter's name: theirs, never overwritten
+    classic = _starter_presets().get(CLASSIC)
+    if classic is not None and CLASSIC in present:
+        current = await asyncio.to_thread(_read_preset_text, home, CLASSIC)
+        if current == UNEDITED_CLASSIC:
+            home.write_preset(CLASSIC, classic)
+    if raw is None or set(seeded) != set(raw):
+        await store.kv_set(SEEDED_KEY, json.dumps(sorted(set(seeded))))
+    return added
+
+
+def _read_preset_text(home: Home, name: str) -> str | None:
+    try:
+        return home.scoped(allow_private=False).read(f"presets/{name}.md")
+    except (OSError, PrivateAccessError, ValueError):
+        return None
+
+
+def decode_list(raw: str | None) -> list[str] | None:
+    """A stored JSON list of names, or None when nothing usable is stored."""
+    try:
+        data = json.loads(raw or "")
+    except ValueError:
+        return None
+    return [item for item in data if isinstance(item, str)] if isinstance(data, list) else None
+
+
+def classic_without_moods(home: Home) -> bool:
+    """True when `classic` is installed but lists no moods (an owner-edited copy), so the daily pick treats it as a wildcard."""
+    preset = load_preset(home, CLASSIC) if CLASSIC in home.preset_names() else None
+    return preset is not None and not preset.moods
+
+
+class MoodsRefused(ValueError):
+    """Why the moods were not added to `classic`, in words for the owner."""
+
+
+def add_classic_moods(home: Home) -> None:
+    """Give an owner's own `classic` the starter's `moods:` line, and change nothing else in it.
+
+    The one place an owner file changes at the owner's tap: the line goes in just before the front matter closes, every
+    other byte stays, and the file is replaced atomically. Refused when `classic` is missing, already has a `moods` key
+    (even an empty one), or has no front matter that can be read."""
+    text = _read_preset_text(home, CLASSIC)
+    if not text:
+        raise MoodsRefused("There is no Classic preset to add the moods to.")
+    if not text.startswith("---\n") or "\n---" not in text[4:]:
+        raise MoodsRefused("Classic's front matter can't be read, so Dom left it alone. Add a moods line by hand (docs/presets.md).")
+    if "moods" in home.preset(CLASSIC)[0]:
+        raise MoodsRefused("Classic already has a moods line, so Dom left it alone.")
+    starter = parse_front_matter(_starter_presets()[CLASSIC])[0]["moods"]
+    end = 4 + text[4:].index("\n---")  # where the closing line starts, as parse_front_matter finds it
+    home.write_preset(CLASSIC, f"{text[:end]}\nmoods: {starter}{text[end:]}")
+
+
 # ---- Dom's own daily pick (`auto`) --------------------------------------------------------------
 
 def _utc_now() -> datetime:
@@ -168,9 +265,20 @@ def vibe_choices(home: Home) -> list[Preset]:
     ]
 
 
-def random_choice(choices: list[Preset], rng: random.Random | None = None) -> Preset | None:
-    weights = [RANDOM_WEIGHTS.get(preset.name, DEFAULT_WEIGHT) for preset in choices]
-    return (rng or random).choices(choices, weights)[0] if choices else None
+def mood_choice(
+    choices: list[Preset], mood: str | None, recent: Collection[str] = (), rng: random.Random | None = None,
+) -> Preset | None:
+    """The preset for a night's mood: one that lists the mood, else `classic`. One not worn lately is preferred among
+    the matches. Presets without `moods` join as rare wildcards, and nothing is chosen from an empty list."""
+    mood = " ".join((mood or "").lower().split())
+    matches = [preset for preset in choices if mood and mood in preset.moods]
+    if not matches:
+        matches = [preset for preset in choices if preset.name == CLASSIC]
+    matches = [preset for preset in matches if preset.name not in recent] or matches
+    wildcards = [preset for preset in choices if not preset.moods and preset not in matches]
+    pool = [*matches, *wildcards]
+    weights = [MOOD_WEIGHT] * len(matches) + [WILDCARD_WEIGHT] * len(wildcards)
+    return (rng or random).choices(pool, weights)[0] if pool else None
 
 
 def clean_reason(value: object) -> str:
@@ -201,27 +309,54 @@ def _in_force(picks: list[dict], now: datetime) -> dict | None:
 
 async def record_pick(
     store: Store, preset: Preset, reason: str, source: str, *, since: datetime | None = None, now: datetime | None = None,
+    mood: str = "",
 ) -> None:
-    """Remember a pick that takes effect at `since` (default: now). Picks older than the one in force are dropped."""
+    """Remember a pick that takes effect at `since` (default: now). The last MAX_PICKS are kept, in force or not."""
     now = now or _utc_now()
     picks = await _picks(store)
-    picks.append({"name": preset.name, "reason": clean_reason(reason), "source": source, "since": since or now})
+    picks.append({"name": preset.name, "reason": clean_reason(reason), "source": source, "since": since or now, "mood": mood})
     picks.sort(key=lambda pick: pick["since"])
-    keep = picks.index(_in_force(picks, now) or picks[0])
-    await store.kv_set(AUTO_PICKS_KEY, json.dumps([{**pick, "since": pick["since"].isoformat()} for pick in picks[keep:]]))
+    await store.kv_set(AUTO_PICKS_KEY, json.dumps([{**pick, "since": pick["since"].isoformat()} for pick in picks[-MAX_PICKS:]]))
 
 
-async def ensure_pick(home: Home, store: Store, now: datetime | None = None) -> bool:
-    """When Everywhere becomes `auto` with no pick from the last day, pick at random now. False if nothing can be picked."""
+async def pick_for_mood(
+    home: Home, store: Store, mood: str | None, *, since: datetime | None = None, now: datetime | None = None,
+    rng: random.Random | None = None,
+) -> Preset | None:
+    """Pick the preset that suits `mood` from the table, remember it (from `since`, default now), and return it.
+    None when no preset can be picked. Presets worn in the two days before it starts are passed over."""
+    now = now or _utc_now()
+    start = since or now
+    recent = {pick["name"] for pick in await _picks(store) if start - RECENT <= pick["since"] < start}
+    chosen = mood_choice(vibe_choices(home), mood, recent, rng)
+    if chosen is None:
+        return None
+    reason = f"you're feeling {mood} today" if mood else ""  # with no mood there is nothing to say about the pick
+    await record_pick(store, chosen, reason, "reflection", since=since, now=now, mood=mood or "")
+    return chosen
+
+
+async def pick_history(home: Home, store: Store, now: datetime, days: int = 7) -> list[dict]:
+    """The picks that started in the last `days` days, newest first, for the dashboard: when, which preset, the mood, who."""
+    history = []
+    for pick in reversed(await _picks(store)):
+        if not now - timedelta(days=days) <= pick["since"] <= now:
+            continue
+        preset = await asyncio.to_thread(load_preset, home, pick["name"])
+        history.append({
+            "since": pick["since"], "name": pick["name"], "title": preset.title if preset else pick["name"],
+            "mood": pick.get("mood") if isinstance(pick.get("mood"), str) else "", "source": pick["source"],
+        })
+    return history
+
+
+async def ensure_pick(home: Home, store: Store, mood: str | None, now: datetime | None = None) -> bool:
+    """When Everywhere becomes `auto` with no pick from the last day, pick for `mood` now. False if nothing can be picked."""
     now = now or _utc_now()
     current = _in_force(await _picks(store), now)
     if current is not None and now - current["since"] < timedelta(days=1) and load_preset(home, current["name"]):
         return True
-    chosen = random_choice(vibe_choices(home))
-    if chosen is None:
-        return False
-    await record_pick(store, chosen, "Chosen at random.", "random", now=now)
-    return True
+    return await pick_for_mood(home, store, mood, now=now) is not None
 
 
 async def vibe(home: Home, store: Store, now: datetime | None = None) -> Vibe:
@@ -233,7 +368,7 @@ async def vibe(home: Home, store: Store, now: datetime | None = None) -> Vibe:
         return Vibe("auto")
     preset = await asyncio.to_thread(load_preset, home, pick["name"])
     if preset is not None:
-        preset = replace(preset, picked=pick["reason"] or "your own pick")
+        preset = replace(preset, picked=pick["reason"])
     return Vibe("auto", preset, pick["reason"], pick["source"], pick["since"])
 
 

@@ -42,6 +42,7 @@ from dom.t3 import auth as t3_auth, service as t3_service
 from dom.t3.client import T3Unavailable
 from dom.telegram import executor, owner
 from dom.telegram.handlers import App, build_router
+from dom.traits import seed_starter_presets
 from dom.usage import UsageRecorder
 from dom.web.app import serving
 from dom.web.auth import Auth
@@ -255,6 +256,8 @@ async def run(home: Path) -> bool:
                 embedding_client=routed_embedding_client(config, http, usage),
             )
             await app.stickers.refresh()
+            if added := await seed_starter_presets(app.home, store):
+                logging.getLogger("dom").info("added the starter presets: %s", ", ".join(added))
             from dom.deletion import recover_deletions
             await recover_deletions(app.home.root, app.store)
             await app.plugins.cleanup_drafts()
