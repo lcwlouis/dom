@@ -91,7 +91,6 @@
   let saving = $state(false);
   let confirmClear = $state(false);
   const hadPrimary = route.primary !== null;
-  const maxSlots = $derived(triage ? 1 : MAX_SLOTS);
 
   const providerInfo = (id: SearchProviderId) => settings.search_providers.find((item) => item.id === id)!;
   const chosen = (slot: Slot) => choices.find((item) => item.name === slot.source);
@@ -420,22 +419,22 @@
         {/each}
       </ol>
 
-      {#if !triage || slots.length === 0}
-        <div class="flex flex-wrap gap-2">
-          <Button type="button" variant="secondary" onclick={add} disabled={slots.length >= maxSlots}>
-            <Plus data-icon="inline-start" aria-hidden="true" /> {slots.length ? "Add fallback" : "Set primary"}
-          </Button>
-          {#if CLEARABLE.includes(role) && slots.length}
-            <Button type="button" variant="ghost" onclick={() => { slots = []; edited(); }}>Clear role</Button>
-          {/if}
-        </div>
-      {/if}
+      <div class="flex flex-wrap gap-2">
+        <Button type="button" variant="secondary" onclick={add} disabled={slots.length >= MAX_SLOTS}>
+          <Plus data-icon="inline-start" aria-hidden="true" /> {slots.length ? "Add fallback" : "Set primary"}
+        </Button>
+        {#if CLEARABLE.includes(role) && slots.length}
+          <Button type="button" variant="ghost" onclick={() => { slots = []; edited(); }}>Clear role</Button>
+        {/if}
+      </div>
       {#if triage}
         <p class="text-xs text-muted-foreground">
-          Triage uses one decisions endpoint, with no fallbacks. Until its key variable has a value in
-          <code class="font-mono">.env</code>, triage and the leak check are off; once it does, press Test to turn them on.
+          Each fallback is another decisions endpoint, asked when the one before is down or refuses its key. An endpoint
+          whose key variable has no value in <code class="font-mono">.env</code> is skipped; with none set, triage and the
+          leak check are off. Once a key is there, press Test to turn them on.
         </p>
-      {:else if slots.length >= maxSlots}
+      {/if}
+      {#if slots.length >= MAX_SLOTS}
         <p class="text-xs text-muted-foreground">A role has at most {MAX_SLOTS - 1} fallbacks.</p>
       {/if}
       <p class="text-xs text-muted-foreground">

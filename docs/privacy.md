@@ -35,7 +35,9 @@ private journal live in `private/`. Keep personal information out of `SOUL.md`
 and other shared notes. A memory import keeps no copy of the uploaded text: each
 fact becomes a proposal, and only the facts the owner approves are added to
 `private/USER.md`. Nothing from an import goes to `memory/`. This holds for an
-export sent with `/import` or as an attached file. An export pasted into the
+export sent with `/import` or as an attached file, and for one pasted or uploaded
+in the dashboard's Import memories sheet, whose "Check what changes" step reads
+the text and files nothing. An export pasted into the
 owner DM as an ordinary message, to reply to with `/import` later, is stored as
 chat history like any other DM message.
 
@@ -265,7 +267,7 @@ a note on the dashboard" inside the chat window, so it is context and never an i
 on purpose and may reach that chat's prompt, so write in them only what Dom may use there. Before a note is stored it goes
 through the traces' scrubber: every credential the instance holds (each `*_env` config.toml names and every `.env`
 variable named like a key, token or password), in any encoding, and credential-shaped values become `[redacted]`; a note is at most 500 characters, the owner DM refuses one (write to Dom
-there instead), and the owner DM's log records each note added. The chat's history search (the `search` tool there)
+there instead), and the owner DM's log records that a note was added to that chat, by its title, never the note itself. The chat's history search (the `search` tool there)
 returns a note as an `event`, the way the chat window frames it, never as a message with a sender. While Talk switches
 chats its composer is off, and it writes only to the chat it shows: a message to the owner DM only when the DM is
 loaded, a note only to the chat that is.
@@ -408,7 +410,7 @@ The pilot [subscription agents](acp-agents.md) (Codex, Claude, Antigravity) are 
 ## OpenRouter data policies
 
 Routes that carry chat content through OpenRouter always ask for zero data retention (`provider.zdr = true`): the
-model roles (chat, fallback, media, drafting, search, escalation), triage and the leak check (Jev), the doctor's
+model roles (chat, media, drafting, search, escalation, each with its fallbacks), triage and its fallbacks, the leak check (Jev), the doctor's
 probes and the escalation price list. None of them can be configured otherwise.
 
 Only the studio's cloud backups (images, speech and video) take a `data_policy`, which Dom turns into OpenRouter's
@@ -445,7 +447,7 @@ To let images, speech and video use non-ZDR endpoints while chat keeps hard ZDR 
    request itself.
 3. Turn off the account-wide "ZDR endpoints only" privacy setting, because any layer that enforces ZDR wins. Keep
    member and workspace-default guardrails free of ZDR too: a member's guardrail applies to all of their keys.
-4. In Settings → Models → Studio cloud backups, add each backup with the media key variable, save, then add the key's
+4. In Settings → Models → Studio, add each backup with the media key variable, save, then add the key's
    value to `.env` and press Test.
 
 Chat then keeps ZDR three ways: Dom's requests, the chat key's guardrail, and the rule that the media key never serves

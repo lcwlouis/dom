@@ -22,6 +22,7 @@ from dom.usage import UsageRecorder
 from test_desktop_sandbox import FakeDocker, local_config
 from test_desktop_worker import Model, call
 from test_selfwork import Box, guard_reply  # noqa: F401  (guard_reply: the fake's network guard answer)
+from test_web_auth import POST_HEADERS
 from tghelpers import FRIEND, GROUP, OWNER, png
 
 BRIEF = "find the opening hours of the botanic garden"
@@ -173,7 +174,7 @@ async def test_a_request_sends_the_owner_a_card_with_allow_once_and_reject_and_n
     pending = await cards(app)
     [(_, owner, text, kwargs)] = app.bot.of("send", OWNER)
     assert owner == OWNER and not app.bot.of("send", GROUP)  # the asker hears nothing from the card
-    assert "Chat: Book club (group)" in text and "Asked by: someone in the chat" in text
+    assert f"Chat: Book club (group, {GROUP})" in text and "Asked by: someone in the chat" in text
     assert BRIEF in text and "untrusted" in text and "Limits: 30 steps, 5 minutes" in text
     buttons = [button.text for row in kwargs["reply_markup"].inline_keyboard for button in row]
     assert buttons == ["Allow once", "Allow 3h + screenshots", "Reject"]
@@ -1001,7 +1002,9 @@ async def test_the_owner_run_asks_on_a_card_with_the_exact_brief_and_queues_noth
     pending = await cards(app)
     [(_, owner, text, kwargs)] = app.bot.of("send", OWNER)
     assert owner == OWNER and not app.bot.of("send", GROUP)  # the chat asked nothing and hears nothing
-    assert "Chat: Book club" in text and BRIEF in text and "exactly what will run" in text
+    assert f"Chat: Book club (group, {GROUP})" in text and BRIEF in text and "exactly what will run" in text
+    # The dashboard shows the same chat line, so two chats with one title are told apart there too.
+    assert pending["detail"].startswith(f"Book club (group, {GROUP}): ")
     buttons = [button.text for row in kwargs["reply_markup"].inline_keyboard for button in row]
     assert buttons == ["Allow once", "Reject"]  # no timed session, no allow always
     assert await app.store.desktop_tasks(OWNER) == []  # nothing is queued until Allow once
@@ -1014,6 +1017,46 @@ async def test_the_owner_run_asks_on_a_card_with_the_exact_brief_and_queues_noth
     await finished(app, row["id"])
     assert await settled(app) == ["It opens at 9, closes at 6."]  # the answer went to the group
     assert row["container"] != DEFAULT
+
+
+async def test_an_owner_run_cannot_be_allowed_for_a_session_at_the_api_and_offers_none(make_app, browser):
+    app = guest_app(make_app, call("finish", result="Opens at 9."), SAY)
+    await approve(app)
+    await run_tool(app)
+    pending = await cards(app)
+    async with browser(app) as client:
+        view = (await client.get("/api/access")).json()
+        [row] = view["pending_permissions"]
+        assert row["can_allow_session"] is False
+        [waiting] = (await client.get("/api/waiting")).json()["desktop_permissions"]
+        assert waiting["can_allow_session"] is False
+        refused = (await client.post("/api/access/decide", json={"id": pending["id"], "decision": "session"}, headers=POST_HEADERS)).json()
+        assert refused["ok"] is False and "only be allowed once" in refused["message"]
+        assert (await app.store.get_desktop_permission_request(pending["id"]))["status"] == "pending"
+        assert await app.guest_desktop.session_grant(GROUP) is None
+        allowed = (await client.post("/api/access/decide", json={"id": pending["id"], "decision": "once"}, headers=POST_HEADERS)).json()
+    assert allowed["ok"] is True
+    assert (await guest_task(app))["brief"] == BRIEF
+
+
+async def test_a_guests_own_request_offers_a_session_on_the_dashboard(make_app, browser):
+    app = guest_app(make_app, SAY)
+    await approve(app)
+    await request(app)
+    await cards(app)
+    async with browser(app) as client:
+        [row] = (await client.get("/api/access")).json()["pending_permissions"]
+    assert row["can_allow_session"] is True
+
+
+async def test_an_owner_run_for_a_friends_dm_names_its_kind_and_id(make_app):
+    app = guest_app(make_app, SAY)
+    await approve(app, FRIEND, title="Book club")
+    await run_tool(app, chat=str(FRIEND))
+    pending = await cards(app)
+    [(_, _, text, _)] = app.bot.of("send", OWNER)
+    assert f"Chat: Book club (friend's DM, {FRIEND})" in text
+    assert pending["detail"].startswith(f"Book club (friend's DM, {FRIEND}): ")
 
 
 async def test_a_rejected_or_unanswered_owner_run_queues_nothing_and_the_chat_is_never_told(make_app):

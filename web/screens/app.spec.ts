@@ -326,6 +326,52 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("files: a workspace listing that lands after switching area is dropped, so Upload never shows for the wrong place", async ({ page }) => {
+    const problems = await watch(page);
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let landed = false;
+    await page.route("**/api/files/list?area=workspace*", async (route) => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+      landed = true;
+    });
+    await page.goto("/app/work/files");
+    await page.getByRole("button", { name: "Guest desktop", exact: true }).click();
+    await expect(page.getByRole("list", { name: /^Guest desktop tasks with screenshots/ })).toBeVisible();
+    release();
+    await expect.poll(() => landed).toBe(true);
+    await page.waitForTimeout(100); // give the late answer every chance to be (wrongly) used
+    await expect(page.getByRole("button", { name: "Guest desktop", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "Upload here" })).toHaveCount(0);
+    await expect(page.getByText("notes.md")).toHaveCount(0);
+
+    // The same for a folder: Dom's files answers first, the held workspace answer after, and Dom's files stays.
+    await page.unroute("**/api/files/list?area=workspace*");
+    let releaseAgain: () => void = () => {};
+    const heldAgain = new Promise<void>((resolve) => (releaseAgain = resolve));
+    let landedAgain = false;
+    await page.route("**/api/files/list?area=workspace*", async (route) => {
+      const response = await route.fetch();
+      await heldAgain;
+      await route.fulfill({ response });
+      landedAgain = true;
+    });
+    await page.getByRole("button", { name: "Workspace", exact: true }).click();
+    await page.getByRole("button", { name: "Dom's files", exact: true }).click();
+    const entries = page.getByRole("list", { name: "Files and folders" });
+    await expect(page.getByRole("navigation", { name: "Folder" }).getByRole("button", { name: "Dom's files" })).toBeVisible();
+    await expect(entries.getByRole("button", { name: "memory, folder" })).toBeVisible();
+    releaseAgain();
+    await expect.poll(() => landedAgain).toBe(true);
+    await page.waitForTimeout(100);
+    await expect(entries.getByRole("button", { name: "memory, folder" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upload here" })).toHaveCount(0);
+    await expect(page.getByText("notes.md")).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+
   test("talk: work after a turn that is written later appears in the open trace", async ({ page }) => {
     const problems = await watch(page);
     let late = false; // set once a poll has brought the studio job's part
@@ -368,6 +414,52 @@ test.describe("interactions under the CSP", () => {
     await expect(chip).toHaveCount(1);
     await chip.focus();
     await expect(tip).toHaveText("Telegram said: REACTION_INVALID");
+    expect(problems).toEqual([]);
+  });
+
+  test("turn log: a triage backup is its own marker, and Fallback stays the reply model's", async ({ page }) => {
+    const problems = await watch(page);
+    let backupOnly = true;
+    await page.route("**/api/system/turns*", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const turn = data.turns.find((row: { outcome: string }) => row.outcome === "Replied in 2 bubbles");
+      const call = turn.model_calls[0];
+      turn.fallback = !backupOnly;
+      turn.model_calls = [
+        { ...call, kind: "triage", model: "acme/decider", host: "decide.example.test", fallback: true },
+        { ...call, fallback: !backupOnly },
+      ];
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/system/turns");
+    await page.getByRole("button", { name: /^Replied in 2 bubbles/ }).click();
+    const details = page.locator("[data-turn-backups]");
+    await expect(details).toHaveText("Triage backup");
+    await expect(page.getByText("Fallback", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("list", { name: "Model calls" })).toContainText("acme/decider on decide.example.test, fallback");
+    // When chat itself fell back, the turn reads Fallback as well.
+    backupOnly = false;
+    await page.reload();
+    await page.getByRole("button", { name: /^Replied in 2 bubbles/ }).click();
+    await expect(page.getByText("Fallback", { exact: true })).toHaveCount(1);
+    await expect(details).toHaveText("Triage backup");
+    expect(problems).toEqual([]);
+  });
+
+  test("turn log: a leak-check backup is named as one, not as triage", async ({ page }) => {
+    const problems = await watch(page);
+    await page.route("**/api/system/turns*", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const turn = data.turns.find((row: { outcome: string }) => row.outcome === "Replied in 2 bubbles");
+      const call = turn.model_calls[0];
+      turn.model_calls = [{ ...call, kind: "guard", model: "acme/guard", host: "decide.example.test", fallback: true }, call];
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/system/turns");
+    await page.getByRole("button", { name: /^Replied in 2 bubbles/ }).click();
+    await expect(page.locator("[data-turn-backups]")).toHaveText("Leak-check backup");
     expect(problems).toEqual([]);
   });
 
@@ -829,6 +921,22 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("the SearXNG preset, which leaves the address to you, still names itself on the menu", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/system");
+    await page.getByRole("tab", { name: "Providers" }).click();
+    await page.getByRole("button", { name: "Add provider", exact: true }).first().click();
+    const picker = page.getByRole("combobox", { name: "Start from a preset" });
+    await expect(picker).toHaveText("Choose a provider");
+    await picker.click();
+    await page.getByRole("option", { name: /^SearXNG/ }).click();
+    await expect(picker).toHaveText("SearXNG");
+    await page.getByLabel("Base URL").fill("http://search.example.test:8080");
+    await expect(picker).toHaveText("SearXNG");  // its own address keeps the preset's name
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(problems).toEqual([]);
+  });
+
   test("DeepSeek preset recommends ZDR and suggests a model for a chat role", async ({ page }) => {
     const problems = await watch(page);
     await page.goto("/app/system");
@@ -843,7 +951,7 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: "Add provider", exact: true }).last().click();
     await expect(page.getByRole("status").filter({ hasText: "Provider saved." })).toBeVisible();
     await page.getByRole("tab", { name: "Models" }).click();
-    await page.getByRole("button", { name: "Edit Fallback" }).click();
+    await page.getByRole("button", { name: "Edit Chat" }).click();
     await page.getByRole("combobox", { name: "Provider", exact: true }).first().click();
     await page.getByRole("option", { name: "DeepSeek · OpenAI-compatible", exact: true }).click();
     await expect(page.getByLabel("Model ID").first()).toHaveValue("deepseek-flash");
@@ -917,9 +1025,9 @@ test.describe("interactions under the CSP", () => {
     const stepsForm = page.locator("form").filter({ has: steps });
     await steps.fill("500");
     await expect(page.getByText("Enter a whole number from 10 to 100.")).toBeVisible();
-    await expect(stepsForm.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await expect(stepsForm.getByRole("button", { name: "Save step budget" })).toBeDisabled();
     await steps.fill("40");
-    await stepsForm.getByRole("button", { name: "Save", exact: true }).click();
+    await stepsForm.getByRole("button", { name: "Save step budget" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Desktop tasks now start with 40 steps." })).toBeVisible();
     await leaks.click();  // the next save uses the revision that one returned
     await expect(page.getByRole("status").filter({ hasText: "Check replies for leaks: on." })).toBeVisible();
@@ -1008,7 +1116,7 @@ test.describe("interactions under the CSP", () => {
     await expect(limits.getByText("The gap is at most 10080 minutes", { exact: false })).toBeVisible();
     await expect(save).toBeDisabled();
     await gap.fill("0");
-    await limits.getByRole("combobox", { name: "Photos: per day or per week" }).first().click();
+    await limits.getByRole("combobox", { name: "Photos · Your DM: per day or per week" }).first().click();
     await page.getByRole("option", { name: "per week" }).click();
     await save.click();
     await expect(page.getByRole("status").filter({ hasText: "Media limits saved." })).toBeVisible();
@@ -1016,7 +1124,7 @@ test.describe("interactions under the CSP", () => {
     await page.reload();
     await page.getByRole("tab", { name: "What Dom may do" }).click();
     await expect(gap).toHaveValue("0");
-    await expect(limits.getByRole("combobox", { name: "Photos: per day or per week" }).first()).toHaveText("per week");
+    await expect(limits.getByRole("combobox", { name: "Photos · Your DM: per day or per week" }).first()).toHaveText("per week");
 
     // Another save on the page moves the revision; the limits load again and still save after it. A half-typed
     // (empty) field survives that reload.
@@ -1027,12 +1135,44 @@ test.describe("interactions under the CSP", () => {
     await expect(gap).toHaveValue("");
     // Back as it was.
     await gap.fill("30");
-    await limits.getByRole("combobox", { name: "Photos: per day or per week" }).first().click();
+    await limits.getByRole("combobox", { name: "Photos · Your DM: per day or per week" }).first().click();
     await page.getByRole("option", { name: "per day" }).click();
     await save.click();
     await expect(page.getByRole("status").filter({ hasText: "Media limits saved." })).toBeVisible();
     await groups.click();
     await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: off." })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test("settings: the phone's column picker in Media limits is not an edit", async ({ page }) => {
+    const problems = await watch(page);
+    await page.setViewportSize(viewports.phone);
+    // After the first load, the limits come back with another daily total, as if another client saved them.
+    let loads = 0;
+    await page.route("**/api/studio/limits", async (route) => {
+      if (route.request().method() !== "GET" || loads++ === 0) return route.continue();
+      const response = await route.fetch();
+      const data = await response.json();
+      data.limits.daily = 99;
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/system");
+    await page.getByRole("tab", { name: "What Dom may do" }).click();
+    const limits = page.getByRole("region", { name: "Media limits" });
+    const daily = limits.getByRole("spinbutton", { name: "All chats" });
+    await expect(daily).not.toHaveValue("99");
+    await limits.getByRole("radiogroup", { name: "Limits for" }).getByText("Groups").click();
+    await expect(limits.locator('[data-row="voice"] td[data-scope="group"]')).toBeVisible();
+    await expect(limits.getByRole("button", { name: "Save media limits" })).toBeDisabled();
+    // Another save on the page moves the revision: with no edit, the limits load again and show the new total.
+    const groups = page.getByRole("switch", { name: "Private replies in groups" });
+    await groups.click();
+    await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: on." })).toBeVisible();
+    await expect(daily).toHaveValue("99");
+    await groups.click();
+    await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: off." })).toBeVisible();
+    // That second save loads the limits once more: let the rewritten answer finish before the page closes.
+    await page.unrouteAll({ behavior: "wait" });
     expect(problems).toEqual([]);
   });
 
@@ -1069,15 +1209,16 @@ test.describe("interactions under the CSP", () => {
 
     // Models: the picker searches the provider's list; a reasoning model offers its own effort levels.
     await page.getByRole("tab", { name: "Models" }).click();
-    await page.getByRole("button", { name: "Edit Fallback" }).click();
-    const model = page.getByLabel("Model ID").first();
+    // The backup that once was its own Fallback role is Chat's first fallback.
+    await page.getByRole("button", { name: "Edit Chat" }).click();
+    const model = page.getByLabel("Model ID").nth(1);
     await model.fill("large");
     const options = page.getByRole("listbox").getByRole("option");
     await expect(options).toHaveCount(1);
     await model.press("ArrowDown");
     await model.press("Enter");
     await expect(model).toHaveValue("example/chat-large");
-    await page.getByLabel("Reasoning effort").first().click();
+    await page.getByLabel("Reasoning effort").first().click(); // the home lab (first slot) takes none
     await expect(page.getByRole("option", { name: "Xhigh" })).toBeVisible();
     await page.getByRole("option", { name: "High", exact: true }).click();
     await expect(page.getByText("Higher effort takes longer and costs more.").first()).toBeVisible();
@@ -1085,9 +1226,13 @@ test.describe("interactions under the CSP", () => {
     await model.fill("example/not-listed");
     await expect(options).toHaveCount(0);
     await model.fill("example/chat-large");
-    await page.getByRole("button", { name: "Save fallback" }).click();
+    await page.getByRole("button", { name: "Save chat" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Saved." }).last()).toBeVisible();
     await expect(page.getByText("llm.example.org · high effort")).toBeVisible();
+    // A fallback's model and host sit on lines of their own; a host too long for the card ends in an ellipsis and its
+    // tooltip holds the whole of it.
+    const fallbackHost = page.getByRole("tabpanel", { name: "Models" }).locator('ol span[title="llm.example.org"]').first();
+    await expect(fallbackHost).toHaveCSS("text-overflow", "ellipsis");
 
     // Move up: the first fallback becomes the primary, without opening the editor.
     await page.getByRole("button", { name: "Move up Chat fallback 1, making it the primary" }).click();
@@ -1123,6 +1268,39 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("status").filter({ hasText: "Saved." }).last()).toBeVisible();
     await page.getByRole("button", { name: "Test Triage", exact: true }).click();
     await expect(page.getByText("Decided: yes")).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test("settings: speech-to-text is a provider card, the studio shows what is in use, triage takes a backup", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/system");
+    // Models: no separate Fallback job; the studio's local server sits above its cloud backups.
+    await expect(page.getByRole("button", { name: "Edit Fallback" })).toHaveCount(0);
+    const voice = page.getByRole("tabpanel", { name: "Models" }).locator("[data-slot=card]").filter({ hasText: "Speaks Dom's voice notes." });
+    await expect(voice.getByText("Local studio")).toBeVisible();
+    await expect(voice.locator("[data-studio-state]")).toHaveAttribute("data-studio-state", "off");
+    await expect(voice.getByText("If it fails")).toBeVisible();
+    // Triage offers Add fallback like any job.
+    await page.getByRole("button", { name: "Edit Triage" }).click();
+    await expect(page.getByRole("button", { name: "Add fallback" })).toBeEnabled();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+
+    // Providers: speech-to-text is a card with Edit and Test, edited in place like a provider.
+    await page.getByRole("tab", { name: "Providers" }).click();
+    const stt = page.getByRole("tabpanel", { name: "Providers" }).locator("[data-slot=card]").filter({ hasText: "Speech-to-text" }).first();
+    await expect(stt.getByText("http://speechbox:8000/v1 · example/whisper-turbo")).toBeVisible();
+    await stt.getByRole("button", { name: /^Edit speech-to-text/ }).click();
+    await expect(page.locator("#provider-add-wait")).toHaveText("Finish editing speech-to-text first.");
+    await page.getByLabel("Model ID").fill("example/whisper-large");
+    await page.getByRole("button", { name: "Save speech-to-text" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Speech-to-text saved." })).toBeVisible();
+    await expect(page.getByText("http://speechbox:8000/v1 · example/whisper-large")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add provider", exact: true })).toBeEnabled();
+    // Back as it was.
+    await page.getByRole("button", { name: /^Edit speech-to-text/ }).click();
+    await page.getByLabel("Model ID").fill("example/whisper-turbo");
+    await page.getByRole("button", { name: "Save speech-to-text" }).click();
+    await expect(page.getByText("http://speechbox:8000/v1 · example/whisper-turbo")).toBeVisible();
     expect(problems).toEqual([]);
   });
 
@@ -1497,7 +1675,8 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: "Reject all" }).click();
     await dialog.getByRole("button", { name: "Keep them" }).click();
     await expect(dialog).toBeHidden();
-    await page.getByRole("button", { name: "Reject" }).first().click();
+    // The oldest memory edit (later tests count on the soul edit still waiting).
+    await page.getByRole("group", { name: "memory/MEMORY.md" }).getByRole("button", { name: /^Reject #/ }).first().click();
     await expect(page.getByRole("status").filter({ hasText: "Rejected" })).toBeVisible();
     await page.getByText(/Settled \(/).click();
     await page.getByRole("button", { name: /Delete settled proposal/ }).first().click();
@@ -1709,7 +1888,7 @@ test.describe("interactions under the CSP", () => {
       await expect(page.locator("#reminder-row-3")).toContainText("Pack a charger");
       await page.goto(`/app/waiting?proposal=${bad}`);
       await expect(page.getByRole("status").filter({ hasText: "That proposal is gone." })).toBeVisible();
-      await expect(page.getByRole("list", { name: "Waiting for you" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Memory", level: 2 })).toBeVisible();
     }
     expect(asked.filter((query) => /[?&](task|own|id)=/.test(query))).toEqual([]);
     expect(problems).toEqual([]);
@@ -2480,10 +2659,195 @@ test.describe("interactions under the CSP", () => {
       await route.fulfill({ response, json: data });
     });
     await page.goto("/app/waiting");
-    await expect(page.getByText("Google approval · Add a calendar event")).toBeVisible();
-    await expect(page.getByText("Google Calendar", { exact: true })).toBeVisible();
-    await expect(page.getByText("Desktop permission · Visit unfamiliar sites")).toBeVisible();
-    await expect(page.getByText("Desktop permission · Add a calendar event")).toBeHidden();
+    const google = page.getByRole("group", { name: "Add a calendar event" });
+    await expect(google).toContainText("Google approval");
+    await expect(google).not.toContainText("Desktop permission");
+    await expect(google.getByText("Google Calendar", { exact: true })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Visit unfamiliar sites" })).toContainText("Desktop permission");
+    // Both hold up a task, so they come first, under their own heading.
+    await expect(page.getByRole("heading", { name: "Holding up a task" })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test("waiting and access: an owner-started guest run offers no session, a guest's own request does", async ({ page }) => {
+    const problems = await watch(page);
+    const card = { task_id: null, self_task_id: null, site: "", google: false, created_at: "2026-11-22T20:00:00+00:00", can_allow_always: false, dashboard_only: false, action: "guest_desktop" };
+    const perms = [
+      { ...card, id: 7101, action_label: "Guest asked for the desktop", detail: "Book club: compare two library apps", can_allow_session: true },
+      { ...card, id: 7102, action_label: "Owner-started guest run", detail: "Book club: find the venue's hours", can_allow_session: false },
+    ];
+    await page.route("**/api/waiting", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.desktop_permissions = perms;
+      data.count += 2;
+      await route.fulfill({ response, json: data });
+    });
+    await page.route("**/api/access", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.pending_permissions = perms;
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/waiting");
+    const guest = page.getByRole("group", { name: "Guest asked for the desktop" });
+    const owner = page.getByRole("group", { name: "Owner-started guest run" });
+    await expect(guest.getByRole("button", { name: /^Allow .*screenshots$/ })).toBeVisible();
+    await expect(owner.getByRole("button", { name: "Allow once" })).toBeVisible();
+    await expect(owner.getByRole("button", { name: /^Allow .*screenshots$/ })).toHaveCount(0);
+    await expect(owner.getByRole("button", { name: "Allow always" })).toHaveCount(0);
+
+    await page.goto("/app/system/access");
+    const pending = page.getByText("Pending approvals (2)").locator("xpath=ancestor::*[@data-slot='card'][1]");
+    await expect(pending.getByRole("button", { name: /^Allow .*screenshots$/ })).toHaveCount(1);
+    await expect(pending.getByRole("button", { name: "Allow once" })).toHaveCount(2);
+    await expect(pending.getByRole("button", { name: "Allow always" })).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+
+  test("waiting: edits to one note are one group, and Approve all says what became of each, in place too", async ({ page }) => {
+    const problems = await watch(page);
+    const before = await (await page.request.get("/api/waiting")).json();
+    // The preview starts with three edits to MEMORY.md; an earlier test may have rejected one.
+    const ids: number[] = before.cards
+      .filter((card: { kind?: string; file?: string }) => card.kind === "memory_edit" && card.file === "memory/MEMORY.md")
+      .map((card: { id: number }) => card.id);
+    expect(ids.length).toBeGreaterThanOrEqual(2);
+    const [first, second] = ids;
+    const third = ids.length > 2 ? ids[2] : 999999; // a proposal no longer pending is skipped as already handled
+    const all = before.cards.filter((card: { kind?: string }) => card.kind === "memory_edit" || card.kind === "memory_fact").length;
+    // The answer is mocked, so the shared preview keeps its proposals: one approved, one refused, one skipped.
+    let sent: unknown = null;
+    await page.route("**/api/waiting/approve-all", async (route) => {
+      sent = route.request().postDataJSON();
+      const refused = "memory/MEMORY.md changed since this proposal was created.";
+      await route.fulfill({
+        json: {
+          ...before,
+          cards: before.cards.filter((card: { id: number }) => card.id !== first && card.id !== third),
+          ok: false,
+          message: `Approved 1. 1 skipped. 1 still pending: ${refused}`,
+          approved: [first],
+          failed: [{ id: second, message: refused }],
+          skipped: [{ id: third, reason: "already handled" }],
+        },
+      });
+    });
+    await page.goto("/app/waiting");
+    const group = page.getByRole("group", { name: "memory/MEMORY.md" });
+    await expect(group).toContainText(`${ids.length} changes to one note`);
+    await expect(group.getByRole("list", { name: "Changes to memory/MEMORY.md, oldest first" }).getByRole("listitem")).toHaveCount(ids.length);
+
+    // Every memory edit is in this one note, so the group's Approve all is the only one on the page.
+    expect(all).toBe(ids.length);
+    await expect(page.getByRole("button", { name: /^Approve all/ })).toHaveCount(1);
+    // Its Reject is the destructive one, like every other Reject.
+    await expect(group.getByRole("button", { name: `Reject #${first}` })).toHaveClass(/\bbg-coral-tint\b/);
+    // It asks first, as the page-wide one does; Not yet leaves everything as it was.
+    const approveNote = group.getByRole("button", { name: `Approve all ${ids.length} in this note (memory/MEMORY.md)` });
+    await approveNote.click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toContainText(`Approve ${ids.length} changes to memory/MEMORY.md?`);
+    await dialog.getByRole("button", { name: "Not yet" }).click();
+    expect(sent).toBeNull();
+
+    await approveNote.click();
+    await dialog.getByRole("button", { name: `Approve ${ids.length}` }).click();
+    await expect.poll(() => sent).toMatchObject({ ids });
+    const results = page.getByRole("region", { name: "Approve all" });
+    await expect(results.getByRole("status")).toHaveText("1 approved · 1 still pending · 1 skipped");
+    const lines = results.getByRole("list", { name: "What Approve all did" });
+    await expect(lines.getByRole("listitem").nth(0)).toContainText("Approved");
+    await expect(lines.getByRole("listitem").nth(1)).toContainText("Still pending: memory/MEMORY.md changed since this proposal was created.");
+    await expect(lines.getByRole("listitem").nth(2)).toContainText("Skipped: already handled");
+    // The refused edit stays in the list and says why on its own card.
+    await expect(page.locator(`#waiting-proposal-${second}`).getByRole("alert")).toContainText("Still pending: memory/MEMORY.md changed");
+    await results.getByRole("button", { name: "Dismiss these results" }).click();
+    await expect(results).toBeHidden();
+    await expect(page.locator(`#waiting-proposal-${second}`).getByRole("alert")).toBeHidden();
+    expect(problems).toEqual([]);
+  });
+
+  test("waiting: Approve all past the server's cap goes in batches, oldest first, and reads as one answer", async ({ page }) => {
+    const problems = await watch(page);
+    const before = await (await page.request.get("/api/waiting")).json();
+    const cap: number = before.approve_all_max;
+    expect(cap).toBe(200);
+    // Facts with no note of their own stand alone, so the section's Approve all covers them and the MEMORY.md group.
+    const extra = Array.from({ length: cap + 3 }, (_, index) => ({
+      type: "proposal", id: 50000 + index, kind: "memory_fact", label: "Memory fact", title: `Fact ${index + 1}`, text: `Fact ${index + 1}`,
+    }));
+    const data = { ...before, cards: [...before.cards, ...extra] };
+    await page.route((url) => url.pathname === "/api/waiting", (route) => route.fulfill({ json: data }));
+    const sent: number[][] = [];
+    await page.route("**/api/waiting/approve-all", async (route) => {
+      const ids: number[] = route.request().postDataJSON().ids;
+      sent.push(ids);
+      await route.fulfill({ json: { ...data, ok: true, message: `Approved ${ids.length}.`, approved: ids, failed: [], skipped: [] } });
+    });
+    await page.goto("/app/waiting");
+    const ids = data.cards
+      .filter((card: { type: string; kind?: string }) => card.type === "proposal" && (card.kind === "memory_edit" || card.kind === "memory_fact"))
+      .map((card: { id: number }) => card.id)
+      .sort((a: number, b: number) => a - b);
+    // The section's Approve all names its scope, apart from the note group's.
+    await page.getByRole("button", { name: `Approve all ${ids.length} in Memory (every memory edit and fact)` }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: `Approve ${ids.length}` }).click();
+    const results = page.getByRole("region", { name: "Approve all" });
+    await expect(results.getByRole("status")).toHaveText(`${ids.length} approved`);
+    expect(sent).toEqual([ids.slice(0, cap), ids.slice(cap)]);
+    expect(problems).toEqual([]);
+  });
+
+  test("memory import: paste the answer, check what changes before anything is filed, then land on its review", async ({ page }) => {
+    const problems = await watch(page);
+    const index = await (await page.request.get("/api/memory")).json();
+    let filed: { service: string; filename: string } | null = null;
+    // The preview is the server's own; the import is mocked so the shared preview keeps its proposals.
+    await page.route("**/api/memory/import", async (route) => {
+      filed = route.request().postDataJSON();
+      const result = { facts: [{ text: "Has a dog called Pepper" }], duplicates: 1, rejected: 1, too_long: 0, ignored: 1, over_limit: 0 };
+      const card = { id: 9001, service: "Claude", facts: [{ id: 9001, text: "Has a dog called Pepper" }] };
+      await route.fulfill({
+        json: { message: "Imported 1 fact from claude.", count: 1, result, imports: [...index.imports, card], edits: index.edits, organizing: 0, organizing_full: [], organizing_stuck: 0, organizing_disputed: [] },
+      });
+    });
+    await page.goto("/app/memory");
+    await page.getByRole("button", { name: "Import memories" }).click();
+    const sheet = page.getByRole("dialog", { name: "Import memories" });
+    await sheet.getByRole("combobox").click();
+    await page.getByRole("option", { name: "Claude" }).click();
+    await expect(sheet.getByText("send it to Claude")).toBeVisible();
+    const check = sheet.getByRole("button", { name: "Check what changes" });
+    await expect(check).toBeDisabled();
+    await sheet.getByRole("textbox", { name: "The assistant's answer" }).fill(
+      "Here is what I remember:\n- Prefers tea to coffee\n- [pets] Has a dog called Pepper\n- Plays the trumpet\n",
+    );
+    await check.click();
+    const step = sheet.getByRole("region", { name: "Check what changes" });
+    // The result often lands below the fold on a phone: its step comes into view, its heading takes the focus, and a
+    // screen reader hears what it found.
+    await expect(step.getByRole("heading", { name: "Check what changes" })).toBeFocused();
+    await expect(sheet.getByRole("status")).toHaveText("1 new fact to add, some left out. See step 3.");
+    await expect(step).toContainText("1 new fact will wait for your review");
+    // A fact the owner rejected from an earlier import stays out, and the sheet says why.
+    await expect(step).toContainText("1 fact you rejected before, in an earlier import");
+    await expect(step.getByRole("region", { name: "New facts" })).toHaveText(/Has a dog called Pepper/);
+    await expect(step).toContainText("1 fact already known");
+    await expect(step).toContainText("1 line that isn't a fact");
+    // Changing the answer makes the check stale.
+    await sheet.getByRole("textbox", { name: "The assistant's answer" }).press("End");
+    await sheet.getByRole("textbox", { name: "The assistant's answer" }).press("Space");
+    await expect(step).toBeHidden();
+    await check.click();
+    expect(filed).toBeNull();
+    await sheet.getByRole("button", { name: "Add 1 fact for review" }).click();
+    expect(filed).toMatchObject({ service: "claude", filename: "pasted.txt" });
+    await expect(sheet.getByRole("status")).toContainText("1 fact waits for your review");
+    await sheet.getByRole("button", { name: "Review them" }).click();
+    await expect(sheet).toBeHidden();
+    await expect(page.locator("#memory-import-9001")).toBeFocused();
+    await expect(page.locator("#memory-import-9001")).toContainText("Has a dog called Pepper");
     expect(problems).toEqual([]);
   });
 
@@ -2736,6 +3100,30 @@ test.describe("interactions under the CSP", () => {
       await expect(panel.getByText("Asleep", { exact: true })).toHaveCount(2);
       await expect(panel.getByText("Idle", { exact: true })).toHaveCount(0);
       await expect(panel.getByText("Thinking or replying", { exact: true })).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("talk: with another chat open, Dom's status says it is his DM's and the view's note is an (i)", async ({ page }) => {
+    const problems = await watch(page);
+    for (const viewport of [viewports.phone, viewports.desktop]) {
+      await page.setViewportSize(viewport);
+      await page.goto("/app/talk");
+      await page.getByRole("combobox", { name: "Chat" }).click();
+      await page.getByRole("option", { name: /Weekend crew/ }).click();
+      await expect(page.getByRole("textbox", { name: "Note for Dom in Weekend crew" })).toBeEnabled();
+      const about = page.getByRole("button", { name: "About this chat on Talk" });
+      await expect(about).toBeVisible();
+      await expect(page.getByText("Notes you add here only Dom sees.")).toHaveCount(0);  // folded into the glyph
+      await about.focus();
+      await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: "Notes you add here only Dom sees." })).toBeVisible();
+      let panel = page.getByRole("complementary", { name: "Dom right now" });
+      if (viewport === viewports.phone) {
+        await page.getByRole("button", { name: "Dom right now" }).click();
+        panel = page.getByRole("dialog", { name: "Dom right now" });
+      }
+      await expect(panel.getByRole("heading", { name: "Dom · in your DM" })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
     }
     expect(problems).toEqual([]);
@@ -3093,3 +3481,131 @@ test.describe("interactions under the CSP", () => {
     expect(new Set(names)).toEqual(new Set(["none"]));
   });
 });
+
+// A fact that is one long link wraps inside the import's check instead of pushing the sheet sideways on a phone.
+for (const scheme of ["dark", "light"] as const) {
+  test.describe(`memory import at phone size, ${scheme}`, () => {
+    // Under reduced motion the check's step jumps into view at once, so the capture never catches it mid-scroll.
+    test.use({ viewport: viewports.phone, colorScheme: scheme, reducedMotion: "reduce" });
+
+    test(`memory import: a long link wraps in the check (${scheme})`, async ({ page }) => {
+      const problems = await watch(page);
+      await page.goto("/app/memory");
+      await page.getByRole("button", { name: "Import memories" }).click();
+      const sheet = page.getByRole("dialog", { name: "Import memories" });
+      await sheet.getByRole("textbox", { name: "The assistant's answer" }).fill(
+        "- Keeps the trail map at https://maps.example.org/trails/coastal-loop/sections/north-headland-to-harbour-viewpoint?layers=elevation,water-stops,shelters\n" +
+          "- Says Supercalifragilisticexpialidociousnessesbutlongerstill when a plan works out\n",
+      );
+      await sheet.getByRole("button", { name: "Check what changes" }).click();
+      const step = sheet.getByRole("region", { name: "Check what changes" });
+      await expect(step.getByRole("heading", { name: "Check what changes" })).toBeFocused();
+      await expect(step).toContainText("2 new facts will wait for your review");
+      const facts = step.getByRole("region", { name: "New facts" });
+      // Nothing in the sheet is wider than the sheet.
+      expect(await facts.evaluate((box) => box.scrollWidth - box.clientWidth)).toBeLessThanOrEqual(0);
+      expect(await sheet.evaluate((box) => box.scrollWidth - box.clientWidth)).toBeLessThanOrEqual(0);
+      await page.evaluate(() => document.fonts.ready);
+      await expect(sheet).toHaveScreenshot(`memory-import-long-phone-${scheme}.png`);
+      expect(problems).toEqual([]);
+    });
+  });
+}
+
+// Approved facts that wait: the line names the full notes (each opens its note) and Try again frees what is held.
+for (const scheme of ["dark", "light"] as const) {
+  for (const [device, viewport] of Object.entries(viewports)) {
+    test.describe(`memory organizing ${device} ${scheme}`, () => {
+      test.use({ viewport, colorScheme: scheme });
+
+      test(`memory: facts waiting for room in full notes, and Try again (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        const index = await (await page.request.get("/api/memory")).json();
+        const held = {
+          organizing: 7,
+          organizing_full: [{ file: "private/NOTES.md", count: 3 }, { file: "private/USER.md", count: 2 }],
+          organizing_stuck: 1,
+          organizing_disputed: [],
+        };
+        await page.route("**/api/memory", (route) => route.fulfill({ json: { ...index, ...held } }));
+        let retried = 0;
+        await page.route("**/api/memory/organize-retry", async (route) => {
+          retried += 1;
+          expect(route.request().postDataJSON()).toEqual({});
+          await route.fulfill({
+            json: {
+              message: "Dom will try them again at his next downtime.", imports: index.imports, edits: index.edits,
+              organizing: 7, organizing_full: [], organizing_stuck: 0, organizing_disputed: [],
+            },
+          });
+        });
+        await page.goto("/app/memory");
+        const status = page.getByRole("status").filter({ hasText: "wait to be organized" });
+        await expect(status).toContainText("7 approved facts wait to be organized into your notes.");
+        await expect(status).toContainText("5 wait for room: private/NOTES.md and private/USER.md are full.");
+        await expect(status).toContainText("1 couldn't be placed after 3 tries.");
+        const box = status.locator("..");
+        expect(await box.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+        await page.evaluate(() => document.fonts.ready);
+        await expect(box).toHaveScreenshot(`memory-organizing-${device}-${scheme}.png`);
+        await box.getByRole("button", { name: "Try again" }).click();
+        await expect(page.getByText("Dom will try them again at his next downtime.")).toBeVisible();
+        expect(retried).toBe(1);
+        await expect(status).not.toContainText("wait for room");
+        await expect(box.getByRole("button", { name: "Try again" })).toHaveCount(0);
+        expect(problems).toEqual([]);
+      });
+
+      test(`memory: facts Dom thinks are already in your notes wait for It's there or Add it (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        const index = await (await page.request.get("/api/memory")).json();
+        const disputed = [
+          { id: "a1", text: "Has a dog named Rex", file: "private/NOTES.md", line: "Has a dog" },
+          {
+            id: "b2",
+            text: "Takes the 07:40 ferry to the harbour office on weekdays, and the 18:10 back unless the crossing is cancelled",
+            file: "memory/places/harbour-office-and-the-long-coastal-walk.md",
+            line: "Commutes by ferry",
+          },
+          { id: "c3", text: "Plays the cello", file: "", line: "" },
+          { id: "d4", text: "Swims on Fridays", file: "", line: "Goes to the pool" },
+        ];
+        const answer = (left: typeof disputed, message: string) => ({
+          message, imports: index.imports, edits: index.edits, organizing: left.length, organizing_full: [], organizing_stuck: 0,
+          organizing_disputed: left,
+        });
+        await page.route("**/api/memory", (route) => route.fulfill({ json: { ...index, ...answer(disputed, "") } }));
+        const asked: { id: string; decision: string }[] = [];
+        await page.route("**/api/memory/organize-disputed", async (route) => {
+          const body = route.request().postDataJSON();
+          asked.push(body);
+          const left = disputed.filter((fact) => !asked.some((one) => one.id === fact.id));
+          await route.fulfill({
+            json: answer(left, body.decision === "there" ? "Taken off the queue." : "Dom will add it at his next downtime."),
+          });
+        });
+        await page.goto("/app/memory");
+        const list = page.getByRole("list", { name: /already in your notes/ });
+        await expect(page.getByText("Dom thinks 4 are already in your notes.")).toBeVisible();
+        await expect(list.getByRole("listitem")).toHaveCount(4);
+        await expect(list.getByRole("listitem").nth(0)).toContainText("Dom pointed at “Has a dog” in private/NOTES.md");
+        await expect(list.getByRole("listitem").nth(2)).toContainText("Dom didn't name the line.");
+        await expect(list.getByRole("listitem").nth(3)).toContainText("Dom pointed at “Goes to the pool”, which isn't in your notes.");
+        const box = page.getByRole("status").filter({ hasText: "wait to be organized" }).locator("..");
+        expect(await box.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+        await page.evaluate(() => document.fonts.ready);
+        await expect(box).toHaveScreenshot(`memory-disputed-${device}-${scheme}.png`);
+        // A row's other buttons stay where they are while one row goes.
+        const rex = list.getByRole("listitem").filter({ hasText: "Has a dog named Rex" });
+        await rex.getByRole("button", { name: "It's there: Has a dog named Rex" }).click();
+        await expect(page.getByText("Taken off the queue.")).toBeVisible();
+        await expect(list.getByRole("listitem")).toHaveCount(3);
+        await list.getByRole("button", { name: "Add it: Plays the cello" }).click();
+        await expect(page.getByText("Dom will add it at his next downtime.")).toBeVisible();
+        await expect(page.getByText("Dom thinks 2 are already in your notes.")).toBeVisible();
+        expect(asked).toEqual([{ id: "a1", decision: "there" }, { id: "c3", decision: "add" }]);
+        expect(problems).toEqual([]);
+      });
+    });
+  }
+}

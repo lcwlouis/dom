@@ -805,13 +805,18 @@ async def test_the_pass_never_saves_what_dom_can_or_cannot_do(make_app, tmp_path
         add(f"chats/{FRIEND}.md", "Dom can't see photos yet"),
         add(f"chats/{FRIEND}.md", "Dom's tools are limited to search"),
         add(f"chats/{FRIEND}.md", "Fran can't send photos while driving"),
+        add(f"chats/{FRIEND}.md", "I can't see photos"),
+        add(f"chats/{FRIEND}.md", "Dom can browse the web"),
+        add(f"chats/{FRIEND}.md", "Fran said Dom can't send stickers here"),
     ),))
     await approve(app, FRIEND)
     await put(app, FRIEND, 1, "can you see photos?")
 
     assert await MemoryPass(app).run(FRIEND) is True
 
-    assert files(tmp_path, f"memory/chats/{FRIEND}.md") == f"- Fran can't send photos while driving {{chat {FRIEND}}}"
+    assert files(tmp_path, f"memory/chats/{FRIEND}.md") == (
+        f"- Fran can't send photos while driving {{chat {FRIEND}}}\n- Fran said Dom can't send stickers here {{chat {FRIEND}}}"
+    )
 
 
 async def test_a_replacement_cannot_smuggle_in_a_capability_claim(make_app, tmp_path):

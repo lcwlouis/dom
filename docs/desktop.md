@@ -418,7 +418,9 @@ Work → Tasks as usual, marked as a guest task with its chat and who asked, and
 
 **Starting one yourself.** In your DM, Dom's `guest_desktop_access` tool has a `run` action: he proposes a task for a named
 group or friend's chat from a brief he writes. The brief goes through the same checks as one a chat asked for, and then
-**you get a card** in your DM showing the chat and the exact brief, with **Allow once** and **Reject** (no timed session):
+**you get a card** in your DM showing the chat (its title, group or friend's DM, and its id, so two chats with one title
+are told apart) and the exact brief, with **Allow once** and **Reject**. It offers no timed session, on Telegram or on
+the dashboard's Waiting and Access pages, and Dom refuses one if asked:
 the brief goes to a public web search, so a private detail must not ride along unseen. Only a brief you allow is queued,
 exactly as written on the card; a rejected or unanswered card queues nothing and the chat is told nothing. The same limits
 and one-at-a-time rule apply, and it always runs on the guest container, never on yours. Use it to retry a guest task from

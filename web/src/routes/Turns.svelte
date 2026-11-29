@@ -52,6 +52,13 @@
   const duration = (ms: number) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
   const tokens = (value: number | null) => (value === null ? "unknown" : value.toLocaleString("en-US"));
   const words = (text: string) => text.replaceAll("_", " ").replace(/^./, (first) => first.toUpperCase());
+  // Backups that answered for something other than the reply (triage, the leak check, media, search). The turn's own
+  // Fallback badge is the reply model's; these get their own plainly named marker.
+  const backupNames: Record<string, string> = { triage: "Triage backup", guard: "Leak-check backup", media: "Media backup", search: "Search backup" };
+  const replyKinds = new Set(["chat", "escalation", "assistant"]);
+  const backups = (turn: Turn) => [
+    ...new Set(turn.model_calls.filter((call) => call.fallback && !replyKinds.has(call.kind)).map((call) => backupNames[call.kind] ?? `${words(call.kind)} backup`)),
+  ];
   const cached = (turn: Turn) => {
     const measured = turn.model_calls.filter((call) => call.input_tokens && call.cached_tokens !== null);
     const input = measured.reduce((sum, call) => sum + (call.input_tokens ?? 0), 0);
@@ -274,6 +281,10 @@
         {#if turn.model}
           <dt class="text-muted-foreground">Model</dt>
           <dd class="flex flex-wrap items-center gap-1.5 font-mono text-meta break-all">{turn.model}{#if turn.fallback}<Badge variant="destructive">Fallback</Badge>{/if}</dd>
+        {/if}
+        {#if backups(turn).length}
+          <dt class="text-muted-foreground">Backups</dt>
+          <dd class="flex flex-wrap items-center gap-1.5" data-turn-backups>{#each backups(turn) as name (name)}<Badge variant="outline">{name}</Badge>{/each}</dd>
         {/if}
         <dt class="text-muted-foreground">Calls</dt>
         <dd class="tabular-nums">{turn.calls}{hit !== null ? `, ${hit}% of the prompt cached` : ""}</dd>

@@ -204,7 +204,8 @@ class GuestDesktop:
             return f"error: {reason}"
         title = " ".join(title.split())[:120]
         self._pending.add(target)
-        app.dispatch._spawn(self._ask(target, "", title, "the owner", text, owner_run=True))
+        scope = "group" if target < 0 else "friend_dm"  # Telegram gives groups negative ids and private chats positive
+        app.dispatch._spawn(self._ask(target, scope, title, "the owner", text, owner_run=True))
         return (
             f"Sent the owner a card with this exact brief for {title}. It runs on the guest desktop, never his, and only if "
             "he taps Allow once; tell him it is waiting for him. Do not say it has started."
@@ -252,27 +253,30 @@ class GuestDesktop:
             settings = self.settings
             cost = f"${settings.task_cost_cap_usd:.2f} a task, ${settings.daily_cost_cap_usd:.2f} a day for this chat"
             limits = f"Limits: {app.config.desktop.guest_max_steps} steps, {settings.max_minutes} minutes, {cost}."
+            # The kind and the id tell apart two chats with the same title, on the card and on the dashboard.
+            kind = "group" if scope == "group" else "friend's DM"
+            chat = f"{title} ({kind}, {chat_id})"
             if owner_run:
                 lines = [
-                    f"Chat: {title}",
+                    f"Chat: {chat}",
                     "Started from your DM. The brief below is exactly what will run, and what the chat is answered from:",
                     *(f"> {part}" for part in textwrap.wrap(brief, 180)),
                     limits,
                 ]
             else:
                 lines = [
-                    f"Chat: {title} ({'group' if scope == 'group' else 'friend'})",
+                    f"Chat: {chat}",
                     f"Asked by: {asker}",
                     "Request, in their words (untrusted):",
                     *(f"> {part}" for part in textwrap.wrap(brief, 180)),
                     limits,
                 ]
             outcome = await app.desktop_permissions.request_approval(
-                action="guest_desktop", site="", detail=f"{title}: {brief}", lines=lines, timeout_seconds=APPROVAL_TIMEOUT,
+                action="guest_desktop", site="", detail=f"{chat}: {brief}", lines=lines, timeout_seconds=APPROVAL_TIMEOUT,
                 offer_session=not owner_run,
             )
             fenced = untrusted(f"{title} / {asker}: {brief}", limit=500)
-            if outcome not in ("allowed_once", "allowed_session") or (owner_run and outcome != "allowed_once"):
+            if outcome not in ("allowed_once", "allowed_session"):
                 said = {"expired": "went unanswered", "cancelled": "was cancelled"}.get(outcome, "was rejected")
                 await app.store.record_owner_event(f"A guest desktop {'run' if owner_run else 'request'} {said}. {fenced}")
                 if not owner_run:

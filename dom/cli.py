@@ -10,6 +10,7 @@ import os
 import sqlite3
 import subprocess
 import tarfile
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
@@ -28,13 +29,15 @@ from dom.reachability import check_reachability
 from dom.studio.client import StudioClient
 from dom.studio.cloud import CloudStudio
 from dom.importer import import_v2
-from dom.jev import JevClient
+from dom.jev import decisions_client
 from dom.knowledge import KnowledgeIndex
 from dom.llm import FallbackClient, routed_client
 from dom.media import MediaDescriber
+from dom.memory_import import BATCH_SIZE, requeue_import
 from dom.stt import SttClient
 from dom.search import SearchRouter, routed_search_client
 from dom.store import Store
+from dom.store.store import OutdatedDatabase
 from dom.t3 import auth as t3_auth, service as t3_service
 from dom.t3.client import T3Unavailable
 from dom.telegram import executor, owner
@@ -100,6 +103,74 @@ def gif_search(config: Config, http: httpx.AsyncClient) -> GifSearch | None:
     return GifSearch(key, http) if key else None
 
 
+REQUEUE_LABELS = {
+    "there": "in a note by the word check", "partly": "partly in a note by the word check",
+    "lost": "in no note by the word check", "staged": "already queued", "done": "placed or confirmed by an organize",
+    "left_out": "left out (they state Dom's own abilities)",
+}
+
+
+def cmd_requeue_import(home: Path, *, apply: bool) -> int:
+    """`dom memory requeue-import`: count the approved imported facts by where they stand and, with --apply, queue
+    every one that no organize placed or confirmed, so the organizer decides each again. It prints counts only, never
+    a fact. The dry run opens state.db read-only and never migrates it (an older database stops it). --apply needs Dom
+    stopped (the running organizer rewrites the same queue) and backs up state.db first."""
+    if apply:
+        running_pid = _running_bot_pid(home)
+        if running_pid is not None:
+            print(
+                f"requeue-import refused: Dom appears to be running (PID {running_pid} in {release.READY}), and his "
+                "organizer rewrites the same queue. Stop Dom first, then run this again."
+            )
+            return 1
+        try:
+            archive = backup(home)
+        except (OSError, EOFError, ValueError, sqlite3.Error, tarfile.TarError) as exc:
+            print(f"requeue-import refused: could not back up state.db first: {exc}")
+            return 1
+        print(f"Backed up to {archive}")
+    try:
+        config = load_config(home)
+        store = Store(home, config.owner_id) if apply else Store.read_only(home, config.owner_id)
+    except OutdatedDatabase as exc:
+        print(
+            f"requeue-import stopped: {exc}. The dry run only reads the database and never migrates it. Run it with "
+            "--apply (with Dom stopped), which backs state.db up and migrates it first."
+        )
+        return 1
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"requeue-import failed: {exc}")
+        return 1
+    try:
+        result = asyncio.run(requeue_import(
+            store, Home(home), config.owner_id, config.timezone, apply=apply, at=datetime.now(timezone.utc).isoformat(),
+        ))
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"requeue-import failed: {exc}")
+        return 1
+    finally:
+        store.close()
+
+    def counts(classes: dict[str, int]) -> str:
+        return ", ".join(f"{REQUEUE_LABELS[name]} {count}" for name, count in classes.items() if count) or "none"
+
+    print(f"Approved imported facts: {result['total']} ({counts(result['classes'])})")
+    for source, classes in result["sources"].items():
+        print(f"  {source}: {counts(classes)}")
+    classes = result["classes"]
+    queueable = classes["there"] + classes["partly"] + classes["lost"]
+    calls = -(-queueable // BATCH_SIZE)
+    if apply:
+        print(f"Queued {result['staged']} fact(s) again. Dom's organizer decides each one in his downtime, "
+              f"{BATCH_SIZE} per model call (about {-(-result['staged'] // BATCH_SIZE)} calls, under the spend rules).")
+    elif queueable:
+        print(f"Dry run, nothing changed. The word check is only an estimate: --apply queues all {queueable} "
+              f"and the organizer decides each one (about {calls} model calls in downtime).")
+    else:
+        print("Dry run, nothing changed. Nothing to queue.")
+    return 0
+
+
 def cmd_init(home: Path, timezone: str | None = None) -> int:
     try:
         init_home(home, timezone)
@@ -160,9 +231,7 @@ async def run(home: Path) -> bool:
         async with httpx.AsyncClient() as http, httpx.AsyncClient(trust_env=False) as studio_http:
             usage = UsageRecorder(store)
             client = chat_client(config, http, usage)
-            triage = config.models["triage"]
-            triage_key = config.secret(triage.api_key_env) if triage.api_key_env else None
-            jev = JevClient(http, triage_key, triage.model, triage.base_url, usage=usage) if triage_key else None
+            jev = decisions_client(config, http, usage)
             media = routed_client(config, "media", http, usage)
             stt_cfg = config.stt
             stt_key = config.secret(stt_cfg.api_key_env) if stt_cfg.configured and stt_cfg.api_key_env else None
@@ -319,6 +388,17 @@ def main(argv: list[str] | None = None) -> int:
     index_cmd.add_argument("home", type=Path)
     rotate_cmd = sub.add_parser("rotate-key", help="rotate DOM_MASTER_KEY and re-encrypt all stored secrets")
     rotate_cmd.add_argument("home", type=Path)
+    memory_cmd = sub.add_parser("memory", help="maintain Dom's memory")
+    memory_sub = memory_cmd.add_subparsers(dest="memory_command", required=True)
+    requeue_cmd = memory_sub.add_parser(
+        "requeue-import", help="queue approved imported facts no organize placed or confirmed again (counts only)",
+    )
+    requeue_cmd.add_argument("home", type=Path)
+    requeue_mode = requeue_cmd.add_mutually_exclusive_group()
+    requeue_mode.add_argument("--dry-run", action="store_true", help="only count (the default)")
+    requeue_mode.add_argument(
+        "--apply", action="store_true", help="back up state.db, then queue every fact no organize placed or confirmed",
+    )
     args = parser.parse_args(argv)
     if args.command in ("desktop-setup", "desktop-check"):
         try:
@@ -343,6 +423,8 @@ def main(argv: list[str] | None = None) -> int:
         return setup.run_setup(args.home, path=args.studio, base_url=args.studio_url)
     if args.command == "doctor":
         return doctor.run(args.home, online=args.online)
+    if args.command == "memory":
+        return cmd_requeue_import(args.home, apply=args.apply)
     if args.command == "rotate-key":
         from dom.secrets import SecretStore, SecretStoreError
 

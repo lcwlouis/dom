@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dom import memory_export, memory_import
 from dom.home import MAX_SOUL_EDIT, WORLD, content_version
-from dom.proposals import soul_edit_lines
+from dom.proposals import APPROVE_ALL_MAX, soul_edit_lines
 from dom.telegram import owner
 from dom.web.model_settings import _input
 from dom.web.shared import (
@@ -40,6 +40,7 @@ from dom.web.shared import (
     entity_labels,
     owner_app,
     soul_chat,
+    preview_memory_import,
     run_memory_import,
 )
 
@@ -53,8 +54,9 @@ router = APIRouter()
 PREFIX = "/api/memory"
 GUARDED_GETS = {f"{PREFIX}/export", f"{PREFIX}/index/estimate", f"{PREFIX}/index/progress"}
 JSON_POSTS = {
-    f"{PREFIX}/save", f"{PREFIX}/soul", f"{PREFIX}/import", f"{PREFIX}/import-review", f"{PREFIX}/proposal",
-    f"{PREFIX}/index/confirm", f"{PREFIX}/index/cancel",
+    f"{PREFIX}/save", f"{PREFIX}/soul", f"{PREFIX}/import", f"{PREFIX}/import-preview", f"{PREFIX}/import-review", f"{PREFIX}/proposal",
+    f"{PREFIX}/index/confirm", f"{PREFIX}/index/cancel", f"{PREFIX}/organize-retry",
+    f"{PREFIX}/organize-disputed",
 }
 MAX_SAVE = 1024 * 1024 + 4096  # a 1 MB file with JSON around it
 MAX_IMPORT = memory_import.MAX_DOCUMENT_BYTES * 4 // 3 + 4096  # the document as base64 with JSON around it
@@ -80,10 +82,13 @@ class SoulChat(Strict):
     messages: list[SoulTurn] = Field(max_length=100)  # soul_chat holds the real caps, with a sentence for each
 
 
-class ImportDocument(Strict):
-    service: str = Field(max_length=20)
-    filename: str = Field(max_length=255)
+class ImportPreview(Strict):
+    filename: str = Field(max_length=255)  # a pasted answer comes as a .txt file, so it meets the same checks
     data: str  # the file's bytes, base64
+
+
+class ImportDocument(ImportPreview):
+    service: str = Field(max_length=20)
 
 
 class ImportReview(Strict):
@@ -101,6 +106,16 @@ class IndexAction(Strict):
     pass
 
 
+class OrganizeRetry(Strict):
+    pass
+
+
+class OrganizeDisputed(Strict):
+    """The owner's answer about a fact Dom thinks is already in the notes: "there" (It's there) or "add" (Add it)."""
+    id: str = Field(min_length=1, max_length=64)
+    decision: Literal["there", "add"]
+
+
 async def _waiting(app) -> dict:
     """The memory proposals pending: imports grouped by batch, and soul and note edits with their diff."""
     cards = (await _proposals(app))["cards"]
@@ -115,8 +130,16 @@ async def _waiting(app) -> dict:
                           "diff": soul_edit_lines(card["body"])})
         elif card.get("kind") == "memory_edit":
             edits.append({"id": card["id"], "kind": "memory_edit", "label": card["label"], "title": card["title"],
-                          "diff": card["changes"]})
-    return {"imports": imports, "edits": edits}
+                          "file": card["body"]["file"], "diff": card["changes"]})
+    # Approved imported facts wait here until Dom's downtime organizes them into the notes: some for room in a full
+    # note (named), some for the owner's Try again after failing too often, and some for the owner's answer when Dom
+    # said a note already holds them and the line he named doesn't (listed, with that line).
+    queued = await app.memory_import.waiting()
+    return {
+        "imports": imports, "edits": edits,
+        "organizing": queued["count"], "organizing_full": queued["full"], "organizing_stuck": queued["stuck"],
+        "organizing_disputed": await app.memory_import.disputed(),
+    }
 
 
 async def _chat_names(app) -> dict[str, str]:
@@ -142,6 +165,11 @@ async def read_memory(request: Request) -> dict:
         "max_soul_request": MAX_SOUL_EDIT,
         "max_soul_turns": MAX_SOUL_TURNS,
         "max_soul_chat": MAX_SOUL_CHAT,
+        "approve_all_max": APPROVE_ALL_MAX,
+        "import_limits": {
+            "max_facts": memory_import.MAX_FACTS, "max_fact_length": memory_import.MAX_FACT_LENGTH,
+            "max_bytes": memory_import.MAX_DOCUMENT_BYTES,
+        },
         **await _waiting(app),
     }
 
@@ -231,19 +259,40 @@ async def soul_conversation(request: Request) -> dict:
     return {"reply": reply, "proposal": proposal, **await _waiting(app)}
 
 
+def _document(data: str) -> bytes:
+    try:
+        return base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(422, "Couldn't read that file. Choose it again.") from None
+
+
+def _parsed(parsed: memory_import.ParsedFacts) -> dict:
+    """The facts an import files (or would file) and what it skips, by reason."""
+    return {"facts": [{"text": fact} for fact in parsed.facts], **parsed.counts()}
+
+
+@router.post(PREFIX + "/import-preview")
+async def preview_import(request: Request) -> dict:
+    """What /import would file for this document, filing nothing: the sheet shows it before the owner imports."""
+    app = owner_app(request)
+    update = await _input(request, ImportPreview, MAX_IMPORT)
+    try:
+        parsed = await preview_memory_import(app, update.filename, _document(update.data))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(422, str(exc) if isinstance(exc, ValueError) else "Could not read the import or existing notes.") from None
+    return _parsed(parsed)
+
+
 @router.post(PREFIX + "/import")
 async def import_document(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, ImportDocument, MAX_IMPORT)
+    raw = _document(update.data)
     try:
-        raw = base64.b64decode(update.data, validate=True)
-    except (binascii.Error, ValueError):
-        raise HTTPException(422, "Couldn't read that file. Choose it again.") from None
-    try:
-        message, count = await run_memory_import(app, update.service.strip().lower(), update.filename, raw)
+        message, parsed = await run_memory_import(app, update.service.strip().lower(), update.filename, raw)
     except (OSError, ValueError) as exc:
         raise HTTPException(422, str(exc) if isinstance(exc, ValueError) else "Could not read the import or existing notes.") from None
-    return {"message": message, "count": count, **await _waiting(app)}
+    return {"message": message, "count": len(parsed.facts), "result": _parsed(parsed), **await _waiting(app)}
 
 
 @router.post(PREFIX + "/import-review")
@@ -252,6 +301,28 @@ async def review_import(request: Request) -> dict:
     update = await _input(request, ImportReview)
     message, settled = await decide_import_batch(app, update.id, update.decision, {str(item) for item in update.selected})
     return {"message": message, "settled": settled, **await _waiting(app)}
+
+
+@router.post(PREFIX + "/organize-retry")
+async def retry_organizing(request: Request) -> dict:
+    """The owner's Try again: every approved fact still waiting, held or failed, is tried at Dom's next downtime."""
+    app = owner_app(request)
+    await _input(request, OrganizeRetry, 1024)
+    queued = await app.memory_import.retry()
+    message = f"Dom will try {'it' if queued == 1 else 'them'} again at his next downtime." if queued else "Nothing is waiting."
+    return {"message": message, **await _waiting(app)}
+
+
+@router.post(PREFIX + "/organize-disputed")
+async def decide_disputed(request: Request) -> dict:
+    """The owner's answer about one fact Dom thinks is already in the notes: It's there takes it off the queue, Add it
+    queues it again for Dom to write at his next downtime."""
+    app = owner_app(request)
+    update = await _input(request, OrganizeDisputed, 1024)
+    if not await app.memory_import.decide_disputed(update.id, update.decision == "there"):
+        raise HTTPException(404, "Already handled.")
+    message = "Taken off the queue." if update.decision == "there" else "Dom will add it at his next downtime."
+    return {"message": message, **await _waiting(app)}
 
 
 @router.post(PREFIX + "/proposal")

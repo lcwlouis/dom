@@ -77,11 +77,6 @@ base_url = "https://llm.example.org/v1"
 model = "example/chat-large"
 api_key_env = "EXAMPLE_LLM_KEY"
 
-[models.fallback]
-base_url = "https://llm.example.org/v1"
-model = "example/chat-large"
-api_key_env = "EXAMPLE_LLM_KEY"
-
 [models.media]
 base_url = "https://llm.example.org/v1"
 model = "example/vision-model"
@@ -131,6 +126,10 @@ provider = "openrouter_video"
 model = "heygen/heygen-avatar-6-turbo"
 api_key_env = "EXAMPLE_VOICE_KEY"
 data_policy = "no_training"
+
+[stt]
+base_url = "http://speechbox:8000/v1"
+model = "example/whisper-turbo"
 
 [providers."Spare box"]
 kind = "openai"
@@ -418,16 +417,33 @@ async def seed(app: handlers.App) -> None:
     (workspace / "inbox" / "train-times.csv").write_text("station,first,last\nCentral,05:40,23:55\nHarbour,05:52,23:41\n")
     (workspace / "notes.md").write_text("# Saturday trip\n\n- Meet at Central at 9.\n- Bring the blue bag.\n")
     (workspace / "harbour.png").write_bytes(_fictional_photo())
+    # The files' own time, so the list's dates (and how they wrap) don't follow the clock the screens run at.
+    listed = (now - timedelta(hours=26)).timestamp()
+    for path in (workspace / "inbox" / "train-times.csv", workspace / "inbox", workspace / "notes.md", workspace / "harbour.png"):
+        os.utime(path, (listed, listed))
     app.home._write_regular("stickers.toml", 'sets = ["example_set_by_examplebot"]\n')
     await app.proposals.create(
         "memory_edit", "", {"file": "memory/MEMORY.md", "op": "add", "text": "- Check weekend times too.", "reason": "The next trip is on Saturday."},
         "chat", notify=False,
     )
+    # Two more edits to the same note, so Waiting for you shows them as one group with its own Approve all.
+    for text, reason in (("- Harbour trains run every 20 minutes.", "River checked the timetable."), ("- Bring snacks for the long ride.", "The crew asked for it.")):
+        await app.proposals.create("memory_edit", "", {"file": "memory/MEMORY.md", "op": "add", "text": text, "reason": reason}, "chat", notify=False)
     await app.proposals.create(
         "soul_edit", "Mention that Dom enjoys board games", {"old": "Dom likes quiet evenings.", "new": "Dom likes quiet evenings and board games."},
         "reflection",
     )
-    await app.memory_import.run("chatgpt", "- Prefers tea to coffee\n- Walks on Saturday mornings")
+    # An earlier import's fact the owner rejected: importing it again leaves it out ("you rejected this before").
+    await app.memory_import.run("claude", "- Plays the trumpet")
+    for row in await app.proposals.pending():
+        if row["title"] == "Plays the trumpet":
+            await app.proposals.decide(row["id"], False)
+    # The last fact is one long link, which must wrap in the review on a phone.
+    await app.memory_import.run(
+        "chatgpt",
+        "- Prefers tea to coffee\n- Walks on Saturday mornings\n"
+        "- Saves walks at https://maps.example.org/trails/coastal-loop/sections/north-headland-to-harbour-viewpoint?layers=elevation,water-stops",
+    )
 
     for index in range(148):
         outcome = "Replied in 1 bubble" if index % 12 < 5 else "Stayed quiet"

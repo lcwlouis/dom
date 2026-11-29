@@ -152,6 +152,7 @@ async def test_a_note_joins_that_chats_context_and_shows_as_an_event(chats, brow
     # The owner's DM log says what was done, as every dashboard action does.
     dm, _ = await app.store.get_recent_chat_messages(OWNER, include_events=True)
     assert any(row.role == "event" and "added a note for Dom in Weekend crew" in row.text for row in dm)
+    assert not any("birthday" in row.text for row in dm)  # that a note was added, never the note itself
     # Nothing went to Telegram.
     assert not [call for call in app.bot.calls if call[0] == "send"]
 

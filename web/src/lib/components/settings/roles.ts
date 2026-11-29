@@ -1,6 +1,5 @@
 import type { Component } from "svelte";
 import Image from "@lucide/svelte/icons/image";
-import LifeBuoy from "@lucide/svelte/icons/life-buoy";
 import MessageCircle from "@lucide/svelte/icons/message-circle";
 import PenLine from "@lucide/svelte/icons/pen-line";
 import Rocket from "@lucide/svelte/icons/rocket";
@@ -11,15 +10,14 @@ import type { DataPolicy, ProviderKind, ProviderSetup, ProviderType, Role, Setti
 
 /** What each model role does, in the owner's words, with the notes the old settings page gave. */
 export const ROLE_INFO: Record<SettingsRole, { label: string; summary: string; note?: string; icon: Component }> = {
-  chat: { label: "Chat", summary: "Writes replies.", icon: MessageCircle },
-  fallback: {
-    label: "Fallback", summary: "Takes over when chat is down.", icon: LifeBuoy,
-    note: "Chat tries this role after exhausting its own providers.",
+  chat: {
+    label: "Chat", summary: "Writes replies.", icon: MessageCircle,
+    note: "Chat tries its fallbacks in order when the one before is down or refuses its key.",
   },
   media: { label: "Photos and voice", summary: "Understands photos and voice notes.", icon: Image },
   drafting: {
     label: "Drafting", summary: "Writes skills and plugin drafts.", icon: PenLine,
-    note: "Drafting tries the chat route (chat, then fallback) after its own providers.",
+    note: "Drafting tries the chat route (chat and its fallbacks) after its own providers.",
   },
   search: {
     label: "Web search", summary: "Looks things up online.", icon: Search,
@@ -35,12 +33,12 @@ export const ROLE_INFO: Record<SettingsRole, { label: string; summary: string; n
   },
   triage: {
     label: "Triage", summary: "Decides whether and when to reply.", icon: Scale,
-    note: "A decisions model, such as Jev: it also screens replies for leaks. Its test sends a real decision request.",
+    note: "A decisions model, such as Jev: it also screens replies for leaks. Its fallbacks are other decisions endpoints, asked when the one before is down. Its test sends a real decision request.",
   },
 };
 
 /** The routing roles; the decision roles (triage, and later others) have their own group. */
-export const ROLES: Role[] = ["chat", "fallback", "media", "drafting", "search", "escalation"];
+export const ROLES: Role[] = ["chat", "media", "drafting", "search", "escalation"];
 export const DECISION_ROLES: SettingsRole[] = ["triage"];
 
 /** Each service's name and usual address for a type (dom/config.py MEDIA_BASE_URLS; the decisions API is Jev's). */
@@ -62,7 +60,7 @@ export const KIND_INFO: Record<ProviderKind, { label: string; url: Partial<Recor
 export const TYPE_INFO: Record<ProviderType, { label: string; heading: string; summary: string; kinds: ProviderKind[] }> = {
   chat: {
     label: "Chat", heading: "Chat providers", kinds: ["openai", "openrouter", "anthropic"],
-    summary: "Used by chat, fallback, drafting, escalation, photos and voice, and OpenRouter web search.",
+    summary: "Used by chat, drafting, escalation, photos and voice, and OpenRouter web search.",
   },
   media: {
     label: "Media", heading: "Media providers", kinds: ["openrouter", "gemini"],
@@ -70,7 +68,7 @@ export const TYPE_INFO: Record<ProviderType, { label: string; heading: string; s
   },
   decisions: {
     label: "Decisions", heading: "Decision providers", kinds: ["openrouter"],
-    summary: "Used by triage, through OpenRouter's Decisions API.",
+    summary: "Used by triage and its fallbacks, through OpenRouter's Decisions API.",
   },
   search: { label: "Web search", heading: "Web search", kinds: ["searxng", "deepseek", "tavily", "firecrawl"], summary: "Used by web search." },
 };
@@ -91,8 +89,8 @@ export function useLabel(use: { role: SettingsRole | StudioChain; index: number 
   const label = ROLE_INFO[use.role as SettingsRole].label;
   return use.index === 0 ? label : `${label} ${slotLabel(use.index).toLowerCase()}`;
 }
-/** Roles that may be left unset; chat, media and drafting always have a primary. Without embedding, meaning search is off. */
-export const CLEARABLE: SettingsRole[] = ["fallback", "search", "escalation", "embedding"];
+/** Roles that may be left unset; chat, media, drafting and triage always have a primary. Without embedding, meaning search is off. */
+export const CLEARABLE: SettingsRole[] = ["search", "escalation", "embedding"];
 export const MAX_SLOTS = 6; // a primary and at most five fallbacks (MAX_FALLBACKS in model_settings.py)
 export const KEY_PATTERN = "[A-Z_][A-Z0-9_]{0,63}";
 

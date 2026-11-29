@@ -41,10 +41,25 @@ date has passed to the former file. Core lines never expire.
 Notes hold facts about people and Dom's life, never about what Dom himself can or cannot do (the tools he has, what he
 can see, send or run, what a setting allows). Dom's code writes that fresh into every prompt as the `<capabilities>`
 sheet, and a note's copy would go stale the day a setting or an update changed it, then argue with the sheet. The
-memory pass, the memory import organizer and the journal summaries are all told so, and the memory pass also refuses,
-in code, an add, replace or pin whose text says Dom (or "I", or "me") can, can't, can no longer, has no or has gained something among his
-own abilities ("Dom can't see photos", "Dom can read screenshots", "I have no desktop access", "Dom's tools are limited"). The import organizer's output goes through the same check before anything is written. Facts about other people
-("Sam can't send photos while driving") are untouched. A line the owner types by hand is the owner's own.
+memory pass, the memory import organizer and the journal summaries are all told so, and the memory pass and the
+import organizer also refuse such a line in code:
+
+- **A bare claim is refused.** An add, replace or pin whose text says Dom (or the bot) can, can't, can no longer, has
+  no or has gained something among his own abilities: "Dom can't see videos", "Dom can browse the web", "Dom's tools
+  are limited". In Dom's own memory pass "I" and "me" are Dom, so "I can't see photos" is refused too, but only on a
+  line that is his alone (not reported speech, a quote, a "Name:" line, or a line naming someone else).
+- **A rule or permission someone else states or gives is kept.** It is their directive, not Dom's ability: "Lou said
+  Dom can't send stickers in the work group", "Lou allowed Dom to send photos to the family group", "Lou lets Dom use
+  the desktop for shopping research". The giver has to be someone: "the setting lets Dom read screenshots" is refused.
+- **In an import, "I" and "me" are the owner.** The import paths never apply the first-person check, so "I can't see
+  photos" is the owner's fact and is kept.
+- **Nothing approved disappears unseen.** The import organizer collects every line it left out and lists it in the
+  import's "Imported memories organized" notice to the owner, which also goes into Dom's own context.
+- **The USER.md rewrite never removes a line already in the file.** It only refuses new ones; a rewrite that drops
+  one is refused (see [When a note is full](#when-a-note-is-full)).
+
+Facts about other people ("Sam can't send photos while driving") are untouched. A line the owner types by hand is the
+owner's own.
 
 ## Entity files and the graph index
 
@@ -134,6 +149,159 @@ project or goal by its slug in words). A journal keeps each line on its own. Peo
 this bot has never seen the chat and Telegram won't say: Dom asks Telegram for the title once in the background, and again at most once a day), and the journal archive and every former file sit read-only under a folded Archive group. Core memories lists every pin
 with who made it, the day and Dom's reason; deleting one offers to unpin it (the line stays, without its `{core ...}`
 group) or to delete the line, saved like any other edit on the page.
+
+## Memory imports
+
+An import (`/import`, an attached file, or the Memory page's **Import memories** sheet) turns another assistant's
+answer into one proposed fact per `- ` line. Before anything is filed, each line is checked the same way in the
+sheet's "Check what changes" step and in the import itself, with the same normalisation (case and runs of spaces
+ignored):
+
+- **Already known**: the fact is waiting for review, approved and waiting to be organized, or a line of `USER.md`,
+  `NOTES.md` or the other memory files as it stands.
+- **Rejected before**: you rejected that fact when an earlier import filed it, so importing the same answer again
+  never brings it back. Deleting the rejected proposal under Waiting for you → Settled forgets the rejection.
+- **Over 300 characters**, **not a fact** (a heading, prose, an empty bullet) or **past the 300-fact limit**.
+
+To get past the 300-fact limit, import the same answer again *now*, while the first facts still wait for review:
+they count as already known, so the next import files the next 300.
+
+Once approved facts are organized into the notes (during Dom's downtime), the organizer may reword a fact, merge it
+with another, or move it into a project, goal or place note. A later import can't reliably tell that such a line was
+the same fact, so it may offer it again; reject it, or untick it in the review. Facts you rejected are matched by
+their own wording, which never changes, so they stay skipped.
+
+### When a note is full
+
+The organizer works through the approved facts in batches of 20 during Dom's downtime, one model call per batch (plus
+at most one condense call, below), each under the spend rules. It sees only your own notes: `USER.md` and `NOTES.md`
+in full and the project, goal and place notes with their lines, all of them while they fit in 6,000 characters; past
+that, the notes the batch's facts name (by the note's name, or a line sharing words with a fact) come first, and the
+rest are listed by name only. It never sees a person's note (yours included: the organizer never files there), a chat
+note, `MEMORY.md` or `WORLD.md`. The organizer model numbers each line it writes with the facts it holds, and lists the
+facts it finds already in a note with the line that holds them, but neither is taken on its word alone: a second judge,
+a **content check** in code (`dom/fact_match.py`), must agree.
+
+**What "carries" means.** The check reads a fact and a line as tokens:
+
+- **content words**: the words without stop words, lightly stemmed ("mysteries" and "mystery", "hiking" and "hike"
+  match). A lower-case word of six letters or more also matches a longer form of itself that adds a common ending
+  ("allergy" and "allergic"), never another word ("intern" and "internet");
+- **predicates**: lives, works, likes, loves, enjoys, prefers, hates, dislikes, wants, has, owns, uses, studies,
+  allergic (and their forms). A line with predicates must have every one of the fact's ("Lives in London" is not
+  carried by "Works in London", nor "Loves cilantro" by "Hates cilantro"). A line without any carries a fact with a
+  positive or neutral one ("Coffee: black" for "Prefers black coffee", "Drinks tea every afternoon" for "Likes tea"),
+  never one with a negative one (hates, dislikes, allergic), and the other way round;
+- **dates, times and numbers**, each whole: a date is its day and month together ("3 January" is not "1 March"), a
+  time is its hour with am/pm or as 24-hour ("7am" is not "7pm", "10am" is "10:00"), a month alone is its own token, a
+  year and a count are matched as written. "may" is May only next to a day or a year, or capitalised mid-sentence;
+- **people and names**: person words (mother or mum, father or dad, sister, wife, friend, colleague…) and capitalised
+  names. A name never matches by prefix ("Julia" is not "Julian", "Austria" not "Australia"). A name counts as a
+  person when it is possessive ("Bob's"), the subject of the line ("Sam is…"), or follows a person word or "with";
+- **clause flags**: a negation (not, never, doesn't, no…) marks the rest of its clause, and a frequency word (rarely,
+  hardly, barely, seldom) the whole of it; a change (used to, stopped, quit, gave up, ex-, former, until, no longer,
+  anymore, retired, left, sold, cancelled, avoids, skips, switched…) or a simple past (lived, was, had, played…; not
+  after "has"/"have", nor "was born") marks its whole clause; a wish ("wants to", "hopes to", "would love to") has a
+  flag of its own; a contrast ("tea over coffee" after a preference, "than", "rather", "instead") marks the rest of it.
+  A clause ends at `.` `;` `!` `?` `(` `)`, at "but", "although", "though", "whereas", "however", and at a comma or
+  "and" followed by an inflected verb ("Lives in Singapore, moved there in 2020" is two clauses; "Used to live in
+  Berlin and work at Google" is one). A comma before a list keeps the clause ("doesn't eat pork, chicken or beef"
+  negates all three). Each of the fact's clauses is matched to a clause of the line, so "Works at Google and has a
+  dog" carries itself, and a negative predicate in another clause of the line ("Loves dogs and hates cats") doesn't
+  touch the first. A goal note's line also reads as "wants to <line>" ("Learn Spanish", "Live in Japan").
+
+A line carries a fact when it holds at least 70% of the fact's content words and fixed tokens, each with the same
+flags, and nothing in it contradicts the fact: every date, time, number, name and person of the fact is there, the
+predicates agree, and the line adds no person the fact lacks ("Mother is allergic to penicillin" doesn't carry
+"Allergic to penicillin"). So a fact of up to three such words needs all of them ("Plays tennis on Sundays" doesn't
+carry "Plays chess on Sundays"), and a longer one may lose under a third to rewording ("Reads mysteries every night
+before bed" carries "Reads mysteries at night"). The check leans strict because a wrong "carries" could drop a fact,
+while a wrong "doesn't" only keeps it queued or asks you. It is a heuristic over words, not an understanding of the sentence, and it has gaps both ways (the
+module doc of `dom/fact_match.py` lists what it reads). On the safe side a synonym ("Fond of tea" for "Likes tea") or
+an unusual phrasing keeps the fact queued or brings it to you. On the other side some opposite lines still read as the
+same fact: one with no verb of its own ("Thai food upsets him" for "Likes Thai food"), a person named mid-line without
+a cue, a modifier such as "late wife" or "sister-in-law", and some changes written as plain verbs. That is why the
+check is a second judge and never the only one.
+
+A fact leaves the queue only when:
+
+- **it was placed**: the lines the plan tied to it that were written (and the reminder made for it, if any) carry it
+  together. A line written for another fact never places it, even if it happens to carry it. A line tagged with
+  several facts counts only for the ones it carries; a line that carries none of its facts is not written at all; a
+  line already in the note word for word is not written again, and its fact counts as placed.
+- **it is already known**: both judges agree. The organizer lists it as known and names a line of your own notes
+  (above), and that line carries it. A note line that carries a fact never makes it known without the organizer's
+  word, and the organizer's word never does without the check.
+- **it states Dom's own abilities** (see above): it is left out and reported. A fact whose only line was refused for
+  stating Dom's abilities, but which doesn't itself, stays queued.
+
+Everything else stays queued, with the reason:
+
+- **A full note.** A line that would take `NOTES.md` (2,200 characters), an entity note (1,400) or `USER.md` (1,375)
+  past its cap is not written, and its fact waits for room in that note. The other lines of the plan, in that note
+  and in the others, are still written. A waiting fact is not tried again until the note changes (you edit or trim
+  it, or Dom's own memory pass does) or you press **Try again**; the organizer's own writes to that note don't count
+  as a change.
+- **`USER.md` is never cut to fit.** The organizer's rewrite of `USER.md` must keep every line already there (a
+  rewrite that drops one is refused, checked on exactly the text that would be saved); a file with a pinned line only
+  gains new lines. A rewrite over the cap is sent back once to be condensed, keeping every line already there and every
+  fact, unless even the shortest line that could carry one of the facts can't fit beside the lines already there (then
+  no condense is asked for). The file then gets the new lines that fit, in order; the facts of the rest wait as
+  "`USER.md` is full". A fact the condense dropped waits as full only when even its shortest possible line can't fit
+  beside what was saved; while room remains it is a failure like the ones below, tried again after its backoff. Which
+  facts the saved file carries is worked out again from the final text, never taken from the first rewrite's numbers.
+- **A failure.** A fact the plan ignored or didn't carry, a write that failed, a rewrite that was refused or an
+  organizer reply that failed is tried again 5 minutes later, then 10 minutes after that: three tries in all, then it
+  waits for **Try again**.
+- **Dom thinks it is already in your notes.** The organizer listed it as known, and the line it named doesn't carry it
+  (or isn't in your own notes). It is neither dropped nor written, and the organizer doesn't try it again: the Memory
+  page lists it with the line Dom named (and its note, which opens), and you answer **It's there** (it leaves the queue
+  as known; `POST /api/memory/organize-disputed {"id", "decision": "there"}`) or **Add it** (it is queued again,
+  marked so the organizer is told to write it and any "known" entry for it counts for nothing; `"decision": "add"`).
+  You have judged it new, so at the next downtime it is written: by the organizer's own line when that carries it,
+  otherwise into `NOTES.md` in its own words (a full `NOTES.md` holds it as full, like any line).
+  **Try again** leaves these alone.
+
+A reminder is made once per fact: the queue notes it on the fact as soon as it exists, so a retry (after a full note
+or a crash) never makes a second one, and the reminders themselves refuse a second active reminder with the same text,
+time and source.
+
+When nothing more can be tried, Dom sends you **Imported memories organized**: how many facts were filed, how many
+were already in your notes, how many Dom thinks are but couldn't confirm (check them on the Memory page), the notes
+it updated, the reminders it set, how many wait for room and in which full
+notes (up to three by name, then "and N more (see Memory)", and always "Held until you make room there."), how many
+will be tried again shortly, how many failed three times, and the lines left out. The same report goes into Dom's own
+context as an owner event, which quotes at most three left-out lines, each shortened, and counts the rest. It is sent
+again only when something new was filed or what waits changed. The Memory page's "N approved facts wait to be
+organized" line names the full notes (each opens its note) and the facts that failed, with a **Try again** button
+(`POST /api/memory/organize-retry {}`), and lists the facts Dom thinks are already in your notes with their two
+buttons. `GET /api/memory` reports them as `organizing_full` (`[{"file", "count"}]`), `organizing_stuck` and
+`organizing_disputed` (`[{"id", "text", "file", "line"}]`).
+
+Approving an imported fact and queueing it happen in one database transaction, so a crash between the two can't
+leave an approved fact outside the queue.
+
+### Re-queueing approved facts that never reached a note
+
+Before v0.9.0 the organizer could mark a fact handled without writing it, and a bag-of-words check could take a fact
+as already known from another person's line. `dom memory requeue-import <home>` puts those facts back for the organizer
+to decide again with both judges. It reads every approved imported fact and counts it as **already queued**,
+**placed or confirmed by an organize** (from v0.9.0 the organizer records each fact it placed, found known with both
+judges agreeing, or left out, and each one you answered **It's there**), **left out** (it states Dom's own abilities),
+or, by the content check against your own notes and reminders, **in a note**, **partly in a note** (the best line
+holds between 40% and 70% of it) or **in no note**. Those last three are only an estimate. It prints counts only,
+overall and per import source, never a fact's text.
+
+- Without flags (or with `--dry-run`) it changes nothing: it opens `state.db` read-only and never migrates it. On a
+  database older than this release it says so and stops; run `--apply`, which backs up and migrates first.
+- `--apply` backs up `state.db` first (the same archive as `dom backup`, and it refuses to go on without one), then
+  queues every fact in the estimate's three classes: the organizer, not the word check, decides each one. It needs Dom
+  stopped, as his organizer rewrites the same queue. Running it again queues nothing new: a fact already queued, or
+  placed or confirmed since, is skipped.
+- The organizer then takes the queue 20 facts per model call during Dom's downtime, plus at most one condense call for
+  a batch whose `USER.md` rewrite is over the cap, each under the spend rules (a call the rules hold back waits 5
+  minutes, a busy day waits for the next downtime). 600 facts are 30 batches: about 30 to 60 calls, more only for the
+  facts that fail and are retried (at most three tries each).
 
 ## Former files
 

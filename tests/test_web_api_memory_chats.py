@@ -34,10 +34,13 @@ WRITES = [
     ("/api/memory/save", {"file": "SOUL.md", "version": "", "content": "x"}),
     ("/api/memory/soul", {"messages": [{"role": "owner", "text": "Be kinder"}]}),
     ("/api/memory/import", {"service": "claude", "filename": "a.md", "data": ""}),
+    ("/api/memory/import-preview", {"filename": "a.md", "data": ""}),
     ("/api/memory/import-review", {"id": 1, "decision": "all"}),
     ("/api/memory/proposal", {"id": 1, "decision": "approve"}),
     ("/api/memory/index/confirm", {}),
     ("/api/memory/index/cancel", {}),
+    ("/api/memory/organize-retry", {}),
+    ("/api/memory/organize-disputed", {"id": "abc", "decision": "there"}),
     (f"/api/chats/action", {"chat_id": GROUP, "action": "sleep"}),
     ("/api/chats/preset", {"chat_id": "all", "preset": ""}),
     ("/api/chats/traits", {"chat_id": GROUP, "traits": {"humor": 0.7}}),
@@ -160,7 +163,7 @@ async def test_soul_chat_files_an_edit_as_a_proposal_and_never_writes_soul(make_
         assert response.status_code == 200
         data = response.json()
         assert data["reply"] == "Sure, softer it is."
-        assert data["proposal"]["diff"] == ["- An old line", "+ A new line"]
+        assert data["proposal"]["diff"] == ["-An old line", "+A new line"]
         assert data["edits"][0]["id"] == data["proposal"]["id"]  # the Waiting cards come back with the reply
         sent = app.script.requests[0]["messages"]
         assert sent[0]["role"] == "system" and "An old line" in sent[0]["content"]
@@ -296,7 +299,7 @@ async def test_import_uses_the_shared_pipeline_and_limits_then_review_decides_in
         assert rest.json()["message"] == "Rejected 1." and rest.json()["settled"] is True and rest.json()["imports"] == []
         # "Other" covers any assistant that ran the export prompt, which the page serves for copying.
         other = await send("other", "notes.txt", b"- Walks on Sundays\n")
-        assert other.status_code == 200 and other.json()["message"].startswith("Imported 1 facts from another assistant.")
+        assert other.status_code == 200 and other.json()["message"].startswith("Imported 1 fact from another assistant.")
         assert other.json()["imports"][0]["service"] == "Other assistant"
         index = (await client.get("/api/memory")).json()
         assert {"id": "other", "label": "Other assistant"} in index["services"]
@@ -304,6 +307,68 @@ async def test_import_uses_the_shared_pipeline_and_limits_then_review_decides_in
         again = await client.post("/api/memory/import-review", headers=JSON, json={"id": first["id"], "decision": "all"})
         assert again.json()["message"] == "Already handled."
         assert (await client.post("/api/memory/import-review", headers=JSON, json={"id": 1, "decision": "bogus"})).status_code == 422
+
+
+async def test_import_preview_files_nothing_and_the_import_reports_what_it_filed_and_skipped(make_app, browser):
+    app = make_app()
+    app.home.scoped(allow_private=True)._write_regular("private/USER.md", "- Prefers tea\n")
+    raw = b"Here is what I remember:\n- Prefers tea\n- Owns a kettle\n- " + b"x" * 301 + b"\n"
+    async with browser(app) as client:
+        index = (await client.get("/api/memory")).json()
+        assert index["import_limits"] == {"max_facts": 300, "max_fact_length": 300, "max_bytes": MAX_DOCUMENT_BYTES}
+        assert index["organizing"] == 0
+        preview = await client.post("/api/memory/import-preview", headers=JSON, json={"filename": "pasted.txt", "data": encoded(raw)})
+        assert preview.status_code == 200
+        assert preview.json() == {
+            "facts": [{"text": "Owns a kettle"}], "duplicates": 1, "rejected": 0, "too_long": 1, "ignored": 1, "over_limit": 0,
+        }
+        assert await app.proposals.pending() == []
+        # The preview meets the same document checks as the import.
+        bad = await client.post("/api/memory/import-preview", headers=JSON, json={"filename": "a.json", "data": encoded(b"- Fact\n")})
+        assert bad.status_code == 422 and ".txt or .md" in bad.json()["detail"]
+        assert (await client.post("/api/memory/import-preview", headers=JSON, json={"filename": "a.md", "data": "%%"})).status_code == 422
+        done = (await client.post(
+            "/api/memory/import", headers=JSON, json={"service": "other", "filename": "pasted.txt", "data": encoded(raw)},
+        )).json()
+        assert done["result"] == preview.json() and done["count"] == 1
+        assert [fact["text"] for fact in done["imports"][0]["facts"]] == ["Owns a kettle"]
+        # Rejected in the review, the same answer previews (and imports) that fact as rejected before, not new.
+        rejected = await client.post("/api/memory/import-review", headers=JSON, json={"id": done["imports"][0]["id"], "decision": "reject"})
+        assert rejected.json()["message"] == "Rejected 1."
+        again = (await client.post("/api/memory/import-preview", headers=JSON, json={"filename": "pasted.txt", "data": encoded(raw)})).json()
+        assert (again["facts"], again["rejected"], again["duplicates"]) == ([], 1, 1)
+        # Approved, a fact waits for the downtime organizer, and the page says how many do.
+        await app.memory_import.stage("Owns a kettle", "import:other")
+        assert (await client.get("/api/memory")).json()["organizing"] == 1
+        # One waiting for room in a full note is named; one that failed too often waits for Try again, which frees both.
+        await app.memory_import.stage("Walks on Sundays", "import:other")
+        items = await app.memory_import.staged()
+        items[0].update(held="private/NOTES.md", held_version=version(""))
+        items[1].update(attempts=3)
+        await app.store.kv_set("import:staged", json.dumps(items))
+        index = (await client.get("/api/memory")).json()
+        assert (index["organizing"], index["organizing_full"], index["organizing_stuck"]) == (
+            2, [{"file": "private/NOTES.md", "count": 1}], 1,
+        )
+        retried = (await client.post("/api/memory/organize-retry", headers=JSON, json={})).json()
+        assert (retried["organizing"], retried["organizing_full"], retried["organizing_stuck"]) == (2, [], 0)
+        assert await app.memory_import.ready() == await app.memory_import.staged()
+        # One Dom said is already in a note, when the line he named doesn't hold it, is listed for the owner's answer.
+        items = await app.memory_import.staged()
+        items[1].update(disputed="- Walks the dog", disputed_file="private/NOTES.md")
+        await app.store.kv_set("import:staged", json.dumps(items))
+        index = (await client.get("/api/memory")).json()
+        (disputed,) = index["organizing_disputed"]
+        assert (index["organizing"], disputed["text"], disputed["file"], disputed["line"]) == (
+            2, "Walks on Sundays", "private/NOTES.md", "Walks the dog",
+        )
+        added = (await client.post("/api/memory/organize-disputed", headers=JSON, json={"id": disputed["id"], "decision": "add"})).json()
+        assert added["message"] == "Dom will add it at his next downtime." and added["organizing_disputed"] == []
+        assert [item.get("add") for item in await app.memory_import.staged()] == [None, "owner"]
+        missing = await client.post("/api/memory/organize-disputed", headers=JSON, json={"id": disputed["id"], "decision": "there"})
+        assert missing.status_code == 404
+        bad = await client.post("/api/memory/organize-disputed", headers=JSON, json={"id": disputed["id"], "decision": "drop"})
+        assert bad.status_code == 422
 
 
 async def test_chats_list_has_state_presets_and_no_message_text(make_app, browser):

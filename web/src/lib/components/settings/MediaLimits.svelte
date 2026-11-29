@@ -6,10 +6,11 @@
   import { KIND_LABELS, standingNote } from "$lib/media-standing";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import { Button } from "$lib/components/ui/button";
-  import * as Card from "$lib/components/ui/card";
   import { Input } from "$lib/components/ui/input";
   import * as Select from "$lib/components/ui/select";
   import { toast } from "$lib/toast.svelte";
+  import { cn } from "$lib/utils.js";
+  import SettingCard from "./SettingCard.svelte";
 
   // How often Dom may send studio media ([studio.limits]), and what is left now in the owner's DM. A save takes the
   // revision that came with the limits shown, and hands the page the one it returns; when another save on the page
@@ -26,6 +27,12 @@
     { value: "often", label: "Often", hint: "Sends one when it fits; per-chat limits doubled, gaps halved." },
   ];
   const GAP_MAX = 10080; // a week: dom/config.py StudioTier.gap_minutes
+  // The columns of the limits table: each kind of chat has its own limits. A narrow card shows one at a time.
+  const SCOPES: { id: StudioScope; label: string }[] = [
+    { id: "owner_dm", label: "Your DM" }, { id: "friend_dm", label: "Friends’ DMs" }, { id: "group", label: "Groups" },
+  ];
+  let shown = $state<StudioScope>("owner_dm");
+  let kindGaps = $state(false); // the rows for a gap of one kind's own
 
   // One number per kind; video and photos also take a period. Per day sets <kind>_daily; per week clears it and sets
   // <kind>_weekly, as config.toml's rule has it (a daily limit wins when set).
@@ -48,6 +55,11 @@
   // Any edit since the limits were last shown, valid or not: a reload must never overwrite it.
   let edited = $state(false);
 
+  // The phone's column picker only changes what is shown, so it never counts as an edit.
+  const markEdited = (event: Event) => {
+    if (!(event.target instanceof Element && event.target.closest("[data-view-only]"))) edited = true;
+  };
+
   const toDraft = (tier: StudioTier): Draft => ({
     voice: tier.voice_daily,
     video: tier.video_daily ?? tier.video_weekly, videoWeek: tier.video_daily === null,
@@ -58,6 +70,9 @@
   });
 
   function show(loaded: StudioLimitsView) {
+    // A kind's own gap that is set opens its rows, so a saved override is never hidden.
+    const tiers = [loaded.limits.owner_dm, loaded.limits.friend_dm, loaded.limits.group];
+    if (tiers.some((t) => [t.voice_gap_minutes, t.video_gap_minutes, t.image_gap_minutes, t.special_gap_minutes].some((n) => n !== null))) kindGaps = true;
     view = loaded;
     drafts = { owner_dm: toDraft(loaded.limits.owner_dm), friend_dm: toDraft(loaded.limits.friend_dm), group: toDraft(loaded.limits.group) };
     daily = loaded.limits.daily;
@@ -147,185 +162,220 @@
   });
 </script>
 
-{#snippet count(id: string, label: string, value: number | null, set: (n: number | null) => void, unit: string, max?: number)}
-  <div class="flex items-center justify-between gap-3">
-    <label for={id} class="text-sm">{label}</label>
-    <span class="flex items-center gap-2">
-      <Input
-        {id}
-        class="h-9 w-20"
-        type="number"
-        inputmode="numeric"
-        min="0"
-        {max}
-        step="1"
-        required
-        aria-invalid={!whole(value, max ?? Infinity) || undefined}
-        bind:value={() => value, set}
-      />
-      <span class="w-24 text-sm text-muted-foreground">{unit}</span>
-    </span>
-  </div>
+{#snippet number(id: string, label: string, value: number | null, set: (n: number | null) => void, opts: { max?: number; optional?: boolean } = {})}
+  <Input
+    {id}
+    class="h-9 w-20 shrink-0"
+    type="number"
+    inputmode="numeric"
+    min="0"
+    max={opts.max}
+    step="1"
+    required={!opts.optional}
+    placeholder={opts.optional ? "general" : undefined}
+    aria-label={label}
+    aria-invalid={(opts.optional ? !optionalGap(value) : !whole(value, opts.max ?? Infinity)) || undefined}
+    bind:value={() => value, set}
+  />
 {/snippet}
 
-{#snippet gapField(id: string, label: string, value: number | null, set: (n: number | null) => void)}
-  <div class="flex items-center justify-between gap-3">
-    <label for={id} class="text-sm">{label}</label>
-    <span class="flex items-center gap-2">
-      <Input
-        {id}
-        class="h-9 w-20"
-        type="number"
-        inputmode="numeric"
-        min="0"
-        max={GAP_MAX}
-        step="1"
-        placeholder="general"
-        aria-invalid={!optionalGap(value) || undefined}
-        bind:value={() => value, set}
-      />
-      <span class="w-24 text-sm text-muted-foreground">minutes</span>
-    </span>
-  </div>
+{#snippet period(label: string, week: boolean, setWeek: (w: boolean) => void)}
+  <Select.Root type="single" value={week ? "week" : "day"} onValueChange={(choice) => setWeek(choice === "week")}>
+    <Select.Trigger class="h-9 w-28" aria-label={`${label}: per day or per week`}>{week ? "per week" : "per day"}</Select.Trigger>
+    <Select.Content>
+      <Select.Item value="day" label="per day" />
+      <Select.Item value="week" label="per week" />
+    </Select.Content>
+  </Select.Root>
 {/snippet}
 
-{#snippet periodic(id: string, label: string, value: number | null, set: (n: number | null) => void, week: boolean, setWeek: (w: boolean) => void)}
-  <div class="flex items-center justify-between gap-3">
-    <label for={id} class="text-sm">{label}</label>
-    <span class="flex items-center gap-2">
-      <Input
-        {id}
-        class="h-9 w-20"
-        type="number"
-        inputmode="numeric"
-        min="0"
-        step="1"
-        required
-        aria-invalid={!whole(value) || undefined}
-        bind:value={() => value, set}
-      />
-      <Select.Root type="single" value={week ? "week" : "day"} onValueChange={(choice) => setWeek(choice === "week")}>
-        <Select.Trigger class="h-9 w-24" aria-label={`${label}: per day or per week`}>{week ? "per week" : "per day"}</Select.Trigger>
-        <Select.Content>
-          <Select.Item value="day" label="per day" />
-          <Select.Item value="week" label="per week" />
-        </Select.Content>
-      </Select.Root>
-    </span>
-  </div>
-{/snippet}
+{#snippet unit(text: string)}<span class="text-sm text-muted-foreground">{text}</span>{/snippet}
 
-{#snippet scopeFields(scope: StudioScope, label: string)}
+<!-- One cell of the table: a limit of one kind for one kind of chat. A narrow card shows only the chosen column. -->
+{#snippet cell(scope: StudioScope, row: string)}
   {@const d = drafts![scope]}
-  <fieldset class="grid content-start gap-2.5">
-    <legend class="mb-2.5 font-medium">{label}</legend>
-    {@render count(`limit-${scope}-voice`, KINDS.voice, d.voice, (n) => (d.voice = n), "per day")}
-    {@render periodic(`limit-${scope}-video`, KINDS.video_note, d.video, (n) => (d.video = n), d.videoWeek, (w) => (d.videoWeek = w))}
-    {@render periodic(`limit-${scope}-image`, KINDS.photo, d.image, (n) => (d.image = n), d.imageWeek, (w) => (d.imageWeek = w))}
-    {#if scope === "owner_dm"}
-      {@render count(`limit-${scope}-special`, KINDS.special, d.special, (n) => (d.special = n), "per day")}
-    {/if}
-    {@render count(`limit-${scope}-gap`, "Gap", d.gap, (n) => (d.gap = n), "minutes", GAP_MAX)}
-          <details class="rounded-lg border px-3 py-2">
-            <summary class="cursor-pointer text-sm">Gaps for one kind</summary>
-            <div class="mt-2.5 grid gap-2.5">
-              {@render gapField(`limit-${scope}-voice-gap`, "Voice gap", d.voiceGap, (n) => (d.voiceGap = n))}
-              {@render gapField(`limit-${scope}-video-gap`, "Video gap", d.videoGap, (n) => (d.videoGap = n))}
-              {@render gapField(`limit-${scope}-image-gap`, "Photo gap", d.imageGap, (n) => (d.imageGap = n))}
-              {#if scope === "owner_dm"}
-                {@render gapField(`limit-${scope}-special-gap`, "Special gap", d.specialGap, (n) => (d.specialGap = n))}
-              {/if}
-              <p class="text-xs text-muted-foreground">
-                A kind with its own gap is spaced only from its last one, so a voice note and a photo can arrive together.
-                The rest share the general gap.
-              </p>
-            </div>
-          </details>
-  </fieldset>
+  {@const where = SCOPES.find((item) => item.id === scope)!.label}
+  {@const name = (label: string) => `${label} · ${where}`}
+  <td class={cn("py-2 pr-3 align-middle @3xl/limits:table-cell", scope === shown ? "table-cell" : "hidden")} data-scope={scope}>
+    <span class="flex items-center gap-2">
+      {#if row === "voice"}
+        {@render number(`limit-${scope}-voice`, name(KINDS.voice), d.voice, (n) => (d.voice = n))}{@render unit("per day")}
+      {:else if row === "video"}
+        {@render number(`limit-${scope}-video`, name(KINDS.video_note), d.video, (n) => (d.video = n))}
+        {@render period(name(KINDS.video_note), d.videoWeek, (w) => (d.videoWeek = w))}
+      {:else if row === "image"}
+        {@render number(`limit-${scope}-image`, name(KINDS.photo), d.image, (n) => (d.image = n))}
+        {@render period(name(KINDS.photo), d.imageWeek, (w) => (d.imageWeek = w))}
+      {:else if row === "special"}
+        {#if scope === "owner_dm"}
+          {@render number(`limit-${scope}-special`, name(KINDS.special), d.special, (n) => (d.special = n))}{@render unit("per day")}
+        {:else}
+          <span class="text-sm text-muted-foreground"><span aria-hidden="true">—</span><span class="sr-only">Only in your DM</span></span>
+        {/if}
+      {:else if row === "gap"}
+        {@render number(`limit-${scope}-gap`, name("Gap"), d.gap, (n) => (d.gap = n), { max: GAP_MAX })}{@render unit("minutes")}
+      {:else if row === "voiceGap"}
+        {@render number(`limit-${scope}-voice-gap`, name("Voice gap"), d.voiceGap, (n) => (d.voiceGap = n), { max: GAP_MAX, optional: true })}{@render unit("minutes")}
+      {:else if row === "videoGap"}
+        {@render number(`limit-${scope}-video-gap`, name("Video gap"), d.videoGap, (n) => (d.videoGap = n), { max: GAP_MAX, optional: true })}{@render unit("minutes")}
+      {:else if row === "imageGap"}
+        {@render number(`limit-${scope}-image-gap`, name("Photo gap"), d.imageGap, (n) => (d.imageGap = n), { max: GAP_MAX, optional: true })}{@render unit("minutes")}
+      {:else if row === "specialGap"}
+        {#if scope === "owner_dm"}
+          {@render number(`limit-${scope}-special-gap`, name("Special gap"), d.specialGap, (n) => (d.specialGap = n), { max: GAP_MAX, optional: true })}{@render unit("minutes")}
+        {:else}
+          <span class="text-sm text-muted-foreground"><span aria-hidden="true">—</span><span class="sr-only">Only in your DM</span></span>
+        {/if}
+      {/if}
+    </span>
+  </td>
 {/snippet}
 
-<Card.Root class="mt-6" role="region" aria-labelledby="media-limits-title">
-  <Card.Header>
-    <Card.Title id="media-limits-title" class="text-base">Media limits</Card.Title>
-    <Card.Description class="flex items-center gap-1">
-      How many voice notes, video notes and photos Dom may send.
-      <InfoGlyph label="About the gap">The gap is the least time between two media in one chat; a kind can have a gap of its own.</InfoGlyph>
-    </Card.Description>
-  </Card.Header>
-  <Card.Content>
-    {#if failed && !view}
-      <StatusNote tone="error" title="Couldn't load the media limits" detail={`Dom's dashboard answered: ${failed}.`}>
-        <Button variant="secondary" onclick={load}>Retry</Button>
-      </StatusNote>
-    {:else if !view || !drafts}
-      <p role="status" class="text-sm text-muted-foreground">Loading…</p>
-    {:else}
-      {@const owner = view.owner}
-      <form onsubmit={save} oninput={() => (edited = true)} onchange={() => (edited = true)}>
-        <fieldset class="mb-5 grid gap-2" data-spontaneity>
-          <legend class="mb-1 flex items-center gap-1 font-medium">
+{#snippet row(id: string, label: string)}
+  <tr class="border-t first:border-t-0" data-row={id}>
+    <th scope="row" class="py-2 pr-3 text-left align-middle text-sm font-normal">{label}</th>
+    {#each SCOPES as scope (scope.id)}{@render cell(scope.id, id)}{/each}
+  </tr>
+{/snippet}
+
+{#snippet footer()}
+  <Button type="submit" disabled={!changed || saving}>
+    {#if saving}<LoaderCircle class="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…{:else}Save <span class="sr-only">media limits</span>{/if}
+  </Button>
+  <p class={["text-sm", valid ? "text-muted-foreground" : "text-coral"]} role={valid ? undefined : "alert"}>
+    {valid ? "Applies at once." : `Enter whole numbers from 0. The gap is at most ${GAP_MAX} minutes (a week).`}
+  </p>
+{/snippet}
+
+<SettingCard
+  id="media-limits"
+  title="Media limits"
+  description="How many voice notes, video notes and photos Dom may send, in each kind of chat."
+  info="The gap is the least time between two media in one chat; a kind can have a gap of its own. Every limit also stays inside the daily total across all chats."
+  form={view && drafts ? { onsubmit: save, oninput: markEdited, onchange: markEdited } : undefined}
+  footer={view && drafts ? footer : undefined}
+>
+  {#if failed && !view}
+    <StatusNote tone="error" title="Couldn't load the media limits" detail={`Dom's dashboard answered: ${failed}.`}>
+      <Button variant="secondary" onclick={load}>Retry</Button>
+    </StatusNote>
+  {:else if !view || !drafts}
+    <p role="status" class="text-sm text-muted-foreground">Loading…</p>
+  {:else}
+    {@const owner = view.owner}
+    <div class="@container/limits grid gap-4">
+      <!-- The pace and the daily total, one row each over the full width, so neither box runs short beside the other.
+           On a wide card each row's name sits in a column of its own, the controls beside it. -->
+      <div class="divide-y rounded-xl border bg-raised/30">
+        <fieldset class="grid items-center gap-x-4 gap-y-2.5 p-4 @3xl/limits:grid-cols-[14rem_1fr]" data-spontaneity>
+          <legend class="float-left flex w-full items-center gap-1 font-medium">
             How readily Dom adds media
-            <InfoGlyph label="About spontaneity">How often he adds a voice note, video note or photo on his own, in replies and when he writes first. It scales the limits below and never passes the global daily total.</InfoGlyph>
+            <InfoGlyph label="About spontaneity">How often he adds a voice note, video note or photo on his own, in replies and when he writes first. It scales every per-chat limit and gap below and never passes the daily total.</InfoGlyph>
           </legend>
-          <div class="inline-flex w-fit rounded-lg border bg-raised p-0.5">
-            {#each SPONTANEITY as option (option.value)}
-              <label
-                class="cursor-pointer rounded-md px-3 py-1.5 text-sm transition-colors has-[:checked]:bg-surface has-[:checked]:font-medium has-[:checked]:shadow-xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
-                title={option.hint}
-              >
-                <input type="radio" class="sr-only" name="spontaneity" value={option.value} bind:group={spontaneity} aria-label={`${option.label}: ${option.hint}`} />
-                {option.label}
-              </label>
-            {/each}
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div class="grid w-full max-w-sm grid-cols-3 rounded-lg border bg-raised p-0.5">
+              {#each SPONTANEITY as option (option.value)}
+                <label
+                  class="cursor-pointer rounded-md px-3 py-1.5 text-center text-sm transition-colors has-[:checked]:bg-surface has-[:checked]:font-medium has-[:checked]:text-signal-strong has-[:checked]:shadow-xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+                  title={option.hint}
+                >
+                  <input type="radio" class="sr-only" name="spontaneity" value={option.value} bind:group={spontaneity} aria-label={`${option.label}: ${option.hint}`} />
+                  {option.label}
+                </label>
+              {/each}
+            </div>
+            <p class="min-w-48 flex-1 text-sm text-muted-foreground" aria-live="polite">{SPONTANEITY.find((option) => option.value === spontaneity)?.hint}</p>
           </div>
         </fieldset>
-        <div class="grid gap-5 md:grid-cols-3">
-          <div class="grid content-start gap-5">
-            <fieldset class="grid content-start gap-2.5 rounded-xl border bg-surface p-3.5">
-              <legend class="float-left mb-2.5 font-medium">Global limits</legend>
-              {@render count("limit-daily", "All chats", daily, (n) => (daily = n), "per day")}
-              <label class="mt-1 flex items-start gap-2 text-sm">
-                <input type="checkbox" class="mt-0.5" bind:checked={localExempt} />
+        <fieldset class="grid items-center gap-x-4 gap-y-2.5 p-4 @3xl/limits:grid-cols-[14rem_1fr]">
+          <legend class="float-left w-full font-medium">Global limits</legend>
+          <div class="grid gap-2.5">
+            <div class="flex flex-wrap items-center gap-x-6 gap-y-2.5">
+              <div class="flex items-center gap-2">
+                <label for="limit-daily" class="text-sm">All chats</label>
+                <Input
+                  id="limit-daily" class="h-9 w-20" type="number" inputmode="numeric" min="0" step="1" required
+                  aria-invalid={!whole(daily) || undefined} bind:value={daily}
+                />
+                {@render unit("per day")}
+              </div>
+              <label class="flex items-start gap-2 text-sm">
+                <input type="checkbox" class="mt-0.5 accent-(--signal)" bind:checked={localExempt} />
                 <span>
-                  <span class="font-medium">Local Studio doesn't count toward budget</span>
-                  <span class="block text-xs text-muted-foreground">Per-chat limits, spontaneity and cooldown gaps still apply.</span>
+                  <span class="font-medium">Local studio doesn't count toward it</span>
+                  <span class="block text-xs text-muted-foreground">Per-chat limits, spontaneity and gaps still apply.</span>
                 </span>
               </label>
-              <p class="text-sm text-muted-foreground">
-                {#if owner.daily_left > 0}<span class="font-mono">{owner.daily_left}</span> left today across all chats.{:else}All chats have used today's total.{/if}
-              </p>
+            </div>
+            <p class="text-sm text-muted-foreground">
+              {#if owner.daily_left > 0}<span class="font-mono">{owner.daily_left}</span> left today across all chats.{:else}All chats have used today's total.{/if}
               {#if mediaSpend}
-                <p class="text-sm text-muted-foreground" data-media-spend>
+                <span class="block" data-media-spend>
                   Cloud media this month: <span class="font-mono">{money(mediaSpend.spent)}</span>{#if mediaSpend.cap !== null}{" "}of
                   <span class="font-mono">{money(mediaSpend.cap)}</span> (<span class="font-mono">{money(mediaSpend.left ?? 0)}</span>{" "}left){:else}, no limit{/if}.
-                </p>
+                </span>
               {/if}
-            </fieldset>
-            {@render scopeFields("owner_dm", "Your DM")}
-            <section aria-labelledby="media-left-title" class="rounded-xl border bg-surface p-3.5">
-              <h3 id="media-left-title" class="kicker mb-2">Left now in your DM</h3>
-              <ul class="grid gap-1 text-sm">
-                {#each owner.kinds as item (item.kind)}
-                  <li class="flex justify-between gap-3 {item.on ? '' : 'text-muted-foreground'}">
-                    <span>{KINDS[item.kind]}</span><span><span class="font-mono">{item.used}</span> used · <span class="font-mono">{item.left}</span> left{item.on ? "" : " (off)"}</span>
-                  </li>
-                {/each}
-              </ul>
-              <p class="mt-2 text-sm text-muted-foreground">{standingNote(owner, "in your DM")}</p>
-            </section>
+            </p>
           </div>
-          {@render scopeFields("friend_dm", "Friends’ DMs")}
-          {@render scopeFields("group", "Groups")}
+        </fieldset>
+      </div>
+
+      <div class="grid gap-2">
+        <!-- A narrow card shows one kind of chat at a time; a wide one shows them side by side. -->
+        <div class="grid grid-cols-3 rounded-lg border bg-raised p-0.5 @3xl/limits:hidden" role="radiogroup" aria-label="Limits for" data-view-only>
+          {#each SCOPES as scope (scope.id)}
+            <label class="cursor-pointer rounded-md px-2 py-1.5 text-center text-sm transition-colors has-[:checked]:bg-surface has-[:checked]:font-medium has-[:checked]:text-signal-strong has-[:checked]:shadow-xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
+              <input type="radio" class="sr-only" name="limits-scope" value={scope.id} bind:group={shown} />
+              {scope.label}
+            </label>
+          {/each}
         </div>
-        <div class="mt-4 flex flex-wrap items-center gap-3">
-          <Button type="submit" disabled={!changed || saving}>
-            {#if saving}<LoaderCircle class="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…{:else}Save <span class="sr-only">media limits</span>{/if}
+        <div class="rounded-xl border px-4 py-1">
+          <table class="w-full border-collapse">
+            <caption class="sr-only">Limits for each kind of media, in each kind of chat</caption>
+            <thead class="hidden @3xl/limits:table-header-group">
+              <tr>
+                <th scope="col" class="w-40 py-2 text-left"><span class="sr-only">Kind</span></th>
+                {#each SCOPES as scope (scope.id)}<th scope="col" class="kicker py-2 pr-3 text-left font-normal">{scope.label}</th>{/each}
+              </tr>
+            </thead>
+            <tbody class="[&>tr]:border-border">
+              {@render row("voice", KINDS.voice)}
+              {@render row("video", KINDS.video_note)}
+              {@render row("image", KINDS.photo)}
+              {@render row("special", KINDS.special)}
+              {@render row("gap", "Gap")}
+              {#if kindGaps}
+                {@render row("voiceGap", "Voice gap")}
+                {@render row("videoGap", "Video gap")}
+                {@render row("imageGap", "Photo gap")}
+                {@render row("specialGap", "Special gap")}
+              {/if}
+            </tbody>
+          </table>
+        </div>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <Button type="button" variant="ghost" size="sm" aria-expanded={kindGaps} onclick={() => (kindGaps = !kindGaps)}>
+            {kindGaps ? "Hide gaps for one kind" : "Gaps for one kind"}
           </Button>
-          <p class={["text-sm", valid ? "text-muted-foreground" : "text-coral"]} role={valid ? undefined : "alert"}>
-            {valid ? "Applies at once." : `Enter whole numbers from 0. The gap is at most ${GAP_MAX} minutes (a week).`}
+          <p class="text-xs text-muted-foreground">
+            A kind with its own gap is spaced only from its last one, so a voice note and a photo can arrive together.
           </p>
         </div>
-      </form>
-    {/if}
-  </Card.Content>
-</Card.Root>
+      </div>
+
+      <section aria-labelledby="media-left-title" class="rounded-xl border bg-raised/30 p-4">
+        <h3 id="media-left-title" class="kicker mb-2.5">Left now in your DM</h3>
+        <ul class="grid grid-cols-2 gap-2 @3xl/limits:grid-cols-4">
+          {#each owner.kinds as item (item.kind)}
+            <li class={cn("grid gap-0.5 rounded-lg border bg-surface px-3 py-2 text-sm", !item.on && "text-muted-foreground")}>
+              <span class="font-medium">{KINDS[item.kind]}</span>
+              <span><span class="font-mono">{item.used}</span> used · <span class="font-mono">{item.left}</span> left{item.on ? "" : " (off)"}</span>
+            </li>
+          {/each}
+        </ul>
+        <p class="mt-2.5 text-sm text-muted-foreground">{standingNote(owner, "in your DM")}</p>
+      </section>
+    </div>
+  {/if}
+</SettingCard>

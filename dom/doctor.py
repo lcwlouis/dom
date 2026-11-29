@@ -392,7 +392,7 @@ async def _model(http: httpx.AsyncClient, name: str, endpoint: ProviderEndpoint,
     if endpoint.api_key_env and not key:
         return Check("warn", label, "Set the model endpoint's secret to run its online probe.")
     try:
-        if name == "triage":
+        if name == "triage" or name.startswith("triage."):
             if not key:
                 return Check("warn", label, "Set api_key_env and its secret to enable the Jev client.")
             answers = await JevClient(http, key, endpoint.model, endpoint.base_url).decide(

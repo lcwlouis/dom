@@ -228,7 +228,9 @@ class Reminders:
     def _tz(self) -> ZoneInfo:
         return ZoneInfo(self.app.config.timezone)
 
-    async def create(self, when: str, text: str, importance: str = "normal", repeat: str = "") -> int:
+    async def create(self, when: str, text: str, importance: str = "normal", repeat: str = "", *, source: str = "") -> int:
+        """Schedule a reminder and return its id. With a `source` (the import organizer's "import:<service>"), an
+        active reminder with the same text, time and source is not created again: its id is returned instead."""
         app = self.app
         if app.owner_id is None:
             raise ValueError("there is no owner")
@@ -240,11 +242,14 @@ class Reminders:
         now = self._now()
         if due <= now:
             raise ValueError("when must be in the future")
-        reminder_id = await app.store.create_reminder(
-            app.owner_id, text.strip(), due.isoformat(), importance, repeat, now.isoformat(), MAX_ACTIVE,
+        reminder_id, created = await app.store.create_reminder(
+            app.owner_id, text.strip(), due.isoformat(), importance, repeat, now.isoformat(), MAX_ACTIVE, source,
         )
         if reminder_id is None:
             raise ValueError(f"at most {MAX_ACTIVE} active reminders")
+        if not created:
+            log.info("reminder #%s already holds this text and time; not created again", reminder_id)
+            return reminder_id
         await app.store.record_owner_event(f"Scheduled {importance} reminder #{reminder_id} for {due.isoformat()}")
         return reminder_id
 

@@ -31,7 +31,7 @@ def _retryable(status: int) -> bool:
     return status == 429 or status >= 500
 
 
-def _fallback_worthy(status: int) -> bool:
+def fallback_worthy(status: int) -> bool:
     """Worth asking the fallback model: a busy or broken primary, or one this key may not use (an expired key, no
     credit, a model withdrawn). A 400 is a bad request, which the fallback would refuse too."""
     return _retryable(status) or status in (401, 402, 403, 404)
@@ -272,7 +272,7 @@ class FallbackClient:
                     if start == 0 and len(refusals) == len(self.providers):
                         raise ChatBudgetExhausted(tuple(refusals)) from None
                     raise
-                if status is not None and not _fallback_worthy(status):
+                if status is not None and not fallback_worthy(status):
                     raise
                 log.warning("model %s on %s failed (%s); trying the next provider",
                             provider.endpoint.model, provider.address, status or type(exc).__name__)
@@ -288,10 +288,8 @@ def routed_client(
     config: Config, role: ModelRole, http: httpx.AsyncClient, usage: UsageRecorder | None = None,
 ) -> FallbackClient:
     endpoints = config.providers(role)
-    if role == "chat":
-        endpoints += config.providers("fallback")
-    elif role == "drafting":  # drafts fall back to the chat route when no drafting provider can answer
-        endpoints += config.providers("chat") + config.providers("fallback")
+    if role == "drafting":  # drafts fall back to the chat route when no drafting provider can answer
+        endpoints += config.providers("chat")
     elif role == "escalation":
         endpoints = endpoints or config.providers("drafting")
     kind: Kind = role if role in ("media", "escalation") else "chat"

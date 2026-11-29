@@ -17,6 +17,7 @@ from datetime import date, datetime, timezone
 from dom import briefs, notes, skills
 from dom.home import Home, _split_journal
 from dom.knowledge import KnowledgeIndex
+from dom.models import media_label
 from dom.store import Store
 from dom.store.store import recency_weight
 
@@ -38,6 +39,12 @@ class Hit:
     full: bool = True  # False: a one-line preview of another chat's message
     score: float | None = None  # a meaning-search hit's blended score, best 1 (None where there is no such score)
     match: str = ""  # that score as a label: strong, good or weak
+
+
+def _line(role: str, media_json: str | None, text: str) -> str:
+    """A message from a chat that isn't the owner's DM: media Dom made shows only its kind, as on Talk, Chats and
+    Home; anything else is one short line."""
+    return media_label(role, media_json) or one_line(text, PREVIEW)
 
 
 def one_line(text: str, limit: int) -> str:
@@ -148,7 +155,7 @@ async def search_all(
         text = row["text"] or ""
         result["chat"].append(Hit(
             "chat", "Your DM" if mine else titles.get(chat_id, chat_id),
-            text if mine else one_line(text, PREVIEW), chat_id, row["created_at"], full=mine,
+            text if mine else _line(row["role"], row["media_json"], text), chat_id, row["created_at"], full=mine,
         ))
 
     memory, found_briefs, found_skills = await asyncio.to_thread(_search_files, home, tokens)
@@ -159,6 +166,10 @@ async def search_all(
         if mode != "keyword":
             result["chat"], result["memory"] = [], []
         seen_chat = {(hit.ref, hit.text, hit.at) for hit in result["chat"]}
+        media = await store.message_media([
+            hit.message_id for hit in indexed
+            if hit.message_id is not None and hit.source_chat is not None and hit.source_chat != str(owner)
+        ])
         seen_memory = {(hit.ref, hit.text, hit.at) for hit in result["memory"]}
         for hit in indexed:
             # Only a meaning search's blended score means the same from one search to the next.
@@ -173,7 +184,8 @@ async def search_all(
                 mine = hit.source_chat == str(owner)
                 item = Hit(
                     "chat", "Your DM" if mine else titles.get(hit.source_chat, hit.source_chat),
-                    hit.text if mine else one_line(hit.text, PREVIEW), hit.source_chat, hit.at, full=mine, **scored,
+                    hit.text if mine else _line(*media.get(hit.message_id, ("", None)), hit.text),
+                    hit.source_chat, hit.at, full=mine, **scored,
                 )
                 key = (item.ref, item.text, item.at)
                 if key not in seen_chat:

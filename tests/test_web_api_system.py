@@ -61,7 +61,7 @@ async def test_waiting_lists_every_kind_with_only_what_the_old_page_showed(make_
         assert data["count"] == 5 and [chat["id"] for chat in data["chats"]] == [-4009]
         assert data["chats"][0]["label"] == "Group approval" and data["chats"][0]["title"] == "Book swap"
         by_kind = {card["kind"] if card["type"] == "proposal" else "import": card for card in data["cards"]}
-        assert by_kind["soul_edit"]["diff"] == ["- One old line", "+ <b>A new line</b>"]  # data, never markup
+        assert by_kind["soul_edit"]["diff"] == ["-One old line", "+<b>A new line</b>"]  # data, never markup
         assert by_kind["cross_chat"]["leak_score"] is None and by_kind["cross_chat"]["text"] == "Hi crew"
         assert by_kind["lan_address"]["old"] == "192.0.2.5" and by_kind["lan_address"]["address_name"] == "printer"
         assert by_kind["import"]["facts"][0]["text"] == "Likes tea" and by_kind["import"]["service"] == "ChatGPT"
@@ -358,6 +358,34 @@ async def test_the_context_page_shows_each_scopes_sheet_and_each_chats_real_wind
     cache = chat["cache"]
     assert cache["turns"] == 3 and cache["system_moves"] == 0 and cache["tools_moves"] == 0  # the prefix held byte for byte
     assert chat["prefix"]["matches_last_turn"] is True
+
+
+async def test_the_context_page_builds_each_scopes_prefix_once_off_the_event_loop(make_app, browser, monkeypatch):
+    import threading
+
+    from dom import context_view
+    from dom.prompt import prefix_blocks
+
+    app = make_app()
+    for chat in (-1001, -1002, -1003):
+        await app.store.set_chat_auth_status(chat, "approved", title=f"Group {chat}")
+    for chat in (501, 502):
+        await app.store.set_chat_auth_status(chat, "approved", title=f"Friend {chat}")
+    loop_thread, built = threading.current_thread(), []
+
+    def counted(*args, **kwargs):
+        built.append(threading.current_thread() is not loop_thread)
+        return prefix_blocks(*args, **kwargs)
+
+    monkeypatch.setattr(context_view, "prefix_blocks", counted)
+    async with browser(app) as client:
+        data = (await client.get("/api/system/context")).json()
+    assert len(data["chats"]) >= 5
+    scopes = {chat["scope"] for chat in data["chats"]}
+    assert {"group", "friend_dm"} <= scopes
+    assert built == [True] * len(scopes)  # one build per scope (the groups share one), each in a worker thread
+    groups = [chat for chat in data["chats"] if chat["scope"] == "group"]
+    assert len({chat["prefix"]["hash"] for chat in groups}) == 1
 
 
 async def test_a_settings_change_shows_as_one_prefix_move_in_the_cache_series(make_app, browser):

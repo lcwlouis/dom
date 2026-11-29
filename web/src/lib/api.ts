@@ -98,7 +98,7 @@ function fail(error: ApiError, quiet: boolean): never {
 }
 
 /** GET/POST /api/models and /api/models/test (dom/web/model_settings.py). */
-export type Role = "chat" | "fallback" | "media" | "drafting" | "search" | "escalation" | "embedding";
+export type Role = "chat" | "media" | "drafting" | "search" | "escalation" | "embedding";
 /** The routing roles plus the decision roles (triage), which have one endpoint and no effort. */
 export type SettingsRole = Role | "triage";
 export type SearchProviderId = "searxng" | "openrouter" | "deepseek" | "tavily" | "firecrawl";
@@ -298,8 +298,40 @@ export type StudioEventDays = { events: StudioEventDay[]; ceiling: number; per_w
 
 /** GET /api/memory, GET /api/memory/file and the memory writes (dom/web/api_memory.py). */
 export type MemoryImportCard = { id: number; service: string; facts: { id: number; text: string }[] };
-export type MemoryEdit = { id: number; kind: "soul_edit" | "memory_edit"; label: string; title: string; diff: string[] };
-export type MemoryWaiting = { imports: MemoryImportCard[]; edits: MemoryEdit[] };
+/** `file`: the note a memory edit changes (a soul edit has none), so several edits to one note show as one group. */
+export type MemoryEdit = { id: number; kind: "soul_edit" | "memory_edit"; label: string; title: string; file?: string; diff: string[] };
+/**
+ * `organizing`: approved imported facts still waiting for Dom's downtime to organize them into the notes. Of those,
+ * `organizing_full` wait for room in a full note (by note, until it changes) and `organizing_stuck` failed too often
+ * and wait for POST /api/memory/organize-retry {} (Try again), which answers a MemoryWaiting with `message`.
+ * `organizing_disputed` are the ones Dom said a note already holds when the line he named (`file` and `line`, either
+ * may be empty) doesn't: each waits for POST /api/memory/organize-disputed { id, decision: "there" | "add" }, which
+ * answers the same way (404 once it is decided).
+ */
+export type DisputedFact = { id: string; text: string; file: string; line: string };
+export type MemoryWaiting = {
+  imports: MemoryImportCard[];
+  edits: MemoryEdit[];
+  organizing: number;
+  organizing_full: { file: string; count: number }[];
+  organizing_stuck: number;
+  organizing_disputed: DisputedFact[];
+};
+/**
+ * POST /api/memory/import-preview { filename, data } files nothing and answers what POST /api/memory/import { service,
+ * filename, data } would file; the import answers the same under `result`, with `message` and the fresh MemoryWaiting.
+ * Skipped, by reason: already known, rejected by the owner in an earlier import, over the length limit, lines that
+ * aren't "- fact" bullets, past the fact limit.
+ */
+export type ImportParsed = {
+  facts: { text: string }[];
+  duplicates: number;
+  rejected: number;
+  too_long: number;
+  ignored: number;
+  over_limit: number;
+};
+export type ImportLimits = { max_facts: number; max_fact_length: number; max_bytes: number };
 export type MemoryIndex = MemoryWaiting & {
   /** `archive`: the journal archive and the former files, read-only and folded by default. */
   sections: { heading: string; archive: boolean; files: { path: string; label: string }[] }[];
@@ -307,6 +339,9 @@ export type MemoryIndex = MemoryWaiting & {
   chat_names: Record<string, string>;
   services: { id: string; label: string }[];
   export_prompt: string;
+  import_limits: ImportLimits;
+  /** The most ids one POST /api/waiting/approve-all takes; a group's Approve all sends more as several requests. */
+  approve_all_max: number;
   max_soul_request: number;
   max_soul_turns: number;
   max_soul_chat: number;
@@ -490,6 +525,8 @@ export type Trial = { label: string; elapsed_ms: number; failed: boolean; detail
 export type WaitingCard =
   | { type: "import"; id: number; service: string; facts: { id: number; text: string }[] }
   | ({ type: "proposal"; id: number; kind: string; label: string; title: string } & {
+      /** The note a memory edit or fact changes, as a path (private/NOTES.md). */
+      file?: string;
       diff?: string[];
       description?: string;
       text?: string;
@@ -556,6 +593,8 @@ export type PendingPermission = {
   detail: string;
   created_at: string;
   can_allow_always?: boolean;
+  // A guest desktop request that may be allowed for a timed session; an owner-started run may not.
+  can_allow_session?: boolean;
   dashboard_only?: boolean;
 };
 export type PermissionHistoryRow = {
@@ -595,7 +634,7 @@ export type AccessData = {
 };
 
 /**
- * POST /api/waiting/approve-all { ids: number[1..200], kind?, source? } approves the listed pending proposals whose kind
+ * POST /api/waiting/approve-all { ids: number[1..approve_all_max], kind?, source? } approves the listed pending proposals whose kind
  * is in WaitingData.approve_all_kinds, oldest first, each through its own decision (a memory edit rebases onto the note
  * as it is). Send the ids the page is showing: anything newer is left alone. The answer is { ok, message, approved,
  * failed, skipped, ...WaitingData }: `ok` means none failed; `failed` ({ id, message }) are still pending and
@@ -613,6 +652,8 @@ export type WaitingData = {
   kinds: string[];
   /** The proposal kinds POST /api/waiting/approve-all accepts (memory_edit, memory_fact). */
   approve_all_kinds?: string[];
+  /** The most ids one approve-all request takes (200): the page sends more as several, oldest first. */
+  approve_all_max?: number;
   sources: string[];
   chats: { id: number; label: string; title: string; detail: string; first: string }[];
   cards: WaitingCard[];

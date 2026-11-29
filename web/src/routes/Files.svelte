@@ -57,17 +57,26 @@
     bytes === null ? "" : bytes < 1000 ? `${bytes} B` : bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`;
   const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
+  // Each listing request takes a number; only the newest one's answer is used, so a slow listing that lands after the
+  // area or folder changed can never show (or make Upload target) the wrong place.
+  let loading = 0;
+
   async function load(next: string = path) {
+    const ticket = ++loading;
     try {
-      listing = await getJSON<Listing>(`/api/files/list?${query(next)}`);
+      const answer = await getJSON<Listing>(`/api/files/list?${query(next)}`);
+      if (ticket !== loading) return;
+      listing = answer;
       path = next;
       failed = "";
     } catch (error) {
+      if (ticket !== loading) return;
       failed = error instanceof Error ? error.message : "Unknown error";
     }
   }
 
   function switchArea(next: Area) {
+    loading++; // whatever listing is still in flight belongs to the area being left
     area = next;
     path = "";
     listing = null;
@@ -90,10 +99,13 @@
     selected = rel;
     previewFailed = "";
     if (offset === 0) preview = null;
+    const from = area;
     try {
       const next = await getJSON<Preview>(`/api/files/preview?${query(rel, offset ? `&offset=${offset}` : "")}`);
+      if (selected !== rel || area !== from) return; // another file or area was opened meanwhile
       preview = offset && preview?.kind === "text" && next.kind === "text" ? { ...next, text: preview.text + next.text, offset: 0 } : next;
     } catch (error) {
+      if (selected !== rel || area !== from) return;
       previewFailed = error instanceof Error ? error.message : "Unknown error";
     }
   }

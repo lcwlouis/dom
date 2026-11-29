@@ -130,10 +130,11 @@ def apply_world_edit(home: Home, old: str, new: str) -> None:
 
 
 def soul_edit_lines(body: dict) -> list[str]:
-    """A soul_edit proposal's change as diff lines. A world edit that adds or removes a line shows only that side."""
+    """A soul_edit proposal's change as unified-diff lines (the sign, then the line as it is), like a memory edit's, so
+    the dashboard draws both the same way. A world edit that adds or removes a line shows only that side."""
     if not edits_world(body):
-        return [f"- {body['old']}", f"+ {body['new']}"]
-    return [*([f"- {body['old']}"] if body["old"] else []), *([f"+ {body['new']}"] if body["new"].strip() else [])]
+        return [f"-{body['old']}", f"+{body['new']}"]
+    return [*([f"-{body['old']}"] if body["old"] else []), *([f"+{body['new']}"] if body["new"].strip() else [])]
 
 
 def edit_problem(home: Home, body: dict) -> str | None:
@@ -152,6 +153,7 @@ PROPOSAL_KINDS = {
 # and approving one writes a note at most. A soul edit, skill, plugin, LAN address or message to another chat
 # changes who Dom is, what he runs or who he talks to, so each keeps its own decision.
 APPROVE_ALL_KINDS = ("memory_edit", "memory_fact")
+APPROVE_ALL_MAX = 200  # ids in one Approve all request; the dashboard sends more as several, oldest first
 
 
 def buttons(proposal_id: int, *, numbered: bool = False) -> list[InlineKeyboardButton]:
@@ -579,8 +581,9 @@ class Proposals:
             else:
                 try:
                     if row["kind"] == "memory_fact" and json.loads(row["body_json"]).get("import_batch"):
-                        # Approving one marks it approved and then stages it for the downtime organizer: those two steps
-                        # can fail apart, so imported facts are decided in the import review, which settles a batch as one.
+                        # Approving one marks it approved and stages it for the downtime organizer in one transaction
+                        # (`MemoryImport.staging`). Imported facts are still decided in the import review, where the
+                        # owner sees and picks from the whole import, not one by one among other kinds of proposal.
                         skipped.append({"id": proposal_id, "reason": "decided in the import review"})
                         continue
                     outcome = await self._decide(proposal_id, True)
@@ -620,7 +623,13 @@ class Proposals:
             if row["kind"] == "cross_chat" and now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME:
                 await app.store.change_cross_chat(body["item_id"], "awaiting_approval", "dropped", at, reason="expired")
                 return "Expired"
-            changed = await app.store.decide_proposal(proposal_id, status, at, self._apply)
+            if row["kind"] == "memory_fact" and approve and body.get("import_batch"):
+                # Approved and staged in one transaction: a crash between the two can't leave an approved fact that
+                # never reaches the organizer's queue.
+                async with app.memory_import.staging(body["text"], row["source"]) as kv:
+                    changed = await app.store.decide_proposal(proposal_id, status, at, self._apply, kv=kv)
+            else:
+                changed = await app.store.decide_proposal(proposal_id, status, at, self._apply)
         except (OSError, ValueError) as error:
             await app.store.record_owner_event(f"Could not approve proposal #{proposal_id}")
             return str(error) if isinstance(error, Refused) else "Could not write the proposal. It is still pending."
@@ -632,9 +641,6 @@ class Proposals:
                 await cross_chat.approved(body["item_id"])
             else:
                 await cross_chat.rejected(body["item_id"])
-        elif row["kind"] == "memory_fact" and approve and body.get("import_batch"):
-            await app.memory_import.stage(body["text"], source=row["source"])
-            await app.store.record_owner_event(f"{status.capitalize()} proposal #{proposal_id}")
         else:
             await app.store.record_owner_event(f"{status.capitalize()} proposal #{proposal_id}")
         return status.capitalize()
@@ -655,7 +661,7 @@ class Proposals:
             return
         if kind == "memory_fact":
             if body.get("import_batch"):
-                return  # staged for downtime organization in decide() so bulk imports never hit USER.md's cap
+                return  # staged for downtime organization by _decide() so bulk imports never hit USER.md's cap
             rel = MEMORY_FILES[body["file"]]
             home = self.app.home.scoped(allow_private=rel.startswith("private/"))
             result = home.memory_write(rel, "add", body["text"])

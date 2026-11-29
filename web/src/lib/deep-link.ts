@@ -19,12 +19,13 @@ export function linkedId(name: string, params = new URLSearchParams(location.sea
   return value === null ? null : parseId(value);
 }
 
-/** Bring the element with this id into view and focus it, once the page has drawn it. */
-export async function reveal(id: string): Promise<void> {
+/** Bring the element with this id into view (in the middle, or at the top with `block: "start"`) and focus it, once
+ * the page has drawn it. It moves at once under reduced motion. */
+export async function reveal(id: string, block: ScrollLogicalPosition = "center"): Promise<void> {
   await tick();
   const element = document.getElementById(id);
   if (!element) return;
-  element.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  element.scrollIntoView({ block, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   element.focus({ preventScroll: true });
 }
 

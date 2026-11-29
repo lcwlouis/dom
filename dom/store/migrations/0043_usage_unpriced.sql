@@ -3,4 +3,4 @@
 -- `turn_id`, and gets 0 (a real cost), and a build from before this still reads the table.
 ALTER TABLE usage ADD COLUMN cost_estimated INTEGER NOT NULL DEFAULT 0;
 
-PRAGMA user_version = 43;
+PRAGMA user_version = 44;

@@ -1827,9 +1827,7 @@ class Dispatcher:
             self._reactions_off.add(chat_id)
 
     def _chat_route_id(self) -> str:
-        config = self.app.config
-        endpoints = config.providers("chat") + config.providers("fallback")
-        return turn_log.prompt_hash([endpoint.model_dump(mode="json") for endpoint in endpoints])
+        return turn_log.prompt_hash([endpoint.model_dump(mode="json") for endpoint in self.app.config.providers("chat")])
 
     async def provider_budget_status(self) -> str | None:
         return await self.provider_budget.status(
