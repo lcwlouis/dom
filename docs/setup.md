@@ -223,7 +223,7 @@ Send these in the owner DM. Telegram's command menu lists them after a claim.
 | `/assistant` | Turns assistant mode on or off (`/assistant on`, `/assistant off`) or shows the mode, both times and when each message was last sent (`/assistant status`). |
 | `/stickers` | Adds and removes sticker sets, by short name or share link. |
 | `/import` | Starts an owner-reviewed memory import. |
-| `/relay <chat> <text>` | With `cross_chat_auto_send` on (the default), sends your typed text verbatim to the approved group whose title matches, at once and without a card. Dom's own drafts use the same switch with an undo window instead. |
+| `/relay <chat> <text>` | For groups only. With `cross_chat_auto_send` on (the default), sends your typed text verbatim to the approved group whose title matches, at once and without a card. Dom's own drafts use the same switch with an undo window instead. |
 | `/export` | Sends a zip of everything Dom remembers: `SOUL.md`, `memory/`, `private/`, skills and presets. Never `.env`, `state.db` or backups; use `dom backup` for a full copy. |
 | `/tasks` | Lists, cancels and deletes finished desktop tasks (`/tasks delete <id>`). |
 | `/ownwork` | Lists, cancels and deletes finished self-directed tasks (`/ownwork delete <id>`). |

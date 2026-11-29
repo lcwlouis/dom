@@ -132,7 +132,7 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
         "desktop_permissions": desktop_permissions,
         "secret_requests": secret_requests,
         "settled": [
-            {"id": row["id"], "label": row["label"], "status": row["status"], "title": row["title"], "created_at": row["created_at"]}
+            {"id": row["id"], "label": row["label"], "status": row["status"], "outcome": row["outcome"], "title": row["title"], "created_at": row["created_at"]}
             for row in data["settled"]
         ],
         "notices": {"network": NETWORK_NOTICE, "storage": STORAGE_NOTICE},

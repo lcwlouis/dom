@@ -477,15 +477,19 @@ beyond the models listed above.
   - **A draft made while Dom answers you in your DM** (you asked, or it was his
     idea there), to any approved group or friend's DM. Dom shows it in your DM
     as "Sending to <chat> in N s" with a Cancel button, and it goes out by
-    itself when the time is up (`cross_chat_undo_seconds`, 30 by default, 10 to
-    300), unless you cancel it there or in Waiting for you. It is held in the
-    database, so a restart does not lose it, and a restart never sends one blind:
-    a pending send that fell due while Dom was down (or is found more than 30 s
-    late) becomes a normal approval card instead. It is sent once, and a Cancel
-    that comes too late says it was already sent. At most three can wait at
-    once. Drafts started anywhere else (a noticing follow-up, a group's or a
+    itself N seconds after the preview reached you (`cross_chat_undo_seconds`,
+    30 by default, 10 to 300), unless you cancel it there or in Waiting for
+    you. The window starts when you are shown the preview, never when Dom
+    drafted it: while his turn is still running the preview waits (the other
+    deliveries go on), and a draft you were not shown within 10 minutes becomes
+    a card. It is held in the database, so a restart does not lose it, and a
+    restart never sends one blind: a pending send that fell due while Dom was
+    down (or is found more than 30 s late), or whose preview may not have
+    reached you, becomes a normal approval card instead. It is sent once, and a
+    Cancel that comes too late says it was already sent. At most three can wait
+    at once. Drafts started anywhere else (a noticing follow-up, a group's or a
     friend's turn, an opener or plan) always get a card.
-  - **Your own `/relay <chat> <text>`** in the owner DM: your typed text,
+  - **Your own `/relay <chat> <text>`** (groups only) in the owner DM: your typed text,
     verbatim, to the approved group whose title matches exactly (an ambiguous
     match gets a reply listing the candidates, and `/relay "Title" text` picks
     one), at once. Code checks that it is a plain message you typed: a forward,
@@ -493,13 +497,17 @@ beyond the models listed above.
     involved.
 
   The checks that still apply to both: the local private-text check (a failure
-  refuses the draft, as for a card) and a Jev leak score under 0.5, which is
-  also run for a friend's DM when the send would skip its card. A score that is
+  refuses the draft, with no card, as for any draft) and a Jev leak score under
+  0.5. A friend's DM is not scored for a card, but it is scored now when a send
+  would skip its card, and a card made because that score was missing says the
+  leak check was unavailable. A score that is
   high or missing (Jev down, or the spend cap skipped it) gives a draft its
   usual card and makes `/relay` refuse; Dom never sends on a missing score. The
-  history records an undo send as approved with the source `message_chat_undo`
-  (a cancelled one as rejected) and `/relay` as `message_chat_auto`; the owner
-  log says "Queued" at once, "Sent" only when the delivery worker has sent it,
+  history words an undo send as "Sent with undo" (source `message_chat_undo`), "Cancelled"
+  or, when it fell back to a card, "Became a card, then approved" or "rejected"
+  (source `message_chat_undo_card`), never as approved by you, and one still
+  waiting is on the Waiting list, not under Settled; `/relay` is
+  `message_chat_auto`. The owner log says "Queued" at once, "Sent" only when the delivery worker has sent it,
   and "Cancelled" if you cancelled. Both count toward the daily limit.
 - **"Elsewhere" notes.** After a conversation in a group or friend DM, Dom can
   keep a one-line, facts-only note of it. These notes go into the owner DM's

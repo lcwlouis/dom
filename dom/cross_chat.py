@@ -15,7 +15,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 
 from dom import guard
 from dom.actions import Actions, Bubble, VideoNote
-from dom.store.store import UNDO_GRACE
+from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
 from dom.telegram import executor
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
@@ -28,9 +28,13 @@ CARD_LIFETIME = timedelta(hours=2)
 MAX_TEXT = 1000
 MAX_REASON = 300
 AUTO_SEND_MAX_LEAK = 0.5  # a Jev leak score under this is "nothing private": a message may skip its card
+OWNER_BUSY_RETRY = timedelta(seconds=2)  # how soon the worker tries again to show a preview while the owner's turn runs
 UNDO_BUTTON = "undo:cancel:{}"  # callback data of the Cancel button on a pending send's preview
 PREVIEW_OUTCOMES = {"sent": "✅ Sent", "awaiting_approval": "Waiting for your OK", "dropped": "Not sent"}
-RELAY_USAGE = "Say /relay <chat> <text>, for example /relay Book club lunch is at 2. Quote a chat title that is also the start of another."
+RELAY_USAGE = (
+    "Say /relay <group> <text>, for example /relay Book club lunch is at 2. /relay is for groups only: Dom drafts "
+    "messages to a friend. Quote a group title that is also the start of another."
+)
 
 
 def _title_pattern(title: str) -> re.Pattern[str]:
@@ -137,8 +141,8 @@ class CrossChat:
             undo_seconds=undo_seconds,
         ):
             return (
-                f"Shown to the owner in his DM. It goes to {title} in {undo_seconds} s unless he cancels it, so don't "
-                "say it has been sent yet."
+                f"Shown to the owner in his DM once this turn ends. It goes to {title} {undo_seconds} s after that unless "
+                "he cancels it, so don't say it has been sent yet."
             )
         return "Waiting for the owner's OK on a card; it goes out once approved."
 
@@ -173,6 +177,8 @@ class CrossChat:
             "source_chat_id": source, "target_chat_id": target, "target_title": title[:128],
             "text": text, "reason": reason, "leak_score": score,
         }
+        if score is None and (target < 0 or auto):
+            body["leak_unavailable"] = True  # a score was wanted and could not be had (not "a private chat is never scored")
         if voice:
             body["voice"] = True
         if video_note:
@@ -290,8 +296,10 @@ class CrossChat:
                     row["id"], "sending", "dropped", self.now().isoformat(), reason="may not have been sent",
                 )
             elif row["status"] == "queued" and row["send_after"] is not None:
-                # The owner's Cancel could not reach a Dom that was down: a send that fell due meanwhile asks him instead.
-                if datetime.fromisoformat(row["send_after"]) <= self.now():
+                # The owner's Cancel could not reach a Dom that was down: a send that fell due meanwhile asks him
+                # instead, and so does one whose preview was being shown when Dom stopped (he may not have seen it).
+                shown = row["preview_msg_id"] is not None
+                if (shown and datetime.fromisoformat(row["send_after"]) <= self.now()) or (not shown and row["card_claimed_at"] is not None):
                     await self.store.demote_cross_chat_send(row["id"], self.now().isoformat(), "Dom was not running at the time")
             else:
                 await self._settle(row)
@@ -316,39 +324,50 @@ class CrossChat:
         if self.app.owner_id is not None:
             for row in rows:
                 if row["status"] == "awaiting_approval" and row["approval_status"] == "pending" and not row["card_claimed_at"]:
+                    if self.dispatch.turn_running(self.app.owner_id):
+                        self._look_again_by(self.now() + OWNER_BUSY_RETRY)  # not behind his turn: other deliveries go on
+                        continue
                     await self._send_card(row["id"])
                     return True
         return False
 
+    def _look_again_by(self, when: datetime) -> None:
+        self._next_due = when if self._next_due is None else min(self._next_due, when)
+
     async def _undo_step(self, row: dict) -> bool | None:
-        """Move one pending send along: show the owner its preview, hold it until its time, turn it into a card if it
-        cannot go out safely by itself. True when it is due and may be delivered now, False while it waits, None when
-        it changed and the worker should look again."""
-        at, due = self.now(), datetime.fromisoformat(row["send_after"])
-        late = at - due > UNDO_GRACE
-        if row["card_claimed_at"] is None:
-            if late or self.app.owner_id is None:
+        """Move one pending send along. The undo window starts when the owner is shown its preview, never before:
+        a preview waits for the owner's turn to end (the worker looks again shortly instead of waiting, so other
+        deliveries go on), and one that could not be shown within `PREVIEW_PATIENCE`, or at all, becomes a card. After
+        that it waits out its window and may go out unless it is overdue. True when it is due and may be delivered
+        now, False while it waits, None when it changed and the worker should look again."""
+        at = self.now()
+        if row["preview_msg_id"] is None:
+            filed = datetime.fromisoformat(row["created_at"])
+            if row["card_claimed_at"] is not None:  # tried and never arrived: the owner could not cancel it
+                await self.store.demote_cross_chat_send(row["id"], at.isoformat(), "the owner could not be shown it")
+            elif at - filed > PREVIEW_PATIENCE or self.app.owner_id is None:
                 await self.store.demote_cross_chat_send(row["id"], at.isoformat(), "the owner was not shown it in time")
+            elif self.dispatch.turn_running(self.app.owner_id):
+                self._look_again_by(at + OWNER_BUSY_RETRY)  # his turn is still going: its reply comes first
+                return False
             else:
-                await self._send_preview(row, due)
+                await self._send_preview(row)
             return None
-        if row["preview_msg_id"] is None:  # the preview was tried and never arrived: the owner could not cancel it
-            await self.store.demote_cross_chat_send(row["id"], at.isoformat(), "the owner could not be shown it")
-            return None
+        due = datetime.fromisoformat(row["send_after"])
         if at < due:
-            self._next_due = due if self._next_due is None else min(self._next_due, due)
+            self._look_again_by(due)
             return False
-        if late:
+        if at - due > UNDO_GRACE:
             await self.store.demote_cross_chat_send(row["id"], at.isoformat(), "it was overdue")
             return None
         return True
 
-    async def _send_preview(self, row: dict, due: datetime) -> None:
-        """Show the owner, in his DM, what is about to go where, with a Cancel button."""
+    async def _send_preview(self, row: dict) -> None:
+        """Show the owner, in his DM, what is about to go where, with a Cancel button, and start its undo window."""
         if await self.store.claim_cross_chat_preview(row["id"], self.now().isoformat()) is None:
             return
         body = json.loads(row["proposal_body_json"])
-        seconds = max(1, round((due - self.now()).total_seconds()))
+        seconds = round((datetime.fromisoformat(row["send_after"]) - datetime.fromisoformat(row["created_at"])).total_seconds())
         what = "a video note script" if body.get("video_note") else "a voice note script" if body.get("voice") else "this"
         text = f'Sending {what} to "{body["target_title"]}" in {seconds} s:\n\n{row["text"]}'
         markup = InlineKeyboardMarkup(inline_keyboard=[[
@@ -369,7 +388,8 @@ class CrossChat:
                 log.exception("could not show the owner pending send %s", row["id"])
             finally:
                 self._sending = False
-        await self.store.set_cross_chat_preview(row["id"], message_id if isinstance(message_id, int) else None)
+        message_id = message_id if isinstance(message_id, int) else None
+        await self.store.set_cross_chat_preview(row["id"], message_id, self.now().isoformat())
 
     async def settle_previews(self) -> None:
         """Turn the Cancel button of every preview whose send is over into its outcome, so none is tapped too late."""

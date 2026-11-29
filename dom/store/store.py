@@ -42,7 +42,9 @@ T = TypeVar("T")
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 AUTO_SENT_SOURCE = "message_chat_auto"  # a proposal source: the owner's own /relay, sent without a card
 UNDO_SENT_SOURCE = "message_chat_undo"  # a proposal source: a message Dom drafted in the owner's DM, sent after an undo window
+CARD_AFTER_UNDO_SOURCE = "message_chat_undo_card"  # a proposal source: an undo send that could not go out by itself and became a card
 UNDO_GRACE = timedelta(seconds=30)  # a pending send overdue by more than this is never sent: the owner could not cancel it
+PREVIEW_PATIENCE = timedelta(minutes=10)  # a draft the owner was not shown for this long is stale: it becomes a card instead
 MAX_PENDING_SENDS = 3
 # (target PRAGMA user_version, file). 0001-0003 are the V2 migrations, unchanged so existing
 # databases keep working; each file sets its own version.
@@ -3130,6 +3132,8 @@ class Store:
                 if self._cross_chat_send_count(day_start) >= 10:
                     raise ValueError("The daily limit for messages to other chats has been reached.")
                 status = "queued" if auto_approved else "awaiting_approval"
+                # Until the owner is shown the preview `send_after` only carries the window's length (filing time plus
+                # window); `set_cross_chat_preview` makes it the real time the send may go out.
                 send_after = (datetime.fromisoformat(at) + timedelta(seconds=undo_seconds)).isoformat() if undo_seconds is not None else None
                 body["item_id"] = conn.execute(
                     "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, status, "
@@ -3221,8 +3225,8 @@ class Store:
                     "'awaiting_approval', 'at', ?)) WHERE id = ?", (at, at, item_id),
                 )
                 conn.execute(
-                    "UPDATE proposals SET status = 'pending', decided_at = NULL, source = 'message_chat', created_at = ? WHERE id = ?",
-                    (at, row["proposal_id"]),
+                    "UPDATE proposals SET status = 'pending', decided_at = NULL, source = ?, created_at = ? WHERE id = ?",
+                    (CARD_AFTER_UNDO_SOURCE, at, row["proposal_id"]),
                 )
                 title = json.loads(row["proposal_body_json"]).get("target_title") or str(row["target_chat_id"])
                 event = f'The send to "{title}" was not sent by itself ({why}), so it waits for your OK as #{row["proposal_id"]}'
@@ -3248,8 +3252,26 @@ class Store:
 
         return await self._run(claim)
 
-    async def set_cross_chat_preview(self, item_id: int, message_id: int | None) -> None:
-        await self._run(self._conn.execute, "UPDATE cross_chat SET preview_msg_id = ? WHERE id = ?", (message_id, item_id))
+    async def set_cross_chat_preview(self, item_id: int, message_id: int | None, shown_at: str | None = None) -> None:
+        """Record the owner's preview message (None clears it once it is settled). Showing it starts the undo window:
+        `send_after` becomes `shown_at` plus the window the draft was filed with, so a send is never due before its
+        preview reached the owner and the whole window has passed."""
+        def record() -> None:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT created_at, send_after FROM cross_chat WHERE id = ? AND status = 'queued' AND send_after IS NOT NULL",
+                    (item_id,),
+                ).fetchone()
+                send_after = None
+                if message_id is not None and shown_at is not None and row is not None:
+                    window = datetime.fromisoformat(row["send_after"]) - datetime.fromisoformat(row["created_at"])
+                    send_after = (datetime.fromisoformat(shown_at) + window).isoformat()
+                conn.execute(
+                    "UPDATE cross_chat SET preview_msg_id = ?, send_after = COALESCE(?, send_after) WHERE id = ?",
+                    (message_id, send_after, item_id),
+                )
+
+        await self._run(record)
 
     async def finished_cross_chat_previews(self) -> list[dict[str, Any]]:
         """Previews whose send is no longer pending, so their Cancel button must become the outcome."""
@@ -3304,8 +3326,10 @@ class Store:
                 ).fetchone()
                 if row is None or (target is not None and target != row["target_chat_id"]):
                     return False
-                if after == "sending" and row["send_after"] is not None and datetime.fromisoformat(at) < datetime.fromisoformat(row["send_after"]):
-                    return False  # still inside the owner's undo window
+                if after == "sending" and row["send_after"] is not None and (
+                    row["preview_msg_id"] is None or datetime.fromisoformat(at) < datetime.fromisoformat(row["send_after"])
+                ):
+                    return False  # the owner was not shown it yet, or it is still inside his undo window
                 status, why = after, reason
                 if status == "sending":
                     if not self._is_chat_approved(str(row["target_chat_id"])):
@@ -3459,14 +3483,29 @@ class Store:
 
         return await self._run(select)
 
+    # A settled proposal is one decided and no longer waiting for anything: an undo send still inside its window is
+    # approved from the moment it is filed, but it is on the Waiting list until it has gone out or been cancelled.
+    # `send_status` and `send_drop_reason` carry how a message to another chat ended.
+    _SETTLED = (
+        "SELECT p.*, c.status AS send_status, c.drop_reason AS send_drop_reason FROM proposals p "
+        "LEFT JOIN cross_chat c ON c.proposal_id = p.id WHERE p.status != 'pending' "
+        "AND NOT (p.source = ? AND c.status IN ('queued', 'sending'))"
+    )
+
     async def settled_proposals(self, limit: int = 50) -> list[dict[str, Any]]:
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
-                "SELECT * FROM proposals WHERE status != 'pending' "
-                "ORDER BY COALESCE(decided_at, created_at) DESC, id DESC LIMIT ?",
-                (limit,),
+                self._SETTLED + " ORDER BY COALESCE(p.decided_at, p.created_at) DESC, p.id DESC LIMIT ?",
+                (UNDO_SENT_SOURCE, limit),
             )
         ])
+
+    async def get_settled_proposal(self, proposal_id: int) -> dict[str, Any] | None:
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute(self._SETTLED + " AND p.id = ?", (UNDO_SENT_SOURCE, proposal_id)).fetchone()
+            return dict(row) if row else None
+
+        return await self._run(select)
 
     async def delete_settled_proposal(
         self, proposal_id: int, expected_created_at: str, event_text: str, event_at: str, *, cards_key: str = "proposal-cards",

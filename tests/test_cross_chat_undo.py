@@ -3,13 +3,15 @@ cancels it or a check does not clear it. Every other origin, and every failed ch
 
 import asyncio
 import json
+from datetime import timedelta
 
 import httpx
 import pytest
 
 from dom.agent import execute_tool_call
 from dom.jev import JevClient
-from dom.store.store import UNDO_SENT_SOURCE
+from dom.proposals import settled_outcome
+from dom.store.store import CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.telegram.handlers import handle_callback
 from dom.tools import TurnCtx, enabled_tools
 from dom.usage import UsageRecorder
@@ -97,6 +99,68 @@ async def test_a_draft_in_a_reply_turn_previews_then_sends_itself_after_the_dela
     # the preview's Cancel button becomes what happened
     [(_, _, _, markup)] = app.bot.of("markup", OWNER)
     assert buttons(markup) == [[("✅ Sent", "noop")]]
+
+
+async def test_the_window_starts_when_the_preview_is_shown_not_when_the_draft_is_filed(make_app, client):
+    app = await ready(make_app, client)
+    await draft(app)
+    app.dispatch.now.advance(seconds=35)  # the clock moves before the worker's first pass
+    await process_ready(app)
+    [preview] = previews(app)
+    assert f"in {DELAY} s" in preview[2]
+    assert app.bot.of("send", GROUP) == []  # not sent in the pass that showed it
+    app.dispatch.now.advance(seconds=DELAY - 1)
+    await process_ready(app)
+    assert app.bot.of("send", GROUP) == []
+    app.dispatch.now.advance(seconds=1)
+    await process_ready(app)
+    assert len(app.bot.of("send", GROUP)) == 1
+
+
+async def test_a_turn_that_runs_on_does_not_use_up_the_window_nor_hold_up_other_chats(make_app, client):
+    app = await ready(make_app, client)
+    await approve_chat(app, FRIEND, "Sam")
+    await app.dispatch.cross_chat.message_chat(OWNER, "Sam", "hello Sam", "Dom noticed")  # an ordinary card
+    await process_ready(app)  # the card reaches the owner
+    [card] = await app.proposals.pending()
+    await app.proposals.decide(card["id"], True)
+    await draft(app)
+    async with app.dispatch._turn_slot(OWNER):  # the drafting turn is still going
+        await asyncio.wait_for(process_ready(app), 2)  # the worker is not stuck waiting for the owner's slot
+        assert [call[2] for call in app.bot.of("send", FRIEND)] == ["hello Sam"]  # the other chat's delivery went out
+        assert previews(app) == [] or all("Sending" not in call[2] for call in previews(app))
+        app.dispatch.now.advance(seconds=100)  # a long turn
+        await asyncio.wait_for(process_ready(app), 2)
+        assert app.bot.of("send", GROUP) == []
+    await process_ready(app)  # the turn is over
+    assert any(f"in {DELAY} s" in call[2] for call in previews(app))
+    assert app.bot.of("send", GROUP) == []
+    app.dispatch.now.advance(seconds=DELAY - 1)
+    await process_ready(app)
+    assert app.bot.of("send", GROUP) == []
+    app.dispatch.now.advance(seconds=1)
+    await process_ready(app)
+    assert len(app.bot.of("send", GROUP)) == 1
+
+
+async def test_the_worker_comes_back_for_a_preview_when_the_owners_turn_ends(make_app, client):
+    app = await ready(make_app, client)
+    await draft(app)
+    cross_chat = app.dispatch.cross_chat
+    async with app.dispatch._turn_slot(OWNER):
+        assert not await cross_chat.process_one()
+        assert cross_chat._next_due is not None and cross_chat._next_due <= cross_chat.now() + timedelta(seconds=5)
+
+
+async def test_a_preview_the_owner_could_not_be_shown_for_long_becomes_a_card(make_app, client):
+    app = await ready(make_app, client)
+    await draft(app)
+    async with app.dispatch._turn_slot(OWNER):
+        app.dispatch.now.advance(minutes=11)
+        await asyncio.wait_for(process_ready(app), 2)
+    assert (await only_item(app))["status"] == "awaiting_approval"
+    assert app.bot.of("send", GROUP) == []
+    assert any("not shown it in time" in row["text"] for row in await events(app))
 
 
 async def test_the_delay_is_the_configured_one(make_app, client):
@@ -230,6 +294,21 @@ async def test_a_friends_dm_is_scored_too_and_auto_sends_only_on_a_clean_score(m
     assert (await draft(unscored, chat="Sam")).startswith("Waiting")
 
 
+async def test_a_friends_dm_card_made_for_a_missing_score_says_the_check_was_unavailable(make_app):
+    from dom.proposals import summary
+
+    app = make_app()
+    await approve_chat(app, FRIEND, "Sam")
+    app.dispatch.jev = None
+    assert (await draft(app, chat="Sam")).startswith("Waiting")
+    [card] = await app.proposals.pending()
+    assert "Leak check unavailable" in summary(card) and "No leak check for a private chat" not in summary(card)
+    ordinary = await app.dispatch.cross_chat.message_chat(OWNER, "Sam", "hi", "Dom noticed")  # never scored: says so
+    assert ordinary.startswith("Waiting")
+    [_, plain] = await app.proposals.pending()
+    assert "No leak check for a private chat" in summary(plain)
+
+
 @pytest.mark.parametrize("how", ["not a reply turn", "switch off", "noticing"])
 async def test_other_origins_and_a_switch_that_is_off_keep_the_card(make_app, client, how):
     app = await ready(make_app, client, 0.0)
@@ -296,7 +375,7 @@ async def test_a_send_that_fell_due_while_dom_was_down_becomes_a_card(make_app, 
     item = await only_item(restarted)
     assert item["status"] == "awaiting_approval" and item["send_after"] is None
     [card] = await restarted.proposals.pending()
-    assert card["source"] == "message_chat"
+    assert card["source"] == CARD_AFTER_UNDO_SOURCE
     await process_ready(restarted)
     restarted.dispatch.now.advance(hours=1)
     await process_ready(restarted)
@@ -305,6 +384,8 @@ async def test_a_send_that_fell_due_while_dom_was_down_becomes_a_card(make_app, 
     await restarted.proposals.decide(card["id"], True)  # the owner's OK still sends it
     await process_ready(restarted)
     assert len(restarted.bot.of("send", GROUP)) == 1
+    [settled] = await restarted.proposals.settled()
+    assert settled_outcome(settled) == "Became a card, then approved"
 
 
 async def test_a_send_found_late_by_a_running_worker_becomes_a_card(make_app, client):
@@ -336,6 +417,31 @@ async def test_a_preview_that_could_not_be_shown_becomes_a_card(make_app, client
     assert (await only_item(app))["status"] == "awaiting_approval"
 
 
+# ---- the history ---------------------------------------------------------------------------------------------------
+
+
+async def test_the_history_says_what_became_of_each_send_and_never_lists_one_still_waiting(make_app, browser, client):
+    app = await ready(make_app, client)
+    await draft(app, text="cancel me")
+    await draft(app, text="send me")
+    await process_ready(app)
+    async with browser(app) as web:
+        data = (await web.get("/api/waiting")).json()
+        assert data["settled"] == [] and len(data["sending"]) == 2  # waiting is not settled
+        first, second = (await app.store.cross_chat_items())[:2]
+        await app.dispatch.cross_chat.cancel_send(first["id"])
+        app.dispatch.now.advance(seconds=DELAY)
+        await process_ready(app)
+        data = (await web.get("/api/waiting")).json()
+    assert {row["title"] for row in data["settled"]} == {'Send a message to "Book club"'}
+    assert sorted(row["outcome"] for row in data["settled"]) == ["Cancelled", "Sent with undo"]
+    assert sorted(row["label"] for row in data["settled"]) == ["Message to another chat, sent by itself with an undo"] * 2
+    owner_list = [
+        row for row in await app.proposals.settled() if settled_outcome(row) in ("Cancelled", "Sent with undo")
+    ]
+    assert len(owner_list) == 2
+
+
 # ---- the dashboard -------------------------------------------------------------------------------------------------
 
 
@@ -357,6 +463,19 @@ async def test_waiting_lists_pending_sends_and_cancels_one(make_app, browser, cl
     assert (await only_item(app))["drop_reason"] == "cancelled"
     await process_ready(app)  # the preview's button is settled by the worker
     assert buttons(app.bot.of("markup", OWNER)[-1][3]) == [[("Cancelled", "noop")]]
+
+
+async def test_a_send_not_yet_shown_has_no_countdown_and_can_still_be_cancelled(make_app, browser, client):
+    app = await ready(make_app, client)
+    await draft(app)
+    async with browser(app) as web:
+        data = (await web.get("/api/waiting")).json()
+        [pending] = data["sending"]
+        assert pending["seconds_left"] is None and data["settled"] == []
+        done = await web.post("/api/waiting/cancel-send", headers=POST_HEADERS, json={"id": pending["id"]})
+        assert done.json()["ok"] is True
+    await process_ready(app)
+    assert previews(app) == [] and app.bot.of("send", GROUP) == []
 
 
 # ---- the real turn -------------------------------------------------------------------------------------------------

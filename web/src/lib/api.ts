@@ -632,7 +632,8 @@ export type PendingSend = {
   text: string;
   reason: string;
   kind: "message" | "voice note" | "video note";
-  seconds_left: number;
+  /** null until the preview has reached the owner's DM: the undo window starts then. */
+  seconds_left: number | null;
 };
 export type WaitingData = {
   count: number;
@@ -649,7 +650,7 @@ export type WaitingData = {
   cards: WaitingCard[];
   desktop_permissions?: PendingPermission[];
   secret_requests?: PendingSecretRequest[];
-  settled: { id: number; label: string; status: string; title: string; created_at: string }[];
+  settled: { id: number; label: string; status: string; outcome: string; title: string; created_at: string }[];
   notices: { network: string; storage: string };
 };
 

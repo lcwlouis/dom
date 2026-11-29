@@ -1011,8 +1011,9 @@ PERMISSIONS = (
     Permission("cross_chat_auto_send", ("cross_chat_auto_send",), "Send messages to other chats without a card",
                "A message Dom drafts for a group or friend while answering you in your DM goes out after a short undo "
                "window, with a Cancel button in your DM, once it passes the private-text check and the leak scan. Your "
-               "own /relay <chat> <text> goes out at once. Anything that fails a check, or Dom starts elsewhere, "
-               "still waits for your Approve."),
+               "own /relay <group> <text> (groups only) goes out at once. A draft that fails the private-text check is "
+               "refused with no card; one whose leak scan is raised or missing, or that Dom starts elsewhere, waits "
+               "for your Approve."),
     Permission("openers", ("openers", "enabled"), "Start conversations in your DM",
                "Dom may message you first a few times a day."),
     Permission("assistant", ("assistant", "enabled"), "Assistant mode",

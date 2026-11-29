@@ -412,7 +412,7 @@
           {#each data.settled as row (row.id)}
             <li id={`settled-${row.id}`} tabindex="-1" class={cn("flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-2 outline-none first:border-t-0 first:pt-0", row.id === linked && "rounded-md ring-2 ring-signal/70")}>
               <div class="min-w-0 flex-1">
-                <p class="flex flex-wrap items-center gap-2 text-sm font-medium">{row.label} <Badge variant={row.status === "approved" ? "secondary" : "outline"}>{row.status}</Badge></p>
+                <p class="flex flex-wrap items-center gap-2 text-sm font-medium">{row.label} <Badge variant={row.status === "approved" ? "secondary" : "outline"}>{row.outcome}</Badge></p>
                 <p class="text-sm break-words text-muted-foreground"><span class="font-mono">#{row.id}</span> {row.title}</p>
               </div>
               <Button variant="destructive" size="sm" disabled={page.busy} aria-label={`Delete settled proposal ${row.id}`} onclick={() => (deleting = row)}>Delete</Button>

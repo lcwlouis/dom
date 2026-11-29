@@ -164,7 +164,7 @@ const SEND = {
   id: 7, proposal_id: 41, title: "Weekend crew", text: "Lunch on Saturday is at 2, see you at the harbour.",
   reason: "You asked Dom to tell the crew.", kind: "message", seconds_left: 30,
 };
-async function pendingSend(page: Page, cancelled: number[] = []) {
+async function pendingSend(page: Page, cancelled: number[] = [], send: typeof SEND | (Omit<typeof SEND, "seconds_left"> & { seconds_left: null }) = SEND) {
   let gone = false;
   await page.route(/\/api\/waiting(\/cancel-send|\?.*)?$/, async (route) => {
     const request = route.request();
@@ -175,7 +175,7 @@ async function pendingSend(page: Page, cancelled: number[] = []) {
       cancelled.push(request.postDataJSON().id);
       gone = true;
     }
-    const sending = gone ? [] : [SEND];
+    const sending = gone ? [] : [send];
     const answer = { ...base, sending, count: base.count + sending.length };
     await route.fulfill({ json: post ? { ...answer, ok: true, message: "Cancelled. Nothing was sent." } : answer });
   });
@@ -208,6 +208,18 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(page.getByRole("status").filter({ hasText: "Cancelled. Nothing was sent." })).toBeVisible();
         await expect(card).toBeHidden();
         expect(cancelled).toEqual([SEND.id]);
+        expect(problems).toEqual([]);
+      });
+
+      test("waiting: a message not yet shown in the DM has no countdown, only the cancel", async ({ page }) => {
+        const problems = await watch(page);
+        await page.clock.setFixedTime(PREVIEW_NOW);
+        await pendingSend(page, [], { ...SEND, seconds_left: null });
+        await page.goto("/app/waiting");
+        const card = page.getByRole("group", { name: /To Weekend crew/ });
+        await expect(card.getByRole("timer")).toContainText("Being shown to you in your DM first");
+        await expect(card.getByRole("button", { name: "Cancel send" })).toBeEnabled();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
         expect(problems).toEqual([]);
       });
 
