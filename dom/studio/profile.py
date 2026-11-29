@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile, InputProfilePhotoStatic
 
+from dom.studio.client import LOST_AFTER
 from dom.studio.policy import SWITCH_KINDS, backups, local, outfits, unserved
 from dom.traits import vibe
 
@@ -22,6 +23,7 @@ log = logging.getLogger(__name__)
 PROFILE_AT = "studio:profile_at"
 PROFILE_OUTFIT = "studio:profile_outfit"
 PROFILE_RETRY = timedelta(hours=1)
+LOST_TOLD = "studio:lost_told"  # the `away_since` (ISO) of the outage the owner was told is lost, until the studio is back
 
 
 async def maintain(app: App) -> None:
@@ -30,10 +32,32 @@ async def maintain(app: App) -> None:
         try:
             if app.studio is not None and app.config.studio.enabled:
                 await app.studio.refresh()
+                await tell_owner_if_away(app)
                 await sync_profile(app)
         except Exception as error:
             log.warning("studio maintenance failed (%s)", type(error).__name__)
         await asyncio.sleep(10)
+
+
+async def tell_owner_if_away(app: App) -> None:
+    """One owner event when the studio has been away for LOST_AFTER, and one when it answers again. They enter Dom's DM
+    history like any failure of his own work, so he can say why there are no voice notes. `LOST_TOLD` keeps the start of
+    the outage the owner was told about, so a restart in the middle of it neither tells it twice (the restarted client
+    finds the studio away again with a new start) nor loses the "back". A restarted client has not probed yet: it is
+    back only once a probe has answered."""
+    client = app.studio
+    if client is None or app.owner_id is None:
+        return
+    since, told = client.away_since, await app.store.kv_get(LOST_TOLD)
+    if since is not None and told is None and client.away_for >= LOST_AFTER:
+        zone = app.dispatch.now().tzinfo
+        await app.store.record_owner_event_once(
+            f"studio-lost:{since:%Y%m%d%H%M}", f"The studio host has not answered since {since.astimezone(zone):%H:%M}: no voice, video or image notes until it does.",
+        )
+        await app.store.kv_set(LOST_TOLD, since.isoformat())
+    elif since is None and told is not None and client.health is not None:
+        await app.store.record_owner_event_once(f"studio-back:{datetime.fromisoformat(told):%Y%m%d%H%M}", "The studio host answers again: voice, video and image notes are back.")
+        await app.store.kv_delete(LOST_TOLD)
 
 
 async def sync_profile(app: App) -> None:
