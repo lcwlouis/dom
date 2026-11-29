@@ -1164,6 +1164,17 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             cancelled = await app.secret_requests.cancel(request_id=request_id)
             await _toast(app, query, "Cancelled" if cancelled else "already handled")
         return
+    if action == "undo":
+        if (
+            query.from_user.is_bot or query.message is None
+            or query.message.chat.id != owner_id or query.message.chat.type != "private"
+        ):
+            return
+        subaction, _, raw_id = raw_chat_id.partition(":")
+        item_id = _item_id(raw_id)
+        if subaction == "cancel" and item_id is not None:
+            await _toast(app, query, await app.dispatch.cross_chat.cancel_send(item_id))
+        return
     if action == "desktop":
         if (
             query.from_user.is_bot or query.message is None

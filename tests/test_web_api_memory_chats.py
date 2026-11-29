@@ -343,7 +343,7 @@ async def test_import_preview_files_nothing_and_the_import_reports_what_it_filed
         # One waiting for room in a full note is named; one that failed too often waits for Try again, which frees both.
         await app.memory_import.stage("Walks on Sundays", "import:other")
         items = await app.memory_import.staged()
-        items[0].update(held="private/NOTES.md", held_version=version(""))
+        items[0].update(held="private/NOTES.md", held_version=version(""), replanned="yes")  # re-planned, still full
         items[1].update(attempts=3)
         await app.store.kv_set("import:staged", json.dumps(items))
         index = (await client.get("/api/memory")).json()
@@ -470,7 +470,7 @@ async def test_owner_dm_messages_carry_the_turn_that_sent_them(make_app, browser
         theirs = (await client.get(f"/api/chats/{GROUP}/messages")).json()["messages"]
     assert reply["turn"] == {
         "id": turn, "model": "example/chat", "fallback": False, "calls": 3,
-        "input_tokens": 2300, "cached_tokens": 1500, "output_tokens": 85, "cost_usd": 0.0021,
+        "input_tokens": 2300, "cached_tokens": 1500, "output_tokens": 85, "cost_usd": 0.0021, "cost_estimated": False,
         "duration_ms": 4000, "first_bubble_ms": 2500, "lane": "fast",
     }
     assert reply["iso"] == at(3) and reply["origin"] is None and reply["edited"] is False and reply["media"] is None

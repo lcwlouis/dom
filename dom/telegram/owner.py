@@ -997,7 +997,7 @@ async def show_settled_proposals(app: App) -> None:
         lines, buttons = [], []
         for row in rows[start:start + 10]:
             title = _short(" ".join(row["title"].split()), 120)
-            lines.append(f"#{row['id']} · {row['status']} · {title}")
+            lines.append(f"#{row['id']} · {proposals.settled_outcome(row)} · {title}")
             buttons.append([InlineKeyboardButton(
                 text=f"Delete #{row['id']}",
                 callback_data=f"prop:del:{row['id']}:{stamp_token(row['created_at'])}",

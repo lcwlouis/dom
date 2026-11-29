@@ -7,7 +7,7 @@ import json
 import logging
 from collections import defaultdict
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from statistics import median
@@ -20,8 +20,9 @@ from fastapi.responses import Response
 from dom import memory_import, notes, proposals, selfwork, skills, traits, turn_log
 from dom.agent import unfence
 from dom.home import WORLD, MAX_SOUL, MAX_SOUL_EDIT, content_version, limit_for
-from dom.proposals import soul_edit_problem, world_edit_problem
+from dom.proposals import settled_outcome, soul_edit_problem, world_edit_problem
 from dom.skills import skill_diff
+from dom.store.store import AUTO_SENT_SOURCE, CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.telegram import gate, owner
 from dom.usage import check_model_allowed, model_request
 
@@ -171,7 +172,11 @@ def _proposal_label(kind: str, source: str) -> str:
     if kind == "memory_edit":
         return "Memory edit"
     if kind == "cross_chat":
-        return "Message to another chat"
+        return {
+            UNDO_SENT_SOURCE: "Message to another chat, sent by itself with an undo",
+            CARD_AFTER_UNDO_SOURCE: "Message to another chat, could not send by itself",
+            AUTO_SENT_SOURCE: "Message to another chat, your /relay",
+        }.get(source, "Message to another chat")
     if kind == "skill":
         return "Skill proposed after a desktop task" if source == "desktop" else "Skill proposal"
     if kind == "lan_address":
@@ -223,25 +228,38 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
                 ) if part),
                 "first": gate.first_line(chat.get("first_text")),
             })
-    count = len(pending_chats) + sum(len(card["facts"]) if "facts" in card else 1 for card in cards)
+    sending = []
+    if (not kind or kind == "cross_chat") and source in ("", UNDO_SENT_SOURCE):
+        now = app.dispatch.now().astimezone(timezone.utc)
+        for item in await app.store.pending_cross_chat_sends():
+            body = json.loads(item["proposal_body_json"])
+            sending.append({
+                "id": item["id"], "proposal_id": item["proposal_id"], "title": body["target_title"], "text": item["text"],
+                "reason": item["reason"], "kind": "video note" if body.get("video_note") else "voice note" if body.get("voice") else "message",
+                # None until the preview has reached the owner's DM: the window starts then
+                "seconds_left": max(0, int((datetime.fromisoformat(item["send_after"]) - now).total_seconds())) if item["preview_msg_id"] else None,
+            })
+    count = len(pending_chats) + len(sending) + sum(len(card["facts"]) if "facts" in card else 1 for card in cards)
     settled_rows = await app.proposals.settled(include=linked)  # a link may name an older settled one
     settled = [
-        _proposal_body(raw) | {"label": _proposal_label(raw["kind"], raw["source"])}
+        _proposal_body(raw) | {"label": _proposal_label(raw["kind"], raw["source"]), "outcome": settled_outcome(raw)}
         for raw in settled_rows
         if (not kind or raw["kind"] == kind) and (not source or raw["source"] == source)
     ]
     return {
-        "cards": cards, "pending_chats": pending_chats, "settled": settled, "count": count,
+        "cards": cards, "pending_chats": pending_chats, "sending": sending, "settled": settled, "count": count,
         "kind": kind, "source": source, "sources": sorted({row["source"] for row in (*rows, *settled_rows)}),
     }
 
 
-def _usage_rows(rows: list[dict], field: str) -> list[tuple[str, int, float]]:
-    counts, costs = defaultdict(int), defaultdict(float)
+def _usage_rows(rows: list[dict], field: str) -> list[tuple[str, int, float, bool]]:
+    """(name, calls, spend, estimated) per `field`; estimated when any call in it was priced by guess."""
+    counts, costs, estimated = defaultdict(int), defaultdict(float), defaultdict(int)
     for row in rows:
         counts[row[field]] += row["calls"]
         costs[row[field]] += row["cost"]
-    return [(name, counts[name], costs[name]) for name in sorted(costs, key=lambda name: (-costs[name], name))]
+        estimated[row[field]] += row["estimated"]
+    return [(name, counts[name], costs[name], bool(estimated[name])) for name in sorted(costs, key=lambda name: (-costs[name], name))]
 
 
 async def _usage(app: App) -> dict:
@@ -258,26 +276,26 @@ async def _usage(app: App) -> dict:
     for day, spent in zip(days, sums):
         height = 68
         parts = []
-        for kind, calls, cost in _usage_rows(by_day[day], "kind"):
+        for kind, calls, cost, estimated in _usage_rows(by_day[day], "kind"):
             size = round(62 * (cost / peak), 3)
             height -= size
             # What a tap on the segment shows: the kind's calls, spend and tokens that day, by model.
             models = [row for row in by_day[day] if row["kind"] == kind]
             parts.append({
-                "kind": kind, "y": round(height, 3), "height": size, "calls": calls, "spend": cost,
+                "kind": kind, "y": round(height, 3), "height": size, "calls": calls, "spend": cost, "estimated": estimated,
                 "input_tokens": sum(row["input_tokens"] or 0 for row in models),
                 "output_tokens": sum(row["output_tokens"] or 0 for row in models),
                 "models": [{
-                    "model": row["model"], "calls": row["calls"], "spend": row["cost"],
+                    "model": row["model"], "calls": row["calls"], "spend": row["cost"], "estimated": bool(row["estimated"]),
                     "input_tokens": row["input_tokens"] or 0, "output_tokens": row["output_tokens"] or 0,
                 } for row in sorted(models, key=lambda row: (-row["cost"], row["model"]))],
             })
         bars.append({
             "date": day, "parts": parts, "fallbacks": sum(row["fallbacks"] for row in by_day[day]),
-            "spent": spent,
+            "spent": spent, "estimated": any(row["estimated"] for row in by_day[day]),
         })
     return {
-        "spent": sums[-1], "cap": cap, "ratio": ratio,
+        "spent": sums[-1], "estimated": bars[-1]["estimated"], "cap": cap, "ratio": ratio,
         "tone": "signal" if ratio >= 1 else "amber" if ratio >= .7 else "arc",
         "kinds": KINDS, "today_kinds": _usage_rows(today, "kind"), "today_models": _usage_rows(today, "model"),
         "month_kinds": _usage_rows(rows, "kind"), "month_models": _usage_rows(rows, "model"),

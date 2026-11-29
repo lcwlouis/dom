@@ -7,6 +7,7 @@
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import { onMount } from "svelte";
   import { getJSON, type HomeData } from "$lib/api";
+  import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import HourlyBars from "$lib/components/HourlyBars.svelte";
   import LocalClock from "$lib/components/LocalClock.svelte";
   import ForYou from "$lib/components/home/ForYou.svelte";
@@ -187,7 +188,7 @@
           </div>
           <div class="flex flex-col">
             <dt class="text-sm text-muted-foreground">{home.today.cap ? `of ${money(home.today.cap)} cap` : "spent, no cap"}</dt>
-            <dd class="order-first text-[1.75rem] font-semibold tracking-tight tabular-nums">{money(home.today.spend)}</dd>
+            <dd class="order-first text-[1.75rem] font-semibold tracking-tight tabular-nums">{#if home.today.spend_estimated}<EstimateMark />{/if}{money(home.today.spend)}</dd>
             {#if home.today.cap}
               <dd class="mt-2">
                 <Progress

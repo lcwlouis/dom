@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, TypeVar
@@ -40,7 +41,12 @@ log = logging.getLogger("dom.store")
 T = TypeVar("T")
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
-AUTO_SENT_SOURCE = "message_chat_auto"  # a proposal source: a message to another chat that went out without a card
+AUTO_SENT_SOURCE = "message_chat_auto"  # a proposal source: the owner's own /relay, sent without a card
+UNDO_SENT_SOURCE = "message_chat_undo"  # a proposal source: a message Dom drafted in the owner's DM, sent after an undo window
+CARD_AFTER_UNDO_SOURCE = "message_chat_undo_card"  # a proposal source: an undo send that could not go out by itself and became a card
+UNDO_GRACE = timedelta(seconds=30)  # a pending send overdue by more than this is never sent: the owner could not cancel it
+PREVIEW_PATIENCE = timedelta(minutes=10)  # a draft the owner was not shown for this long is stale: it becomes a card instead
+MAX_PENDING_SENDS = 3
 # (target PRAGMA user_version, file). 0001-0003 are the V2 migrations, unchanged so existing
 # databases keep working; each file sets its own version.
 MIGRATIONS: list[tuple[int, str]] = [
@@ -85,7 +91,8 @@ MIGRATIONS: list[tuple[int, str]] = [
     (41, "0040_guest_desktop.sql"),
     (42, "0041_guest_artifact_token.sql"),
     (43, "0042_reminder_source.sql"),
-    # 44 (0043) and 45 (0044) are held by PR #134 and v091-relay-undo, which merge first.
+    (44, "0043_usage_unpriced.sql"),
+    (45, "0044_cross_chat_undo.sql"),
     (46, "0045_active_context.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
@@ -451,11 +458,40 @@ def _xml_attr(value: str) -> str:
     return quoteattr(value, {'"': "&quot;", "'": "&apos;"})
 
 
+@dataclass(frozen=True)
+class RenderedWindow:
+    """A chat window as XML, and where it can be cut into blocks that stay the same from one turn to the next: `cuts`
+    holds the offset at the end of the opening tag and of each message line (a message line is the same text in every
+    turn that holds it, while the closing tag follows whichever message is last)."""
+
+    xml: str
+    cuts: tuple[int, ...]
+
+
+def render_chat_window(
+    chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
+    media_notes: dict[int, str] | None = None,
+) -> RenderedWindow:
+    lines = _chat_window_lines(chat_id, messages, tz, owner_id=owner_id, media_notes=media_notes)
+    cuts, end = [], -1
+    for line in lines[:-1]:  # all but the closing tag
+        end += len(line) + 1
+        cuts.append(end)
+    return RenderedWindow("\n".join(lines), tuple(cuts))
+
+
 def format_chat_window_xml(
     chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
     media_notes: dict[int, str] | None = None,
 ) -> str:
-    """Render messages as ``<chat_window>`` XML. ``previous_seen_text`` is shown only when
+    return "\n".join(_chat_window_lines(chat_id, messages, tz, owner_id=owner_id, media_notes=media_notes))
+
+
+def _chat_window_lines(
+    chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
+    media_notes: dict[int, str] | None = None,
+) -> list[str]:
+    """Render messages as ``<chat_window>`` XML, one line each. ``previous_seen_text`` is shown only when
     Dom actually saw the original before it was edited. With ``tz``, times are local. With ``owner_id``, the
     owner's own messages carry ``owner="true"``, so Dom knows him in a group without his private profile.
     ``media_notes`` (msg id to text) fills the ``<media>`` tag of a message that has no description yet."""
@@ -495,7 +531,7 @@ def format_chat_window_xml(
             body += f"<previous_seen_text>{escape(m.previous_seen_text)}</previous_seen_text>"
         out.append(f"  <msg {' '.join(attrs)}>{body}</msg>")
     out.append("</chat_window>")
-    return "\n".join(out)
+    return out
 
 
 def _normalize_handle(handle: str | None) -> str | None:
@@ -2341,8 +2377,14 @@ class Store:
         self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
         media_notes: dict[int, str] | None = None,
     ) -> str:
+        return self.render_chat_window(chat_id, messages, tz, media_notes).xml
+
+    def render_chat_window(
+        self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
+        media_notes: dict[int, str] | None = None,
+    ) -> RenderedWindow:
         owner = None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his
-        return format_chat_window_xml(str(chat_id), messages, tz, owner_id=owner, media_notes=media_notes)
+        return render_chat_window(str(chat_id), messages, tz, owner_id=owner, media_notes=media_notes)
 
     async def reflection_messages(self, start: datetime, end: datetime, *, private: bool) -> str:
         return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private)
@@ -2680,19 +2722,20 @@ class Store:
                 ).fetchone()
                 found.append(dict(row) if row is not None else None)
             ids = sorted({row["id"] for row in found if row is not None})
-            costs: dict[int, tuple[float, int]] = {}
+            costs: dict[int, tuple[float, int, float]] = {}
             for at in range(0, len(ids), 500):
                 chunk = ids[at:at + 500]
                 costs.update(
-                    (turn, (total, count)) for turn, total, count in self._conn.execute(
-                        f"SELECT turn_id, TOTAL(cost_usd), COUNT(*) FROM usage WHERE turn_id IN ({','.join('?' * len(chunk))}) "
+                    (turn, (total, count, estimated)) for turn, total, count, estimated in self._conn.execute(
+                        f"SELECT turn_id, TOTAL(cost_usd), COUNT(*), TOTAL(cost_estimated) FROM usage WHERE turn_id IN ({','.join('?' * len(chunk))}) "
                         "GROUP BY turn_id", chunk,
                     )
                 )
             for row in found:
                 if row is not None:
-                    total, count = costs.get(row["id"], (0.0, 0))
+                    total, count, estimated = costs.get(row["id"], (0.0, 0, 0))
                     row["cost_usd"] = total if count else None
+                    row["cost_estimated"] = bool(estimated)
             return found
 
         return await self._run(match)
@@ -3220,10 +3263,13 @@ class Store:
             (day_start, day_start),
         ).fetchone()[0]
 
-    async def create_cross_chat_card(self, body: dict, at: str, day_start: str, *, auto_approved: bool = False) -> None:
+    async def create_cross_chat_card(
+        self, body: dict, at: str, day_start: str, *, auto_approved: bool = False, undo_seconds: int | None = None,
+    ) -> None:
         """File a message for another chat with the owner. `auto_approved` files it already approved and queued, with
         its own source so the Waiting page shows it went out without a card (the owner asked, and the checks were clean).
-        The history says "Queued": only the delivery worker's `sent` transition says it reached the chat."""
+        `undo_seconds` holds that queued send back for the owner's window to cancel it. The history says "Queued":
+        only the delivery worker's `sent` transition says it reached the chat."""
         def create() -> None:
             source, target = body["source_chat_id"], body["target_chat_id"]
             with self._tx() as conn:
@@ -3237,30 +3283,163 @@ class Store:
                 ).fetchone()[0]
                 if pending >= 3:
                     raise ValueError("There are already three messages waiting for the owner's OK.")
+                if undo_seconds is not None and conn.execute(
+                    "SELECT COUNT(*) FROM cross_chat WHERE status = 'queued' AND send_after IS NOT NULL",
+                ).fetchone()[0] >= MAX_PENDING_SENDS:
+                    raise ValueError("There are already three messages about to go out. Wait for them or let the owner cancel one.")
                 if self._cross_chat_send_count(day_start) >= 10:
                     raise ValueError("The daily limit for messages to other chats has been reached.")
                 status = "queued" if auto_approved else "awaiting_approval"
+                # Until the owner is shown the preview `send_after` only carries the window's length (filing time plus
+                # window); `set_cross_chat_preview` makes it the real time the send may go out.
+                send_after = (datetime.fromisoformat(at) + timedelta(seconds=undo_seconds)).isoformat() if undo_seconds is not None else None
                 body["item_id"] = conn.execute(
                     "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, status, "
-                    "created_at, updated_at, status_history) VALUES ('message', ?, ?, ?, ?, ?, ?, ?, "
+                    "created_at, updated_at, send_after, status_history) VALUES ('message', ?, ?, ?, ?, ?, ?, ?, ?, "
                     "json_array(json_object('status', ?, 'at', ?))) RETURNING id",
-                    (source, target, body["text"], body["reason"], status, at, at, status, at),
+                    (source, target, body["text"], body["reason"], status, at, at, send_after, status, at),
                 ).fetchone()[0]
                 kind_label = "video note" if body.get("video_note") else "voice note" if body.get("voice") else "message"
                 title = f'Send a {kind_label} to "{body["target_title"]}"'
+                proposal_source = UNDO_SENT_SOURCE if undo_seconds is not None else AUTO_SENT_SOURCE if auto_approved else "message_chat"
                 proposal_id = conn.execute(
                     "INSERT INTO proposals (kind, title, body_json, source, created_at, status, decided_at) "
                     "VALUES ('cross_chat', ?, ?, ?, ?, ?, ?) RETURNING id",
-                    (title, json.dumps(body), AUTO_SENT_SOURCE if auto_approved else "message_chat", at,
+                    (title, json.dumps(body), proposal_source, at,
                      "approved" if auto_approved else "pending", at if auto_approved else None),
                 ).fetchone()[0]
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
                 # Auto-approved only means queued: the worker's own `sent` transition says when it was delivered.
-                event = f"Queued #{proposal_id} without a card: {title}" if auto_approved else f"Proposed #{proposal_id}: {title}"
+                if undo_seconds is not None:
+                    event = f"Queued #{proposal_id} to send in {undo_seconds} s unless you cancel it: {title}"
+                elif auto_approved:
+                    event = f"Queued #{proposal_id} without a card: {title}"
+                else:
+                    event = f"Proposed #{proposal_id}: {title}"
                 self._insert_owner_event(conn, event, at)
             self._append_owner_event_transcript(event, at)
 
         await self._run(create)
+
+    async def pending_cross_chat_sends(self) -> list[dict[str, Any]]:
+        """Messages waiting out their undo window, soonest first."""
+        def select() -> list[dict[str, Any]]:
+            return [dict(row) for row in self._conn.execute(
+                "SELECT c.*, p.body_json AS proposal_body_json FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id "
+                "WHERE c.status = 'queued' AND c.send_after IS NOT NULL ORDER BY c.send_after, c.id",
+            )]
+
+        return await self._run(select)
+
+    async def cancel_cross_chat_send(self, item_id: int, at: str) -> str:
+        """Cancel a send still inside its undo window. Answers what became of it: `cancelled`, or why it was not
+        (`cancelled before`, `sent`, `sending`, `card`, `unknown`). The status change is the one atomic step, so a
+        cancel and the worker's delivery claim cannot both win."""
+        def cancel() -> str:
+            event = None
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT c.*, (SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
+                    "FROM cross_chat c WHERE c.id = ?", (item_id,),
+                ).fetchone()
+                if row is None or row["kind"] != "message":
+                    return "unknown"
+                if row["status"] != "queued" or row["send_after"] is None:
+                    if row["status"] == "dropped":
+                        return "cancelled before" if row["drop_reason"] == "cancelled" else "unknown"
+                    return {"sent": "sent", "sending": "sending", "awaiting_approval": "card"}.get(
+                        row["status"], "sending" if row["status"] == "queued" else "unknown",
+                    )
+                conn.execute(
+                    "UPDATE cross_chat SET status = 'dropped', drop_reason = 'cancelled', updated_at = ?, "
+                    "status_history = json_insert(status_history, '$[#]', json_object('status', 'dropped', 'at', ?)) WHERE id = ?",
+                    (at, at, item_id),
+                )
+                conn.execute(
+                    "UPDATE proposals SET status = 'rejected', decided_at = ? WHERE id = ? AND status = 'approved'",
+                    (at, row["proposal_id"]),
+                )
+                title = row["target_title"] or str(row["target_chat_id"])
+                event = f'Cancelled the send to "{title}": {" ".join(row["text"].split())[:80]}'
+                self._insert_owner_event(conn, event, at)
+            self._append_owner_event_transcript(event, at)
+            return "cancelled"
+
+        return await self._run(cancel)
+
+    async def demote_cross_chat_send(self, item_id: int, at: str, why: str) -> bool:
+        """Turn a pending send that must not go out by itself into the usual approval card."""
+        def demote() -> bool:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT c.*, p.body_json AS proposal_body_json FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id "
+                    "WHERE c.id = ? AND c.status = 'queued' AND c.send_after IS NOT NULL", (item_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                conn.execute(
+                    "UPDATE cross_chat SET status = 'awaiting_approval', send_after = NULL, card_claimed_at = NULL, "
+                    "updated_at = ?, status_history = json_insert(status_history, '$[#]', json_object('status', "
+                    "'awaiting_approval', 'at', ?)) WHERE id = ?", (at, at, item_id),
+                )
+                conn.execute(
+                    "UPDATE proposals SET status = 'pending', decided_at = NULL, source = ?, created_at = ? WHERE id = ?",
+                    (CARD_AFTER_UNDO_SOURCE, at, row["proposal_id"]),
+                )
+                title = json.loads(row["proposal_body_json"]).get("target_title") or str(row["target_chat_id"])
+                event = f'The send to "{title}" was not sent by itself ({why}), so it waits for your OK as #{row["proposal_id"]}'
+                self._insert_owner_event(conn, event, at)
+            self._append_owner_event_transcript(event, at)
+            return True
+
+        return await self._run(demote)
+
+    async def claim_cross_chat_preview(self, item_id: int, at: str) -> dict[str, Any] | None:
+        """Take the one chance to show the owner a pending send's preview; None when it was taken or the send is over."""
+        def claim() -> dict[str, Any] | None:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT c.*, p.body_json AS proposal_body_json FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id "
+                    "WHERE c.id = ? AND c.status = 'queued' AND c.send_after IS NOT NULL AND c.card_claimed_at IS NULL",
+                    (item_id,),
+                ).fetchone()
+                if row is None:
+                    return None
+                conn.execute("UPDATE cross_chat SET card_claimed_at = ? WHERE id = ?", (at, item_id))
+                return dict(row)
+
+        return await self._run(claim)
+
+    async def set_cross_chat_preview(self, item_id: int, message_id: int | None, shown_at: str | None = None) -> None:
+        """Record the owner's preview message (None clears it once it is settled). Showing it starts the undo window:
+        `send_after` becomes `shown_at` plus the window the draft was filed with, so a send is never due before its
+        preview reached the owner and the whole window has passed."""
+        def record() -> None:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT created_at, send_after FROM cross_chat WHERE id = ? AND status = 'queued' AND send_after IS NOT NULL",
+                    (item_id,),
+                ).fetchone()
+                send_after = None
+                if message_id is not None and shown_at is not None and row is not None:
+                    window = datetime.fromisoformat(row["send_after"]) - datetime.fromisoformat(row["created_at"])
+                    send_after = (datetime.fromisoformat(shown_at) + window).isoformat()
+                conn.execute(
+                    "UPDATE cross_chat SET preview_msg_id = ?, send_after = COALESCE(?, send_after) WHERE id = ?",
+                    (message_id, send_after, item_id),
+                )
+
+        await self._run(record)
+
+    async def finished_cross_chat_previews(self) -> list[dict[str, Any]]:
+        """Previews whose send is no longer pending, so their Cancel button must become the outcome."""
+        def select() -> list[dict[str, Any]]:
+            return [dict(row) for row in self._conn.execute(
+                "SELECT id, preview_msg_id, status, drop_reason FROM cross_chat WHERE preview_msg_id IS NOT NULL "
+                "AND status IN ('sent', 'dropped', 'awaiting_approval')",
+            )]
+
+        return await self._run(select)
 
     async def cross_chat_items(self, *, work: bool = False) -> list[dict[str, Any]]:
         def select() -> list[dict[str, Any]]:
@@ -3305,6 +3484,10 @@ class Store:
                 ).fetchone()
                 if row is None or (target is not None and target != row["target_chat_id"]):
                     return False
+                if after == "sending" and row["send_after"] is not None and (
+                    row["preview_msg_id"] is None or datetime.fromisoformat(at) < datetime.fromisoformat(row["send_after"])
+                ):
+                    return False  # the owner was not shown it yet, or it is still inside his undo window
                 status, why = after, reason
                 if status == "sending":
                     if not self._is_chat_approved(str(row["target_chat_id"])):
@@ -3335,8 +3518,9 @@ class Store:
                     "UPDATE cross_chat SET status = ?, updated_at = ?, drop_reason = ?, sent_msg_id = ?, "
                     "queued_at = CASE WHEN ? = 'queued' THEN COALESCE(queued_at, ?) ELSE queued_at END, "
                     "sending_at = CASE WHEN ? = 'sending' THEN ? ELSE sending_at END, "
+                    "send_after = CASE WHEN ? = 'queued' THEN NULL ELSE send_after END, "
                     "status_history = json_insert(status_history, '$[#]', json_object('status', ?, 'at', ?)) WHERE id = ?",
-                    (status, at, why, sent_msg_id, status, at, status, at, status, at, item_id),
+                    (status, at, why, sent_msg_id, status, at, status, at, status, status, at, item_id),
                 )
                 if event and self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
@@ -3347,11 +3531,23 @@ class Store:
         return await self._run(change)
 
     async def prune_cross_chat(self, before: datetime) -> None:
-        await self._run(
-            self._conn.execute,
-            "DELETE FROM cross_chat WHERE created_at < ? AND status IN ('sent', 'dropped')",
-            (before.astimezone(timezone.utc).isoformat(),),
-        )
+        """Drop old finished messages to other chats. An undo send's proposal has no other record of how it ended, so
+        its outcome (sent, or dropped and why) is copied into the proposal's body first, in the same transaction."""
+        cutoff = before.astimezone(timezone.utc).isoformat()
+
+        def prune() -> None:
+            with self._tx() as conn:
+                for row in conn.execute(
+                    "SELECT p.id, p.body_json, c.status, c.drop_reason FROM cross_chat c JOIN proposals p "
+                    "ON p.id = c.proposal_id WHERE c.created_at < ? AND c.status IN ('sent', 'dropped') AND p.source = ?",
+                    (cutoff, UNDO_SENT_SOURCE),
+                ).fetchall():
+                    body = json.loads(row["body_json"] or "{}")
+                    body["send_outcome"] = {"status": row["status"], "drop_reason": row["drop_reason"]}
+                    conn.execute("UPDATE proposals SET body_json = ? WHERE id = ?", (json.dumps(body), row["id"]))
+                conn.execute("DELETE FROM cross_chat WHERE created_at < ? AND status IN ('sent', 'dropped')", (cutoff,))
+
+        await self._run(prune)
 
     async def create_proposal(
         self, kind: str, title: str, body: dict, source: str, at: str, *, since: str | None = None,
@@ -3479,14 +3675,29 @@ class Store:
 
         return await self._run(select)
 
+    # A settled proposal is one decided and no longer waiting for anything: an undo send still inside its window is
+    # approved from the moment it is filed, but it is on the Waiting list until it has gone out or been cancelled.
+    # `send_status` and `send_drop_reason` carry how a message to another chat ended.
+    _SETTLED = (
+        "SELECT p.*, c.status AS send_status, c.drop_reason AS send_drop_reason FROM proposals p "
+        "LEFT JOIN cross_chat c ON c.proposal_id = p.id WHERE p.status != 'pending' "
+        "AND NOT (p.source = ? AND COALESCE(c.status, '') IN ('queued', 'sending'))"
+    )
+
     async def settled_proposals(self, limit: int = 50) -> list[dict[str, Any]]:
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
-                "SELECT * FROM proposals WHERE status != 'pending' "
-                "ORDER BY COALESCE(decided_at, created_at) DESC, id DESC LIMIT ?",
-                (limit,),
+                self._SETTLED + " ORDER BY COALESCE(p.decided_at, p.created_at) DESC, p.id DESC LIMIT ?",
+                (UNDO_SENT_SOURCE, limit),
             )
         ])
+
+    async def get_settled_proposal(self, proposal_id: int) -> dict[str, Any] | None:
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute(self._SETTLED + " AND p.id = ?", (UNDO_SENT_SOURCE, proposal_id)).fetchone()
+            return dict(row) if row else None
+
+        return await self._run(select)
 
     async def delete_settled_proposal(
         self, proposal_id: int, expected_created_at: str, event_text: str, event_at: str, *, cards_key: str = "proposal-cards",
@@ -3655,7 +3866,7 @@ class Store:
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
                 f"WITH days(day, start_at, end_at) AS (VALUES {values}) "
-                "SELECT day, kind, model, COUNT(*) AS calls, TOTAL(cost_usd) AS cost, SUM(fallback) AS fallbacks, "
+                f"SELECT day, kind, model, COUNT(*) AS calls, TOTAL(cost_usd) AS cost, SUM(cost_estimated) AS estimated, SUM(fallback) AS fallbacks, "
                 "SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens "
                 "FROM days JOIN usage ON at >= start_at AND at < end_at GROUP BY day, kind, model "
                 "ORDER BY day, kind, model",
@@ -3665,13 +3876,15 @@ class Store:
 
     async def record_usage(
         self, at: str, kind: str, model: str, host: str, chat_id: int | None,
-        input_tokens: int, output_tokens: int, cost_usd: float, fallback: int,
+        input_tokens: int, output_tokens: int, cost_usd: float, fallback: int, estimated: bool = False,
     ) -> int:
+        """Store one call. `estimated` says `cost_usd` is a guess (a model with no price), not a price from the table or
+        a cost the provider reported."""
         cursor = await self._run(
             self._conn.execute,
-            "INSERT INTO usage (at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (at, kind, model, host, chat_id, input_tokens, output_tokens, cost_usd, fallback),
+            "INSERT INTO usage (at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback, "
+            "cost_estimated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (at, kind, model, host, chat_id, input_tokens, output_tokens, cost_usd, fallback, int(estimated)),
         )
         return cursor.lastrowid
 
@@ -3681,7 +3894,7 @@ class Store:
         """Set the reported cost and any token counts that arrived after the call."""
         await self._run(
             self._conn.execute,
-            "UPDATE usage SET cost_usd = ?, settled = 1, input_tokens = COALESCE(?, input_tokens), "
+            "UPDATE usage SET cost_usd = ?, cost_estimated = 0, settled = 1, input_tokens = COALESCE(?, input_tokens), "
             "output_tokens = COALESCE(?, output_tokens) WHERE id = ?",
             (cost_usd, input_tokens, output_tokens, usage_id),
         )
@@ -3731,6 +3944,14 @@ class Store:
         return await self._run(lambda: {
             kind: cost for kind, cost in self._conn.execute(
                 "SELECT kind, TOTAL(cost_usd) FROM usage WHERE at >= ? AND at < ? GROUP BY kind", (start, end),
+            )
+        })
+
+    async def usage_estimated_kinds(self, start: str, end: str) -> set[str]:
+        """Kinds of call in [start, end) with a row whose cost is an estimate (a model Dom has no price for)."""
+        return await self._run(lambda: {
+            kind for (kind,) in self._conn.execute(
+                "SELECT DISTINCT kind FROM usage WHERE at >= ? AND at < ? AND cost_estimated = 1", (start, end),
             )
         })
 

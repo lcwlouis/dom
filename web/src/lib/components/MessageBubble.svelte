@@ -1,6 +1,7 @@
 <script lang="ts">
   import Monitor from "@lucide/svelte/icons/monitor";
   import type { MessageTurn, TalkMessage } from "$lib/api";
+  import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import { Badge } from "$lib/components/ui/badge";
   import { cn } from "$lib/utils";
@@ -61,7 +62,7 @@
             <dt class="opacity-70">Tokens</dt>
             <dd>{tokens(turn.input_tokens)} in, {tokens(turn.cached_tokens)} cached, {tokens(turn.output_tokens)} out</dd>
             <dt class="opacity-70">Cost</dt>
-            <dd>{turn.cost_usd === null ? "Not recorded" : cost(turn.cost_usd)}</dd>
+            <dd>{#if turn.cost_usd === null}Not recorded{:else}{#if turn.cost_estimated}<EstimateMark />{/if}{cost(turn.cost_usd)}{/if}</dd>
             <dt class="opacity-70">Took</dt>
             <dd>{seconds(turn.duration_ms)}{turn.first_bubble_ms !== null ? `, first bubble at ${seconds(turn.first_bubble_ms)}` : ""}</dd>
             {#if turn.lane}<dt class="opacity-70">Lane</dt><dd>{lanes[turn.lane] ?? turn.lane}</dd>{/if}

@@ -60,6 +60,7 @@ FIELD_HELP = {
 
 class Money(BaseModel):
     spent: float
+    estimated: bool = False  # some of it is an estimate: a model Dom has no price for
     cap: float | None  # None: no cap set
     left: float | None
 
@@ -91,8 +92,8 @@ class SpendView(BaseModel):
     one_off_room: float | None
 
 
-def _money(spent: float, cap: float) -> Money:
-    return Money(spent=round(spent, 6), cap=cap or None, left=round(max(0.0, cap - spent), 6) if cap else None)
+def _money(spent: float, cap: float, estimated: bool = False) -> Money:
+    return Money(spent=round(spent, 6), estimated=estimated, cap=cap or None, left=round(max(0.0, cap - spent), 6) if cap else None)
 
 
 async def _view(app: App, snapshot: Snapshot) -> SpendView:
@@ -101,6 +102,7 @@ async def _view(app: App, snapshot: Snapshot) -> SpendView:
     tz = ZoneInfo(config.timezone)
     _, today = await usage.today(tz)
     by_area = await usage.month_by_area(tz)
+    estimated_areas = await usage.month_estimated_areas(tz)
     days, rows = await usage.last_30_days(tz)
     series: dict[str, dict[SpendArea, float]] = {day: dict.fromkeys(SPEND_AREAS, 0.0) for day in days}
     for row in rows:
@@ -108,14 +110,14 @@ async def _view(app: App, snapshot: Snapshot) -> SpendView:
     start, end = usage.month_bounds(tz)
     return SpendView(
         revision=snapshot.revision, timezone=config.timezone,
-        today=_money(today, config.daily_spend_cap_usd),
-        month=_money(sum(by_area.values()), config.monthly_spend_cap_usd),
+        today=_money(today, config.daily_spend_cap_usd, await usage.today_estimated(tz)),
+        month=_money(sum(by_area.values()), config.monthly_spend_cap_usd, bool(estimated_areas)),
         month_label=start.strftime("%Y-%m"), month_ends=end.date().isoformat(),
         cap_owner_dm=config.cap_owner_dm,
         areas=[
             AreaView(
                 area=area, label=AREA_LABELS[area], help=AREA_HELP[area],
-                **_money(by_area[area], config.area_spend_caps_usd.get(area, 0)).model_dump(),
+                **_money(by_area[area], config.area_spend_caps_usd.get(area, 0), area in estimated_areas).model_dump(),
             ) for area in SPEND_AREAS
         ],
         daily=[DayView(date=day, spent=round(sum(series[day].values()), 6),

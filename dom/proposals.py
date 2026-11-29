@@ -26,6 +26,7 @@ from dom import notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
 from dom.llm import ChatBudgetExhausted
 from dom.notice import REVIEW_LABEL, link_button, send_notice
+from dom.store.store import CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.skills import BODY_LIMIT, Skill, skill_diff, skill_text, write_skill
 
 if TYPE_CHECKING:
@@ -54,6 +55,27 @@ PLUGIN_DRAFT_FORMAT = (
 
 class Refused(ValueError):
     """The proposal remains pending because its change could not be applied."""
+
+
+def settled_outcome(row: dict) -> str:
+    """The word a settled proposal's history shows. A message Dom sent by itself after an undo window was never
+    approved by the owner, so it says what happened: sent with undo, cancelled, or (a draft that could not go out by
+    itself and was decided on its card) became a card."""
+    if row["source"] == CARD_AFTER_UNDO_SOURCE:
+        return f"Became a card, then {row['status']}"
+    if row["source"] == UNDO_SENT_SOURCE:
+        if row["status"] == "rejected":
+            return "Cancelled"
+        status, reason = row.get("send_status"), row.get("send_drop_reason")
+        if status is None:  # its message row was pruned: the outcome was kept in the proposal's body
+            kept = (json.loads(row.get("body_json") or "{}") or {}).get("send_outcome") or {}
+            status, reason = kept.get("status"), kept.get("drop_reason")
+        if status == "sent":
+            return "Sent with undo"
+        if reason == "may not have been sent":
+            return "May not have been sent"
+        return "Not sent"
+    return row["status"]
 
 
 def soul_edit_problem(home: Home, old: str, new: str) -> str | None:
@@ -226,7 +248,7 @@ def summary(row: dict) -> str:
         score = body["leak_score"]
         if score is not None:
             leak = f"Leak score {score:g}/3"
-        elif body["target_chat_id"] > 0:
+        elif body["target_chat_id"] > 0 and not body.get("leak_unavailable"):
             leak = "No leak check for a private chat"
         else:
             leak = "Leak check unavailable"
@@ -487,8 +509,8 @@ class Proposals:
         """The latest settled proposals, plus the one `include` names when it is settled but older than the latest."""
         rows = await self.app.store.settled_proposals(limit=limit)
         if include is not None and all(row["id"] != include for row in rows):
-            row = await self.app.store.get_proposal(include)
-            if row is not None and row["status"] != "pending":
+            row = await self.app.store.get_settled_proposal(include)
+            if row is not None:
                 rows.append(row)
         return await self._current(rows)
 

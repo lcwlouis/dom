@@ -56,6 +56,7 @@ class TurnCtx:
     app: App | None = None
     t3_notes: list[str] = field(default_factory=list)
     participant_ids: tuple[int, ...] = ()
+    reply_turn: bool = False  # the turn answers a message in the chat, not an opener, plan or noticing follow-up
 
     def is_owner_dm(self) -> bool:
         # A turn whose newest message is Dom's own bubble or an event has no sender. The owner's DM is a private chat
@@ -909,6 +910,7 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
         voice=bool(args.get("voice")),
         video_note=bool(args.get("video_note")),
         scene=str(args.get("scene") or ""),
+        undo=ctx.reply_turn,
     )
 
 
@@ -925,8 +927,11 @@ _DELIVERY_FIELDS = {
 MESSAGE_CHAT = Tool(
     name="message_chat",
     description=(
-        "Draft one message, voice note, or round video note (telebubble) to an approved group or friend's DM for the owner to approve. "
-        "Set voice=true for a voice note or video_note=true (with optional scene) for a round video note; the owner still approves the exact script first. "
+        "Draft one message, voice note, or round video note (telebubble) to an approved group or friend's DM. "
+        "Set voice=true for a voice note or video_note=true (with optional scene) for a round video note. "
+        "While you are answering the owner in his DM, the exact text is shown to him first and goes out by itself after a short "
+        "undo window unless he cancels it, if it passes the privacy checks; otherwise, or from anywhere else, it waits on an approval card. "
+        "The result says which. Never tell him it is sent until it is. "
         "Write as you would text or speak to that chat yourself. Only say the owner asked if he wants that said."
     ),
     schema={

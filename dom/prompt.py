@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import re
 from xml.sax.saxutils import escape, quoteattr
 
 from dom.actions import REACTIONS
+from dom.anthropic_api import CACHE_PLAN_KEY
 from dom import notes as note_lines
 from dom.home import Home, PrivateAccessError
 from dom.journal_archive import recent_life
@@ -274,6 +276,7 @@ def build_messages(
     memory_text: str | None = None,
     notes_blocks: list[str] | None = None,
     capabilities: str = "",
+    window_cuts: Sequence[int] = (),
 ) -> list[dict]:
     """OpenAI chat messages for one turn.
 
@@ -305,9 +308,37 @@ def build_messages(
     else:
         notes = list(notes_blocks)
 
+    tail = [recent_life(home, scope), *persona, turn_note]
+    content, plan = _user_content(notes, window_xml, window_cuts, tail)
+    user: dict = {"role": "user", "content": content}
+    if plan is not None:
+        user[CACHE_PLAN_KEY] = plan
     return [
         {"role": "system", "content": "\n\n".join(prefix)},
         # One system message only: Qwen-family chat templates reject a second one. The notes vary per
         # chat, so they belong after the stable prefix anyway.
-        {"role": "user", "content": "\n\n".join(filter(None, [*notes, window_xml, recent_life(home, scope), *persona, turn_note]))},
+        user,
     ]
+
+
+def _user_content(
+    notes: list[str], window_xml: str, window_cuts: Sequence[int], tail: list[str],
+) -> tuple[str, dict[str, list[int]] | None]:
+    """The user message text, and where Anthropic may cache it. The notes hold steady between refreshes, and the
+    window only grows between trims, so the text up to the end of the notes and up to the end of the window's last
+    message is what the next turn starts with again. `window_cuts` (from `RenderedWindow`) cut the window into its
+    messages, so that a turn finds the previous turn's end of window as one of its own block boundaries. What follows
+    (the closing tag, recent life, persona, the turn note) changes every turn and is left uncached."""
+    notes_text = "\n\n".join(filter(None, notes))
+    head = notes_text + "\n\n" if notes_text and window_xml else notes_text  # the join's separator stays with the notes
+    cuts: list[int] = []
+    marks: list[int] = []
+    if notes_text:
+        cuts.append(len(head))
+        marks.append(len(head))
+    if window_xml and window_cuts:
+        cuts.extend(len(head) + end for end in window_cuts)
+        if len(window_cuts) > 1:  # a window of no messages ends with its opening tag, which is not worth a breakpoint
+            marks.append(len(head) + window_cuts[-1])
+    content = "\n\n".join(filter(None, [notes_text, window_xml, *tail]))
+    return content, ({"cuts": cuts, "marks": marks} if marks else None)

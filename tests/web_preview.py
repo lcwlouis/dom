@@ -626,6 +626,8 @@ async def seed_system(app: handlers.App) -> None:
             await store.record_usage(at, "reflection", "example/chat-large", "llm.example.org", None, 1500, 400, 0.18, 0)
     await store.record_usage(now.isoformat(), "search", "example/classifier", "homelab", CREW, 300, 20, 0.05, 0)
     await store.record_usage(now.isoformat(), "media", "example/vision-model", "llm.example.org", ALEX, 800, 60, 0.11, 0)
+    # A call to a model Dom has no price for: counted at the dearest known rate, and shown as an estimate.
+    await store.record_usage(now.isoformat(), "memory", "claude-example-9", "api.anthropic.com", CREW, 12_000, 300, 0.1, 0, True)
 
     call = {
         "kind": "chat", "model": "example/chat-model", "host": "homelab", "fallback": False, "status": 200, "duration_ms": 1900,
@@ -693,7 +695,7 @@ async def seed_talk(app: handlers.App) -> None:
     row = await store.record_turn(start, OWNER, "owner_dm", 1, ["final"], "example/chat-model", False, 11000, "Replied",
                                   model_calls=calls, first_bubble_ms=9000, last_bubble_ms=11000)
     # What the turn cost, so Your DM's (i) on Dom's bubbles has a price.
-    spent = await store.record_usage((start + timedelta(seconds=3)).isoformat(), "chat", "example/chat-model", "homelab", OWNER, 2048, 96, 0.00042, 0)
+    spent = await store.record_usage((start + timedelta(seconds=3)).isoformat(), "chat", "example/chat-model", "homelab", OWNER, 2048, 96, 0.00042, 0, True)
     store._conn.execute("UPDATE turns SET id = ? WHERE id = ?", (TRACED_TURN, row))
     await store.link_usage_to_turn(TRACED_TURN, [spent])
 

@@ -65,6 +65,7 @@ def _waiting(proposals: dict, desktop_permissions: list[dict] = (), secret_reque
             items.append({"label": f"Memory imported from {card['service']}", "detail": f"{count} fact{'s' * (count != 1)}"})
         else:
             items.append({"label": card["label"], "detail": card["title"]})
+    items.extend({"label": "Sending soon", "detail": item["title"]} for item in proposals["sending"])
     items.extend({"label": chat["label"], "detail": chat["title"]} for chat in proposals["pending_chats"])
     return {
         "count": proposals["count"] + len(desktop_permissions) + len(secret_requests),
@@ -114,7 +115,7 @@ async def home(app: App) -> dict:
             await app.secret_requests.pending_list(),
         ),
         "today": {
-            "turns": turns, "replies": replies, "spend": round(spent, 4), "cap": app.config.daily_spend_cap_usd,
+            "turns": turns, "replies": replies, "spend": round(spent, 4), "spend_estimated": await app.dispatch.usage.today_estimated(tz), "cap": app.config.daily_spend_cap_usd,
             "hourly": await app.store.hourly_message_counts(tz=tz, now=now),
             "next_reminder": {
                 "when": _when(_local(reminders[0]["due_at"], tz), now), "text": reminders[0]["text"],

@@ -466,25 +466,49 @@ beyond the models listed above.
   note in the owner DM. Notes are rate-limited and never come from the owner's
   own messages.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
-  is shown to the owner on a card. Nothing is sent until the owner approves that
-  exact text, and the card expires after two hours. For a group, Jev's leak
-  check scores the text before the card is shown, against the owner's private
-  terms minus the names of that group's participants. A card for a friend's DM
-  is not scored and says so. A group card is not scored when Jev has no key or
-  the spend cap skips the call, and then says the leak check was unavailable.
-  With `cross_chat_auto_send = true` only your own `/relay <chat> <text>` in
-  the owner DM skips its card: your typed text, verbatim, to the approved group
-  whose title matches exactly (an ambiguous match gets a reply listing the
-  candidates, and `/relay "Title" text` picks one). Code checks that it is a
-  plain message you typed: a forward, reply, quote, inline-bot text or an edit
-  never counts, and no model turn is involved, so nothing a group or a tool
-  result wrote can trigger it. The text still has to pass the local
-  private-text check and score under 0.5 from Jev; a failure, or no score,
-  gets a short reply and no send. Anything Dom drafts himself through
-  `message_chat` always gets its card. A relayed message is recorded as
-  approved with the source `message_chat_auto` and queued: the owner's history
-  says "Queued" at once and "Sent" only when the delivery worker has sent it.
-  It still counts toward the daily limit.
+  is shown to the owner on a card by default. Nothing is sent until the owner
+  approves that exact text, and the card expires after two hours. For a group,
+  Jev's leak check scores the text before the card is shown, against the
+  owner's private terms minus the names of that group's participants. A card
+  for a friend's DM is not scored and says so. A group card is not scored when
+  Jev has no key or the spend cap skips the call, and then says the leak check
+  was unavailable. Two things can leave without a card, both only while
+  `cross_chat_auto_send` is on (the default; Settings → What Dom may do):
+  - **A draft made while Dom answers you in your DM** (you asked, or it was his
+    idea there), to any approved group or friend's DM. Dom shows it in your DM
+    as "Sending to <chat> in N s" with a Cancel button, and it goes out by
+    itself N seconds after the preview reached you (`cross_chat_undo_seconds`,
+    30 by default, 10 to 300), unless you cancel it there or in Waiting for
+    you. The window starts when you are shown the preview, never when Dom
+    drafted it: while his turn is still running the preview waits (the other
+    deliveries go on), and a draft you were not shown within 10 minutes becomes
+    a card. It is held in the database, so a restart does not lose it, and a
+    restart never sends one blind: a pending send that fell due while Dom was
+    down (or is found more than 30 s late), or whose preview may not have
+    reached you, becomes a normal approval card instead. It is sent once, and a
+    Cancel that comes too late says it was already sent. At most three can wait
+    at once. Drafts started anywhere else (a noticing follow-up, a group's or a
+    friend's turn, an opener or plan) always get a card.
+  - **Your own `/relay <chat> <text>`** (groups only) in the owner DM: your typed text,
+    verbatim, to the approved group whose title matches exactly (an ambiguous
+    match gets a reply listing the candidates, and `/relay "Title" text` picks
+    one), at once. Code checks that it is a plain message you typed: a forward,
+    reply, quote, inline-bot text or an edit never counts, and no model turn is
+    involved.
+
+  The checks that still apply to both: the local private-text check (a failure
+  refuses the draft, with no card, as for any draft) and a Jev leak score under
+  0.5. A friend's DM is not scored for a card, but it is scored now when a send
+  would skip its card, and a card made because that score was missing says the
+  leak check was unavailable. A score that is
+  high or missing (Jev down, or the spend cap skipped it) gives a draft its
+  usual card and makes `/relay` refuse; Dom never sends on a missing score. The
+  history words an undo send as "Sent with undo" (source `message_chat_undo`), "Cancelled"
+  or, when it fell back to a card, "Became a card, then approved" or "rejected"
+  (source `message_chat_undo_card`), never as approved by you, and one still
+  waiting is on the Waiting list, not under Settled; `/relay` is
+  `message_chat_auto`. The owner log says "Queued" at once, "Sent" only when the delivery worker has sent it,
+  and "Cancelled" if you cancelled. Both count toward the daily limit.
 - **Activity sharing.** Off by default. In `on` mode a chat you turned on hears one
   short sentence about what you're doing, rendered by code from a sentence you
   approved (never your words), only after its note reached you and its 30 s hold
