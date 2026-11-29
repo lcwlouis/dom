@@ -57,6 +57,8 @@ class ModelCall:
     host: str = ""
     gap_ms: int | None = None
     between_tokens: int | None = None
+    first_byte_ms: int | None = None  # a streamed call: the wait for its first event
+    deadline: str | None = None  # a streamed call that went silent: first_byte, between_chunks or overall
 
     def received(self, response: httpx.Response) -> None:
         self.raw = response  # not a field: the trace reads it after the turn; the Turn log row never stores it

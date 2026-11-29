@@ -13,6 +13,27 @@ which controls the service supports. No other module branches on a host name.
 | DeepSeek | `api.deepseek.com` | as above, with `thinking` on or off | always low, high or max; thinking stays off without one |
 | Anthropic | `api.anthropic.com` | native `POST /messages`, `x-api-key` | Claude 4.6 and later think adaptively and take `output_config.effort` (low to max); earlier models think on a token budget Dom maps from low, medium or high. Each model's levels come from the `capabilities` in `/v1/models` |
 
+## Streaming and stall deadlines (the home lab)
+
+Chat calls to an OpenAI-compatible address that is not one of the named services (the home lab) are sent with
+`"stream": true` and `"stream_options": {"include_usage": true}`, and the chunks are assembled back into the one reply
+the rest of Dom reads (content, tool calls joined by index, finish reason, and usage with its cached tokens). Every
+other adapter takes a plain response. A non-streamed call can't tell a stalled server from a slow answer, so a streamed
+call has three deadlines, and a missed one raises a timeout that fails over to the next provider like any other:
+
+| Deadline | Limit |
+| --- | --- |
+| First event | `15 s + 1.5 ms` per estimated prompt token, kept between 20 s and 60 s (about 1.5 ms per uncached token was measured; a fully cold 30k-token prompt needs about 60 s) |
+| Between events | 20 s once tokens flow |
+| Overall | the call's own limit, 90 s for a chat turn |
+
+A server that ignores `stream` and answers with a plain body is read as before, and so is an error status (retries and
+failover are unchanged). A stream that ends before a finish reason, carries an error event or has a malformed event
+fails over too, instead of Dom guessing at a half reply. The turn log keeps each call's time to its first event
+(`first_byte_ms`) and, for a call that went silent, which deadline fired (`deadline`: `first_byte`, `between_chunks` or
+`overall`), so the first-event formula, calibrated on one machine, can be retuned from real turns. A turn cancelled by a
+newer message also records who sent it (`Superseded by owner`, `person` or `bot` in its steps).
+
 An Anthropic reply that thinks keeps its signed thinking blocks in the assistant message (`anthropic_content`), and the
 next request of a tool loop sends them back unchanged and in place. They are sent only to the model that wrote them;
 every other adapter drops the key from the history it sends.

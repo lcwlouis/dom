@@ -173,6 +173,7 @@ class TurnAttempt:
     escalation_retry: RetryTask | None = None
     retry_offer: EscalationTurn | None = None
     late_document: str | None = None  # this turn answers a message whose document was still arriving; the note says where it is
+    superseded_by: str | None = None  # who sent the message that cancelled this attempt: owner, person or bot
 
     def commit(self) -> None:
         self.committed = True
@@ -287,6 +288,9 @@ class Dispatcher:
             else:
                 self._first_notify.setdefault(chat_id, attempt.started)
                 attempt.trace.superseded = True
+                attempt.superseded_by = (
+                    "bot" if msg.is_bot else "owner" if msg.sender_id == self.app.owner_id else "person"
+                )
                 attempt.task.cancel()
 
         if self.jev is not None:
@@ -1411,8 +1415,10 @@ class Dispatcher:
                         interrupted = self._interrupted_in(chat_id, topic_thread_id)
                         if interrupted:
                             trace.steps[:0] = [
-                                "Restarted before sending" if item.visited else "Superseded before composing"
-                                for item in interrupted
+                                step for item in interrupted for step in (
+                                    "Restarted before sending" if item.visited else "Superseded before composing",
+                                    f"Superseded by {item.superseded_by}",
+                                )
                             ]
                             trace.steps[:0] = [step for item in interrupted for step in item.trace.steps]
                             trace.model_calls[:0] = [call for item in interrupted for call in item.trace.model_calls]
