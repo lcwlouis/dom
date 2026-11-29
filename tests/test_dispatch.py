@@ -721,6 +721,7 @@ async def test_new_message_cancels_generation_before_any_bubble(setup_dispatch, 
     assert bubble[2] == "hey"
     [row] = await app.store.recent_turns()
     assert "Restarted before sending" in json.loads(row["trace"])
+    assert "Superseded by person" in json.loads(row["trace"])  # who sent the newer message, so the cancels can be counted
     assert (await app.store.get_unread(GROUP))[0] == 0
     assert [m.reply_to_msg_id for m in await app.store.get_recent_chat_window(GROUP) if m.role == "assistant"] == [2]
 

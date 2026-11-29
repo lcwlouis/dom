@@ -869,6 +869,8 @@ async def _deliver_studio(
                 thread_id=thread_id,
             )
             return None
+        if client is not None:
+            await client.probe_early()  # an away studio may be back: look now, rather than keep this request waiting out the backoff
         local_ready = client is not None and client.ready
         cloud = app.cloud_studio
         cloud_ready = cloud is not None and studio_providers(app.config.studio, kind)

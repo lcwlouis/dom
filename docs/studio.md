@@ -24,8 +24,18 @@ third party ("to her"), "take a look", a link, or words in quotes.
 
 Dom checks the studio's health every minute with a 10 second deadline. One failed check (Wi-Fi
 is rarely perfect) keeps the last good health for one more minute and logs at INFO; two in a
-row mark the studio away until a check works and log a warning. A refused connection marks it
-away at once. Every studio log line names the request (`health`, `voice`, ...).
+row, whether refused, timed out or broken off, mark the studio away and log one warning ("studio lost"). A media
+request that cannot connect marks it away at once. While away, the next check comes 70 s later, then 140 s, 280 s and so
+on up to 30 minutes; a check that works starts the 70 s again and logs "studio back". The repeated checks log at DEBUG,
+so a studio that is off leaves a handful of lines a day, not one per minute. A media request that finds the studio away
+looks once at once (at most every 2 minutes, and only when a probe is not already running). That happens only when
+Dom attempts media anyway, which is when a cloud studio can serve it; with a local studio alone, Dom is told media is
+unavailable and does not try, so a returning studio is noticed at the next scheduled check. Away
+for 30 minutes, the owner gets one note in their DM history ("The studio host has not answered since HH:MM"), and
+another when it answers again (what was told is kept in the database, so a restart in the middle of an outage neither
+repeats the first note nor loses the second); Dom reads them like any failure of his own work, so he can say why there are no voice
+notes. Settings → Services shows "away since HH:MM UTC, next check HH:MM UTC". Every studio log line names the request
+(`health`, `voice`, ...).
 
 A failed, refused or limited generation leaves one short, rate-limited event in
 that chat's history; it never crosses into another chat.

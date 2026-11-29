@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 
 from dom.studio.policy import UNAVAILABLE_NOTE
 import socket
@@ -17,7 +18,10 @@ from dom.actions import Actions
 from dom.config import StudioConfig
 from dom.media import MediaDescriber
 from dom.models import StoredMessage
-from dom.studio.client import AWAY_SECONDS, HEALTH_TTL, StudioClient
+from dom.studio.profile import tell_owner_if_away
+from dom.studio.client import (
+    AWAY_MAX, AWAY_START, EARLY_PROBE_GAP, HEALTH_TTL, LOST_AFTER, StudioClient,
+)
 from dom.studio.profile import sync_profile
 from dom.telegram.handlers import handle_message
 from dom.telegram.owner import set_global_preset
@@ -245,7 +249,7 @@ async def test_health_cache_and_connection_backoff():
         await client.refresh()
         assert await client.voice("Hi again") is None
         assert len(calls) == 2
-        clock[0] += AWAY_SECONDS
+        clock[0] += AWAY_START
         await client.refresh()
         assert client.ready and calls[-1] == "/v1/health"
 
@@ -510,10 +514,10 @@ async def test_one_failed_health_probe_keeps_the_last_good_health_and_two_clear_
         ]
         clock[0] += HEALTH_TTL
         await client.refresh()  # two in a row: away until a probe works
-        assert not client.ready and client.status == "away"
+        assert not client.ready and client.status.startswith("away since")
         assert caplog.records[-1].levelno == logging.WARNING
-        assert "studio health request" in caplog.records[-1].getMessage()
-        clock[0] += HEALTH_TTL
+        assert caplog.records[-1].getMessage().startswith("studio lost")
+        clock[0] += AWAY_START
         await client.refresh()
         assert client.ready
 
@@ -529,19 +533,40 @@ async def test_a_good_probe_between_failures_resets_the_count():
             clock[0] += HEALTH_TTL
 
 
-async def test_a_connect_error_marks_the_studio_away_at_once_and_names_the_path(caplog):
-    caplog.set_level(logging.INFO, logger="dom.studio.client")
+async def test_two_connect_errors_in_a_row_mark_the_studio_away_and_warn_once(caplog):
+    caplog.set_level(logging.DEBUG, logger="dom.studio.client")
     clock = [0.0]
     config = StudioConfig(enabled=True, base_url="https://studio.example.test")
-    async with httpx.AsyncClient(transport=httpx.MockTransport(_flaky_health(["ok", "down"]))) as http:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_flaky_health(["ok", "down", "down"]))) as http:
         client = StudioClient(config, TOKEN, http, lambda: clock[0])
         await client.refresh()
         clock[0] += HEALTH_TTL
         await client.refresh()
+        assert client.ready  # one is Wi-Fi noise
+        clock[0] += HEALTH_TTL
+        await client.refresh()
         assert not client.ready and client.status.startswith("away since")
-        assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
-            (logging.WARNING, "studio health connection failed (ConnectError)"),
+        assert [(r.levelno, r.getMessage()) for r in caplog.records if r.name == "dom.studio.client"] == [
+            (logging.INFO, "studio health request could not connect (ConnectError)"),
+            (logging.DEBUG, "studio health request could not connect (ConnectError)"),
+            (logging.WARNING, f"studio lost: not answering, next check in {AWAY_START} s"),
         ]
+
+
+async def test_a_media_request_that_cannot_connect_finds_the_studio_away_at_once():
+    clock = [0.0]
+    config = StudioConfig(enabled=True, base_url="https://studio.example.test")
+
+    def respond(request):
+        if request.url.path == "/v1/voice":
+            raise httpx.ConnectError("no route")
+        return httpx.Response(200, json={"models": {}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = StudioClient(config, TOKEN, http, lambda: clock[0])
+        await client.refresh()
+        assert await client.voice("Hi") is None
+        assert not client.ready and client.status.startswith("away since")
 
 
 async def test_timeouts_of_other_requests_name_their_path_and_warn(caplog):
@@ -688,3 +713,200 @@ async def test_media_is_sent_only_while_its_sender_still_wants_it(make_app, stud
 
     await executor.deliver_studio(app, OWNER, "owner_dm", None, None, Actions(image="A rainy street"), on_sent, still_wanted)
     assert asked and (len(app.bot.of("photo")) == 1) is wanted and bool(sent) is wanted
+
+
+# ---- v0.9.2 W6: an away studio is probed less and less often, and the owner hears once ------------------------------
+
+def _studio_that(answers):
+    """A studio whose health answers come from `answers()`: True is healthy, False a read timeout. Counts the probes."""
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        if not answers():
+            raise httpx.ReadTimeout("accepted and never answered")
+        return httpx.Response(200, json={"models": {}})
+
+    return respond, calls
+
+
+async def test_read_timeouts_back_the_probes_off_to_the_cap_and_a_good_probe_resets_them(caplog):
+    caplog.set_level(logging.DEBUG, logger="dom.studio.client")
+    up, clock = [False], [0.0]
+    respond, calls = _studio_that(lambda: up[0])
+    config = StudioConfig(enabled=True, base_url="https://studio.example.test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = StudioClient(config, TOKEN, http, lambda: clock[0])
+        await client.refresh()
+        clock[0] += HEALTH_TTL
+        await client.refresh()  # two read timeouts in a row make it away
+        assert client.away_since is not None and not client.ready
+        assert client._away_until - clock[0] == AWAY_START  # the first wait is 70 s
+        assert re.fullmatch(r"away since \d\d:\d\d UTC, next check \d\d:\d\d UTC", client.status)
+        waits = []
+        for _ in range(8):  # every later probe fails and the wait doubles, up to 30 minutes
+            clock[0] = client._away_until
+            before = len(calls)
+            await client.refresh()
+            assert len(calls) == before + 1
+            waits.append(client._away_until - clock[0])
+            await client.refresh()  # still waiting: no probe
+            assert len(calls) == before + 1
+        assert waits[:3] == [AWAY_START * 2, AWAY_START * 4, AWAY_START * 8] and waits[-1] == AWAY_MAX
+        up[0] = True
+        clock[0] = client._away_until
+        await client.refresh()
+        assert client.ready and client.away_since is None and client.status == "on"
+        up[0] = False  # a studio that goes away again starts from the short wait
+        for _ in range(2):
+            clock[0] += HEALTH_TTL
+            await client.refresh()
+        assert client._away_until - clock[0] == AWAY_START
+    records = [r for r in caplog.records if r.name == "dom.studio.client"]
+    assert [r.getMessage().split(":")[0] for r in records if r.levelno >= logging.INFO and "lost" in r.getMessage()] == ["studio lost"] * 2
+    assert sum("back after" in r.getMessage() and r.levelno == logging.INFO for r in records) == 1
+    assert not [r for r in records if r.levelno == logging.WARNING and "request" in r.getMessage()]  # repeats are DEBUG
+
+
+async def test_a_media_request_probes_an_away_studio_early_at_most_every_two_minutes():
+    up, clock = [False], [0.0]
+    respond, calls = _studio_that(lambda: up[0])
+    config = StudioConfig(enabled=True, base_url="https://studio.example.test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = StudioClient(config, TOKEN, http, lambda: clock[0])
+        await client.probe_early()
+        assert not calls  # a studio that is not away is not probed this way
+        for _ in range(2):
+            await client.refresh()
+            clock[0] += HEALTH_TTL
+        calls.clear()
+        until = client._away_until
+        await client.probe_early()
+        assert len(calls) == 1 and client._away_until == until and not client.ready  # a failed early probe keeps the schedule
+        await client.probe_early()
+        clock[0] += EARLY_PROBE_GAP - 1
+        await client.probe_early()
+        assert len(calls) == 1
+        clock[0] += 1
+        up[0] = True
+        await client.probe_early()
+        assert len(calls) == 2 and client.ready and client.away_since is None
+
+
+async def test_an_early_probe_that_is_skipped_for_one_in_flight_keeps_its_slot():
+    clock = [0.0]
+    respond, calls = _studio_that(lambda: False)
+    config = StudioConfig(enabled=True, base_url="https://studio.example.test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = StudioClient(config, TOKEN, http, lambda: clock[0])
+        for _ in range(2):
+            await client.refresh()
+            clock[0] += HEALTH_TTL
+        calls.clear()
+        client._probing = True  # a scheduled probe is already running
+        await client.probe_early()
+        assert not calls
+        client._probing = False
+        await client.probe_early()
+        assert len(calls) == 1  # the skipped one did not use up the two minutes
+
+
+async def test_the_owner_hears_once_that_the_studio_is_lost_and_once_that_it_is_back(make_app):
+    app = make_app()
+    up, clock = [True], [0.0]
+    respond, calls = _studio_that(lambda: up[0])
+    config = StudioConfig(enabled=True, base_url="https://studio.example.test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.studio = client = StudioClient(config, TOKEN, http, lambda: clock[0])
+        app.config.studio.enabled = True
+        await client.refresh()
+        up[0] = False
+        for _ in range(2):
+            clock[0] += HEALTH_TTL
+            await client.refresh()
+        await tell_owner_if_away(app)
+        assert not await _owner_events(app)  # away, but not for long enough
+        clock[0] += LOST_AFTER
+        await tell_owner_if_away(app)
+        await tell_owner_if_away(app)
+        events = await _owner_events(app)
+        assert len(events) == 1 and "has not answered since" in events[0] and "no voice, video or image notes" in events[0]
+        client._away_until = clock[0]
+        up[0] = True
+        await client.refresh()
+        await tell_owner_if_away(app)
+        await tell_owner_if_away(app)
+        events = await _owner_events(app)
+        assert len(events) == 2 and "answers again" in events[1]
+
+
+async def _outage(app, up, clock, config, http, *, ready_first=False):
+    """A fresh client for the same store, as a restart makes one."""
+    app.studio = client = StudioClient(config, TOKEN, http, lambda: clock[0])
+    return client
+
+
+async def test_a_restart_mid_outage_then_recovery_still_tells_the_owner_it_is_back(make_app):
+    app = make_app()
+    up, clock = [True], [0.0]
+    respond, calls = _studio_that(lambda: up[0])
+    config = StudioConfig(enabled=True, base_url="https://studio.example.test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.config.studio.enabled = True
+        client = await _outage(app, up, clock, config, http)
+        await client.refresh()
+        up[0] = False
+        for _ in range(2):
+            clock[0] += HEALTH_TTL
+            await client.refresh()
+        clock[0] += LOST_AFTER
+        await tell_owner_if_away(app)
+        assert len(await _owner_events(app)) == 1
+        client = await _outage(app, up, clock, config, http)  # Dom restarts while the studio is still down
+        await client.refresh()
+        await tell_owner_if_away(app)
+        assert len(await _owner_events(app)) == 1  # a probe that has not failed twice is not "back"
+        up[0] = True
+        clock[0] += HEALTH_TTL
+        await client.refresh()
+        await tell_owner_if_away(app)
+        await tell_owner_if_away(app)
+        events = await _owner_events(app)
+        assert len(events) == 2 and "answers again" in events[1]
+        client = await _outage(app, up, clock, config, http)  # and a later restart does not repeat it
+        await client.refresh()
+        await tell_owner_if_away(app)
+        assert len(await _owner_events(app)) == 2
+
+
+async def test_a_restart_mid_outage_that_continues_never_tells_the_owner_it_is_lost_twice(make_app):
+    app = make_app()
+    up, clock = [True], [0.0]
+    respond, calls = _studio_that(lambda: up[0])
+    config = StudioConfig(enabled=True, base_url="https://studio.example.test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.config.studio.enabled = True
+        client = await _outage(app, up, clock, config, http)
+        await client.refresh()
+        up[0] = False
+        for _ in range(2):
+            clock[0] += HEALTH_TTL
+            await client.refresh()
+        clock[0] += LOST_AFTER
+        await tell_owner_if_away(app)
+        assert len(await _owner_events(app)) == 1
+        client = await _outage(app, up, clock, config, http)
+        for _ in range(2):  # the restarted client finds the studio away again, with a new start time
+            await client.refresh()
+            clock[0] += HEALTH_TTL
+        assert client.away_since is not None
+        client._away_since += timedelta(minutes=45)  # the real clock moved on, so this outage's key differs
+        clock[0] += LOST_AFTER
+        await tell_owner_if_away(app)
+        await tell_owner_if_away(app)
+        assert len(await _owner_events(app)) == 1
+
+
+async def _owner_events(app):
+    window = await app.store.get_recent_chat_window(app.owner_id, 20)
+    return [row.text for row in window if row.role == "event" and "studio host" in row.text]
