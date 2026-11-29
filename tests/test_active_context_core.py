@@ -263,3 +263,23 @@ def test_chat_candidates_need_a_title_or_unique_prefix():
 def test_read_questions_are_fourteen():
     families = [{"family": s.family, "predicate": s.general} for s in SEED_FAMILIES]
     assert len(reading.read_questions(families, 2, 1)) == 14
+
+
+def test_I4_a_cover_only_with_the_switch_and_only_when_consistent():
+    from dom.active_context.plan import ReadPlan, plan_cover
+
+    declining = {"declining": ans("yes"), "declining_reason": ans("obligations")}
+
+    def cover(**kw):
+        plan = ReadPlan(seq=1, source_ids=[1], epoch=0, **{k: v for k, v in kw.items() if k not in ("current", "covers_on")})
+        plan_cover(plan, declining, covers_on=kw.get("covers_on", True), current_family=kw.get("current"))
+        return plan.cover
+
+    assert cover(pick="set", pick_family="at_home") == "lot_on"
+    assert cover(pick="unchanged", current=None) == "lot_on"  # no pick at all
+    assert cover(pick="set", pick_family="out") is None  # never replaces an out pick
+    assert cover(pick="set", pick_family="busy") is None
+    assert cover(pick="set", pick_family="at_home", availability=("away", None)) is None
+    plan = ReadPlan(seq=1, source_ids=[1], epoch=0, pick="set", pick_family="at_home")
+    plan_cover(plan, declining, covers_on=False, current_family=None)
+    assert plan.cover is None
