@@ -19,13 +19,14 @@
   import Hourglass from "@lucide/svelte/icons/hourglass";
   import NotebookPen from "@lucide/svelte/icons/notebook-pen";
   import { onMount, tick } from "svelte";
-  import { getJSON, send, ApiError, type ApproveAllResult, type CoreMemories, type CoreMemory, type MemoryFile, type MemoryIndex, type MemoryWaiting } from "$lib/api";
+  import { getJSON, send, ApiError, type ApproveAllResult, type CoreMemories, type CoreMemory, type MemoryFile, type MemoryHealth, type MemoryIndex, type MemoryWaiting } from "$lib/api";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import PinnedWorkspace, { pinScroll } from "$lib/components/kit/PinnedWorkspace.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import { setMemoryTags, stripTags } from "$lib/memory-tags";
   import DiffLines from "$lib/components/memory/DiffLines.svelte";
   import ImportSheet from "$lib/components/memory/ImportSheet.svelte";
+  import MemoryHealthLine from "$lib/components/memory/MemoryHealth.svelte";
   import ScrollRegion from "$lib/components/kit/ScrollRegion.svelte";
   import ApproveResults from "$lib/components/waiting/ApproveResults.svelte";
   import EditGroup from "$lib/components/waiting/EditGroup.svelte";
@@ -320,6 +321,31 @@
     }
   }
 
+  // Run now: the doctor checks in the background, so the health line is read again every few seconds until it is
+  // done, and then the page's own lists, for the fixes it filed.
+  let checking = $state(false);
+  async function runDoctor() {
+    if (checking || !index) return;
+    checking = true;
+    try {
+      const answer = await send<{ message: string; doctor: MemoryHealth }>("/api/memory/doctor-run", {});
+      index = { ...index, doctor: answer.doctor };
+      for (let tries = 0; index?.doctor.running && tries < 120; tries++) {
+        await new Promise((done) => setTimeout(done, 3000));
+        const doctor = await getJSON<MemoryHealth>("/api/memory/doctor");
+        if (index) index = { ...index, doctor };
+      }
+      const fresh = await getJSON<MemoryIndex>("/api/memory");
+      waiting(fresh);
+      if (index) index = { ...index, doctor: fresh.doctor };
+      shell.refresh();
+    } catch {
+      // the toast says why
+    } finally {
+      checking = false;
+    }
+  }
+
   const grouped = $derived(groupByNote(edits, (edit) => edit.kind === "memory_edit"));
 
   /** After an import: close the sheet and bring the newest import's review into view. */
@@ -371,6 +397,7 @@
   </div>
 {:else}
   {@const memory = index}
+  <MemoryHealthLine health={memory.doctor} busy={checking} onrun={runDoctor} onopen={(file) => guard(() => openFile(file))} class="mb-6 max-w-4xl" />
   {#if memory.imports.length || edits.length || memory.organizing || results}
     <section aria-labelledby="waiting-title" class="mb-6 grid max-w-4xl gap-4">
       <h2 id="waiting-title" class="kicker">Waiting for you</h2>

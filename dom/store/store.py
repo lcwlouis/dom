@@ -94,6 +94,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (44, "0043_usage_unpriced.sql"),
     (45, "0044_cross_chat_undo.sql"),
     (46, "0045_active_context.sql"),
+    (47, "0046_memory_doctor.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -3636,6 +3637,132 @@ class Store:
             "SELECT 1 FROM proposals WHERE kind = ? AND source = ? AND created_at > ? LIMIT 1",
             (kind, source, since),
         ).fetchone() is not None)
+
+    # ---- memory doctor (dom/memory_doctor.py) ------------------------------
+    async def doctor_known(self, keys: list[str]) -> set[str]:
+        """Which of these finding keys the doctor has recorded before, whatever became of them."""
+        if not keys:
+            return set()
+
+        def select() -> set[str]:
+            found: set[str] = set()
+            for start in range(0, len(keys), 500):
+                chunk = keys[start:start + 500]
+                marks = ",".join("?" * len(chunk))
+                found.update(row[0] for row in self._conn.execute(
+                    f"SELECT key FROM doctor_findings WHERE key IN ({marks})", chunk,
+                ))
+            return found
+
+        return await self._run(select)
+
+    async def add_doctor_finding(self, finding: dict[str, Any]) -> int | None:
+        """Record a finding; None when its key is already there (another run recorded it first)."""
+        columns = ("key", "kind", "file", "line", "other_file", "other_line", "reason", "status", "proposal_id", "created_at",
+                   "settled_at")
+
+        def insert() -> int | None:
+            with self._tx() as conn:
+                row = conn.execute(
+                    f"INSERT OR IGNORE INTO doctor_findings ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))}) "
+                    "RETURNING id",
+                    [finding.get(column) for column in columns],
+                ).fetchone()
+                return row[0] if row else None
+
+        return await self._run(insert)
+
+    async def update_doctor_finding(self, finding_id: int, *, expect: tuple[str, ...] = (), **fields: Any) -> bool:
+        """Change one finding's status, proposal, message or times; with `expect`, only while its status is one of
+        those (the claim and the change are one statement, so of two taps on one question one wins)."""
+        allowed = {"status", "proposal_id", "message_id", "asked_at", "settled_at"}
+        if not fields or set(fields) - allowed:
+            raise ValueError("unknown doctor finding fields")
+        sets = ", ".join(f"{name} = ?" for name in fields)
+        where = " AND status IN (" + ",".join("?" * len(expect)) + ")" if expect else ""
+
+        def update() -> bool:
+            with self._tx() as conn:
+                return conn.execute(
+                    f"UPDATE doctor_findings SET {sets} WHERE id = ?{where}", [*fields.values(), finding_id, *expect],
+                ).rowcount == 1
+
+        return await self._run(update)
+
+    async def doctor_findings(self, statuses: tuple[str, ...]) -> list[dict[str, Any]]:
+        """Findings with one of these statuses, oldest first."""
+        marks = ",".join("?" * len(statuses))
+        return await self._run(lambda: [
+            dict(row) for row in self._conn.execute(
+                f"SELECT * FROM doctor_findings WHERE status IN ({marks}) ORDER BY id", statuses,
+            )
+        ])
+
+    async def doctor_finding(self, finding_id: int) -> dict[str, Any] | None:
+        row = await self._run(lambda: self._conn.execute(
+            "SELECT * FROM doctor_findings WHERE id = ?", (finding_id,),
+        ).fetchone())
+        return dict(row) if row else None
+
+    async def doctor_asked_since(self, since: str) -> int:
+        """How many owner questions the doctor has sent since this time."""
+        return await self._run(lambda: self._conn.execute(
+            "SELECT COUNT(*) FROM doctor_findings WHERE asked_at IS NOT NULL AND asked_at >= ?", (since,),
+        ).fetchone()[0])
+
+    async def doctor_filed_since(self, since: str) -> int:
+        """How many note edits the doctor has proposed since this time."""
+        return await self._run(lambda: self._conn.execute(
+            "SELECT COUNT(*) FROM doctor_findings WHERE proposal_id IS NOT NULL AND created_at >= ?", (since,),
+        ).fetchone()[0])
+
+    async def settle_doctor_findings(self, at: str) -> None:
+        """Filed fixes whose proposal the owner decided (or that is gone) take its status and decision time, so their
+        text is forgotten on schedule."""
+        await self._run(self._conn.execute, """
+            UPDATE doctor_findings SET
+                status = COALESCE((SELECT p.status FROM proposals p WHERE p.id = doctor_findings.proposal_id), 'gone'),
+                settled_at = COALESCE((SELECT p.decided_at FROM proposals p WHERE p.id = doctor_findings.proposal_id), ?)
+            WHERE status = 'proposed' AND proposal_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM proposals p WHERE p.id = doctor_findings.proposal_id AND p.status = 'pending')
+        """, (at,))
+
+    async def forget_doctor_text(self, before: str) -> None:
+        """Blank the note text of findings settled before this time: the key alone keeps a fix from coming back."""
+        await self._run(self._conn.execute,
+                        "UPDATE doctor_findings SET line = '', other_line = NULL, reason = '' "
+                        "WHERE settled_at IS NOT NULL AND settled_at < ? AND line != ''", (before,))
+
+    async def doctor_verdicts(self, keys: list[str]) -> dict[str, str]:
+        if not keys:
+            return {}
+
+        def select() -> dict[str, str]:
+            found: dict[str, str] = {}
+            for start in range(0, len(keys), 500):
+                chunk = keys[start:start + 500]
+                marks = ",".join("?" * len(chunk))
+                found.update((row[0], row[1]) for row in self._conn.execute(
+                    f"SELECT key, verdict FROM doctor_verdicts WHERE key IN ({marks})", chunk,
+                ))
+            return found
+
+        return await self._run(select)
+
+    async def save_doctor_verdicts(self, verdicts: dict[str, str]) -> None:
+        if not verdicts:
+            return
+        now = _now()
+
+        def write() -> None:
+            with self._tx() as conn:
+                conn.executemany(
+                    "INSERT INTO doctor_verdicts (key, verdict, at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET verdict = excluded.verdict, at = excluded.at",
+                    [(key, verdict, now) for key, verdict in verdicts.items()],
+                )
+
+        await self._run(write)
 
     async def decide_proposal(
         self, proposal_id: int, status: str, at: str, apply: Callable[[str, dict], None],
