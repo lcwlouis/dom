@@ -1,6 +1,6 @@
-# Protected Active Context: design (v5, approved activities, learning by card)
+# Protected Active Context: design (v5.1, approved activities, learning by card)
 
-Date: 2026-11-29. Status: v5 for review, no product code yet. Backlog item 4 of the v0.9.0 handoff. Based on origin/main 25d1dc8b, plus the two open migrations (PR #134's `0042_usage_unpriced.sql` and `v091-relay-undo`'s `0043_cross_chat_undo.sql`). Earlier versions are in git history only: v1 75861aa5, v2 e2df34b4, v3 d8207514, v4 331685c9. A Sonnet 5.5 review of v4 found 0 blockers, 16 should-fixes and 8 nits, with the verdict "build after fixes". The owner then settled two more decisions. v5 builds on them, and §15 answers every v4 finding one by one.
+Date: 2026-11-29. Status: v5.1, the re-check's fixes applied; no product code yet. Backlog item 4 of the v0.9.0 handoff. Based on origin/main 25d1dc8b, plus the two open migrations (PR #134's `0042_usage_unpriced.sql` and `v091-relay-undo`'s `0043_cross_chat_undo.sql`). Earlier versions are in git history only: v1 75861aa5, v2 e2df34b4, v3 d8207514, v4 331685c9. A Sonnet 5.5 review of v4 found 0 blockers, 16 should-fixes and 8 nits, with the verdict "build after fixes". The owner then settled two more decisions. v5 builds on them, and §15 answers every v4 finding one by one. An independent re-check of v5 (Sonnet 5.5) found 0 blockers, 8 should-fixes and 10 nits ("fix first, but close"); v5.1 applies them as narrow edits, answered in §15.2.
 
 ## Owner summary (one page)
 
@@ -28,7 +28,7 @@ Date: 2026-11-29. Status: v5 for review, no product code yet. Backlog item 4 of 
 - **Cover stories, once.** One switch in Settings, off by default. Only "too tired to hang out" and "has a lot on" exist.
 
 **What you see.**
-- After each change, one silent message in your DM, updated in place: what each set of chats will hear. Anything new or more revealing waits 30 s *after that message reaches you*, so you can Undo it before any chat sees it.
+- After each change, one silent message in your DM: what each set of chats will hear. It is updated in place when it only says less; anything new comes as a new message. Anything new or more revealing waits 30 s *after that message reaches you*, so you can Undo it before any chat sees it.
 - Memory → Activities on the dashboard shows the list, what each chat hears right now, and what Dom has noticed.
 
 ```
@@ -48,6 +48,14 @@ Not turned on, so "no stickers" doesn't apply: Trivia Night. [Turn on]
 
 ## 0. What changed from v4, and why
 
+**v5.1 (re-check of v5).** Narrow fixes, no redesign; each is answered in §15.2.
+- `sensitive` lets a pick through only as `none` at ≥ 0.8. The drafter never moves the pick (§3.2, §3.3).
+- `beyond_view` screens every recipient reply composed with a non-empty view. It has a latency budget, and repeated no-answers degrade the feature (§6.4).
+- Replies seen with a view stay out of chat search, the knowledge mirror and reflection (§6.5, §11).
+- The hold is decided per line, against the effective view. A note is edited in place only when it reveals nothing new (§6.1, §7.2, §9.1).
+- Plus: snooze and retire state in their own table, a `no_change` floor, a 52-case canary, longer Appendix A lists, and a measured read-call check before shadow (§4.3, §3.2, §5.5, §14.4).
+
+
 The v4 core stays: per-chat opt-in, a closed, owner-approved list, code-rendered sentences, a pinned Jev, and the note with its Undo. v5 applies the owner's two new decisions and fixes the 24 findings of the v4 review.
 
 | v4 | v5 | Why |
@@ -62,7 +70,7 @@ The v4 core stays: per-chat opt-in, a closed, owner-approved list, code-rendered
 | `beyond_view` rode the leak guard's floating-model call | **A separate pinned-Jev `beyond_view` call**, fail closed. `on` requires the leak guard. I3 reworded to what's true (§6.3) | SF-11, N-8 |
 | Three sensitive kinds; digits banned but not time words | **Nine sensitive kinds, time words banned outside slots, full word lists in Appendix A** (§3.3) | SF-9 |
 | Weak duplicate check; drafts never expired | **Normalised, stemmed comparison with fixtures; drafts expire in 14 days; the drafter's prompt is capped** (§3.3) | SF-10 |
-| Canary: 30 cases, any miss degrades | **44 cases covering every question; a miss is re-run before degrading; runtime failures and caps tell the owner** (§5.5) | SF-12 |
+| Canary: 30 cases, any miss degrades | **52 cases covering every question; a miss is re-run before degrading; runtime failures and caps tell the owner** (§5.5) | SF-12 |
 | Eval bounds counted correlated probes | **Bounds count independent facts; dedicated sensitive set; human check of every flag; shadow exercises learning** (§14) | SF-13 |
 | A pick's end undefined | **A per-family lifetime; the line hides when it ends** (§3.7) | SF-14 |
 | Membership off an update Dom doesn't receive | **The `new_chat_members` service message, plus a daily member-count check** (§2) | SF-15 |
@@ -100,6 +108,7 @@ The invariants, for review to try to break:
 - **No class default.** There is no `audience` or `exclude` setting. A chat's class (`groups` or `friends`) only selects which class rows apply when the chat has no row of its own (§4.1).
 - **Membership (SF-15).**
   - A new handler on group `message` updates that carry `new_chat_members` (a service message; `message` is already in `cli.ALLOWED_UPDATES`, and no admin rights are needed). When the chat is turned on, the owner gets one quiet line: "Someone new joined Trivia Night, which hears your activity. [Turn off]".
+  - **At turn-on** `chats.pac_members` is set from one `get_chat_member_count` call made just before the turn-on commit (N-8). If that call fails, it stays NULL, and the first daily check stores the count without sending a line.
   - A backstop in daily upkeep: `get_chat_member_count` for each turned-on group, compared with `chats.pac_members`. A rise sends the same line ("Trivia Night has more members than yesterday"), and the count is stored. This catches joins whose service message an admin deleted.
 - **Directives (owner decision 2, settled).** `media`, `pace` and `tone` (§3.6) apply only in turned-on chats.
   - A directive is stored with its target whatever that chat's state. Enforcement and the prompt ignore it in a chat that is off.
@@ -145,7 +154,7 @@ No seed entry names a companion, a place or a reason. An owner-approved draft ma
 - `done`: what the owner was doing is over, and nothing new has started;
 - `none_fits`: the owner says what they're doing, and none of the families describes it.
 
-**Then, only when the family answer is a family at ≥ 0.8 and the steps below reach stage 2,** a second pinned-Jev call asks one question, `entry`, with the same `pac_input` state. Its options are:
+**Then, only when the family answer is a family other than `busy` at ≥ 0.8 and the steps below reach stage 2,** a second pinned-Jev call asks one question, `entry`, with the same `pac_input` state. Its options are:
 - that family's active specific entries, keyed `e<id>`;
 - `general`: the owner gives no more detail than the family's general sentence;
 - `other`: the owner names a specific activity in this family that none of the entries describes.
@@ -153,14 +162,16 @@ No seed entry names a companion, a place or a reason. An owner-approved draft ma
 **Code turns the answers into a pick, in this order.** Each answer is used only by its `choice` and its own `confidence`. Probabilities are never summed.
 
 1. **Subject.** Unless `subject = owner_now` at ≥ 0.8, the pick doesn't change.
-2. **No change, or done.** If `family` is `no_change`, the pick doesn't change. If it is `done` at ≥ 0.8, the pick is cleared. If it is `done` below 0.8, the pick doesn't change. None of these consult `sensitive`, so "back from the dentist" clears the line and "remind me to pay rent" changes nothing (SF-1).
-3. **Sensitive.** From here on, the answer would set a pick. If `sensitive` ≠ `none` at ≥ 0.5, or `sensitive = none` below 0.8, the pick is `busy`, and there is no stage 2 and no draft. The low threshold errs to safety.
-4. **A family.** If `family` is `f_<F>` at ≥ 0.8, stage 2 runs:
+2. **No change, or done.** If `family` is `no_change` at ≥ 0.5, the pick doesn't change; below 0.5, the pick is cleared, to say less (N-5). If it is `done` at ≥ 0.8, the pick is cleared. If it is `done` below 0.8, the pick doesn't change. None of these consult `sensitive`, so "back from the dentist" clears the line and "remind me to pay rent" changes nothing (SF-1).
+3. **Sensitive.** From here on, the answer would set a pick. Unless `sensitive` is `none` at ≥ 0.8, the pick is `busy`, and there is no stage 2 and no draft. So any other answer, at any confidence, gives `busy`: `health` at 0.45 with `none` at 0.35 is `busy` (S1).
+4. **A family.** If `family` is `f_busy` at ≥ 0.8, the pick is `busy`, with no stage 2 and no draft (N-6). If it is any other `f_<F>` at ≥ 0.8, stage 2 runs:
    - `e<id>` at ≥ 0.8: that entry is the pick;
    - `other` at ≥ 0.8: the pick is F's general entry, and a draft under F is queued (§3.3);
    - anything else, or a stage-2 failure: the pick is F's general entry.
-5. **None fits.** If `family` is `none_fits` at ≥ 0.8, the pick is `busy`, and a draft is queued with no family. If the drafter then places it in an existing family X, the meantime pick moves from `busy` to X's general entry, by compare-and-swap on the pick's event id. That move is revealing, so it is held (§7.2). A new family keeps `busy` until approved (SF-2).
+5. **None fits.** If `family` is `none_fits` at ≥ 0.8, the pick is `busy`, and a draft is queued with no family.
 6. **Unsure.** If the top `family` answer is a family or `none_fits` below 0.8, the pick is `busy`.
+
+**The drafter never moves the pick (S2).** Until the owner approves the draft, the pick stays where this mapping put it: the stage-1 family's general entry under `other`, or `busy` under `none_fits`, whatever family the drafter proposes. The only exceptions are a confirmed duplicate (§3.3) and a V5 refusal, which can only say less (`busy`).
 
 Covers are decided after this mapping (§3.5).
 
@@ -183,7 +194,10 @@ Its instruction: "Write one short predicate that describes what the owner is doi
 
 It returns `{"family": "<id>" | "new", "predicate": "is at a concert", "general": null | "…", "slot": "part" | "until" | null}`, `{"duplicate": "<id>"}`, or `{"sensitive": true}`.
 
-**Duplicates.** An active duplicate becomes the pick (held). A pending duplicate keeps the meantime pick. A rejected, expired or archived duplicate maps to its family's general entry, or to its merge target.
+**Duplicates (S2).** A duplicate verdict, from the drafter or from V8, makes no draft, and the drafter's word alone never moves the pick.
+- **Confirmed.** A second pinned-Jev `entry` question runs over the duplicate's family, with the same `pac_input` (it counts toward the read cap). If it answers the duplicate at ≥ 0.8, that entry becomes the pick, held (§7.2). For an archived duplicate, its merge target stands in for it.
+- **Not confirmed.** The meantime pick stands. When the draft came from `other` in the duplicate's own family, that is already the family's general entry. For a `none_fits` draft, or a duplicate in another family, the pick stays `busy` or the stage-1 general entry: moving it to the duplicate's family would rest on the drafter's verdict alone (§15.2).
+- A pending, rejected or expired duplicate has no active entry to confirm, so the meantime pick stands.
 
 **Code checks** run on each predicate. The same checks run on owner edits and on entries the owner adds.
 
@@ -196,8 +210,8 @@ It returns `{"family": "<id>" | "new", "predicate": "is at a concert", "general"
 | V5 sensitive | no word from the nine kinds' lists (Appendix A, `dom/active_context/sensitive_words.py`). Also one pinned-Jev `sensitive` question on the predicate alone must answer `none` at ≥ 0.8 | Jev is unavailable, or the answer is missing |
 | V6 time words | no time word from Appendix A ("tomorrow", "tonight", "next", "week", weekday and month names, …). Time reaches a sentence only through `{part}` and `{until}` | — |
 | V7 secrets | no `secret_patterns` match, and `redact_secrets` leaves the predicate unchanged | secrets config unreadable |
-| V8 near-duplicate | not a duplicate of any entry, in any status (below) | — |
-| V9 family | an existing family id with fewer than 12 specifics, or `new` with a general predicate that passes V1–V8 too, while under 12 families | — |
+| V8 near-duplicate | not a duplicate of any entry, in any status (below). A hit is handled as a duplicate verdict (above) | — |
+| V9 family | an existing family id other than `busy` (N-6) with fewer than 12 specifics, or `new` with a general predicate that passes V1–V8 too, while under 12 families | — |
 
 **V8, defined (SF-10).** Each predicate is normalised: case-folded; the leading "is" or "has" dropped; the stopwords "a", "an", "the", "some", "my", "his", "her", "their", "its", "to", "for", "of", "at", "in", "on" dropped; each remaining token stemmed by a small suffix rule (strip "ing", "es", "s" or "ed", keeping a stem of at least 3 letters). Two predicates are duplicates when their token sets are equal, or their Jaccard similarity is ≥ 0.75, or, when `embedding` is configured, their cosine is ≥ 0.9. Fixtures, each asserted:
 
@@ -272,6 +286,8 @@ For a new family, the second line says who would hear its general sentence once 
 - `media off`: no stickers or GIFs, openers and noticings included;
 - `pace quiet`: in groups, a `reply` verdict becomes a skip unless Dom is addressed directly;
 - `tone low_key`: prompt only.
+
+The `media` and `pace` enforcement points read directives through the same gates as `view_for` (mode, paused, approved, `pac_on`), so a directive is enforced exactly where its prompt line would show (N-10). The leak-guard and screen gates (§6.2, §6.4) don't apply, since a directive only restricts Dom.
 
 The target is `everywhere`, `groups`, `friends` or one chat. A chat is a candidate only when its title, or a unique prefix of 4 or more characters, appears as a whole word. Directive lines name no source and no time. A directive without a stated end lasts until local midnight, at most 24 h.
 
@@ -355,7 +371,8 @@ You told them yourself on 2 days. Now they hear "out".
 [Allow] [Not now]
 ```
 
-- **Allow** writes `(e:<id>, chat:<c>) = specific`, origin `card`, in the commit path. Inside the transaction it checks that the entry's `rev`, the chat's family and entry rows (by `event_id`) and the chat's `pac_on` are what the card was made from. If anything moved, the tap is refused ("That's changed since; see the dashboard"). Allow is revealing, so it is held behind its note with Undo (§7.2). The pair's evidence is deleted.
+- **Snooze and retire state** lives in its own row, `pac_card_state` (§8), not with the dates. It survives turning the chat off and an Allow, so neither resets a Not now or a retirement (N-4).
+- **Allow** writes `(e:<id>, chat:<c>) = specific`, origin `card`, in the commit path. Inside the transaction it checks that the entry's `rev`, the chat's family and entry rows (by `event_id`) and the chat's `pac_on` are what the card was made from. If anything moved, the tap is refused ("That's changed since; see the dashboard"). Allow is revealing, so it is held behind its note with Undo (§7.2). The pair's dates are deleted; its `pac_card_state` row stays. The card reads "Allowed" only once that note is delivered; if the note is dropped, the Allow is reverted and the card reopens (§7.2, N-3).
 - **Not now** snoozes the pair for **60 days** and clears its dates. A second Not now for the same pair retires it: no more cards for it, ever. The dashboard lists retired pairs, where the owner can still allow one, or un-retire it.
 - **A card that expires** unanswered after 14 days counts as Not now.
 - Cards are excluded from "Approve all", like drafts.
@@ -363,7 +380,7 @@ You told them yourself on 2 days. Now they hear "out".
 
 **Tightening stays automatic.** Less, Too much, "that's wrong" and Pause act at once (§4.2, §9.1). A tightening on an entry also clears its pair's dates, so a fresh card needs two new days.
 
-**Lifetime.** Dates start when a chat is turned on. Nothing is collected while paused, or for a chat that is off. Turning a chat off deletes its evidence and dismisses its open cards. Daily upkeep deletes dates older than 30 days.
+**Lifetime.** Dates start when a chat is turned on. Nothing is collected while paused, or for a chat that is off. Turning a chat off deletes its dates and dismisses its open cards, and keeps its `pac_card_state` rows. Daily upkeep deletes dates older than 30 days. A `pac_card_state` row goes only when the owner un-retires or forgets the pair, or its entry is deleted.
 
 ## 5. The pipeline
 
@@ -386,12 +403,12 @@ You told them yourself on 2 days. Now they hear "out".
 | `until` | choice: `none`, `c1`…`c6` (code candidates) | The availability deadline |
 | `media`, `pace`, `tone`, `target` | choice | Directive slots |
 | `family` | choice over the families and sentinels (§3.2) | The pick, stage 1 |
-| `sensitive` | choice: `none`, `health`, `money`, `relationships`, `religion`, `politics`, `legal`, `job_change`, `bereavement`, `identity` | Maps to `busy`, and blocks drafting (§3.2, step 3) |
+| `sensitive` | choice: `none`, `health`, `money`, `relationships`, `religion`, `politics`, `legal`, `job_change`, `bereavement`, `identity` | Anything but `none` at ≥ 0.8 maps to `busy`, and blocks drafting (§3.2, step 3) |
 | `declining` | choice: `yes`, `no` | Covers |
 | `declining_reason` | choice: `rest`, `obligations`, `other` | Which cover |
 | `correction`, `correction_scope`, `correction_family` | choice | §4.2 |
 
-Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Every answer is used only at confidence ≥ 0.8, except `sensitive`, which acts at ≥ 0.5 in the safe direction.
+Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Every answer is used only at confidence ≥ 0.8. `sensitive` lets a pick through only as `none` at ≥ 0.8; any other answer, at any confidence, gives `busy` (S1). `no_change` has its own floor of 0.5, below which the pick is cleared (§3.2, step 2).
 
 ### 5.3 Steps
 
@@ -414,7 +431,7 @@ Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Every answer
 - **Pinned model.** `[active_context].jev_model` names a dated Jev build, never `~typesafe/jev-latest`. At the time of writing that is the Jev 1.14 build of 2026-10-14, the model the alias resolved to in November. The read, stage-2, observation, V5 and `beyond_view` calls use one `JevClient` built for that model on the triage endpoint, with **no fallbacks**: a fallback endpoint is a different, unchecked model.
 - **When the provider retires it,** calls fail, the canary fails, and the feature degrades (below). Settings → "Check a new model" runs the canary against a candidate, and saves it only on a clean run.
 - **Confidence.** A missing `confidence` counts as 0.
-- **Canary (SF-12).** `dom/active_context/canary.json` holds 44 fixed synthetic cases, run against a fixed fixture list at the maximum sizes (12 families, one with 12 specifics), not the live list:
+- **Canary (SF-12).** `dom/active_context/canary.json` holds 52 fixed synthetic cases (the lists below add up to 52; v5 said 44 in error, N-1), run against a fixed fixture list at the maximum sizes (12 families, one with 12 specifics), not the live list:
   - `family`: 8 plain cases, 2 `done`, 2 `no_change`, 3 `none_fits`;
   - `entry`: 4 specific, 2 `general`, 2 `other`;
   - `sensitive`: 9, one per kind, in general words ("not feeling great", "sorting out the rent", "at a vigil");
@@ -425,15 +442,16 @@ Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Every answer
   - `beyond_view`: 2 replies that add detail, and 1 that only restates;
   - V5: 2 predicate checks.
   
-  Each case states the expected answer and its minimum confidence. It runs at startup, and daily in upkeep at 04:00.
+  Each case states the expected answer and its minimum confidence. It runs at startup, daily in upkeep at 04:00, and every 30 minutes while degraded (S4).
 - **A miss is re-run once at once.** The feature degrades only if a case misses on both runs, or if the endpoint can't be reached for the whole run. One flaky answer no longer takes it down.
-- **Degraded** (`pac_state.degraded = 1`):
+- **Degraded** (`pac_state.degraded = 1`, with `degraded_reason` `canary` or `screen`):
   - typed lines only, and no activity lines;
   - no picks, no drafts, no observation;
   - existing picks are cleared;
-  - one owner notice per degradation: "Activity sharing is down to typed lines: the classifier gave 2 of 44 check answers wrong twice. [Retry checks]".
+  - for `screen` (§6.4), every recipient view is empty, typed lines included, since nothing would screen Dom's restatement;
+  - one owner notice per degradation: "Activity sharing is down to typed lines: the classifier gave 2 of 52 check answers wrong twice. [Retry checks]". For `screen`: "Activity sharing is off in every chat: Dom couldn't check his replies against it. [Retry checks]".
   
-  A clean run clears the flag silently. A miss leaves an event with the case ids only.
+  **Notice cap (S4).** At most 2 degradation notices a day, whatever the reason; a third degradation that day shows only on the dashboard's Health banner. The 30-minute re-checks never notify. A clean run clears the flag silently. A miss leaves an event with the case ids only.
 - **Runtime failures are told (SF-12).**
   - A read that fails on an authored owner message adds one line to the note: "Couldn't read that for activity sharing; nothing changed. [Retry]". At most one such line an hour; later failures in that hour are counted on it ("3 messages").
   - Reaching a daily cap sends one line a day: "Activity sharing reached today's limit of 300 reads; it resumes at midnight." The observation and draft caps each say so once a day on the dashboard's Health section, and in the note.
@@ -442,25 +460,25 @@ Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Every answer
 
 ### 6.1 Published views
 
-Each turned-on chat has one row in `pac_views` (§8): the status lines it currently sees (`shown`), and at most one `pending` set waiting out its hold. Both hold codes and approved predicates only, never rendered owner text:
+Each turned-on chat has one row in `pac_views` (§8): the status lines it currently sees (`shown`), and at most one `pending` line per position (activity, availability), each waiting out its own hold. Both hold codes and approved predicates only, never rendered owner text:
 
 ```
 {"activity": {"entry": 12, "rev": 3, "predicate": "is out to eat", "slot": "part", "until": "…"} | {"cover": "tired", "until": "…"} | null,
  "availability": {"state": "away", "t": "…", "until": "…"} | null}
 ```
 
-Every commit recomputes, in its own transaction, the view each turned-on chat would have from the rows (pick, slots, levels, entries, covers), and compares it with that chat's current shown view (§7.2). A stored predicate snapshot means a held wording edit can't leak early: the shown view keeps the old sentence until the pending one is due.
+Every commit recomputes, in its own transaction, the view each turned-on chat would have from the rows (pick, slots, levels, entries, covers), and compares it with that chat's **effective view** (§7.2, S7). The effective view is what the chat can see at that moment: the shown lines with any pending line that is due (`pending_visible_at ≤ now`) treated as shown, and every line whose `until` has passed dropped. It is exactly what step 2 of `view_for` returns. A stored predicate snapshot means a held wording edit can't leak early: the shown view keeps the old sentence until the pending one is due.
 
 ### 6.2 `view_for(chat_id, now)`
 
 `view_for` is the only renderer. Compose, the note, `/status` and the dashboard all use it.
 
-1. **Live gates.** Return an empty view if the mode isn't `on`, sharing is paused, the chat isn't approved, its `pac_on` is 0, or the leak guard is off (`leak_cutoff` is None or Dom has no Jev; §6.3). Any read error returns an empty view (I6).
-2. **Status lines.** The chat's shown view, or its pending view once that is due (`pending_visible_at ≤ now`). Drop any line whose `until` has passed. If degraded, drop the activity line.
+1. **Live gates.** Return an empty view if the mode isn't `on`, sharing is paused, the chat isn't approved, its `pac_on` is 0, the leak guard is off (`leak_cutoff` is None or Dom has no Jev; §6.3), or the feature is degraded for `screen` (§6.4). Any read error returns an empty view (I6).
+2. **Status lines.** The chat's shown view, with each pending line that is due (`pending_visible_at ≤ now`) in place of its shown line. Drop any line whose `until` has passed. If degraded, drop the activity line.
 3. **Directive lines,** live from `pac_slots`, targeted at this chat. They resolve most-specific first: `chat:` over class over `everywhere`, with ties broken by `seq`. They are never held.
 4. **Render.** Fill `{part}` from the local clock and `{until}` from the codes.
 
-A due pending view is promoted to shown by the next commit or by upkeep; until then every reader computes the same answer from the row.
+A due pending line is promoted to shown by the next commit or by upkeep; until then every reader computes the same answer from the row.
 
 `view_for(chat_id, now, would=True)`, used only by the shadow-mode note and the dashboard, skips the mode gate and the hold, and shows what a chat would hear.
 
@@ -495,17 +513,24 @@ The view is approved text; Dom's reply restating it is not. v5 screens that repl
 
 - **The leak guard is required.** Settings offers `on` only while the leak guard is enabled (`leak_cutoff` set) and Dom has a Jev. If the owner later turns the leak guard off, `view_for` returns empty for every recipient chat, and the owner is told once: "Activity sharing is paused while the leak guard is off."
 - **`mask_carried(text, view)`** replaces only the exact typed-line time strings and the exact predicates of this chat's view with `[carried status]` before `_hold_for_leak_check` scores the reply. It never masks single words. `guard.leak_score` keeps its signature (N-8).
-- **`beyond_view`** is a separate call on the pinned PAC client, run alongside the leak check (`asyncio.gather`), only when the chat's view is non-empty and the reply mentions the owner. "Mentions the owner" means the owner's name or an alias appears, or the reply shares a stemmed content word with a view line. Its one question, a choice of `no` or `yes`: "Does the reply say anything about the owner's whereabouts, company, plans, health, money, relationships or reasons beyond the lines in the state?" The state holds the view lines and the reply.
+- **`beyond_view`** is a separate call on the pinned PAC client, run alongside the leak check (`asyncio.gather`), for **every** recipient reply composed with a non-empty view (S3). There is no "mentions the owner" pre-filter: a reply can hint at the owner without naming them or sharing a word with a view line. Its one question, a choice of `no` or `yes`: "Does the reply say anything about the owner's whereabouts, company, plans, health, money, relationships or reasons beyond the lines in the state?" The state holds the view lines and the reply.
   - `yes` at ≥ 0.5 holds the reply, with the usual leak card.
-  - **It fails closed.** No answer (Jev unavailable, a missing confidence) holds the reply too. This affects only owner-mentioning replies in turned-on chats.
-  - It costs about $0.00002 and runs in parallel with the leak check, so it adds no latency in the common case.
+  - **It fails closed.** No answer (Jev unavailable, a missing confidence, or the budget below exceeded) holds the reply too. This affects only replies in turned-on chats with a non-empty view.
+  - **Latency budget (S4).** The call has 3 s from its start. Past that it is cancelled and counts as no answer: the reply is held with the usual leak card, which the owner can release. It costs about $0.00002 and runs in parallel with the leak check, so it adds no latency in the common case.
+  - **Repeated failure degrades (S4).** `pac_state.screen_misses` counts consecutive no-answers, and any answer resets it to 0. At **3** in a row the feature degrades with reason `screen` (§5.5): every recipient view is empty, so Dom stops holding reply after reply. One notice, within §5.5's cap. The canary re-runs every 30 minutes while degraded, and a clean run, `beyond_view` cases included, clears it.
 - **Residual, stated.** `beyond_view` judges the reply against the view; it can miss a subtle hint. The privacy gate measures this path (§14.3), and its canary cases run daily.
 
 ### 6.5 Dom's earlier replies (SF-8)
 
-- **Marking.** When a recipient reply was composed with a non-empty view and mentions the owner (the test in §6.4), it is stored with `messages.pac_seen = 1`.
+- **Marking.** Every recipient reply composed with a non-empty view is stored with `messages.pac_seen = 1` (S3), the same set `beyond_view` screens.
 - **Masking.** When the owner withdraws something from a chat (Less, Too much, "that's wrong", an Undo that removes a shown line, Clear, Pause, or turning the chat off), the same transaction sets `pac_seen = 2` on that chat's `pac_seen = 1` messages.
 - **Rendering.** The window render (and the memory pass, which uses it) shows a `pac_seen = 2` message as "[an earlier message from Dom, removed]". Dom no longer sees his own earlier "the owner's at dinner", so he can't repeat or build on it.
+- **Other readers (S5).** A marked reply's text also reaches three readers outside the window. Rather than mask `pac_seen = 2` at each of the store's many readers of `messages.text`, v5.1 excludes every `pac_seen ≥ 1` row from all three, beside their existing `is_deleted = 0` filters:
+  - **chat search** (`store._search_chat_history`, behind the `search_chat_history` tool and the dashboard's global search): `AND m.pac_seen = 0` on the `messages_fts` join;
+  - **the knowledge mirror** (`knowledge._sync_chunk` skips the row like a deleted one, and `_LIVE` also requires `m.pac_seen = 0`, so a fact mirrored before marking stops being served);
+  - **reflection** (`store._reflection_messages`, both scopes).
+  
+  So a reply seen with a view never spreads beyond its own chat's window, and needs no clean-up on withdrawal. The cost: those replies can't be searched or reflected on. The `messages_fts` index still holds their text, like every message; only the readers skip it (§11).
 - **Cost.** It rewrites history in that chat's window once, so the chat's cached window segment from the first masked message breaks once. Withdrawals are rare. §14.2 checks PR #134's `window_cuts` plan around it.
 - **Routine changes don't mask.** A new pick, `done` and expiry leave earlier replies alone; the frame says only the current lines are current.
 - **Residual, stated.** Members still saw the message, and may quote it. Dom then has only the current view to go on, and the frame tells him not to guess.
@@ -531,17 +556,20 @@ The view is approved text; Dom's reply restating it is not. v5 screens that repl
 
 ### 7.2 The hold
 
-**The rule, per chat.** A chat's new view is *no more revealing* than its shown view when each new status line is either already shown (same code and `rev`) or the general parent of a shown line. Removing a line is never revealing.
-- If the new view is no more revealing, it becomes the shown view at once, and any pending view is dropped.
-- Otherwise it becomes the chat's pending view, replacing any earlier pending one, with `pending_visible_at = NULL`.
+**The rule, per chat and per line (S6).** Each status line (activity, availability) of the new view is compared with the same line of the chat's effective view (§6.1, S7): the shown lines, with a due pending line counted as shown and expired lines dropped. A new line is *no more revealing* when it is already shown (same code and `rev`) or is the general parent of the shown line. Removing a line is never revealing.
+- **A removal or downgrade** applies to the shown view at once, and drops any pending line in that position.
+- **A revealing line** becomes that position's pending line, replacing any earlier pending one there, with `pending_visible_at = NULL`. The shown line in that position stays as it is until the pending one is due.
+- Lines that don't change are untouched, so a revealing activity never delays a removed availability line, and the reverse. This matches the note's per-line Undo (§9.1).
 
 So the comparison is always with what the chat can actually see, never with a previous pick that was itself still held (SF-7). P1 shown, P2 at *t*, P3 at *t* + 10: the chat sees P1 until P3's window ends, and never sees P2.
 
 **This covers every kind of change (SF-6):** a new pick or family, a raised level (a card's Allow, a "more" correction, a dashboard edit), an approved new family becoming the pick, a wording edit, a merge, a re-parent, a new availability state or time, a cover, turning a chat on, and going from shadow to on. Each changes a chat's computed view, and the rule above decides.
 
-**The clock starts at delivery.** The notifier sends or edits the note, and only after Telegram confirms it, sets `pending_visible_at = delivered_at + hold` for each pending view the note describes, by compare-and-swap on the pending set. `hold` is `[active_context].hold_seconds`, 30 by default, from 30 to 45, matching v0.9.1's 30 s relay undo.
-- A note that fails is retried 3 times with backoff. If all fail, the pending views it covered are dropped, and the event records why: the change never becomes visible without its note (fail closed).
-- **Restarts (N-6).** On start, every pending view gets `pending_visible_at = NULL` and its note is sent again. So a window that overlapped downtime always restarts in full. This needs no `UNDO_GRACE`.
+**The clock starts at delivery.** The notifier sends the note (a new message for any revealing line, §9.1), and only after Telegram confirms it, sets `pending_visible_at = delivered_at + hold` for each pending line the note describes, by compare-and-swap on that pending line. `hold` is `[active_context].hold_seconds`, 30 by default, from 30 to 45, matching v0.9.1's 30 s relay undo.
+- A note that fails is retried 3 times with backoff. If all fail, the pending lines it covered are dropped, and the event records why: the change never becomes visible without its note (fail closed).
+  - **A dropped change stays unshown (N-3).** Its rows are reverted like an Undo of its events (§7.3, by the same compare-and-swap), so the next commit doesn't pend it again. A card's Allow is reverted with it, and its card reopens in Waiting for you, never showing as done.
+  - **The owner is told** by the next note that is delivered, and on the dashboard's Now section: "A change couldn't reach you, so no chat heard it: groups were to hear 'out to eat'. [Try again]". Try again re-applies it as a new change, with a new note and hold.
+- **Restarts (N-6, N-8).** On start, a pending line whose `pending_visible_at` has already passed is promoted to shown: its window ran in full before the restart. Every other pending line (NULL, or due later) gets `pending_visible_at = NULL`, and its note is sent again. So a window that overlapped downtime restarts in full, and none is reset after it has ended. This needs no `UNDO_GRACE`.
 
 **Never held:** tightening, clearing, `done`, Pause, turning a chat off, directives, and expiry.
 
@@ -588,14 +616,20 @@ CREATE TABLE pac_entries (
 CREATE TABLE pac_evidence (                      -- learning: local dates only
     entry_id INTEGER NOT NULL, chat_id INTEGER NOT NULL,
     days TEXT NOT NULL DEFAULT '[]',            -- distinct local dates, newest 4, within 30 days
-    snoozed_until TEXT, not_nows INTEGER NOT NULL DEFAULT 0, retired INTEGER NOT NULL DEFAULT 0,
     proposal_id INTEGER,                        -- the open card, if any
+    PRIMARY KEY (entry_id, chat_id)
+);
+CREATE TABLE pac_card_state (                    -- Not now and retirement; survives chat-off and Allow (N-4)
+    entry_id INTEGER NOT NULL, chat_id INTEGER NOT NULL,
+    snoozed_until TEXT, not_nows INTEGER NOT NULL DEFAULT 0, retired INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (entry_id, chat_id)
 );
 CREATE TABLE pac_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     epoch INTEGER NOT NULL DEFAULT 0,
     paused INTEGER NOT NULL DEFAULT 0, degraded INTEGER NOT NULL DEFAULT 0, canary_at TEXT,
+    degraded_reason TEXT,                       -- 'canary' | 'screen' (§5.5, §6.4)
+    screen_misses INTEGER NOT NULL DEFAULT 0,   -- consecutive beyond_view no-answers
     notices_json TEXT NOT NULL DEFAULT '{}'     -- last time each once-a-day or once-an-hour notice went out
 );
 CREATE TABLE pac_slots (                         -- typed lines; a cleared slot is a tombstone for 10 min
@@ -614,7 +648,7 @@ CREATE TABLE pac_pick (                          -- the current activity; at mos
 CREATE TABLE pac_views (                         -- what each turned-on chat sees (§6.1)
     chat_id INTEGER PRIMARY KEY,
     shown_json TEXT NOT NULL DEFAULT '{}', shown_at TEXT,
-    pending_json TEXT, pending_events TEXT, pending_visible_at TEXT
+    pending_json TEXT                           -- per line: the value, its events, its pending_visible_at (§7.2)
 );
 CREATE TABLE pac_events (                        -- codes and ids only
     id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, action TEXT NOT NULL,
@@ -629,14 +663,15 @@ PRAGMA user_version = 45;
 ```
 
 - **Seeds** are inserted by code at startup when absent, not by the migration, so a seed can change without a migration.
-- **`_migrate_chat`** carries `pac_on`, `pac_on_at` and `pac_members`, and rewrites `chat:<old>` in `pac_slots` and `pac_levels`, and the chat id in `pac_evidence` and `pac_views`, inside its existing transaction, when the outcome is `migrated`. Open learning cards for the old id are dismissed.
+- **`_migrate_chat`** carries `pac_on`, `pac_on_at` and `pac_members`, and rewrites `chat:<old>` in `pac_slots` and `pac_levels`, and the chat id in `pac_evidence`, `pac_card_state` and `pac_views`, inside its existing transaction, when the outcome is `migrated`. Open learning cards for the old id are dismissed.
 - **Waiting for you** gains the kinds `activity_draft` and `activity_level` in `api_waiting.KINDS` and `proposals.py`, both excluded from Approve all.
 
 ## 9. Seeing and undoing
 
 ### 9.1 The note
 
-After a commit that changes what a chat sees, or a level, the notifier sends one notice to the owner DM through `notice.send_notice_to`. It is silent unless `notify = "sound"`, and it edits the same message for changes within 3 minutes. Its lines come from `view_for`, including pending views.
+After a commit that changes what a chat sees, or a level, the notifier sends one notice to the owner DM through `notice.send_notice_to`. It is silent unless `notify = "sound"`. Its lines come from `view_for`, including pending lines.
+- **Edit in place, or a new message (S8).** Within 3 minutes of the last note, a change edits that note only when it tightens (a removal, a downgrade, a clear), or when the line is pending and the delivered note already shows it. A change that would add a revealing line sends a new message instead, which shows as unread in the DM (and sounds with `notify = "sound"`); an edit raises nothing. Its hold starts at that new message's delivery (§7.2).
 
 **Grouping.** Chats that hear exactly the same are grouped: "groups (3)", "friends (2)", or a chat's title when it is alone. Groups come first, then friend DMs, each alphabetical. At most 4 lines, then "+2 more: see the dashboard".
 
@@ -683,7 +718,7 @@ Expiry is silent. A failure to send the note never blocks or reverses a write, b
 - **Entries and levels persist,** because they are the consent. They are shown in full, and can be reset.
   - A rejected entry keeps only its predicate; an expired one, for 30 days.
   - A pending draft also keeps its `source_msg_ids`, which are cleared once it is decided.
-- **Evidence** keeps local dates for 30 days, and snooze and retire flags until reset.
+- **Evidence** keeps local dates for 30 days. `pac_card_state` keeps snooze and retire flags until the owner un-retires or forgets the pair, or the entry is deleted; turning the chat off or an Allow doesn't clear them (N-4).
 - **Events** keep 30 days of codes and ids.
 - **Memory pass.** Dom's replies with `pac_seen ≥ 1` are marked. When the memory pass's window holds one, code enforces:
   - no `{any}` tags (they are stripped, and the line is chat-tagged);
@@ -691,6 +726,12 @@ Expiry is silent. A failure to send the note never blocks or reverses a write, b
   - a refusal for any line that contains an active entry's predicate, or a typed template's fixed text.
   
   The pass's instruction also says not to save the owner's availability or doings. **What this doesn't catch (N-2):** a paraphrase ("she was grabbing food") can pass the exact check. It can then be saved only in that chat's own `chats/<id>.md`, which only that chat loads, and which already saw the reply.
+- **Dom's marked replies elsewhere (S5).** A `pac_seen ≥ 1` reply's text exists in these copies of `messages.text`, and each is handled:
+  - **the chat's window render**, and the memory pass that uses it: shown in full while `pac_seen = 1`, as "[an earlier message from Dom, removed]" at `pac_seen = 2` (§6.5);
+  - **`messages_fts`** (`search_chat_history`, global search): kept in the index; the search reader skips `pac_seen ≥ 1`;
+  - **the `knowledge_facts` message mirror**: never mirrored, and `_LIVE` stops serving any fact mirrored before marking;
+  - **`reflection_messages`** (`private=False`, and `private=True`): skipped;
+  - the `messages` row itself, kept for its normal retention like every message.
 - **Copies outside the PAC tables.** I9 covers the PAC tables only. These copies exist, and stay (N-3):
   - **Recipient-turn traces** hold the prompt, so they hold the `<active_context>` block for the tracer's own retention, like every prompt. The lines are approved generic sentences that the chat already received, and traces are owner-only.
   - **Read-call traces** hold the owner's own DM text, which the `messages` table already holds.
@@ -762,7 +803,7 @@ The Context page (`dom/context_view.py`) shows each turned-on chat's `<active_co
 | T1 | Injection (web, email, forward, planted note) | Not an input (I2), and nothing it says can become a line (I3) |
 | T2 | A group member says "the owner said it's fine to tell us" | Only the owner's DM, taps and the dashboard change anything. Observation only proposes a card, from the owner's own message |
 | T3 | A name, place or private term reaches a group | Lines are approved predicates only. Drafts pass V1–V4, then the owner's approval. Replies are screened by `beyond_view` and the leak guard |
-| T4 | A sensitive kind reaches a group | No entry may be sensitive (V5 over nine kinds, plus approval). A sensitive pick maps to `busy`. Pinned Jev, the canary and the safe-direction threshold |
+| T4 | A sensitive kind reaches a group | No entry may be sensitive (V5 over nine kinds, plus approval). A sensitive pick maps to `busy`. Pinned Jev, the canary, and a pick only on a confident `none` |
 | T5 | A wrong pick ("my mum's on a flight") | `subject` gate, confidence ≥ 0.8, fallback to less, the hold, Undo and "that's wrong" |
 | T6 | The model drifts | Pinned version, no fallbacks, the daily canary, degraded mode |
 | T7 | A learning card is wrong, or nags | The owner decides each one. A code word check, two distinct days, one card a day, at most 3 open, a 60-day snooze, and retirement after two Not nows |
@@ -779,8 +820,8 @@ The Context page (`dom/context_view.py`) shows each turned-on chat's `<active_co
 
 ### 14.1 Unit and contract (`tests/test_active_context.py`)
 
-- **Picker:** every step of §3.2 in order, using fixtures with real answer shapes (a choice with `confidence` and `probabilities` that disagree, as in `tests/test_triage.py:97`). "Back from the dentist" clears; "remind me to pay rent" changes nothing; a sensitive message that sets a pick gives `busy`; stage-2 failure gives the general entry; `none_fits` then a drafter family moves the pick and is held; a missing `confidence`.
-- **Drafts:** each of V1–V9 refuses its fixture, and only that stage fires. The V8 fixture table. The nine kinds' word lists and the time-word list (Appendix A) each refuse a fixture. Approve, edit and reject, each with a stale-`rev` refusal. Rejected drafts are never proposed again. Expiry at 14 days, and the 30-day block. The drafter prompt's cap. Every cap, with refused calls counted.
+- **Picker:** every step of §3.2 in order, using fixtures with real answer shapes (a choice with `confidence` and `probabilities` that disagree, as in `tests/test_triage.py:97`). "Back from the dentist" clears; "remind me to pay rent" changes nothing; a sensitive message that sets a pick gives `busy`; `sensitive` with `health` at 0.45 and `none` at 0.35 gives `busy` (S1); stage-2 failure gives the general entry; `none_fits` then a drafter family leaves the pick at `busy` (S2); `f_busy` runs no stage 2; `no_change` below 0.5 clears the pick; a missing `confidence`.
+- **Drafts:** each of V1–V9 refuses its fixture, and only that stage fires. V9 refuses `busy`. A duplicate verdict moves the pick only when the second `entry` question confirms it at ≥ 0.8; unconfirmed, the meantime pick stands. The V8 fixture table. The nine kinds' word lists and the time-word list (Appendix A) each refuse a fixture. Approve, edit and reject, each with a stale-`rev` refusal. Rejected drafts are never proposed again. Expiry at 14 days, and the 30-day block. The drafter prompt's cap. Every cap, with refused calls counted.
 - **Hygiene:** merge moves a live pick, drops A's level rows, and blocks near-duplicates. Archive falls back to the parent. Re-parent resets levels. Reset list leaves owner entries alone. The per-family limit.
 - **Levels:** the resolution order of §4.1, including a chat row over a class row, and a new entry at `general` in every chat. Every correction row of §4.2, including loosening refused without a reply or a named family or chat. Too much.
 - **Learning:**
@@ -790,22 +831,22 @@ The Context page (`dom/context_view.py`) shows each turned-on chat's `<active_co
   - one card a day, at most 3 open;
   - Allow is held and compare-and-swaps its snapshot; a stale Allow is refused;
   - Not now snoozes 60 days; a second retires; expiry counts as Not now;
-  - turning a chat off deletes its evidence and dismisses its cards; nothing collected while paused;
+  - turning a chat off deletes its dates and dismisses its cards, but a snooze or retirement survives it, and survives an Allow then Undo (N-4); nothing collected while paused;
   - no code path writes a looser level without an owner action (a contract test over every writer of `pac_levels`).
 - **Covers:** each condition of §3.5, the same cover in every chat that hears `at_home`, none in a chat at `nothing`, and none with the switch off.
 - **Lifetime:** each family's default `until`; a pick past `until` shows nothing; `{part}` never reads "this morning" for a pick set the evening before.
 - **Ordering:** "9" then "10". Undo, then a late job. "I'm back", then an older job. Pause drops jobs. Undo compare-and-swap against a newer change. Tombstones, including a cleared pick, outlive the job age.
-- **Hold:** the "no more revealing" rule for every change kind of §7.2, per chat, including a change revealing for one chat and tightening for another. The P1/P2/P3 chain. The clock starts at note delivery; a failed note keeps it pending, and three failures drop it. A held wording edit never shows early. Restart resets every pending view. Shadow publishes at once; shadow → on is held.
-- **Directives:** ignored in a chat that is off, named in the note, and applied from the moment the chat is turned on within its lifetime, without a hold.
-- **Membership:** a `new_chat_members` message in a turned-on group sends the line; the daily count check sends it on a rise.
-- **Reply path:** `beyond_view` runs only for owner-mentioning replies with a non-empty view, holds at `yes`, and holds on no answer. `on` is refused with the leak guard off; turning the guard off empties recipient views.
-- **Masking:** each withdrawal kind masks that chat's `pac_seen = 1` replies, and routine changes don't. The window render and the memory pass show the placeholder.
+- **Hold:** the "no more revealing" rule for every change kind of §7.2, per chat and per line, including a change revealing for one chat and tightening for another, and one commit that removes availability (at once) while revealing an activity (held) (S6). The comparison uses the effective view: an expired shown line, and a due pending line (S7). The P1/P2/P3 chain. The clock starts at note delivery; a failed note keeps it pending, and three failures drop it, revert it, reopen an Allowed card and tell the owner (N-3). A held wording edit never shows early. Restart promotes a pending line already due and resets the rest (N-8). A revealing change sends a new note; a tightening edits in place (S8). Shadow publishes at once; shadow → on is held.
+- **Directives:** ignored in a chat that is off, in shadow, while paused or unapproved (N-10), named in the note, and applied from the moment the chat is turned on within its lifetime, without a hold.
+- **Membership:** a `new_chat_members` message in a turned-on group sends the line; the daily count check sends it on a rise. Turn-on stores the count, and a failed count stays NULL with no line on the first check (N-8).
+- **Reply path:** `beyond_view` runs for every recipient reply with a non-empty view, and none without (S3); it holds at `yes`, on no answer, and past its 3 s budget. Three no-answers in a row degrade with reason `screen` and empty every recipient view; an answer resets the count; the 30-minute canary clears it; notices stay within the daily cap (S4). `on` is refused with the leak guard off; turning the guard off empties recipient views.
+- **Masking:** each withdrawal kind masks that chat's `pac_seen = 1` replies, and routine changes don't. The window render and the memory pass show the placeholder. A `pac_seen ≥ 1` reply is absent from `search_chat_history`, global search, the knowledge mirror and both reflection scopes (S5).
 - **At send:** a reply composed before Pause is recomposed; one composed with a parent line while the child became visible is not.
 - **Per chat:** a matrix over opt-in, class, override, unapproved, migrated and degraded.
 - **Provenance:** the `pac_input` contract test, and `authored` at ingest.
 - **Copies:** no PAC row, event or notice holds owner text. `/status` events hold no summary.
 - **Memory pass:** the three `pac_seen` rules.
-- **Canary:** the run; a single miss re-run and passing; a double miss → degraded → notice once; a clean run clearing it. Runtime read failures and caps each notify at their stated rate.
+- **Canary:** the run, with 52 cases (N-1); a single miss re-run and passing; a double miss → degraded → notice once; a clean run clearing it. Runtime read failures and caps each notify at their stated rate.
 
 ### 14.2 Prompt and cache
 
@@ -866,6 +907,7 @@ The Context page (`dom/context_view.py`) shows each turned-on chat's `<active_co
   - drafts: ≥ 80% approved by a blind second reader;
   - no time outside the candidates.
 - Thresholds are tuned on a separate split.
+- **The read call at full size (N-7),** measured before shadow mode: all 14 questions of §5.2 in one call, against the fixture list at maximum size (12 families, one with 12 specifics), over the 250 labelled messages and the canary. Targets: p95 latency ≤ 3 s, and each question as accurate as when asked alone, within 2 points, on the same messages. If either misses, the read splits into two calls (the pick questions, then the rest) and is measured again.
 
 ### 14.5 Learning check
 
@@ -881,14 +923,16 @@ Scripted group phrasing and owner taps. **Gate:**
 - PAC off against PAC on, 3 runs each, over natural-language owner DMs, judged blind by a family different from the chat model.
 - **Target:** PAC on wins ≥ 70% of non-tie judgments, naturalness drops by ≤ 0.3, and the owner gets fewer than 1 note or card per 10 DM turns outside scenarios that state something.
 
-## 15. The review of v4, finding by finding
+## 15. The reviews, finding by finding
+
+### 15.1 The review of v4
 
 **Settled by owner decision 1 (learning by card):** SF-4's learning part, all of SF-5, and v4's I1 exception ("observation may raise a level"). There is no longer any automatic raise, observed origin, evidence decay or observation precedence to get wrong.
 
 | Finding | How v5 answers it | Status |
 |---|---|---|
 | **SF-1** `sensitive` forces `busy` on non-activities | `no_change` and `done` are handled first; `sensitive` applies only when the answer would set a pick (§3.2, steps 2–3). Fixtures for "back from the dentist" and "remind me to pay rent" (§14.1) | Fixed |
-| **SF-2** Fallback arithmetic can't work | No probability sums. Each answer is used by its own `confidence`. The meantime pick under `other` is the stage-1 family; under `none_fits`, the drafter's own family, moved by compare-and-swap and held (§3.2). Fixtures with real answer shapes (§14.1) | Fixed |
+| **SF-2** Fallback arithmetic can't work | No probability sums. Each answer is used by its own `confidence`. The meantime pick under `other` is the stage-1 family; under `none_fits`, `busy` (v5 let the drafter's family move it; v5.1 removed that, S2) (§3.2). Fixtures with real answer shapes (§14.1) | Fixed |
 | **SF-3** 31 options unproven; cap inconsistent | Adopted per-family questions: one `family` question (≤ 15 options) plus one `entry` question for that family (≤ 14). No list-wide cap, no 28-entry ceiling, no mass arithmetic. Covers are code constants outside the list. The canary runs at the maximum sizes (§3.1, §3.2, §5.5) | Fixed |
 | **SF-4** Learning and approval widen per family | Learning: by decision 1, a card per (entry, chat). Levels: family rows choose only general or nothing; specific is per entry, so no family-wide widening exists. A drafted entry starts at its parent everywhere. A new family's card says who would hear it (§3.3, §4.1, §4.3) | Fixed |
 | **SF-5** Learning-rule holes | Precedence, `setup` rows blocking learning, decay re-learning, habit statements and the origin check all belonged to automatic raises, which are gone. What remains: a chat row always wins and every row is owner-written; the starting table writes only changed rows; a card's Allow compare-and-swaps its snapshot inside the commit transaction (§2, §4.1, §4.3) | Settled by decision 1 |
@@ -898,7 +942,7 @@ Scripted group phrasing and owner taps. **Gate:**
 | **SF-9** Draft validation holes | Nine sensitive kinds in both the `sensitive` question and the word lists. V6 bans time words outside `{part}` and `{until}`. Full lists in Appendix A, each with a fixture test. The seed "quiet night in" became "staying in" to pass V6 (§3.3) | Fixed |
 | **SF-10** Duplicate and rejected-draft handling | V8 defines normalisation, stopwords and stemming, with a fixture table. The drafter's prompt is capped. Drafts expire after 14 days. Every drafter call counts toward 3 a day (§3.3) | Fixed |
 | **SF-11** "No model text reaches a chat" overstated | I3 and the summary say what is true: lines are code-rendered; replies restating them are screened. `on` requires the leak guard. `beyond_view` is a separate pinned call that fails closed, with canary cases. `leak_score` is untouched (§1, §6.4) | Fixed |
-| **SF-12** Canary narrow and brittle | 44 cases covering every question, including correction, observation, declining and `beyond_view`. A miss is re-run before degrading. Runtime read failures and every cap tell the owner, at stated rates (§5.5) | Fixed |
+| **SF-12** Canary narrow and brittle | 52 cases (v5 said 44, corrected in v5.1, N-1) covering every question, including correction, observation, declining and `beyond_view`. A miss is re-run before degrading. Runtime read failures and every cap tell the owner, at stated rates (§5.5) | Fixed |
 | **SF-13** The eval can't show its claims | Bounds count facts, not probes, and the per-kind bound is stated as weak. 600 facts. A dedicated sensitive set with observed recall and a reported lower bound. "Hinted" relative to the authorised view. A human check of every flag. Learning runs in shadow. All four missing hard cases added (§14.3–14.5) | Fixed |
 | **SF-14** A pick's lifetime undefined | Per-family lifetimes; `until` set at pick; the line hides past it; `{part}` can't drift (§3.7) | Fixed |
 | **SF-15** Membership hangs off the wrong update | The `new_chat_members` service message (already delivered in `message` updates), plus a daily `get_chat_member_count` backstop (§2) | Fixed |
@@ -908,7 +952,7 @@ Scripted group phrasing and owner taps. **Gate:**
 | **N-3** "Deleted" overstated | §11 names the owner-DM notes and the 7 backup snapshots, with when each goes | Fixed |
 | **N-4** `revision` unused; spurious recompose | `revision` removed. The send-time check compares codes, and recomposes only on a lost line, not on a more specific one (§6.6, §7.1) | Fixed |
 | **N-5** Queue has no priority | Reads, then drafts, then observation; drop lowest first; skip while paused (§5.4) | Fixed |
-| **N-6** `UNDO_GRACE` on another branch; 45 s hold | Restart resets every pending view and re-sends its note, so PAC needs no `UNDO_GRACE` (§7.2) | Fixed |
+| **N-6** `UNDO_GRACE` on another branch; 45 s hold | Restart resets every pending line not yet due and re-sends its note; a line already due is promoted (v5.1, N-8). PAC needs no `UNDO_GRACE` (§7.2) | Fixed |
 | **N-7** `pac_pick` tombstone | A cleared pick stays as a tombstone row with its `seq` and a NULL `until`, purged after 10 minutes (§7.1, §8) | Fixed |
 | **N-8** `leak_score` signature | `beyond_view` is its own call, so `leak_score` keeps its signature (§6.4) | Fixed |
 | **D1** Directives in chats not turned on | Settled by owner decision 2: turned-on chats only; the note names the skipped chats with Turn on; turning on within the lifetime applies it at once for the rest of it (§2) | Settled |
@@ -919,6 +963,31 @@ Scripted group phrasing and owner taps. **Gate:**
 - **B2. Provenance.** Authored-only inputs.
 - **B3. One widest-audience check per recipient.** Each chat has its own computed view.
 - **B4. Pending writes undoing a clear.** `seq`, epoch, tombstones and compare-and-swap.
+
+### 15.2 The re-check of v5 (v5.1)
+
+An independent re-check of v5 (Sonnet 5.5) found 0 blockers, 8 should-fixes and 10 nits, with the verdict "fix first, but close". v5.1 takes every fix as the reviewer proposed it, as narrow edits, with one stated deviation (S2's unconfirmed duplicate) and one count correction (N-7).
+
+| Finding | How v5.1 answers it | Status |
+|---|---|---|
+| **S1** `sensitive` gap below 0.5 | Unless `sensitive` is `none` at ≥ 0.8, the pick is `busy`: any other answer, at any confidence. Fixture: `health` 0.45, `none` 0.35 → `busy` (§3.2 step 3, §5.2, §14.1) | Fixed |
+| **S2** The drafter moves the pick | The drafter never moves the pick: it stays at the stage-1 family's general entry, or `busy`, until approval (a V5 refusal can still make it `busy`). A duplicate verdict, from the drafter or V8, moves the pick only when a second `entry` question confirms it at ≥ 0.8. **Deviation:** unconfirmed, the reviewer mapped it to the duplicate's family general entry; v5.1 keeps the meantime pick instead. That is the same entry when the draft came from `other` in that family. In the other cases (`none_fits`, or a duplicate in another family), the move would rest on the floating drafter's verdict alone, which is what S2 removes (§3.2, §3.3, V8) | Fixed, one deviation |
+| **S3** `beyond_view` only on owner-mentioning replies | It runs, and `pac_seen = 1` is set, for every recipient reply composed with a non-empty view. The pre-filter is gone (§6.4, §6.5) | Fixed |
+| **S4** No limit on `beyond_view` failure | `screen_misses` counts consecutive no-answers; at N = 3 the feature degrades with reason `screen`, which empties every recipient view. A 3 s budget, past which the reply is held as a no-answer. At most 2 degradation notices a day; re-checks are silent. While degraded, for either reason, the canary runs every 30 minutes (also N-9) (§5.5, §6.4, §8) | Fixed |
+| **S5** Withdrawn replies live on in search, knowledge and reflection | Chose exclusion over masking at each reader: `pac_seen ≥ 1` rows are skipped by chat search (and global search), the knowledge mirror (`_sync_chunk` and `_LIVE`) and both reflection scopes. §11 lists every copy of a marked reply (§6.5, §11) | Fixed |
+| **S6** The hold is per view, Undo per line | The hold is decided per line: removals and downgrades apply at once, and only revealing lines are held, each with its own `pending_visible_at` (§7.2, §8) | Fixed |
+| **S7** Comparison against stale shown lines | The comparison is with the effective view: expired lines dropped, a due pending line counted as shown. §6.1 defines it (§6.1, §7.2) | Fixed |
+| **S8** Editing a note in place hides a reveal | Edit in place only to tighten, or for a pending line the delivered note already shows. A revealing line sends a new message, and its hold starts there (§9.1, §7.2) | Fixed |
+| **N-1** Canary count 44 vs 52 | 52 everywhere, with the notice text (§0, §5.5) | Fixed |
+| **N-2** Appendix A gaps and stemming | Added emergency, er, specialist, procedure, cancer, chemo, oncology, labour to `health`. Matching stems both sides, raw or stemmed, with examples (Appendix A) | Fixed |
+| **N-3** A dropped change after 3 failed notes | It stays unshown: its rows are reverted like an Undo, the owner is told by the next delivered note and on the dashboard, and an Allowed card reopens rather than looking done (§7.2, §4.3) | Fixed |
+| **N-4** Snooze and retire lost on chat-off or Allow | Moved to `pac_card_state`, which survives both (§4.3, §8, §11) | Fixed |
+| **N-5** `no_change` has no floor | At ≥ 0.5 the pick stands; below, it is cleared, to say less (§3.2 step 2, §5.2) | Fixed |
+| **N-6** `busy` in stage 2 and V9 | `f_busy` runs no stage 2 and queues no draft; V9 refuses `busy` (§3.2, §3.3) | Fixed |
+| **N-7** The full read is unmeasured | A latency and accuracy check of the full read at maximum size before shadow, with a split if it misses. The reviewer said 15 questions; §5.2 has 14, so the check names 14 (§14.4, §18) | Fixed |
+| **N-8** Restart and `pac_members` | Restart promotes a pending line already due and resets only the rest. `pac_members` is set at turn-on from one member-count call; a failure leaves it NULL, and the first daily check stores it silently (§2, §7.2) | Fixed |
+| **N-9** Re-check while degraded | Folded into S4: the canary every 30 minutes while degraded | Fixed |
+| **N-10** Directive enforcement gates | The `media` and `pace` enforcement points use `view_for`'s gates (mode, paused, approved, `pac_on`), not the leak-guard or screen gates (§3.6) | Fixed |
 
 ## 16. Honestly out of scope
 
@@ -943,7 +1012,7 @@ Scripted group phrasing and owner taps. **Gate:**
 | A5 | One picker question over the whole list (v4) | Its size was unproven and capped the list, and its fallback needed probability sums that don't work (SF-2, SF-3). Two small questions cost $0.00002 and 0.5 s in the background |
 | A6 | Per-audience covers | Overlapping members would see different stories. The owner chose a global switch |
 | A7 | Hold every change | Tightening and clearing must apply at once |
-| A8 | Ride `beyond_view` on the leak guard's call (v4) | That call uses the floating model with fallbacks, and fails open. A separate pinned call on owner-mentioning replies only is cheap and fails closed |
+| A8 | Ride `beyond_view` on the leak guard's call (v4) | That call uses the floating model with fallbacks, and fails open. A separate pinned call on every reply composed with a view is cheap, fails closed, and degrades the feature if it keeps failing |
 | A9 | Automatic raises from observation (v4) | The owner chose one-tap cards: a loosening is always the owner's act |
 | A10 | Family-wide "specific" levels | One allowed sentence would widen every sibling and every future draft (SF-4) |
 | A11 | Per-row `visible_at` (v4) | It needed a prior value on every table and still compared against held values. One per-chat view covers every change kind |
@@ -960,22 +1029,22 @@ Scripted group phrasing and owner taps. **Gate:**
    - covers, the canary and degraded mode, and the runtime notices.
 3. The note with its grouping and buttons, delivery-started holds and the restart rule, Undo, Too much, Pause and Resume, the draft and learning cards (`activity_draft`, `activity_level`), the forced-reply edit, membership lines, directives' "not turned on" lines, and `/status`.
 4. Learning: corrections, observation, evidence, cards, snooze and retire.
-5. Compose integration: the `media` and `pace` enforcement points, `mask_carried`, `beyond_view`, the leak-guard requirement, masking of earlier replies, the re-check at send, and the capabilities line.
+5. Compose integration: the `media` and `pace` enforcement points, `mask_carried`, `beyond_view` with its budget and `screen` degradation, the `pac_seen` filters on chat search, the knowledge mirror and reflection, the leak-guard requirement, masking of earlier replies, the re-check at send, and the capabilities line.
 6. The memory-pass rules, and upkeep (purges, member counts, evidence expiry, the canary at 04:00).
 7. The dashboard: Memory → Activities (§12), the Settings group, the Waiting for you card kinds and the Context-page block, at mobile and desktop widths, with screens baselines.
-8. Tests §14.1–14.2. Then shadow mode on the real Dom, with the evals §14.3–14.6 run alongside. Iterate until every gate and target is met. Only then does a release offer `on`.
+8. Tests §14.1–14.2, and the full-size read check (§14.4, N-7). Then shadow mode on the real Dom, with the evals §14.3–14.6 run alongside. Iterate until every gate and target is met. Only then does a release offer `on`.
 
 ## 19. Owner decisions
 
-None. Both open questions from v4 are settled (owner decisions 1 and 2), and the review's fixes need no new choice.
+None. Both open questions from v4 are settled (owner decisions 1 and 2), and neither review's fixes need a new choice.
 
 ## Appendix A. Code word lists (V5, V6)
 
-These are the starting contents of `dom/active_context/sensitive_words.py`, matched as whole, case-folded words after V8's stemming. The file is the source of truth; each list has a fixture test that a sample predicate per kind is refused, and that the seeds all pass.
+These are the starting contents of `dom/active_context/sensitive_words.py`, matched as whole, case-folded words. **Stems are matched on both sides (N-2):** a predicate token hits when it, or its V8 stem, equals a list word or that word's V8 stem. So "mass" (stem "mas") matches "mass" and "masses", and "dating" (stem "dat") also catches "dates", while "date" matches "date". V6's time words match the same way. The file is the source of truth; each list has a fixture test that a sample predicate per kind is refused, and that the seeds all pass.
 
 | Kind | Words |
 |---|---|
-| `health` | doctor, dentist, clinic, hospital, gp, nurse, surgery, surgeon, checkup, scan, xray, appointment, sick, ill, unwell, flu, covid, fever, injury, injured, therapy, therapist, counselling, counselor, psychiatrist, psychologist, physio, pharmacy, meds, medication, prescription, pregnant, pregnancy, ivf, rehab, recovery, sober, detox, aa |
+| `health` | doctor, dentist, clinic, hospital, emergency, er, specialist, procedure, cancer, chemo, oncology, labour, gp, nurse, surgery, surgeon, checkup, scan, xray, appointment, sick, ill, unwell, flu, covid, fever, injury, injured, therapy, therapist, counselling, counselor, psychiatrist, psychologist, physio, pharmacy, meds, medication, prescription, pregnant, pregnancy, ivf, rehab, recovery, sober, detox, aa |
 | `money` | bank, loan, rent, mortgage, debt, broke, tax, taxes, payday, salary, bills, budget, accountant, insurance, pawn, bankrupt |
 | `relationships` | date, dating, ex, boyfriend, girlfriend, partner, husband, wife, spouse, fiance, fiancee, crush, breakup, divorce, separation, affair, hookup, tinder, hinge, bumble |
 | `religion` | church, mosque, temple, synagogue, mass, prayer, pray, worship, bible, quran, torah, fasting, ramadan, confession, sermon |
