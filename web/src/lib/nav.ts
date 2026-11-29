@@ -5,6 +5,7 @@ import FileText from "@lucide/svelte/icons/file-text";
 import FolderOpen from "@lucide/svelte/icons/folder-open";
 import Gauge from "@lucide/svelte/icons/gauge";
 import Globe from "@lucide/svelte/icons/globe";
+import History from "@lucide/svelte/icons/history";
 import House from "@lucide/svelte/icons/house";
 import Images from "@lucide/svelte/icons/images";
 import KeyRound from "@lucide/svelte/icons/key-round";
@@ -13,14 +14,17 @@ import MessageCircle from "@lucide/svelte/icons/message-circle";
 import MessagesSquare from "@lucide/svelte/icons/messages-square";
 import Monitor from "@lucide/svelte/icons/monitor";
 import PiggyBank from "@lucide/svelte/icons/piggy-bank";
+import Radio from "@lucide/svelte/icons/radio";
 import NotebookText from "@lucide/svelte/icons/notebook-text";
 import Puzzle from "@lucide/svelte/icons/puzzle";
 import ScrollText from "@lucide/svelte/icons/scroll-text";
 import Settings from "@lucide/svelte/icons/settings";
 import Sparkles from "@lucide/svelte/icons/sparkles";
+import { shell } from "$lib/shell.svelte";
 
-/** A page inside a destination. */
-export type Tab = { id: string; label: string; href: string; icon: Component; blurb: string };
+/** A page inside a destination. `shown` hides it from the tab strips and the menu while it says no; its address
+ * still works. */
+export type Tab = { id: string; label: string; href: string; icon: Component; blurb: string; shown?: () => boolean };
 
 export type Destination = {
   id: string;
@@ -48,6 +52,9 @@ export const destinations: Destination[] = [
     tabs: [
       { id: "notes", label: "Notes", href: "/app/memory", icon: NotebookText, blurb: "What Dom remembers, his soul file and memory imports." },
       { id: "world", label: "World", href: "/app/memory/world", icon: Globe, blurb: "Dom's own life: where he lives and works, his routine and the places he goes." },
+      { id: "activities", label: "Activities", href: "/app/memory/activities", icon: Radio, blurb: "What chats you've turned on hear about you: your approved activities, what each chat hears now, and what Dom has noticed." },
+      // Shown while activity sharing isn't off or the record holds a status (PAC §12.1).
+      { id: "carried", label: "Carried history", href: "/app/memory/carried", icon: History, blurb: "Every status your chats heard: which chat heard which sentence, from when until when, and how it ended. Only you see this.", shown: () => shell.carried },
     ],
   },
   {
@@ -95,6 +102,11 @@ export function searchHref(text: string, meaning: boolean): string {
 
 // A design reference, reachable only by its address: not in the navigation.
 export const gallery = { label: "Component library", href: "/app/gallery", icon: Layers };
+
+/** The tabs a destination shows now (a tab with `shown` only while it says yes). */
+export function visibleTabs(destination: Destination): Tab[] {
+  return (destination.tabs ?? []).filter((tab) => tab.shown?.() ?? true);
+}
 
 /** The destination and tab a path belongs to; unknown paths fall back to Home. */
 export function locate(path: string): { destination: Destination; tab?: Tab } {

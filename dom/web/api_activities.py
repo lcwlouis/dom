@@ -50,6 +50,10 @@ EVENT_WORDS = {
     "entry_delete": "an activity was deleted", "withdraw": "you withdrew what chats heard", "clear": "a line was cleared",
     "canary": "the checks ran", "degraded": "sharing was reduced", "dropped": "a job was dropped",
     "note_dropped": "a change couldn't reach you", "history_delete": "history was deleted",
+    "setup": "a level was set at turn-on", "mode": "the sharing mode changed", "clear_slot": "a line was cleared",
+    "undo_pick": "an activity was undone", "undo_slot": "a line was undone", "undo_level": "a level was undone",
+    "pause_pick": "the activity was cleared by Pause", "pause_slot": "a line was cleared by Pause",
+    "draft_skipped": "a draft was skipped (limits)", "chat_off": "a chat was turned off",
 }
 
 
@@ -275,7 +279,7 @@ def _page(conn: sqlite3.Connection, ac, now: datetime) -> dict:
                                      "title": chat["title"] if chat else str(body["chat_id"]),
                                      "predicate": body.get("predicate"), "now_hears": general.get("predicate")})
     events = []
-    for row in conn.execute("SELECT * FROM pac_events WHERE at >= ? ORDER BY id DESC LIMIT 100",
+    for row in conn.execute("SELECT * FROM pac_events WHERE at >= ? ORDER BY at DESC, id DESC LIMIT 100",
                             (db.iso(now - timedelta(days=30)),)):
         words = EVENT_WORDS.get(row["action"], row["action"].replace("_", " "))
         if row["action"] == "draft_refused" and row["stage"] in REASONS:
@@ -299,6 +303,7 @@ def _page(conn: sqlite3.Connection, ac, now: datetime) -> dict:
                    "shadow": shadow},
         "limits": {"families": MAX_FAMILIES, "specifics": MAX_SPECIFICS},
         "has_history": conn.execute("SELECT 1 FROM pac_history LIMIT 1").fetchone() is not None,
+        "tz": str(tz),
     }
 
 

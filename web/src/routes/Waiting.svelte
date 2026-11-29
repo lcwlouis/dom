@@ -8,6 +8,7 @@
   import Network from "@lucide/svelte/icons/network";
   import NotebookPen from "@lucide/svelte/icons/notebook-pen";
   import Puzzle from "@lucide/svelte/icons/puzzle";
+  import Radio from "@lucide/svelte/icons/radio";
   import Send from "@lucide/svelte/icons/send";
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import WandSparkles from "@lucide/svelte/icons/wand-sparkles";
@@ -51,6 +52,8 @@
     lan_address: "LAN address",
     cross_chat: "Message to another chat",
     chat_approval: "Chat approval",
+    activity_draft: "New activity",
+    activity_level: "Let a chat hear more",
   };
   const ICONS: Record<string, Component> = {
     soul_edit: Sparkles,
@@ -60,8 +63,13 @@
     memory_edit: NotebookPen,
     lan_address: Network,
     cross_chat: Send,
+    activity_draft: Radio,
+    activity_level: Lightbulb,
   };
   const MEMORY_KINDS = new Set(["memory_edit", "memory_fact"]);
+  // What other chats may know (PAC): each is a sentence chats would hear, so each gets its own answer and Approve all
+  // never takes one; the proposal decide route sends each through its own commit path.
+  const ACTIVITY_KINDS = new Set(["activity_draft", "activity_level"]);
 
   /** Which Google service a pending approval belongs to, for its subtitle. */
   function googleService(action: string): string {
@@ -107,7 +115,8 @@
   const imports = $derived((page.data?.cards ?? []).filter((card): card is Imported => card.type === "import"));
   const approvable = $derived(new Set(page.data?.approve_all_kinds ?? []));
   const memory = $derived(groupByNote(proposals.filter((card) => MEMORY_KINDS.has(card.kind)), (card) => approvable.has(card.kind)));
-  const others = $derived(proposals.filter((card) => !MEMORY_KINDS.has(card.kind)));
+  const activity = $derived(proposals.filter((card) => ACTIVITY_KINDS.has(card.kind)));
+  const others = $derived(proposals.filter((card) => !MEMORY_KINDS.has(card.kind) && !ACTIVITY_KINDS.has(card.kind)));
   const everyApprovable = $derived(proposals.filter((card) => approvable.has(card.kind)));
   // With every approvable item in one note's group, that group's own Approve all is the only one: the section's would
   // do the same thing from a second place.
@@ -181,7 +190,7 @@
 {#snippet proposal(card: Proposal)}
   <li id={`waiting-proposal-${card.id}`} tabindex="-1" class={linked === card.id ? LINKED : "rounded-xl outline-none"}>
     <ReviewItem kind={KINDS[card.kind] ?? card.label} title={card.title} icon={ICONS[card.kind] ?? NotebookPen} id={card.id} problem={pending[card.id]}>
-      {#if card.label !== KINDS[card.kind]}<p class="text-meta text-muted-foreground">{card.label}</p>{/if}
+      {#if card.label !== KINDS[card.kind] && !ACTIVITY_KINDS.has(card.kind)}<p class="text-meta text-muted-foreground">{card.label}</p>{/if}
       {#if card.kind === "soul_edit" || card.kind === "memory_edit"}
         {#if card.diff?.length}<ScrollRegion label={`Changes in #${card.id}`}><DiffLines lines={card.diff} language="markdown" /></ScrollRegion>{/if}
       {:else if card.kind === "skill"}
@@ -203,12 +212,28 @@
         <p class="text-muted-foreground">
           {card.leak_score == null ? "Leak check unavailable" : `Leak score ${card.leak_score}/3`} · Expires in 2 h
         </p>
+      {:else if card.kind === "activity_draft"}
+        <p class="break-words font-medium">{card.text}.</p>
+        <p class="text-muted-foreground">
+          {card.new_family
+            ? "A new kind of activity: the chats you've turned on would hear it as soon as you approve it."
+            : `Under "${(card.family ?? "").replace(/_/g, " ")}". No chat hears it until you allow it per chat; meanwhile they hear the general sentence.`}
+        </p>
+      {:else if card.kind === "activity_level"}
+        <p class="text-muted-foreground">You told them yourself on 2 different days. Nothing loosens until you tap Allow; Not now keeps it away for 60 days.</p>
       {:else}
         <p class="break-words">{card.text}</p>
       {/if}
       {#snippet actions()}
         {#if card.kind === "plugin"}
           <Button href={card.review} variant="secondary">Review code</Button>
+        {:else if card.kind === "activity_draft"}
+          <Button disabled={page.busy} onclick={() => decide(card.id, true)}>Approve</Button>
+          <Button variant="outline" href="/app/memory/activities#activities-waiting">Edit wording</Button>
+          <Button variant="destructive" disabled={page.busy} onclick={() => decide(card.id, false)}>Reject</Button>
+        {:else if card.kind === "activity_level"}
+          <Button disabled={page.busy} onclick={() => decide(card.id, true)}>Allow</Button>
+          <Button variant="outline" disabled={page.busy} onclick={() => decide(card.id, false)}>Not now</Button>
         {:else}
           {@render decideBar(card.id)}
         {/if}
@@ -363,6 +388,24 @@
               {/each}
             </ul>
           {/if}
+        </section>
+      {/if}
+
+      {#if activity.length}
+        <section aria-labelledby="waiting-activity" class="mb-8">
+          {#snippet activityInfo()}
+            <InfoGlyph label="About activity sharing cards">
+              Each is a sentence the chats you've turned on would hear, so each gets its own answer and Approve all never
+              includes one. Allowing more is held behind its note in your DM, so you can still Undo it.
+            </InfoGlyph>
+          {/snippet}
+          {#snippet activityLink()}
+            <a href="/app/memory/activities" class="text-meta text-signal-strong underline underline-offset-2 hover:decoration-2">Activities</a>
+          {/snippet}
+          {@render heading("waiting-activity", "What other chats may know", activity.length, activity.length === 1 ? "to decide" : "to decide", activityInfo, activityLink)}
+          <ul class="grid gap-4" aria-labelledby="waiting-activity">
+            {#each activity as card (card.id)}{@render proposal(card)}{/each}
+          </ul>
         </section>
       {/if}
 

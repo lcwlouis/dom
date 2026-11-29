@@ -339,7 +339,7 @@
 <PageHeader kicker="Destination" title="Memory" subtitle={destination.blurb} />
 
 {#snippet actions()}
-  <PageTabs {destination} {tab} class="mr-auto" />
+  <PageTabs {destination} {tab} class="mr-auto max-w-full min-w-0" />
   <div class="flex flex-wrap items-center gap-2">
   <a href="/api/memory/export" download class={buttonVariants({ variant: "outline", size: "sm" })}>
     <Download aria-hidden="true" /> Export memory

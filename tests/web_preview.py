@@ -26,6 +26,7 @@ import uvicorn
 sys.path.insert(0, str(Path(__file__).parent))
 
 from dom import capabilities, traits  # noqa: E402
+from dom.active_context import control, db, learning  # noqa: E402
 from dom.config import load_config  # noqa: E402
 from dom.briefs import write_brief  # noqa: E402
 from dom.actions import SendFile  # noqa: E402
@@ -137,6 +138,9 @@ base_url = "http://sparebox:8000/v1"
 
 [openers]
 enabled = true
+
+[active_context]
+mode = "on"
 """
 
 
@@ -724,6 +728,160 @@ async def seed_talk(app: handlers.App) -> None:
     await writer.write(trace)
 
 
+PAC_ENV = {"mode": "on", "owner_id": OWNER, "covers": False}
+
+
+async def seed_activities(app: handlers.App) -> None:
+    """What other chats may know (PAC): two chats turned on, a live pick with a pending Allow behind its note, a typed
+    line and directives, a draft and a learning card waiting, and a few days of Carried history, through the real
+    commit path (dom.active_context). Every predicate is a seed or a made-up one; no owner text is stored."""
+    store = app.store
+    # The leak guard needs a Jev the preview doesn't have: `on` is what this preview shows (§10).
+    app.active_context.leak_guard_on = lambda: True
+    seq = iter(range(1, 1000))
+
+    def tx(fn, *args, **kwargs):
+        with store._tx() as conn:
+            return fn(conn, *args, **kwargs)
+
+    def deliver(at):
+        refs = [(c, p, item["token"]) for c, p, item in tx(db.unsent_pending)]
+        return tx(db.deliver, refs, at, 30)
+
+    def recompute(at, end=None):
+        def apply(conn):
+            db.purge(conn, at)
+            db.recompute(conn, db.Ctx(at, end=end) if end else db.Ctx(at), mode="on", owner_id=OWNER)
+        tx(apply)
+
+    def entry(predicate):
+        return store._conn.execute("SELECT id FROM pac_entries WHERE predicate = ?", (predicate,)).fetchone()[0]
+
+    def pick(predicate, at):
+        def apply(conn):
+            chosen = db.entry(conn, entry(predicate))
+            until = db.pick_until(conn, chosen["family"], at, None)
+            event = db.write_pick(conn, at, entry_id=chosen["id"], cover=None, until=until, source_ids=sources,
+                                  seq=next(seq), action="pick")
+            db.recompute(conn, db.Ctx(at, event_id=event), mode="on", owner_id=OWNER)
+        tx(apply)
+        deliver(at + timedelta(seconds=5))
+        recompute(at + timedelta(minutes=1))
+
+    msg_id = iter(range(900, 1000))
+
+    async def reply(chat_id, text, at):
+        heard = tx(lambda c: db.heard_ids_for(db.effective(db.view_row(c, chat_id), at)))
+        await store.record_new_message(StoredMessage(
+            chat_id=str(chat_id), role="assistant", text=text, msg_id=next(msg_id), is_bot=True, created_at=at.isoformat(),
+            visibility_scope=store.visibility_for(chat_id), pac_heard=tuple(heard),
+        ))
+
+    today = NOW.replace(hour=0, minute=0)
+    friday, saturday = today - timedelta(days=2), today - timedelta(days=1)
+    sources = [row[0] for row in store._conn.execute(
+        "SELECT id FROM messages WHERE chat_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1", (str(OWNER),))]
+    turned_on = NOW - timedelta(days=4)
+    tx(db.ensure_seeds, turned_on - timedelta(hours=1))
+    tx(control.chat_on, CREW, 6, "dashboard", turned_on, PAC_ENV)
+    # Alex's starting table: work never comes up there.
+    tx(control.chat_on, ALEX, None, "dashboard", turned_on + timedelta(minutes=2), PAC_ENV, {"f:working": "nothing"})
+    deliver(turned_on + timedelta(minutes=2))
+    tx(db.set_level, f"e:{entry('is out to eat')}", f"chat:{ALEX}", "specific", "dashboard", turned_on + timedelta(minutes=5))
+
+    # Friday: dinner out, which simply ran out. The leak screen stalled for a while that evening (a live gate).
+    tx(db.event, "degraded", friday.replace(hour=19, minute=40), stage="screen")
+    tx(db.event, "canary", friday.replace(hour=20, minute=10), stage="pass")
+    pick("is out to eat", friday.replace(hour=19))
+    await reply(CREW, "They're out tonight, I'll pass it on later.", friday.replace(hour=19, minute=20))
+    await reply(CREW, "Saving you a seat for next time.", friday.replace(hour=19, minute=45))
+    await reply(ALEX, "Enjoy dinner, no rush.", friday.replace(hour=19, minute=30))
+    recompute(saturday.replace(hour=2), end="expired")
+
+    # Saturday: the gym. Too much from the note for the crew; later the whole status was withdrawn from here.
+    pick("is at the gym", saturday.replace(hour=14))
+    await reply(CREW, "Out and about, back later.", saturday.replace(hour=14, minute=10))
+    await reply(ALEX, "Sounds like a busy one.", saturday.replace(hour=14, minute=15))
+    tx(control.too_much, [CREW], "note", saturday.replace(hour=14, minute=30), PAC_ENV)
+    recompute(saturday.replace(hour=17), end="expired")
+    ended = [row[0] for row in store._conn.execute(
+        "SELECT id FROM pac_heard WHERE chat_id = ? AND (ended IS NULL OR ended != 'withdrawn') AND until_at IS NOT NULL", (ALEX,))]
+    tx(control.withdraw, ended[-1:], "dashboard", saturday.replace(hour=18), PAC_ENV)
+
+    # Tonight: working late, replaced by drinks; Alex was just allowed to hear "out for drinks" (still in its hold).
+    pick("is working late", today.replace(hour=18))
+    pick("is out for drinks", today.replace(hour=20, minute=5))
+    await reply(CREW, "Out tonight, they'll catch up tomorrow.", today.replace(hour=20, minute=12))
+
+    def slot(conn, at, name, target, value, until):
+        event = db.write_slot(conn, at, name, target, value, until, seq=next(seq), action=name.partition(":")[0])
+        db.recompute(conn, db.Ctx(at, event_id=event), mode="on", owner_id=OWNER)
+
+    tx(slot, today.replace(hour=20, minute=6), "availability", "everywhere",
+       {"state": "slow", "t": db.iso(today.replace(hour=22))}, today.replace(hour=22))
+    deliver(today.replace(hour=20, minute=6, second=3))
+    tx(slot, today.replace(hour=20, minute=7), "directive:media", f"chat:{CREW}", {"value": "off"}, today.replace(hour=23))
+    tx(slot, today.replace(hour=20, minute=7), "directive:tone", "chat:-4005", {"value": "low_key"}, today.replace(hour=23))
+    recompute(today.replace(hour=20, minute=8))
+    tx(control.set_level, f"e:{entry('is out for drinks')}", f"chat:{ALEX}", "specific", "dashboard",
+       NOW - timedelta(seconds=10), PAC_ENV)
+    deliver(NOW - timedelta(seconds=8))
+
+    # The list: how often each was used, an archived seed, a rejected draft, and a refused one in the History.
+    for predicate, uses, at in (("is out to eat", 6, friday.replace(hour=19)), ("is at the gym", 3, saturday.replace(hour=14)),
+                                ("is working late", 4, today.replace(hour=18)), ("is out for drinks", 2, today.replace(hour=20, minute=5)),
+                                ("is in meetings", 9, today - timedelta(days=5))):
+        store._conn.execute("UPDATE pac_entries SET uses = ?, last_used_at = ? WHERE id = ?", (uses, db.iso(at), entry(predicate)))
+    store._conn.execute("UPDATE pac_entries SET status = 'archived', decided_at = ? WHERE id = ?",
+                        (db.iso(today - timedelta(days=6)), entry("is on the road")))
+    out = store._conn.execute("SELECT id FROM pac_entries WHERE family = 'out' AND level = 'general'").fetchone()[0]
+    store._conn.execute(
+        "INSERT INTO pac_entries (family, level, parent_id, predicate, slot, status, origin, created_at, decided_at) "
+        "VALUES ('out', 'specific', ?, 'is at a book fair', 'part', 'rejected', 'drafted', ?, ?)",
+        (out, db.iso(today - timedelta(days=9)), db.iso(today - timedelta(days=8))),
+    )
+    tx(db.event, "draft_refused", saturday.replace(hour=11), stage="V3")
+
+    # Waiting: a draft under "out", and a learning card for the crew (two days of telling them about dinner).
+    drafted = NOW - timedelta(minutes=40)
+    concert = store._conn.execute(
+        "INSERT INTO pac_entries (family, level, parent_id, predicate, slot, status, origin, created_at) "
+        "VALUES ('out', 'specific', ?, 'is at a concert', 'part', 'pending', 'drafted', ?)", (out, db.iso(drafted)),
+    ).lastrowid
+    tx(db.event, "draft", drafted, stage="specific", entry_id=concert)
+    proposal = await store.create_proposal(
+        "activity_draft", 'New activity: "The owner is at a concert" (under "out")',
+        {"entry_id": concert, "rev": 0, "family": "out", "predicate": "is at a concert", "new_family": False},
+        f"pac:{concert}", drafted.isoformat())
+    store._conn.execute("UPDATE pac_entries SET proposal_id = ? WHERE id = ?", (proposal, concert))
+    eat = entry("is out to eat")
+    store._conn.execute("INSERT INTO pac_evidence (entry_id, chat_id, days) VALUES (?, ?, ?)",
+                        (eat, CREW, json.dumps(["2026-11-19", "2026-11-21"])))
+    snapshot = tx(learning._snapshot, eat, CREW)
+    card = await store.create_proposal(
+        "activity_level", 'Let Weekend crew hear "is out to eat"?',
+        {"entry_id": eat, "chat_id": CREW, "snapshot": snapshot, "predicate": "is out to eat"},
+        f"pac:{eat}:{CREW}", (NOW - timedelta(hours=2)).isoformat())
+    store._conn.execute("UPDATE pac_evidence SET proposal_id = ? WHERE entry_id = ? AND chat_id = ?", (card, eat, CREW))
+    # What Dom has noticed besides: one day so far, one snoozed, one retired.
+    store._conn.execute("INSERT INTO pac_evidence (entry_id, chat_id, days) VALUES (?, ?, ?)",
+                        (entry("is in meetings"), CREW, json.dumps(["2026-11-20"])))
+    store._conn.execute("INSERT INTO pac_card_state (entry_id, chat_id, snoozed_until, not_nows) VALUES (?, ?, ?, 1)",
+                        (entry("is running errands"), CREW, db.iso(today + timedelta(days=49))))
+    store._conn.execute("INSERT INTO pac_card_state (entry_id, chat_id, not_nows, retired) VALUES (?, ?, 2, 1)",
+                        (entry("is taking a nap"), CREW))
+
+    # Health: this morning's canary run and today's use of the caps.
+    def health(conn):
+        at = today.replace(hour=4)
+        db.event(conn, "canary", at, stage="pass")
+        st = db.state(conn)
+        st["notices"]["canary"] = {"at": db.iso(at), "missed": [], "reached": 24, "reason": "daily"}
+        st["notices"]["counts"] = {"day": today.date().isoformat(), "read": 14, "observe": 3, "draft": 1}
+        db.set_notices(conn, st["notices"])
+    tx(health)
+
+
 async def main(port: int) -> None:
     os.environ[TOKEN_ENV] = TOKEN
     with tempfile.TemporaryDirectory() as tmp:
@@ -733,6 +891,7 @@ async def main(port: int) -> None:
         await seed(app)
         await seed_system(app)
         await seed_talk(app)
+        await seed_activities(app)
         web_api.running_version = lambda: "v0.0.0 · preview"  # a fixed version, so the screens never change with each commit
         capabilities.VERSION = "v0.0.0"  # the capability sheet carries it, and so do its size and fingerprint on the Context page
         server = uvicorn.Server(uvicorn.Config(
