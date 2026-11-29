@@ -14,7 +14,17 @@ export type HomeData =
       /** `activity` for the owner's DM alone, to read beside `dm_presence`. */
       dm_activity: Activity;
       provider_budget: string | null;
-      vibe: { mode: "auto" | "locked" | "none"; title: string; description: string; reason: string; since: string };
+      vibe: {
+        mode: "auto" | "locked" | "none";
+        title: string;
+        description: string;
+        reason: string;
+        since: string;
+        /** The last picks, newest first: the day, the preset, the mood it was picked for ("" for a switch) and who picked it. */
+        history: { day: string; title: string; mood: string; source: string }[];
+        /** Set when the owner's Classic preset lists no moods, so the daily pick can't use it. */
+        notice: string;
+      };
       waiting: { count: number; items: { label: string; detail: string }[]; href: string };
       today: {
         turns: number;

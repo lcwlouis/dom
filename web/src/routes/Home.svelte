@@ -128,6 +128,25 @@
             {home.vibe.description}
           </blockquote>
         {/if}
+        {#if home.vibe.history.length > 1}
+          <div class="mt-5">
+            <p class="font-mono text-[0.7rem] tracking-[0.12em] text-muted-foreground uppercase">Recent picks</p>
+            <ol class="mt-2 flex flex-wrap gap-1.5" aria-label="Dom's recent vibe picks, newest first">
+              {#each home.vibe.history as pick, index (index)}
+                <li
+                  class="rounded-md border bg-raised px-2 py-1 text-meta leading-tight"
+                  title={`${pick.day}: ${pick.title}${pick.mood ? `, feeling ${pick.mood}` : pick.source === "switch" ? ", switched mid-day" : ""}`}
+                >
+                  <span class="block font-mono text-[0.65rem] text-muted-foreground">{pick.day}</span>
+                  <span class="block max-w-[8.5rem] truncate">{pick.title}</span>
+                </li>
+              {/each}
+            </ol>
+          </div>
+        {/if}
+        {#if home.vibe.notice}
+          <p class="mt-4 text-sm text-muted-foreground">{home.vibe.notice}</p>
+        {/if}
         <div class="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">
           <p class="font-mono text-[0.7rem] tracking-[0.12em] text-muted-foreground uppercase">
             {#if home.vibe.mode === "locked"}Fixed by you{:else if home.vibe.mode === "auto" && home.vibe.title}Picked by Dom{home.vibe.since ? ` · ${home.vibe.since}` : ""}{:else}Dom picks his own{/if}

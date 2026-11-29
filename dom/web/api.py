@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
+from dom import traits
 from dom.models import media_label
 from dom.web.shared import _chats, _proposals, presence_line
 
@@ -108,6 +109,15 @@ async def home(app: App) -> dict:
             "description": vibe.preset.description if vibe.preset else "",
             "reason": vibe.reason,
             "since": _when(vibe.since.astimezone(tz), now) if vibe.since else "",
+            "history": [
+                {"day": f"{at:%a} {at.day}", "title": pick["title"], "mood": pick["mood"], "source": pick["source"]}
+                for pick in await traits.pick_history(app.home, app.store, now)
+                if (at := pick["since"].astimezone(tz))
+            ],
+            "notice": (
+                "Your Classic preset lists no moods, so Dom only picks it when nothing else suits. "
+                "Add a moods line to it (see docs/presets.md) to bring it back into his daily pick."
+            ) if vibe.mode == "auto" and traits.classic_without_moods(app.home) else "",
         },
         "waiting": _waiting(
             await _proposals(app),
