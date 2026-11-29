@@ -59,10 +59,17 @@ and writing happens only on calendars Dom made.
   Google card says "Reconnect to let Dom keep his own calendars", the "Dom's own calendars" switch stays locked, and the
   tool offers only reading until you press **Connect again** and Google grants it. Add `calendar.app.created` to the
   consent screen first (below).
-- **On the dashboard.** Settings → Services → Google lists Dom's calendars with their colour and the number of upcoming
-  events (read from Google when the page opens, so the card itself never waits on Google). The trash button next to one
+- **On the dashboard.** Settings → Services → Google lists Dom's calendars with a colour and the number of upcoming
+  events (read from Google when the page opens, so the card itself never waits on Google). The name is Google's current one,
+  read from the calendar itself (`calendars/{id}`) at most once a day, and only for display: Dom's book keeps the name he
+  made the calendar with, because booking and the calendar tools find a calendar by it, so a rename in Google changes
+  what the dashboard shows and nothing else. The colour is a fixed one picked by the calendar's id, not Google's: the
+  `calendarList` read answered 401 even with a fresh token (cause unconfirmed; Google lists `calendar.app.created` for it,
+  and a missing scope is usually a 403), and asking again only cost a token refresh on every page load, so Dom no longer
+  depends on that call. A 401 that a fresh token does not cure is reported as "Google refused the request even with a fresh
+  token", and logged once per path per hour. The trash button next to one
   deletes it from your Google account after a confirmation, and cancels its nudges. It works with the write switch off
-  (it is your own action) but needs a live connection with the scope. Colour appears when Google lets Dom read it.
+  (it is your own action) but needs a live connection with the scope.
 - **Disconnecting** revokes the token but keeps the list of calendars, so connecting the same account again picks them
   up (nothing shows while disconnected). The calendars themselves stay in your Google account until you remove them here.
 - **If Google loses the answer** to "make a calendar" (a timeout), Dom does not try again, and tells you it may or may
