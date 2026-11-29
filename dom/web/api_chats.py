@@ -302,6 +302,7 @@ async def _message_turns(app, chat_id: int, rows) -> dict[int, dict]:
             "input_tokens": _tokens(calls, "input_tokens"), "cached_tokens": _tokens(calls, "cached_tokens"),
             "output_tokens": _tokens(calls, "output_tokens"),
             "cost_usd": round(turn["cost_usd"], 6) if turn["cost_usd"] is not None else None,
+            "cost_estimated": bool(turn["cost_estimated"]),
             "duration_ms": turn["duration_ms"], "first_bubble_ms": turn["first_bubble_ms"], "lane": lane,
         }
     return found

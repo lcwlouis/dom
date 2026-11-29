@@ -2596,11 +2596,11 @@ class Dispatcher:
         except Exception:
             log.exception("could not attach media to the prompt in chat %s", chat_id)
             attachments, media_notes = [], {}
+        rendered = app.store.render_chat_window(chat_id, window, self.presence.tz, media_notes)
         messages = build_messages(
-            app.home, scope, chat_id, participants,
-            app.store.format_chat_window_xml(chat_id, window, self.presence.tz, media_notes), note,
+            app.home, scope, chat_id, participants, rendered.xml, note,
             sliders=sliders, preset=preset, memory_text=snap.memory_text, notes_blocks=snap.notes_blocks,
-            capabilities=sheet,
+            capabilities=sheet, window_cuts=rendered.cuts,
         )
         if attachments:
             messages[-1]["attachments"] = attachments

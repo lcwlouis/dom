@@ -30,6 +30,18 @@ async def test_home_api_before_the_owner_claims_dom(make_app, browser):
     assert response.json() == {"setup": True}
 
 
+async def test_home_api_flags_an_estimate_in_todays_spend(make_app, browser):
+    app = make_app()
+    now = app.dispatch.now()
+    await app.store.record_usage((now - timedelta(days=1)).isoformat(), "chat", "unpriced-model", "example.org", GROUP, 2, 3, 0.3, 0, True)
+    await app.store.record_usage(now.isoformat(), "chat", "example-model", "example.org", GROUP, 2, 3, 0.25, 0)
+    async with browser(app) as client:
+        assert (await client.get("/api/home")).json()["today"]["spend_estimated"] is False  # yesterday's estimate is not today's
+        await app.store.record_usage(now.isoformat(), "memory", "unpriced-model", "example.org", GROUP, 2, 3, 0.3, 0, True)
+        today = (await client.get("/api/home")).json()["today"]
+    assert today["spend_estimated"] is True and today["spend"] == pytest.approx(0.55)
+
+
 async def test_home_api_reads_presence_vibe_waiting_today_and_recent_replies(make_app, browser):
     app = make_app()
     app.home.write_habits_line(time(23), time(7))
@@ -67,6 +79,7 @@ async def test_home_api_reads_presence_vibe_waiting_today_and_recent_replies(mak
     assert body["waiting"]["items"] == [{"label": "Soul edit, suggested in reflection", "detail": "Add a line about tea"}]
     today = body["today"]
     assert (today["turns"], today["replies"], today["spend"]) == (2, 1, 0.25)
+    assert today["spend_estimated"] is False
     assert today["cap"] == app.config.daily_spend_cap_usd
     assert len(today["hourly"]) == 24
     assert today["next_reminder"]["text"] == "Water the plants"

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { Breakdown, UsageData, UsagePart } from "$lib/api";
+  import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -46,12 +47,16 @@
       pick(date, part);
     }
   };
+  // A figure with its ≈ when part of it is a guess; plain text (for titles and labels) gets the sign without the tooltip.
+  const guess = (amount: number, estimated: boolean) => `${estimated ? "≈" : ""}${money(amount)}`;
   const count = (n: number) => n.toLocaleString("en-US");
   const stroke = (data: UsageData) => (data.tone === "signal" ? "stroke-coral" : data.tone === "amber" ? "stroke-amber" : "stroke-signal");
 </script>
 
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb} />
 <PageTabs {destination} {tab} />
+
+{#snippet figure(amount: number, estimated: boolean)}{#if estimated}<EstimateMark />{/if}{money(amount)}{/snippet}
 
 {#snippet breakdown(rows: Breakdown, heading: string, kinds: Record<string, string>)}
   {#if rows.length}
@@ -68,7 +73,7 @@
           <tr class="border-t">
             <th scope="row" class="py-2 pr-3 text-left font-normal break-all">{kinds[row.name] ?? row.name}</th>
             <td class="px-3 py-2 text-right font-mono">{row.calls}</td>
-            <td class="py-2 pl-3 text-right font-mono">{money(row.spend)}</td>
+            <td class="py-2 pl-3 text-right font-mono">{@render figure(row.spend, row.estimated)}</td>
           </tr>
         {/each}
       </tbody>
@@ -90,13 +95,13 @@
     <Card.Root>
       <Card.Header><Card.Title class="text-lg">Today</Card.Title></Card.Header>
       <Card.Content class="grid justify-items-center gap-1">
-        <svg viewBox="-110 -110 220 120" class="w-full max-w-60" role="img" aria-label={`${money(data.spent)} spent${data.cap ? ` of a ${money(data.cap)} daily cap` : ""}`}>
+        <svg viewBox="-110 -110 220 120" class="w-full max-w-60" role="img" aria-label={`${guess(data.spent, data.estimated)} spent${data.cap ? ` of a ${money(data.cap)} daily cap` : ""}`}>
           <path d="M-90 0 A90 90 0 0 1 90 0" class="stroke-line" fill="none" stroke-width="14" stroke-linecap="round" />
           {#if data.ratio}
             <path d="M-90 0 A90 90 0 0 1 90 0" pathLength="1" stroke-dasharray={`${data.ratio} 1`} class={stroke(data)} fill="none" stroke-width="14" stroke-linecap="round" />
           {/if}
         </svg>
-        <p class="-mt-10 font-mono text-3xl font-semibold">{money(data.spent)}</p>
+        <p class="-mt-10 font-mono text-3xl font-semibold">{@render figure(data.spent, data.estimated)}</p>
         <p class="text-sm text-muted-foreground">{data.cap ? `of ${money(data.cap)} daily cap` : "Daily cap disabled"}</p>
       </Card.Content>
     </Card.Root>
@@ -108,7 +113,7 @@
           <svg viewBox="0 0 300 72" preserveAspectRatio="none" class="h-40 w-full" role="group" aria-label={`30 days of spend by kind, ${data.fallbacks} fallback calls`}>
             {#each data.bars as day, index (day.date)}
               <g>
-                <title>{day.date} · {money(day.spent)}{day.fallbacks ? ` · ${day.fallbacks} fallback calls` : ""}</title>
+                <title>{day.date} · {guess(day.spent, day.estimated)}{day.fallbacks ? ` · ${day.fallbacks} fallback calls` : ""}</title>
                 <rect x={index * 10} y="68" width="7" height="2" class={index === data.bars.length - 1 ? "fill-signal" : "fill-line"} />
                 {#each day.parts as part (part.kind)}
                   {@const on = picked?.date === day.date && picked.part.kind === part.kind}
@@ -120,7 +125,7 @@
                     role="button"
                     tabindex="0"
                     aria-pressed={on}
-                    aria-label={`${day.date}, ${data.kinds[part.kind] ?? part.kind}: ${money(part.spend)}`}
+                    aria-label={`${day.date}, ${data.kinds[part.kind] ?? part.kind}: ${guess(part.spend, part.estimated)}`}
                     class={cn(fillOf(part.kind), "cursor-pointer outline-none focus-visible:stroke-foreground", on && "stroke-foreground")}
                     stroke-width={on ? 2 : undefined}
                     vector-effect="non-scaling-stroke"
@@ -150,7 +155,7 @@
               <Button variant="ghost" size="xs" onclick={() => (picked = null)}>Close</Button>
             </div>
             <p class="mt-1 font-mono text-xs text-muted-foreground">
-              {money(part.spend)} · {count(part.calls)} {part.calls === 1 ? "call" : "calls"} · {count(part.input_tokens)} in · {count(part.output_tokens)} out tokens
+              {@render figure(part.spend, part.estimated)} · {count(part.calls)} {part.calls === 1 ? "call" : "calls"} · {count(part.input_tokens)} in · {count(part.output_tokens)} out tokens
             </p>
             <div class="mt-2 overflow-x-auto">
               <table class="w-full min-w-[22rem]">
@@ -165,7 +170,7 @@
                   {#each part.models as row (row.model)}
                     <tr class="border-t">
                       <th scope="row" class="py-1.5 pr-3 text-left font-normal break-all">{row.model}</th>
-                      <td class="px-3 py-1.5 text-right font-mono">{money(row.spend)}</td>
+                      <td class="px-3 py-1.5 text-right font-mono">{@render figure(row.spend, row.estimated)}</td>
                       <td class="py-1.5 pl-3 text-right font-mono">{count(row.input_tokens)} / {count(row.output_tokens)}</td>
                     </tr>
                   {/each}
