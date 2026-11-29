@@ -222,11 +222,11 @@ async def test_hashes_hold_when_notes_and_memory_change_until_trim_and_hour(make
     await drain_dispatch(app.dispatch)
 
     # Mutate every note file + shared MEMORY.md between Turn 1 and Turn 2 (within 1 hour, no trim).
-    _write(app, "memory/MEMORY.md", "- world v2\n")
-    _write(app, "private/USER.md", "- user v2\n")
-    _write(app, "private/NOTES.md", "- notes v2\n")
-    _write(app, f"memory/chats/{OWNER}.md", "- chat v2\n")
-    _write(app, f"memory/people/{OWNER}.md", "- person v2\n")
+    _write(app, "memory/MEMORY.md", "- world v1\n- world v2\n")
+    _write(app, "private/USER.md", "- user v1\n- user v2\n")
+    _write(app, "private/NOTES.md", "- notes v1\n- notes v2\n")
+    _write(app, f"memory/chats/{OWNER}.md", "- chat v1\n- chat v2\n")
+    _write(app, f"memory/people/{OWNER}.md", "- person v1\n- person v2\n")
 
     app.dispatch.now.advance(minutes=5)
     await app.store.record_new_message(_msg(2, size=200))
@@ -268,7 +268,7 @@ async def test_hashes_hold_when_notes_and_memory_change_until_trim_and_hour(make
     assert "<notes_changed since=" in note
     for rel in ("memory/MEMORY.md", "private/USER.md", "private/NOTES.md", f"memory/chats/{OWNER}.md"):
         assert rel in note
-    assert "new: - notes v2" in note and "removed from the notes: - notes v1" in note
+    assert "new: - notes v2" in note and "notes v1" not in note
     assert "read_notes" not in note
 
     # Turn 3 (after window trim, still < 1 hour): per-chat notes swapped in, MEMORY.md still cached!
@@ -279,7 +279,7 @@ async def test_hashes_hold_when_notes_and_memory_change_until_trim_and_hour(make
     assert "- world v1" in reqs[2]["messages"][0]["content"]
     # MEMORY.md is still behind disk, so the turn note still lists its changed lines, and only those.
     note = reqs[2]["messages"][1]["content"].rsplit("</chat_window>", 1)[1]
-    assert "new: - world v2" in note and "removed from the notes: - world v1" in note
+    assert "new: - world v2" in note and "world v1" not in note
     assert "notes v" not in note
 
     # Turn 4 (> 1 hour later): MEMORY.md refreshes, nothing is stale anymore.
@@ -302,7 +302,7 @@ async def test_group_user_prefix_hash_holds_even_when_new_participant_joins_befo
     await drain_dispatch(app.dispatch)
 
     # New participant (333) joins with non-empty notes and chat notes change (within 1 hour, no trim).
-    _write(app, f"memory/chats/{GROUP}.md", "- group note v2\n")
+    _write(app, f"memory/chats/{GROUP}.md", "- group note v1\n- group note v2\n")
     app.dispatch.now.advance(minutes=3)
     await app.store.record_new_message(_msg(2, chat_id=GROUP, sender=333, text="joining in"))
     await app.dispatch.tick()
@@ -356,11 +356,11 @@ async def test_a_line_saved_mid_hour_reaches_the_next_turn_note_and_the_prefix_b
     await _turn(app, OWNER, OWNER, 1, minutes=0)
     assert "<notes_changed" not in _changed_note(app)
 
-    _write(app, f"memory/chats/{OWNER}.md", "- likes tea\n- got a puppy\n")
+    _write(app, f"memory/chats/{OWNER}.md", "- likes tea\n- plays chess\n- got a puppy\n")
     await _turn(app, OWNER, OWNER, 2)
     first, second = turn_requests(app)[:2]
     note = _changed_note(app)
-    assert "new: - got a puppy" in note and "removed from the notes: - plays chess" in note
+    assert "new: - got a puppy" in note and "plays chess" not in note
     assert "likes tea" not in note  # an unchanged line is not repeated
     assert first["messages"][0] == second["messages"][0]
     assert first["tools"] == second["tools"]
@@ -400,7 +400,7 @@ async def test_a_group_turn_never_lists_a_private_or_other_chats_line(make_app):
     await app.dispatch.presence.wake(GROUP, parse_habits(""))
     await _turn(app, GROUP, FRIEND, 1, minutes=0)
 
-    _write(app, f"memory/chats/{GROUP}.md", "- group likes coffee\n")
+    _write(app, f"memory/chats/{GROUP}.md", "- group likes tea\n- group likes coffee\n")
     _write(app, f"memory/chats/{OWNER}.md", "- owner chat OTHER-CHAT-SECRET\n")
     _write(app, "memory/MEMORY.md", "- shared world\n- told in the owner chat OWNER-CHAT-TAGGED {chat " + str(OWNER) + "}\n")
     _write(app, "private/NOTES.md", "- PRIVATE-SECRET\n")
@@ -578,16 +578,19 @@ def test_a_newcomers_long_note_is_carried_in_the_block_without_reloading_the_not
     assert snap.changed["memory/people/333.md"].joined and "not in the notes above" in snap.changed_block(timezone.utc)
 
 
-def test_a_line_moved_to_another_note_is_not_reported_removed(make_app):
-    """Review #151 S4: the memory doctor or organizer moving a line doesn't make it look untrue."""
+def test_a_line_gone_from_a_note_reloads_it_and_is_never_quoted(make_app):
+    """Gate (Sol): a line deleted, moved or retagged to a narrower audience must leave the chat's prompt at its next
+    turn, never be held for the hour or quoted back in the block."""
     from dom.prompt import PromptCache
 
     app, cache = make_app(), PromptCache()
-    _write(app, "memory/MEMORY.md", "- shared\n")
+    _write(app, "memory/MEMORY.md", "- shared\n- the surprise party plan\n")
     _write(app, f"memory/chats/{GROUP}.md", "- sam's birthday is 3 May\n- group v1\n")
-    _cache_snapshot(app, cache)
-    _write(app, "memory/MEMORY.md", "- shared\n- sam's birthday is 3 May\n")
+    first = _cache_snapshot(app, cache)
+    assert "surprise party" in first.memory_text
+    _write(app, "memory/MEMORY.md", f"- shared\n- the surprise party plan {{chat {OWNER}}}\n")  # narrowed to the owner
     _write(app, f"memory/chats/{GROUP}.md", "- group v1\n")
     snap = _cache_snapshot(app, cache, minutes=1)
-    assert all(not change.removed for change in snap.changed.values())
-    assert "removed from the notes" not in snap.changed_block(timezone.utc)
+    assert "surprise party" not in snap.memory_text and "surprise party" not in snap.changed_block(timezone.utc)
+    assert not any("sam's birthday" in block for block in snap.notes_blocks)
+    assert "sam's birthday" not in snap.changed_block(timezone.utc) and not snap.changed

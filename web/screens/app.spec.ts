@@ -1053,7 +1053,7 @@ test.describe("interactions under the CSP", () => {
     await page.route("**/api/home", async (route) => {
       const response = await route.fetch();
       const data = await response.json();
-      if (!added) data.vibe.notice = "Your Classic preset lists no moods, so Dom only picks it when nothing else suits. One tap adds a moods line.";
+      if (!added) data.vibe.notice = "Your Classic preset lists no moods, so Dom picks it when nothing else suits and now and then at random. One tap adds a moods line.";
       await route.fulfill({ response, json: data });
     });
     await page.route("**/api/presets/classic-moods", async (route) => {

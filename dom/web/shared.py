@@ -20,6 +20,7 @@ from pydantic import AfterValidator, BeforeValidator, StringConstraints
 
 from dom import memory_import, notes, proposals, selfwork, skills, traits, turn_log
 from dom.agent import unfence
+from dom.style import scrub_dashes
 from dom.home import LOCAL, WORLD, MAX_SOUL, MAX_SOUL_EDIT, content_version, limit_for
 from dom.proposals import settled_outcome, soul_edit_problem, world_edit_problem
 from dom.skills import skill_diff
@@ -827,6 +828,7 @@ async def soul_chat(app: App, turns: list[tuple[str, str]]) -> tuple[str, dict |
         reply = data.get("reply") if isinstance(data, dict) else None
         if not isinstance(reply, str) or not reply.strip():
             raise ValueError("Dom didn't answer. Try again.")
+        reply = scrub_dashes(reply)  # Dom composed it, as he does a chat reply (P1)
         edit = data.get("edit")
         return raw, reply.strip(), None if edit is None else _well_formed(edit)  # a malformed edit is no edit
 

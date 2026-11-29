@@ -943,3 +943,42 @@ async def test_a_style_put_back_rewords_only_the_bubbles(env):
         )
         assert not actions.no_response and actions.bubbles[0].text == long_text.strip()
         assert (actions.private, actions.react, actions.sticker) == (True, "👍", "wave")
+
+
+async def test_no_style_put_back_after_a_failover(env):
+    """Gate (Fable): a put-back starts at the primary again, so after the primary stalled and a fallback answered it
+    would wait out the stall once more for a rewording only."""
+
+    class FailedOver:
+        def __init__(self, inner):
+            self.inner, self.last_fallback_at = inner, None
+
+        async def complete(self, prompt, tools):
+            self.last_fallback_at = object()  # the fallback answered this call
+            return await self.inner.complete(prompt, tools)
+
+    script = Script(reply(LONG), reply(json.dumps({"bubbles": [{"text": "short"}]})))
+    actions = await run_turn(
+        FailedOver(make_client(script)), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=turn_style(),
+    )
+    assert len(script.requests) == 1 and actions.bubbles[0].text != "short"
+
+
+async def test_a_spend_cap_on_the_style_rewording_sends_the_first_answer(env):
+    """Gate (Sol): the first answer is whole and paid for; a cap reached by the optional rewording doesn't lose it."""
+    from dom.llm import ChatBudgetExhausted
+    from dom.usage import ModelCallSkipped
+
+    long_text = json.loads(LONG)["bubbles"][0]["text"]
+    for stop in (ModelCallSkipped("capped"), ChatBudgetExhausted("chat budget")):
+        class Capped:
+            calls = 0
+
+            async def complete(self, prompt, tools):
+                Capped.calls += 1
+                if Capped.calls == 1:
+                    return {"role": "assistant", "content": LONG}
+                raise stop
+
+        actions = await run_turn(Capped(), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=turn_style())
+        assert Capped.calls == 2 and actions.bubbles[0].text == long_text.strip()

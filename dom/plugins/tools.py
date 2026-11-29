@@ -33,7 +33,7 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         proposal_id = await app.proposals.create("plugin", "", args, "draft_plugin")
     except (OSError, ValueError) as error:
         return f"error: {error}"
-    return json.dumps({"id": proposal_id})
+    return json.dumps({"id": await app.store.public_id("p", proposal_id)})
 
 
 DRAFT_PLUGIN_TOOL = Tool(

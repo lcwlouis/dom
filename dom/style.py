@@ -87,7 +87,7 @@ def scrub_dashes(text: str) -> str:
 
 # --- How a room texts -------------------------------------------------------------------------------------------
 
-# Singlish particles, as the Singapore pack glosses them (plan Appendix A). Counted as whole words.
+# Singlish particles counted in a room's messages, as whole words (the Singapore pack glosses lah, lor and mah).
 PARTICLES = ("lah", "lor", "leh", "meh", "hor", "sia", "mah")
 _PARTICLE = re.compile(r"\b(?:" + "|".join(PARTICLES) + r")\b", re.IGNORECASE)
 LAUGHS = {
