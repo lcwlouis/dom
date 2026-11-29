@@ -1953,7 +1953,7 @@ class Dispatcher:
                                     log.info("reply in chat %s dropped: its activity lines changed twice", chat_id)
                                     turn_log.outcome("Dropped: what this chat may know changed")
                                     return False, False
-                            actions = await self._screen_studio(chat_id, scope, actions, title)
+                            actions = await self._screen_studio(chat_id, scope, actions, title, attempt.pac_turn)
                             if scope != "owner_dm" and actions.elsewhere:
                                 if not title:
                                     title = (await app.store.get_chat_auth_status(chat_id))["title"]
@@ -2091,7 +2091,9 @@ class Dispatcher:
                 self._bot_replies = {k: t for k, t in self._bot_replies.items() if now - t < BOT_DEDUP_WINDOW}
                 self._bot_replies[(chat_id, newest.sender_user_id)] = now
 
-    async def _screen_studio(self, chat_id: int, scope: Scope, actions: Actions, title: str) -> Actions:
+    async def _screen_studio(
+        self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
+    ) -> Actions:
         if not (actions.voice or actions.video_note or actions.image):
             return actions
         update = {"voice": None, "video_note": None, "image": None, "image_place": None}
@@ -2144,7 +2146,7 @@ class Dispatcher:
                 return actions.model_copy(update=dict.fromkeys(update))
             # Like text, media for the owner's own DM skips the model check: the owner may see anything Dom knows.
             if scope != "owner_dm" and await self._hold_text_for_leak_check(
-                chat_id, "\n".join(texts), title, hold_if_unavailable=True,
+                chat_id, "\n".join(texts), title, hold_if_unavailable=True, pac_turn=pac_turn,
             ):
                 turn_log.step("Held back media: possible leak")
                 return actions.model_copy(update=dict.fromkeys(update))

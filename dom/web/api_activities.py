@@ -7,6 +7,7 @@ dom.active_context: a loosening is held behind its note like any revealing chang
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from datetime import datetime, timedelta
@@ -305,10 +306,13 @@ async def _view(app) -> dict:
     ac = app.active_context
     now = _now(app)
     page = await app.store.pac_read(_page, ac, now)
-    snapshot = _snapshot(app.config.home)
+    try:
+        revision = (await asyncio.to_thread(_snapshot, app.config.home)).revision
+    except HTTPException:
+        revision = None  # config.toml can't be read: the page shows, and a settings save says why it can't
     cfg = app.config.active_context
     page["settings"] = {
-        "revision": snapshot.revision, "mode": cfg.mode, "covers": cfg.covers, "hold_seconds": cfg.hold_seconds,
+        "revision": revision, "mode": cfg.mode, "covers": cfg.covers, "hold_seconds": cfg.hold_seconds,
         "notify": cfg.notify, "jev_model": cfg.jev_model, "leak_guard_on": ac.leak_guard_on(),
     }
     page["summary"] = await ac.notes.summary_lines(would=cfg.mode != "on")

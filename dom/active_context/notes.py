@@ -192,10 +192,11 @@ class Notes:
             keyboard.append(controls[:4])
         refs = await self.app.store.pac_read(db.unsent_pending) if mode == "on" else []
         await self._send("\n".join(body), keyboard, refs=[(chat, pos, item["token"]) for chat, pos, item in refs],
-                         revealing=revealing or bool(refs), events=events)
+                         revealing=revealing or bool(refs), events=events, note=True)
 
-    async def _send(self, text: str, keyboard, *, refs, revealing: bool = True, events=()) -> None:
-        """Send (or, to say less within 3 minutes, edit) the note; only after delivery do its holds start."""
+    async def _send(self, text: str, keyboard, *, refs, revealing: bool = True, events=(), note: bool = False) -> None:
+        """Send (or, to say less within 3 minutes, edit) the note; only after delivery do its holds start. A one-off
+        line (`note` False: a prompt, a membership line, a failure) is always its own message and never edited."""
         from dom.telegram.executor import edit_text, send_text
 
         owner = self.ac.owner_id
@@ -209,7 +210,7 @@ class Notes:
             message_id = None
             for attempt in range(SEND_TRIES):
                 try:
-                    if (not revealing and last and now - (db.parse(last.get("at")) or now) < EDIT_WINDOW):
+                    if (note and not revealing and last and now - (db.parse(last.get("at")) or now) < EDIT_WINDOW):
                         await edit_text(self.app.bot, owner, int(last["id"]), text, sleep=self.app.sleep, literal=True,
                                         reply_markup=markup)
                         message_id = int(last["id"])
@@ -236,6 +237,8 @@ class Notes:
             def record(conn: sqlite3.Connection) -> None:
                 if refs:
                     db.deliver(conn, refs, delivered, self.ac.cfg.hold_seconds)
+                if not note:
+                    return
                 st = db.state(conn)
                 notes = st["notices"].get("notes", {})
                 notes[str(message_id)] = {"chats": chats, "events": list(events), "at": db.iso(delivered)}

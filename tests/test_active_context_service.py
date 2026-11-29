@@ -902,3 +902,79 @@ async def test_a_less_reply_to_a_note_whose_line_ended_offers_withdraw(pac):
     await owner_says(app, "say less", msg_id=2, reply_to=note_id)
     assert any("That has ended. Withdraw what chats heard?" in n[2] for n in notes_sent(app))
     assert app.store._conn.execute("SELECT COUNT(*) FROM pac_heard WHERE ended = 'withdrawn'").fetchone()[0] == 0
+
+
+async def test_a_one_off_line_is_never_the_note_a_later_change_edits(pac):
+    app = pac()
+    await turn_on(app, GROUP)
+    await owner_says(app, "out")
+    clock(app).advance(seconds=40)
+    await app.active_context.notes.new_members(GROUP, "Trivia Night")  # a one-off line with its own Turn off button
+    line_id = app.bot._next_id
+    app.pac_jev.read["family"] = ans("done")
+    await owner_says(app, "back", msg_id=2)  # tightening: edits the last *note*, never the membership line
+    assert not any(call[0] == "edit" and call[2] == line_id for call in app.bot.calls)
+
+
+# ---- the dashboard API (§12, §12.1) ----------------------------------------------------------------------------------------
+
+JSON_POST = {"Origin": "https://dashboard.example.org", "Content-Type": "application/json"}
+
+
+async def test_the_activities_api_turns_a_chat_on_and_refuses_a_stale_level(pac, browser):
+    app = pac()
+    async with browser(app) as client:
+        response = await client.get("/api/memory/activities")
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert {c["title"] for c in page["chats"]} == {"Trivia Night", "Book Circle", "Sam"}
+        assert all(not c["on"] for c in page["chats"]) and page["settings"]["leak_guard_on"]
+        on = await client.post("/api/memory/activities/chats", headers=JSON_POST, json={"chat_id": GROUP, "on": True})
+        assert on.status_code == 200 and next(c for c in on.json()["chats"] if c["chat_id"] == GROUP)["on"]
+        first = await client.post("/api/memory/activities/levels", headers=JSON_POST,
+                                  json={"subject": "f:out", "audience": "groups", "level": "nothing", "event_id": None})
+        assert first.status_code == 200
+        stale = await client.post("/api/memory/activities/levels", headers=JSON_POST,
+                                  json={"subject": "f:out", "audience": "groups", "level": "general", "event_id": None})
+        assert stale.status_code == 409
+        bad = await client.post("/api/memory/activities/levels", headers=JSON_POST,
+                                json={"subject": "f:out", "audience": "groups", "level": "specific", "event_id": None})
+        assert bad.status_code == 422
+
+
+async def test_the_activities_api_refuses_on_without_the_leak_guard(pac, browser):
+    app = pac(mode="shadow")
+    app.config = app.config.model_copy(update={"leak_check": False})
+    async with browser(app) as client:
+        revision = (await client.get("/api/memory/activities")).json()["settings"]["revision"] or "0" * 64
+        refused = await client.post("/api/memory/activities/settings", headers=JSON_POST, json={
+            "revision": revision, "mode": "on", "covers": False, "hold_seconds": 30, "notify": "silent"})
+        assert refused.status_code == 409
+
+
+async def test_carried_withdraw_409_on_stale_200_on_replay_and_delete_keeps_masking(pac, browser):
+    app = pac()
+    turn = await screened_turn(app)
+    row = await app.store.record_new_message(StoredMessage(
+        chat_id=str(GROUP), role="assistant", is_bot=True, visibility_scope=f"chat:{GROUP}", text="he's out",
+        created_at=app.dispatch.now().isoformat(), pac_heard=turn.view.heard,
+    ))
+    clock(app).advance(hours=7)
+    await app.active_context.tick()
+    async with browser(app) as client:
+        carried = (await client.get("/api/memory/carried")).json()
+        status = carried["statuses"][0]
+        heard = status["heard"][0]
+        assert heard["replies"] == {"searchable": 1} and "he's out" not in json.dumps(carried)
+        stale = await client.post("/api/memory/carried/withdraw", headers=JSON_POST,
+                                  json={"heard_ids": [heard["id"]], "event_id": 999999})
+        assert stale.status_code == 409
+        done = await client.post("/api/memory/carried/withdraw", headers=JSON_POST,
+                                 json={"heard_ids": [heard["id"]], "event_id": heard["event_id"]})
+        assert done.status_code == 200
+        replay = await client.post("/api/memory/carried/withdraw", headers=JSON_POST,
+                                   json={"heard_ids": [heard["id"]], "event_id": heard["event_id"]})
+        assert replay.status_code == 200 and replay.json()["message"] == "Already withdrawn"
+        gone = await client.post("/api/memory/carried/delete", headers=JSON_POST, json={"all": True})
+        assert gone.json()["deleted"] == 1
+    assert app.store._conn.execute("SELECT pac_seen FROM messages WHERE id = ?", (row,)).fetchone()[0] == 2
