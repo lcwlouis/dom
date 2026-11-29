@@ -369,6 +369,17 @@ async def test_the_owner_dm_block_is_present_only_and_the_capability_line_is_sta
     assert block.startswith("<carried>") and "Trivia Night" in block
 
 
+async def test_the_capability_line_goes_within_a_tick_when_the_last_chat_is_unapproved(pac):
+    """Gate v0.9.1 r2: unapproving withdraws in the store, outside a PAC commit, so the cached owner-DM capability
+    line must follow at the next upkeep tick instead of waiting for an unrelated commit."""
+    app = pac()
+    await turn_on(app, GROUP)
+    assert app.active_context.capability_line() is not None
+    await app.store.set_chat_auth_status(GROUP, "left")
+    await app.active_context.tick()
+    assert app.active_context.capability_line() is None
+
+
 async def test_the_carried_history_tool_is_offered_only_with_a_row(pac):
     from dom.tools import enabled_tools
 

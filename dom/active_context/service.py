@@ -637,6 +637,9 @@ class ActiveContext:
         try:
             await self.app.store.pac_tx(promote)
             self._has_history = await self.app.store.pac_read(_has_history)
+            # A chat can leave the turned-on set outside a PAC commit (unapproved, left, blocked): the owner-DM
+            # capability line follows within a tick instead of waiting for the next commit (§6.3).
+            self._capability = await self._capability_now()
         except sqlite3.Error:
             log.exception("activity sharing: upkeep tick failed")
         st = await self.app.store.pac_read(db.state)

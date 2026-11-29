@@ -48,9 +48,10 @@ checked by the leak guard and a second pinned check before it goes out. If eithe
 it back, Jev is down or too slow), the reply is held, never sent unchecked. Media made after the reply is checked
 again just before it is sent, and dropped if what that chat may know changed meanwhile (a Pause, Undo or Too much).
 
-A message Dom drafts for another chat (a relay, or your own `/relay`) is never composed from a status and is never
-linked to one. Its leak score treats the lines withdrawn in the chat it goes to as private, as for a reply, so a
-relay restating a line you took back there gets an approval card instead of sending itself.
+A message to another chat (a relay Dom drafts, or your own `/relay`) is never composed from a status and is never
+linked to one. Its leak score treats the lines withdrawn in the chat it goes to as private, as for a reply: a relay
+Dom drafts that restates a line you took back there gets an approval card instead of sending itself, and your own
+`/relay` that does is refused, as any `/relay` the leak check doesn't clear.
 
 ## The Carried history
 
