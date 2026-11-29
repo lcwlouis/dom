@@ -205,6 +205,32 @@ async def test_a_failed_run_reaches_dom_once_shows_on_the_health_line_and_tries_
     assert len(await doctor_rows(app)) == 1
 
 
+async def test_a_run_failing_after_its_state_is_saved_still_reaches_dom_once(make_app, monkeypatch):
+    from test_owner_events import events
+
+    app = doctor_app(make_app)
+    put(app.home, "private/USER.md", "- - Walks the dog\n")
+
+    async def broken(*_):
+        raise RuntimeError("the store is locked")
+
+    monkeypatch.setattr(app.store, "settle_doctor_findings", broken)
+    for step in range(3):
+        app.dispatch.now.at = NOW + step * memory_doctor.RETRY_AFTER
+        await downtime(app)
+        await app.memory_doctor.tick()
+    failures = [row["text"] for row in await events(app) if "memory check" in row["text"]]
+    assert failures == ["The memory check failed: the store is locked; it will try again."]
+    assert (await app.memory_doctor.summary())["failed_at"] == (NOW + 2 * memory_doctor.RETRY_AFTER).isoformat()
+
+    monkeypatch.undo()
+    app.dispatch.now.at = NOW + 3 * memory_doctor.RETRY_AFTER
+    await downtime(app)
+    await app.memory_doctor.tick()
+    summary = await app.memory_doctor.summary()
+    assert summary["failed_at"] is None and summary["failure"] is None
+
+
 async def test_journals_former_files_and_world_are_never_read(make_app):
     app = doctor_app(make_app)
     for rel in ("private/JOURNAL.md", "memory/JOURNAL.md", "private/USER.former.md", "memory/WORLD.md"):

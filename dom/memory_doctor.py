@@ -743,8 +743,6 @@ class MemoryDoctor:
             state["notes"] = {rel: content_version(text) for rel, (text, _) in files.items() if rel not in unfinished}
         state["seen"] = seen
         state["last_run"] = self._now().isoformat()
-        state.pop("failed_at", None)  # the next failure is news again
-        state.pop("failure", None)
         state["status"] = status
         state["counts"] = {"notes": len(files), "lines": len(every), "checked": len(changed), "filed": len(filed),
                            "questions": asked, "decisions": self._decisions}
@@ -754,6 +752,12 @@ class MemoryDoctor:
         await app.store.forget_doctor_text((self._now() - TEXT_KEPT).astimezone(timezone.utc).isoformat())
         if filed:
             await self._report(filed)
+        # Cleared only once the whole run has gone through: a failure in the steps after the first save is still the
+        # same failure in a row, reaching Dom once.
+        if "failed_at" in state or "failure" in state:
+            state.pop("failed_at", None)  # the next failure is news again
+            state.pop("failure", None)
+            await self._save_state(state)
         log.info("memory doctor: %s notes (%s changed), %s fixes filed, %s questions queued, %s Jev decisions, %s",
                  len(files), len(changed), len(filed), asked, self._decisions, status)
         return state["counts"]
