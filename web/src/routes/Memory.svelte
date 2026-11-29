@@ -105,7 +105,9 @@
   onMount(load);
 
   function waiting(result: MemoryWaiting) {
-    if (index) index = { ...index, imports: result.imports, edits: result.edits, organizing: result.organizing };
+    if (!index) return;
+    const { imports, edits, organizing, organizing_full, organizing_stuck } = result;
+    index = { ...index, imports, edits, organizing, organizing_full, organizing_stuck };
   }
 
   // The open file's pane. On a phone the list hides once a file opens, so the pane is brought to the top of the view
@@ -367,13 +369,37 @@
       <h2 id="waiting-title" class="kicker">Waiting for you</h2>
       {#if results}<ApproveResults outcomes={results} ondismiss={() => ((results = null), (pending = {}))} />{/if}
       {#if memory.organizing}
-        <p role="status" class="flex items-start gap-2.5 rounded-xl border bg-surface px-4 py-3 text-sm">
+        {@const full = memory.organizing_full}
+        {@const held = full.reduce((sum, note) => sum + note.count, 0)}
+        <div class="flex flex-wrap items-start gap-x-2.5 gap-y-3 rounded-xl border bg-surface px-4 py-3 text-sm">
           <Hourglass class="mt-0.5 size-4 shrink-0 text-status-waiting" aria-hidden="true" />
-          <span>
-            {count(memory.organizing)} approved {memory.organizing === 1 ? "fact waits" : "facts wait"} to be organized into your notes.
-            <span class="text-muted-foreground">Dom does it while he's offline or asleep.</span>
-          </span>
-        </p>
+          <div role="status" class="grid min-w-0 flex-1 basis-64 gap-1.5">
+            <p>
+              {count(memory.organizing)} approved {memory.organizing === 1 ? "fact waits" : "facts wait"} to be organized into your notes.
+              <span class="text-muted-foreground">Dom does it while he's offline or asleep.</span>
+            </p>
+            {#if held}
+              <p>
+                {count(held)} {held === 1 ? "waits" : "wait"} for room:
+                {#each full as note, i (note.file)}<!--
+                  --><button type="button" class="font-mono text-[0.8125rem] break-all underline decoration-border underline-offset-4 hover:decoration-current" onclick={() => openFile(note.file)}>{note.file}</button><!--
+                  -->{i < full.length - 2 ? ", " : i === full.length - 2 ? " and " : ""}<!--
+                -->{/each}
+                {full.length === 1 ? "is" : "are"} full.
+                <span class="text-muted-foreground">Dom tries again once you make room there.</span>
+              </p>
+            {/if}
+            {#if memory.organizing_stuck}
+              <p>
+                {count(memory.organizing_stuck)} couldn't be placed after 3 tries.
+                <span class="text-muted-foreground">They stay queued until you try again.</span>
+              </p>
+            {/if}
+          </div>
+          {#if held || memory.organizing_stuck}
+            <Button variant="outline" size="sm" class="ml-auto" disabled={deciding} onclick={() => decide("/api/memory/organize-retry", {})}>Try again</Button>
+          {/if}
+        </div>
       {/if}
       {#if memory.imports.length || edits.length}
         <ul class="grid gap-4" aria-labelledby="waiting-title">

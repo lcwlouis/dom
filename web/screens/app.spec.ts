@@ -2807,7 +2807,7 @@ test.describe("interactions under the CSP", () => {
       const result = { facts: [{ text: "Has a dog called Pepper" }], duplicates: 1, rejected: 1, too_long: 0, ignored: 1, over_limit: 0 };
       const card = { id: 9001, service: "Claude", facts: [{ id: 9001, text: "Has a dog called Pepper" }] };
       await route.fulfill({
-        json: { message: "Imported 1 fact from claude.", count: 1, result, imports: [...index.imports, card], edits: index.edits, organizing: 0 },
+        json: { message: "Imported 1 fact from claude.", count: 1, result, imports: [...index.imports, card], edits: index.edits, organizing: 0, organizing_full: [], organizing_stuck: 0 },
       });
     });
     await page.goto("/app/memory");
@@ -3508,4 +3508,50 @@ for (const scheme of ["dark", "light"] as const) {
       expect(problems).toEqual([]);
     });
   });
+}
+
+// Approved facts that wait: the line names the full notes (each opens its note) and Try again frees what is held.
+for (const scheme of ["dark", "light"] as const) {
+  for (const [device, viewport] of Object.entries(viewports)) {
+    test.describe(`memory organizing ${device} ${scheme}`, () => {
+      test.use({ viewport, colorScheme: scheme });
+
+      test(`memory: facts waiting for room in full notes, and Try again (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        const index = await (await page.request.get("/api/memory")).json();
+        const held = {
+          organizing: 7,
+          organizing_full: [{ file: "private/NOTES.md", count: 3 }, { file: "private/USER.md", count: 2 }],
+          organizing_stuck: 1,
+        };
+        await page.route("**/api/memory", (route) => route.fulfill({ json: { ...index, ...held } }));
+        let retried = 0;
+        await page.route("**/api/memory/organize-retry", async (route) => {
+          retried += 1;
+          expect(route.request().postDataJSON()).toEqual({});
+          await route.fulfill({
+            json: {
+              message: "Dom will try them again at his next downtime.", imports: index.imports, edits: index.edits,
+              organizing: 7, organizing_full: [], organizing_stuck: 0,
+            },
+          });
+        });
+        await page.goto("/app/memory");
+        const status = page.getByRole("status").filter({ hasText: "wait to be organized" });
+        await expect(status).toContainText("7 approved facts wait to be organized into your notes.");
+        await expect(status).toContainText("5 wait for room: private/NOTES.md and private/USER.md are full.");
+        await expect(status).toContainText("1 couldn't be placed after 3 tries.");
+        const box = status.locator("..");
+        expect(await box.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+        await page.evaluate(() => document.fonts.ready);
+        await expect(box).toHaveScreenshot(`memory-organizing-${device}-${scheme}.png`);
+        await box.getByRole("button", { name: "Try again" }).click();
+        await expect(page.getByText("Dom will try them again at his next downtime.")).toBeVisible();
+        expect(retried).toBe(1);
+        await expect(status).not.toContainText("wait for room");
+        await expect(box.getByRole("button", { name: "Try again" })).toHaveCount(0);
+        expect(problems).toEqual([]);
+      });
+    });
+  }
 }

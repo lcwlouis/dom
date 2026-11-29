@@ -298,8 +298,18 @@ export type StudioEventDays = { events: StudioEventDay[]; ceiling: number; per_w
 export type MemoryImportCard = { id: number; service: string; facts: { id: number; text: string }[] };
 /** `file`: the note a memory edit changes (a soul edit has none), so several edits to one note show as one group. */
 export type MemoryEdit = { id: number; kind: "soul_edit" | "memory_edit"; label: string; title: string; file?: string; diff: string[] };
-/** `organizing`: approved imported facts still waiting for Dom's downtime to organize them into the notes. */
-export type MemoryWaiting = { imports: MemoryImportCard[]; edits: MemoryEdit[]; organizing: number };
+/**
+ * `organizing`: approved imported facts still waiting for Dom's downtime to organize them into the notes. Of those,
+ * `organizing_full` wait for room in a full note (by note, until it changes) and `organizing_stuck` failed too often
+ * and wait for POST /api/memory/organize-retry {} (Try again), which answers a MemoryWaiting with `message`.
+ */
+export type MemoryWaiting = {
+  imports: MemoryImportCard[];
+  edits: MemoryEdit[];
+  organizing: number;
+  organizing_full: { file: string; count: number }[];
+  organizing_stuck: number;
+};
 /**
  * POST /api/memory/import-preview { filename, data } files nothing and answers what POST /api/memory/import { service,
  * filename, data } would file; the import answers the same under `result`, with `message` and the fresh MemoryWaiting.

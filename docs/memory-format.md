@@ -55,7 +55,8 @@ import organizer also refuse such a line in code:
   photos" is the owner's fact and is kept.
 - **Nothing approved disappears unseen.** The import organizer collects every line it left out and lists it in the
   import's "Imported memories organized" notice to the owner, which also goes into Dom's own context.
-- **The USER.md rewrite never removes a line already in the file.** It only refuses new ones.
+- **The USER.md rewrite never removes a line already in the file.** It only refuses new ones; a rewrite that drops
+  one is refused (see [When a note is full](#when-a-note-is-full)).
 
 Facts about other people ("Sam can't send photos while driving") are untouched. A line the owner types by hand is the
 owner's own.
@@ -169,6 +170,36 @@ Once approved facts are organized into the notes (during Dom's downtime), the or
 with another, or move it into a project, goal or place note. A later import can't reliably tell that such a line was
 the same fact, so it may offer it again; reject it, or untick it in the review. Facts you rejected are matched by
 their own wording, which never changes, so they stay skipped.
+
+### When a note is full
+
+The organizer works through the approved facts in batches of 20 during Dom's downtime. The organizer model numbers
+each line it writes with the facts it holds, and a fact leaves the queue only when it was placed: every line given
+for it was written (or was already in that note), a reminder was created for it, or it is already a line of
+`USER.md`, `NOTES.md` or an entity note, checked in code against that line with the duplicate check's normalisation,
+never taken on the model's word. Everything else stays queued, with the reason:
+
+- **A full note.** A line that would take `NOTES.md` (2,200 characters), an entity note (1,400) or `USER.md` (1,375)
+  past its cap is not written, and its fact waits for room in that note. The other lines of the plan, in that note
+  and in the others, are still written. A waiting fact is not tried again until the note changes (you edit or trim
+  it, or Dom's own memory pass does) or you press **Try again**.
+- **`USER.md` is never cut to fit.** The organizer's rewrite of `USER.md` must keep every line already there (a
+  rewrite that drops one is refused); a file with a pinned line only gains new lines. A rewrite over the cap is sent
+  back once to be condensed, keeping every line already there and every fact; if it is still over, the file stays as
+  it was and that batch's `USER.md` facts wait as "`USER.md` is full".
+- **A failure.** A fact the plan ignored, a write that failed, a rewrite that was refused or an organizer reply that
+  failed is tried again 5 minutes later, then 10 minutes after that: three tries in all, then it waits for **Try again**.
+
+A line that says what Dom himself can or cannot do is left out and reported (above); a fact whose only lines were
+left out leaves the queue.
+
+When nothing more can be tried, Dom sends you **Imported memories organized**: how many facts were filed, how many
+were already in your notes, the notes it updated, the reminders it set, how many wait for room and in which full
+notes (by name), how many failed three times, and the lines left out. The same report goes into Dom's own context as
+an owner event. It is sent again only when something new was filed or what waits changed. The Memory page's "N
+approved facts wait to be organized" line names the full notes (each opens its note) and the facts that failed, with
+a **Try again** button (`POST /api/memory/organize-retry {}`), and `GET /api/memory` reports them as
+`organizing_full` (`[{"file", "count"}]`) and `organizing_stuck`.
 
 ## Former files
 
