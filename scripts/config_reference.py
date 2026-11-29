@@ -176,7 +176,7 @@ def render() -> str:
         "## World now",
         table(fields(WorldConfig, "world.")),
         "Set place, latitude and longitude all together or not at all. With a place, every turn note carries one short line after the chat window, such as "
-        "`Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. Today 25–33°C, 70% chance of rain.` "
+        "`Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. Today 25-33°C, 70% chance of rain.` "
         "It comes from [Open-Meteo](https://open-meteo.com/) (no key), fetched in the background about every 45 minutes "
         "and cached, so no reply waits on it. Only the coordinates leave the host (see [Privacy](privacy.md)). When the "
         "weather can't be fetched, or the cached line is over three hours old, the line is left out. The turn note also "
@@ -220,6 +220,31 @@ def render() -> str:
         "Nothing here is configurable. One bubble is Dom's normal reply, two when there are two thoughts, and four is the "
         "most in one answer (any extra bubbles join the fourth). The prompt asks him to match the energy of the moment: "
         "a short or flat message gets a short reply.",
+        "Every turn note carries one line that describes how the chat texts, measured from its people's last 50 "
+        "messages (never one sender's, and never Dom's or other bots'): for example `this room: short messages "
+        "(about 30 characters), mostly one at a time, usually capitalised, Singlish particles rare.` A chat with "
+        "fewer than 15 such messages is measured across all chats, then falls back to the measured baseline of "
+        "Dom's chats. Outside the owner's DM, nothing from the owner's private scopes is measured.",
+        "A reply that answers someone is held to that room. It has at most two bubbles, unless the message it "
+        "answers asked two things or more (extra bubbles join the second). It is put back to the model once when "
+        "it runs over twice the longer of the room's median message and the message it answers, with the measured "
+        "sizes (\"the message you're answering is about 6 words; yours is 40\"), or when it reuses a 3- to 5-word "
+        "phrase (not just common words) that two or more of Dom's last 100 bubbles already use, without naming the"
+        " phrase. A turn that called a tool, a message that is a question of 40 characters or more, and the "
+        "owner's DM in task mode are exempt from the length check. That is the only style put-back of a turn, and "
+        "none runs after a media or action promise was put back or after a malformed answer was asked for again. A"
+        " second answer is sent as it stands. The Turn log shows `Style put back`.",
+        "Em and en dashes in every reply the model composes (chat turns, reports, reminders, guest desktop "
+        "reports) are rewritten in code, the way the room types: a hyphen in a range, commas around an aside, a "
+        "comma or a full stop between clauses. Code spans and links are left alone, and fixed lines and a verbatim"
+        " `/relay` are never touched.",
+        "`dom eval tone --home <home> [--days 3] [--chat <id>]` prints these tells (dashes, bubbles per reply, "
+        "length against the message answered, casing, laughter, particles, recycled phrases, style put-backs), Dom"
+        " against the room, overall and per chat. It opens `state.db` read-only, needs no running bot and no "
+        "settings, and prints only numbers, with chats numbered instead of named. `dom eval pairs --home <home> "
+        "--out <file inside the home>` writes a page of 40 blind pairs (a person's reply and Dom's, from the same "
+        "chat, names and times left out) for the owner to pick which is the person; the page holds real messages, "
+        "so it is written only inside the home.",
         "Nothing runs after a turn's final answer, so a bubble that says Dom is about to do something (\"i'll add it\", "
         "\"let me check\", \"on it\") on a turn that called no tool is put back to the model once, with the tools still on "
         "offer, to call the tool or reword. A second answer is sent as it stands. The Turn log shows `Action promise put "

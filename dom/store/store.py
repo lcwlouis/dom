@@ -25,6 +25,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from dom.active_context import control
 from dom.deletion import hash_matches, stamp_matches
+from dom.style import Line
 from dom.models import (
     VISIBILITY_OWNER_PRIVATE,
     VISIBILITY_PUBLIC,
@@ -596,6 +597,44 @@ class OutdatedDatabase(ValueError):
     def __init__(self, version: int, target: int):
         super().__init__(f"state.db is at schema version {version}, older than this release's {target}")
         self.version, self.target = version, target
+
+
+def style_lines(
+    conn: sqlite3.Connection, *, chat_id: str | None = None, since: str | None = None, limit: int | None = None,
+    private: bool = True,
+) -> list[Line]:
+    """Chat messages as dom.style measures them (who, sender, text, time, chat), oldest first: the newest `limit`
+    rows, or all since `since`. Only columns every schema since v0.9.1 has, so `dom eval tone` can read an install
+    that runs an older release. A media label ("[photo]") is not something anyone typed, and a withdrawn reply is
+    left out. `private=False` leaves out the owner's private scopes (code filters, never the prompt)."""
+    where = ["is_deleted = 0", "role IN ('user', 'assistant')", "pac_seen < 2",
+             "NOT (media_json IS NOT NULL AND text LIKE '[%')"]
+    args: list[Any] = []
+    if chat_id is not None:
+        where.append("chat_id = ?")
+        args.append(chat_id)
+    if since is not None:
+        where.append("created_at >= ?")
+        args.append(since)
+    if not private:
+        where.append(f"visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}")
+    sql = (f"SELECT chat_id, role, is_bot, sender_user_id, text, created_at FROM messages WHERE {' AND '.join(where)} "
+           "ORDER BY id DESC")
+    if limit is not None:
+        sql += " LIMIT ?"
+        args.append(limit)
+    lines = []
+    for chat, role, is_bot, sender, text, at in conn.execute(sql, args).fetchall():
+        try:
+            when = datetime.fromisoformat(at)
+        except (TypeError, ValueError):
+            continue
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        who = "dom" if role == "assistant" else "bot" if is_bot else "human"
+        lines.append(Line(who=who, sender=sender, text=text or "", at=when, chat=str(chat)))
+    lines.reverse()
+    return lines
 
 
 class Store:
@@ -2256,6 +2295,21 @@ class Store:
                 (max(1, min(limit, 20)),),
             )
         ])
+
+    async def room_lines(self, chat_id: int | str | None, *, private: bool, limit: int = 400) -> list[Line]:
+        """The newest messages in one chat (or, with None, in every chat) for its RoomStyle, oldest first. `private`
+        False leaves the owner's private scopes out, for a turn anywhere but the owner's DM."""
+        chat = None if chat_id is None else str(chat_id)
+        return await self._run(lambda: style_lines(self._conn, chat_id=chat, limit=limit, private=private))
+
+    async def recent_dom_bubbles(self, limit: int = 100, *, private: bool) -> tuple[str, ...]:
+        """Dom's newest `limit` bubbles across chats, newest first, for the repeat gate. Their text never reaches a
+        prompt; `private` False leaves out the owner's private scopes all the same."""
+        hide = "" if private else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        return await self._run(lambda: tuple(row[0] for row in self._conn.execute(
+            "SELECT text FROM messages WHERE role = 'assistant' AND is_deleted = 0 AND pac_seen < 2 AND text != '' "
+            f"AND NOT (media_json IS NOT NULL AND text LIKE '[%'){hide} ORDER BY id DESC LIMIT ?", (limit,),
+        )))
 
     async def get_recent_chat_window(
         self, chat_id: int | str, limit: int = 35, *, through_id: int | None = None,

@@ -152,7 +152,7 @@ async def test_the_model_sees_the_assistant_preset_and_a_task_note_then_the_quie
 async def test_task_mode_uses_the_faster_typing_pace(make_app, monkeypatch):
     from dom.telegram import executor
 
-    app = make_app(contents=(json.dumps({"bubbles": [{"text": "x" * 80}]}),) * 2)
+    app = make_app(contents=(json.dumps({"bubbles": [{"text": "x" * 80}]}),) * 3)  # the first turn is put back once (W1)
     install(app)
     await approve(app, OWNER)
     await app.dispatch.presence.wake(OWNER, parse_habits(""))

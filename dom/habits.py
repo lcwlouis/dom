@@ -61,6 +61,6 @@ async def run(app: App) -> None:
     home.write_habits_line(start, end)
     if app.owner_id is not None:
         try:
-            await app.store.record_owner_event(f"Dom's sleep moved to {start:%H:%M}–{end:%H:%M}")
+            await app.store.record_owner_event(f"Dom's sleep moved to {start:%H:%M}-{end:%H:%M}")
         except Exception:
             log.exception("could not record the sleep change")

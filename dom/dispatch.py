@@ -50,6 +50,7 @@ from dom.studio.policy import Kind as StudioKind, UNAVAILABLE_NOTE as STUDIO_UNA
 from dom.studio.profile import maintain as maintain_studio
 from dom.presence import Habits, Presence, State, read_habits
 from dom.prompt import PromptCache, build_messages, online_window_note, report_messages
+from dom import style as tone
 from dom.reflection import mood
 from dom.reminders import Reminders
 from dom.stickers import resolve_sticker
@@ -97,7 +98,7 @@ CODING_NOTICE_FLOOD_BUDGET = 3.0  # bounded so shutdown (`close()`) never stalls
 MEMORY_PASS_INTERVAL = timedelta(minutes=5)  # per chat
 BOT_EXIT_NOTE = "Leave this bot conversation now, in character, in one short message."
 NO_ANSWER_NOTICE = "Sorry, I couldn't put a reply together just now. Could you send that again?"
-FRIEND_NO_ANSWER_LINE = "sorry, brain blanked for a sec — say that again?"
+FRIEND_NO_ANSWER_LINE = "sorry, brain blanked for a sec, say that again?"
 GROUP_NO_ANSWER_COOLDOWN = timedelta(minutes=30)
 SPEND_CAP_LINE = "gotta head off for the rest of the day, catch you later!"
 SPEND_CAP_LINE_KEY = "spend_cap_line:"
@@ -2552,6 +2553,14 @@ class Dispatcher:
             )
         if current_mood := mood(app.home, now.date()):
             note += f"\nmood: {escape(current_mood)}"
+        # How this room texts, measured (W1): described in the note's tail, never the cached prefix. Outside the owner's
+        # DM nothing from its private scopes is measured.
+        in_owner_dm = scope == "owner_dm"
+        room = tone.room_style(
+            await app.store.room_lines(chat_id, private=in_owner_dm), await app.store.room_lines(None, private=in_owner_dm),
+        )
+        note += f"\n{tone.room_line(room)}"
+        task = None
         if scope == "owner_dm" and (task := await task_mode(app.store, chat_id, self.now())) is not None:
             note += (
                 f"\ntask mode: on since {task.since.astimezone(self.presence.tz):%H:%M} for: {escape(task.reason)}. You are "
@@ -2709,17 +2718,23 @@ class Dispatcher:
             MEDIA_FIELD_OF_KIND[kind] for kind in media_offered if kind in MEDIA_FIELD_OF_KIND)
         # A turn that answers someone, with tools on offer, keeps its word: not an opener, a noticing or the bot exit.
         keep_word = not final_bot_turn and not tool_free and newest is not None
+        # A turn that answers someone is held to the room's style (D24 b): its bubbles, its length and worn bits.
+        style = None if final_bot_turn or newest is None else tone.TurnStyle(
+            room=room, recent=await app.store.recent_dom_bubbles(tone.RECENT_BUBBLES, private=in_owner_dm),
+            answered=newest.text or "", check_length=task is None,
+        )
         try:
             if attempt is None:
                 actions = await run_turn(
                     app.client, messages, tools, ctx, rescue=rescue, media_offered=offered_fields, keep_word=keep_word,
+                    style=style,
                 )
             elif (retry := attempt.escalation_retry) is not None:
                 with model_request("escalation", chat_id, partial(self.turn_allowed, chat_id, scope)):
                     try:
                         actions = await run_turn(
                             retry.provider, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool,
-                            media_offered=offered_fields, keep_word=keep_word,
+                            media_offered=offered_fields, keep_word=keep_word, style=style,
                         )
                     except MODEL_FAILURES as exc:
                         raise NoFinalAnswer(type(exc).__name__) from exc
@@ -2728,7 +2743,7 @@ class Dispatcher:
                     try:
                         actions = await run_turn(
                             app.client, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool, escalation=escalation,
-                            media_offered=offered_fields, keep_word=keep_word,
+                            media_offered=offered_fields, keep_word=keep_word, style=style,
                         )
                     except NoFinalAnswer:
                         if escalation is None or newest is None or not escalation.prepare_retry(

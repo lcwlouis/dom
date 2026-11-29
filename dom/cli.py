@@ -110,6 +110,22 @@ REQUEUE_LABELS = {
 }
 
 
+def cmd_eval(args: argparse.Namespace) -> int:
+    """`dom eval tone` and `dom eval pairs` (dom.eval_tone): read state.db read-only, with no bot and no settings."""
+    from dom import eval_tone
+
+    try:
+        if args.eval_command == "tone":
+            print(eval_tone.tone_report(args.home, days=args.days, chat=args.chat))
+        else:
+            count = eval_tone.write_pairs(args.home, args.out, days=args.days, count=args.count)
+            print(f"Wrote {count} pairs to {args.out}. Open it in a browser; delete it when you are done.")
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"eval {args.eval_command} failed: {exc}")
+        return 1
+    return 0
+
+
 def cmd_requeue_import(home: Path, *, apply: bool) -> int:
     """`dom memory requeue-import`: count the approved imported facts by where they stand and, with --apply, queue
     every one that no organize placed or confirmed, so the organizer decides each again. It prints counts only, never
@@ -399,7 +415,24 @@ def main(argv: list[str] | None = None) -> int:
     requeue_mode.add_argument(
         "--apply", action="store_true", help="back up state.db, then queue every fact no organize placed or confirmed",
     )
+    eval_cmd = sub.add_parser("eval", help="measure how Dom's replies read against his chats (read-only)")
+    eval_sub = eval_cmd.add_subparsers(dest="eval_command", required=True)
+    tone_cmd = eval_sub.add_parser(
+        "tone", help="print the tell scores, Dom against the room, overall and per chat (numbers only)",
+    )
+    tone_cmd.add_argument("--home", type=Path, required=True, help="the home whose state.db is read (read-only)")
+    tone_cmd.add_argument("--days", type=float, default=3, help="how many days back to measure (default 3)")
+    tone_cmd.add_argument("--chat", help="measure one chat only, by its chat id")
+    pairs_cmd = eval_sub.add_parser(
+        "pairs", help="write a page of blind pairs (a person's reply vs Dom's) for the owner, inside the home",
+    )
+    pairs_cmd.add_argument("--home", type=Path, required=True, help="the home whose state.db is read (read-only)")
+    pairs_cmd.add_argument("--out", type=Path, required=True, help="the page to write, inside the home")
+    pairs_cmd.add_argument("--days", type=float, default=14, help="how many days back to draw from (default 14)")
+    pairs_cmd.add_argument("--count", type=int, default=40, help="how many pairs (default 40)")
     args = parser.parse_args(argv)
+    if args.command == "eval":
+        return cmd_eval(args)
     if args.command in ("desktop-setup", "desktop-check"):
         try:
             config = load_config(args.home)

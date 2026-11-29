@@ -1562,3 +1562,18 @@ async def test_a_migrated_reply_under_a_status_is_rechecked_and_linked(setup_dis
     )
     await dispatch._handle_mid_reply_migration(old, new, waits)
     assert sent == ([(new, (7, 9))] if valid else [])
+
+
+async def test_a_reply_turn_carries_the_room_line_and_is_held_to_the_rooms_length(setup_dispatch):
+    """W1: the note describes how the room texts, and a long reply to a short message is put back once."""
+    long = json.dumps({"bubbles": [{"text": "so the thing about that is a very long story about the market " * 3}]})
+    app, _, _ = await online_with(
+        setup_dispatch, long, json.dumps({"bubbles": [{"text": "all good"}]}), chat_id=FRIEND,
+    )
+    await deliver(app, 42, chat_id=FRIEND, sender=FRIEND, text="hey")
+    requests = turn_requests(app)
+    note = requests[0]["messages"][-1]["content"]
+    assert "this room: short messages (about 30 characters)" in note  # too few messages: the measured baseline
+    put_back = [r for r in app.script.requests if "yours is" in r["messages"][-1]["content"]]
+    assert len(requests) == 1 and len(put_back) == 1  # one put-back, tools withheld
+    assert [c[2] for c in app.bot.of("send", FRIEND)] == ["all good"]

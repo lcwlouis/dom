@@ -234,7 +234,7 @@ class Bridge:
                 raise SelectionError("Invalid T3 input.")
             if tool == "coding_send" and (not isinstance(text, str) or not text.strip() or
                                          len(text.encode("utf-16-le")) // 2 > SEND_LIMIT or text != text.strip()):
-                raise SelectionError("Send text must be 1–3000 characters without surrounding whitespace.")
+                raise SelectionError("Send text must be 1-3000 characters without surrounding whitespace.")
             machines = await self.machines(machine=display(requested), target=target[:120], summary=summary)
             if tool == "coding_overview":
                 return await self.overview(machines)
@@ -325,7 +325,7 @@ class Bridge:
                     )
                     message = "Message submitted to T3 Code."
                 except T3Uncertain:
-                    message = "T3 message may have been delivered — check the thread before asking again."
+                    message = "T3 message may have been delivered; check the thread before asking again."
                 except T3Unavailable as exc:
                     message = f"T3 send failed. {exc}"
         await self.notify(message)

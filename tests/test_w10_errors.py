@@ -141,11 +141,12 @@ async def test_type_for_skips_flooded_or_failed_send_chat_action(make_app):
 
 
 async def test_flood_budget_releases_lock_and_leaves_newer_messages_unread(make_app):
-    # Turn 1 tries to send 3 bubbles; bubble 1 succeeds, bubble 2 hits flood waits exceeding the 10s budget.
+    # Turn 1 tries to send 2 bubbles (W1's cap for a reply); bubble 1 succeeds, bubble 2 hits flood waits exceeding
+    # the 10s budget.
     # While bubble 2 is sleeping on the first flood wait, message 2 arrives in the same chat.
     # The reply stops after bubble 1, releases the lock, marks only message 1 read, and leaves message 2 unread
     # so it gets answered once the flood passes.
-    payload1 = json.dumps({"bubbles": [{"text": "one"}, {"text": "two"}, {"text": "three"}]})
+    payload1 = json.dumps({"bubbles": [{"text": "one"}, {"text": "two"}]})
     payload2 = json.dumps({"bubbles": [{"text": "got your second message"}]})
     app = make_app(contents=(payload1, payload2))
     await online(app, GROUP)
@@ -279,7 +280,8 @@ async def test_overlong_bubble_splits_without_triggering_model_retry(make_app):
     payload = json.dumps({"bubbles": [{"text": long_text, "reply_to": 1, "delete_after": 10}]})
     app = make_app(contents=(payload,))
     await online(app, GROUP)
-    await deliver(app, tg(GROUP, FRIEND, "tell me everything"))
+    # A real question of 40 characters or more may get a long answer (W1's length check passes it).
+    await deliver(app, tg(GROUP, FRIEND, "can you tell me everything about how it went?"))
     assert len(turn_requests(app)) == 1
     sent = app.bot.of("send", GROUP)
     assert len(sent) == 2

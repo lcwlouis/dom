@@ -173,7 +173,9 @@ async def rescue(jev: JevClient, state: str, text: object, scope: Scope, names: 
     if not parts:
         return None
     try:
-        actions = Actions(bubbles=[Bubble(text=part) for part in parts])
+        actions = Actions(bubbles=[Bubble(text=part) for part in parts]).without_dashes()
     except ValidationError:
+        return None
+    if not actions.bubbles:
         return None
     return Salvaged(actions, min(sure))
