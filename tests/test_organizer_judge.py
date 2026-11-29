@@ -1,17 +1,23 @@
 """The import organizer's second judge (word check, then Jev), the routing when a main note is full, and the one-time
 re-judge of the queue after an upgrade."""
 
+import asyncio
 import json
 import re
 import sqlite3
+from datetime import timedelta
 
 import httpx
+import pytest
 
+from dom import fact_judge, fact_match
 from dom.jev import JevClient, JevUnavailable
-from dom.memory_import import DONE_KEY, REJUDGE_KEY, REJUDGE_VERSION, STAGED_KEY
+from dom.memory_import import (
+    DONE_KEY, REJUDGE_KEY, REJUDGE_VERSION, RETRY_BACKOFF_SECONDS, STAGED_KEY,
+)
 from dom.home import content_version
 from dom.usage import UsageRecorder
-from test_memory_import import downtime, organized_notices, private, stage_all
+from test_memory_import import downtime, downtime_until, organized_notices, private, stage_all
 from test_traits import put
 
 _PAIR = re.compile(r'<pair id="(p\d+)">\n<fact>(.*?)</fact>\n<line>(.*?)</line>\n</pair>', re.DOTALL)
@@ -273,3 +279,223 @@ async def test_the_rejudge_waits_for_the_spend_rules(make_app):
     await app.memory_import.tick()
     assert requests == [] and await app.store.kv_get(REJUDGE_KEY) is None
     assert [item["text"] for item in await app.memory_import.staged()] == [WALKS]
+
+
+# Review of PR #140.
+
+DOWN = JevUnavailable("down", transport=True)
+
+
+def disputed(fact, line):
+    return {"text": fact, "source": "import:claude", "staged_at": "", "disputed": f"- {line}",
+            "disputed_file": "private/NOTES.md"}
+
+
+async def later(app, now, seconds=RETRY_BACKOFF_SECONDS + 1):
+    now += timedelta(seconds=seconds)
+    app.dispatch.now.at = now
+    await downtime_until(app, now)
+    return now
+
+
+async def test_confirm_tells_no_answer_from_a_no():
+    pairs = [(WALKS, WALKS_REWORDED), (SPICY, SPICY_OPPOSITE), (WALKS, "Takes the dog out sometimes")]
+    jev = JudgeJev(yes={WALKS_REWORDED}, unsure={"Takes the dog out sometimes"})
+    assert await fact_judge.confirm(jev, pairs) == [True, False, False]  # an unsure yes is an answer: no
+    with pytest.raises(JevUnavailable):  # an outage is not an answer: the caller handles it where it happens
+        await fact_judge.confirm(JudgeJev(error=DOWN), pairs)
+    assert await fact_judge.confirm(None, pairs) == [None, None, None]
+
+    class Silent:
+        async def decide(self, state, questions):
+            return {"p1": {"type": "choice", "choice": "yes", "confidence": 0.9}}
+
+    assert await fact_judge.confirm(Silent(), pairs) == [True, None, None]  # a missing answer is no answer
+    many = [(WALKS, f"line {n}") for n in range(fact_judge.MAX_QUESTIONS + 2)]
+    verdicts = await fact_judge.confirm(JudgeJev(), many)
+    assert verdicts[:fact_judge.MAX_QUESTIONS] == [False] * fact_judge.MAX_QUESTIONS
+    assert verdicts[fact_judge.MAX_QUESTIONS:] == [None, None]  # never asked
+
+
+async def test_a_jev_outage_during_the_rejudge_leaves_it_for_a_later_downtime(make_app):
+    app = make_app()
+    now = await downtime(app)
+    put(app.home, "private/NOTES.md", f"- {WALKS_REWORDED}")
+    app.dispatch.jev = jev = JudgeJev(yes={WALKS_REWORDED}, error=DOWN)
+    stuck = {"text": "Plays chess", "source": "import:claude", "staged_at": "", "attempts": 3,
+             "retry_at": "2026-11-28T11:00:00+00:00", "reason": "the organizer did not place it"}
+    await app.store.kv_set(STAGED_KEY, json.dumps([disputed(WALKS, WALKS_REWORDED), stuck]))
+    await app.memory_import.tick()
+    assert await app.store.kv_get(REJUDGE_KEY) is None  # not used up by the outage
+    staged = {item["text"]: item for item in await app.memory_import.staged()}
+    assert "disputed" in staged[WALKS] and staged["Plays chess"]["attempts"] == 3  # nothing changed yet
+    await app.memory_import.tick()
+    assert len(jev.calls) == 1  # the same backoff as the spend hold: not asked again at once
+
+    jev.error = None
+    await later(app, now)
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Plays chess", "facts": [1]}]})]
+    await app.memory_import.tick()
+    assert len(jev.calls) == 2 and await app.store.kv_get(REJUDGE_KEY) == REJUDGE_VERSION
+    assert await app.memory_import.staged() == []
+    assert ("of the 1 fact he thought was already in your notes, he confirmed 1; 1 held or failed fact got a fresh "
+            "try.") in organized_notices(app)[-1]
+
+
+async def test_a_rejudge_held_back_midway_keeps_the_answers_paid_for(make_app, monkeypatch):
+    monkeypatch.setattr(fact_judge, "MAX_QUESTIONS", 1)
+    app = make_app()
+    now = await downtime(app)
+    cameras = ("Collects vintage film cameras", "Owns a shelf of old film cameras")
+    put(app.home, "private/NOTES.md", f"- {WALKS_REWORDED}\n- {SPICY_OPPOSITE}\n- {cameras[1]}")
+    requests: list[dict] = []
+    app.dispatch.jev = jev_client(app, "yes", requests)
+    blocked = True
+
+    async def allowed(chat_id):  # the first decision goes through, then the spend rules hold the next back
+        return not (blocked and requests)
+
+    app.dispatch.model_allowed = allowed
+    queue = [disputed(WALKS, WALKS_REWORDED), disputed(SPICY, SPICY_OPPOSITE), disputed(*cameras)]
+    await app.store.kv_set(STAGED_KEY, json.dumps(queue))
+    await app.memory_import.tick()
+    assert len(requests) == 1 and await app.store.kv_get(REJUDGE_KEY) is None
+    assert [item["text"] for item in await app.memory_import.staged()] == [SPICY, cameras[0]]  # the paid yes is kept
+
+    blocked = False
+    await later(app, now)
+    await app.memory_import.tick()
+    asked = [re.findall(r"<line>(.*?)</line>", request["state"]) for request in requests]
+    assert asked == [[WALKS_REWORDED], [SPICY_OPPOSITE], [cameras[1]]]  # only the rest, never the paid one again
+    assert await app.store.kv_get(REJUDGE_KEY) == REJUDGE_VERSION
+    assert await app.memory_import.staged() == []  # the fake says yes to all
+    assert "of the 3 facts he thought were already in your notes, he confirmed 3" in organized_notices(app)[-1]
+
+
+async def test_two_ticks_never_rejudge_twice(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", f"- {SPICY_OPPOSITE}")
+    app.dispatch.jev = jev = JudgeJev()
+    await app.store.kv_set(STAGED_KEY, json.dumps([disputed(SPICY, SPICY_OPPOSITE)]))
+    await asyncio.gather(app.memory_import.tick(), app.memory_import.tick())
+    assert len(jev.calls) == 1
+
+
+async def test_a_contradicted_line_is_refused_without_asking_jev(make_app):
+    app = make_app()
+    await downtime(app)
+    dentist = ("Has a dentist appointment on 12 December", "Has a dentist appointment on 5 December")
+    hiking = ("Goes hiking with Marie", "Goes hiking with Anna")
+    assert fact_judge.first_pass(fact_match.tokens(dentist[0]), fact_match.tokens(dentist[1])) is False
+    assert fact_judge.first_pass(fact_match.tokens(hiking[0]), fact_match.tokens(hiking[1])) is False
+    put(app.home, "private/NOTES.md", f"- {dentist[1]}\n- {hiking[1]}")
+    app.dispatch.jev = jev = JudgeJev(yes={dentist[1], hiking[1]})
+    await stage_all(app, dentist[0], hiking[0])
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": dentist[1]}, {"fact": 2, "line": hiking[1]}]})]
+    await app.memory_import.tick()
+    assert jev.calls == []
+    assert all("disputed" in item for item in await app.memory_import.staged())
+
+
+def test_the_question_asks_for_the_whole_fact():
+    text = fact_judge._question("p1")["instructions"]
+    assert "shortened" not in text
+    assert "every detail of the fact (who, what, when, where, how often)" in text
+    assert "only part of it is a no" in text and "more detail than the fact is fine" in text
+    assert "says it ended while the fact says it holds" in text  # a past fact still matches a past line
+
+
+async def test_an_uncondensed_user_md_rewrite_never_spends_the_second_decision(make_app, monkeypatch):
+    monkeypatch.setattr(fact_judge, "MAX_QUESTIONS", 1)
+    app = make_app()
+    await downtime(app)
+    app.dispatch.jev = jev = JudgeJev()
+    await stage_all(app, WALKS)
+    app.script.contents = [json.dumps({
+        "notes_add": [{"text": WALKS_REWORDED, "facts": [1]}],
+        "user_md": {"text": "- Takes the dog out at dawn", "facts": [1]},
+    })]
+    await app.memory_import.tick()
+    assert len(jev.calls) == 1  # the plan's decision only; the second is for a condensed rewrite
+
+
+async def test_a_batch_starts_only_a_few_new_entity_notes(make_app, monkeypatch):
+    monkeypatch.setattr("dom.memory_import.MAX_NEW_ENTITY_NOTES", 1)
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- " + "n" * 2190)
+    put(app.home, "memory/projects/hobbies.md", "- Paints watercolours")
+    facts = ["Fires pots in a kiln on weekends", "Plays chess at the club", "Sings in a choir"]
+    await stage_all(app, *facts)
+
+    def new_notes(*pairs):
+        return json.dumps({"entities": [{"kind": "projects", "slug": slug, "lines": [{"text": text, "facts": [n]}]}
+                                        for n, (slug, text) in enumerate(pairs, 1)]})
+
+    app.script.contents = [
+        new_notes(("pottery", facts[0]), ("chess", facts[1]), ("choir", facts[2])),
+        # The two past the cap are planned again: one into an existing note, one into another new note (allowed now).
+        json.dumps({"entities": [
+            {"kind": "projects", "slug": "hobbies", "lines": [{"text": facts[1], "facts": [1]}]},
+            {"kind": "projects", "slug": "singing", "lines": [{"text": facts[2], "facts": [2]}]},
+        ]}),
+    ]
+    await app.memory_import.tick()
+    first, second = (request["messages"] for request in app.script.requests)
+    assert "at most 1 new entity note" in first[1]["content"]
+    assert "memory/projects/chess.md would be a new note past this batch's limit: file it in an existing note" in (
+        second[1]["content"])
+    home = private(app)
+    assert facts[0] in home.read("memory/projects/pottery.md") and home.read("memory/projects/chess.md") == ""
+    assert facts[1] in home.read("memory/projects/hobbies.md") and facts[2] in home.read("memory/projects/singing.md")
+    assert await app.memory_import.staged() == []
+
+
+async def test_a_fact_past_the_new_note_cap_twice_is_retried_not_held(make_app, monkeypatch):
+    monkeypatch.setattr("dom.memory_import.MAX_NEW_ENTITY_NOTES", 1)
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- " + "n" * 2190)
+    facts = ["Fires pots in a kiln on weekends", "Plays chess at the club", "Sings in a choir"]
+    await stage_all(app, *facts)
+
+    def new_notes(*pairs):
+        return json.dumps({"entities": [{"kind": "projects", "slug": slug, "lines": [{"text": text, "facts": [n]}]}
+                                        for n, (slug, text) in enumerate(pairs, 1)]})
+
+    app.script.contents = [
+        new_notes(("pottery", facts[0]), ("chess", facts[1]), ("choir", facts[2])),
+        new_notes(("chess-club", facts[1]), ("singing", facts[2])),  # the choir's is past the cap again
+    ]
+    await app.memory_import.tick()
+    assert len(app.script.requests) == 2
+    (item,) = await app.memory_import.staged()
+    # Never held for room in a note that doesn't exist: an ordinary failure, tried again after its backoff.
+    assert item["text"] == facts[2] and "held" not in item and item["attempts"] == 1 and item["retry_at"]
+    assert private(app).read("memory/projects/singing.md") == ""
+
+
+async def test_a_pair_jev_keeps_leaving_out_is_left_for_the_owner_after_three_paid_tries(make_app):
+    app = make_app()
+    now = await downtime(app)
+    put(app.home, "private/NOTES.md", f"- {WALKS_REWORDED}\n- {SPICY_OPPOSITE}")
+
+    class LeavesOneOut(JudgeJev):
+        async def decide(self, state, questions):
+            answers = await super().decide(state, questions)
+            lines = {key: line for key, _, line in _PAIR.findall(state)}
+            return {key: (None if lines[key] == SPICY_OPPOSITE else answer) for key, answer in answers.items()}
+
+    app.dispatch.jev = jev = LeavesOneOut(yes={WALKS_REWORDED})
+    await app.store.kv_set(STAGED_KEY, json.dumps([disputed(WALKS, WALKS_REWORDED), disputed(SPICY, SPICY_OPPOSITE)]))
+    await app.memory_import.tick()
+    assert await app.store.kv_get(REJUDGE_KEY) is None
+    assert len(jev.calls[0]) == 2 and [item["text"] for item in await app.memory_import.staged()] == [SPICY]
+    for _ in range(2):
+        now = await later(app, now)
+        await app.memory_import.tick()
+    assert [len(call) for call in jev.calls] == [2, 1, 1]  # only the unanswered pair, then no more
+    assert await app.store.kv_get(REJUDGE_KEY) == REJUDGE_VERSION
+    (left,) = await app.memory_import.staged()
+    assert left["text"] == SPICY and "disputed" in left  # the owner's to decide

@@ -1,5 +1,6 @@
 import pytest
 
+from dom import fact_match
 from dom.fact_match import CARRIES, PARTLY, carries, coverage, shortest, tokens
 
 # The same fact reworded, merged into a longer line, condensed, or turned into a reminder with its time: carried.
@@ -215,3 +216,29 @@ def test_a_goal_notes_line_carries_the_wish_it_files():
 def test_every_fact_carries_its_own_words(fact):
     """Gate round 6: whatever its clauses, a fact is carried by itself, so a verbatim line can always place it."""
     assert carries(fact, fact), (coverage(fact, fact), tokens(fact))
+
+
+# The second judge refuses a contradicted line outright (`dom.fact_judge.first_pass`): another value where the fact has
+# one. A line that only leaves a detail out, or adds a person, is not a contradiction here: Jev reads it.
+@pytest.mark.parametrize("fact, line", [
+    ("Has a dentist appointment on 12 December", "Has a dentist appointment on 5 December"),
+    ("Goes hiking with Marie", "Goes hiking with Anna"),
+    ("Started the current job on 27 Jul 2026", "Started the current job on 13 Jul 2026"),
+    ("Lives in Berlin", "Lives in Munich"),
+    ("Moved to Lisbon in 2019", "Moved to Lisbon in 2021"),
+    ("Runs at 7am", "Runs at 6am"),
+])
+def test_another_date_name_person_or_number_contradicts_the_fact(fact, line):
+    assert fact_match.contradicts(fact, line)
+
+
+@pytest.mark.parametrize("fact, line", [
+    ("Lives in the east of the city", "Home is in the east part of town"),  # a capitalised first word isn't a person
+    ("Is allergic to penicillin", "Mother is allergic to penicillin"),  # an added person: Jev's to judge
+    ("Walks the dog every morning at 6", "Walks the dog at 6am daily"),  # a number and a time are not one kind
+    ("Started the current job on 27 Jul 2026", "Started the current job in July 2026"),  # a detail left out
+    ("Visits Grandma every Sunday", "Sunday visits to Gran"),
+    ("Likes spicy food", "Enjoys spicy dishes"),
+])
+def test_a_rewording_a_missing_detail_or_an_added_person_is_no_contradiction(fact, line):
+    assert not fact_match.contradicts(fact, line)

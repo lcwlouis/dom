@@ -185,16 +185,25 @@ note with the line that holds them, but neither is taken on its word alone: a **
 
 **The second judge** reads each line against each fact the organizer tied to it (or named it for) in two steps:
 
-1. the **content check** in code (`dom/fact_match.py`, below). A line that carries the fact is a yes; a line that holds
-   under a quarter of the fact's words and fixed tokens (`fact_match.RELATED`) is a no, without asking anyone;
+1. the **content check** in code (`dom/fact_match.py`, below). A line that carries the fact is a yes. A no, without
+   asking anyone: a line that holds under a quarter of the fact's words and fixed tokens (`fact_match.RELATED`), and a
+   line that **contradicts** it (`fact_match.contradicts`), putting another value where the fact has one: another
+   date, month, year, time or number of the same kind ("5 December" for "12 December"), or another name or person in
+   place of the fact's ("with Anna" for "with Marie", "Munich" for "Berlin"). A line that only leaves a detail out, or
+   only adds a person ("Mother is allergic to penicillin"), is not a contradiction here: it goes to Jev;
 2. every line in between, a rewording the content check can't read, goes to **Jev** (`dom/fact_judge.py`, the
-   decisions model triage uses): "does this note line state this fact, the same meaning with nothing contradicting
-   it?" All of a batch's lines go in one decision, at most 20 questions (each fact's most promising line first), and
-   only a yes with a confidence of 0.8 or more counts. A batch asks at most twice: once for its plan, and once more
-   only for the new lines of a condensed `USER.md` rewrite.
+   decisions model triage uses): does this note line state this fact? The line must state every detail of the fact
+   (who, what, when, where, how often); a terse note or a label states it as well as a sentence ("Goal: run a
+   marathon" for "Wants to run a marathon"), and more detail than the fact is fine, but a line holding only part of
+   the fact is a no ("Has a dog" for "Walks the dog every morning at 6"). So is one that contradicts it, a wish for a
+   fact, or one that says it ended while the fact says it holds (a fact that is itself in the past, "Lived in Berlin
+   until 2020", still matches a past line). All of a batch's lines go in one decision, at most 20 questions (each
+   fact's most promising line first), and only a yes with a confidence of 0.8 or more counts. A batch asks at most
+   twice: once for its plan, and once more only for the new lines of a condensed `USER.md` rewrite (a rewrite that
+   isn't condensed was in the plan's decision, and never spends the second).
 
-An unsure or refused answer is a no. With Jev down or not configured, the content check's verdict stands alone, as in
-v0.9.0: the fact stays queued, or waits for you. A Jev call the spend rules hold back defers the facts it was about:
+An unsure or refused answer is a no. No answer at all (Jev down, not configured, or silent on a line) is a no for the
+organizer too: the content check's verdict stands alone, as in v0.9.0, and the fact stays queued, or waits for you. A Jev call the spend rules hold back defers the facts it was about:
 they are neither disputed nor failed, and are tried again after 5 minutes. Jev only judges; it never writes a line.
 
 **What "carries" means.** The check reads a fact and a line as tokens:
@@ -264,7 +273,13 @@ Everything else stays queued, with the reason:
   told to file the fact in the entity note it is about: a place it happens at, a project or hobby it belongs to, or a
   goal it serves (`memory/places/`, `memory/projects/`, `memory/goals/`, 1,400 characters each), creating a new one
   with a fitting slug when none fits. A new note is created by its first line, untagged and so yours alone (see
-  [Entity files](#entity-files-and-the-graph-index)). A person's note is never a place for an imported fact: it is
+  [Entity files](#entity-files-and-the-graph-index)). A batch starts **at most 3 new entity notes** (it is told so):
+  20 facts rarely bring more new subjects, and every note is a file the organizer reads in later batches and you look
+  after. A line for a fourth new note is held as if its note were full, so its fact is planned again at once, told to
+  file it in a note that exists; if that try is past the cap again, the fact is a failure like the ones below (tried
+  again after its backoff), never a wait for room in a note that doesn't exist. There is no cap per downtime: the
+  organizer runs batch after batch while Dom is in downtime, so a cap per run would only pause it until the next
+  tick, and later batches see the notes earlier ones started and file into them. A person's note is never a place for an imported fact: it is
   read in every chat that person is in.
 - **`USER.md` is never cut to fit.** The organizer's rewrite of `USER.md` must keep every line already there (a
   rewrite that drops one is refused, checked on exactly the text that would be saved); a file with a pinned line only
@@ -294,8 +309,13 @@ loses its wait, so the organizer tries it afresh. Your own answers stay: a fact 
 done, and one you said **Add it** about keeps its mark. The next **Imported memories organized** notice says what was
 looked at ("After the update, Dom looked at the waiting facts again: of the 12 facts he thought were already in your
 notes, he confirmed 9; 30 held or failed facts got a fresh try."). The release is recorded in `kv` as
-`import:rejudged`, so this runs once, never in a loop; a Jev call the spend rules hold back leaves it for the next
-downtime. Jev answers 20 questions per decision, so a queue of 172 disputed facts costs 9 decisions, and the fresh
+`import:rejudged`, and only once every fact waiting for your word got an answer, so this runs once, never in a loop
+(a fact Jev's replies leave out three times is left for you, so no reply is paid for in a loop).
+When the spend rules hold a Jev decision back, or Jev gives no answer (down, or silent on a fact), the answers already
+paid for are applied (a yes leaves the queue) and kept in `kv` as `import:rejudging` (a no is never asked again), the
+fresh tries wait, and the rest is asked at a downtime at least 5 minutes later, the same backoff as a held organize.
+Meanwhile the organizer's batches still run (they wait too when the spend rules are the reason). With no Jev
+configured, the facts waiting for your word stay yours, as in v0.9.0, and the fresh tries go ahead. Jev answers 20 questions per decision, so a queue of 172 disputed facts costs 9 decisions, and the fresh
 tries cost what any organize does (one model call and at most two Jev decisions per batch of 20).
 
 A reminder is made once per fact: the queue notes it on the fact as soon as it exists, so a retry (after a full note

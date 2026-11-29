@@ -26,6 +26,7 @@ from dom import fact_judge, fact_match, notes
 from dom.agent import unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.home import LIMITS, content_version, limit_for
+from dom.jev import JevUnavailable
 from dom.notice import send_notice, shorten
 from dom.proposals import MEMORY_FILES
 from dom.reminders import REPEATS
@@ -52,11 +53,18 @@ REPORT_KEY = "import:report"  # what the organizer did since the owner's last "o
 # try. REJUDGE_KEY holds the release whose re-judge ran, so it runs once per upgrade, never in a loop.
 REJUDGE_KEY = "import:rejudged"
 REJUDGE_VERSION = "0.9.1"
+# A re-judge cut short (the spend rules held a Jev call back, or Jev gave no answer) keeps what it already settled
+# here: the disputed facts it judged (a "no" is never asked again, a "yes" left the queue) and the counts so far.
+REJUDGE_PROGRESS_KEY = "import:rejudging"
 _REJUDGED = ("disputed", "confirmed", "retried")  # what the report keeps of it, for the notice
 # The queue fields that say why a fact waits (a failure's backoff, a full note); Try again and "Add it" clear them.
 _WAIT_FIELDS = ("attempts", "retry_at", "reason", "held", "held_version", "replanned")
 BATCH_SIZE = 20
 MAX_JEV_CALLS = 2  # the second judge's decisions per batch: the plan's, and a condensed USER.md rewrite's
+# New entity notes one batch may start. A batch of BATCH_SIZE facts rarely brings more than a few new subjects, and
+# every note is a file the organizer reads in later batches (ENTITY_PROMPT_CHARS) and the owner looks after: past the
+# cap, a line is held as if its note were full, so its fact is planned again into a note that exists.
+MAX_NEW_ENTITY_NOTES = 3
 RETRY_BACKOFF_SECONDS = 300  # times the attempts so far, before a fact that failed is tried again
 MAX_ATTEMPTS = 3  # failures (other than a full note) before a fact waits for the owner's Try again
 NOTICE_LINE_LIMIT = 200  # the notice names full notes by path, so its lines may run past the usual 80 characters
@@ -434,6 +442,8 @@ class _Plan:
         self.held_back: set[int] = set()
         self.jev_calls = 0
         self.user_lines: list[_Line] = []  # the new USER.md lines written, which carry facts with the other lines
+        self.entity_notes = set(home.list_entity_notes())  # the ones that exist: any other is a new note
+        self.new_notes: set[str] = set()  # the new entity notes this batch started (at most MAX_NEW_ENTITY_NOTES)
         self.failures: dict[int, list[str]] = {i: [] for i in range(len(self.facts))}
         self.out = _Outcome()
 
@@ -683,6 +693,19 @@ def _held_note_changed(home, item: dict[str, Any], versions: dict[str, str | Non
     return versions[rel] != item.get("held_version")
 
 
+def _new_note(rel: str, entity_notes: set[str]) -> bool:
+    """Whether `rel` is an entity note that doesn't exist yet: one a fact was held for only because the batch had
+    started MAX_NEW_ENTITY_NOTES already."""
+    return rel.startswith("memory/") and rel not in entity_notes
+
+
+def _held_hint(rel: str, entity_notes: set[str]) -> str:
+    """What the organizer is told about a fact that didn't fit where it was planned."""
+    if _new_note(rel, entity_notes):
+        return f" ({rel} would be a new note past this batch's limit: file it in an existing note)"
+    return f" (it did not fit in {rel}, which is full: file it somewhere else)"
+
+
 def _full_line(held: int, names: list[str]) -> str:
     """How many facts wait for room and in which full notes: up to three by name, then how many more, never cut."""
     verb = "waits" if held == 1 else "wait"
@@ -702,6 +725,7 @@ class MemoryImport:
         self._lock = asyncio.Lock()
         self._organize_lock = asyncio.Lock()
         self._retry_after: datetime | None = None
+        self._rejudge_after: datetime | None = None  # a re-judge that got no answer waits out RETRY_BACKOFF_SECONDS
 
     async def staged(self) -> list[dict[str, Any]]:
         """The approved facts waiting to be organized (see `_staged_items` for what each carries)."""
@@ -852,73 +876,143 @@ class MemoryImport:
         now = self.app.dispatch.now()
         if self._retry_after is not None and now < self._retry_after:
             return
-        rejudge = await self.app.store.kv_get(REJUDGE_KEY) != REJUDGE_VERSION
-        if not (rejudge or await self.ready()) or not await self.is_downtime():
+        if not (await self._rejudge_due(now) or await self.ready()) or not await self.is_downtime():
             return
         async with self._organize_lock:
-            if rejudge and not await self._rejudge():
+            # Read again under the lock: a tick that waited for it must not re-judge what the one before just did.
+            if await self._rejudge_due(now) and await self._rejudge() == "held":
                 return
             await self.organize_downtime()
 
-    async def _rejudge(self) -> bool:
+    async def _rejudge_due(self, now: datetime) -> bool:
+        if self._rejudge_after is not None and now < self._rejudge_after:
+            return False
+        return await self.app.store.kv_get(REJUDGE_KEY) != REJUDGE_VERSION
+
+    async def _rejudge_progress(self) -> tuple[set[str], int, int, int]:
+        """What a re-judge cut short already settled (see REJUDGE_PROGRESS_KEY): the disputed facts it judged, how
+        many disputed facts it looked at and confirmed, and how many paid decisions left a pair unanswered."""
+        raw = await self.app.store.kv_get(REJUDGE_PROGRESS_KEY)
+        try:
+            stored = json.loads(raw) if raw else {}
+        except ValueError:
+            stored = {}
+        if not isinstance(stored, dict) or stored.get("version") != REJUDGE_VERSION:
+            return set(), 0, 0, 0
+        judged = stored.get("judged")
+        counts = [stored.get(name) if type(stored.get(name)) is int else 0
+                  for name in ("disputed", "confirmed", "silent")]
+        return {key for key in judged if isinstance(key, str)} if isinstance(judged, list) else set(), *counts
+
+    async def _rejudge(self) -> str:
         """The upgrade's one look at the queue (see REJUDGE_KEY). A disputed fact whose named line is still in the
         owner's notes is asked of the second judge again (the word check, then Jev, in decisions of
-        `fact_judge.MAX_QUESTIONS`): a yes takes it off the queue as known, anything else leaves it for the owner. Every
-        held or failed fact loses its wait, so the organizer tries it afresh. The owner's own answers stay: an "It's
-        there" fact is already done, and an "Add it" fact keeps its mark. The counts go into the next "organized"
-        notice. False when the spend rules held a Jev call back: nothing changed, and the next downtime tries again."""
+        `fact_judge.MAX_QUESTIONS`): a yes takes it off the queue as known, a no leaves it for the owner. Every held
+        or failed fact loses its wait, so the organizer tries it afresh. The owner's own answers stay: an "It's there"
+        fact is already done, and an "Add it" fact keeps its mark. The counts go into the next "organized" notice.
+
+        "done" once every disputed fact got a verdict (or no Jev is configured: they stay the owner's). Otherwise the
+        answers already paid for are applied and kept (REJUDGE_PROGRESS_KEY), the fresh try waits, and the rest is
+        asked again after RETRY_BACKOFF_SECONDS: "held" when the spend rules held a decision back, "unanswered" when
+        Jev gave no answer (down, or silent on a pair). The key is set only when it is done. An outage costs nothing and
+        is waited out however long it lasts; a pair Jev stays silent on in MAX_ATTEMPTS paid decisions is left for the
+        owner, so a reply that keeps leaving one out is never paid for in a loop."""
         app = self.app
         home = app.home.scoped(allow_private=True)
-        disputed = [item for item in await self.staged() if "disputed" in item]
+        already, counted, confirmed_before, silent = await self._rejudge_progress()
+        disputed = [item for item in await self.staged()
+                    if "disputed" in item and _key(item["text"]) not in already]
         owner = [(rel, body, _note_tokens(rel, body), fact_match.tokens(body)) for rel, body in _owner_lines(home)]
+        judged: set[str] = set()  # given a verdict in this pass (or left to the owner: no line, no Jev)
         confirmed: set[str] = set()
-        questions: list[tuple[str, str]] = []  # (fact key, line) for Jev
+        questions: list[str] = []  # the fact keys Jev is asked about, in the order of `pairs`
         pairs: list[tuple[str, str]] = []
         for item in disputed:
+            key = _key(item["text"])
             line = _Plan._resolve(_clean_bullet(item["disputed"]), owner)
             if line is None:
-                continue  # the line it named isn't in the owner's notes (now): only the owner can say
+                judged.add(key)  # the line it named isn't in the owner's notes (now): only the owner can say
+                continue
             fact = _clean_bullet(item["text"]) or item["text"]
             verdict = fact_judge.first_pass(fact_match.tokens(fact), line[2])
-            if verdict:
-                confirmed.add(_key(item["text"]))
-            elif verdict is None:
-                questions.append((_key(item["text"]), _plain(line[1])))
+            if verdict is None:
+                questions.append(key)
                 pairs.append((fact, _plain(line[1])))
-        if pairs and app.dispatch.jev is not None:
+                continue
+            judged.add(key)
+            if verdict:
+                confirmed.add(key)
+        status = "done"
+        jev = app.dispatch.jev
+        if pairs and jev is None:
+            judged.update(questions)  # nobody to ask: they stay the owner's, as in v0.9.0
+        elif pairs:
             step = fact_judge.MAX_QUESTIONS
-            try:
-                allowed = partial(app.dispatch.turn_allowed, app.owner_id, "owner_dm")
-                with model_request("memory", app.owner_id, allowed):
-                    for start in range(0, len(pairs), step):
-                        verdicts = await fact_judge.confirm(app.dispatch.jev, pairs[start:start + step])
-                        confirmed.update(key for (key, _), yes in zip(questions[start:start + step], verdicts) if yes)
-            except ModelCallSkipped:
-                self._retry_after = app.dispatch.now() + timedelta(seconds=RETRY_BACKOFF_SECONDS)
-                return False
+            allowed = partial(app.dispatch.turn_allowed, app.owner_id, "owner_dm")
+            for start in range(0, len(pairs), step):
+                try:
+                    with model_request("memory", app.owner_id, allowed):
+                        verdicts = await fact_judge.confirm(jev, pairs[start:start + step])
+                except ModelCallSkipped:
+                    status = "held"
+                    break
+                except JevUnavailable as exc:
+                    log.warning("Jev could not re-judge %s disputed import fact(s) (%s); asked again later",
+                                len(pairs) - start, exc.status or "no usable answer")
+                    status = "unanswered"
+                    break
+                if None in verdicts:
+                    silent += 1  # a paid decision that left a pair out
+                for key, verdict in zip(questions[start:start + step], verdicts):
+                    if verdict is None and silent < MAX_ATTEMPTS:
+                        status = "unanswered"
+                        continue
+                    judged.add(key)  # a pair still unanswered after MAX_ATTEMPTS paid decisions stays the owner's
+                    if verdict:
+                        confirmed.add(key)
+                if status != "done":
+                    break  # Jev is having trouble: the rest waits too
+        finished = status == "done"
         async with self._lock:
             items, kept, retried = await self.staged(), [], 0
             for item in items:
                 if "disputed" in item and _key(item["text"]) in confirmed:
                     continue
-                if "disputed" not in item and any(name in item for name in _WAIT_FIELDS):
+                if finished and "disputed" not in item and any(name in item for name in _WAIT_FIELDS):
                     retried += 1
                     for name in _WAIT_FIELDS:
                         item.pop(name, None)
                 kept.append(item)
             gone = {_key(item["text"]) for item in items} - {_key(item["text"]) for item in kept}
-            done = _done_keys(await app.store.kv_get(DONE_KEY)) | gone
-            report = await self._report()
-            if disputed or retried:
-                report["rejudged"] = {"disputed": len(disputed), "confirmed": len(gone), "retried": retried}
-            await app.store.kv_set_many({
-                STAGED_KEY: _dump_staged(kept), DONE_KEY: json.dumps(sorted(done)), REPORT_KEY: json.dumps(report),
-                REJUDGE_KEY: REJUDGE_VERSION,
-            })
-            self._retry_after = None
-        log.info("import queue re-judged for %s: %s of %s disputed facts confirmed, %s held or failed tried afresh",
-                 REJUDGE_VERSION, len(gone), len(disputed), retried)
-        return True
+            looked, confirmed_count = counted + len(judged), confirmed_before + len(gone)
+            updates = {
+                STAGED_KEY: _dump_staged(kept),
+                DONE_KEY: json.dumps(sorted(_done_keys(await app.store.kv_get(DONE_KEY)) | gone)),
+            }
+            if finished:
+                report = await self._report()
+                if looked or retried:
+                    report["rejudged"] = {"disputed": looked, "confirmed": confirmed_count, "retried": retried}
+                updates |= {REPORT_KEY: json.dumps(report), REJUDGE_KEY: REJUDGE_VERSION, REJUDGE_PROGRESS_KEY: ""}
+            else:
+                updates[REJUDGE_PROGRESS_KEY] = json.dumps({
+                    "version": REJUDGE_VERSION, "judged": sorted(already | judged), "disputed": looked,
+                    "confirmed": confirmed_count, "silent": silent,
+                })
+            await app.store.kv_set_many(updates)
+        if finished:
+            self._rejudge_after = None
+            log.info("import queue re-judged for %s: %s of %s disputed facts confirmed, %s held or failed tried afresh",
+                     REJUDGE_VERSION, confirmed_count, looked, retried)
+            return status
+        backoff = app.dispatch.now() + timedelta(seconds=RETRY_BACKOFF_SECONDS)
+        self._rejudge_after = backoff
+        if status == "held":
+            self._retry_after = backoff  # the organizer's own calls are held back too
+        log.info("import queue re-judge for %s cut short (%s): %s of the disputed facts judged so far, %s confirmed; "
+                 "the rest is asked again later", REJUDGE_VERSION,
+                 "spend rules" if status == "held" else "Jev gave no answer", looked, confirmed_count)
+        return status
 
     async def organize_downtime(self) -> dict[str, Any]:
         """Organize staged imported facts in batches while Dom is in downtime (offline or asleep). A fact leaves the
@@ -957,8 +1051,15 @@ class MemoryImport:
         replanned = {_key(item["text"]) for item in batch if item.get("held")}  # told on this try their note was full
         disputed = {_key(batch[i]["text"]): line for i, line in outcome.disputed.items()}
         kept: dict[str, tuple[str, str]] = {}  # fact key -> (what happened, detail)
+        entity_notes = set(home.list_entity_notes()) if outcome.full else set()
         for i, rel in outcome.full.items():
-            kept[_key(batch[i]["text"])] = ("full", rel)
+            key = _key(batch[i]["text"])
+            if _new_note(rel, entity_notes) and key in replanned:
+                # Held twice for a new note past the batch's cap: no note to wait for room in, so it is tried again
+                # after a backoff like any failure (and waits for Try again after MAX_ATTEMPTS).
+                kept[key] = ("failed", f"{rel} would be one new note too many")
+            else:
+                kept[key] = ("full", rel)
         for i, reason in outcome.failed.items():
             kept[_key(batch[i]["text"])] = ("failed", reason)
         for i in outcome.deferred:
@@ -981,7 +1082,8 @@ class MemoryImport:
                         item["replanned"] = "yes"
                     item["held"] = detail
                     item["held_version"] = content_version(home.read(detail))
-                    item["reason"] = f"{detail} is full"
+                    item["reason"] = (f"{detail} would be a new note past the batch's limit"
+                                      if _new_note(detail, entity_notes) else f"{detail} is full")
                 elif what in ("failed", "deferred"):
                     for name in ("held", "held_version", "replanned"):
                         item.pop(name, None)
@@ -1039,8 +1141,9 @@ class MemoryImport:
 
     async def _confirm(self, facts: _Plan, questions: list[tuple[int, str]]) -> None:
         """Ask Jev the plan's open questions (see `_Plan.questions`) in one decision, at most MAX_JEV_CALLS per batch,
-        attributed to memory and under the spend rules. Jev down or not configured leaves them unanswered: a no. A
-        call the spend rules hold back defers the facts it was about."""
+        attributed to memory and under the spend rules. Jev down or not configured leaves them unanswered, which here is
+        a no (the fact stays queued, or waits for the owner). A call the spend rules hold back defers the facts it was
+        about."""
         jev = self.app.dispatch.jev
         if jev is None or not questions:
             return
@@ -1057,8 +1160,12 @@ class MemoryImport:
         except ModelCallSkipped:
             facts.held_back.update(i for i, _ in questions)
             return
-        for (i, said), yes in zip(questions, verdicts):
-            facts.judged[(i, _key(said))] = yes
+        except JevUnavailable as exc:
+            log.warning("Jev could not judge %s import organizer line(s) (%s); they count as not holding their facts",
+                        len(pairs), exc.status or "no usable answer")
+            return
+        for (i, said), verdict in zip(questions, verdicts):
+            facts.judged[(i, _key(said))] = verdict is True  # no answer counts as a no here
 
     async def _organize_batch(self, batch: list[dict[str, Any]]) -> _Outcome:
         app = self.app
@@ -1069,6 +1176,7 @@ class MemoryImport:
         user_md = home.read("private/USER.md")
         notes_md = home.read("private/NOTES.md")
         shown, names_only = _entity_context(home, [item["text"] for item in batch])
+        entity_notes = set(home.list_entity_notes())
         entities_block = "\n\n".join(f"{rel} ({_room(home, rel)}):\n{text}" for rel, text in shown.items())
         if names_only:
             entities_block += "\n\nOther entity notes (too many to show their lines): " + ", ".join(names_only)
@@ -1078,14 +1186,14 @@ class MemoryImport:
         facts_block = "\n".join(
             f"{n}. {escape(item['text'])}"
             + (" (the owner says it is not in the notes yet)" if item.get("add") else "")
-            + (f" (it did not fit in {item['held']}, which is full: file it somewhere else)"
-               if item.get("held") else "")
+            + (_held_hint(item["held"], entity_notes) if item.get("held") else "")
             for n, item in enumerate(batch, 1)
         )
         user_prompt = (
             f"Current local time: {local_now.strftime('%Y-%m-%d %H:%M %Z')} (timezone: {app.config.timezone})\n"
             f"private/USER.md: {_room(home, 'private/USER.md')}; private/NOTES.md: {_room(home, 'private/NOTES.md')}; "
-            f"entity notes: {LIMITS['memory/places/*.md']} chars each (a new one starts empty).\n\n"
+            f"entity notes: {LIMITS['memory/places/*.md']} chars each (a new one starts empty; start at most "
+            f"{MAX_NEW_ENTITY_NOTES} new entity note{_s(MAX_NEW_ENTITY_NOTES)} in this batch).\n\n"
             f"<existing_user_md>\n{escape(user_md)}\n</existing_user_md>\n\n"
             f"<existing_notes_md>\n{escape(notes_md)}\n</existing_notes_md>\n\n"
             f"<existing_entities>\n{escape(entities_block.strip())}\n</existing_entities>\n\n"
@@ -1209,6 +1317,12 @@ class MemoryImport:
             # they are placed, and a second copy (which would only eat the note's room) is not written.
             facts.had(line)
             return
+        new_note = line.rel.startswith("memory/") and line.rel not in facts.entity_notes
+        if new_note and line.rel not in facts.new_notes and len(facts.new_notes) >= MAX_NEW_ENTITY_NOTES:
+            log.info("import organizer line for %s would start more than %s new notes in one batch; held",
+                     line.rel, MAX_NEW_ENTITY_NOTES)
+            facts.fail(line.ids, f"full:{line.rel}")
+            return
         try:
             res = home.memory_write(line.rel, "add", line.text)
         except Exception:
@@ -1216,6 +1330,8 @@ class MemoryImport:
             facts.fail(line.ids, "error")
             return
         if res.ok:
+            if new_note:
+                facts.new_notes.add(line.rel)
             facts.wrote(line, res.content)
         elif res.over_limit:
             facts.fail(line.ids, f"full:{line.rel}")
@@ -1235,10 +1351,12 @@ class MemoryImport:
         pinned = any(notes.parse_line(line).core is not None for line in current.splitlines())
         appends = pinned or not current.strip()
 
-        async def candidate(text: str) -> tuple[list[tuple[str, _Line | None]], list[_Line], list[str], bool]:
+        async def candidate(text: str, condensed: bool = False,
+                            ) -> tuple[list[tuple[str, _Line | None]], list[_Line], list[str], bool]:
             """The rewrite's lines (each new one with its `_Line`), its new lines worth writing, the new lines it
-            leaves out for stating Dom's abilities, and whether it keeps every line already there. Jev is asked about
-            any line it can't settle yet (only a condensed rewrite has new ones)."""
+            leaves out for stating Dom's abilities, and whether it keeps every line already there. Only a condensed
+            rewrite asks Jev (the batch's second decision): the plan's own rewrite was in the plan's decision, and a
+            line of it Jev wasn't asked about counts as not holding its facts."""
             rows: list[tuple[str, _Line | None]] = []
             new: list[_Line] = []
             dropped: list[str] = []
@@ -1255,7 +1373,8 @@ class MemoryImport:
                     rows.append((raw, line))
                 else:
                     rows.append((raw, None))
-            await self._confirm(facts, facts.questions(others + new))
+            if condensed:
+                await self._confirm(facts, facts.questions(others + new))
             new = facts.useful(new, others + new)
             keeps = appends or present <= _existing_keys("\n".join(raw for raw, _ in rows))
             return rows, new, dropped, keeps
@@ -1301,7 +1420,7 @@ class MemoryImport:
                 log.exception("import organizer could not condense the USER.md rewrite")
                 facts.fail(wanted, "error")
                 return
-            rows, new, dropped, keeps = await candidate(proposed)
+            rows, new, dropped, keeps = await candidate(proposed, condensed=True)
             if new and not keeps:
                 log.warning("import organizer condensed USER.md refused: it drops a line already in the file")
                 facts.fail(wanted, "error")

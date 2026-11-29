@@ -30,7 +30,8 @@ other side some opposite lines still read as the same fact: one with no verb of 
 some changes written as plain verbs ("Stopped using Android" for "Switched to Android"). That is why the check is
 never the only judge: a fact leaves the queue only when the organizer model ties a line to it (or names it as known)
 and the second judge agrees, and the owner decides every disagreement. The second judge (`dom.fact_judge`) takes this
-check's "carries" as a yes and a line below RELATED as a no, and asks Jev about everything between.
+check's "carries" as a yes, and a line below RELATED or one that `contradicts` the fact (another date, time, number,
+name or person where the fact has one) as a no, and asks Jev about everything between.
 """
 
 from __future__ import annotations
@@ -154,7 +155,7 @@ _PEOPLE = {
         "mother": ("mother", "mothers", "mom", "moms", "mum", "mums", "mama", "mommy", "mummy"),
         "father": ("father", "fathers", "dad", "dads", "daddy", "papa"),
         "child": ("child", "children", "kid", "kids"),
-        "grandmother": ("grandmother", "grandma", "granny", "nan"),
+        "grandmother": ("grandmother", "grandma", "granny", "gran", "nan", "nana"),
         "grandfather": ("grandfather", "grandpa", "grandad", "granddad"),
         "neighbour": ("neighbour", "neighbor", "neighbours", "neighbors"),
         **{word: (word, word + ("es" if word.endswith("s") else "s")) for word in _RELATIONS},
@@ -462,6 +463,28 @@ def coverage(fact: Tokens | str, line: Tokens | str) -> float:
     if not whole or extra_people or not _predicates_agree(fact, line):
         return min(PARTLY, share)
     return share
+
+
+def _kind(token: str) -> str:
+    """A fixed token's kind: a date, a month, a year, a time (`@d`, `@m`, `@y`, `@t`) or a number (`#`)."""
+    return token[:2] if token.startswith("@") else token[:1]
+
+
+def contradicts(fact: Tokens | str, line: Tokens | str) -> bool:
+    """Whether the line puts another value where the fact has one: a fixed token of the fact is missing and the line
+    has another of its kind (another date, month, year, time or number: "5 December" for "12 December"), or a name or
+    person of the fact is missing and the line names another ("with Anna" for "with Marie", "Munich" for "Berlin").
+    The organizer's second judge refuses such a line without asking anyone (`dom.fact_judge.first_pass`). A line that
+    only leaves a detail out, or only adds a person, is not a contradiction here: `coverage` caps it, and Jev reads it.
+    """
+    fact, line = _as_tokens(fact), _as_tokens(line)
+    fact_fixed = {token for token, _ in fact.fixed}
+    line_fixed = {token for token, _ in line.fixed}
+    if {_kind(token) for token in fact_fixed - line_fixed} & {_kind(token) for token in line_fixed - fact_fixed}:
+        return True
+    fact_words = {word for word, _ in fact.content}
+    line_words = {word for word, _ in line.content}
+    return bool(((fact.names | fact.people) - line_words) and ((line.names | line.people) - fact_words))
 
 
 def join(parts: Iterable[Tokens]) -> Tokens:
