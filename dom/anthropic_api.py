@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 
 log = logging.getLogger("dom.anthropic")
@@ -18,6 +19,32 @@ THINKING_BLOCKS = ("thinking", "redacted_thinking")
 # Models before 4.6 think on a token budget (`thinking: {type: enabled, budget_tokens}`), which Opus 4.7, Sonnet 5.5
 # and every later model reject with HTTP 400. Models from 4.6 think adaptively and take `output_config.effort`.
 ADAPTIVE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# The message key that carries where a prompt may be cut into cacheable blocks (`prompt.build_messages` sets it). Only
+# this adapter reads it; every other adapter drops it (adapters.PRIVATE_MESSAGE_KEYS), so their requests don't change.
+CACHE_PLAN_KEY = "cache_plan"
+# Anthropic allows 4 `cache_control` breakpoints a request. The last system block takes one (it caches the tools and the
+# system text before it) and a tool-loop continuation takes one on its last block; the rest go to the user message.
+MAX_BREAKPOINTS = 4
+MAX_PLAN_MARKS = MAX_BREAKPOINTS - 2
+# The shortest prefix that is cached, in tokens, by model (platform.claude.com prompt caching, read 2026-11-29). A
+# shorter prefix is processed uncached without an error, so a breakpoint there does nothing. A model not listed gets the
+# strictest minimum. Newer models are 512, the 4.x Sonnets and Opus 4.8 are 1,024.
+_MIN_CACHE_TOKENS = {
+    **dict.fromkeys((
+        "claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5-1", "claude-mythos-5-1", "claude-fable-5", "claude-mythos-5",
+        "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+    ), 512),
+    **dict.fromkeys((
+        "claude-opus-4-8", "claude-sonnet-5", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-opus-4-1", "claude-opus-4",
+        "claude-sonnet-4",
+    ), 1024),
+    **dict.fromkeys(("claude-opus-4-7", "claude-mythos-preview"), 2048),
+    **dict.fromkeys(("claude-opus-4-6", "claude-opus-4-5", "claude-haiku-4-5"), 4096),
+}
+STRICTEST_MIN_CACHE_TOKENS = 4096
+# Plain text runs about 4 characters to a token. A breakpoint is left off a prefix estimated under the minimum; dense
+# text (CJK) holds more tokens than that, so the estimate only ever errs toward skipping a marker that would have worked.
+CHARS_PER_TOKEN_ESTIMATE = 4
 THINKING_BUDGETS = {
     "minimal": 1024,
     "low": 2048,
@@ -26,6 +53,11 @@ THINKING_BUDGETS = {
     "xhigh": 16384,
     "max": 24576,
 }
+
+
+def canonical_model(model: str) -> str:
+    """A model ID without its snapshot date or `-latest` alias, which share the base model's price and cache minimum."""
+    return re.sub(r"-(?:latest|\d{8})$", "", model.strip().lower())
 
 
 def anthropic_host(host: str | None) -> bool:
@@ -54,9 +86,28 @@ def _image_block(url: str) -> dict[str, Any] | None:
     return None
 
 
-def _user_blocks(content: Any) -> list[dict[str, Any]]:
+def _cut_text(text: str, plan: dict[str, Any], marks: list[int]) -> list[dict[str, Any]]:
+    """`text` as text blocks cut where the plan says. The blocks join back into `text` exactly, so the model reads the
+    same prompt; a block ending at a mark carries a cache breakpoint."""
+    ends = sorted({end for end in (*plan["cuts"], *marks) if 0 < end < len(text)} | {len(text)})
+    blocks: list[dict[str, Any]] = []
+    start = 0
+    for end in ends:
+        block: dict[str, Any] = {"type": "text", "text": text[start:end]}
+        if end in marks:
+            block["cache_control"] = {"type": "ephemeral"}
+        blocks.append(block)
+        start = end
+    return blocks
+
+
+def _user_blocks(content: Any, plan: dict[str, Any] | None = None, marks: tuple[int, ...] | list[int] = ()) -> list[dict[str, Any]]:
+    """Content blocks for a user message. `plan` (see `_cache_plan`) cuts its first text, which is the prompt the
+    context was built into, into the cacheable blocks it names."""
     if isinstance(content, str):
-        return [{"type": "text", "text": content}] if content else []
+        if not content:
+            return []
+        return _cut_text(content, plan, marks) if plan else [{"type": "text", "text": content}]
     if not isinstance(content, list):
         return []
     blocks: list[dict[str, Any]] = []
@@ -65,7 +116,10 @@ def _user_blocks(content: Any) -> list[dict[str, Any]]:
             continue
         kind = part.get("type")
         if kind == "text" and isinstance(part.get("text"), str):
-            blocks.append({"type": "text", "text": part["text"]})
+            if plan and not blocks and part["text"]:  # the prompt's own text leads; media follows it
+                blocks.extend(_cut_text(part["text"], plan, marks))
+            else:
+                blocks.append({"type": "text", "text": part["text"]})
         elif kind == "image_url":
             img = part.get("image_url")
             url = img.get("url") if isinstance(img, dict) else None
@@ -158,6 +212,25 @@ def _convert_tools(tools: list[dict]) -> list[dict[str, Any]]:
     return converted
 
 
+def min_cache_tokens(model: str) -> int:
+    return _MIN_CACHE_TOKENS.get(canonical_model(model), STRICTEST_MIN_CACHE_TOKENS)
+
+
+def _cache_plan(message: dict[str, Any], before_chars: int, model: str) -> tuple[dict[str, Any] | None, list[int]]:
+    """The cache plan a message carries and the offsets in its text that may take a breakpoint: the plan's marks that
+    follow enough prompt (`before_chars` of tools and system text, then the text up to the mark) to reach the model's
+    cacheable minimum, and no more than the request has breakpoints for (the last ones: they cover the most)."""
+    plan = message.get(CACHE_PLAN_KEY)
+    if not isinstance(plan, dict):
+        return None, []
+    cuts, wanted = plan.get("cuts"), plan.get("marks")
+    if not isinstance(cuts, list) or not isinstance(wanted, list):
+        return None, []
+    floor = min_cache_tokens(model) * CHARS_PER_TOKEN_ESTIMATE
+    marks = [end for end in wanted if type(end) is int and end > 0 and before_chars + end >= floor][-MAX_PLAN_MARKS:]
+    return ({"cuts": [end for end in cuts if type(end) is int]}, marks) if marks else (None, [])
+
+
 def _thinking_continues(out_messages: list[dict[str, Any]]) -> bool:
     """Whether thinking may stay on for a request whose history ends in a tool loop. With a thinking budget on, every
     assistant step of the current loop that called a tool must start with its thinking block, or the API answers 400.
@@ -192,6 +265,10 @@ def build_request(
     does by default."""
     system_blocks: list[dict[str, Any]] = []
     out_messages: list[dict[str, Any]] = []
+    converted_tools = _convert_tools(tools)
+    before_chars = len(json.dumps(converted_tools, ensure_ascii=False)) + sum(
+        len(msg["content"]) for msg in wire_messages if msg.get("role") == "system" and isinstance(msg.get("content"), str)
+    )
 
     def append_turn(role: str, blocks: list[dict[str, Any]]) -> None:
         if not blocks:
@@ -208,7 +285,8 @@ def build_request(
             if isinstance(text, str) and text:
                 system_blocks.append({"type": "text", "text": text})
         elif role == "user":
-            append_turn("user", _user_blocks(msg.get("content")))
+            plan, marks = _cache_plan(msg, before_chars, model)
+            append_turn("user", _user_blocks(msg.get("content"), plan, marks))
         elif role == "assistant":
             append_turn("assistant", _assistant_blocks(msg, model))
         elif role == "tool":
@@ -221,7 +299,11 @@ def build_request(
             }])
 
     if system_blocks:
-        system_blocks[-1]["cache_control"] = {"type": "ephemeral"}
+        system_blocks[-1]["cache_control"] = {"type": "ephemeral"}  # the tools and the system text, which render first
+    if out_messages and out_messages[-1]["role"] == "user" and any(
+        block.get("type") == "tool_result" for block in out_messages[-1]["content"]
+    ):  # a tool-loop continuation: the next one finds this step's prompt cached up to here
+        out_messages[-1]["content"][-1]["cache_control"] = {"type": "ephemeral"}
 
     thinking: dict[str, Any] | None = None
     effort: str | None = None
@@ -252,7 +334,7 @@ def build_request(
     }
     if system_blocks:
         body["system"] = system_blocks
-    if converted_tools := _convert_tools(tools):
+    if converted_tools:
         body["tools"] = converted_tools
         if tools_off:
             body["tool_choice"] = {"type": "none"}

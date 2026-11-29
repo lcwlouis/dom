@@ -145,6 +145,23 @@ async def test_keyword_search_merges_graph_hits_without_dropping_exact_hits(make
     }
 
 
+@pytest.mark.parametrize("kind", ["voice", "video_note", "photo"])
+async def test_media_dom_made_in_another_chat_shows_only_its_kind(make_app, kind):
+    app = make_app()
+    for chat_id, text in ((GROUP, f"the script about {WORD} for the group"), (OWNER, f"the script about {WORD} for you")):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(chat_id), msg_id=None, role="assistant", text=text, media_json=json.dumps({"kind": kind}),
+            visibility_scope=app.store.visibility_for(chat_id), created_at="2026-11-18T10:00:00+00:00"))
+    await app.knowledge.refresh()
+
+    for knowledge in (None, app.knowledge):  # the text search alone, and merged with the index's hits
+        found = await global_search.search_all(app.store, app.home, WORD, mode="keyword", knowledge=knowledge)
+        group = [hit.text for hit in found["chat"] if hit.ref == str(GROUP)]
+        assert group == [f"[{kind}]"]  # never the script or scene, and the index adds no second copy
+        mine = [hit.text for hit in found["chat"] if hit.ref == str(OWNER)]
+        assert mine and all("the script" in text for text in mine)  # the owner's DM shows in full
+
+
 async def test_a_blank_query_finds_nothing(make_app):
     app = make_app()
     await fill(app)

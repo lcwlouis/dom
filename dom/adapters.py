@@ -30,7 +30,7 @@ DEFAULT_EFFORTS = ("low", "medium", "high")
 KNOWN_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _INPUT_NAMES = ("text", "image", "audio", "video")
 # Message keys only one adapter understands. Every other adapter drops them from the history it sends.
-PRIVATE_MESSAGE_KEYS = (anthropic_api.CONTENT_KEY,)
+PRIVATE_MESSAGE_KEYS = (anthropic_api.CONTENT_KEY, anthropic_api.CACHE_PLAN_KEY)
 
 
 def openrouter_host(host: str) -> bool:

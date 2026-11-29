@@ -13,8 +13,8 @@ from test_usage import chat, deliver, online
 from tghelpers import FRIEND, GROUP, OWNER, tg, turn_requests
 
 
-async def add(app, importance="normal", *, when="2026-01-01T12:01", repeat=""):
-    return await app.dispatch.reminders.create(when, "Check the kettle", importance, repeat)
+async def add(app, importance="normal", *, when="2026-01-01T12:01", repeat="", text="Check the kettle"):
+    return await app.dispatch.reminders.create(when, text, importance, repeat)
 
 
 @pytest.mark.parametrize("chat_id,sender", [(OWNER, OWNER), (FRIEND, FRIEND), (GROUP, OWNER)])
@@ -55,12 +55,30 @@ async def test_parsing_rejects_past_and_caps_active_reminders_atomically(make_ap
     with pytest.raises(ValueError, match="ISO-8601"):
         await add(app, when="tomorrow")
     scheduled = await asyncio.gather(
-        *(add(app, when="2026-07-01T13:00") for _ in range(51)), return_exceptions=True,
+        *(add(app, when="2026-07-01T13:00", text=f"Check the kettle {n}") for n in range(51)), return_exceptions=True,
     )
     active = await app.dispatch.reminders.active()
     assert len(active) == sum(isinstance(result, int) for result in scheduled) == 50
     assert {row["due_at"] for row in active} == {"2026-07-01T12:00:00+00:00"}
     assert any(isinstance(result, ValueError) and "50" in str(result) for result in scheduled)
+
+
+async def test_the_same_reminder_from_the_same_source_is_created_once(make_app):
+    app = make_app()
+    reminders = app.dispatch.reminders
+    first = await reminders.create("2026-07-01T13:00", "Dentist", source="import:claude")
+    assert await reminders.create("2026-07-01T13:00", "Dentist", source="import:claude") == first
+    others = [
+        await reminders.create("2026-07-01T13:00", "Dentist"),  # no source: never matched
+        await reminders.create("2026-07-01T14:00", "Dentist", source="import:claude"),  # another time
+        await reminders.create("2026-07-01T13:00", "Dentist, bring the x-rays", source="import:claude"),
+    ]
+    others.append(await reminders.create("2026-07-01T13:00", "Dentist"))
+    assert len({first, *others}) == 5
+    assert sorted(row["source"] for row in await reminders.active()) == ["", "", "import:claude", "import:claude", "import:claude"]
+    # Cancelled, it no longer blocks a new one.
+    assert await reminders.cancel(first)
+    assert await reminders.create("2026-07-01T13:00", "Dentist", source="import:claude") != first
 
 
 async def test_critical_fires_asleep_and_makes_one_unlocked_model_call(make_app):

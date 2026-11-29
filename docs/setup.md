@@ -247,7 +247,7 @@ matching Access team and audience in `[web]`. Dom validates the signed
 assertion too. The [dashboard deployment guide](deploy-dashboard.md) covers
 tunnel ingress and a loopback-only bearer token for local testing.
 
-The dashboard's Settings page edits the chat, fallback, media, drafting, search
+The dashboard's Settings page edits the chat, triage, media, drafting, search
 and escalation routes: a primary provider and an ordered fallback chain per role, each a local
 (OpenAI-compatible) or cloud endpoint. Test sends one short real call to a saved
 provider. Saving tests each changed or added provider slot first, refuses the

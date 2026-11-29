@@ -235,6 +235,7 @@ class DesktopPermissions:
         self._waiters: dict[int, tuple[str, asyncio.Future[str]]] = {}
         # Requests whose card could not show every material detail: only the dashboard may approve them.
         self._dashboard_only: set[int] = set()
+        self._no_session: set[int] = set()  # guest desktop requests that offer no timed session (an owner-started run)
         # Requests that belong to something a later change can take away (a calendar being removed): request id -> tag.
         self._tags: dict[int, str] = {}
 
@@ -462,10 +463,11 @@ class DesktopPermissions:
 
     async def open_request(
         self, *, action: DesktopAction, site: str, detail: str, task_id: int | None = None,
-        self_task_id: int | None = None, dashboard_only: bool = False,
+        self_task_id: int | None = None, dashboard_only: bool = False, offer_session: bool = True,
     ) -> _Request:
-        """Register an approval request: its row, its waiter and its dashboard-only flag. Nothing is sent yet. Callers
-        that act later register first, so a cancel can never miss a request that is only scheduled."""
+        """Register an approval request: its row, its waiter, its dashboard-only flag and, for a guest desktop request,
+        whether it offers a timed session. Nothing is sent yet. Callers that act later register first, so a cancel can
+        never miss a request that is only scheduled."""
         limit = _detail_limit(action)
         if action in GOOGLE_ACTIONS and len(detail) > limit:
             raise ValueError("too many attendees or recipients to review here, so nothing was asked.")
@@ -479,6 +481,8 @@ class DesktopPermissions:
         self._waiters[request_id] = (token_hash, future)
         if dashboard_only:
             self._dashboard_only.add(request_id)
+        if not offer_session:
+            self._no_session.add(request_id)
         return _Request(request_id, token, future)
 
     async def request_approval(
@@ -509,13 +513,13 @@ class DesktopPermissions:
             return "rejected"
         request = await self.open_request(
             action=action, site=site, detail=detail, task_id=task_id, self_task_id=self_task_id,
-            dashboard_only=dashboard_only,
+            dashboard_only=dashboard_only, offer_session=offer_session,
         )
-        return await self.ask(request, action, site, detail, container, lines, timeout_seconds, dashboard_only, offer_session)
+        return await self.ask(request, action, site, detail, container, lines, timeout_seconds, dashboard_only)
 
     async def ask(
         self, request: _Request, action: DesktopAction, site: str, detail: str, container: str,
-        lines: Sequence[str], timeout_seconds: float, dashboard_only: bool, offer_session: bool = True,
+        lines: Sequence[str], timeout_seconds: float, dashboard_only: bool,
     ) -> str:
         """Send the card of a registered request and wait for its decision."""
         app, request_id = self.app, request.id
@@ -523,7 +527,7 @@ class DesktopPermissions:
             if request.future.done():  # cancelled between registering and here: no card for a request that is over
                 return request.future.result()
             sent = await self._send_card(
-                request_id, action, site, detail, request.token, container, lines, dashboard_only, offer_session,
+                request_id, action, site, detail, request.token, container, lines, dashboard_only,
             )
             if not sent:
                 row = await app.store.decide_desktop_permission_request(request_id, "expired", "timeout", self._now())
@@ -545,6 +549,7 @@ class DesktopPermissions:
         finally:
             self._waiters.pop(request_id, None)
             self._dashboard_only.discard(request_id)
+            self._no_session.discard(request_id)
 
     async def _expire_or_committed(self, request_id: int) -> str:
         """The wait ran out: expire the request, unless a decision committed first, which then stands and runs."""
@@ -567,7 +572,6 @@ class DesktopPermissions:
         container: str,
         lines: Sequence[str] = (),
         dashboard_only: bool = False,
-        offer_session: bool = True,
     ) -> bool:
         app = self.app
         assert app.owner_id is not None
@@ -584,7 +588,7 @@ class DesktopPermissions:
         if not dashboard_only:  # a card that cannot show everything can only be rejected here
             buttons.append(InlineKeyboardButton(text="Allow once", callback_data=f"dperm:once:{request_id}:{token}"))
             if action == "guest_desktop":
-                if offer_session:
+                if self.offers_session(request_id, action):
                     hours = app.config.desktop.guest.session_hours
                     label = f"Allow {hours:g}h + screenshots"
                     buttons.append(InlineKeyboardButton(text=label, callback_data=f"dperm:session:{request_id}:{token}"))
@@ -649,6 +653,8 @@ class DesktopPermissions:
             return False, "this one is always asked"
         if decision == "session" and action != "guest_desktop":
             return False, "timed session approval is only for guest desktop tasks"
+        if decision == "session" and not self.offers_session(request_id, action):
+            return False, "this run was started from your DM, so it can only be allowed once"
         if decision != "reject":
             if via == "telegram" and request_id in self._dashboard_only:
                 return False, "approve this one on the dashboard"
@@ -812,9 +818,15 @@ class DesktopPermissions:
                 "can_allow_always": row["action"] not in NO_ALLOW_ALWAYS | ASK_EVERY_TIME
                 and (row["action"] in GLOBAL_ACTIONS or normalize_site(row["site"]) is not None),
                 "dashboard_only": row["id"] in self._dashboard_only,
+                "can_allow_session": self.offers_session(row["id"], row["action"]),
             }
             for row in rows
         ]
+
+    def offers_session(self, request_id: int, action: str) -> bool:
+        """Whether a request can be allowed for a timed session: a guest's own desktop request, not a run the owner
+        started from his DM, whose one brief is all that was approved."""
+        return action == "guest_desktop" and request_id not in self._no_session
 
     async def history(self, *, action: str = "", status: str = "", limit: int = 100) -> list[dict[str, Any]]:
         rows = await self.app.store.list_desktop_permission_history(action=action, status=status, limit=limit)

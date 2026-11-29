@@ -267,7 +267,7 @@ a note on the dashboard" inside the chat window, so it is context and never an i
 on purpose and may reach that chat's prompt, so write in them only what Dom may use there. Before a note is stored it goes
 through the traces' scrubber: every credential the instance holds (each `*_env` config.toml names and every `.env`
 variable named like a key, token or password), in any encoding, and credential-shaped values become `[redacted]`; a note is at most 500 characters, the owner DM refuses one (write to Dom
-there instead), and the owner DM's log records each note added. The chat's history search (the `search` tool there)
+there instead), and the owner DM's log records that a note was added to that chat, by its title, never the note itself. The chat's history search (the `search` tool there)
 returns a note as an `event`, the way the chat window frames it, never as a message with a sender. While Talk switches
 chats its composer is off, and it writes only to the chat it shows: a message to the owner DM only when the DM is
 loaded, a note only to the chat that is.
@@ -410,7 +410,7 @@ The pilot [subscription agents](acp-agents.md) (Codex, Claude, Antigravity) are 
 ## OpenRouter data policies
 
 Routes that carry chat content through OpenRouter always ask for zero data retention (`provider.zdr = true`): the
-model roles (chat, fallback, media, drafting, search, escalation), triage and the leak check (Jev), the doctor's
+model roles (chat, media, drafting, search, escalation, each with its fallbacks), triage and its fallbacks, the leak check (Jev), the doctor's
 probes and the escalation price list. None of them can be configured otherwise.
 
 Only the studio's cloud backups (images, speech and video) take a `data_policy`, which Dom turns into OpenRouter's

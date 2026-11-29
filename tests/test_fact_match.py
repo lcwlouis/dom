@@ -1,0 +1,217 @@
+import pytest
+
+from dom.fact_match import CARRIES, PARTLY, carries, coverage, shortest, tokens
+
+# The same fact reworded, merged into a longer line, condensed, or turned into a reminder with its time: carried.
+SAME = [
+    ("Has a cat named Miso", "Has a cat called Miso"),
+    ("Reads mysteries at night", "Reads mysteries every night before bed, mostly old detective novels"),
+    ("Prefers black coffee", "Coffee: black"),
+    ("Prefers black coffee", "Prefers black coffee, brewed strong, every morning, no sugar"),
+    ("Works on GardenShed project", "Main project: GardenShed"),
+    ("Allergic to penicillin", "Penicillin allergy"),
+    ("Walks the dog at dawn", "Dog walks at dawn"),
+    ("Sister is called Mia", "Mia is my sister"),
+    ("Building a garden shed this winter", "Is building a garden shed over the winter"),
+    ("Likes tea", "Drinks tea every afternoon"),
+    ("Likes tea", "Likes tea but not coffee"),
+    ("Dentist appointment on 2026-12-05 at 10:00", "Dentist appointment 2026-12-05T10:00"),
+    ("Dentist on 5 December at 10am", "Dentist 2026-12-05T10:00"),
+    ("Goes hiking", "Hike 2026-12-01T09:00"),
+    ("Does not eat meat", "Doesn't eat meat at all"),
+    # Gate round 3: more real-looking rewordings.
+    ("Lives in London", "Has been living in London since 2019"),
+    ("Lives in Berlin", "Has lived in Berlin since 2019"),  # the present perfect is still true
+    ("Born in Singapore", "Was born in Singapore"),  # "was born" is a fixed fact, not a past one
+    ("Wants to visit Japan", "Hopes to visit Japan"),  # a wish carries a wish
+    # Gate round 5: merged lines keep their first fact, the perfect allows an adverb, and a marker-only fact is itself.
+    ("Lives in Singapore", "Lives in Singapore (moved there in 2020)"),
+    ("Lives in Singapore", "Lives in Singapore, moved there in 2020"),
+    ("Is vegetarian", "Is vegetarian (was vegan until 2022)"),
+    ("Plays guitar", "Plays guitar and was in a band at uni"),
+    ("Loves dogs", "Loves dogs and hates cats"),
+    ("Likes tea", "Likes tea, dislikes coffee"),
+    ("Lives in Berlin", "Has always lived in Berlin"),
+    ("Works at Google", "Has also worked at Google"),
+    ("Lives in Berlin", "He's lived in Berlin since 2019"),
+    ("Retired", "Retired"),
+    # Gate round 6: a fact whose verbs fall in two clauses carries itself and its rewording.
+    ("Has two kids and lives in Penang", "Has two kids and lives in Penang"),
+    ("Works at Google and has a dog", "Works at Google and has a dog"),
+    ("Likes tea but hates coffee", "Likes tea but hates coffee"),
+    ("Works from home but hates it", "Works from home but hates it"),
+    ("Prefers mornings, hates late nights", "Prefers mornings, hates late nights"),
+    ("Has a cat, likes jazz", "Has a cat, likes jazz"),
+    ("Lives in Berlin and works in Munich", "Works in Munich and lives in Berlin"),
+    ("Works at Google as an engineer", "Engineer at Google"),
+    ("Mum's birthday is on 12 March", "Mother's birthday: March 12th"),
+    ("Wakes at 7am", "Wakes up at 07:00 on weekdays"),
+    ("Flight on 3 January 2027", "Flight 2027-01-03T08:15"),
+    ("Used to work at Google", "Former Google employee"),
+    ("Prefers tea over coffee", "Prefers tea to coffee"),
+    ("Has two kids", "Two children"),
+    ("Smokes", "Smokes about a pack a day"),
+    ("Is vegetarian", "Vegetarian"),
+    ("Best friend is Julian", "Julian is a best friend from school"),
+    ("Enjoys running in the morning", "Enjoys a morning run"),
+]
+# An unrelated line, a heading, a different thing of the same kind, the opposite statement, or a line that keeps only
+# part of the fact: not carried.
+DIFFERENT = [
+    ("Allergic to penicillin", "Lives near the river"),
+    ("Allergic to penicillin", "# Notes"),
+    ("Sister is called Mia", "Owns a kettle"),
+    ("Likes tea", "Likes coffee"),
+    ("Plays chess on Sundays", "Plays tennis on Sundays"),
+    ("Sister Mia lives in Berlin", "Sister is called Mia"),
+    ("Does not drink coffee", "Drinks coffee"),
+    ("Drinks coffee", "Does not drink coffee"),
+    ("Lives in Singapore with partner Sam", "Lives in Singapore"),
+    ("Dentist on 2026-12-05 at 10:00", "Dentist 2026-12-06T10:00"),
+]
+# Gate round 3: the reviewers' pairs a bag of words wrongly carried. Fable's:
+FABLE = [
+    ("Loves cilantro", "Hates cilantro"),
+    ("Enjoys running in the morning", "Stopped running in the morning"),
+    ("Is vegetarian", "Used to be vegetarian"),
+    ("Lives in Austria", "Lives in Australia"),
+    ("Works as an intern", "Works on the internet"),
+    ("Best friend is Julian", "Best friend is Julia"),
+    ("Wakes at 7am", "Wakes at 7pm"),
+    ("Flight on 3 January 2027", "Flight on 1 March 2027"),
+    ("Meeting on 5 December at 12:00", "Meeting on 12 December at 5:00"),
+    ("Prefers tea over coffee", "Prefers coffee over tea"),
+    ("Likes beef", "Doesn't eat pork, chicken or beef"),
+    ("Mum's birthday is on 12 March", "Dad's birthday is on 12 March"),
+    ("Alice's sister works at Google as an engineer", "Bob's sister works at Google as an engineer"),
+]
+# Opus's:
+OPUS = [
+    ("Lives in London", "Works in London"),
+    ("Likes dogs", "Allergic to dogs"),
+    ("Smokes", "Quit smoking in 2019"),
+    ("Works at Google", "Used to work at Google"),
+    ("Wife is called Mia", "Ex-wife is called Mia"),
+    ("Has 5 cats", "May adopt more cats"),
+]
+# Gate round 4 (Fable): frequency words, verbs that end or turn down a fact, wishes, and the simple past.
+ROUND4 = [
+    ("Eats breakfast", "Rarely eats breakfast"),
+    ("Speaks French", "Barely speaks French"),
+    ("Fluent in Spanish", "Hardly fluent in Spanish"),
+    ("Works at Google", "Left Google"),
+    ("Works at Google", "Rejected by Google"),
+    ("Owns a car", "Sold the car"),
+    ("Eats spicy food", "Avoids spicy food"),
+    ("Goes to the gym on Mondays", "Skips the gym on Mondays"),
+    ("Dentist appointment on 5 December", "Cancelled dentist appointment on 5 December"),
+    ("Uses an iPhone", "Switched from iPhone to Pixel"),
+    ("Works remotely", "Wishes to work remotely"),
+    ("Lives in Berlin", "Lived in Berlin"),
+    # Gate round 4 (Opus): past tense, wishes, an added negative predicate.
+    ("Works at Google", "Worked at Google 2018-2022"),
+    ("Has a dog named Rex", "Had a dog named Rex"),
+    ("Is married to Sam", "Was married to Sam"),
+    ("Is vegan", "Was vegan for a year"),
+    ("Moving to Tokyo in March", "Moved to Tokyo in March"),
+    ("Plays guitar", "Played guitar in high school"),
+    ("Is a nurse", "Wants to be a nurse"),
+    ("Lives in Paris", "Hopes to live in Paris"),
+    ("Lives in Paris", "Would love to live in Paris"),
+    ("Wants to visit Japan", "Visited Japan"),
+    ("Works from home", "Hates working from home"),
+    ("Allergic to peanuts", "Outgrew a peanut allergy"),
+    # Gate round 5: "rarely" after the verb still denies it.
+    ("Drinks alcohol", "Drinks alcohol rarely"),
+    ("Eats meat", "Eats meat very rarely"),
+    # Gate round 6 (Fable): a bare verb after "and" keeps the clause's change, negation or wish.
+    ("Works at Google", "Used to live in Berlin and work at Google"),
+    ("Works at Google", "Doesn't live in Berlin and work at Google"),
+    ("Works at Google", "Wants to live in Berlin and work at Google"),
+]
+# And the rules behind them, each the other way round or in another form.
+RULES = [
+    ("Allergic to penicillin", "Mother is allergic to penicillin"),  # a person the fact lacks
+    ("Allergic to penicillin", "Sam is allergic to penicillin"),  # a name as the line's subject
+    ("Lives in London", "Lives in London with Sam"),  # someone lives there with the owner: another fact
+    ("Used to be vegetarian", "Is vegetarian"),  # a change in the fact, none in the line
+    ("Works at Google", "Worked at Google until 2024"),
+    ("Works at Google", "No longer works at Google"),
+    ("Smokes", "Gave up smoking"),
+    ("Likes tea", "Likes coffee more than tea"),
+    ("Likes beef", "Never eats beef, pork or chicken"),  # the negation reaches the end of its clause
+    ("Visits Kyoto in May", "Visits Kyoto, may go in June"),  # "may" the modal is no month
+    ("Dentist in May", "Dentist on 5 May"),  # the line's date has the month, but "on 5 May" isn't "in May"…
+    ("Dentist on 5 May", "Dentist in May"),  # …and a month alone is no date
+    ("Black coffee", "Hates black coffee"),  # a negative predicate the fact lacks
+    ("Allergic to dogs", "Dogs"),
+    ("Works as an intern", "Works on internal tools"),
+]
+
+
+@pytest.mark.parametrize("fact,line", SAME)
+def test_the_same_fact_reworded_is_carried(fact, line):
+    assert carries(fact, line), (coverage(fact, line), tokens(fact), tokens(line))
+
+
+@pytest.mark.parametrize("fact,line", DIFFERENT + FABLE + OPUS + ROUND4 + [pair for pair in RULES if pair[0] != "Dentist in May"])
+def test_an_unrelated_contradicting_or_partial_line_does_not_carry_the_fact(fact, line):
+    assert not carries(fact, line), (coverage(fact, line), tokens(fact), tokens(line))
+
+
+def test_a_date_carries_its_month_but_a_month_never_carries_a_date():
+    assert carries("Dentist in May", "Dentist on 5 May")
+    assert not carries("Dentist on 5 May", "Dentist in May")
+
+
+@pytest.mark.parametrize("fact,line", FABLE + OPUS + ROUND4)
+def test_the_reviewers_pairs_fail_both_ways(fact, line):
+    assert not carries(line, fact), (coverage(line, fact), tokens(line), tokens(fact))
+
+
+def test_dates_and_times_are_whole_tokens():
+    assert tokens("Wakes at 7pm").fixed == {("@t19:00", "")}
+    assert tokens("Meeting on 12 December at 5:00").fixed == {("@m12", ""), ("@d12-12", ""), ("@t05:00", "")}
+    assert tokens("Flight on 3 January 2027").fixed == tokens("Flight on January 3rd, 2027").fixed
+    assert tokens("May adopt more cats").fixed == set()  # the modal
+    assert tokens("Visiting in May").fixed == {("@m5", "")}
+
+
+def test_names_never_match_by_prefix_and_lower_case_words_only_by_an_inflection():
+    assert not carries("Lives in Austria", "Lives in Australia")
+    assert not carries("Works as an intern", "Works on the internet")
+    assert carries("Allergic to peanuts", "Peanut allergy")
+    assert carries("Studies photography", "Studies photograph")
+
+
+def test_partly_lies_between_nothing_and_carried():
+    assert 0 < PARTLY < CARRIES < 1
+    assert PARTLY <= coverage("Sister Mia lives in Berlin", "Sister is called Mia") < CARRIES
+    assert coverage("Lives in Singapore with partner Sam", "Lives in Singapore") < PARTLY
+
+
+def test_the_shortest_carrier_is_a_lower_bound_on_any_line_for_the_fact():
+    assert shortest("Prefers black coffee") == len("black coffe")
+    assert shortest("Allergic to penicillin") == len("penici")
+    for fact, line in SAME:
+        assert shortest(fact) <= len(line), fact
+
+
+def test_a_goal_notes_line_carries_the_wish_it_files():
+    from dom.fact_match import join
+
+    line = "Learn Spanish"
+    as_goal = join([tokens(line), tokens(line, wish=True)])
+    assert carries("Wants to learn Spanish", as_goal) and carries("Learning Spanish", as_goal)
+    assert not carries("Wants to learn Spanish", line)  # outside a goal note, a plain line is no wish
+
+
+@pytest.mark.parametrize("fact", [
+    "Lives in New Jersey, works in New York", "Lives in Berlin and works at Google", "Loves dogs and hates cats",
+    "Likes tea, dislikes coffee", "Has a dog and owns a car", "Uses a Mac and prefers dark mode",
+    "Likes tea but hates coffee", "Works at Google. Lives in Berlin.", "Likes tea (prefers green)",
+    "Used to live in Berlin and work at Google", "Wants to live in Japan", "Retired",
+])
+def test_every_fact_carries_its_own_words(fact):
+    """Gate round 6: whatever its clauses, a fact is carried by itself, so a verbatim line can always place it."""
+    assert carries(fact, fact), (coverage(fact, fact), tokens(fact))

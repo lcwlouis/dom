@@ -20,6 +20,8 @@ export type HomeData =
         turns: number;
         replies: number;
         spend: number;
+        /** Some of it is an estimate (a model Dom has no price for): show the ≈. */
+        spend_estimated: boolean;
         cap: number;
         hourly: number[];
         next_reminder: { when: string; text: string } | null;
@@ -298,8 +300,23 @@ export type StudioEventDays = { events: StudioEventDay[]; ceiling: number; per_w
 export type MemoryImportCard = { id: number; service: string; facts: { id: number; text: string }[] };
 /** `file`: the note a memory edit changes (a soul edit has none), so several edits to one note show as one group. */
 export type MemoryEdit = { id: number; kind: "soul_edit" | "memory_edit"; label: string; title: string; file?: string; diff: string[] };
-/** `organizing`: approved imported facts still waiting for Dom's downtime to organize them into the notes. */
-export type MemoryWaiting = { imports: MemoryImportCard[]; edits: MemoryEdit[]; organizing: number };
+/**
+ * `organizing`: approved imported facts still waiting for Dom's downtime to organize them into the notes. Of those,
+ * `organizing_full` wait for room in a full note (by note, until it changes) and `organizing_stuck` failed too often
+ * and wait for POST /api/memory/organize-retry {} (Try again), which answers a MemoryWaiting with `message`.
+ * `organizing_disputed` are the ones Dom said a note already holds when the line he named (`file` and `line`, either
+ * may be empty) doesn't: each waits for POST /api/memory/organize-disputed { id, decision: "there" | "add" }, which
+ * answers the same way (404 once it is decided).
+ */
+export type DisputedFact = { id: string; text: string; file: string; line: string };
+export type MemoryWaiting = {
+  imports: MemoryImportCard[];
+  edits: MemoryEdit[];
+  organizing: number;
+  organizing_full: { file: string; count: number }[];
+  organizing_stuck: number;
+  organizing_disputed: DisputedFact[];
+};
 /**
  * POST /api/memory/import-preview { filename, data } files nothing and answers what POST /api/memory/import { service,
  * filename, data } would file; the import answers the same under `result`, with `message` and the fresh MemoryWaiting.
@@ -382,6 +399,8 @@ export type MessageTurn = {
   cached_tokens: number | null;
   output_tokens: number | null;
   cost_usd: number | null;
+  /** Part of the cost is a guess: a model with no known price counts at the dearest known rate. */
+  cost_estimated: boolean;
   duration_ms: number;
   first_bubble_ms: number | null;
   lane: string | null;
@@ -574,6 +593,8 @@ export type PendingPermission = {
   detail: string;
   created_at: string;
   can_allow_always?: boolean;
+  // A guest desktop request that may be allowed for a timed session; an owner-started run may not.
+  can_allow_session?: boolean;
   dashboard_only?: boolean;
 };
 export type PermissionHistoryRow = {
@@ -687,12 +708,13 @@ export type PanelResult = {
   columns: string[];
   rows: string[][];
 };
-export type Breakdown = { name: string; calls: number; spend: number }[];
-export type UsageTokens = { calls: number; spend: number; input_tokens: number; output_tokens: number };
+export type Breakdown = { name: string; calls: number; spend: number; estimated: boolean }[];
+export type UsageTokens = { calls: number; spend: number; estimated: boolean; input_tokens: number; output_tokens: number };
 /** One kind's share of a day's bar, with what a tap on it shows. */
 export type UsagePart = UsageTokens & { kind: string; y: number; height: number; models: (UsageTokens & { model: string })[] };
 export type UsageData = {
   spent: number;
+  estimated: boolean;
   cap: number;
   ratio: number;
   tone: "arc" | "amber" | "signal";
@@ -702,7 +724,7 @@ export type UsageData = {
   today_models: Breakdown;
   month_kinds: Breakdown;
   month_models: Breakdown;
-  bars: { date: string; spent: number; fallbacks: number; parts: UsagePart[] }[];
+  bars: { date: string; spent: number; estimated: boolean; fallbacks: number; parts: UsagePart[] }[];
 };
 export type ModelCall = {
   kind: string;
@@ -809,7 +831,7 @@ export type RestartResult = { ok: boolean; message: string; boot: string };
 
 /** GET /api/spend and POST /api/spend/caps (dom/web/spend_settings.py). A null cap means none is set. */
 export type SpendArea = "chat" | "media" | "search" | "desktop" | "memory";
-export type Money = { spent: number; cap: number | null; left: number | null };
+export type Money = { spent: number; estimated: boolean; cap: number | null; left: number | null };
 export type SpendView = {
   revision: string;
   timezone: string;

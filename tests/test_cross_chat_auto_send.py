@@ -3,6 +3,8 @@
 import httpx
 import pytest
 
+from dom.cross_chat import RELAY_SETTING
+
 from dom.jev import JevClient
 from dom.store.store import AUTO_SENT_SOURCE
 from dom.usage import UsageRecorder
@@ -90,7 +92,7 @@ async def test_a_relay_is_refused_while_the_switch_is_off(make_app, client):
     await approve_chat(app, GROUP, "Book club")
     use_jev(app, client, 0.0)
     [reply] = await relay(app)
-    assert "Settings" in reply
+    assert f'"{RELAY_SETTING}" in Settings → What Dom may do' in reply
     assert await app.store.cross_chat_items() == []
 
 
@@ -209,8 +211,10 @@ async def test_the_owner_turns_it_off_from_what_dom_may_do(make_app, browser):
     async with browser(app) as client:
         permissions = (await client.get("/api/permissions")).json()
         assert {item["id"]: item["enabled"] for item in permissions["items"]}["cross_chat_auto_send"] is True
+        label = {item["id"]: item["label"] for item in permissions["items"]}["cross_chat_auto_send"]
         off = await client.post("/api/permissions", headers=POST_HEADERS, json={
             "revision": permissions["revision"], "id": "cross_chat_auto_send", "enabled": False,
         })
         assert off.status_code == 200 and app.config.cross_chat_auto_send is False
         assert "cross_chat_auto_send = false" in (app.home.root / "config.toml").read_text()  # an explicit value is kept
+        assert label in (await relay(app))[0]  # the /relay refusal names the switch by this same label

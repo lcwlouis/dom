@@ -19,6 +19,9 @@ from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
 from dom.telegram import executor
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
+# The switch for /relay, as the dashboard labels it (`cross_chat_auto_send`); its refusal names it the same way.
+RELAY_SETTING = "Send messages to other chats without a card"
+
 if TYPE_CHECKING:
     from dom.dispatch import Dispatcher
     from dom.models import IncomingMessage
@@ -196,7 +199,7 @@ class CrossChat:
         """The owner's `/relay <chat> <text>`: his typed text, verbatim, to an approved group named by its exact title,
         without a card (the caller has checked it is his own plain typed message). Returns the reply for him."""
         if not self.app.config.cross_chat_auto_send:
-            return 'Turn on "Send messages to other chats without a card" in Settings first; until then Dom sends only with your Approve.'
+            return f'Turn on "{RELAY_SETTING}" in Settings → What Dom may do first; until then Dom sends only with your Approve.'
         args = args.strip()
         groups = [
             (int(row["chat_id"]), row["title"] or row["peer_name"] or str(row["chat_id"]))

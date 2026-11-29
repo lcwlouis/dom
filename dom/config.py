@@ -630,7 +630,8 @@ class DesktopConfig(BaseModel):
     max_steps: int = Field(
         30, ge=MIN_DESKTOP_STEPS, le=MAX_DESKTOP_STEPS,
         description="Step budget (tool calls and model turns) of a desktop task the owner asked for. When a task is about "
-        "to run out, the owner may extend it, up to three times this budget in all. Dom's own tasks keep their planned budgets.",
+        "to run out, the owner may extend it, up to three times this budget in all. Guest tasks follow this budget too "
+        "while [desktop.guest] max_steps is unset. Dom's own tasks keep their planned budgets.",
     )
     task_cost_cap_usd: float = Field(0.5, ge=0, allow_inf_nan=False, description="Per-desktop-task USD limit. Zero disables this limit.")
     lan_probes: list[str] = Field([], description="LAN targets local mode must prove it cannot reach, as IPv4:port or <name>.local:port (resolved on every check). Required in local mode.")

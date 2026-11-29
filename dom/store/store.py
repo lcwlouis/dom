@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, TypeVar
@@ -89,7 +90,9 @@ MIGRATIONS: list[tuple[int, str]] = [
     (40, "0039_bookings.sql"),
     (41, "0040_guest_desktop.sql"),
     (42, "0041_guest_artifact_token.sql"),
-    (44, "0043_cross_chat_undo.sql"),
+    (43, "0042_reminder_source.sql"),
+    (44, "0043_usage_unpriced.sql"),
+    (45, "0044_cross_chat_undo.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -453,11 +456,40 @@ def _xml_attr(value: str) -> str:
     return quoteattr(value, {'"': "&quot;", "'": "&apos;"})
 
 
+@dataclass(frozen=True)
+class RenderedWindow:
+    """A chat window as XML, and where it can be cut into blocks that stay the same from one turn to the next: `cuts`
+    holds the offset at the end of the opening tag and of each message line (a message line is the same text in every
+    turn that holds it, while the closing tag follows whichever message is last)."""
+
+    xml: str
+    cuts: tuple[int, ...]
+
+
+def render_chat_window(
+    chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
+    media_notes: dict[int, str] | None = None,
+) -> RenderedWindow:
+    lines = _chat_window_lines(chat_id, messages, tz, owner_id=owner_id, media_notes=media_notes)
+    cuts, end = [], -1
+    for line in lines[:-1]:  # all but the closing tag
+        end += len(line) + 1
+        cuts.append(end)
+    return RenderedWindow("\n".join(lines), tuple(cuts))
+
+
 def format_chat_window_xml(
     chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
     media_notes: dict[int, str] | None = None,
 ) -> str:
-    """Render messages as ``<chat_window>`` XML. ``previous_seen_text`` is shown only when
+    return "\n".join(_chat_window_lines(chat_id, messages, tz, owner_id=owner_id, media_notes=media_notes))
+
+
+def _chat_window_lines(
+    chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
+    media_notes: dict[int, str] | None = None,
+) -> list[str]:
+    """Render messages as ``<chat_window>`` XML, one line each. ``previous_seen_text`` is shown only when
     Dom actually saw the original before it was edited. With ``tz``, times are local. With ``owner_id``, the
     owner's own messages carry ``owner="true"``, so Dom knows him in a group without his private profile.
     ``media_notes`` (msg id to text) fills the ``<media>`` tag of a message that has no description yet."""
@@ -497,7 +529,7 @@ def format_chat_window_xml(
             body += f"<previous_seen_text>{escape(m.previous_seen_text)}</previous_seen_text>"
         out.append(f"  <msg {' '.join(attrs)}>{body}</msg>")
     out.append("</chat_window>")
-    return "\n".join(out)
+    return out
 
 
 def _normalize_handle(handle: str | None) -> str | None:
@@ -546,7 +578,42 @@ def _fts_phrase_query(query: str) -> str:
     return " ".join('"' + tok.replace('"', '""') + '"' for tok in query.split())
 
 
+class OutdatedDatabase(ValueError):
+    """A read-only open found state.db at an older schema than this release: reading it as if migrated could be wrong,
+    and a read-only open never migrates."""
+
+    def __init__(self, version: int, target: int):
+        super().__init__(f"state.db is at schema version {version}, older than this release's {target}")
+        self.version, self.target = version, target
+
+
 class Store:
+    @classmethod
+    def read_only(cls, home: Path | str, owner_id: int | None) -> Store:
+        """A Store that only reads `home`'s state.db: no migration, no snapshot, no write of any kind (the database is
+        opened with SQLite's read-only mode). Raises FileNotFoundError when there is no database, OutdatedDatabase when
+        it is older than this release. Only the reading methods work on it."""
+        store = cls.__new__(cls)
+        store.home = Path(home)
+        store.owner_id = owner_id
+        store.db_path = store.home / "state.db"
+        if not store.db_path.is_file():
+            raise FileNotFoundError(f"no database at {store.db_path}")
+        conn = sqlite3.connect(f"{store.db_path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False)
+        try:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version < TARGET_VERSION:
+                raise OutdatedDatabase(version, TARGET_VERSION)
+            conn.execute("PRAGMA busy_timeout=5000")
+        except BaseException:
+            conn.close()
+            raise
+        conn.row_factory = sqlite3.Row
+        store._lock = threading.RLock()
+        store._conn = conn
+        store.vec_ok = False
+        return store
+
     def __init__(self, home: Path | str, owner_id: int | None) -> None:
         self.home = Path(home)
         self.owner_id = owner_id
@@ -2227,8 +2294,14 @@ class Store:
         self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
         media_notes: dict[int, str] | None = None,
     ) -> str:
+        return self.render_chat_window(chat_id, messages, tz, media_notes).xml
+
+    def render_chat_window(
+        self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
+        media_notes: dict[int, str] | None = None,
+    ) -> RenderedWindow:
         owner = None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his
-        return format_chat_window_xml(str(chat_id), messages, tz, owner_id=owner, media_notes=media_notes)
+        return render_chat_window(str(chat_id), messages, tz, owner_id=owner, media_notes=media_notes)
 
     async def reflection_messages(self, start: datetime, end: datetime, *, private: bool) -> str:
         return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private)
@@ -2565,19 +2638,20 @@ class Store:
                 ).fetchone()
                 found.append(dict(row) if row is not None else None)
             ids = sorted({row["id"] for row in found if row is not None})
-            costs: dict[int, tuple[float, int]] = {}
+            costs: dict[int, tuple[float, int, float]] = {}
             for at in range(0, len(ids), 500):
                 chunk = ids[at:at + 500]
                 costs.update(
-                    (turn, (total, count)) for turn, total, count in self._conn.execute(
-                        f"SELECT turn_id, TOTAL(cost_usd), COUNT(*) FROM usage WHERE turn_id IN ({','.join('?' * len(chunk))}) "
+                    (turn, (total, count, estimated)) for turn, total, count, estimated in self._conn.execute(
+                        f"SELECT turn_id, TOTAL(cost_usd), COUNT(*), TOTAL(cost_estimated) FROM usage WHERE turn_id IN ({','.join('?' * len(chunk))}) "
                         "GROUP BY turn_id", chunk,
                     )
                 )
             for row in found:
                 if row is not None:
-                    total, count = costs.get(row["id"], (0.0, 0))
+                    total, count, estimated = costs.get(row["id"], (0.0, 0, 0))
                     row["cost_usd"] = total if count else None
+                    row["cost_estimated"] = bool(estimated)
             return found
 
         return await self._run(match)
@@ -3433,17 +3507,33 @@ class Store:
 
     async def rejected_import_facts(self) -> list[str]:
         """The text of every imported fact the owner rejected (`import:<service>` sources), for the import's skip check."""
-        def select() -> list[str]:
-            texts = []
+        return [fact["text"] for fact in await self.import_facts("rejected")]
+
+    async def import_facts(self, status: str) -> list[dict[str, str]]:
+        """Every imported fact (`import:<service>` sources) with this status, oldest first: its text and source."""
+        def select() -> list[dict[str, str]]:
+            facts = []
             for row in self._conn.execute(
-                "SELECT body_json FROM proposals WHERE kind = 'memory_fact' AND status = 'rejected' AND source LIKE 'import:%'"
+                "SELECT body_json, source FROM proposals WHERE kind = 'memory_fact' AND status = ? "
+                "AND source LIKE 'import:%' ORDER BY id",
+                (status,),
             ):
                 text = json.loads(row["body_json"]).get("text")
                 if isinstance(text, str):
-                    texts.append(text)
-            return texts
+                    facts.append({"text": text, "source": row["source"]})
+            return facts
 
         return await self._run(select)
+
+    async def message_media(self, ids: list[int]) -> dict[int, tuple[str, str | None]]:
+        """Each message's role and media, by row id: what a dashboard line needs to show media Dom made as its kind."""
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        return await self._run(lambda: {
+            row["id"]: (row["role"], row["media_json"])
+            for row in self._conn.execute(f"SELECT id, role, media_json FROM messages WHERE id IN ({marks})", ids)
+        })
 
     async def proposal_statuses(self, ids: list[int]) -> dict[int, str]:
         if not ids:
@@ -3462,7 +3552,10 @@ class Store:
 
     async def decide_proposal(
         self, proposal_id: int, status: str, at: str, apply: Callable[[str, dict], None],
+        *, kv: tuple[str, Callable[[str | None], str]] | None = None,
     ) -> bool:
+        """Decide a pending proposal. With `kv` (a key and how to change its value), an approval also rewrites that kv
+        row in the same transaction, so the two happen together or not at all."""
         def decide() -> bool:
             # The claim and the decision share a transaction. A refused file edit rolls back the claim.
             with self._tx() as conn:
@@ -3473,6 +3566,9 @@ class Store:
                 ).fetchone()
                 if row and status == "approved":
                     apply(row["kind"], json.loads(row["body_json"]))
+                    if kv is not None:
+                        key, update = kv
+                        self._write_kv(conn, {key: update(self._kv_get(key))})
                 event = f"{status.capitalize()} proposal #{proposal_id}" if row and row["kind"] == "cross_chat" else None
                 if event and self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
@@ -3555,15 +3651,26 @@ class Store:
 
     async def create_reminder(
         self, chat_id: int, text: str, due_at: str, importance: str, repeat: str, at: str, limit: int,
-    ) -> int | None:
-        def insert() -> int | None:
-            row = self._conn.execute(
-                "INSERT INTO reminders (chat_id, text, due_at, importance, repeat, created_at) "
-                "SELECT ?, ?, ?, ?, ?, ? WHERE "
-                "(SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active') < ? RETURNING id",
-                (str(chat_id), text, due_at, importance, repeat, at, str(chat_id), limit),
-            ).fetchone()
-            return row["id"] if row else None
+        source: str = "",
+    ) -> tuple[int | None, bool]:
+        """The new reminder's id and True; with a `source`, the id of an active reminder with the same text, time and
+        source and False (it is not created twice); or (None, False) when `limit` reminders are already active."""
+        def insert() -> tuple[int | None, bool]:
+            with self._tx() as conn:
+                same = conn.execute(
+                    "SELECT id FROM reminders WHERE chat_id = ? AND status = 'active' AND text = ? AND due_at = ? "
+                    "AND source = ? ORDER BY id LIMIT 1",
+                    (str(chat_id), text, due_at, source),
+                ).fetchone() if source else None
+                if same is not None:
+                    return same["id"], False
+                row = conn.execute(
+                    "INSERT INTO reminders (chat_id, text, due_at, importance, repeat, created_at, source) "
+                    "SELECT ?, ?, ?, ?, ?, ?, ? WHERE "
+                    "(SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active') < ? RETURNING id",
+                    (str(chat_id), text, due_at, importance, repeat, at, source, str(chat_id), limit),
+                ).fetchone()
+                return (row["id"], True) if row else (None, False)
 
         return await self._run(insert)
 
@@ -3675,7 +3782,7 @@ class Store:
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
                 f"WITH days(day, start_at, end_at) AS (VALUES {values}) "
-                "SELECT day, kind, model, COUNT(*) AS calls, TOTAL(cost_usd) AS cost, SUM(fallback) AS fallbacks, "
+                f"SELECT day, kind, model, COUNT(*) AS calls, TOTAL(cost_usd) AS cost, SUM(cost_estimated) AS estimated, SUM(fallback) AS fallbacks, "
                 "SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens "
                 "FROM days JOIN usage ON at >= start_at AND at < end_at GROUP BY day, kind, model "
                 "ORDER BY day, kind, model",
@@ -3685,13 +3792,15 @@ class Store:
 
     async def record_usage(
         self, at: str, kind: str, model: str, host: str, chat_id: int | None,
-        input_tokens: int, output_tokens: int, cost_usd: float, fallback: int,
+        input_tokens: int, output_tokens: int, cost_usd: float, fallback: int, estimated: bool = False,
     ) -> int:
+        """Store one call. `estimated` says `cost_usd` is a guess (a model with no price), not a price from the table or
+        a cost the provider reported."""
         cursor = await self._run(
             self._conn.execute,
-            "INSERT INTO usage (at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (at, kind, model, host, chat_id, input_tokens, output_tokens, cost_usd, fallback),
+            "INSERT INTO usage (at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback, "
+            "cost_estimated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (at, kind, model, host, chat_id, input_tokens, output_tokens, cost_usd, fallback, int(estimated)),
         )
         return cursor.lastrowid
 
@@ -3701,7 +3810,7 @@ class Store:
         """Set the reported cost and any token counts that arrived after the call."""
         await self._run(
             self._conn.execute,
-            "UPDATE usage SET cost_usd = ?, settled = 1, input_tokens = COALESCE(?, input_tokens), "
+            "UPDATE usage SET cost_usd = ?, cost_estimated = 0, settled = 1, input_tokens = COALESCE(?, input_tokens), "
             "output_tokens = COALESCE(?, output_tokens) WHERE id = ?",
             (cost_usd, input_tokens, output_tokens, usage_id),
         )
@@ -3751,6 +3860,14 @@ class Store:
         return await self._run(lambda: {
             kind: cost for kind, cost in self._conn.execute(
                 "SELECT kind, TOTAL(cost_usd) FROM usage WHERE at >= ? AND at < ? GROUP BY kind", (start, end),
+            )
+        })
+
+    async def usage_estimated_kinds(self, start: str, end: str) -> set[str]:
+        """Kinds of call in [start, end) with a row whose cost is an estimate (a model Dom has no price for)."""
+        return await self._run(lambda: {
+            kind for (kind,) in self._conn.execute(
+                "SELECT DISTINCT kind FROM usage WHERE at >= ? AND at < ? AND cost_estimated = 1", (start, end),
             )
         })
 
@@ -3875,7 +3992,7 @@ class Store:
             return []
         sql = (
             "SELECT m.id, m.chat_id, m.msg_id, m.sender_handle, m.sender_name, m.role, "
-            "m.visibility_scope, m.text, m.created_at "
+            "m.visibility_scope, m.text, m.created_at, m.media_json "
             "FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid "
             "WHERE messages_fts MATCH ? AND m.is_deleted = 0"
         )

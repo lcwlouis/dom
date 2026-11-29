@@ -252,12 +252,14 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
     }
 
 
-def _usage_rows(rows: list[dict], field: str) -> list[tuple[str, int, float]]:
-    counts, costs = defaultdict(int), defaultdict(float)
+def _usage_rows(rows: list[dict], field: str) -> list[tuple[str, int, float, bool]]:
+    """(name, calls, spend, estimated) per `field`; estimated when any call in it was priced by guess."""
+    counts, costs, estimated = defaultdict(int), defaultdict(float), defaultdict(int)
     for row in rows:
         counts[row[field]] += row["calls"]
         costs[row[field]] += row["cost"]
-    return [(name, counts[name], costs[name]) for name in sorted(costs, key=lambda name: (-costs[name], name))]
+        estimated[row[field]] += row["estimated"]
+    return [(name, counts[name], costs[name], bool(estimated[name])) for name in sorted(costs, key=lambda name: (-costs[name], name))]
 
 
 async def _usage(app: App) -> dict:
@@ -274,26 +276,26 @@ async def _usage(app: App) -> dict:
     for day, spent in zip(days, sums):
         height = 68
         parts = []
-        for kind, calls, cost in _usage_rows(by_day[day], "kind"):
+        for kind, calls, cost, estimated in _usage_rows(by_day[day], "kind"):
             size = round(62 * (cost / peak), 3)
             height -= size
             # What a tap on the segment shows: the kind's calls, spend and tokens that day, by model.
             models = [row for row in by_day[day] if row["kind"] == kind]
             parts.append({
-                "kind": kind, "y": round(height, 3), "height": size, "calls": calls, "spend": cost,
+                "kind": kind, "y": round(height, 3), "height": size, "calls": calls, "spend": cost, "estimated": estimated,
                 "input_tokens": sum(row["input_tokens"] or 0 for row in models),
                 "output_tokens": sum(row["output_tokens"] or 0 for row in models),
                 "models": [{
-                    "model": row["model"], "calls": row["calls"], "spend": row["cost"],
+                    "model": row["model"], "calls": row["calls"], "spend": row["cost"], "estimated": bool(row["estimated"]),
                     "input_tokens": row["input_tokens"] or 0, "output_tokens": row["output_tokens"] or 0,
                 } for row in sorted(models, key=lambda row: (-row["cost"], row["model"]))],
             })
         bars.append({
             "date": day, "parts": parts, "fallbacks": sum(row["fallbacks"] for row in by_day[day]),
-            "spent": spent,
+            "spent": spent, "estimated": any(row["estimated"] for row in by_day[day]),
         })
     return {
-        "spent": sums[-1], "cap": cap, "ratio": ratio,
+        "spent": sums[-1], "estimated": bars[-1]["estimated"], "cap": cap, "ratio": ratio,
         "tone": "signal" if ratio >= 1 else "amber" if ratio >= .7 else "arc",
         "kinds": KINDS, "today_kinds": _usage_rows(today, "kind"), "today_models": _usage_rows(today, "model"),
         "month_kinds": _usage_rows(rows, "kind"), "month_models": _usage_rows(rows, "model"),
