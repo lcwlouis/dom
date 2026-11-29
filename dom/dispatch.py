@@ -2608,6 +2608,7 @@ class Dispatcher:
             scope, chat_id, sender_id, app.home, app.store, app.owner_id, self.presence, habits,
             model_allowed=partial(self.turn_allowed, chat_id, scope), reminders=self.reminders,
             desktop=app.desktop_worker, app=app, participant_ids=tuple(dict.fromkeys(participants)),
+            reply_turn=attempt is not None,
         )
         usage_mark = await app.store.last_usage_id()
         route = self._chat_route_id()

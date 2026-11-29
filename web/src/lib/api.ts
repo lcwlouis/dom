@@ -645,6 +645,17 @@ export type ApproveAllResult = {
   failed: { id: number; message: string }[];
   skipped: { id: number; reason: string }[];
 };
+/** A message Dom drafted for another chat that goes out by itself at its time: POST /api/waiting/cancel-send { id } stops it. */
+export type PendingSend = {
+  id: number;
+  proposal_id: number;
+  title: string;
+  text: string;
+  reason: string;
+  kind: "message" | "voice note" | "video note";
+  /** null until the preview has reached the owner's DM: the undo window starts then. */
+  seconds_left: number | null;
+};
 export type WaitingData = {
   count: number;
   kind: string;
@@ -656,10 +667,11 @@ export type WaitingData = {
   approve_all_max?: number;
   sources: string[];
   chats: { id: number; label: string; title: string; detail: string; first: string }[];
+  sending: PendingSend[];
   cards: WaitingCard[];
   desktop_permissions?: PendingPermission[];
   secret_requests?: PendingSecretRequest[];
-  settled: { id: number; label: string; status: string; title: string; created_at: string }[];
+  settled: { id: number; label: string; status: string; outcome: string; title: string; created_at: string }[];
   notices: { network: string; storage: string };
 };
 
