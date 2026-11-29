@@ -61,7 +61,10 @@ All in `src/app.css`, for both themes; every text pair is checked for WCAG AA by
 
 - **`IconButton`**: every icon-only button. `label` is required; it is the accessible name and the tooltip shown on
   hover and keyboard focus. `shortcut` adds a key hint.
-- **`InfoGlyph`**: the glyph rule, below.
+- **`InfoGlyph`**: the glyph rule, below. `icon` swaps the (i) for a hint with its own glyph (a level's origin, how a
+  status ended); the tooltip and tap-to-pin work the same.
+- **`Segmented`**: a short single choice as one row of radio segments (a mode, a sound, General or Nothing). An option
+  that can't be chosen now carries `why`, shown as its tooltip and read as its description.
 - **`StatusGlyph`**: a status as its glyph, with its word for screen readers (or on screen with `word`).
 - **`RowMenu`**: a row's less common actions (delete) behind one ellipsis glyph, a Bits UI dropdown menu. `label`
   names the row ("Actions for desktop task 2") and is the tooltip; its items are `DropdownMenu.Item`s.
@@ -114,7 +117,8 @@ All in `src/app.css`, for both themes; every text pair is checked for WCAG AA by
 - **`AppPicker`**: the app's own combobox for a choice from a list, with a visible label and type-to-filter, in
   place of a native `<select>`. `compact` lets it fit a bar on a phone (Talk's Chat picker).
 - **`NativeSelect`**: a native `<select>` for a short filter or form choice (Waiting's Kind and Source, Access's
-  filters), with the app's own chevron inset from the border instead of the browser's arrow on it.
+  filters), with the app's own chevron inset from the border instead of the browser's arrow on it. `size="sm"` fits a
+  table cell (Memory → Activities' levels).
 - **`ScrollRegion`**: a block with a capped height that scrolls on its own (a long diff, an import's facts), as a named
   region, so one long item never pushes a list away. It is in the tab order only while its content overflows.
 - **Review cards** (`components/waiting/`): what waits for the owner, on Waiting for you and Memory's Waiting for you.

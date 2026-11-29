@@ -303,16 +303,16 @@ async def test_the_api_reports_the_estimate_flag_of_a_day_a_model_and_a_turn(mak
     assert settled["cost_estimated"] is False
 
 
-def test_the_migration_adds_the_flag_keeps_every_row_and_runs_twice(tmp_path):
+def test_the_migration_adds_the_flag_keeps_every_row_and_runs_twice(tmp_path, monkeypatch):
     db = tmp_path / "dom.db"
-    assert migrate_database(db) == TARGET_VERSION
-    earlier = [version for version, _ in MIGRATIONS if version < 43][-1]
-    with sqlite3.connect(db) as conn:  # the table as it was before this migration
-        conn.executescript(
-            "ALTER TABLE usage DROP COLUMN cost_estimated;"
+    before = [(version, name) for version, name in MIGRATIONS if version < 44]  # 0043_usage_unpriced is version 44
+    with monkeypatch.context() as patch:  # a real database as it was before this migration, later ones not yet run
+        patch.setattr("dom.store.store.MIGRATIONS", before)
+        assert migrate_database(db) == before[-1][0]
+    with sqlite3.connect(db) as conn:
+        conn.execute(
             "INSERT INTO usage (at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback, "
-            "settled, turn_id) VALUES ('t', 'chat', 'm', 'h', 5, 10, 2, 0.25, 0, 1, 7);"
-            f"PRAGMA user_version = {earlier};"
+            "settled, turn_id) VALUES ('t', 'chat', 'm', 'h', 5, 10, 2, 0.25, 0, 1, 7)"
         )
     assert migrate_database(db) == TARGET_VERSION
     with sqlite3.connect(db) as conn:

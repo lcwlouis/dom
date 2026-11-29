@@ -20,6 +20,7 @@ from aiogram.types import (
     CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message,
 )
 
+from dom.active_context.service import ActiveContext
 from dom.claim import try_claim
 from dom.config import MODEL_ROLES, Config, load_config
 from dom.deletion import STALE_MESSAGE, hash_matches, stamp_matches, stamp_token
@@ -111,6 +112,7 @@ class App:
     desktop_worker: DesktopFleet | None = field(init=False, default=None)  # every desktop container's worker
     t3: Bridge | None = field(init=False, default=None)
     dispatch: Dispatcher = field(init=False)
+    active_context: ActiveContext = field(init=False)  # what chats the owner turned on may know (PAC)
     proposals: Proposals = field(init=False)
     stickers: Stickers = field(init=False)
     memory_import: MemoryImport = field(init=False)
@@ -156,6 +158,7 @@ class App:
         if self.config.t3.enabled:
             self.t3 = Bridge(self)
         self.dispatch = Dispatcher(self, presence, self.jev, self.sleep, now)
+        self.active_context = ActiveContext(self)
         async def embedding_allowed() -> bool:
             return not await self.dispatch.usage.over_cap(self.config, self.bot, sleep=self.sleep)
         self.chat_titles = ChatTitles(self)
@@ -344,7 +347,9 @@ async def _record(
         and not await app.store.has_message(msg.chat_id, msg.msg_id)
     )
     await app.store.resolve_person(msg.sender_id, msg.sender_handle, msg.sender_name)
-    await app.store.record_new_message(
+    authored = app.owner_id is not None and msg.sender_id == app.owner_id and not msg.is_bot and not msg.forwarded
+    existed = await app.store.has_message(msg.chat_id, msg.msg_id)
+    row_id = await app.store.record_new_message(
         StoredMessage(
             chat_id=str(msg.chat_id),
             msg_id=msg.msg_id,
@@ -359,8 +364,15 @@ async def _record(
             media_json=json.dumps({"description": None, **msg.media}) if msg.media else None,
             created_at=msg.date.isoformat(),
             origin=origin,
+            authored=authored,
         )
     )
+    if authored and not existed and notify:
+        # Activity sharing reads the owner's own words only, in the background (PAC §5.1, §4.3).
+        if msg.chat_type == "private" and msg.chat_id == app.owner_id:
+            app.active_context.owner_message(row_id, msg)
+        elif msg.chat_type != "private":
+            app.active_context.group_message(row_id, msg)
     if new_media:
         app.dispatch.describe_media(msg)
     if notify:
@@ -480,6 +492,11 @@ async def handle_message(app: App, message: Message) -> None:
     msg = to_incoming(message)
     if _is_own_message(app, msg):
         return
+    if message.new_chat_members and msg.chat_type != "private":
+        if any(not member.is_bot for member in message.new_chat_members):
+            # A service message: no admin rights needed. A turned-on group tells the owner (PAC §2).
+            await app.active_context.notes.new_members(msg.chat_id, msg.chat_title)
+        return
     # Any message from a chat proves it is reachable again, including commands handled before the gate.
     await app.store.set_chat_reachable(msg.chat_id, True)
     if app.owner_id is None and not msg.is_bot:  # until an owner exists, the only thing Dom answers is /claim
@@ -576,7 +593,7 @@ async def handle_message(app: App, message: Message) -> None:
             return
         if command == "/status":
             await owner.show_view(app, msg.chat_id, await owner.render_status(app))
-            await owner.record_event(app, f"{who} ran /status: {await owner.status_summary(app)}")
+            await owner.record_event(app, f"{who} ran /status")  # no summary copied into the event log (PAC §9.2)
             return
         if command == "/chats":
             await owner.show_view(app, msg.chat_id, await owner.render_chats(app))
@@ -1102,6 +1119,14 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         return
     owner_id = app.owner_id
     if owner_id is None or query.from_user.id != owner_id:
+        return
+    if action == "pac":
+        if (
+            query.from_user.is_bot or query.message is None
+            or query.message.chat.id != owner_id or query.message.chat.type != "private"
+        ):
+            return
+        await _toast(app, query, await app.active_context.notes.callback(raw_chat_id, query.message.message_id))
         return
     if action == "escalation":
         if (not query.from_user.is_bot and query.message is not None

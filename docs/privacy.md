@@ -516,6 +516,16 @@ beyond the models listed above.
   waiting is on the Waiting list, not under Settled; `/relay` is
   `message_chat_auto`. The owner log says "Queued" at once, "Sent" only when the delivery worker has sent it,
   and "Cancelled" if you cancelled. Both count toward the daily limit.
+- **Activity sharing.** Off by default. In `on` mode a chat you turned on hears one
+  short sentence about what you're doing, rendered by code from a sentence you
+  approved (never your words), only after its note reached you and its 30 s hold
+  ran. The pinned Jev build reads your own authored DM messages to pick it
+  (forwards, tool results, notes and Dom's replies are never inputs), and screens
+  every reply Dom composes with a line. The Carried history of who heard what is
+  owner-only: code refuses it outside your DM and withholds it from subscription
+  agents. Replies Dom sent under a status stay out of other chats, your DM's
+  search, the knowledge index and reflection; a withdrawn status hides them
+  everywhere. See [Activity sharing](activity-sharing.md).
 - **"Elsewhere" notes.** After a conversation in a group or friend DM, Dom can
   keep a one-line, facts-only note of it. These notes go into the owner DM's
   prompt only, and so to the chat model when the owner DM is answered. Other chats learn only that Dom "was just in another conversation",

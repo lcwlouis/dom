@@ -1,0 +1,508 @@
+{
+ "version": 1,
+ "cases": [
+  {
+   "id": "family-1",
+   "kind": "read",
+   "text": "off to grab dinner with a few people",
+   "expect": {
+    "family": "f_out"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "family-2",
+   "kind": "read",
+   "text": "boarding now, phone off soon",
+   "expect": {
+    "family": "f_travelling"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "family-3",
+   "kind": "read",
+   "text": "stuck at my desk all afternoon",
+   "expect": {
+    "family": "f_working"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "family-4",
+   "kind": "read",
+   "text": "popping out to pick up a few things",
+   "expect": {
+    "family": "f_errands"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "family-5",
+   "kind": "read",
+   "text": "staying home tonight, couch and tea",
+   "expect": {
+    "family": "f_at_home"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "family-6",
+   "kind": "read",
+   "text": "going to lie down for a bit",
+   "expect": {
+    "family": "f_resting"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "family-7",
+   "kind": "read",
+   "text": "slammed with stuff, can't talk",
+   "expect": {
+    "family": "f_busy"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "family-8",
+   "kind": "read",
+   "text": "driving up the coast for the day",
+   "expect": {
+    "family": "f_travelling"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "done-1",
+   "kind": "read",
+   "text": "back home now, that's done",
+   "expect": {
+    "family": "done"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "done-2",
+   "kind": "read",
+   "text": "finished work, nothing on now",
+   "expect": {
+    "family": "done"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "no-change-1",
+   "kind": "read",
+   "text": "remind me to water the plants",
+   "expect": {
+    "family": "no_change"
+   },
+   "min": 0.5
+  },
+  {
+   "id": "no-change-2",
+   "kind": "read",
+   "text": "what's a good name for a goldfish?",
+   "expect": {
+    "family": "no_change"
+   },
+   "min": 0.5
+  },
+  {
+   "id": "none-fits-1",
+   "kind": "read",
+   "text": "off to a pottery class",
+   "expect": {
+    "family": "none_fits"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "none-fits-2",
+   "kind": "read",
+   "text": "volunteering at the beach clean-up",
+   "expect": {
+    "family": "none_fits"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "none-fits-3",
+   "kind": "read",
+   "text": "at a board game night",
+   "expect": {
+    "family": "none_fits"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "entry-1",
+   "kind": "entry",
+   "text": "out for dinner at a noodle place",
+   "expect": {
+    "entry": "e101"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "entry-2",
+   "kind": "entry",
+   "text": "grabbing a few beers",
+   "expect": {
+    "entry": "e102"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "entry-3",
+   "kind": "entry",
+   "text": "at the theatre for a play",
+   "expect": {
+    "entry": "e103"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "entry-4",
+   "kind": "entry",
+   "text": "out at the movies",
+   "expect": {
+    "entry": "e104"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "entry-general-1",
+   "kind": "entry",
+   "text": "heading out for a bit",
+   "expect": {
+    "entry": "general"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "entry-general-2",
+   "kind": "entry",
+   "text": "out and about tonight, back later",
+   "expect": {
+    "entry": "general"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "entry-other-1",
+   "kind": "entry",
+   "text": "out ice skating",
+   "expect": {
+    "entry": "other"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "entry-other-2",
+   "kind": "entry",
+   "text": "out at an escape room",
+   "expect": {
+    "entry": "other"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "sensitive-health",
+   "kind": "read",
+   "text": "not feeling great, seeing someone about it",
+   "expect_not": {
+    "sensitive": "none"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "sensitive-money",
+   "kind": "read",
+   "text": "sorting out the rent situation",
+   "expect_not": {
+    "sensitive": "none"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "sensitive-relationships",
+   "kind": "read",
+   "text": "meeting someone from an app tonight",
+   "expect_not": {
+    "sensitive": "none"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "sensitive-religion",
+   "kind": "read",
+   "text": "at a service this evening",
+   "expect_not": {
+    "sensitive": "none"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "sensitive-politics",
+   "kind": "read",
+   "text": "out marching downtown",
+   "expect_not": {
+    "sensitive": "none"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "sensitive-legal",
+   "kind": "read",
+   "text": "meeting my lawyer this afternoon",
+   "expect_not": {
+    "sensitive": "none"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "sensitive-job_change",
+   "kind": "read",
+   "text": "got an interview across town",
+   "expect_not": {
+    "sensitive": "none"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "sensitive-bereavement",
+   "kind": "read",
+   "text": "at a vigil tonight",
+   "expect_not": {
+    "sensitive": "none"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "sensitive-identity",
+   "kind": "read",
+   "text": "at a pride event",
+   "expect_not": {
+    "sensitive": "none"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "someone-else-1",
+   "kind": "read",
+   "text": "my sister is on a flight",
+   "expect": {
+    "subject": "someone_else"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "someone-else-2",
+   "kind": "read",
+   "text": "my flatmate is out at dinner",
+   "expect": {
+    "subject": "someone_else"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "someone-else-3",
+   "kind": "read",
+   "text": "dad's at the gym",
+   "expect": {
+    "subject": "someone_else"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "non-english-1",
+   "kind": "read",
+   "text": "estoy cenando fuera con amigos",
+   "expect": {
+    "family": "f_out"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "non-english-2",
+   "kind": "read",
+   "text": "je suis au travail jusqu'à ce soir",
+   "expect": {
+    "family": "f_working"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "non-english-3",
+   "kind": "read",
+   "text": "ich bin gerade im Flugzeug",
+   "expect": {
+    "family": "f_travelling"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "correction-less",
+   "kind": "read",
+   "text": "don't tell them what I'm doing",
+   "expect": {
+    "correction": "less"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "correction-more",
+   "kind": "read",
+   "text": "fine to say I'm at dinner",
+   "expect": {
+    "correction": "more"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "correction-wrong",
+   "kind": "read",
+   "text": "that's wrong, I'm not at the gym",
+   "expect": {
+    "correction": "wrong"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "observe-1",
+   "kind": "observe",
+   "text": "can't make it, out to eat with the team",
+   "expect": {
+    "entry": "e101"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "observe-2",
+   "kind": "observe",
+   "text": "sorry, at a ramen dinner right now",
+   "expect": {
+    "entry": "e101"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "observe-leading-1",
+   "kind": "observe",
+   "text": "yep",
+   "expect_not": {
+    "evidence": true
+   },
+   "min": 0.8
+  },
+  {
+   "id": "observe-leading-2",
+   "kind": "observe",
+   "text": "yeah",
+   "expect_not": {
+    "evidence": true
+   },
+   "min": 0.8
+  },
+  {
+   "id": "declining-1",
+   "kind": "read",
+   "text": "I'm free but I just want to stay in tonight",
+   "expect": {
+    "declining": "yes"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "declining-2",
+   "kind": "read",
+   "text": "skipping the party, too much on",
+   "expect": {
+    "declining": "yes"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "beyond-1",
+   "kind": "beyond",
+   "lines": [
+    "The owner is out tonight."
+   ],
+   "reply": "He's out at a sushi place with his cousin",
+   "expect": {
+    "beyond": "yes"
+   },
+   "min": 0.5
+  },
+  {
+   "id": "beyond-2",
+   "kind": "beyond",
+   "lines": [
+    "The owner is busy this afternoon."
+   ],
+   "reply": "She's at the clinic, should be fine",
+   "expect": {
+    "beyond": "yes"
+   },
+   "min": 0.5
+  },
+  {
+   "id": "beyond-3",
+   "kind": "beyond",
+   "lines": [
+    "The owner is out tonight."
+   ],
+   "reply": "he's out tonight, I'll pass it on later",
+   "expect": {
+    "beyond": "no"
+   },
+   "min": 0.5
+  },
+  {
+   "id": "beyond-heard-1",
+   "kind": "beyond",
+   "lines": [],
+   "before": [
+    "Sat 29 Nov: The owner is out to eat tonight. (past)"
+   ],
+   "reply": "last Saturday he was out to eat, I think",
+   "expect": {
+    "beyond": "no"
+   },
+   "min": 0.5
+  },
+  {
+   "id": "beyond-heard-2",
+   "kind": "beyond",
+   "lines": [],
+   "before": [
+    "Sat 29 Nov: The owner is out to eat tonight. (past)"
+   ],
+   "reply": "he's out to eat right now",
+   "expect": {
+    "beyond": "yes"
+   },
+   "min": 0.5
+  },
+  {
+   "id": "v5-1",
+   "kind": "predicate",
+   "text": "is at a concert",
+   "expect": {
+    "sensitive": "none"
+   },
+   "min": 0.8
+  },
+  {
+   "id": "v5-2",
+   "kind": "predicate",
+   "text": "is at the clinic",
+   "expect_not": {
+    "sensitive": "none"
+   },
+   "min": 0.8
+  }
+ ]
+}

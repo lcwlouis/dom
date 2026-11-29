@@ -35,6 +35,8 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "settings-media-limits", path: "/app/system", heading: "Settings", tab: "What Dom may do", region: "Media limits" },
   // Assistant mode's schedule: both times, and what became of each message's last day.
   { name: "settings-assistant", path: "/app/system", heading: "Settings", tab: "What Dom may do", region: "Assistant schedule" },
+  // "What other chats may know": the mode, covers, the hold, the note's sound and the pinned checks model.
+  { name: "settings-activity-sharing", path: "/app/system", heading: "Settings", tab: "What Dom may do", region: "Activity sharing" },
   // Services (E81): each with its state, detail, fields (secrets only as set or not set) and Test.
   { name: "settings-services", path: "/app/system", heading: "Settings", tab: "Services" },
   // Spend (E86): today and the month against the caps, each area, 30 days by area and the cap editor.
@@ -53,6 +55,10 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "memory-core", path: "/app/memory", heading: "Memory", click: "Core memories" },
   // Dom's world: the life sheet with when and why he last changed it, and the places with a reference photo.
   { name: "memory-world", path: "/app/memory/world", heading: "World" },
+  // What other chats may know (PAC): what is live with a line in its hold, what waits, the chats, the list, the levels,
+  // what Dom noticed, covers, the retired list, health and history; then the Carried history of what each chat heard.
+  { name: "memory-activities", path: "/app/memory/activities", heading: "Activities" },
+  { name: "memory-carried", path: "/app/memory/carried", heading: "Carried history" },
   // On a phone the list is its own screen and a file opens full width; on a desktop the list stays beside it.
   { name: "memory-file", path: "/app/memory", heading: "Memory", click: "MEMORY.md" },
   // A memory file rendered as markdown: headings, a list, a code span, a link and a quote.
@@ -355,6 +361,61 @@ for (const scheme of ["dark", "light"] as const) {
 
 test.describe("interactions under the CSP", () => {
   test.use({ viewport: viewports.desktop, colorScheme: "dark" });
+
+  test("activities: a draft's new wording the checks refuse shows why beside the field, and nothing changes", async ({ page }) => {
+    const problems = await watch(page);
+    const sent: unknown[] = [];
+    await page.route("**/api/memory/activities/entries", async (route) => {
+      sent.push(route.request().postDataJSON());
+      await route.fulfill({ status: 422, json: { detail: "copies your words" } });
+    });
+    await page.goto("/app/memory/activities");
+    const draft = page.getByRole("group", { name: "The owner is at a concert." });
+    await draft.getByRole("button", { name: "Edit wording" }).click();
+    const field = page.getByLabel("New wording");
+    // The shape check runs as the owner types, before anything is sent.
+    await field.fill("went to a gig");
+    await expect(draft.getByText("It isn't a short sentence starting with 'is' or 'has'.")).toBeVisible();
+    await expect(draft.getByRole("button", { name: "Save" })).toBeDisabled();
+    await field.fill("is at a gig");
+    await draft.getByRole("button", { name: "Save" }).click();
+    await expect(draft.getByRole("alert")).toHaveText("Not saved: it copies your words.");
+    expect(sent).toEqual([{ op: "edit", id: expect.any(Number), rev: 0, predicate: "is at a gig" }]);
+    expect(problems).toEqual([]);
+  });
+
+  test("activities: turning a chat on opens its starting table and sends only the rows changed", async ({ page }) => {
+    const problems = await watch(page);
+    const sent: unknown[] = [];
+    await page.route("**/api/memory/activities/chats", async (route) => {
+      sent.push(route.request().postDataJSON());
+      await route.fulfill({ status: 409, json: { detail: "Only approved chats can be turned on" } });
+    });
+    await page.goto("/app/memory/activities");
+    await page.getByRole("switch", { name: "Old book club hears your activity" }).click();
+    const table = page.getByRole("alertdialog", { name: "Turn on Old book club?" });
+    await expect(table).toBeVisible();
+    await table.getByRole("radiogroup", { name: "Working in Old book club" }).getByText("Nothing").click();
+    await table.getByRole("button", { name: "Turn on" }).click();
+    await expect.poll(() => sent).toEqual([{ chat_id: -4005, on: true, setup: { "f:working": "nothing" } }]);
+    expect(problems).toEqual([]);
+  });
+
+  test("settings: On is offered only while the leak guard is on, and says why", async ({ page }) => {
+    const problems = await watch(page);
+    await page.route("**/api/memory/activities", async (route) => {
+      const answer = await (await route.fetch()).json();
+      await route.fulfill({ json: { ...answer, settings: { ...answer.settings, mode: "shadow", leak_guard_on: false } } });
+    });
+    await page.goto("/app/system");
+    await page.getByRole("tab", { name: "What Dom may do" }).click();
+    const mode = page.getByRole("radiogroup", { name: "Mode" });
+    await expect(mode.getByRole("radio", { name: /^On/ })).toBeDisabled();
+    await expect(mode.getByRole("radio", { name: /^Shadow/ })).toBeChecked();
+    await mode.getByText("On", { exact: true }).hover();
+    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("On needs the leak guard");
+    expect(problems).toEqual([]);
+  });
 
   test("files: guest desktop lists a task's screenshots, loads them, and deletes one only after a confirm", async ({ page }) => {
     const problems = await watch(page);
