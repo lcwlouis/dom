@@ -10,7 +10,7 @@
   // One import's facts, ticked to keep. Keeping files the ticked ones for Dom's downtime organizer; Reject all
   // asks first. The page's Approve all never covers an import: its facts are decided here, as one batch, so this
   // card says "Keep", never "Approve all", and the two can't be mistaken for each other.
-  type ImportCard = { id: number; service: string; facts: { id: number; text: string }[] };
+  type ImportCard = { id: string; service: string; facts: { id: string; text: string }[] };
   let {
     card,
     busy,
@@ -18,10 +18,10 @@
   }: {
     card: ImportCard;
     busy: boolean;
-    ondecide: (decision: "all" | "selected" | "reject", selected: number[]) => void;
+    ondecide: (decision: "all" | "selected" | "reject", selected: string[]) => void;
   } = $props();
 
-  let dropped = $state<Record<number, boolean>>({}); // fact id -> unticked; every fact starts ticked
+  let dropped = $state<Record<string, boolean>>({}); // fact id -> unticked; every fact starts ticked
   let rejecting = $state(false);
   const kept = $derived(card.facts.filter((fact) => !dropped[fact.id]).map((fact) => fact.id));
   const every = $derived(kept.length === card.facts.length);

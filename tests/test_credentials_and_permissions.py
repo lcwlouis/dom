@@ -614,7 +614,8 @@ async def test_e101_request_secret_scope_guardrails_and_submission(make_app):
     raw_token = url_btn.url.split("#t=", 1)[1]
 
     # Raw token is NOT stored in SQLite (only SHA-256 hash).
-    req_row = await app.store.get_secret_request(res_json["request_id"])
+    assert res_json["request_id"].startswith("k") and len(res_json["request_id"]) == 16  # a public id, never the number
+    req_row = await app.store.get_secret_request(await app.store.resolve("k", res_json["request_id"]))
     assert req_row is not None and raw_token not in json.dumps(req_row)
 
     # Submit value securely -> encrypted in SecretStore, owner event says ONLY "set", never the value.

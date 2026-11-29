@@ -36,12 +36,12 @@
   let container = $state(params.get("container") ?? "");
   // A link may name one task (a Telegram notice, a search hit): ?task=<id> a desktop task, ?own=<id> one Dom set
   // himself. The page asks for it by name, so an older one than the first page still comes, and opens it.
-  // An ID no row can have (0, too large, not a number) is gone at once, without a query the API would refuse.
+  // An ID no row can have (empty, too long, not an id) is gone at once, without a query the API would refuse.
   const taskId = linkedId("task", params);
   const ownId = taskId === null ? linkedId("own", params) : null;
-  const linked = taskId ? deskKey(taskId) : ownId ? ownKey(ownId) : null;
+  let linked = $state<string | null>(taskId ? deskKey(taskId) : ownId ? ownKey(ownId) : null); // a link made before v0.9.2 names the task by its number: the answer says its public id
   let selected = $state<string | null>(null);
-  let gone = $state(taskId === 0 || ownId === 0);
+  let gone = $state(taskId === "" || ownId === "");
   let ending = $state<WorkItem | null>(null); // a cancel waiting on its confirm
   let deleting = $state<WorkItem | null>(null);
 
@@ -63,6 +63,8 @@
     if (linked) selected = linked; // so the first read asks for it
     Promise.all([desk.load(query()), own.load(ownQuery())]).then(() => {
       if (!linked) return;
+      if (desk.data?.linked) linked = deskKey(desk.data.linked);
+      else if (own.data?.linked) linked = ownKey(own.data.linked);
       if (items.some((item) => item.key === linked)) selected = linked;
       else if (desk.data && own.data) {
         selected = null;
@@ -102,7 +104,7 @@
     task.steps_budget == null
       ? `${task.steps} steps`
       : `${task.steps} of ${task.steps_budget + task.extra_steps} steps` + (task.extra_steps ? `, ${task.extra_steps} added by you` : "");
-  const resume = (task: { id: number; steps: number }) => desk.write("/api/work/desk/done", { task_id: task.id, steps: task.steps });
+  const resume = (task: { id: string; steps: number }) => desk.write("/api/work/desk/done", { task_id: task.id, steps: task.steps });
 
   const words = (text: string) => text.replaceAll("_", " ");
   const tones = { waiting: "secondary", running: "secondary", starting: "outline", refused: "destructive", error: "destructive", off: "outline" } as const;

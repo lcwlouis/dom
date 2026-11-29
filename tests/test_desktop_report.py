@@ -13,7 +13,7 @@ class Voice:
 
 def failed_row(task_id=2):
     return {
-        "id": task_id, "chat_id": OWNER, "status": "failed", "result": "Stopped after 12 steps: desktop task time limit reached",
+        "id": task_id, "public_id": f"d{task_id:015x}", "chat_id": OWNER, "status": "failed", "result": "Stopped after 12 steps: desktop task time limit reached",
         "error": "desktop task time limit reached", "container": "default", "started_at": None,
         "created_at": "2026-01-01T00:00:00+00:00", "brief": "find the map",
     }
@@ -71,4 +71,4 @@ async def test_a_report_that_cannot_be_sent_at_all_is_logged_for_dom(make_app, m
     monkeypatch.setattr(executor, "perform", broken)
     monkeypatch.setattr("dom.notice.send_notice", broken)
     await app.dispatch.report_desktop_task(failed_row(5))
-    assert any("could not tell you" in text and "#5" in text for text in logged)
+    assert any("could not tell you" in text and f"#{failed_row(5)['public_id']}" in text for text in logged)

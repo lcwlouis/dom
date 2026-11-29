@@ -20,9 +20,9 @@ OUTBOX_DIR = "/home/gem/outbox"
 log = logging.getLogger(__name__)
 
 
-def inbox_dir(task_id: int) -> str:
-    """Where one task's documents go in the sandbox: a fresh directory per task."""
-    return f"/home/gem/inbox-{task_id}"
+def inbox_dir(task_ref: str) -> str:
+    """Where one task's documents go in the sandbox: a fresh directory per task, named by its public id."""
+    return f"/home/gem/inbox-{task_ref}"
 
 
 def safe_filename(raw: str | None) -> str:
@@ -103,7 +103,7 @@ def drop_stale(home: Path, keep: set[int]) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
-async def upload_inbox(home: Path, client: SandboxClient, task_id: int) -> list[str]:
+async def upload_inbox(home: Path, client: SandboxClient, task_id: int, task_ref: str) -> list[str]:
     """Upload the task's bound documents into its own sandbox directory, then drop the local copies.
 
     A failed upload drops them too: the task fails and its report says so.
@@ -120,7 +120,7 @@ async def upload_inbox(home: Path, client: SandboxClient, task_id: int) -> list[
                 data = staged.read(MAX_FILE_BYTES + 1)
             if len(data) > MAX_FILE_BYTES:
                 raise SandboxError(f"{path.name} exceeds 20 MB")
-            result = await client.upload_file(f"{inbox_dir(task_id)}/{path.name}", data)
+            result = await client.upload_file(f"{inbox_dir(task_ref)}/{path.name}", data)
             if not isinstance(result, dict) or result.get("success") is not True:
                 raise SandboxError("sandbox did not confirm the file upload")
             uploaded.append(path.name)

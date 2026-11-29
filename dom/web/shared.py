@@ -11,11 +11,12 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from statistics import median
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request
 from fastapi.responses import Response
+from pydantic import AfterValidator, BeforeValidator, StringConstraints
 
 from dom import memory_import, notes, proposals, selfwork, skills, traits, turn_log
 from dom.agent import unfence
@@ -31,6 +32,22 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 WHO = "The owner"
+def _as_text(value: object) -> object:
+    """A dashboard tab opened before the update sends a number in its JSON body: read it as the text of one."""
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) else value
+
+
+# What an API body, path or query may carry for a row's id: its public id, or the plain integer an old link, button or
+# open dashboard tab carried. The route says which kind of row, and `ref_key` finishes the job.
+def _in_range(value: str) -> str:
+    if value.isdigit() and int(value) >= 2**63:
+        raise ValueError("not an id")
+    return value
+
+
+PublicRef = Annotated[
+    str, BeforeValidator(_as_text), StringConstraints(pattern=r"^([a-z][0-9a-f]{15}|[1-9][0-9]{0,18})$"), AfterValidator(_in_range),
+]
 KINDS = {
     "chat": "Replies", "triage": "Triage", "media": "Photos and voice", "memory": "Memory",
     "search": "Web search", "reflection": "Reflection", "guard": "Leak check", "desktop": "Desktop",
@@ -207,7 +224,7 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
         if (key := _import_key(row)) is not None:
             if key not in imports:
                 service = key[0].partition(":")[2]
-                imports[key] = {"id": row["id"], "service": IMPORT_SERVICES.get(service, service), "facts": []}
+                imports[key] = {"id": row["public_id"], "service": IMPORT_SERVICES.get(service, service), "facts": []}
                 cards.append(imports[key])
             imports[key]["facts"].append(row)
         else:
@@ -231,10 +248,12 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
     sending = []
     if (not kind or kind == "cross_chat") and source in ("", UNDO_SENT_SOURCE):
         now = app.dispatch.now().astimezone(timezone.utc)
-        for item in await app.store.pending_cross_chat_sends():
+        sends = await app.store.pending_cross_chat_sends()
+        refs = await app.store.public_ids("p", [item["proposal_id"] for item in sends])
+        for item in sends:
             body = json.loads(item["proposal_body_json"])
             sending.append({
-                "id": item["id"], "proposal_id": item["proposal_id"], "title": body["target_title"], "text": item["text"],
+                "id": item["id"], "proposal_id": refs.get(item["proposal_id"], str(item["proposal_id"])), "title": body["target_title"], "text": item["text"],
                 "reason": item["reason"], "kind": "video note" if body.get("video_note") else "voice note" if body.get("voice") else "message",
                 # None until the preview has reached the owner's DM: the window starts then
                 "seconds_left": max(0, int((datetime.fromisoformat(item["send_after"]) - now).total_seconds())) if item["preview_msg_id"] else None,
@@ -457,9 +476,11 @@ async def _turns(app: App, chat: str = "") -> dict:
 
 
 
-async def decide_import_batch(app: App, proposal_id: int, decision: str, selected: set[str]) -> tuple[str, bool]:
+async def decide_import_batch(app: App, proposal_ref: str, decision: str, selected_refs: list[str]) -> tuple[str, bool]:
     """Approve (the selected facts or all) or reject one import's pending facts through the proposals store.
     Returns the owner's message and whether the whole batch is now settled."""
+    proposal_id = await ref_key(app, "p", proposal_ref)
+    selected = {await ref_key(app, "p", ref) for ref in selected_refs}
     rows = [_proposal_body(row) for row in await app.proposals.pending()]
     anchor = next((row for row in rows if row["id"] == proposal_id), None)
     if anchor is None or (key := _import_key(anchor)) is None:
@@ -468,7 +489,7 @@ async def decide_import_batch(app: App, proposal_id: int, decision: str, selecte
         raise HTTPException(400, "Choose an import action.")
     results = [
         await app.proposals.decide(row["id"], decision != "reject")
-        for row in rows if _import_key(row) == key and (decision != "selected" or str(row["id"]) in selected)
+        for row in rows if _import_key(row) == key and (decision != "selected" or row["id"] in selected)
     ]
     label = "Rejected" if decision == "reject" else "Approved"
     errors = [result for result in results if result not in (label, "already handled")]
@@ -562,12 +583,29 @@ async def _skills(app: App, message: str = "") -> dict:
 
 
 
-async def own_work_file(request: Request, task_id: int, name: str):
+async def ref_key(app: App, kind: str, ref: str | None) -> int | None:
+    """The row key an id from a link or a request body names. None when none was given; 0, a key no row has, when
+    it names nothing, so the route answers as it does for a row that is gone."""
+    return None if ref is None else await app.store.resolve(kind, ref) or 0
+
+
+async def linked_ref(app: App, kind: str, key: int | None) -> str | None:
+    """The public id of the row a link named, when it exists. A page answers with it so that a link made before v0.9.2
+    (a plain number) selects the same row as one made after (its public id)."""
+    return None if key is None else (await app.store.public_ids(kind, [key])).get(key)
+
+
+async def own_work_file(request: Request, ref: str, name: str):
     app = owner_app(request)
     if not selfwork.FILE_NAME.fullmatch(name):
         raise HTTPException(404)
+    key = await ref_key(app, "s", ref)
+    row = await app.store.get_self_task(key)
+    if row is None:
+        raise HTTPException(404)
+    legacy = key if await app.store.resolve("s", key) is not None else None  # a folder named by the integer id, from before v0.9.2
     try:
-        data = await asyncio.to_thread(selfwork.read_task_file, app.home.root, task_id, name)
+        data = await asyncio.to_thread(selfwork.read_task_file, app.home.root, row["public_id"], name, legacy)
     except OSError:
         raise HTTPException(404) from None
     return Response(data, media_type="image/png")
@@ -836,7 +874,7 @@ async def soul_chat(app: App, turns: list[tuple[str, str]]) -> tuple[str, dict |
         reply = reply[: MAX_SOUL_EDIT - 1].rstrip() + "\u2026"
     if proposal_id is not None:
         what = "world" if edit["file"] == "WORLD.md" else "soul"
-        await owner.record_event(app, f"Dom proposed a {what} edit (#{proposal_id}) from the dashboard")
+        await owner.record_event(app, f"Dom proposed a {what} edit (#{await app.store.public_id('p', proposal_id)}) from the dashboard")
     return reply, edit, proposal_id
 
 

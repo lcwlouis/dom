@@ -12,13 +12,13 @@
 
   // GET /api/guest-files/list, /raw; POST /delete (dom/web/api_guest_files.py). Its own folder, never the workspace.
   type Shot = { name: string; size: number };
-  type Task = { token: string; task: number | null; chat: string | null; asker: string | null; brief: string | null; status: string | null; when: string; files: Shot[] };
+  type Task = { token: string; task: string | null; chat: string | null; asker: string | null; brief: string | null; status: string | null; when: string; files: Shot[] };
   type Listing = { keep_days: number; bytes: number; tasks: Task[] };
 
   let listing = $state<Listing | null>(null);
   let failed = $state("");
   let busy = $state(false);
-  let deleting = $state<{ token: string; task: number | null; name: string | null } | null>(null);
+  let deleting = $state<{ token: string; task: string | null; name: string | null } | null>(null);
 
   const raw = (token: string, name: string, download = false) => `/api/guest-files/raw?token=${token}&name=${encodeURIComponent(name)}${download ? "&download=true" : ""}`;
   const size = (bytes: number) => (bytes < 1000 ? `${bytes} B` : bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
@@ -37,7 +37,7 @@
   }
 
   // What the owner calls a task: its number, or a plain word when its row is gone and only the pictures are left.
-  const called = (task: number | null) => (task === null ? "a task no longer listed" : `task ${task}`);
+  const called = (task: string | null) => (task === null ? "a task no longer listed" : `task ${task}`);
 
   async function remove(token: string, name: string | null) {
     busy = true;

@@ -20,17 +20,18 @@
   const page = new WorkPage<RemindersData>("/api/work/reminders");
   // A link may name one reminder (?id=<id>, from a Telegram notice or a search hit): the page asks for it by name,
   // so an older one than the list holds still comes, then selects it in place.
-  const linked = linkedId("id");
+  let linked = $state(linkedId("id")); // a link made before v0.9.2 names the row by its number: the answer says its public id
   let gone = $state(false);
   let cancelling = $state<Reminder | null>(null);
   let deleting = $state<Reminder | null>(null);
   // Bulk: the selected ids, and which action waits on its one confirm.
-  let selected = $state<number[]>([]);
+  let selected = $state<string[]>([]);
   let bulk = $state<"cancel" | "delete" | null>(null);
 
   onMount(async () => {
     await page.load(linked ? `?id=${linked}` : "");
     if (linked === null || page.data === null) return;
+    if (page.data.linked) linked = page.data.linked;
     if (page.data.reminders.some((row) => row.id === linked)) reveal(`reminder-row-${linked}`);
     else gone = true;
   });
@@ -44,7 +45,7 @@
   const all = $derived(rows.length > 0 && chosen.length === rows.length);
   const plural = (count: number) => `${count} reminder${count === 1 ? "" : "s"}`;
 
-  function toggle(id: number, on: boolean) {
+  function toggle(id: string, on: boolean) {
     selected = on ? [...selected, id] : selected.filter((other) => other !== id);
   }
 

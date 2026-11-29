@@ -158,3 +158,11 @@ async def drain_dispatch(dispatch):
             await asyncio.gather(*pending, return_exceptions=True)
         else:
             await asyncio.sleep(0)
+
+
+def ref(app, kind: str, key: int) -> str:
+    """The public id of a row (kind: p proposals, d desktop tasks, s self tasks, r reminders, g goals, n noticings, k
+    secret requests): what a button, a link or an API answer names it by."""
+    from dom import public_id
+
+    return app.store._conn.execute(f"SELECT public_id FROM {public_id.KINDS[kind]} WHERE id = ?", (key,)).fetchone()[0]

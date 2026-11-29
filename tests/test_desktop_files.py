@@ -11,7 +11,7 @@ from dom.home import Home
 from dom.telegram.handlers import handle_edited_message, handle_message
 from test_desktop_worker import Sandbox, adopt, call, task_row, wait_task, worker_for
 from test_usage import online
-from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, ref, tg
 
 
 @pytest.mark.parametrize(("raw", "expected"), [
@@ -56,10 +56,10 @@ async def test_staged_files_upload_only_at_task_start(make_app):
     task_id = await worker.enqueue(OWNER, "Read the report")
     await wait_task(worker)
     assert uploads == [
-        (f"/home/gem/inbox-{task_id}/report-2.pdf", b"world"), (f"/home/gem/inbox-{task_id}/report.pdf", b"hello"),
+        (f"/home/gem/inbox-{ref(app, 'd', task_id)}/report-2.pdf", b"world"), (f"/home/gem/inbox-{ref(app, 'd', task_id)}/report.pdf", b"hello"),
     ]
     assert list(directory.iterdir()) == []
-    assert f"/home/gem/inbox-{task_id}/" in app.client.requests[0][0][1]["content"]
+    assert f"/home/gem/inbox-{ref(app, 'd', task_id)}/" in app.client.requests[0][0][1]["content"]
     assert "report.pdf" in app.client.requests[0][0][1]["content"]
 
 
@@ -81,7 +81,7 @@ async def test_files_are_bound_to_the_next_task_when_it_is_enqueued(make_app):
     assert (directory / f"task-{task_id}" / "before.txt").read_bytes() == b"1"
     stage_inbox(app.home.root, "after.txt", b"2")  # belongs to the next task
     await wait_task(worker)
-    assert uploads == [f"/home/gem/inbox-{task_id}/before.txt"]
+    assert uploads == [f"/home/gem/inbox-{ref(app, 'd', task_id)}/before.txt"]
     assert [path.name for path in directory.iterdir()] == ["after.txt"]
 
 
@@ -118,7 +118,7 @@ async def test_failed_upload_drops_the_files_and_the_report_says_so(make_app):
             raise SandboxError("upload unavailable")
 
     with pytest.raises(SandboxError, match="dropped"):
-        await upload_inbox(app.home.root, Client(), 7)
+        await upload_inbox(app.home.root, Client(), 7, "d0123456789abcde")
     assert list((app.home.root.resolve().parent / "desktop-inbox").iterdir()) == []
 
     worker = await worker_for(app, call("finish", result="never"), {"content": "invalid"})
@@ -314,7 +314,7 @@ async def test_inbox_is_removed_from_the_sandbox_after_any_task(make_app, finish
     worker.sandbox.client = SimpleNamespace(bash=bash)
     task_id = await worker.enqueue(OWNER, "Example")
     await wait_task(worker)
-    assert commands == [f"rm -rf /home/gem/inbox-{task_id}"]
+    assert commands == [f"rm -rf /home/gem/inbox-{ref(app, 'd', task_id)}"]
     assert (await task_row(app, task_id))["status"] == ("done" if finish else "failed")
 
 

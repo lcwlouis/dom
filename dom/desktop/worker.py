@@ -170,6 +170,7 @@ class Run:
     guest: bool = False
     usage_chat: int | None = None
     guest_title: str = ""  # the asking chat's title, for the owner's cards
+    inbox: str = ""  # the sandbox directory the owner's documents were uploaded to; none for a task without any
     work_seconds: float = 600  # the working time that goes with the starting budget; each extension adds its share
     base_steps: int = field(init=False)  # the budget it started with; max_steps grows when the owner extends it
 
@@ -205,6 +206,7 @@ class DesktopWorker:
         self._chores: set[asyncio.Task] = set()  # card edits left to finish outside `control`
         self.handoff_host: str | None = None  # the page the owner is asked to log in on
         self.handoff_reason: str | None = None
+        self.handoff_ref = ""  # the public id of the task the handoff is for
         self.handoff_deadline: float | None = None
         self.screen_resolution: str = DEFAULT_RESOLUTION
         self._stops = 0  # counts container stops, so a resize that a stop overtook does not write its size back
@@ -245,7 +247,7 @@ class DesktopWorker:
         if self.handoff_deadline is not None:
             remaining = max(0, math.ceil(self.handoff_deadline - asyncio.get_running_loop().time()))
         return {
-            "task_id": task_id,
+            "task_id": self.handoff_ref,
             "steps": steps,
             "reason": self.handoff_reason or "",
             "host": self.handoff_host,
@@ -356,7 +358,7 @@ class DesktopWorker:
                 bind_inbox(self.app.home.root, task_id)
             except (OSError, ValueError) as exc:
                 log.warning("could not attach the staged documents to desktop task %s (%s)", task_id, type(exc).__name__)
-            await self.app.store.record_owner_event(f"Queued desktop task #{task_id}")
+            await self.app.store.record_owner_event(f"Queued desktop task #{await self.app.store.public_id('d', task_id)}")
             self._launch(task_id, chat_id)
             return task_id
 
@@ -417,7 +419,7 @@ class DesktopWorker:
             if self._job is not None and not self._job.done():
                 self._job.cancel()
                 await asyncio.gather(self._job, return_exceptions=True)
-            await self.app.store.record_owner_event(f"Cancelled desktop task #{task_id}")
+            await self.app.store.record_owner_event(f"Cancelled desktop task #{await self.app.store.public_id('d', task_id)}")
             self._stopping += 1  # reserved under the lock; the wait for the sandbox lock happens outside it
         try:
             if getattr(self.sandbox, "stop", None) is not None:
@@ -451,7 +453,7 @@ class DesktopWorker:
             _, _, done = self._handoff
             self._handoff = None
             done.set()
-            await self.app.store.record_owner_event(f"Resumed desktop task #{task_id}")
+            await self.app.store.record_owner_event(f"Resumed desktop task #{await self.app.store.public_id('d', task_id)}")
         await self._settle_card(task_id, "✅ Resumed")
         return True
 
@@ -469,7 +471,7 @@ class DesktopWorker:
             steps = ask[1]
             ask[3].set_result(keep_going)
             await self.app.store.record_owner_event(
-                f"{'Extended' if keep_going else 'Wrapped up'} desktop task #{task_id} at {steps} steps",
+                f"{'Extended' if keep_going else 'Wrapped up'} desktop task #{await self.app.store.public_id('d', task_id)} at {steps} steps",
             )
         return True
 
@@ -546,7 +548,7 @@ class DesktopWorker:
             )
             if task_id is None:
                 raise ValueError("I'm already on a task for someone else")
-            await self.app.store.record_owner_event(f"Queued guest desktop task #{task_id} for chat {chat_id}")
+            await self.app.store.record_owner_event(f"Queued guest desktop task #{await self.app.store.public_id('d', task_id)} for chat {chat_id}")
             self._launch(task_id, owner, guest=True)
             return task_id
 
@@ -698,7 +700,7 @@ class DesktopWorker:
                     try:
                         result, files, draft = await self._work(row, progress)
                     finally:
-                        await self._clear_inbox(task_id)
+                        await self._clear_inbox(row["public_id"])
             except (TimeoutError, SandboxError, ValueError, ModelCallSkipped) as exc:
                 error = "desktop task time limit reached" if isinstance(exc, TimeoutError) else str(exc)
                 if isinstance(exc, ModelCallSkipped):
@@ -732,14 +734,14 @@ class DesktopWorker:
                 if row["status"] == "done" and draft:
                     await self._publish_skill(row, draft)
 
-    async def _clear_inbox(self, task_id: int) -> None:
+    async def _clear_inbox(self, task_ref: str) -> None:
         """Uploaded files must not outlive the task that was given them."""
         client = getattr(self.sandbox, "client", None)
         if client is None:
             return
         try:
             async with asyncio.timeout(10):
-                result = await client.bash(f"rm -rf {inbox_dir(task_id)}")
+                result = await client.bash(f"rm -rf {inbox_dir(task_ref)}")
         except Exception as exc:
             log.warning("could not remove the desktop inbox (%s)", type(exc).__name__)
         else:
@@ -775,10 +777,10 @@ class DesktopWorker:
                 discard_bound(self.app.home.root, task_id)
                 attached = []
             else:
-                attached = await upload_inbox(self.app.home.root, client, task_id)
+                attached = await upload_inbox(self.app.home.root, client, task_id, row["public_id"])
         brief = row["brief"]
         if attached:
-            brief += f"\n\nThe owner attached files in {inbox_dir(task_id)}/: " + ", ".join(attached)
+            brief += f"\n\nThe owner attached files in {inbox_dir(row["public_id"])}/: " + ", ".join(attached)
         system_prompt = WORKER_SYSTEM_PROMPT + REPOSITORY_NOTE.format(url=self.app.config.update.repo_url)
         if getattr(self.sandbox, "workspace_mounted", False):
             system_prompt += WORKSPACE_NOTE.format(mount=WORKSPACE_MOUNT)
@@ -790,6 +792,7 @@ class DesktopWorker:
             task_id, chat_id, row["started_at"], system_prompt, brief, frozenset(tools.NAMES), budget, deadline,
             step=lambda steps, until: self._step(task_id, chat_id, steps, until), tool=self._tool,
             ask_more=self._ask_more, redactions=progress.redactions, work_seconds=self.work_seconds,
+            inbox=inbox_dir(row["public_id"]),
         )
         run.tool = partial(self._owner_tool, run)
         outcome = await self._loop(client, run, progress)
@@ -1265,7 +1268,7 @@ class DesktopWorker:
             if not raw_path.startswith("/") or "\n" in raw_path or "\0" in raw_path:
                 return "Blocked: upload path must be an absolute sandbox path."
             norm = posixpath.normpath(raw_path)
-            allowed_roots = (inbox_dir(run.task_id), OUTBOX_DIR, "/tmp", *((WORKSPACE_MOUNT,) if getattr(self.sandbox, "workspace_mounted", False) else ()))
+            allowed_roots = (*((run.inbox,) if run.inbox else ()), OUTBOX_DIR, "/tmp", *((WORKSPACE_MOUNT,) if getattr(self.sandbox, "workspace_mounted", False) else ()))
             if not any(norm == root or norm.startswith(root + "/") for root in allowed_roots):
                 return "Blocked: upload_file only accepts files from the task inbox, outbox, the workspace, or /tmp."
             site = await self._browser_host(client) or ""
@@ -1488,6 +1491,7 @@ class DesktopWorker:
         done = asyncio.Event()
         deadline = asyncio.get_running_loop().time() + self.handoff_seconds
         self._handoff = (task_id, steps, done)
+        self.handoff_ref = await self.app.store.public_id("d", task_id)
         self.handoff_host = host
         self.handoff_reason = reason
         self.handoff_deadline = deadline
@@ -1510,6 +1514,7 @@ class DesktopWorker:
             self._handoff = None
             self.handoff_host = None
             self.handoff_reason = None
+            self.handoff_ref = ""
             self.handoff_deadline = None
             if not cancelled:
                 await self._finish_handoff()

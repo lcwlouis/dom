@@ -22,7 +22,7 @@
     title: string;
     icon: Component;
     /** The proposal's number, as Dom names it in Telegram ("#642"). */
-    id?: number;
+    id?: number | string;
     problem?: string;
     /** `urgent`: it holds up a task until it is answered. */
     tone?: "default" | "urgent";

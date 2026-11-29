@@ -297,9 +297,10 @@ export type StudioEventDay = {
 export type StudioEventDays = { events: StudioEventDay[]; ceiling: number; per_week: number };
 
 /** GET /api/memory, GET /api/memory/file and the memory writes (dom/web/api_memory.py). */
-export type MemoryImportCard = { id: number; service: string; facts: { id: number; text: string }[] };
+/** A row that is Dom's to hand out is named by an opaque public id (a kind letter and 15 hex characters), never a number: ids are strings, and lists are ordered by their dates. */
+export type MemoryImportCard = { id: string; service: string; facts: { id: string; text: string }[] };
 /** `file`: the note a memory edit changes (a soul edit has none), so several edits to one note show as one group. */
-export type MemoryEdit = { id: number; kind: "soul_edit" | "memory_edit"; label: string; title: string; file?: string; diff: string[] };
+export type MemoryEdit = { id: string; kind: "soul_edit" | "memory_edit"; label: string; title: string; file?: string; diff: string[] };
 /**
  * `organizing`: approved imported facts still waiting for Dom's downtime to organize them into the notes. Of those,
  * `organizing_full` wait for room in a full note (by note, until it changes) and `organizing_stuck` failed too often
@@ -462,7 +463,7 @@ export type ChatsData = {
 export type StepBudget = { steps_budget: number | null; extra_steps: number };
 // guest_chat and guest_asker are set only on a task that a group or a friend asked for (after the owner's OK).
 export type GuestOrigin = { guest_chat?: string; guest_asker?: string };
-export type DeskTask = { id: number; status: string; steps: number; brief: string; error: string | null; created_at: string } & StepBudget & GuestOrigin;
+export type DeskTask = { id: string; status: string; steps: number; brief: string; error: string | null; created_at: string } & StepBudget & GuestOrigin;
 export type DeskContainer = {
   name: string;
   host: string;
@@ -471,10 +472,10 @@ export type DeskContainer = {
   tone: "waiting" | "starting" | "running" | "refused" | "error" | "off";
   detail: string;
   selected: boolean;
-  task: { id: number; status: string } | null;
+  task: { id: string; status: string } | null;
 };
 export type DeskHistory = {
-  id: number;
+  id: string;
   status: string;
   container: string;
   steps: number;
@@ -486,6 +487,7 @@ export type DeskHistory = {
   finished_at: string | null;
 } & StepBudget & GuestOrigin;
 export type DeskData = {
+  linked?: string | null;
   enabled: boolean;
   status: string;
   container: string | null;
@@ -499,7 +501,7 @@ export type DeskData = {
   history: DeskHistory[];
 };
 export type OwnTask = {
-  id: number;
+  id: string;
   goal: string;
   why: string;
   status: string;
@@ -519,6 +521,7 @@ export type OwnTask = {
 };
 export type Skill = { name: string; description: string; body: string; hash: string; retired: boolean };
 export type OwnData = {
+  linked?: string | null;
   enabled: boolean;
   active: boolean;
   delay_hours: number;
@@ -527,7 +530,7 @@ export type OwnData = {
   skills: Skill[];
 };
 export type Reminder = {
-  id: number;
+  id: string;
   due: string;
   importance: string;
   repeat: string | null;
@@ -536,15 +539,16 @@ export type Reminder = {
   text: string;
   created_at: string;
 };
-export type RemindersData = { reminders: Reminder[] };
+/** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
+export type RemindersData = { linked?: string | null; reminders: Reminder[] };
 export type Brief = { filename: string; title: string; markdown: string; blocks: { kind: "heading" | "code" | "ul" | "ol" | "p"; lines: string[]; language: string }[] };
 export type BriefsData = { briefs: Brief[] };
 
 /** GET /api/waiting and its writes (dom/web/api_waiting.py). Every write answers { ok, message, ...WaitingData }. */
 export type Trial = { label: string; elapsed_ms: number; failed: boolean; detail: string };
 export type WaitingCard =
-  | { type: "import"; id: number; service: string; facts: { id: number; text: string }[] }
-  | ({ type: "proposal"; id: number; kind: string; label: string; title: string } & {
+  | { type: "import"; id: string; service: string; facts: { id: string; text: string }[] }
+  | ({ type: "proposal"; id: string; kind: string; label: string; title: string } & {
       /** The note a memory edit or fact changes, as a path (private/NOTES.md). */
       file?: string;
       diff?: string[];
@@ -638,7 +642,7 @@ export type PermissionHistoryRow = {
   decided_at: string | null;
 };
 export type PendingSecretRequest = {
-  id: number;
+  id: string;
   label: string;
   reason: string;
   target: "secret" | "env" | "login";
@@ -660,21 +664,21 @@ export type AccessData = {
 };
 
 /**
- * POST /api/waiting/approve-all { ids: number[1..approve_all_max], kind?, source? } approves the listed pending proposals whose kind
+ * POST /api/waiting/approve-all { ids: string[1..approve_all_max], kind?, source? } approves the listed pending proposals whose kind
  * is in WaitingData.approve_all_kinds, oldest first, each through its own decision (a memory edit rebases onto the note
  * as it is). Send the ids the page is showing: anything newer is left alone. The answer is { ok, message, approved,
  * failed, skipped, ...WaitingData }: `ok` means none failed; `failed` ({ id, message }) are still pending and
  * `skipped` ({ id, reason: "already handled" | "needs its own approval" | "decided in the import review" }) were not touched.
  */
 export type ApproveAllResult = {
-  approved: number[];
-  failed: { id: number; message: string }[];
-  skipped: { id: number; reason: string }[];
+  approved: string[];
+  failed: { id: string; message: string }[];
+  skipped: { id: string; reason: string }[];
 };
 /** A message Dom drafted for another chat that goes out by itself at its time: POST /api/waiting/cancel-send { id } stops it. */
 export type PendingSend = {
   id: number;
-  proposal_id: number;
+  proposal_id: string;
   title: string;
   text: string;
   reason: string;
@@ -683,6 +687,7 @@ export type PendingSend = {
   seconds_left: number | null;
 };
 export type WaitingData = {
+  linked?: string | null;
   count: number;
   kind: string;
   source: string;
@@ -697,7 +702,7 @@ export type WaitingData = {
   cards: WaitingCard[];
   desktop_permissions?: PendingPermission[];
   secret_requests?: PendingSecretRequest[];
-  settled: { id: number; label: string; status: string; outcome: string; title: string; created_at: string }[];
+  settled: { id: string; label: string; status: string; outcome: string; title: string; created_at: string }[];
   notices: { network: string; storage: string };
 };
 
@@ -963,7 +968,7 @@ export type GoogleCalendar = { id: string; name: string; color: string; upcoming
 /** GET /api/goals and its writes (dom/web/api_goals.py). Every write answers { ok, message, ...GoalsData }. */
 export type GoalStatus = "active" | "paused" | "done" | "dropped";
 export type Goal = {
-  id: number;
+  id: string;
   text: string;
   category: string;
   target_date: string | null;
@@ -979,7 +984,7 @@ export type GoalsData = { goals: Goal[]; categories: string[]; rhythms: string[]
 
 /** GET /api/noticings and its writes (dom/web/api_noticings.py), and Home's `for_you`. */
 export type Noticing = {
-  id: number;
+  id: string;
   day: string;
   kind: "deadline" | "help" | "followup" | "idea";
   title: string;
@@ -991,7 +996,7 @@ export type Noticing = {
   created_at: string;
 };
 export type NoticingsData = { noticings: Noticing[]; pending_count: number; kinds: string[]; statuses: string[] };
-export type ForYou = { count: number; items: { id: number; kind: string; title: string; body: string; source_label: string; created_at: string }[] };
+export type ForYou = { count: number; items: { id: string; kind: string; title: string; body: string; source_label: string; created_at: string }[] };
 
 /** GET /api/media/files, /api/media/usage and /api/media/inputs (dom/web/api_media.py). */
 export type MediaFile = {

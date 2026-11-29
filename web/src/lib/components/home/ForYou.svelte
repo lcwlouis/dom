@@ -12,12 +12,12 @@
   // it" hands it to Dom to act on; "Not now" lets it go. Either way it leaves this list.
   let { data, onchange }: { data: ForYou; onchange?: () => void } = $props();
 
-  let gone = $state<number[]>([]);
-  let deciding = $state<number | null>(null);
+  let gone = $state<string[]>([]);
+  let deciding = $state<string | null>(null);
   const items = $derived(data.items.filter((item) => !gone.includes(item.id)));
   const KIND: Record<string, string> = { deadline: "Coming up", help: "Could help", followup: "Follow up", idea: "Idea" };
 
-  async function decide(id: number, decision: "accept" | "dismiss") {
+  async function decide(id: string, decision: "accept" | "dismiss") {
     deciding = id;
     try {
       const result = await send<NoticingsData & { ok: boolean; message: string }>("/api/noticings/decide", { id, decision });

@@ -182,11 +182,11 @@ APPROVE_ALL_KINDS = ("memory_edit", "memory_fact")
 APPROVE_ALL_MAX = 200  # ids in one Approve all request; the dashboard sends more as several, oldest first
 
 
-def buttons(proposal_id: int, *, numbered: bool = False) -> list[InlineKeyboardButton]:
-    suffix = f" #{proposal_id}" if numbered else ""
+def buttons(public_id: str, *, numbered: bool = False) -> list[InlineKeyboardButton]:
+    suffix = f" #{public_id}" if numbered else ""
     return [
-        InlineKeyboardButton(text=f"Approve{suffix}", callback_data=f"prop:yes:{proposal_id}"),
-        InlineKeyboardButton(text=f"Reject{suffix}", callback_data=f"prop:no:{proposal_id}"),
+        InlineKeyboardButton(text=f"Approve{suffix}", callback_data=f"prop:yes:{public_id}"),
+        InlineKeyboardButton(text=f"Reject{suffix}", callback_data=f"prop:no:{public_id}"),
     ]
 
 
@@ -200,7 +200,7 @@ def review_button(app: App, body: dict) -> InlineKeyboardButton | None:
 
 def summary(row: dict) -> str:
     body = json.loads(row["body_json"])
-    heading = f"#{row['id']} {row['title']}"
+    heading = f"#{row['public_id']} {row['title']}"
     if row["kind"] == "soul_edit":
         if edits_world(body):
             if not body["old"]:
@@ -238,7 +238,7 @@ def summary(row: dict) -> str:
         )
     if row["kind"] == "memory_fact":
         if row["title"] == body["text"]:
-            return f"#{row['id']} {body['file']}: {body['text']}"
+            return f"#{row['public_id']} {body['file']}: {body['text']}"
         return f"{heading}\n{body['file']}: {body['text']}"
     if row["kind"] == "memory_edit":
         return memory_edit_summary(heading, body)
@@ -397,9 +397,10 @@ class Proposals:
         app = self.app
         if app.owner_id is None:
             return
-        await app.store.record_owner_event(event or f"Proposed #{proposal_id}: {title[:250]}")
+        public_id = await app.store.public_id("p", proposal_id)
+        await app.store.record_owner_event(event.replace("{ref}", public_id) if event else f"Proposed #{public_id}: {title[:250]}")
         try:
-            await self.send({"id": proposal_id, "kind": kind, "title": title, "body_json": json.dumps(body)})
+            await self.send({"id": proposal_id, "public_id": public_id, "kind": kind, "title": title, "body_json": json.dumps(body)})
         except Exception:
             log.exception("could not notify the owner about proposal %s", proposal_id)
 
@@ -408,10 +409,10 @@ class Proposals:
         dashboard's Waiting page shows the whole proposal and decides it. `full` (the owner asked for the details
         in Telegram), or no dashboard address, sends the whole card with its Approve and Reject buttons."""
         app = self.app
-        path = plugin_review_path(json.loads(row["body_json"])) if row["kind"] == "plugin" else f"/app/waiting?proposal={row['id']}"
+        path = plugin_review_path(json.loads(row["body_json"])) if row["kind"] == "plugin" else f"/app/waiting?proposal={row['public_id']}"
         if not full and link_button(app.config, path):
             sent = await send_notice(
-                app, app.owner_id, f"Proposal #{row['id']}: {row['title']}", [PROPOSAL_KINDS.get(row["kind"], row["kind"])],
+                app, app.owner_id, f"Proposal #{row['public_id']}: {row['title']}", [PROPOSAL_KINDS.get(row["kind"], row["kind"])],
                 path=path, label=REVIEW_LABEL, disable_notification=True,
             )
             if isinstance(message_id := getattr(sent, "message_id", None), int):
@@ -431,7 +432,7 @@ class Proposals:
         kind = row["kind"]
         if kind in ("cross_chat", "memory_edit"):
             options = {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
-        keyboard = [buttons(row["id"])]
+        keyboard = [buttons(row["public_id"])]
         if review is not None:
             keyboard.insert(0, [review])
         sent = await send_text(
@@ -521,12 +522,13 @@ class Proposals:
         row = await app.store.get_proposal(proposal_id)
         if row is None:
             return False, f"Proposal #{proposal_id} not found."
+        ref = row["public_id"]
         if row["status"] == "pending":
-            return False, f"Proposal #{proposal_id} is still pending. Approve or reject it before deleting."
+            return False, f"Proposal #{ref} is still pending. Approve or reject it before deleting."
         if not stamp_matches(row["created_at"], expected_created_at):
             return False, STALE_MESSAGE
         event_at = datetime.now(timezone.utc).isoformat()
-        event_text = f"Deleted proposal #{proposal_id}"
+        event_text = f"Deleted proposal #{ref}"
         try:
             archive = await asyncio.to_thread(
                 stage_deletion,
@@ -553,13 +555,13 @@ class Proposals:
             if result == "stale":
                 return False, STALE_MESSAGE
             if result == "pending":
-                return False, f"Proposal #{proposal_id} is still pending. Approve or reject it before deleting."
+                return False, f"Proposal #{ref} is still pending. Approve or reject it before deleting."
             if result == "in_flight":
                 return False, "Let the delivery finish before deleting its approval."
-            return False, f"Proposal #{proposal_id} not found."
+            return False, f"Proposal #{ref} not found."
         await asyncio.to_thread(archive.commit)
         await asyncio.to_thread(prune_deletions, app.home.root)
-        return True, f"Deleted proposal #{proposal_id}."
+        return True, f"Deleted proposal #{ref}."
 
     async def reflection_due(self) -> bool:
         since = self.app.dispatch.now().astimezone(timezone.utc) - REFLECTION_INTERVAL
@@ -583,7 +585,7 @@ class Proposals:
         )
         if proposal_id is not None:
             # The reason is model-written from chat content; the event row goes back into Dom's own prompt.
-            await self._notify(proposal_id, "soul_edit", title, body, event=f"Dom proposed a soul edit (#{proposal_id})")
+            await self._notify(proposal_id, "soul_edit", title, body, event="Dom proposed a soul edit (#{ref})")
 
     async def decide(self, proposal_id: int, approve: bool) -> str:
         outcome = await self._decide(proposal_id, approve)
@@ -665,7 +667,7 @@ class Proposals:
             else:
                 changed = await app.store.decide_proposal(proposal_id, status, at, self._apply)
         except (OSError, ValueError) as error:
-            await app.store.record_owner_event(f"Could not approve proposal #{proposal_id}")
+            await app.store.record_owner_event(f"Could not approve proposal #{row['public_id']}")
             return str(error) if isinstance(error, Refused) else "Could not write the proposal. It is still pending."
         if not changed:
             return "already handled"
@@ -676,7 +678,7 @@ class Proposals:
             else:
                 await cross_chat.rejected(body["item_id"])
         else:
-            await app.store.record_owner_event(f"{status.capitalize()} proposal #{proposal_id}")
+            await app.store.record_owner_event(f"{status.capitalize()} proposal #{row['public_id']}")
         return status.capitalize()
 
     def _apply(self, kind: str, body: dict) -> None:

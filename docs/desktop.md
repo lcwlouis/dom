@@ -194,7 +194,7 @@ LAN); each has its own random API key.
 task, and each host's container limit, above one newest-first list of desktop tasks and Dom's own
 work. Open a task for its steps, its result (marked as unchecked web text), files and screenshots, and to
 cancel or delete it. `/app/work?task=<id>` opens one desktop task and `/app/work?own=<id>` one of
-Dom's own. `/app/work?container=<name>` shows one container; the live viewer
+Dom's own (the id is the task's public id; a link from before v0.9.2 names it by its number and still opens it). `/app/work?container=<name>` shows one container; the live viewer
 and the Open Desktop button in a handoff message carry the name. Handoff and report messages, `/tasks` and `/status` name
 a non-default container, and screenshot files are prefixed with it.
 
@@ -203,7 +203,7 @@ a non-default container, and screenshot files are prefixed with it.
 Send a document to the owner DM with the caption `/desktop` (or `/desktop@<botname>`)
 followed by a space or nothing. Other captions, such as `/desktopx`, are ordinary
 chat. Staged documents are bound to the next desktop task when it is queued and
-uploaded to a fresh `/home/gem/inbox-<task id>/` in the sandbox. If the upload
+uploaded to a fresh `/home/gem/inbox-<task id>/` in the sandbox (the task's public id, e.g. `d3f9a0c71b2e4d58`). If the upload
 fails, those documents are dropped and the task report says so. After the task Dom
 removes that directory and logs a warning if the removal does not exit with 0.
 

@@ -39,6 +39,7 @@ from dom.llm import ChatClient  # noqa: E402
 from dom.models import StoredMessage  # noqa: E402
 from dom.plugins.tools import DRAFT_PLUGIN_TOOL  # noqa: E402
 from dom.presence import Presence, read_habits  # noqa: E402
+from dom import public_id  # noqa: E402
 from dom.selfwork import task_files  # noqa: E402
 from dom import skills  # noqa: E402
 from dom.skills import Skill, write_skill  # noqa: E402
@@ -505,7 +506,7 @@ async def seed(app: handlers.App) -> None:
     store._conn.execute("UPDATE desktop_tasks SET steps = 12, steps_budget = 30 WHERE id = ?", (waiting,))
     store._conn.execute("UPDATE desktop_tasks SET steps = 41, steps_budget = 30, extra_steps = 30 WHERE id = ?", (finished,))
     store._conn.execute("UPDATE self_tasks SET finished_at = ? WHERE id = ?", (ended, ran["id"]))
-    shots = task_files(app.home.root, ran["id"])
+    shots = task_files(app.home.root, str(ran["id"]))  # a folder named by the old number: the seeded task stands for one from before v0.9.2
     shots.mkdir(parents=True)
     (shots / "weather.png").write_bytes(screenshot())
     write_skill(app.home, Skill("trip-notes", "Keep a short note for each trip the owner plans", "Open the trip note.\nAdd the dates and the stations.\nKeep it under ten lines."), "")
@@ -914,6 +915,12 @@ async def main(port: int) -> None:
         await seed_system(app)
         await seed_talk(app)
         await seed_activities(app)
+        # The seeded rows stand for rows that existed before v0.9.2, so the screens' `?task=2` style links also
+        # exercise the plain-number form of an old link (the public-id form has its own test in app.spec.ts).
+        # Their public ids are fixed too (a kind letter and the number in hex), so the screens that show one never change.
+        for letter, table in public_id.KINDS.items():
+            app.store._conn.execute(f"UPDATE id_cutover SET max_id = (SELECT COALESCE(MAX(id), 0) FROM {table}) WHERE tbl = ?", (table,))
+            app.store._conn.execute(f"UPDATE {table} SET public_id = ? || printf('%015x', id)", (letter,))
         web_api.running_version = lambda: "v0.0.0 · preview"  # a fixed version, so the screens never change with each commit
         capabilities.VERSION = "v0.0.0"  # the capability sheet carries it, and so do its size and fingerprint on the Context page
         server = uvicorn.Server(uvicorn.Config(

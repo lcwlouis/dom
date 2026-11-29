@@ -7,7 +7,7 @@ from dom.telegram import handlers
 from test_owner_events import events, press
 from test_traits import put
 from test_usage import online
-from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, ref, tg
 
 ONE_MB = 1024 * 1024
 
@@ -222,7 +222,7 @@ async def test_proposals_pages_ten_and_bulk_approval_targets_the_original_page(m
     bulk = callbacks["Approve all on this page"]
     await press(app, bulk, FRIEND)
     assert len(await app.proposals.pending()) == 12
-    await press(app, callbacks["Reject #1"])
+    await press(app, callbacks[f"Reject #{ref(app, 'p', 1)}"])
     await press(app, bulk)
     assert app.bot.of("answer")[-1][2] == "Approved 9."
     assert [row["id"] for row in await app.proposals.pending()] == [11, 12]

@@ -219,9 +219,9 @@ async def test_search_route_needs_auth_and_returns_grouped_hits_with_previews_on
         assert any(hit["href"] == "/app/memory?file=private%2FUSER.md" for hit in groups["memory"]["hits"])
         # A task or reminder hit links to that one item, which its page opens.
         task = (await app.store.desktop_tasks(app.owner_id))[0]
-        assert [hit["href"] for hit in groups["task"]["hits"]] == [f"/app/work?task={task['id']}"]
+        assert [hit["href"] for hit in groups["task"]["hits"]] == [f"/app/work?task={task['public_id']}"]
         reminder = (await app.store.list_reminders(app.owner_id))[0]
-        assert [hit["href"] for hit in groups["reminder"]["hits"]] == [f"/app/work/reminders?id={reminder['id']}"]
+        assert [hit["href"] for hit in groups["reminder"]["hits"]] == [f"/app/work/reminders?id={reminder['public_id']}"]
         assert (await client.get("/api/search", params={"q": ""})).json()["groups"] == []
         assert (await client.get("/api/search", params={"q": "x" * 201})).status_code == 422
 

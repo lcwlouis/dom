@@ -23,7 +23,7 @@ from test_desktop_sandbox import FakeDocker, local_config
 from test_desktop_worker import Model, call
 from test_selfwork import Box, guard_reply  # noqa: F401  (guard_reply: the fake's network guard answer)
 from test_web_auth import POST_HEADERS
-from tghelpers import FRIEND, GROUP, OWNER, png
+from tghelpers import FRIEND, GROUP, OWNER, png, ref
 
 BRIEF = "find the opening hours of the botanic garden"
 SAY = {"content": json.dumps({"no_response": False, "bubbles": [{"text": "It opens at 9, closes at 6."}]})}
@@ -205,7 +205,7 @@ async def test_allow_once_runs_the_task_and_only_a_written_answer_reaches_the_ch
     assert sent == ["It opens at 9, closes at 6."]
     assert {call[0] for call in app.bot.calls if call[1] == GROUP} == {"send", "action"}  # no photo, document or file
     notices = [text for _, _, text, _ in app.bot.of("send", OWNER)]
-    assert any(text.startswith(f"Done: guest task #{task['id']} for Book club") for text in notices)
+    assert any(text.startswith(f"Done: guest task #{task['public_id']} for Book club") for text in notices)
     assert app.boxes[GUEST].stops >= 1 and app.boxes[GUEST].files == {}  # the container (and its profile) is stopped afterwards
 
 
@@ -806,7 +806,7 @@ async def test_a_failed_or_cancelled_task_tells_the_chat_nothing_about_why(make_
     [text] = await settled(app)
     assert text == "It opens at 9, closes at 6."
     owner = " ".join(text for _, _, text, _ in app.bot.of("send", OWNER))
-    assert f"Stopped: guest task #{task_id} for Book club" in owner  # the owner is told, with the reason
+    assert f"Stopped: guest task #{ref(app, 'd', task_id)} for Book club" in owner  # the owner is told, with the reason
 
 
 async def test_a_restart_fails_a_running_guest_task_and_the_chat_hears_it_did_not_work_out(make_app):
@@ -957,7 +957,7 @@ async def test_a_guest_task_out_of_steps_asks_the_owner_and_keep_going_adds_step
     await approve(app)
     task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
     card = await out_of_steps_card(app)
-    assert f"#{task_id}" in card[2] and "Book club" in card[2] and "5 steps" in card[2]
+    assert f"#{ref(app, 'd', task_id)}" in card[2] and "Book club" in card[2] and "5 steps" in card[2]
     keep, wrap = card[3]["reply_markup"].inline_keyboard[0]
     assert keep.text == "Keep going (+5 steps)" and wrap.text == "Wrap up now"
     await press(app, card, 0)
@@ -1113,6 +1113,9 @@ async def test_the_guest_run_tool_waits_for_a_busy_guest_desktop_and_a_used_up_d
     assert "Sent the owner a card" in await run_tool(app)
     await app.desktop_permissions.decide((await cards(app))["id"], "once", via="dashboard")
     await guest_task(app)
+    async with asyncio.timeout(2):  # the card's own bookkeeping ends a moment after the task row appears
+        while app.guest_desktop._pending:
+            await asyncio.sleep(0.001)
     assert "already on a task for someone else" in await run_tool(app)  # one guest task at a time
 
 

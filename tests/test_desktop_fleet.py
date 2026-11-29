@@ -448,11 +448,11 @@ async def test_handoff_and_report_name_a_non_default_container(make_app):
     assert shop[3]["reply_markup"].inline_keyboard[0][0].url == "https://example.org/desktop/vnc/index.html?container=shop"
     assert main[2].startswith("Log-in needed\nSign in")
     assert main[3]["reply_markup"].inline_keyboard[0][0].url == "https://example.org/desktop/vnc/index.html"
-    row = {"id": 7, "chat_id": OWNER, "status": "done", "result": "all good", "error": None, "container": "shop",
+    row = {"id": 7, "public_id": "d000000000000007", "chat_id": OWNER, "status": "done", "result": "all good", "error": None, "container": "shop",
            "started_at": None, "created_at": "2026-01-01T00:00:00+00:00"}
     app.client = Gate()
     await app.dispatch.report_desktop_task(row)
-    assert "desktop task #7 on the shop desktop finished" in str(app.client.reports[0])
+    assert "desktop task #d000000000000007 on the shop desktop finished" in str(app.client.reports[0])
 
 
 async def test_a_screenshot_file_carries_its_container_s_name(make_app):

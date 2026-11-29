@@ -314,7 +314,7 @@ class Assistant:
     def _goal_lines(goals: list[dict]) -> list[str]:
         lines = []
         for goal in goals[:MAX_LINES]:
-            line = f"- #{goal['id']} {_clip(goal['text'])}"
+            line = f"- #{goal['public_id']} {_clip(goal['text'])}"
             if goal.get("target_date"):
                 line += f" (target {_clip(goal['target_date'], 10)})"
             if goal.get("progress_note"):

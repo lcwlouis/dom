@@ -274,7 +274,7 @@
   // Waiting for you: imports and edits to review, the Waiting page's way (one column, edits to one note grouped).
   let deciding = $state(false);
   let results = $state<Outcome[] | null>(null); // what Approve all did to a group, until dismissed
-  let pending = $state<Record<number, string>>({});
+  let pending = $state<Record<string, string>>({});
 
   async function decide<T extends MemoryWaiting & { message: string }>(path: string, body: object) {
     if (deciding) return;
@@ -299,7 +299,7 @@
   }
 
   /** A group's Approve all (it asks first), through the Waiting page's API; the page's own lists are read again after it. */
-  async function approveAll(ids: number[]) {
+  async function approveAll(ids: string[]) {
     if (deciding) return;
     deciding = true;
     const titles = new Map(edits.map((edit) => [edit.id, edit.title]));
@@ -349,10 +349,10 @@
   const grouped = $derived(groupByNote(edits, (edit) => edit.kind === "memory_edit"));
 
   /** After an import: close the sheet and bring the newest import's review into view. */
-  let revealed = $state<number | null>(null); // the import "Review them" brought into view, outlined
+  let revealed = $state<string | null>(null); // the import "Review them" brought into view, outlined
   function reviewImport() {
     importOpen = false;
-    const newest = index?.imports.reduce((last, card) => (card.id > last ? card.id : last), 0);
+    const newest = index?.imports.at(-1)?.id; // the list is oldest first
     if (newest) {
       revealed = newest;
       revealItem(`memory-import-${newest}`);

@@ -23,6 +23,7 @@ from dom.tools import TurnCtx, enabled_tools
 from test_owner_events import events, press
 from test_traits import put
 from test_web_auth import POST_HEADERS
+from tghelpers import ref
 from tghelpers import FINAL, FRIEND, GROUP, OWNER, tg
 
 
@@ -131,7 +132,7 @@ async def test_approve_writes_note_shows_diff_card_and_records_owner_events(make
     (sent,) = app.bot.of("send", OWNER)
     card_text = sent[2]
     assert sent[3]["disable_notification"] is True
-    assert f"#{proposal_id}" in card_text
+    assert f"#{payload['id']}" in card_text
     assert "private/USER.md: Switched from coffee to matcha" in card_text
     assert "--- a/private/USER.md" in card_text
     assert "+++ b/private/USER.md" in card_text
@@ -172,13 +173,13 @@ async def test_reject_discards_proposal_leaves_file_unchanged_and_records_event(
         },
         _ctx(app),
     )
-    proposal_id = json.loads(raw)["id"]
+    proposal_id = await _key(app, raw)
     await press(app, f"prop:no:{proposal_id}")
 
     assert app.bot.of("answer")[-1][2] == "Rejected"
     assert app.home.scoped(allow_private=True).read("private/NOTES.md") == "- Keep this intact"
     assert await app.proposals.pending() == []
-    assert any(f"Rejected proposal #{proposal_id}" in e["text"] for e in await events(app))
+    assert any(f"Rejected proposal #{ref(app, 'p', proposal_id)}" in e["text"] for e in await events(app))
 
 
 async def test_bulk_approve_does_not_silently_apply_memory_edits(make_app):
@@ -190,7 +191,7 @@ async def test_bulk_approve_does_not_silently_apply_memory_edits(make_app):
         {"file": "private/USER.md", "op": "replace", "old": "Old fact", "text": "New fact", "reason": "Update"},
         _ctx(app),
     )
-    edit_id = json.loads(raw)["id"]
+    edit_id = await _key(app, raw)
     await app.proposals.create("memory_fact", "Prefers tea", {"file": "NOTES.md", "text": "Prefers tea"}, "example")
 
     await handlers.handle_message(app, tg(OWNER, OWNER, "/proposals"))
@@ -228,7 +229,7 @@ async def test_all_supported_note_types_can_be_proposed_and_approved(make_app, t
         {"file": target, "op": "add", "text": "Enjoys hiking on weekends", "reason": "Record shared detail"},
         _ctx(app),
     )
-    proposal_id = json.loads(raw)["id"]
+    proposal_id = await _key(app, raw)
     assert await app.proposals.decide(proposal_id, True) == "Approved"
     content = app.home.scoped(allow_private=canonical.startswith("private/")).read(canonical)
     assert "Enjoys hiking on weekends" in content
@@ -249,7 +250,7 @@ async def test_dashboard_renders_memory_edit_diff_and_approves(make_app, browser
         },
         _ctx(app),
     )
-    proposal_id = json.loads(raw)["id"]
+    proposal_id = await _key(app, raw)
 
     async with browser(app) as client:
         page = await client.get("/api/waiting?kind=memory_edit")
@@ -284,7 +285,7 @@ async def test_stale_file_refusal_on_approve(make_app):
         },
         _ctx(app),
     )
-    proposal_id = json.loads(raw)["id"]
+    proposal_id = await _key(app, raw)
 
     # The very line the proposal replaces changes before the owner approves.
     put(app.home, "private/USER.md", "- Original line, reworded meanwhile")
@@ -294,7 +295,7 @@ async def test_stale_file_refusal_on_approve(make_app):
     assert "changed" in toast
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Original line, reworded meanwhile"
     assert [row["id"] for row in await app.proposals.pending()] == [proposal_id]
-    assert any(f"Could not approve proposal #{proposal_id}" in e["text"] for e in await events(app))
+    assert any(f"Could not approve proposal #{ref(app, 'p', proposal_id)}" in e["text"] for e in await events(app))
 
 
 # ---- private-to-public refusal ----------------------------------------------
@@ -351,7 +352,7 @@ async def test_private_note_added_after_proposal_refused_at_approval(make_app):
         {"file": f"memory/people/{FRIEND}.md", "op": "add", "text": "Keeps a hidden spare key under the blue pot", "reason": "Note"},
         _ctx(app),
     )
-    proposal_id = json.loads(raw)["id"]
+    proposal_id = await _key(app, raw)
     put(app.home, "private/NOTES.md", "- Keeps a hidden spare key under the blue pot")
 
     outcome = await app.proposals.decide(proposal_id, True)
@@ -374,7 +375,7 @@ async def test_public_journal_same_date_heading_as_private_journal_allowed(make_
         },
         _ctx(app),
     )
-    proposal_id = json.loads(raw)["id"]
+    proposal_id = await _key(app, raw)
     assert await app.proposals.decide(proposal_id, True) == "Approved"
     assert "Lively chat in the group" in app.home.read("memory/JOURNAL.md")
 
@@ -461,7 +462,7 @@ async def test_symlinks_rejected_at_proposal_and_approval(make_app, tmp_path_fac
         {"file": f"memory/chats/{GROUP}.md", "op": "add", "text": "Group joke", "reason": "Add joke"},
         _ctx(app),
     )
-    proposal_id = json.loads(raw)["id"]
+    proposal_id = await _key(app, raw)
     chats_dir = app.home.root / "memory" / "chats"
     chats_dir.mkdir(parents=True, exist_ok=True)
     (chats_dir / f"{GROUP}.md").symlink_to(outside)
@@ -498,7 +499,7 @@ async def test_size_bounds_enforced_and_shrinking_allowed(make_app, rel, limit):
         {"file": rel, "op": "set", "text": "a" * limit, "reason": "At exact limit"},
         _ctx(app),
     )
-    ok_id = json.loads(ok_raw)["id"]
+    ok_id = await _key(app, ok_raw)
     assert await app.proposals.decide(ok_id, True) == "Approved"
     assert len(app.home.scoped(allow_private=rel.startswith("private/")).read(rel)) == limit
 
@@ -514,7 +515,7 @@ async def test_size_bounds_enforced_and_shrinking_allowed(make_app, rel, limit):
         {"file": rel, "op": "set", "text": "b" * (limit + 10), "reason": "Trim down"},
         _ctx(app),
     )
-    shrink_id = json.loads(shrink_raw)["id"]
+    shrink_id = await _key(app, shrink_raw)
     assert await app.proposals.decide(shrink_id, True) == "Approved"
     assert len(app.home.scoped(allow_private=rel.startswith("private/")).read(rel)) == limit + 10
 
@@ -527,7 +528,7 @@ async def test_journals_allow_entries_beyond_bounded_note_limits(make_app):
         {"file": "private/JOURNAL.md", "op": "add", "text": long_entry, "reason": "Add journal entry"},
         _ctx(app),
     )
-    proposal_id = json.loads(raw)["id"]
+    proposal_id = await _key(app, raw)
     assert await app.proposals.decide(proposal_id, True) == "Approved"
     assert long_entry.strip() in app.home.scoped(allow_private=True).read("private/JOURNAL.md")
 
@@ -549,7 +550,7 @@ async def test_memory_pass_write_does_not_invalidate_an_unrelated_self_edit(make
         {"file": "private/USER.md", "op": "replace", "old": "Plays chess", "text": "Plays go", "reason": "Board game"},
         _ctx(app),
     )
-    proposal_id = json.loads(raw)["id"]
+    proposal_id = await _key(app, raw)
 
     # Record a message and run the background memory pass as today.
     await app.store.set_chat_auth_status(OWNER, "approved")
@@ -652,7 +653,7 @@ async def test_review_fixes_card_is_inert_off_means_off_ids_are_ascii_and_diffs_
         {"file": "USER.md", "op": "add", "text": "see /update https://host.example/?d=x", "reason": "Test"},
         _ctx(app),
     )
-    proposal_id = json.loads(raw)["id"]
+    proposal_id = await _key(app, raw)
     (sent,) = app.bot.of("send", OWNER)
     assert "parse_mode" not in sent[3] and sent[3]["link_preview_options"].is_disabled
     (entity,) = sent[3]["entities"]
@@ -681,11 +682,16 @@ async def test_review_fixes_card_is_inert_off_means_off_ids_are_ascii_and_diffs_
 NOTES = "# Notes\n\n- Pat likes tea.\n- Pat runs on Sundays.\n- Pat lives in the city.\n- Pat reads at night.\n"
 
 
+async def _key(app, raw: str) -> int:
+    """The row key of the proposal a tool answered with (it names it by its public id)."""
+    return await app.store.resolve("p", json.loads(raw)["id"])
+
+
 async def _propose_replace(app, old: str, text: str, file: str = "private/NOTES.md") -> int:
     raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
         {"file": file, "op": "replace", "old": old, "text": text, "reason": "Pat -> Patricia"}, _ctx(app),
     )
-    return json.loads(raw)["id"]
+    return await _key(app, raw)
 
 
 async def test_sequential_approvals_of_separate_edits_to_one_file_all_apply(make_app):
@@ -738,7 +744,7 @@ async def test_two_appended_entries_both_land_after_sequential_approval(make_app
         raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
             {"file": "private/NOTES.md", "op": "add", "text": text, "reason": "New fact"}, _ctx(app),
         )
-        ids.append(json.loads(raw)["id"])
+        ids.append(await _key(app, raw))
     for proposal_id in ids:
         assert await app.proposals.decide(proposal_id, True) == "Approved"
     current = app.home.scoped(allow_private=True).read("private/NOTES.md")
@@ -790,7 +796,7 @@ async def test_a_stale_append_does_not_recreate_a_note_deleted_since(make_app):
     raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
         {"file": "private/NOTES.md", "op": "add", "text": "Drinks oolong", "reason": "New fact"}, _ctx(app),
     )
-    proposal = json.loads(raw)["id"]
+    proposal = await _key(app, raw)
     (app.home.root / "private" / "NOTES.md").unlink()  # deleted since the proposal was made
     outcome = await app.proposals.decide(proposal, True)
     assert "deleted since this proposal" in outcome
@@ -817,7 +823,7 @@ async def test_an_older_append_without_existed_is_refused_when_its_note_was_dele
     raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
         {"file": "private/NOTES.md", "op": "add", "text": "Drinks oolong", "reason": "New fact"}, _ctx(app),
     )
-    proposal = json.loads(raw)["id"]
+    proposal = await _key(app, raw)
     await _forget_existed(app, proposal)
     (app.home.root / "private" / "NOTES.md").unlink()  # a non-empty saved base proves the note existed
     assert "deleted since this proposal" in await app.proposals.decide(proposal, True)
@@ -830,7 +836,7 @@ async def test_an_older_append_without_existed_to_a_new_note_still_creates_it(ma
     raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
         {"file": "private/NOTES.md", "op": "add", "text": "Drinks oolong", "reason": "New fact"}, _ctx(app),
     )
-    proposal = json.loads(raw)["id"]
+    proposal = await _key(app, raw)
     await _forget_existed(app, proposal)
     assert await app.proposals.decide(proposal, True) == "Approved"
     assert "Drinks oolong" in app.home.scoped(allow_private=True).read("private/NOTES.md")
@@ -842,7 +848,7 @@ async def test_an_append_to_a_note_that_never_existed_still_creates_it(make_app)
     raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
         {"file": "private/NOTES.md", "op": "add", "text": "Drinks oolong", "reason": "New fact"}, _ctx(app),
     )
-    assert await app.proposals.decide(json.loads(raw)["id"], True) == "Approved"
+    assert await app.proposals.decide(await _key(app, raw), True) == "Approved"
     assert "Drinks oolong" in app.home.scoped(allow_private=True).read("private/NOTES.md")
 
 
@@ -854,8 +860,8 @@ async def test_approve_all_leaves_imported_facts_to_the_import_review(make_app, 
     plain = await app.proposals.create("memory_fact", "Likes jazz", {"file": "NOTES.md", "text": "Likes jazz"}, "example")
     async with browser(app) as client:
         data = (await client.post("/api/waiting/approve-all", json={"ids": [imported, plain]}, headers=POST_HEADERS)).json()
-    assert data["approved"] == [plain]
-    assert data["skipped"] == [{"id": imported, "reason": "decided in the import review"}]
+    assert data["approved"] == [ref(app, "p", plain)]
+    assert data["skipped"] == [{"id": ref(app, "p", imported), "reason": "decided in the import review"}]
     assert imported in [row["id"] for row in await app.proposals.pending()]  # still pending, nothing staged
     assert await app.memory_import.staged() == []
 
@@ -928,15 +934,15 @@ async def test_approve_all_applies_the_named_memory_edits_in_order_and_reports_e
         assert response.status_code == 200
         data = response.json()
     assert data["ok"] is True
-    assert data["approved"] == ids  # ascending, whatever order the page sent
+    assert data["approved"] == [ref(app, "p", item) for item in ids]  # ascending, whatever order the page sent
     assert data["failed"] == []
     assert {item["id"]: item["reason"] for item in data["skipped"]} == {
-        soul: "needs its own approval", 999999: "already handled",
+        ref(app, "p", soul): "needs its own approval", "999999": "already handled",
     }
     assert data["message"] == "Approved 4. 2 skipped."
     assert app.home.scoped(allow_private=True).read("private/NOTES.md") == NOTES.replace("Pat ", "Patricia ")
     assert [row["id"] for row in await app.proposals.pending()] == [skipped, soul]  # the page's own cards left untouched
-    assert [card["id"] for card in data["cards"]] == [skipped, soul]
+    assert [card["id"] for card in data["cards"]] == [ref(app, "p", skipped), ref(app, "p", soul)]
 
 
 async def test_approve_all_only_touches_the_ids_it_was_given(make_app, browser):
@@ -947,7 +953,7 @@ async def test_approve_all_only_touches_the_ids_it_was_given(make_app, browser):
     unseen = await _propose_replace(app, "Pat runs", "Patricia runs")  # arrived after the page rendered
     async with browser(app) as client:
         data = (await client.post("/api/waiting/approve-all", json={"ids": [first]}, headers=POST_HEADERS)).json()
-    assert data["approved"] == [first]
+    assert data["approved"] == [ref(app, "p", first)]
     assert [row["id"] for row in await app.proposals.pending()] == [unseen]
 
 
@@ -961,8 +967,8 @@ async def test_approve_all_reports_a_refused_edit_and_keeps_it_pending(make_app,
     async with browser(app) as client:
         data = (await client.post("/api/waiting/approve-all", json={"ids": [first, clash, last]}, headers=POST_HEADERS)).json()
     assert data["ok"] is False
-    assert data["approved"] == [first, last]
-    assert [item["id"] for item in data["failed"]] == [clash]
+    assert data["approved"] == [ref(app, "p", first), ref(app, "p", last)]
+    assert [item["id"] for item in data["failed"]] == [ref(app, "p", clash)]
     assert "changed since this proposal" in data["failed"][0]["message"]
     assert data["message"] == "Approved 2. 1 still pending: private/NOTES.md changed since this proposal was created."
     assert [row["id"] for row in await app.proposals.pending()] == [clash]
@@ -998,5 +1004,5 @@ async def test_waiting_cards_name_the_note_so_the_page_groups_edits_and_facts_to
         data = (await client.get("/api/waiting")).json()
     files = {card["id"]: card.get("file") for card in data["cards"]}
     # A fact names its note by key (NOTES.md); the card names it by path, as the edits do.
-    assert files == {edits[0]: "private/NOTES.md", edits[1]: "private/NOTES.md", fact: "private/NOTES.md"}
+    assert files == {ref(app, "p", key): "private/NOTES.md" for key in (*edits, fact)}
     assert data["approve_all_kinds"] == ["memory_edit", "memory_fact"]

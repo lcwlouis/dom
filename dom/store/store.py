@@ -25,6 +25,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from dom.active_context import control
 from dom.deletion import hash_matches, stamp_matches
+from dom import public_id as opaque
 from dom.models import (
     VISIBILITY_OWNER_PRIVATE,
     VISIBILITY_PUBLIC,
@@ -96,6 +97,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (45, "0044_cross_chat_undo.sql"),
     (46, "0045_active_context.sql"),
     (47, "0046_memory_doctor.sql"),
+    (48, "0047_public_ids.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -2772,6 +2774,46 @@ class Store:
 
         await self._run(prune)
 
+    # ---- public ids (dom/public_id.py) --------------------------------------
+
+    async def resolve(self, kind: str, raw: object) -> int | None:
+        """The integer key a button, link, API body or model argument names, or None. `raw` is a public id of this
+        kind, or a plain integer from before the update, honoured only up to the table's `id_cutover`."""
+        parsed = opaque.parse(kind, raw)
+        if parsed is None:
+            return None
+        table = opaque.KINDS[kind]
+
+        def select() -> int | None:
+            if isinstance(parsed, int):
+                row = self._conn.execute("SELECT max_id FROM id_cutover WHERE tbl = ?", (table,)).fetchone()
+                return parsed if row is not None and parsed <= row[0] else None
+            row = self._conn.execute(f"SELECT id FROM {table} WHERE public_id = ?", (parsed,)).fetchone()
+            return row[0] if row is not None else None
+
+        return await self._run(select)
+
+    async def public_ids(self, kind: str, ids: Iterable[int]) -> dict[int, str]:
+        """The public id of each row key that exists."""
+        keys = sorted(set(ids))
+        table = opaque.KINDS[kind]
+
+        def select() -> dict[int, str]:
+            found: dict[int, str] = {}
+            for start in range(0, len(keys), 500):
+                chunk = keys[start:start + 500]
+                marks = ", ".join("?" for _ in chunk)
+                found |= {row[0]: row[1] for row in self._conn.execute(
+                    f"SELECT id, public_id FROM {table} WHERE id IN ({marks})", chunk)}
+            return found
+
+        return await self._run(select) if keys else {}
+
+    async def public_id(self, kind: str, row_id: int) -> str:
+        """The public id of one row. A row that is gone falls back to its key, so a caller naming it in a message or
+        an event never fails over a row deleted a moment ago."""
+        return (await self.public_ids(kind, [row_id])).get(row_id, str(row_id))
+
     # ---- desktop tasks -----------------------------------------------------
 
     async def enqueue_desktop_task(
@@ -2893,12 +2935,13 @@ class Store:
                 conn.execute(
                     "UPDATE self_tasks SET status = 'expired', finished_at = ? WHERE status = 'planned'", (_now(),),
                 )
-                return [dict(conn.execute(
+                # Read the row back: RETURNING shows it before the trigger that gives it its public id.
+                return [dict(conn.execute("SELECT * FROM self_tasks WHERE id = ?", (conn.execute(
                     "INSERT INTO self_tasks (goal, why, tools_json, sites_json, minutes, steps_budget, announced_at, not_before) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                     (task["goal"], task["why"], json.dumps(task["tools"]), json.dumps(task["sites"]), task["minutes"],
                      task["steps"], announced_at.isoformat(), not_before.isoformat()),
-                ).fetchone()) for task in tasks]
+                ).fetchone()[0],)).fetchone()) for task in tasks]
 
         return await self._run(add)
 
@@ -4350,7 +4393,7 @@ class Store:
         owner = str(self.owner_id) if self.owner_id is not None else ""
         goal["reminders"] = [
             dict(r) for r in conn.execute(
-                "SELECT r.id, r.text, r.due_at, r.importance, r.repeat, r.status, gr.created_at AS linked_at "
+                "SELECT r.id, r.public_id, r.text, r.due_at, r.importance, r.repeat, r.status, gr.created_at AS linked_at "
                 "FROM goal_reminders gr JOIN reminders r ON r.id = gr.reminder_id "
                 "WHERE gr.goal_id = ? AND r.chat_id = ? ORDER BY r.due_at ASC, r.id ASC",
                 (gid, owner),
@@ -5328,7 +5371,7 @@ class Store:
     async def pending_secret_requests(self, now: str) -> list[dict[str, Any]]:
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
-                "SELECT id, label, reason, target, target_key, status, card_message_id, created_at, expires_at "
+                "SELECT id, public_id, label, reason, target, target_key, status, card_message_id, created_at, expires_at "
                 "FROM secret_requests WHERE status = 'pending' AND expires_at > ? ORDER BY id DESC",
                 (now,),
             )

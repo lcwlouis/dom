@@ -56,7 +56,7 @@ MIN_STEPS = 10  # a live 4-step task ran out before it read a single page
 EXPIRY = timedelta(hours=24)
 PARTIAL = "Partial: it ran out of steps before it finished."
 GUARD_KEY = "self_work:guard"  # JSON {ok, at, detail}: the last guard verification, read by `dom doctor`
-FILES_DIR = "self-work"  # under DOM_HOME: self-work/<task id>/<screenshot>.png
+FILES_DIR = "self-work"  # under DOM_HOME: self-work/<public id>/<screenshot>.png (before v0.9.2: <integer id>)
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.png")
 UNANNOUNCED = datetime(9000, 1, 1, tzinfo=timezone.utc)  # the start time of a task whose plan was not announced yet
 # Links in a summary of web content: any scheme:// address, www. names, bare domain names in any script (with an
@@ -145,16 +145,26 @@ def _clip(text: str, limit: int | None) -> str:
     return text if limit is None or len(text) <= limit else text[:max(limit - 1, 0)] + "…"
 
 
-def task_files(home: Path, task_id: int) -> Path:
-    return home / FILES_DIR / str(task_id)
+def task_files(home: Path, public_id: str) -> Path:
+    return home / FILES_DIR / public_id
 
 
-def read_task_file(home: Path, task_id: int, name: str) -> bytes:
+def task_folders(home: Path, public_id: str, legacy_id: int | None = None) -> list[Path]:
+    """Where a task's files may be: its public id's folder first, then the folder named by its integer id before
+    v0.9.2 (those are not renamed). `legacy_id` is given only for a task old enough to have had one."""
+    return [task_files(home, public_id), *([home / FILES_DIR / str(legacy_id)] if legacy_id is not None else [])]
+
+
+def read_task_file(home: Path, public_id: str, name: str, legacy_id: int | None = None) -> bytes:
     """A task's saved file, never through a symlink: a link in the folder could otherwise serve .env or private notes."""
-    folder, path = task_files(home, task_id), task_files(home, task_id) / name
-    if folder.is_symlink() or path.is_symlink() or not path.resolve().is_relative_to((home / FILES_DIR).resolve()):
-        raise FileNotFoundError(name)
-    return path.read_bytes()
+    root = (home / FILES_DIR).resolve()
+    for folder in task_folders(home, public_id, legacy_id):
+        path = folder / name
+        if folder.is_symlink() or path.is_symlink() or not path.resolve().is_relative_to(root):
+            continue
+        if path.is_file():
+            return path.read_bytes()
+    raise FileNotFoundError(name)
 
 
 class SelfWork:
@@ -239,7 +249,7 @@ class SelfWork:
         count = f"{len(rows)} thing" + ("" if len(rows) == 1 else "s")
         try:
             await send_notice(
-                app, owner, f"Tomorrow's own work: {count}", [f"#{row['id']} {row['goal']}" for row in rows],
+                app, owner, f"Tomorrow's own work: {count}", [f"#{row['public_id']} {row['goal']}" for row in rows],
                 path="/app/work/own-work", label=REVIEW_LABEL, bullets=True,
                 tag=f"Not before {local:%a %H:%M} · cancel with /ownwork",
             )
@@ -248,7 +258,7 @@ class SelfWork:
             return False
         # Dom's own record of the plan, so he can talk about it later; the plan is his own text, never web content.
         await app.store.record_owner_event("Dom planned self-directed tasks: " + "; ".join(
-            f"#{row['id']} {_clip(row['goal'], 120)} (why: {_clip(row['why'], 160)})" for row in rows
+            f"#{row['public_id']} {_clip(row['goal'], 120)} (why: {_clip(row['why'], 160)})" for row in rows
         ))
         return True
 
@@ -297,7 +307,7 @@ class SelfWork:
         if self._running == task_id and self.busy():
             self._job.cancel()
             await asyncio.gather(self._job, return_exceptions=True)
-        await self.app.store.record_owner_event(f"Cancelled self-directed task #{task_id}")
+        await self.app.store.record_owner_event(f"Cancelled self-directed task #{row['public_id']}")
         return True
 
     async def delete(self, task_id: int, expected_announced_at: str) -> tuple[bool, str]:
@@ -307,15 +317,19 @@ class SelfWork:
         row = await self.app.store.get_self_task(task_id)
         if row is None:
             return False, f"Task #{task_id} not found."
+        ref = row["public_id"]
         if row["status"] in ("planned", "running") or (self._running == task_id and self.busy()):
-            return False, f"Cannot delete task #{task_id} while it is {row['status']}."
+            return False, f"Cannot delete task #{ref} while it is {row['status']}."
         if not stamp_matches(row["announced_at"], expected_announced_at):
             return False, STALE_MESSAGE
-        folder = self.app.home.scoped(allow_private=False)._regular_path(f"{FILES_DIR}/{task_id}")
-        if folder.exists() and (folder.is_symlink() or not folder.is_dir()):
-            raise ValueError("Task files path must be a regular directory.")
+        scoped = self.app.home.scoped(allow_private=False)
+        legacy = task_id if await self.app.store.resolve("s", task_id) is not None else None
+        folders = [scoped._regular_path(f"{FILES_DIR}/{folder.name}") for folder in task_folders(self.app.home.root, ref, legacy)]
+        for folder in folders:
+            if folder.exists() and (folder.is_symlink() or not folder.is_dir()):
+                raise ValueError("Task files path must be a regular directory.")
         event_at = datetime.now(timezone.utc).isoformat()
-        event_text = f"Deleted self-directed task #{task_id}"
+        event_text = f"Deleted self-directed task #{ref}"
         archive = None
         try:
             archive = await asyncio.to_thread(
@@ -326,7 +340,7 @@ class SelfWork:
                 event_text=event_text,
                 event_at=event_at,
                 rows={"self_task": row},
-                sources=[folder] if folder.exists() else [],
+                sources=[folder for folder in folders if folder.exists()],
             )
             await asyncio.to_thread(archive.move_in)
         except (OSError, ValueError) as error:
@@ -336,7 +350,7 @@ class SelfWork:
             return False, "Could not archive task before deleting."
         if self._running == task_id and self.busy():
             await asyncio.to_thread(archive.rollback)
-            return False, f"Cannot delete task #{task_id} while it is running."
+            return False, f"Cannot delete task #{ref} while it is running."
         try:
             result = await self.app.store.delete_self_task(task_id, expected_announced_at, event_text, event_at)
         except sqlite3.Error as error:
@@ -348,11 +362,11 @@ class SelfWork:
             if result == "stale":
                 return False, STALE_MESSAGE
             if result == "active":
-                return False, f"Cannot delete task #{task_id} while it is active."
+                return False, f"Cannot delete task #{ref} while it is active."
             return False, f"Task #{task_id} not found."
         await asyncio.to_thread(archive.commit)
         await asyncio.to_thread(prune_deletions, self.app.home.root)
-        return True, f"Deleted task #{task_id}."
+        return True, f"Deleted task #{ref}."
 
     async def close(self) -> None:
         if self.busy():
@@ -430,7 +444,7 @@ class SelfWork:
             if "step limit" in error:
                 error = "step budget reached"
             if error == "step budget reached" and progress.wrapped:  # out of steps, but it reported what it found
-                saved = await asyncio.to_thread(self._save_files, task_id, progress.files)
+                saved = await asyncio.to_thread(self._save_files, row["public_id"], progress.files)
                 await self._finish(task_id, "done", result=progress.note, error=PARTIAL, files=saved, steps=progress.steps)
                 return
             await self._finish(task_id, "failed", result=progress.note or None, error=error[:500], steps=progress.steps)
@@ -442,14 +456,14 @@ class SelfWork:
             log.warning("self-directed task %s failed (%s)", task_id, type(exc).__name__)
             await self._finish(task_id, "failed", result=progress.note or None, error="task failed", steps=progress.steps)
         else:
-            saved = await asyncio.to_thread(self._save_files, task_id, files)
+            saved = await asyncio.to_thread(self._save_files, row["public_id"], files)
             await self._finish(task_id, "done", result=result, files=saved, steps=progress.steps)
         finally:
             await fleet.drop_idle()
 
-    def _save_files(self, task_id: int, files) -> list[str]:
+    def _save_files(self, public_id: str, files) -> list[str]:
         """Keep the PNG screenshots for the dashboard; other files are dropped."""
-        folder = task_files(self.app.home.root, task_id)
+        folder = task_files(self.app.home.root, public_id)
         saved = []
         for item in files:
             name = safe_filename(item.filename)
@@ -467,7 +481,7 @@ class SelfWork:
     async def _report(self, row: dict) -> None:
         """The one message a self-directed task sends: a short summary to the owner."""
         title = row["goal"]
-        path = f"/app/work/own-work?own={row['id']}"
+        path = f"/app/work/own-work?own={row['public_id']}"
         tag = None
         if row["status"] == "done":
             # The result is the worker's account of web pages: say so, and keep its links off Telegram.
@@ -493,4 +507,4 @@ class SelfWork:
             outcome += "; Dom sent the owner a summary of what the pages said, and the full result is on the dashboard"
         else:
             outcome = f"{row['status']}: {_clip(row['error'] or 'no reason given', 200)}"
-        await app.store.record_owner_event(f"Self-directed task #{row['id']} ({_clip(row['goal'], 120)}) {outcome}")
+        await app.store.record_owner_event(f"Self-directed task #{row['public_id']} ({_clip(row['goal'], 120)}) {outcome}")

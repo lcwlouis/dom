@@ -23,7 +23,7 @@
   // Done and Drop ask first, since they close the goal.
   let data = $state<GoalsData | null>(null);
   let failed = $state("");
-  let editing = $state<number | "new" | null>(null);
+  let editing = $state<string | "new" | null>(null);
   let form = $state({ text: "", category: "", target_date: "", rhythm: "" });
   let saving = $state(false);
   let closing = $state<{ goal: Goal; status: "done" | "dropped" } | null>(null);

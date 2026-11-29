@@ -177,19 +177,19 @@ SEARCH_TOOL = Tool(
 async def _remind(args: dict, ctx: TurnCtx) -> str:
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.reminders is None:
         return "error: reminders are available only in the owner's DM"
-    goal_id = args.get("goal_id")
-    if goal_id is not None:
-        if type(goal_id) is not int or goal_id <= 0:
-            return "error: goal_id must be a positive integer"
-        if ctx.app is None or await ctx.app.goals.get(goal_id) is None:
-            return f"error: Goal #{goal_id} not found."
+    goal_ref = args.get("goal_id")
+    goal_id = None
+    if goal_ref is not None:
+        if ctx.app is None or (goal_id := await ctx.app.store.resolve("g", goal_ref)) is None or await ctx.app.goals.get(goal_id) is None:
+            return f"error: Goal #{goal_ref} not found."
     reminder_id = await ctx.reminders.create(
         args.get("when"), args.get("text"), args.get("importance", "normal"), args.get("repeat", ""),
     )
+    reminder_ref = await ctx.app.store.public_id("r", reminder_id) if ctx.app is not None else str(reminder_id)
     if goal_id is not None and ctx.app is not None:
         await ctx.app.goals.link_reminder(goal_id, reminder_id, source="dom")
-        return json.dumps({"id": reminder_id, "goal_id": goal_id})
-    return json.dumps({"id": reminder_id})
+        return json.dumps({"id": reminder_ref, "goal_id": await ctx.app.store.public_id("g", goal_id)})
+    return json.dumps({"id": reminder_ref})
 
 
 REMIND_TOOL = Tool(
@@ -206,7 +206,7 @@ REMIND_TOOL = Tool(
             "text": {"type": "string"},
             "importance": {"type": "string", "enum": ["critical", "normal", "casual"], "default": "normal"},
             "repeat": {"type": "string", "enum": ["", "daily", "weekdays", "weekly"], "default": ""},
-            "goal_id": {"type": "integer"},
+            "goal_id": {"type": "string", "description": "A goal's id, as the goals tool lists it"},
         },
         "required": ["when", "text"],
     },
@@ -230,10 +230,10 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
             rows = await app.goals.list_all(status=status if isinstance(status, str) and status else None)
             return json.dumps([
                 {
-                    "id": g["id"], "text": g["text"], "category": g["category"],
+                    "id": g["public_id"], "text": g["text"], "category": g["category"],
                     "target_date": g["target_date"], "check_in_rhythm": g["check_in_rhythm"],
                     "status": g["status"], "progress_note": g["progress_note"],
-                    "reminders": [{"id": r["id"], "text": r["text"], "due_at": r["due_at"], "status": r["status"]} for r in g.get("reminders", [])],
+                    "reminders": [{"id": r["public_id"], "text": r["text"], "due_at": r["due_at"], "status": r["status"]} for r in g.get("reminders", [])],
                 }
                 for g in rows
             ], ensure_ascii=False)
@@ -245,10 +245,10 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
                 check_in_rhythm=args.get("check_in_rhythm", ""),
                 source="owner",
             )
-            return json.dumps({"id": goal["id"], "status": goal["status"]}, ensure_ascii=False)
-        gid = args.get("goal_id")
-        if type(gid) is not int or gid <= 0:
-            return "error: goal_id must be a positive integer"
+            return json.dumps({"id": goal["public_id"], "status": goal["status"]}, ensure_ascii=False)
+        gid = await app.store.resolve("g", args.get("goal_id"))
+        if gid is None:
+            return "error: goal_id must be a goal's id, as the goals list shows it"
         if action == "update":
             target = args.get("target_date") if "target_date" in args else ...
             goal = await app.goals.update(
@@ -259,22 +259,23 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
                 check_in_rhythm=args.get("check_in_rhythm") if "check_in_rhythm" in args else None,
                 source="owner",
             )
-            return json.dumps({"id": goal["id"], "text": goal["text"], "status": goal["status"]}, ensure_ascii=False)
+            return json.dumps({"id": goal["public_id"], "text": goal["text"], "status": goal["status"]}, ensure_ascii=False)
         if action == "set_status":
             goal = await app.goals.set_status(gid, args.get("status"), note=args.get("note", ""), source="owner")
-            return json.dumps({"id": goal["id"], "status": goal["status"]}, ensure_ascii=False)
+            return json.dumps({"id": goal["public_id"], "status": goal["status"]}, ensure_ascii=False)
         if action == "note":
             goal = await app.goals.add_progress(gid, args.get("note"), source="owner")
-            return json.dumps({"id": goal["id"], "progress_note": goal["progress_note"]}, ensure_ascii=False)
+            return json.dumps({"id": goal["public_id"], "progress_note": goal["progress_note"]}, ensure_ascii=False)
         if action in ("link_reminder", "unlink_reminder"):
-            rid = args.get("reminder_id")
-            if type(rid) is not int or rid <= 0:
-                return "error: reminder_id must be a positive integer"
+            rid = await app.store.resolve("r", args.get("reminder_id"))
+            if rid is None:
+                return "error: reminder_id must be a reminder's id"
+            ids = {"goal_id": await app.store.public_id("g", gid), "reminder_id": await app.store.public_id("r", rid)}
             if action == "link_reminder":
                 await app.goals.link_reminder(gid, rid, source="owner")
-                return json.dumps({"goal_id": gid, "reminder_id": rid, "linked": True})
+                return json.dumps({**ids, "linked": True})
             await app.goals.unlink_reminder(gid, rid, source="owner")
-            return json.dumps({"goal_id": gid, "reminder_id": rid, "linked": False})
+            return json.dumps({**ids, "linked": False})
         return "error: action must be list, create, update, set_status, note, link_reminder or unlink_reminder"
     except ValueError as exc:
         return f"error: {exc}"
@@ -295,7 +296,7 @@ GOALS_TOOL = Tool(
                 "type": "string",
                 "enum": ["list", "create", "update", "set_status", "note", "link_reminder", "unlink_reminder"],
             },
-            "goal_id": {"type": "integer"},
+            "goal_id": {"type": "string"},
             "text": {"type": "string", "maxLength": 400},
             "category": {
                 "type": "string",
@@ -308,7 +309,7 @@ GOALS_TOOL = Tool(
             },
             "status": {"type": "string", "enum": ["active", "paused", "done", "dropped", "all"]},
             "note": {"type": "string", "maxLength": 300},
-            "reminder_id": {"type": "integer"},
+            "reminder_id": {"type": "string"},
         },
         "required": ["action"],
     },
@@ -393,7 +394,7 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
         task_id = await ctx.desktop.enqueue(ctx.chat_id, args.get("brief"), args.get("container"))
     except ValueError as exc:  # nothing waits for a slot, so say so: the model once told the owner it was "on the waiting list"
         return f"Not started and not queued: {exc}. Tell the owner it did not start; they can ask again later."
-    return json.dumps({"id": task_id})
+    return json.dumps({"id": await ctx.app.store.public_id("d", task_id) if ctx.app is not None else task_id})
 
 
 START_DESKTOP_TASK = Tool(
@@ -468,7 +469,7 @@ async def _skill_manage(args: dict, ctx: TurnCtx) -> str:
     same = next((row for row in pending if _skill_name(row) == _key(name)), None)
     if same is not None:  # one card per skill in the owner's DM; a revision waits for their decision
         return (
-            f"error: proposal #{same['id']} for this skill already waits for the owner; tell them what you would "
+            f"error: proposal #{same['public_id']} for this skill already waits for the owner; tell them what you would "
             "change, and propose the revision after they decide"
         )
     waiting = len(pending)
@@ -478,7 +479,7 @@ async def _skill_manage(args: dict, ctx: TurnCtx) -> str:
         proposal_id = await ctx.app.proposals.create("skill", f"Skill: {name}", skill, "chat")
     except (OSError, ValueError) as error:
         return f"error: {error}"
-    return json.dumps({"id": proposal_id, "status": "waiting for the owner's approval"})
+    return json.dumps({"id": await ctx.app.store.public_id("p", proposal_id), "status": "waiting for the owner's approval"})
 
 
 SKILL_MANAGE_TOOL = Tool(
@@ -868,7 +869,7 @@ async def _request_secret(args: dict, ctx: TurnCtx) -> str:
     except ValueError as exc:
         return f"error: {exc}"
     return json.dumps({
-        "request_id": created["request_id"],
+        "request_id": await app.store.public_id("k", created["request_id"]),
         "status": "requested",
         "message": (
             "Sent a secure one-time entry card to the owner. Never ask them to paste the secret in chat; "

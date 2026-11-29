@@ -9,7 +9,7 @@ from dom.actions import utf16_len
 from test_proposals import soul_edit
 from dom.selfwork import parse_task
 from test_selfwork import NOTES, TASK, plan_reply, self_app
-from tghelpers import OWNER, tg
+from tghelpers import OWNER, ref, tg
 
 
 def with_url(app, url="https://example.org"):
@@ -103,7 +103,7 @@ async def test_a_finished_task_links_to_its_own_dashboard_item(make_app):
     [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
     assert text.splitlines()[1:] == ["Tide pools hold anemones.", "web summary, unchecked"]
     assert [e.type for e in kwargs["entities"]] == ["bold", "italic"]
-    assert kwargs["reply_markup"].inline_keyboard[0][0].url == f"https://example.org/app/work/own-work?own={row['id']}"
+    assert kwargs["reply_markup"].inline_keyboard[0][0].url == f"https://example.org/app/work/own-work?own={row['public_id']}"
 
 
 async def test_a_proposal_is_a_short_notice_with_a_dashboard_link_when_one_is_set(make_app):
@@ -111,16 +111,17 @@ async def test_a_proposal_is_a_short_notice_with_a_dashboard_link_when_one_is_se
     with_url(app)
     proposal_id = await soul_edit(app)
     [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
-    assert text == f"Proposal #{proposal_id}: A gentler voice\nA change to my soul"
+    ref_ = ref(app, "p", proposal_id)
+    assert text == f"Proposal #{ref_}: A gentler voice\nA change to my soul"
     [button] = kwargs["reply_markup"].inline_keyboard[0]
-    assert (button.text, button.url) == ("Review on dashboard", f"https://example.org/app/waiting?proposal={proposal_id}")
+    assert (button.text, button.url) == ("Review on dashboard", f"https://example.org/app/waiting?proposal={ref_}")
     assert "curious" not in text and kwargs["disable_notification"] is True
     # Asking for the details in Telegram still gives the whole card with its buttons.
     app.bot.calls.clear()
     await app.proposals.send((await app.proposals.pending())[0], full=True)
     [(_, _, full, kwargs)] = app.bot.of("send", OWNER)
     assert "curious" in full and [b.callback_data for b in kwargs["reply_markup"].inline_keyboard[0]] == [
-        f"prop:yes:{proposal_id}", f"prop:no:{proposal_id}",
+        f"prop:yes:{ref_}", f"prop:no:{ref_}",
     ]
 
 
@@ -128,4 +129,4 @@ async def test_without_a_public_url_a_proposal_keeps_its_full_card(make_app):
     app = make_app()
     proposal_id = await soul_edit(app)
     [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
-    assert "curious" in text and kwargs["reply_markup"].inline_keyboard[0][0].callback_data == f"prop:yes:{proposal_id}"
+    assert "curious" in text and kwargs["reply_markup"].inline_keyboard[0][0].callback_data == f"prop:yes:{ref(app, 'p', proposal_id)}"

@@ -22,8 +22,9 @@ async def test_create_dms_owner_silently_and_lists_pending_with_buttons(make_app
     proposal_id = await soul_edit(app)
     (sent,) = app.bot.of("send")
     assert sent[1] == OWNER and "A gentler voice" in sent[2] and sent[3]["disable_notification"]
+    ref = await app.store.public_id("p", proposal_id)
     assert [(b.text, b.callback_data) for b in sent[3]["reply_markup"].inline_keyboard[0]] == [
-        ("Approve", f"prop:yes:{proposal_id}"), ("Reject", f"prop:no:{proposal_id}"),
+        ("Approve", f"prop:yes:{ref}"), ("Reject", f"prop:no:{ref}"),
     ]
     assert "A gentler voice" in (await events(app))[0]["text"]
     assert await events(app, GROUP) == []
@@ -195,7 +196,7 @@ async def test_reflection_proposal_event_never_carries_the_model_written_reason(
     put(app.home, "SOUL.md", "A curious friend.")
     await reflection.run(app)
     (proposal,) = await app.proposals.pending()
-    assert [event["text"] for event in await events(app)] == [f"Dom proposed a soul edit (#{proposal['id']})"]
+    assert [event["text"] for event in await events(app)] == [f"Dom proposed a soul edit (#{proposal['public_id']})"]
     assert "A gentler voice" in app.bot.of("send", OWNER)[0][2]  # the owner still reads the reason in the DM
 
 

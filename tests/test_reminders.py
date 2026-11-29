@@ -40,7 +40,7 @@ async def test_remind_tool_offered_and_runs_only_in_owner_dm(make_app, chat_id, 
     assert ("remind" in [tool["function"]["name"] for tool in first["tools"]]) == (chat_id == OWNER)
     result = second["messages"][-2]["content"]  # a format reminder follows the tool result
     if chat_id == OWNER:
-        assert json.loads(result)["id"] == 1
+        assert json.loads(result)["id"] == await app.store.public_id("r", 1)
         assert "reminder" in (await events(app))[0]["text"].lower()
     else:
         assert result == "tool not available here"
@@ -281,8 +281,8 @@ async def test_reminders_command_has_owner_only_cancel_buttons(make_app):
     await handlers.handle_message(app, tg(OWNER, OWNER, "/reminders"))
     (sent,) = app.bot.of("send", OWNER)
     button, delete_button = sent[3]["reply_markup"].inline_keyboard[0]
-    assert button.text == f"Cancel #{reminder_id}" and button.callback_data == f"rem:cancel:{reminder_id}"
-    assert delete_button.text == f"Delete #{reminder_id}" and delete_button.callback_data == f"rem:del:{reminder_id}:{stamp_token(row['created_at'])}"
+    assert button.text == f"Cancel #{row['public_id']}" and button.callback_data == f"rem:cancel:{row['public_id']}"
+    assert delete_button.text == f"Delete #{row['public_id']}" and delete_button.callback_data == f"rem:del:{row['public_id']}:{stamp_token(row['created_at'])}"
     await press(app, button.callback_data, FRIEND)
     assert len(await app.dispatch.reminders.active()) == 1
     await press(app, button.callback_data)
@@ -296,15 +296,15 @@ async def test_a_cancelled_reminder_shows_it_on_its_own_button_only(make_app):
 
     app = make_app()
     first, second = await add(app), await add(app)
-    second_row = await app.store.get_reminder(OWNER, second)
+    first_row, second_row = await app.store.get_reminder(OWNER, first), await app.store.get_reminder(OWNER, second)
     await handlers.handle_message(app, tg(OWNER, OWNER, "/reminders"))
     markup = app.bot.of("send", OWNER)[-1][3]["reply_markup"]
-    await press(app, f"rem:cancel:{first}", markup=markup)
+    await press(app, f"rem:cancel:{first_row['public_id']}", markup=markup)
     _, chat_id, message_id, edited = app.bot.of("markup")[-1]
     assert (chat_id, message_id) == (OWNER, 77)
     assert [[(b.text, b.callback_data) for b in row] for row in edited.inline_keyboard] == [
-        [(f"Cancelled #{first}", "noop")],
-        [(f"Cancel #{second}", f"rem:cancel:{second}"), (f"Delete #{second}", f"rem:del:{second}:{stamp_token(second_row['created_at'])}")],
+        [(f"Cancelled #{first_row['public_id']}", "noop")],
+        [(f"Cancel #{second_row['public_id']}", f"rem:cancel:{second_row['public_id']}"), (f"Delete #{second_row['public_id']}", f"rem:del:{second_row['public_id']}:{stamp_token(second_row['created_at'])}")],
         [("✕ Close", "card:close")],
     ]
     await press(app, "noop")  # the settled button does nothing

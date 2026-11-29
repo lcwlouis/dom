@@ -28,7 +28,7 @@ from test_owner_events import events, press
 from test_plugin_surfaces import SURFACES, approve as approve_surface_plugin
 from test_plugin_tools import MANIFEST, draft as draft_plugin, status as plugin_status
 from test_web_auth import POST_HEADERS
-from tghelpers import FRIEND, OWNER, tg
+from tghelpers import FRIEND, OWNER, ref, tg
 
 BODY = "Open the page, check the table, and write a brief note."
 
@@ -349,8 +349,9 @@ async def test_reminder_delete_stale_id_reuse_and_in_use(make_app, browser):
             app.dispatch.reminders._in_flight.discard(r1)
 
         # Delete r1 succeeds
+        r1_ref = ref(app, "r", r1)
         deleted = await act(client, REMINDER_DELETE, {"id": r1, "expected": row1["created_at"]})
-        assert deleted.status_code == 200 and f"Deleted reminder #{r1}." in deleted.json()["message"]
+        assert deleted.status_code == 200 and f"Deleted reminder #{r1_ref}." in deleted.json()["message"]
         assert await app.store.get_reminder(OWNER, r1) is None
         assert len(_new_archives(app.home.root, before)) == 1
 
@@ -411,14 +412,15 @@ async def test_desktop_task_delete_archives_outside_home_inbox_and_refuses_stale
         assert inbox.exists()
 
         # Matching created_at moves outside-home inbox folder into archive and deletes row
+        done_ref = ref(app, "d", done_id)
         deleted = await act(client, DESK_DELETE, {"id": done_id, "expected": done_row["created_at"]})
-        assert deleted.status_code == 200 and f"Deleted desktop task #{done_id}." in deleted.json()["message"]
+        assert deleted.status_code == 200 and f"Deleted desktop task #{done_ref}." in deleted.json()["message"]
         assert await app.store.get_desktop_task(OWNER, done_id) is None
         assert not inbox.exists()
         (archive,) = _new_archives(app.home.root, before)
         assert (archive / "files" / "0" / "report.bak").read_text() == "attachment-outside-home"
         assert _manifest(archive)["rows"]["desktop_task"]["id"] == done_id
-        assert any(f"Deleted desktop task #{done_id}" in e["text"] for e in await events(app))
+        assert any(f"Deleted desktop task #{done_ref}" in e["text"] for e in await events(app))
 
 
 # ---- Self-directed task history: dashboard + /ownwork DM + screenshots -------------------
@@ -435,7 +437,7 @@ async def test_self_work_delete_dashboard_and_ownwork_dm_command(make_app, brows
     ], now, now)
     await app.store.update_self_task(done_web["id"], ("planned",), "done", result="Found notes", files=["shot.png"])
     await app.store.update_self_task(done_dm["id"], ("planned",), "done", result="DM notes")
-    shots = task_files(app.home.root, done_web["id"])
+    shots = task_files(app.home.root, done_web["public_id"])
     shots.mkdir(parents=True)
     (shots / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
 
@@ -455,7 +457,7 @@ async def test_self_work_delete_dashboard_and_ownwork_dm_command(make_app, brows
 
         # Valid web delete archives screenshots and removes row
         deleted = await act(client, OWN_DELETE, {"id": done_web["id"], "expected": done_web["announced_at"]})
-        assert deleted.status_code == 200 and f"Deleted task #{done_web['id']}." in deleted.json()["message"]
+        assert deleted.status_code == 200 and f"Deleted task #{done_web['public_id']}." in deleted.json()["message"]
         assert await app.store.get_self_task(done_web["id"]) is None
         assert not shots.exists()
         (archive,) = _new_archives(app.home.root, before)
@@ -468,7 +470,7 @@ async def test_self_work_delete_dashboard_and_ownwork_dm_command(make_app, brows
     sent = app.bot.of("send", OWNER)[-1]
     del_btn = next(
         b for row in sent[3]["reply_markup"].inline_keyboard for b in row
-        if b.callback_data.startswith(f"own:del:{done_dm['id']}:")
+        if b.callback_data.startswith(f"own:del:{done_dm['public_id']}:")
     )
     await press(app, del_btn.callback_data)
     yes_btn = app.bot.of("send", OWNER)[-1][3]["reply_markup"].inline_keyboard[0][0]
@@ -482,7 +484,7 @@ async def test_self_work_delete_dashboard_and_ownwork_dm_command(make_app, brows
     # Owner confirms
     await press(app, yes_btn.callback_data)
     assert await app.store.get_self_task(done_dm["id"]) is None
-    assert any(f"Deleted self-directed task #{done_dm['id']}" in e["text"] for e in await events(app))
+    assert any(f"Deleted self-directed task #{done_dm['public_id']}" in e["text"] for e in await events(app))
 
 
 # ---- Approval cards (proposals) -----------------------------------------------------------
@@ -511,12 +513,13 @@ async def test_proposals_delete_settled_only_and_stale_refusal(make_app, browser
         assert stale.status_code == 409 and STALE_MESSAGE in detail(stale)
 
         # Settled deletes with archive and owner event
+        settled_ref = ref(app, "p", settled_id)
         deleted = await act(client, PROPOSAL_DELETE, {"id": settled_id, "expected": settled_row["created_at"]})
-        assert deleted.status_code == 200 and f"Deleted proposal #{settled_id}." in deleted.json()["message"]
+        assert deleted.status_code == 200 and f"Deleted proposal #{settled_ref}." in deleted.json()["message"]
         assert await app.store.get_proposal(settled_id) is None
         (archive,) = _new_archives(app.home.root, before)
         assert _manifest(archive)["rows"]["proposal"]["id"] == settled_id
-        assert any(f"Deleted proposal #{settled_id}" in e["text"] for e in await events(app))
+        assert any(f"Deleted proposal #{settled_ref}" in e["text"] for e in await events(app))
 
 
 # ---- Failure injection & startup crash recovery ------------------------------------------
@@ -644,8 +647,9 @@ async def test_reminder_delete_clears_and_archives_retry_kv_state(make_app):
     assert saved_retry and json.loads(saved_retry)["undeliverable"] is True
 
     # Delete clears reminder_retry:<id> in the same tx and captures it in the deletion archive.
+    rem_ref = ref(app, "r", rem_id)
     ok, msg = await app.dispatch.reminders.delete(rem_id, row["created_at"])
-    assert ok and f"Deleted reminder #{rem_id}." in msg
+    assert ok and f"Deleted reminder #{rem_ref}." in msg
     assert await app.store.kv_get(retry_key) is None
     (archive,) = _new_archives(app.home.root, before)
     manifest = _manifest(archive)
@@ -725,8 +729,9 @@ async def test_owner_delete_flow_retries_on_telegram_retry_after(make_app):
     assert await app.store.get_reminder(OWNER, rem_id) is not None
 
     edit_fail = True
+    rem_ref = ref(app, "r", rem_id)
     await press(app, yes_btn.callback_data)
     settled_del = app.bot.of("markup")[-1][3].inline_keyboard[0][0]
-    assert settled_del.text == f"Deleted #{rem_id}" and settled_del.callback_data == "noop"
+    assert settled_del.text == f"Deleted #{rem_ref}" and settled_del.callback_data == "noop"
     assert await app.store.get_reminder(OWNER, rem_id) is None
     assert sleeps.count(1.0) == 5 and sleeps.count(2.0) == 2

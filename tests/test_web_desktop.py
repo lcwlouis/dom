@@ -12,7 +12,7 @@ from dom.web.auth import Auth
 from dom.desktop.worker import DesktopWorker
 from test_desktop_worker import adopt, call, wait_status, wait_task, worker_for
 from test_web_auth import ORIGIN, POST_HEADERS, TOKEN, access_keys, assertion
-from tghelpers import OWNER
+from tghelpers import OWNER, ref
 
 
 def dashboard(app, monkeypatch):
@@ -274,7 +274,7 @@ async def test_the_desk_lists_every_container_and_shows_the_chosen_one(make_app,
         assert {item["name"]: item["selected"] for item in main["containers"]} == {"default": True, "shop": False}
         assert main["hosts"] == [{"name": "pi", "running": 2, "max_containers": 2, "memory_floor": "512 MB"}]
         shop = (await client.get("/api/work/desk?container=shop", headers=auth)).json()
-        assert shop["container"] == "shop" and shop["task"]["id"] == task and shop["task"]["brief"] == "read the shop manuals"
+        assert shop["container"] == "shop" and shop["task"]["id"] == ref(app, "d", task) and shop["task"]["brief"] == "read the shop manuals"
         assert shop["viewer"] == "/desktop/vnc/index.html?container=shop"
         assert (await client.get("/api/work/desk?container=nope", headers=auth)).status_code == 404
         assert (await client.get("/api/work/desk?container=Bad Name", headers=auth)).status_code == 404
@@ -722,7 +722,7 @@ async def test_phone_mode_restores_1280x1024_and_clears_clipboard_on_done_timeou
         status = (await browser.get("/desktop/viewer/status", headers=auth)).json()
         assert status["live_host"] == "accounts.example.org"
         assert status["can_resize"] is True
-        assert status["handoff"]["task_id"] == task_id
+        assert status["handoff"]["task_id"] == ref(app, "d", task_id)
         assert status["handoff"]["steps"] == row["steps"]
         assert status["handoff"]["reason"] == "Sign in please"
         assert isinstance(status["handoff"]["remaining_seconds"], int)

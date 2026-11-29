@@ -58,7 +58,7 @@ async def test_reflection_caps_noticings_at_three_updates_goals_and_tracks_spend
 
     five_noticings = {
         "goal_updates": [
-            {"goal_id": goal["id"], "note": "Gathered tax receipts"},
+            {"goal_id": goal["public_id"], "note": "Gathered tax receipts"},
             {"goal_id": 9999, "note": "Unknown goal ignored"},
         ],
         "noticings": [
@@ -264,7 +264,7 @@ async def test_at_most_one_noticing_opener_per_day_as_telegram_card(make_app):
     assert "grinder" in text
     markup = kw["reply_markup"]
     buttons = [(b.text, b.callback_data) for b in markup.inline_keyboard[0]]
-    assert buttons == [("Let's do it", f"notice:do:{created[1]['id']}"), ("Not now", f"notice:no:{created[1]['id']}")]
+    assert buttons == [("Let's do it", f"notice:do:{created[1]['public_id']}"), ("Not now", f"notice:no:{created[1]['public_id']}")]
 
     # Owner replies, 3h pass on the SAME day -> second noticing MUST NOT go out as a second noticing opener!
     await opener_record(app, 6000, chat_id=OWNER, minutes_ago=0)
@@ -283,7 +283,7 @@ async def test_at_most_one_noticing_opener_per_day_as_telegram_card(make_app):
     await openers.maybe(now())
     last_send = app.bot.of("send", OWNER)[-1]
     assert "passport" in last_send[2]
-    assert last_send[3]["reply_markup"].inline_keyboard[0][0].callback_data == f"notice:do:{created[0]['id']}"
+    assert last_send[3]["reply_markup"].inline_keyboard[0][0].callback_data == f"notice:do:{created[0]['public_id']}"
 
 
 async def test_not_now_button_dismisses_settles_card_and_feeds_preferences(make_app):
@@ -451,7 +451,7 @@ async def test_noticings_owner_only_api_and_home_for_you(make_app, browser):
         # List with filter
         listed = (await client.get("/api/noticings?status=pending&kind=idea")).json()
         assert listed["pending_count"] == 1
-        assert listed["noticings"][0]["id"] == item["id"]
+        assert listed["noticings"][0]["id"] == item["public_id"]
 
         # Decide dismiss via API -> settles Telegram card too!
         decided = await client.post("/api/noticings/decide", json={"id": item["id"], "decision": "dismiss"}, headers=JSON)
