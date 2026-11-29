@@ -273,12 +273,21 @@ async def run_turn(
     tools_called = False
     put_back = False  # the action promise is put back once per turn
 
+    failed_over = False  # an answer came from a fallback after the primary failed (a stalled home lab): no style round
+
     async def complete(prompt: list[dict], tools: list[dict], *, on_fallback: bool = False) -> dict:
+        nonlocal failed_over
+        before = getattr(client, "last_fallback_at", None)
         if escalation is not None:
-            return await escalation.complete(client, prompt, tools, on_fallback=on_fallback)
-        if on_fallback and isinstance(client, FallbackClient):
-            return await client.complete_on_fallback(prompt, tools)
-        return await client.complete(prompt, tools)
+            reply = await escalation.complete(client, prompt, tools, on_fallback=on_fallback)
+        elif on_fallback and isinstance(client, FallbackClient):
+            reply = await client.complete_on_fallback(prompt, tools)
+        else:
+            reply = await client.complete(prompt, tools)
+        # A put-back starts at the primary again, so after a failover it would wait out the stall once more for a
+        # rewording only. (Another chat's failover on the shared client can also skip one: the safe side.)
+        failed_over = failed_over or getattr(client, "last_fallback_at", None) != before
+        return reply
 
     def succeed(actions: Actions) -> Actions:
         trace.append("final")
@@ -310,7 +319,7 @@ async def run_turn(
         unkept = actions.unkept_media_promises() if media_offered is not None and not actions.no_response else set()
         if not unkept:
             actions = capped(actions)
-            notes = style_faults(actions) if restyle else []
+            notes = style_faults(actions) if restyle and not failed_over else []
             if not notes:
                 return succeed(actions)
             return succeed(await restyled(actions, reply, notes))

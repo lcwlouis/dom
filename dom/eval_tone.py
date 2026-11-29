@@ -92,7 +92,7 @@ ROWS: tuple[Row, ...] = (
     ("particles, Dom minus room", "particles_delta", None, _num, "within 1 (W7)"),
     ("bubbles reusing a recent phrase", "recycled_rate", None, _pct, ""),
     ("most-used phrase on the worst day", "top_phrase_per_day", None, _num, "<= 3"),
-    ("style put-backs", "put_backs", None, _pct, "<= 15% of replies"),
+    ("style put-backs (of answered turns)", "put_backs", None, _pct, "<= 15%"),
 )
 
 
@@ -123,7 +123,7 @@ def tone_report(home: Path, *, days: float = 3, chat: str | None = None, now: da
         ]
     finally:
         conn.close()
-    out = [f"dom eval tone: the last {days:g} days, {len(by_chat)} chats", ""]
+    out = [f"dom eval tone: the last {days:g} days, {len(by_chat)} chat{'' if len(by_chat) == 1 else 's'}", ""]
     out += _block("overall", overall)
     for n, kind, scores in per_chat:
         out += ["", *_block(f"chat {n} ({kind})", scores)]

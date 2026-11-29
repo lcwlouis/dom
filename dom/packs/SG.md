@@ -2,8 +2,8 @@
 
 ## How people here text
 - Mostly standard English with local words dropped in. Use particles and the local
-  words below no more often than the room line says the room does; if it says none,
-  use none. Never one on every message.
+  words below no more often than the room line says the room does; when it says
+  they're rare, use one only now and then, or none. Never one on every message.
 - Particles carry meaning, so use one only where its meaning is wanted:
   lah: casual or emphatic, softening or "obviously" (ok lah). lor: resigned, or "that's
   obviously how it is". mah: asking for agreement, or "isn't it obvious".
