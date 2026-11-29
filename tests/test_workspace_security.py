@@ -543,6 +543,17 @@ async def test_an_unusable_mount_is_left_out_and_explained(tmp_path, caplog, pro
     await sandbox.close()
 
 
+async def test_the_right_user_whose_write_failed_is_told_apart_from_the_wrong_user(tmp_path):
+    from test_desktop_sandbox import FakeDocker
+
+    docker = FakeDocker()
+    docker.workspace_probe = (1, f"{os.getuid()}\n".encode())
+    sandbox, config = await start_sandbox(tmp_path, docker)
+    problem = workspace.mount_problem(config.home)
+    assert f"its user (uid {os.getuid()}) owns the folder, but a test write failed (exit 1)" in problem
+    await sandbox.close()
+
+
 async def test_a_later_start_that_can_mount_clears_the_problem(tmp_path):
     from test_desktop_sandbox import FakeDocker
 
@@ -796,20 +807,28 @@ async def test_a_document_that_never_lands_gets_no_follow_up(make_app, monkeypat
     assert app.dispatch._landing_missed == set()
 
 
-def _run_probe(tmp_path, env, id_script='#!/bin/sh\necho "id: no such user" >&2\nexit 1\n'):
-    """WORKSPACE_PROBE in a shell whose `id` and `setpriv` are stubs: setpriv logs its arguments and runs nothing."""
+def _run_probe(tmp_path, env, id_script='#!/bin/sh\necho "id: no such user" >&2\nexit 1\n', *, setpriv=True,
+               workspace=None):
+    """WORKSPACE_PROBE in a shell whose `id` and `setpriv` are stubs. The setpriv stub logs its arguments, then runs the
+    probe's real write and delete, with /workspace pointed at `workspace`, as the current user."""
     from dom.desktop.sandbox import WORKSPACE_PROBE
 
     stubs = tmp_path / "bin"
     stubs.mkdir(exist_ok=True)
     (stubs / "id").write_text(id_script)
-    (stubs / "setpriv").write_text('#!/bin/sh\necho "setpriv $*" >> "$PROBE_LOG"\nexit 0\n')
+    if setpriv:
+        (stubs / "setpriv").write_text(
+            '#!/bin/sh\necho "setpriv $*" >> "$PROBE_LOG"\nshift 3\n'
+            'script=$(printf %s "$3" | /usr/bin/sed "s#/workspace#$PROBE_WORKSPACE#g")\nPATH=/usr/bin:/bin exec /bin/sh "$2" "$script"\n'
+        )
     for stub in stubs.iterdir():
         stub.chmod(0o755)
+    folder = workspace or tmp_path / "workspace"
+    folder.mkdir(exist_ok=True)
     log = tmp_path / "probe.log"
     result = subprocess.run(
-        ["sh", "-c", WORKSPACE_PROBE], capture_output=True, text=True,
-        env={"PATH": f"{stubs}:/usr/bin:/bin", "PROBE_LOG": str(log), **env},
+        ["/bin/sh", "-c", WORKSPACE_PROBE], capture_output=True, text=True,
+        env={"PATH": str(stubs), "PROBE_LOG": str(log), "PROBE_WORKSPACE": str(folder), **env},
     )
     return result, log.read_text() if log.exists() else ""
 
@@ -821,6 +840,23 @@ def test_the_workspace_probe_uses_the_images_desktop_uid_before_its_entrypoint_m
     result, log = _run_probe(tmp_path, {"USER": "gem", "USER_UID": "1000", "USER_GID": "1000"})
     assert result.returncode == 0 and result.stdout.split()[0] == "1000"
     assert "--reuid=1000 --regid=1000 --clear-groups" in log and "/workspace" in log
+    assert list((tmp_path / "workspace").iterdir()) == []  # the write really ran, and the probe file is gone
+
+
+def test_the_probe_fails_when_the_folder_cannot_be_written(tmp_path):
+    folder = tmp_path / "workspace"
+    folder.mkdir()
+    folder.chmod(0o500)
+    try:
+        result, _ = _run_probe(tmp_path, {"USER_UID": "1000", "USER_GID": "1000"}, workspace=folder)
+    finally:
+        folder.chmod(0o700)
+    assert result.returncode != 0 and result.stdout.split()[0] == "1000"
+
+
+def test_the_probe_fails_without_setpriv(tmp_path):
+    result, _ = _run_probe(tmp_path, {"USER_UID": "1000"}, setpriv=False)
+    assert result.returncode != 0 and result.stdout.split()[0] == "1000"
 
 
 def test_without_user_uid_the_probe_names_an_existing_user(tmp_path):
