@@ -1,12 +1,30 @@
-"""Whether a note line carries a fact, by content: the check the import organizer uses before it lets a fact leave
-its queue, and `dom memory requeue-import` uses to find approved facts that never reached a note.
+"""Whether a note line carries a fact, by content: the second judge the import organizer asks before it lets a fact
+leave its queue (the first is the organizer model itself), and the estimate `dom memory requeue-import` prints.
 
-A fact's distinctive tokens are its words without stop words (function words and the generic verbs a note line starts
-with, such as "has", "likes" or "prefers"), lightly stemmed, with month names as numbers and numbers without leading
-zeros, so "Dentist on 5 December at 10:00" and a reminder "Dentist" due 2026-12-05T10:00 share every token. A line's
-coverage of a fact is the share of the fact's distinctive tokens the line holds. A word a negation governs ("not",
-"never", "can't"… and the next two distinctive words) matches only a word negated the same way, so "Does not drink
-coffee" is not held by "Drinks coffee", while "Likes tea but not coffee" still holds "Likes tea".
+A text becomes tokens of five kinds, each with the flags of the clause it stands in:
+
+- **content words**: its words without stop words, lightly stemmed ("hiking" and "hike" are one word);
+- **predicates**: the verbs that make a fact what it is (lives, works, likes, loves, hates, prefers, enjoys, wants,
+  has, owns, uses, studies, allergic), so "Lives in London" and "Works in London" are different facts;
+- **fixed tokens**: dates (day and month together, as `@d12-05`), months (`@m12`), years, times (`@t19:00`, from
+  "7pm" or "19:00") and numbers, each matched whole: "may" is May only next to a day or a year;
+- **people**: person words (mother, dad, sister, friend…) and the names used as a person (possessive, the subject of
+  a line, after a person word or "with"); **names** are the capitalised words, which never match by prefix;
+- **flags**: a negation (not, never, doesn't…) marks the rest of its clause, a change marker (used to, stopped, quit,
+  ex-, former, until, no longer…) its whole clause, and a contrast ("over" after a preference, "than", "rather",
+  "instead") the rest of it. A clause ends at . ; ! ? or "but", "although", "though", "whereas", "however".
+
+A line carries a fact when it holds at least CARRIES of the fact's content words and fixed tokens, each with the same
+flags, and nothing in it contradicts the fact: every fixed token, name and person of the fact is there, the line adds
+no person the fact lacks, and the two agree on predicates (a line with predicates has every one of the fact's; a line
+without any carries a fact with a positive or neutral one, "Coffee: black" for "Prefers black coffee", but never one
+with a negative one such as "hates" or "allergic", nor the other way round).
+
+Known limits, by design on the safe side: a synonym ("Drinks tea" for "Enjoys tea" is fine, "Fond of tea" for "Likes
+tea" is not) leaves the fact queued, and so does a line that merges a contrast or a change into the same clause. On
+the other side, a line that names the same things without a predicate of its own carries the fact, and a name used
+as a person in a way the rules above don't see (an unrelated "Sam" mid-line) doesn't count as a person. That is why
+the check is the second judge, never the only one.
 """
 
 from __future__ import annotations
@@ -16,38 +34,20 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-# A line carries a fact when it holds at least 70% of the fact's distinctive tokens. Losing a fact is worse than
-# trying it again: a false "carries" drops an approved fact silently, while a false "doesn't" only leaves it queued
-# (retried a few times, then shown on the Memory page). So a fact of one, two or three distinctive tokens needs all of
-# them, and a longer one may lose under a third of its words to rewording ("Reads mysteries every night" for "Reads
-# mysteries at night" passes; "Plays tennis on Sundays" for "Plays chess on Sundays" holds 2 of 3 and fails).
+# A line carries a fact when it holds at least 70% of the fact's content words and fixed tokens (and nothing in it
+# contradicts the fact, see above). Losing a fact is worse than trying it again: a false "carries" can drop an approved
+# fact, while a false "doesn't" only leaves it queued (retried, held for the owner, or shown on the Memory page). So a
+# fact of one, two or three such tokens needs all of them, and a longer one may lose under a third of its words to
+# rewording ("Reads mysteries every night" for "Reads mysteries at night" passes; "Plays tennis on Sundays" for
+# "Plays chess on Sundays" holds 2 of 3 and fails).
 CARRIES = 0.7
 # Below CARRIES but at or above PARTLY the line holds part of the fact (some of its words survived a rewrite); below
-# PARTLY nothing of it is there. Only `dom memory requeue-import` tells these two apart.
+# PARTLY nothing of it is there. A contradiction (a missing date or name, an extra person, another predicate) caps a
+# line at PARTLY. Only `dom memory requeue-import` tells these two apart.
 PARTLY = 0.4
 
-_TOKEN = re.compile(r"[^\W\d_]+|\d+")
-_APOSTROPHES = re.compile(r"['’]")
-_NEGATIONS = frozenset({
-    "not", "no", "never", "nor", "neither", "without", "cannot", "dont", "doesnt", "didnt", "isnt", "arent", "wasnt",
-    "werent", "cant", "couldnt", "wont", "wouldnt", "shouldnt", "havent", "hasnt", "hadnt",
-})
-_STOP = _NEGATIONS | frozenset({
-    "a", "about", "after", "again", "all", "also", "always", "am", "an", "and", "any", "are", "around", "as", "at",
-    "be", "because", "been", "being", "both", "but", "by", "called", "can", "could", "currently", "did", "do", "does",
-    "during", "each", "enjoy", "enjoys", "etc", "every", "for", "from", "generally", "get", "gets", "go", "goes",
-    "going", "got", "had", "has", "have", "having", "he", "her", "here", "hers", "him", "his", "how", "i", "if", "in",
-    "into", "is", "it", "its", "just", "keeps", "like", "liked", "likes", "lived", "lives", "living", "love", "loved",
-    "loves", "me", "mine", "more",
-    "most", "much", "my", "myself", "named", "of", "often", "on", "once", "one", "only", "or", "other", "our", "out",
-    "over", "own", "owner", "pm", "prefer", "prefers", "preferred", "really", "s", "she", "should", "so", "some",
-    "sometimes", "still", "such", "than", "that", "the", "their", "them", "then", "there", "these", "they", "this",
-    "those", "to", "too", "typically", "up", "used", "uses", "using", "usually", "very", "wants", "was", "we", "were",
-    "what", "when", "where", "which", "while", "who", "whom", "why", "will", "with", "worked", "working", "works",
-    "would", "you", "your", "user",
-})
 _MONTHS = {
-    name: str(number)
+    name: number
     for number, names in enumerate((
         ("january", "jan"), ("february", "feb"), ("march", "mar"), ("april", "apr"), ("may",), ("june", "jun"),
         ("july", "jul"), ("august", "aug"), ("september", "sep", "sept"), ("october", "oct"), ("november", "nov"),
@@ -55,85 +55,332 @@ _MONTHS = {
     ), 1)
     for name in names
 }
+# Month names that are a month on their own, wherever they stand. "may" (the modal) and the short forms ("mar",
+# "dec") are a month only next to a day or a year, where the date patterns below read them.
+_MONTH_WORDS = {name: number for name, number in _MONTHS.items() if len(name) > 4 or name == "june" or name == "july"}
+_MONTH = "(?:" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + ")"
+_SCAN = re.compile(
+    rf"(?P<iso>\b(?P<iy>\d{{4}})-(?P<im>\d{{1,2}})-(?P<id>\d{{1,2}})(?:[T ](?P<ih>\d{{1,2}}):(?P<imin>\d{{2}}))?)"
+    rf"|(?P<dm>\b(?P<dmd>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<dmm>{_MONTH})\b\.?(?:,?\s+(?P<dmy>\d{{4}})\b)?)"
+    rf"|(?P<md>\b(?P<mdm>{_MONTH})\.?\s+(?P<mdd>\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(?P<mdy>\d{{4}})\b)?)"
+    rf"|(?P<my>\b(?P<mym>{_MONTH})\.?\s+(?P<myy>\d{{4}})\b)"
+    r"|(?P<clock>\b(?P<ch>\d{1,2})(?::(?P<cm>\d{2}))?\s*(?P<ap>[ap])\.?m\b\.?|\b(?P<ch24>\d{1,2}):(?P<cm24>\d{2})\b)"
+    r"|(?P<word>[^\W\d_]+(?:['’][^\W\d_]+)?)"
+    r"|(?P<num>\d+)"
+    r"|(?P<end>[.;!?]+)",
+    re.IGNORECASE,
+)
+_APOSTROPHES = re.compile(r"['’]")
+
+_NEGATIONS = frozenset({
+    "not", "no", "never", "nor", "neither", "without", "cannot", "dont", "doesnt", "didnt", "isnt", "arent", "wasnt",
+    "werent", "cant", "couldnt", "wont", "wouldnt", "shouldnt", "havent", "hasnt", "hadnt",
+})
+# A change marker says the fact was true and no longer is (or is true only until a time). Two-word ones are given by
+# their first word and the word that must follow it.
+_CHANGES = frozenset({
+    "stopped", "stop", "stops", "quit", "quits", "quitting", "ex", "former", "formerly", "previously", "until", "till",
+    "anymore", "retired",
+})
+_CHANGE_PAIRS = {"used": "to", "no": "longer", "gave": "up", "given": "up", "give": "up"}
+_CONTRASTS = frozenset({"than", "rather", "instead", "versus", "vs"})
+_BREAKS = frozenset({"but", "although", "though", "whereas", "however"})
+_PREDICATES = {
+    surface: canonical
+    for canonical, surfaces in {
+        "live": ("live", "lives", "lived", "living"),
+        "work": ("work", "works", "worked", "working"),
+        "like": ("like", "likes", "liked", "liking"),
+        "love": ("love", "loves", "loved", "loving"),
+        "enjoy": ("enjoy", "enjoys", "enjoyed", "enjoying"),
+        "prefer": ("prefer", "prefers", "preferred", "preferring"),
+        "adore": ("adore", "adores", "adored"),
+        "hate": ("hate", "hates", "hated", "hating"),
+        "dislike": ("dislike", "dislikes", "disliked"),
+        "detest": ("detest", "detests", "detested"),
+        "loathe": ("loathe", "loathes", "loathed"),
+        "want": ("want", "wants", "wanted", "wanting"),
+        "have": ("has", "have", "had", "having"),
+        "own": ("owns", "owned", "owning"),
+        "use": ("use", "uses", "used", "using"),
+        "study": ("study", "studies", "studied", "studying"),
+        "allergic": ("allergic", "allergy", "allergies"),
+    }.items()
+    for surface in surfaces
+}
+_PREFERENCES = frozenset({"like", "love", "enjoy", "prefer", "adore"})  # after one, "over" is a contrast
+_NEGATIVE = frozenset({"hate", "dislike", "detest", "loathe", "allergic"})
+_RELATIONS = (
+    "sister", "brother", "sibling", "wife", "husband", "partner", "spouse", "son", "daughter", "baby", "parent",
+    "friend", "boyfriend", "girlfriend", "fiance", "fiancee", "cousin", "aunt", "uncle", "niece", "nephew", "boss",
+    "colleague", "coworker", "roommate", "flatmate", "housemate", "stepmother", "stepfather", "stepson", "stepdaughter",
+)
+_PEOPLE = {
+    surface: canonical
+    for canonical, surfaces in {
+        "mother": ("mother", "mothers", "mom", "moms", "mum", "mums", "mama", "mommy", "mummy"),
+        "father": ("father", "fathers", "dad", "dads", "daddy", "papa"),
+        "child": ("child", "children", "kid", "kids"),
+        "grandmother": ("grandmother", "grandma", "granny", "nan"),
+        "grandfather": ("grandfather", "grandpa", "grandad", "granddad"),
+        "neighbour": ("neighbour", "neighbor", "neighbours", "neighbors"),
+        **{word: (word, word + ("es" if word.endswith("s") else "s")) for word in _RELATIONS},
+    }.items()
+    for surface in surfaces
+}
+# "has" before another verb ("has lived", "has been", "had to") is an auxiliary, not the predicate "have".
+_AUXILIARY_AFTER = frozenset({"been", "got", "to", "never", "always", "just", "also", "already", "since"})
+_STOP = frozenset({
+    "a", "about", "after", "again", "all", "also", "always", "am", "an", "and", "any", "are", "around", "as", "at",
+    "be", "because", "been", "being", "both", "by", "called", "can", "could", "currently", "did", "do", "does",
+    "during", "each", "etc", "every", "for", "from", "generally", "get", "gets", "go", "goes", "going", "got", "he",
+    "her", "here", "hers", "him", "his", "how", "i", "im", "ive", "id", "if", "in", "into", "is", "it", "its", "just",
+    "keeps", "may", "me", "might", "mine", "more", "most", "much", "must", "my", "myself", "named", "now", "of",
+    "often", "on", "once", "one", "only", "or", "other", "our", "out", "over", "own", "owner", "really", "s", "shall",
+    "she", "should", "so", "some", "sometimes", "still", "such", "that", "the", "their", "them", "then", "there",
+    "these", "they", "this", "those", "to", "too", "typically", "up", "usually", "very", "was", "we", "were", "what",
+    "when", "where", "which", "while", "who", "whom", "why", "will", "with", "would", "you", "your", "user",
+})
+# The words after a capitalised first word that make it the line's subject ("Sam is…", "Mia lives…"): a person.
+_SUBJECT_VERBS = frozenset({
+    "is", "was", "are", "were", "has", "had", "have", "does", "did", "will", "can", "isnt", "wasnt", "doesnt", "didnt",
+    "cant", "cannot", "never", "always", "also", "still", "used", "quit", "stopped",
+}) | frozenset(_PREDICATES)
 _SUFFIXES = (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""))
-
-
-NEGATION_REACH = 2  # the distinctive words after a negation that it governs
+# A lower-case word of six letters or more matches a longer form of itself that adds one of these endings to their
+# common start ("allergy" and "allergic", "photograph" and "photography"), never another word ("intern" and
+# "internet"). Names never match by prefix ("Austria" and "Australia", "Julia" and "Julian").
+_ENDINGS = frozenset({"", "y", "ic", "ical", "ist", "ism", "er", "ers", "ren"})
+PREFIX_LETTERS = 6
 
 
 @dataclass(frozen=True)
 class Tokens:
-    words: frozenset[str]  # the distinctive tokens (every token when the text has none)
-    negated: frozenset[str] = frozenset()  # the ones a negation governs
+    """A text's tokens (see the module doc). Each of `content`, `fixed` and `predicates` holds (token, flags) pairs,
+    where flags is "" or some of "n" (negated), "c" (changed) and "x" (contrasted)."""
+    content: frozenset[tuple[str, str]] = frozenset()
+    fixed: frozenset[tuple[str, str]] = frozenset()
+    predicates: frozenset[tuple[str, str]] = frozenset()
+    names: frozenset[str] = frozenset()
+    people: frozenset[str] = frozenset()
+
+    @property
+    def words(self) -> frozenset[str]:
+        """Every token, without its flags."""
+        return frozenset(word for word, _ in self.content | self.fixed | self.predicates)
+
+
+_EMPTY = Tokens()
 
 
 def _stem(word: str) -> str:
-    if word.isdigit():
-        return word.lstrip("0") or "0"
     for suffix, keep in _SUFFIXES:
         if word.endswith(suffix) and len(word) - len(suffix) >= 3 and not (suffix == "s" and word.endswith("ss")):
             word = word[: -len(suffix)] + keep
+            if suffix in ("ing", "ed") and len(word) > 3 and word[-1] == word[-2] and word[-1] not in "lsfz":
+                word = word[:-1]  # "running", "stopped": one consonant
             break
     return word[:-1] if len(word) > 3 and word.endswith("e") else word
 
 
+def _number(raw: str) -> str:
+    value = raw.lstrip("0") or "0"
+    return f"@y{value}" if len(value) == 4 and value[:2] in ("19", "20") else f"#{value}"
+
+
+def _clock(hour: str, minute: str | None, half: str | None) -> list[str]:
+    h, m = int(hour), int(minute or 0)
+    if half:
+        if not 1 <= h <= 12:
+            return [_number(hour)]
+        h = h % 12 + (12 if half.lower() == "p" else 0)
+    if h > 23 or m > 59:
+        return [_number(hour)]
+    return [f"@t{h:02d}:{m:02d}"]
+
+
+def _date(month: int, day: str | None, year: str | None) -> list[str]:
+    out = [f"@m{month}"]
+    if day is not None and 1 <= int(day) <= 31:
+        out.append(f"@d{month:02d}-{int(day):02d}")
+    if year is not None:
+        out.append(_number(year))
+    return out
+
+
+def _scan(text: str) -> list[tuple[str, object]]:
+    """The text as ("fixed", [tokens]), ("word", (as written, possessive)) and ("end", None) items, in order."""
+    items: list[tuple[str, object]] = []
+    for match in _SCAN.finditer(text):
+        group = match.lastgroup
+        if match["iso"]:
+            month = int(match["im"])
+            fixed = _date(month, match["id"], match["iy"]) if 1 <= month <= 12 else [_number(match["iy"])]
+            if match["ih"] is not None:
+                fixed += _clock(match["ih"], match["imin"], None)
+            items.append(("fixed", fixed))
+        elif match["dm"]:
+            items.append(("fixed", _date(_MONTHS[match["dmm"].lower()], match["dmd"], match["dmy"])))
+        elif match["md"]:
+            items.append(("fixed", _date(_MONTHS[match["mdm"].lower()], match["mdd"], match["mdy"])))
+        elif match["my"]:
+            items.append(("fixed", _date(_MONTHS[match["mym"].lower()], None, match["myy"])))
+        elif match["clock"]:
+            items.append(("fixed", _clock(match["ch"] or match["ch24"], match["cm"] or match["cm24"], match["ap"])))
+        elif group == "word":
+            raw = match["word"]
+            possessive = raw[-2:].lower() in ("'s", "’s")
+            items.append(("word", (raw[:-2] if possessive else raw, possessive)))
+        elif group == "num":
+            items.append(("fixed", [_number(match["num"])]))
+        else:
+            items.append(("end", None))
+    return items
+
+
+def _clauses(items: list[tuple[str, object]]) -> list[tuple[bool, list[tuple[str, object]]]]:
+    """The items split into clauses, each with whether it starts a sentence (where a capitalised word is no name)."""
+    clauses: list[tuple[bool, list[tuple[str, object]]]] = [(True, [])]
+    for kind, value in items:
+        if kind == "end":
+            clauses.append((True, []))
+        elif kind == "word" and value[0].casefold() in _BREAKS:
+            clauses.append((False, []))
+        else:
+            clauses[-1][1].append((kind, value))
+    return [clause for clause in clauses if clause[1]]
+
+
 def tokens(text: str) -> Tokens:
-    raw = _TOKEN.findall(_APOSTROPHES.sub("", text.casefold()))
-    words: list[str] = []
-    negated: set[str] = set()
-    reach = 0
-    for word in raw:
-        if word in _NEGATIONS:
-            reach = NEGATION_REACH
-        elif word not in _STOP:
-            words.append(stem := _stem(_MONTHS.get(word, word)))
-            if reach:
-                negated.add(stem)
-                reach -= 1
-    if not words:  # a fact of stop words only ("Likes it") is compared by all its words
-        return Tokens(frozenset(_stem(word) for word in raw))
-    return Tokens(frozenset(words), frozenset(negated))
+    content: set[tuple[str, str]] = set()
+    fixed: set[tuple[str, str]] = set()
+    predicates: set[tuple[str, str]] = set()
+    names: set[str] = set()
+    people: set[str] = set()
+    every: list[str] = []
+    for starts, clause in _clauses(_scan(text)):
+        # Each item's word as compared (lower case, no apostrophes), as written, and whether it was possessive.
+        words = [(_APOSTROPHES.sub("", value[0].casefold()), *value) if kind == "word" else ("", "", False)
+                 for kind, value in clause]
+        lows = [low for low, _, _ in words]
+        markers: set[int] = set()  # the items that are change markers, not tokens
+        for i, low in enumerate(lows):
+            if low in _CHANGES:
+                markers.add(i)
+            elif low in _CHANGE_PAIRS and i + 1 < len(lows) and lows[i + 1] == _CHANGE_PAIRS[low]:
+                markers.update((i, i + 1))
+        changed = bool(markers)
+        negated = contrasted = False
+        predicate = ""  # the clause's last predicate
+        after_predicate = False  # a content word came after it
+        first_word = next((i for i, (kind, _) in enumerate(clause) if kind == "word"), None)
+        for i, (kind, value) in enumerate(clause):
+            if i in markers:
+                continue
+            flags = ("n" if negated else "") + ("c" if changed else "") + ("x" if contrasted else "")
+            if kind == "fixed":
+                fixed.update((token, flags) for token in value)
+                continue
+            low, raw, possessive = words[i]
+            every.append(low)
+            following = lows[i + 1] if i + 1 < len(lows) else ""
+            if low in _NEGATIONS:
+                negated = True
+            elif low in _CONTRASTS or (low == "over" and predicate in _PREFERENCES) or (
+                    low == "to" and predicate == "prefer" and after_predicate):
+                contrasted = True
+            elif low == "may":
+                if raw[:1].isupper() and not (starts and i == first_word):
+                    fixed.add(("@m5", flags))  # "in May"; a sentence's first "May" is the modal
+            elif low in _MONTH_WORDS:
+                fixed.add((f"@m{_MONTH_WORDS[low]}", flags))
+            elif low in _PREDICATES:
+                if _PREDICATES[low] == "have" and (following in _PREDICATES or following in _AUXILIARY_AFTER):
+                    continue
+                predicate, after_predicate = _PREDICATES[low], False
+                predicates.add((predicate, flags))
+            elif low not in _STOP:
+                after_predicate = True
+                if low in _PEOPLE:
+                    word = _PEOPLE[low]
+                    people.add(word)
+                else:
+                    word = _stem(low)
+                    initial = starts and i == first_word
+                    subject = initial and following in _SUBJECT_VERBS
+                    if raw[:1].isupper() and (not initial or possessive or subject):
+                        names.add(word)
+                        previous = lows[i - 1] if i > 0 else ""
+                        if possessive or subject or previous in _PEOPLE or previous == "with":
+                            people.add(word)
+                content.add((word, flags))
+    if not (content or fixed or predicates):  # a fact of stop words only ("Likes it") is compared by all its words
+        return Tokens(frozenset((_stem(word), "") for word in every if word))
+    return Tokens(frozenset(content), frozenset(fixed), frozenset(predicates), frozenset(names), frozenset(people))
+
+
+def _as_tokens(value: Tokens | str) -> Tokens:
+    return tokens(value) if isinstance(value, str) else value
 
 
 def _same(a: str, b: str) -> bool:
-    """Two stems for one word: equal, or one a longer form of the other ("allergy" and "allergic", "child" and
-    "children"): a shared start of at least five letters that misses at most two of the shorter one's."""
+    """Two stems of one lower-case word: equal, or one a longer form of the other (see _ENDINGS)."""
     if a == b:
         return True
-    if a.isdigit() or b.isdigit() or min(len(a), len(b)) < 5:
+    if a[:1] in "@#" or min(len(a), len(b)) < PREFIX_LETTERS:
         return False
     common = 0
     for x, y in zip(a, b):
         if x != y:
             break
         common += 1
-    return common >= 5 and min(len(a), len(b)) - common <= 2
+    return common >= PREFIX_LETTERS and a[common:] in _ENDINGS and b[common:] in _ENDINGS
+
+
+def _predicates_agree(fact: Tokens, line: Tokens) -> bool:
+    if fact.predicates and line.predicates:
+        return fact.predicates <= line.predicates
+    one = fact.predicates or line.predicates
+    return not any(word in _NEGATIVE for word, _ in one)
 
 
 def coverage(fact: Tokens | str, line: Tokens | str) -> float:
-    """The share of the fact's distinctive tokens the line holds, each negated the same way in both."""
-    fact = tokens(fact) if isinstance(fact, str) else fact
-    line = tokens(line) if isinstance(line, str) else line
-    if not fact.words:
-        return 0.0
-    rest = [word for word in line.words if len(word) >= 5]
+    """The share of the fact's content words and fixed tokens the line holds, each with the same flags, capped at
+    PARTLY when anything in the line contradicts the fact (see the module doc)."""
+    fact, line = _as_tokens(fact), _as_tokens(line)
+    targets = len(fact.content) + len(fact.fixed)
+    if not targets:
+        if not fact.predicates:
+            return 0.0
+        found = sum(predicate in line.predicates for predicate in fact.predicates)
+        return found / len(fact.predicates) if _predicates_agree(fact, line) else min(PARTLY, found / len(fact.predicates))
+    loose = [(word, flags) for word, flags in line.content if word not in line.names]
     found = 0
-    if any(word.isdigit() and word not in line.words for word in fact.words):
-        # A date, time or count the line doesn't repeat makes it another fact: the line holds part of it at most.
-        return min(PARTLY, sum(word in line.words for word in fact.words) / len(fact.words))
-    for word in fact.words:
-        negated = word in fact.negated
-        if word in line.words:
-            found += (word in line.negated) == negated
-        elif len(word) >= 5:
-            found += any(_same(word, other) and (other in line.negated) == negated for other in rest)
-    return found / len(fact.words)
+    whole = True  # every fixed token, name and person of the fact is in the line
+    for word, flags in fact.content:
+        hit = (word, flags) in line.content or (
+            word not in fact.names and word not in fact.people
+            and any(other_flags == flags and _same(word, other) for other, other_flags in loose)
+        )
+        found += hit
+        if not hit and (word in fact.names or word in fact.people):
+            whole = False
+    for token in fact.fixed:
+        hit = token in line.fixed
+        found += hit
+        whole = whole and hit
+    share = found / targets
+    extra_people = line.people - {word for word, _ in fact.content}
+    if not whole or extra_people or not _predicates_agree(fact, line):
+        return min(PARTLY, share)
+    return share
 
 
 def join(parts: Iterable[Tokens]) -> Tokens:
     """What several lines hold together (a fact the plan split over a note line and a reminder)."""
     parts = list(parts)
-    return Tokens(frozenset().union(*(part.words for part in parts)), frozenset().union(*(part.negated for part in parts)))
+    return Tokens(*(frozenset().union(*(getattr(part, name) for part in parts))
+                    for name in ("content", "fixed", "predicates", "names", "people")))
 
 
 def carries(fact: Tokens | str, line: Tokens | str) -> bool:
@@ -141,16 +388,25 @@ def carries(fact: Tokens | str, line: Tokens | str) -> bool:
 
 
 def shortest(fact: Tokens | str) -> int:
-    """The length of the shortest text that could carry the fact: its shortest distinctive tokens, as many as CARRIES
-    needs, one space apart (a long one may be matched by a five-letter form of it). No line for it can be shorter,
-    however it is condensed."""
-    fact = tokens(fact) if isinstance(fact, str) else fact
-    words = sorted(min(len(word), 5) for word in fact.words)
-    needed = math.ceil(CARRIES * len(words) - 1e-9)
-    return sum(words[:needed]) + max(needed - 1, 0)
+    """A lower bound on the length of any text that carries the fact: its fixed tokens, names and people (all needed)
+    and its shortest other content words, as many as CARRIES needs, one space apart. A predicate may be left out. No
+    line for the fact can be shorter, however it is condensed."""
+    fact = _as_tokens(fact)
+    must: list[int] = [1] * len(fact.fixed)  # "7am" or "May 5" is longer, but one character is a safe floor
+    rest: list[int] = []
+    for word, _ in fact.content:
+        if word in fact.people:
+            must.append(2)  # "ma" is the shortest way to write some of them
+        elif word in fact.names:
+            must.append(len(word))
+        else:
+            rest.append(min(len(word), PREFIX_LETTERS))
+    needed = math.ceil(CARRIES * (len(fact.content) + len(fact.fixed)) - 1e-9)
+    chosen = must + sorted(rest)[: max(needed - len(must), 0)]
+    return sum(chosen) + max(len(chosen) - 1, 0)
 
 
 def best(fact: Tokens | str, lines: Iterable[Tokens]) -> float:
     """The highest coverage of the fact by any of the lines."""
-    fact = tokens(fact) if isinstance(fact, str) else fact
+    fact = _as_tokens(fact)
     return max((coverage(fact, line) for line in lines), default=0.0)

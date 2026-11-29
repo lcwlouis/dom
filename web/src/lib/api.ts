@@ -302,13 +302,18 @@ export type MemoryEdit = { id: number; kind: "soul_edit" | "memory_edit"; label:
  * `organizing`: approved imported facts still waiting for Dom's downtime to organize them into the notes. Of those,
  * `organizing_full` wait for room in a full note (by note, until it changes) and `organizing_stuck` failed too often
  * and wait for POST /api/memory/organize-retry {} (Try again), which answers a MemoryWaiting with `message`.
+ * `organizing_disputed` are the ones Dom said a note already holds when the line he named (`file` and `line`, either
+ * may be empty) doesn't: each waits for POST /api/memory/organize-disputed { id, decision: "there" | "add" }, which
+ * answers the same way (404 once it is decided).
  */
+export type DisputedFact = { id: string; text: string; file: string; line: string };
 export type MemoryWaiting = {
   imports: MemoryImportCard[];
   edits: MemoryEdit[];
   organizing: number;
   organizing_full: { file: string; count: number }[];
   organizing_stuck: number;
+  organizing_disputed: DisputedFact[];
 };
 /**
  * POST /api/memory/import-preview { filename, data } files nothing and answers what POST /api/memory/import { service,

@@ -581,8 +581,9 @@ class Proposals:
             else:
                 try:
                     if row["kind"] == "memory_fact" and json.loads(row["body_json"]).get("import_batch"):
-                        # Approving one marks it approved and then stages it for the downtime organizer: those two steps
-                        # can fail apart, so imported facts are decided in the import review, which settles a batch as one.
+                        # Approving one marks it approved and stages it for the downtime organizer in one transaction
+                        # (`MemoryImport.staging`). Imported facts are still decided in the import review, where the
+                        # owner sees and picks from the whole import, not one by one among other kinds of proposal.
                         skipped.append({"id": proposal_id, "reason": "decided in the import review"})
                         continue
                     outcome = await self._decide(proposal_id, True)

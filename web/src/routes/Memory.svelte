@@ -106,8 +106,8 @@
 
   function waiting(result: MemoryWaiting) {
     if (!index) return;
-    const { imports, edits, organizing, organizing_full, organizing_stuck } = result;
-    index = { ...index, imports, edits, organizing, organizing_full, organizing_stuck };
+    const { imports, edits, organizing, organizing_full, organizing_stuck, organizing_disputed } = result;
+    index = { ...index, imports, edits, organizing, organizing_full, organizing_stuck, organizing_disputed };
   }
 
   // The open file's pane. On a phone the list hides once a file opens, so the pane is brought to the top of the view
@@ -283,8 +283,15 @@
       waiting(result);
       toast.show("ok", result.message);
       shell.refresh(); // the sidebar's Waiting for you count
-    } catch {
-      // the toast says why
+    } catch (error) {
+      // The toast says why. Already handled (elsewhere, or in another tab): show what still waits.
+      if (error instanceof ApiError && error.status === 404) {
+        try {
+          waiting(await getJSON<MemoryWaiting>("/api/memory"));
+        } catch {
+          // the page keeps what it showed
+        }
+      }
     } finally {
       deciding = false;
     }
@@ -398,6 +405,38 @@
           </div>
           {#if held || memory.organizing_stuck}
             <Button variant="outline" size="sm" class="ml-auto" disabled={deciding} onclick={() => decide("/api/memory/organize-retry", {})}>Try again</Button>
+          {/if}
+          {#if memory.organizing_disputed.length}
+            {@const disputed = memory.organizing_disputed}
+            <div class="grid basis-full gap-2 border-t pt-3 sm:pl-6.5">
+              <p id="disputed-title">
+                Dom thinks {count(disputed.length)} {disputed.length === 1 ? "is" : "are"} already in your notes.
+                <span class="text-muted-foreground">The line he named doesn't say so, so {disputed.length === 1 ? "it waits" : "they wait"} for you.</span>
+              </p>
+              <ul class="grid gap-2" aria-labelledby="disputed-title">
+                {#each disputed as fact (fact.id)}
+                  <li class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-canvas/40 px-3 py-2.5">
+                    <div class="grid min-w-0 flex-1 basis-56 gap-0.5">
+                      <p class="break-words">{fact.text}</p>
+                      <p class="break-words text-xs text-muted-foreground">
+                        {#if fact.line && fact.file}
+                          Dom pointed at “{fact.line}” in
+                          <button type="button" class="text-left font-mono break-all underline decoration-border underline-offset-4 hover:decoration-current" onclick={() => openFile(fact.file)}>{fact.file}</button>
+                        {:else if fact.line}
+                          Dom pointed at “{fact.line}”, which isn't in your notes.
+                        {:else}
+                          Dom didn't name the line.
+                        {/if}
+                      </p>
+                    </div>
+                    <div class="ml-auto flex shrink-0 gap-2">
+                      <Button variant="outline" size="sm" disabled={deciding} aria-label={`It's there: ${fact.text}`} title="It's in your notes: take it off the queue" onclick={() => decide("/api/memory/organize-disputed", { id: fact.id, decision: "there" })}>It's there</Button>
+                      <Button variant="secondary" size="sm" disabled={deciding} aria-label={`Add it: ${fact.text}`} title="Dom writes it at his next downtime" onclick={() => decide("/api/memory/organize-disputed", { id: fact.id, decision: "add" })}>Add it</Button>
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+            </div>
           {/if}
         </div>
       {/if}

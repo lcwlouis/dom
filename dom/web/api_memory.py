@@ -56,6 +56,7 @@ GUARDED_GETS = {f"{PREFIX}/export", f"{PREFIX}/index/estimate", f"{PREFIX}/index
 JSON_POSTS = {
     f"{PREFIX}/save", f"{PREFIX}/soul", f"{PREFIX}/import", f"{PREFIX}/import-preview", f"{PREFIX}/import-review", f"{PREFIX}/proposal",
     f"{PREFIX}/index/confirm", f"{PREFIX}/index/cancel", f"{PREFIX}/organize-retry",
+    f"{PREFIX}/organize-disputed",
 }
 MAX_SAVE = 1024 * 1024 + 4096  # a 1 MB file with JSON around it
 MAX_IMPORT = memory_import.MAX_DOCUMENT_BYTES * 4 // 3 + 4096  # the document as base64 with JSON around it
@@ -109,6 +110,12 @@ class OrganizeRetry(Strict):
     pass
 
 
+class OrganizeDisputed(Strict):
+    """The owner's answer about a fact Dom thinks is already in the notes: "there" (It's there) or "add" (Add it)."""
+    id: str = Field(min_length=1, max_length=64)
+    decision: Literal["there", "add"]
+
+
 async def _waiting(app) -> dict:
     """The memory proposals pending: imports grouped by batch, and soul and note edits with their diff."""
     cards = (await _proposals(app))["cards"]
@@ -125,11 +132,13 @@ async def _waiting(app) -> dict:
             edits.append({"id": card["id"], "kind": "memory_edit", "label": card["label"], "title": card["title"],
                           "file": card["body"]["file"], "diff": card["changes"]})
     # Approved imported facts wait here until Dom's downtime organizes them into the notes: some for room in a full
-    # note (named), some for the owner's Try again after failing too often.
+    # note (named), some for the owner's Try again after failing too often, and some for the owner's answer when Dom
+    # said a note already holds them and the line he named doesn't (listed, with that line).
     queued = await app.memory_import.waiting()
     return {
         "imports": imports, "edits": edits,
         "organizing": queued["count"], "organizing_full": queued["full"], "organizing_stuck": queued["stuck"],
+        "organizing_disputed": await app.memory_import.disputed(),
     }
 
 
@@ -301,6 +310,18 @@ async def retry_organizing(request: Request) -> dict:
     await _input(request, OrganizeRetry, 1024)
     queued = await app.memory_import.retry()
     message = f"Dom will try {'it' if queued == 1 else 'them'} again at his next downtime." if queued else "Nothing is waiting."
+    return {"message": message, **await _waiting(app)}
+
+
+@router.post(PREFIX + "/organize-disputed")
+async def decide_disputed(request: Request) -> dict:
+    """The owner's answer about one fact Dom thinks is already in the notes: It's there takes it off the queue, Add it
+    queues it again for Dom to write at his next downtime."""
+    app = owner_app(request)
+    update = await _input(request, OrganizeDisputed, 1024)
+    if not await app.memory_import.decide_disputed(update.id, update.decision == "there"):
+        raise HTTPException(404, "Already handled.")
+    message = "Taken off the queue." if update.decision == "there" else "Dom will add it at his next downtime."
     return {"message": message, **await _waiting(app)}
 
 

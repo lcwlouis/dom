@@ -458,14 +458,14 @@ async def test_a_full_notes_md_keeps_its_facts_queued_while_other_notes_get_thei
         ("Reads mysteries at night", "private/NOTES.md", "private/NOTES.md is full"),
         ("Walks the dog at dawn", "private/NOTES.md", "private/NOTES.md is full"),
     ]
-    assert await app.memory_import.waiting() == {"count": 2, "full": [{"file": "private/NOTES.md", "count": 2}], "stuck": 0, "retrying": 0}
+    assert await app.memory_import.waiting() == {"count": 2, "full": [{"file": "private/NOTES.md", "count": 2}], "stuck": 0, "disputed": 0, "retrying": 0}
     (notice,) = organized_notices(app)
     assert "Filed 2 imported facts" in notice and "2 still wait for room: private/NOTES.md is full" in notice
     (event,) = [event["text"] for event in await events(app) if "imported fact" in event["text"]]
     assert "Filed 2 imported facts" in event and "private/NOTES.md is full" in event
 
 
-async def test_the_queue_drops_only_facts_the_plan_placed_or_that_a_note_already_holds(make_app):
+async def test_the_queue_drops_only_facts_the_plan_placed_or_that_the_plan_and_the_check_both_find_known(make_app):
     app = make_app()
     await downtime(app)
     put(app.home, "private/NOTES.md", "- Has a cat called Miso\n- Owns a kettle")
@@ -475,19 +475,22 @@ async def test_the_queue_drops_only_facts_the_plan_placed_or_that_a_note_already
     plan = {
         "notes_add": [{"text": "Drinks tea every afternoon", "facts": [1]}],
         "known": [
-            {"fact": 2, "line": "- Has a cat called Miso"},  # a line of NOTES.md: known
-            {"fact": 3, "line": "Plays chess on weekends"},  # in no note: taken on trust never, so it stays
+            {"fact": 2, "line": "- Has a cat called Miso"},  # a line of NOTES.md that carries it: known
+            {"fact": 3, "line": "Plays chess on weekends"},  # in no note: held for the owner
         ],
-        # fact 4 is word for word a NOTES.md line; facts 5 and 6 the plan ignored
+        # fact 4 is word for word a NOTES.md line, but the plan didn't say so: no code-only known, it is tried again
         "reminders": [{"when": "2026-12-01T09:00", "text": "Hike", "facts": [5, 99, True]}],
     }
     app.script.contents = [json.dumps(plan)]
     await app.memory_import.tick()
     staged = {item["text"]: item for item in await app.memory_import.staged()}
-    assert set(staged) == {"Plays chess", "Visits Kyoto"}
-    assert all(item["attempts"] == 1 and item["retry_at"] for item in staged.values())
+    assert set(staged) == {"Plays chess", "Owns a kettle", "Visits Kyoto"}
+    assert (staged["Plays chess"]["disputed"], staged["Plays chess"]["disputed_file"]) == ("Plays chess on weekends", "")
+    assert "attempts" not in staged["Plays chess"]
+    assert all(staged[text]["attempts"] == 1 and staged[text]["retry_at"] for text in ("Owns a kettle", "Visits Kyoto"))
     (notice,) = organized_notices(app)
-    assert "Filed 2 imported facts" in notice and "2 were already in your notes" in notice
+    assert "Filed 2 imported facts" in notice and "1 was already in your notes" in notice
+    assert "1 is already in your notes, Dom thinks, but the line he named doesn't say so" in notice
 
 
 async def test_no_retry_loop_full_notes_wait_for_a_change_and_failures_for_the_owner(make_app):
@@ -521,7 +524,7 @@ async def test_no_retry_loop_full_notes_wait_for_a_change_and_failures_for_the_o
     await downtime_until(app, now)
     await app.memory_import.tick()
     assert len(app.script.requests) == MAX_ATTEMPTS
-    assert await app.memory_import.waiting() == {"count": 2, "full": [{"file": "private/NOTES.md", "count": 1}], "stuck": 1, "retrying": 0}
+    assert await app.memory_import.waiting() == {"count": 2, "full": [{"file": "private/NOTES.md", "count": 1}], "stuck": 1, "disputed": 0, "retrying": 0}
     assert "couldn't be placed after 3 tries" in organized_notices(app)[-1]
 
     # The owner makes room in NOTES.md: the held fact is tried again (and placed), the stuck one still waits.
@@ -564,7 +567,10 @@ async def test_a_fact_already_in_a_full_user_md_counts_as_known_not_waiting(make
     put(app.home, "private/USER.md", existing)
     await stage_all(app, "Likes tea", "Prefers black coffee")
     over = existing + "\n- Prefers black coffee, brewed strong, every morning"
-    app.script.contents = [json.dumps({"user_md": {"text": over, "facts": [1, 2]}}), json.dumps({"user_md": over})]
+    app.script.contents = [
+        json.dumps({"user_md": {"text": over, "facts": [2]}, "known": [{"fact": 1, "line": "- Likes tea"}]}),
+        json.dumps({"user_md": over}),
+    ]
     await app.memory_import.tick()
     assert [(item["text"], item["held"]) for item in await app.memory_import.staged()] == [("Prefers black coffee", "private/USER.md")]
     (notice,) = organized_notices(app)
@@ -601,7 +607,7 @@ async def test_a_user_md_rewrite_tagged_with_facts_it_never_wrote_keeps_them_que
     assert [item["text"] for item in await app.memory_import.staged()] == ["Has a sister named Ana", "Allergic to peanuts"]
 
 
-async def test_a_known_entry_naming_a_heading_or_an_unrelated_line_is_not_known(make_app):
+async def test_a_known_entry_naming_a_heading_or_an_unrelated_line_is_held_for_the_owner(make_app):
     app = make_app()
     await downtime(app)
     put(app.home, "private/NOTES.md", "# Notes\n- Owns a kettle")
@@ -611,19 +617,42 @@ async def test_a_known_entry_naming_a_heading_or_an_unrelated_line_is_not_known(
         {"fact": 1, "line": "# Notes"}, {"fact": 2, "line": "- Owns a kettle"}, {"fact": 3, "line": "Lives near the river"},
     ]})]
     await app.memory_import.tick()
-    assert len(await app.memory_import.staged()) == 3
-    assert organized_notices(app) == [] or "already in your notes" not in organized_notices(app)[0]
+    staged = await app.memory_import.staged()
+    assert [(item["disputed_file"], item["disputed"]) for item in staged] == [
+        ("private/NOTES.md", "# Notes"), ("private/NOTES.md", "- Owns a kettle"), ("private/USER.md", "- Lives near the river"),
+    ]
+    assert await app.memory_import.ready() == []  # nothing for the organizer: each waits for the owner
+    (notice,) = organized_notices(app)
+    assert "were already in your notes" not in notice and "3 are already in your notes, Dom thinks" in notice
+    assert private(app).read("private/NOTES.md") == "# Notes\n- Owns a kettle"  # and nothing was written
 
 
-async def test_a_fact_reworded_in_a_note_counts_as_known_without_the_models_word(make_app):
+async def test_a_fact_reworded_in_a_note_is_known_when_the_plan_names_that_line(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- Has a cat called Miso\n- Has a dog")
+    await stage_all(app, "Has a cat named Miso", "Has a dog named Rex")
+    app.script.contents = [json.dumps({"known": [
+        {"fact": 1, "line": "Has a cat called  Miso"},  # spacing aside, a NOTES.md line, and it carries the fact
+        {"fact": 2, "line": "- Has a dog"},  # a real line, but it doesn't carry the fact: held, never dropped
+    ]})]
+    await app.memory_import.tick()
+    (item,) = await app.memory_import.staged()
+    assert (item["text"], item["disputed"]) == ("Has a dog named Rex", "- Has a dog")
+    assert "1 was already in your notes" in organized_notices(app)[0]
+
+
+async def test_a_line_in_the_notes_is_not_known_without_the_plans_word(make_app):
+    """No code-only known path: a fact the plan places is written even when a note line already carries it."""
     app = make_app()
     await downtime(app)
     put(app.home, "private/NOTES.md", "- Has a cat called Miso")
     await stage_all(app, "Has a cat named Miso")
-    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Has a dog"}]})]  # named the wrong line
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Has a cat named Miso", "facts": [1]}]})]
     await app.memory_import.tick()
     assert await app.memory_import.staged() == []
-    assert "1 was already in your notes" in organized_notices(app)[0]
+    assert private(app).read("private/NOTES.md").endswith("- Has a cat named Miso")
+    assert "Filed 1 imported fact" in organized_notices(app)[0]
 
 
 async def test_after_a_condense_only_the_facts_the_saved_file_carries_count_as_placed(make_app):
@@ -637,12 +666,14 @@ async def test_after_a_condense_only_the_facts_the_saved_file_carries_count_as_p
                            json.dumps({"user_md": "- " + "b" * 1300 + "\n- Coffee: black"})]
     await app.memory_import.tick()
     assert private(app).read("private/USER.md").endswith("\n- Coffee: black")
-    # The condense dropped two: they wanted USER.md, which has no room left for them.
-    assert [(item["text"], item.get("held")) for item in await app.memory_import.staged()] == [
-        ("Allergic to penicillin", "private/USER.md"), ("Sister is called Mia", "private/USER.md"),
+    # The condense dropped two while USER.md still has room for them: they are tried again, not held as "full".
+    staged = await app.memory_import.staged()
+    assert [(item["text"], item.get("held"), item["reason"], item["attempts"]) for item in staged] == [
+        ("Allergic to penicillin", None, "the condense of private/USER.md left it out", 1),
+        ("Sister is called Mia", None, "the condense of private/USER.md left it out", 1),
     ]
     (notice,) = organized_notices(app)
-    assert "Filed 1 imported fact" in notice and "2 still wait for room: private/USER.md is full." in notice
+    assert "Filed 1 imported fact" in notice and "2 will be tried again shortly." in notice and "full" not in notice
 
 
 async def test_a_capability_line_tied_to_an_innocent_fact_leaves_it_queued(make_app):
@@ -690,7 +721,7 @@ async def test_a_fact_already_in_an_entity_note_is_known_and_the_organizer_sees_
     await downtime(app)
     put(app.home, "memory/projects/shed.md", "- Building a garden shed this winter")
     await stage_all(app, "Building a garden shed this winter")
-    app.script.contents = [json.dumps({"notes_add": [{"text": "Building a garden shed this winter", "facts": [1]}]})]
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Building a garden shed this winter"}]})]
     await app.memory_import.tick()
     prompt = app.script.requests[0]["messages"][1]["content"]
     assert "memory/projects/shed.md:\n- Building a garden shed this winter" in prompt
@@ -866,3 +897,172 @@ async def test_doms_event_caps_the_left_out_lines(make_app):
     assert "Left out 20 lines" in event and f"and {20 - LEFT_OUT_NAMED} more" in event
     assert len(event) < 200 + LEFT_OUT_NAMED * (LEFT_OUT_LINE_CHARS + 2) + 200
     assert "kind 3 " not in event
+
+
+# Gate round 3: "already known" needs two agreeing judges (the plan names the line, and the content check finds that
+# the line carries the fact), and both read only the owner's own notes.
+
+
+async def test_another_persons_line_never_makes_the_owners_fact_known(make_app):
+    """A line about the owner's mother, or the owner's work in a place, doesn't carry the owner's own fact: the plan's
+    lines for them are written (before, a bag of words dropped both as already known)."""
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- Mother is allergic to penicillin")
+    await stage_all(app, "Allergic to penicillin", "Lives in London")
+    put(app.home, "memory/places/london.md", "- Works in London")
+    app.script.contents = [json.dumps({"notes_add": [
+        {"text": "Allergic to penicillin", "facts": [1]}, {"text": "Lives in London", "facts": [2]},
+    ]})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert private(app).read("private/NOTES.md") == (
+        "- Mother is allergic to penicillin\n- Allergic to penicillin\n- Lives in London"
+    )
+    (notice,) = organized_notices(app)
+    assert "Filed 2 imported facts" in notice and "already in your notes" not in notice
+
+
+async def test_a_known_entry_naming_another_persons_line_is_held_for_the_owner(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- Mother is allergic to penicillin")
+    await stage_all(app, "Allergic to penicillin")
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "- Mother is allergic to penicillin"}]})]
+    await app.memory_import.tick()
+    (item,) = await app.memory_import.staged()
+    assert (item["disputed_file"], item["disputed"]) == ("private/NOTES.md", "- Mother is allergic to penicillin")
+
+
+async def test_a_friends_note_and_doms_world_are_outside_the_known_check(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "memory/people/123.md", "# Sam\n- Allergic to penicillin")
+    put(app.home, "memory/WORLD.md", "- Lives in Tokyo, in a small flat")
+    put(app.home, "memory/MEMORY.md", "- Plays the cello")
+    await stage_all(app, "Allergic to penicillin", "Lives in Tokyo", "Plays the cello")
+    app.script.contents = [json.dumps({
+        "user_md": {"text": "- Allergic to penicillin\n- Lives in Tokyo", "facts": [1, 2]},
+        "known": [{"fact": 3, "line": "- Plays the cello"}],  # word for word, but in MEMORY.md, not the owner's notes
+    })]
+    await app.memory_import.tick()
+    assert private(app).read("private/USER.md") == "- Allergic to penicillin\n- Lives in Tokyo"
+    (item,) = await app.memory_import.staged()
+    assert (item["text"], item["disputed_file"], item["disputed"]) == ("Plays the cello", "", "Plays the cello")
+    prompt = app.script.requests[0]["messages"][1]["content"]
+    assert "Sam" not in prompt and "small flat" not in prompt and "cello\n</existing" not in prompt
+
+
+async def test_a_fact_the_owner_says_is_there_leaves_the_queue_as_done(make_app):
+    from dom.memory_import import DONE_KEY, fact_id
+
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- Has a dog")
+    await stage_all(app, "Has a dog named Rex", "Likes tea")
+    app.script.contents = [json.dumps({
+        "known": [{"fact": 1, "line": "- Has a dog"}], "notes_add": [{"text": "Likes tea", "facts": [2]}],
+    })]
+    await app.memory_import.tick()
+    assert await app.memory_import.disputed() == [
+        {"id": fact_id("Has a dog named Rex"), "text": "Has a dog named Rex", "file": "private/NOTES.md", "line": "Has a dog"},
+    ]
+    waiting = await app.memory_import.waiting()
+    assert (waiting["count"], waiting["disputed"], waiting["retrying"], waiting["stuck"]) == (1, 1, 0, 0)
+    assert await app.memory_import.retry() == 0  # Try again leaves it to the owner's answer
+    assert len(await app.memory_import.disputed()) == 1
+    assert not await app.memory_import.decide_disputed("not-an-id", True)
+    assert await app.memory_import.decide_disputed(fact_id("Has a dog named Rex"), True)
+    assert await app.memory_import.staged() == []
+    assert not await app.memory_import.decide_disputed(fact_id("Has a dog named Rex"), True)  # already decided
+    assert set(json.loads(await app.store.kv_get(DONE_KEY))) == {"has a dog named rex", "likes tea"}
+
+
+async def test_add_it_queues_the_fact_again_and_the_organizer_must_write_it(make_app):
+    from dom.memory_import import fact_id
+
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- Has a dog")
+    await stage_all(app, "Has a dog named Rex")
+    plan = json.dumps({"known": [{"fact": 1, "line": "- Has a dog"}]})
+    app.script.contents = [plan, plan, json.dumps({"notes_add": [{"text": "Dog: Rex", "facts": [1]}]})]
+    await app.memory_import.tick()
+    assert await app.memory_import.decide_disputed(fact_id("Has a dog named Rex"), False)
+    (item,) = await app.memory_import.staged()
+    assert item.get("add") == "owner" and "disputed" not in item
+    # The organizer says "known" again: with the owner's word, that counts for nothing and the fact is tried again.
+    await app.memory_import.tick()
+    assert "1. Has a dog named Rex (the owner says it is not in the notes yet)" in app.script.requests[1]["messages"][1]["content"]
+    (item,) = await app.memory_import.staged()
+    assert "disputed" not in item and item["attempts"] == 1 and item["reason"] == "the organizer did not place it"
+    from datetime import timedelta
+
+    app.dispatch.now.at += timedelta(minutes=10)
+    await downtime_until(app, app.dispatch.now.at)
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert private(app).read("private/NOTES.md") == "- Has a dog\n- Dog: Rex"
+
+
+async def test_approvals_while_the_organizer_waits_on_the_model_are_kept(make_app):
+    import asyncio
+
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Likes tea")
+    gate, entered = asyncio.Event(), asyncio.Event()
+
+    async def slow(system, user):
+        entered.set()
+        await gate.wait()
+        return {"notes_add": [{"text": "Likes tea", "facts": [1]}]}
+
+    app.memory_import._ask = slow
+    await app.memory_import.run("claude", "- Plays chess\n- Goes hiking\n")
+    rows = [row for row in await app.proposals.pending() if row["kind"] == "memory_fact"]
+    tick = asyncio.create_task(app.memory_import.tick())
+    await asyncio.wait_for(entered.wait(), 5)
+    results = await asyncio.wait_for(asyncio.gather(*(app.proposals.decide(row["id"], True) for row in rows)), 5)
+    assert results == ["Approved", "Approved"]
+    gate.set()
+    await asyncio.wait_for(tick, 5)
+    # The organizer placed "Likes tea" and went on to the two approved meanwhile (its scripted plan places neither).
+    assert [item["text"] for item in await app.memory_import.staged()] == ["Plays chess", "Goes hiking"]
+    assert private(app).read("private/NOTES.md") == "- Likes tea"
+
+
+async def test_a_condense_that_could_never_fit_is_not_asked_for(make_app):
+    app = make_app()
+    await downtime(app)
+    existing = "- " + "b" * 1368  # 1,370 of 1,375 characters
+    put(app.home, "private/USER.md", existing)
+    await stage_all(app, "Prefers black coffee")
+    app.script.contents = [json.dumps({"user_md": {"text": existing + "\n- Prefers black coffee", "facts": [1]}}),
+                           json.dumps({"user_md": existing})]
+    await app.memory_import.tick()
+    assert len(app.script.requests) == 1
+    assert [item.get("held") for item in await app.memory_import.staged()] == ["private/USER.md"]
+
+
+async def test_a_fact_the_condense_dropped_with_room_left_is_placed_on_its_retry(make_app):
+    from datetime import timedelta
+
+    app = make_app()
+    await downtime(app)
+    existing = "- " + "b" * 1300
+    put(app.home, "private/USER.md", existing)
+    await stage_all(app, "Prefers black coffee", "Allergic to penicillin")
+    over = existing + "\n- Prefers black coffee every single morning before work\n- Allergic to penicillin since early childhood days"
+    app.script.contents = [json.dumps({"user_md": {"text": over, "facts": [1, 2]}}),
+                           json.dumps({"user_md": existing + "\n- Coffee: black"})]
+    await app.memory_import.tick()
+    (item,) = await app.memory_import.staged()
+    assert item["text"] == "Allergic to penicillin" and "held" not in item and item["retry_at"]
+    text = private(app).read("private/USER.md")
+    app.script.contents = [json.dumps({"user_md": {"text": text + "\n- Allergic to penicillin", "facts": [1]}})]
+    app.dispatch.now.at += timedelta(hours=2)
+    await downtime_until(app, app.dispatch.now.at)
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert private(app).read("private/USER.md").endswith("- Coffee: black\n- Allergic to penicillin")

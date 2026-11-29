@@ -541,7 +541,42 @@ def _fts_phrase_query(query: str) -> str:
     return " ".join('"' + tok.replace('"', '""') + '"' for tok in query.split())
 
 
+class OutdatedDatabase(ValueError):
+    """A read-only open found state.db at an older schema than this release: reading it as if migrated could be wrong,
+    and a read-only open never migrates."""
+
+    def __init__(self, version: int, target: int):
+        super().__init__(f"state.db is at schema version {version}, older than this release's {target}")
+        self.version, self.target = version, target
+
+
 class Store:
+    @classmethod
+    def read_only(cls, home: Path | str, owner_id: int | None) -> Store:
+        """A Store that only reads `home`'s state.db: no migration, no snapshot, no write of any kind (the database is
+        opened with SQLite's read-only mode). Raises FileNotFoundError when there is no database, OutdatedDatabase when
+        it is older than this release. Only the reading methods work on it."""
+        store = cls.__new__(cls)
+        store.home = Path(home)
+        store.owner_id = owner_id
+        store.db_path = store.home / "state.db"
+        if not store.db_path.is_file():
+            raise FileNotFoundError(f"no database at {store.db_path}")
+        conn = sqlite3.connect(f"{store.db_path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False)
+        try:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version < TARGET_VERSION:
+                raise OutdatedDatabase(version, TARGET_VERSION)
+            conn.execute("PRAGMA busy_timeout=5000")
+        except BaseException:
+            conn.close()
+            raise
+        conn.row_factory = sqlite3.Row
+        store._lock = threading.RLock()
+        store._conn = conn
+        store.vec_ok = False
+        return store
+
     def __init__(self, home: Path | str, owner_id: int | None) -> None:
         self.home = Path(home)
         self.owner_id = owner_id

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -41,6 +42,10 @@ MAX_FACT_LENGTH = 300
 MAX_DOCUMENT_BYTES = 1024 * 1024
 DOCUMENT_LIMIT_ERROR = "Import documents must be 1 MB or smaller."
 STAGED_KEY = "import:staged"
+# The approved facts an organize placed, found already known (the model and the content check agreeing, or the owner
+# saying "It's there"), or left out, by the duplicate check's normalisation: `dom memory requeue-import` never queues
+# them again.
+DONE_KEY = "import:done"
 REPORT_KEY = "import:report"  # what the organizer did since the owner's last "organized" notice
 BATCH_SIZE = 20
 RETRY_BACKOFF_SECONDS = 300  # times the attempts so far, before a fact that failed is tried again
@@ -54,6 +59,9 @@ LEFT_OUT_LINE_CHARS = 80
 ENTITY_PROMPT_CHARS = 6000
 MAX_ENTITY_NAMES = 30
 ENTITY_KINDS = ("projects", "goals", "places")
+# The owner's own notes: what the organizer is shown, what a "known" line must be in and what the requeue estimate reads.
+# Never a person's note (the owner's own included: the organizer never files there), a chat note, MEMORY.md or WORLD.md.
+OWNER_NOTES = ("private/USER.md", "private/NOTES.md")
 _BULLET = re.compile(r"\s*-[ \t]+(?:\[[^\]\r\n]+\](?:[ \t]+|$))?(.*)")
 _SLUG = re.compile(r"[^a-z0-9-]+")
 
@@ -72,7 +80,9 @@ _ORGANIZE_SYSTEM = (
     "there are too many). A line counts for a fact only if it keeps the fact's specific words (names, places, things, "
     "numbers): a fact a line only hints at stays queued. "
     "Do not invent facts or duplicate existing lines: when a fact is already a line of an existing file, list it in "
-    "\"known\" with that line copied exactly. " + NO_CAPABILITY_NOTES + " "
+    "\"known\" with that line copied exactly; Dom checks that the line holds the fact, and asks the owner when it "
+    "doesn't. A fact marked (the owner says it is not in the notes yet) must be written, never listed as known. "
+    + NO_CAPABILITY_NOTES + " "
     "Return ONLY valid JSON with keys: "
     '{"user_md": {"text": string, "facts": [number]} or null, "notes_add": [{"text": string, "facts": [number]}], '
     '"entities": [{"kind": "projects"|"goals"|"places", "slug": "kebab-case", "lines": [{"text": string, "facts": [number]}]}], '
@@ -245,22 +255,38 @@ def _existing_keys(text: str) -> set[str]:
     return {key for line in text.splitlines() if (key := _line_key(line))}
 
 
-def _note_lines(home) -> list[str]:
-    """Every line of every live note (not the former files), as the model reads it: what a fact is checked against
-    before it counts as already known."""
+def _owner_lines(home) -> list[tuple[str, str]]:
+    """Every line of the owner's own notes (OWNER_NOTES and the place, project and goal notes, not the former files),
+    with its note, as the model reads it: where a line the organizer names as "known" must be."""
     found = []
-    for rel in home.note_rels():
+    for rel in (*OWNER_NOTES, *home.list_entity_notes()):
         try:
             text = home.read(rel)
         except (OSError, ValueError):
             continue
-        found += [body for line in text.splitlines() if (body := notes.strip_meta(line).strip())]
+        found += [(rel, body) for line in text.splitlines() if (body := notes.strip_meta(line).strip())]
     return found
+
+
+def fact_id(text: str) -> str:
+    """A queued fact's id for the Memory page, from its text as the duplicate check normalises it (the queue holds
+    each such text once)."""
+    return hashlib.sha256(_key(text).encode()).hexdigest()[:16]
+
+
+def _done_keys(raw: str | None) -> set[str]:
+    try:
+        keys = json.loads(raw) if raw else []
+    except ValueError:
+        return set()
+    return {key for key in keys if isinstance(key, str)} if isinstance(keys, list) else set()
 
 
 def _staged_items(raw: str | None) -> list[dict[str, Any]]:
     """The staged queue as stored. Beside its text, a fact may carry how often it failed (`attempts`, `retry_at`,
-    `reason`), the full note it waits for room in (`held`, `held_version`) or the reminder made for it (`reminder`)."""
+    `reason`), the full note it waits for room in (`held`, `held_version`), the reminder made for it (`reminder`),
+    the line the organizer said already holds it when the content check disagreed (`disputed`, the line, and
+    `disputed_file`, its note; either may be empty), and the owner's "Add it" (`add`)."""
     if not raw:
         return []
     try:
@@ -280,9 +306,12 @@ def _staged_items(raw: str | None) -> list[dict[str, Any]]:
             attempts = item.get("attempts")
             if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 0:
                 entry["attempts"] = attempts
-            for name in ("retry_at", "reason", "held", "held_version", "reminder"):
+            for name in ("retry_at", "reason", "held", "held_version", "reminder", "add"):
                 if isinstance(item.get(name), str) and item[name]:
                     entry[name] = item[name]
+            if isinstance(item.get("disputed"), str):
+                entry["disputed"] = item["disputed"]
+                entry["disputed_file"] = item["disputed_file"] if isinstance(item.get("disputed_file"), str) else ""
             out.append(entry)
     return out
 
@@ -305,7 +334,9 @@ def _add_staged(items: list[dict[str, Any]], text: str, source: str, at: str) ->
 class _Outcome:
     """What one organized batch did with each of its facts, by the fact's index in the batch."""
     placed: set[int] = field(default_factory=set)  # lines tied to it that carry it were written, or a reminder made
-    known: set[int] = field(default_factory=set)  # a line already in a note carries it
+    known: set[int] = field(default_factory=set)  # the plan named a line already in a note, and that line carries it
+    # stays queued for the owner: the plan named a line as holding it, and the content check disagreed (its note, line)
+    disputed: dict[int, tuple[str, str]] = field(default_factory=dict)
     left_out: set[int] = field(default_factory=set)  # the fact itself states Dom's own abilities (reported)
     full: dict[int, str] = field(default_factory=dict)  # stays queued: the note it belongs in is full
     failed: dict[int, str] = field(default_factory=dict)  # stays queued: retried a few times, with the reason
@@ -331,8 +362,10 @@ class _Line:
 class _Plan:
     """One organizer plan applied to one batch. A fact counts as placed only by content (`dom.fact_match`): the lines
     tied to it that were written (with the reminder made for it, if any) carry it together, or one written line carries
-    it; as known when a line already in a note carries it. The organizer's own "known" list is never taken on its word,
-    and a line is written only when the plan as a whole carries one of its facts, so a retry doesn't pile up lines."""
+    it. It counts as known only when two judges agree: the plan lists it as known naming a line of the owner's notes,
+    and that line carries it. When the plan says known and the line doesn't carry it, the fact is neither dropped nor
+    written: it waits for the owner (disputed). A line is written only when the plan as a whole carries one of its
+    facts, so a retry doesn't pile up lines."""
 
     def __init__(self, batch: Sequence[dict[str, Any]], home):
         self.home = home
@@ -340,20 +373,58 @@ class _Plan:
         self.wanted = [fact_match.tokens(fact) for fact in self.facts]
         self.by_key = {_key(fact): i for i, fact in enumerate(self.facts)}
         self.capability = {i for i, fact in enumerate(self.facts) if _states_own_capability(fact)}
-        existing = [fact_match.tokens(line) for line in _note_lines(home)]
-        self.known = {
-            i for i, wanted in enumerate(self.wanted)
-            if i not in self.capability and any(fact_match.carries(wanted, line) for line in existing)
-        }
+        self.added = {i for i, item in enumerate(batch) if item.get("add")}  # the owner said "Add it"
+        self.known: set[int] = set()
+        self.disputed: dict[int, tuple[str, str]] = {}
         # What the written lines tied to each fact hold together, starting with a reminder an earlier try made.
         self.got: dict[int, fact_match.Tokens] = {
-            i: fact_match.tokens(item["reminder"]) if item.get("reminder") else fact_match.Tokens(frozenset())
+            i: fact_match.tokens(item["reminder"]) if item.get("reminder") else fact_match.Tokens()
             for i, item in enumerate(batch)
         }
         self.written: list[fact_match.Tokens] = []
         self.user_lines: list[_Line] = []  # the new USER.md lines written, which carry facts with the other lines
         self.failures: dict[int, list[str]] = {i: [] for i in range(len(self.facts))}
         self.out = _Outcome()
+
+    def judge_known(self, entries: object) -> None:
+        """The plan's "known" entries, each checked by content against the line it names (see the class doc)."""
+        owner: list[tuple[str, str, fact_match.Tokens]] | None = None
+        claims: dict[int, list[str]] = {}
+        for entry in entries if isinstance(entries, list) else ():
+            number = entry.get("fact") if isinstance(entry, dict) else None
+            if type(number) is not int or not 1 <= number <= len(self.facts):
+                continue
+            i = number - 1
+            if i in self.capability:
+                continue  # left out whatever the plan says
+            if i in self.added:
+                log.info("import organizer listed a fact the owner asked to add as known; it stays queued")
+                continue
+            claims.setdefault(i, []).append(_clean_bullet(entry.get("line")))
+        for i, quotes in claims.items():
+            if owner is None:
+                owner = [(rel, body, fact_match.tokens(body)) for rel, body in _owner_lines(self.home)]
+            named = [(quote, self._resolve(quote, owner)) for quote in quotes]
+            if any(line is not None and fact_match.carries(self.wanted[i], line[2]) for _, line in named):
+                self.known.add(i)
+                continue
+            quote, line = next(((quote, line) for quote, line in named if line is not None), named[0])
+            self.disputed[i] = (line[0], line[1]) if line is not None else ("", quote)
+            log.info("import organizer said a fact is known, and the line it named doesn't carry it; asking the owner")
+
+    @staticmethod
+    def _resolve(quote: str, owner: list[tuple[str, str, fact_match.Tokens]]) -> tuple[str, str, fact_match.Tokens] | None:
+        """The owner's note line a "known" entry names: the one it copies (by the duplicate check's normalisation), or,
+        when the copy isn't exact, the one that holds the quote and that the quote holds (the same line reworded)."""
+        if not quote:
+            return None
+        key = _key(quote)
+        exact = next((line for line in owner if _line_key(line[1]) == key), None)
+        if exact is not None:
+            return exact
+        said = fact_match.tokens(quote)
+        return next((line for line in owner
+                     if fact_match.carries(said, line[2]) and fact_match.carries(line[2], said)), None)
 
     def line(self, rel: str, text: str, entry: object = None, ids: set[int] | None = None, also: str = "") -> _Line:
         """The plan's line `text` for the note `rel`, tied to its facts. `also` is more of what it carries (a
@@ -367,9 +438,8 @@ class _Plan:
                 if _key(_clean_bullet(part)) in self.by_key:
                     ids.add(self.by_key[_key(_clean_bullet(part))])
         tokens = fact_match.tokens(f"{text} {also}" if also else text)
-        ids = {
-            i for i in ids - self.capability - self.known if fact_match.coverage(self.wanted[i], tokens) > 0
-        }
+        settled = self.capability | self.known | set(self.disputed)
+        ids = {i for i in ids - settled if fact_match.coverage(self.wanted[i], tokens) > 0}
         return _Line(rel, text, ids, tokens)
 
     def useful(self, lines: list[_Line], pool: Sequence[_Line]) -> list[_Line]:
@@ -383,7 +453,7 @@ class _Plan:
                 log.info("import organizer line for %s carries none of its facts; not written", line.rel or "a reminder")
         return kept
 
-    def _carried(self, i: int, lines: Iterable[_Line], start: fact_match.Tokens = fact_match.Tokens(frozenset())) -> bool:
+    def _carried(self, i: int, lines: Iterable[_Line], start: fact_match.Tokens = fact_match.Tokens()) -> bool:
         together = fact_match.join([start, *(line.tokens for line in lines)])
         return fact_match.carries(self.wanted[i], together)
 
@@ -423,6 +493,8 @@ class _Plan:
                     out.left_out_lines.append(fact)  # the fact itself is reported, so it never disappears unseen
             elif i in self.known:
                 out.known.add(i)
+            elif i in self.disputed:
+                out.disputed[i] = self.disputed[i]
             elif self._carried(i, (), self.got[i]) or any(fact_match.carries(self.wanted[i], t) for t in self.written):
                 out.placed.add(i)
             elif full := next((result[5:] for result in self.failures[i] if result.startswith("full:")), None):
@@ -431,6 +503,8 @@ class _Plan:
                 out.failed[i] = "a write failed"
             elif "deferred" in self.failures[i]:
                 out.deferred.add(i)
+            elif "condensed" in self.failures[i]:
+                out.failed[i] = "the condense of private/USER.md left it out"
             else:
                 out.failed[i] = "the organizer did not place it"
         return out
@@ -439,8 +513,9 @@ class _Plan:
 def _entity_context(home, facts: Sequence[str]) -> tuple[dict[str, str], list[str]]:
     """The entity notes the organizer sees in full, and the ones it sees by name only. All of them while they fit in
     ENTITY_PROMPT_CHARS; past that, the notes the batch's facts name (by the note's name, or a line sharing words with
-    a fact) come first, most related first, while they fit. A fact already in a note left out still counts as known:
-    the code checks every note, so the organizer seeing less only costs a line the code then doesn't write."""
+    a fact) come first, most related first, while they fit. A "known" entry naming a line of a note left out still
+    counts when that line carries the fact (the check reads every owner note); the organizer seeing less may cost a
+    line written twice, never a fact."""
     texts: dict[str, str] = {}
     for rel in home.list_entity_notes():
         try:
@@ -545,8 +620,8 @@ class MemoryImport:
         versions: dict[str, str | None] = {}
         ready = []
         for item in items:
-            if item.get("attempts", 0) >= MAX_ATTEMPTS:
-                continue
+            if "disputed" in item or item.get("attempts", 0) >= MAX_ATTEMPTS:
+                continue  # waiting for the owner's decision, or for Try again
             if item.get("retry_at"):
                 try:
                     if datetime.fromisoformat(item["retry_at"]) > now:
@@ -563,15 +638,18 @@ class MemoryImport:
 
     async def waiting(self) -> dict[str, Any]:
         """The staged facts by why they wait, for the Memory page and the report: the full notes they wait for room in
-        (by name, with how many), how many failed MAX_ATTEMPTS times and wait for the owner's Try again, and how many
-        will be tried again by themselves (after a backoff, or at the next downtime)."""
+        (by name, with how many), how many failed MAX_ATTEMPTS times and wait for the owner's Try again, how many the
+        organizer said are already in a note when the content check disagreed (they wait for the owner's "It's there"
+        or "Add it"), and how many will be tried again by themselves (after a backoff, or at the next downtime)."""
         items = await self.staged()
         home = self.app.home.scoped(allow_private=True)
         full: dict[str, int] = {}
         versions: dict[str, str | None] = {}
-        stuck = retrying = 0
+        stuck = retrying = disputed = 0
         for item in items:
-            if item.get("attempts", 0) >= MAX_ATTEMPTS:
+            if "disputed" in item:
+                disputed += 1
+            elif item.get("attempts", 0) >= MAX_ATTEMPTS:
                 stuck += 1
             elif item.get("held") and not _held_note_changed(home, item, versions):
                 full[item["held"]] = full.get(item["held"], 0) + 1
@@ -581,19 +659,58 @@ class MemoryImport:
             "count": len(items),
             "full": [{"file": rel, "count": n} for rel, n in sorted(full.items())],
             "stuck": stuck,
+            "disputed": disputed,
             "retrying": retrying,
         }
 
-    async def retry(self) -> int:
-        """The owner's Try again: every staged fact is tried at the next downtime, held and failed ones included."""
+    async def disputed(self) -> list[dict[str, str]]:
+        """The facts the organizer said are already in a note when the content check found the line doesn't hold them,
+        for the Memory page: each with its id, its text and the note and line the organizer named (either may be
+        empty; the line without its bullet)."""
+        return [
+            {
+                "id": fact_id(item["text"]), "text": item["text"], "file": item["disputed_file"],
+                "line": notes.strip_meta(_fact(item["disputed"]) or item["disputed"]),
+            }
+            for item in await self.staged() if "disputed" in item
+        ]
+
+    async def decide_disputed(self, item_id: str, there: bool) -> bool:
+        """The owner's answer about a disputed fact: "It's there" (`there`) takes it off the queue as known; "Add it"
+        queues it again, marked so the organizer writes it and its "known" entries count for nothing. False when no
+        disputed fact has that id (already decided)."""
         async with self._lock:
             items = await self.staged()
+            item = next((item for item in items if "disputed" in item and fact_id(item["text"]) == item_id), None)
+            if item is None:
+                return False
+            if there:
+                items.remove(item)
+                done = _done_keys(await self.app.store.kv_get(DONE_KEY)) | {_key(item["text"])}
+                await self.app.store.kv_set_many({STAGED_KEY: _dump_staged(items), DONE_KEY: json.dumps(sorted(done))})
+            else:
+                for name in ("disputed", "disputed_file", "attempts", "retry_at", "reason", "held", "held_version"):
+                    item.pop(name, None)
+                item["add"] = "owner"
+                await self._save_staged(items)
+            self._retry_after = None
+            return True
+
+    async def retry(self) -> int:
+        """The owner's Try again: every staged fact is tried at the next downtime, held and failed ones included. A
+        disputed fact keeps waiting for the owner's own answer (asked again, the organizer would say the same)."""
+        async with self._lock:
+            items = await self.staged()
+            retried = 0
             for item in items:
+                if "disputed" in item:
+                    continue
+                retried += 1
                 for name in ("attempts", "retry_at", "reason", "held", "held_version"):
                     item.pop(name, None)
             await self._save_staged(items)
             self._retry_after = None
-            return len(items)
+            return retried
 
     async def is_downtime(self) -> bool:
         app = self.app
@@ -644,12 +761,13 @@ class MemoryImport:
         return {"placed": placed, "remaining": waiting["count"], "full": waiting["full"], "stuck": waiting["stuck"]}
 
     async def _settle(self, batch: list[dict[str, Any]], outcome: _Outcome) -> None:
-        """Drop the batch's placed, known and left-out facts from the queue, keep the rest with why, and add the batch
-        to the stored report. A fact that already waited for room in a note this batch wrote keeps waiting: its
-        `held_version` follows the organizer's write."""
+        """Drop the batch's placed, known and left-out facts from the queue (and record them as done, for the requeue),
+        keep the rest with why, and add the batch to the stored report. A fact that already waited for room in a note
+        this batch wrote keeps waiting: its `held_version` follows the organizer's write."""
         home = self.app.home.scoped(allow_private=True)
         now = self.app.dispatch.now()
         done = {_key(batch[i]["text"]) for i in outcome.placed | outcome.known | outcome.left_out}
+        disputed = {_key(batch[i]["text"]): line for i, line in outcome.disputed.items()}
         kept: dict[str, tuple[str, str]] = {}  # fact key -> (what happened, detail)
         for i, rel in outcome.full.items():
             kept[_key(batch[i]["text"])] = ("full", rel)
@@ -664,7 +782,11 @@ class MemoryImport:
                 if key in done:
                     continue
                 what, detail = kept.get(key, ("", ""))
-                if what == "full":
+                if key in disputed:
+                    for name in ("attempts", "retry_at", "reason", "held", "held_version", "add"):
+                        item.pop(name, None)
+                    item["disputed_file"], item["disputed"] = disputed[key]
+                elif what == "full":
                     for name in ("retry_at", "reason"):
                         item.pop(name, None)
                     item["held"] = detail
@@ -682,7 +804,8 @@ class MemoryImport:
                 elif (versions := outcome.versions.get(item.get("held", ""))) and item.get("held_version") == versions[0]:
                     item["held_version"] = versions[1]
                 items.append(item)
-            await self._save_staged(items)
+            finished = _done_keys(await self.app.store.kv_get(DONE_KEY)) | done
+            await self.app.store.kv_set_many({STAGED_KEY: _dump_staged(items), DONE_KEY: json.dumps(sorted(finished))})
             report = await self._report()
             report["filed"] += len(outcome.placed)
             report["known"] += len(outcome.known)
@@ -739,7 +862,10 @@ class MemoryImport:
 
         tz = ZoneInfo(app.config.timezone)
         local_now = app.dispatch.now().astimezone(tz)
-        facts_block = "\n".join(f"{n}. {escape(item['text'])}" for n, item in enumerate(batch, 1))
+        facts_block = "\n".join(
+            f"{n}. {escape(item['text'])}" + (" (the owner says it is not in the notes yet)" if item.get("add") else "")
+            for n, item in enumerate(batch, 1)
+        )
         user_prompt = (
             f"Current local time: {local_now.strftime('%Y-%m-%d %H:%M %Z')} (timezone: {app.config.timezone})\n"
             f"private/USER.md limit: {LIMITS['private/USER.md']} chars; private/NOTES.md limit: {LIMITS['private/NOTES.md']} chars; "
@@ -761,6 +887,7 @@ class MemoryImport:
     async def _apply_plan(self, plan: dict[str, Any], home, batch: Sequence[dict[str, Any]] = ()) -> _Outcome:
         """Write the plan and account for each fact by content (see `_Plan`)."""
         facts = _Plan(batch, home)
+        facts.judge_known(plan.get("known"))
 
         # The note lines and reminders the plan offers. A line that states Dom's own abilities is left out here.
         lines: list[_Line] = []
@@ -936,8 +1063,13 @@ class MemoryImport:
             for line in new:
                 if notes.visible_len(text_of(rows, [*chosen, line])) <= limit:
                     chosen.append(line)
-            # What still doesn't fit, and what the condense dropped, waits for room in USER.md.
-            facts.fail(wanted - ids(chosen), f"full:{rel}")
+            # A new line that doesn't fit waits for room in USER.md. A fact the condense dropped waits for room too when
+            # even its shortest line can't fit beside what is saved; while room remains it is tried again (backoff).
+            facts.fail(ids(new) - ids(chosen), f"full:{rel}")
+            saved = notes.visible_len(text_of(rows, chosen))
+            for i in wanted - ids(new):
+                room = saved + 1 + 2 + fact_match.shortest(facts.wanted[i]) <= limit
+                facts.fail([i], "condensed" if room else f"full:{rel}")
             new = chosen
         for bullet in dropped:
             facts.left_out(bullet)
@@ -1006,9 +1138,13 @@ class MemoryImport:
             return
         report = await self._report()
         waiting = await self.waiting()
-        wait_state = {"full": waiting["full"], "stuck": waiting["stuck"], "retrying": waiting["retrying"]}
+        wait_state = {
+            "full": waiting["full"], "stuck": waiting["stuck"], "disputed": waiting["disputed"],
+            "retrying": waiting["retrying"],
+        }
         changed = report["filed"] or report["known"] or report["reminders"] or report["left_out"]
-        if not changed and (wait_state == report["waiting"] or not (waiting["full"] or waiting["stuck"])):
+        if not changed and (
+                wait_state == report["waiting"] or not (waiting["full"] or waiting["stuck"] or waiting["disputed"])):
             return
         filed, known, files, left = report["filed"], report["known"], report["files"], report["left_out"]
         parts = [f"Filed {filed} imported fact{_s(filed)} into your notes during downtime." if filed
@@ -1027,6 +1163,11 @@ class MemoryImport:
             waits.append(f"{waiting['retrying']} will be tried again shortly.")
         if waiting["stuck"]:
             waits.append(f"{waiting['stuck']} couldn't be placed after {MAX_ATTEMPTS} tries; Try again on the Memory page.")
+        if disputed := waiting["disputed"]:
+            waits.append(
+                f"{disputed} {'is' if disputed == 1 else 'are'} already in your notes, Dom thinks, but the line he named "
+                f"doesn't say so; check {'it' if disputed == 1 else 'them'} on the Memory page."
+            )
         parts += waits
         notice += waits
         if left:
@@ -1100,22 +1241,22 @@ class MemoryImport:
         return parsed
 
 
-REQUEUE_CLASSES = ("there", "partly", "lost", "staged", "left_out")
+REQUEUE_CLASSES = ("there", "partly", "lost", "staged", "done", "left_out")
 
 
-async def requeue_import(store, home, owner_id: int | None, timezone: str, *, apply: bool, include_partial: bool,
-                         at: str) -> dict[str, Any]:
-    """Find the approved imported facts that never reached a note and, with `apply`, put them back in the organizer's
-    queue. Each approved fact (`proposals`, kind `memory_fact`, an `import:` source) is checked by content against every
-    live note line and reminder (`dom.fact_match`): "there" (a line carries it), "partly" (the best line holds some of
-    it), "lost" (nothing does), "staged" (already queued) or "left_out" (it states Dom's own abilities, which the
-    organizer never files). `apply` stages the lost ones, and the partly-there ones with `include_partial`; a fact
-    already queued or placed is skipped, so running it again stages nothing new. The result has counts only (per
-    class, per source, and how many were staged), never a fact's text: it goes to a terminal or a log.
+async def requeue_import(store, home, owner_id: int | None, timezone: str, *, apply: bool, at: str) -> dict[str, Any]:
+    """Put the approved imported facts that no organize has confirmed back in the organizer's queue, so the organizer
+    (with its two judges, see `_Plan`) decides each one again. Each approved fact (`proposals`, kind `memory_fact`, an
+    `import:` source) is "staged" (already queued), "done" (an organize placed it, or found it known, or the owner said
+    "It's there"), "left_out" (it states Dom's own abilities, which the organizer never files), or else estimated by
+    the content check (`dom.fact_match`) against the owner's notes and reminders: "there" (a line carries it),
+    "partly" (the best line holds some of it) or "lost" (nothing does). `apply` stages every "there", "partly" and
+    "lost" fact: the estimate only counts, it never decides. Running it again stages nothing new. The result has
+    counts only (per class, per source, and how many were staged), never a fact's text: it goes to a terminal or a log.
 
     Call it only while Dom is stopped: the queue is rewritten here without the running organizer's lock."""
     home = home.scoped(allow_private=True)
-    lines = [fact_match.tokens(line) for line in _note_lines(home)]
+    lines = [fact_match.tokens(line) for _, line in _owner_lines(home)]
     if owner_id is not None:
         tz = ZoneInfo(timezone)
         for reminder in await store.list_reminders(owner_id, limit=100_000):
@@ -1126,6 +1267,7 @@ async def requeue_import(store, home, owner_id: int | None, timezone: str, *, ap
             lines.append(fact_match.tokens(f"{reminder['text']} {due}"))
     items = _staged_items(await store.kv_get(STAGED_KEY))
     queued = {_key(item["text"]) for item in items}
+    done = _done_keys(await store.kv_get(DONE_KEY))
     totals = dict.fromkeys(REQUEUE_CLASSES, 0)
     sources: dict[str, dict[str, int]] = {}
     seen: set[str] = set()
@@ -1137,16 +1279,18 @@ async def requeue_import(store, home, owner_id: int | None, timezone: str, *, ap
         seen.add(key)
         if key in queued:
             kind = "staged"
+        elif key in done:
+            kind = "done"
         elif _states_own_capability(fact["text"]):
             kind = "left_out"
         else:
             score = fact_match.best(fact["text"], lines)
             kind = "there" if score >= fact_match.CARRIES else "partly" if score >= fact_match.PARTLY else "lost"
+            if apply:
+                staged += _add_staged(items, fact["text"], fact["source"], at)
         totals[kind] += 1
         counts = sources.setdefault(fact["source"], dict.fromkeys(REQUEUE_CLASSES, 0))
         counts[kind] += 1
-        if apply and (kind == "lost" or (include_partial and kind == "partly")):
-            staged += _add_staged(items, fact["text"], fact["source"], at)
     if staged:
         await store.kv_set(STAGED_KEY, _dump_staged(items))
     return {"total": len(seen), "classes": totals, "sources": dict(sorted(sources.items())), "staged": staged}

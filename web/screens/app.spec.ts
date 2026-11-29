@@ -2807,7 +2807,7 @@ test.describe("interactions under the CSP", () => {
       const result = { facts: [{ text: "Has a dog called Pepper" }], duplicates: 1, rejected: 1, too_long: 0, ignored: 1, over_limit: 0 };
       const card = { id: 9001, service: "Claude", facts: [{ id: 9001, text: "Has a dog called Pepper" }] };
       await route.fulfill({
-        json: { message: "Imported 1 fact from claude.", count: 1, result, imports: [...index.imports, card], edits: index.edits, organizing: 0, organizing_full: [], organizing_stuck: 0 },
+        json: { message: "Imported 1 fact from claude.", count: 1, result, imports: [...index.imports, card], edits: index.edits, organizing: 0, organizing_full: [], organizing_stuck: 0, organizing_disputed: [] },
       });
     });
     await page.goto("/app/memory");
@@ -3523,6 +3523,7 @@ for (const scheme of ["dark", "light"] as const) {
           organizing: 7,
           organizing_full: [{ file: "private/NOTES.md", count: 3 }, { file: "private/USER.md", count: 2 }],
           organizing_stuck: 1,
+          organizing_disputed: [],
         };
         await page.route("**/api/memory", (route) => route.fulfill({ json: { ...index, ...held } }));
         let retried = 0;
@@ -3532,7 +3533,7 @@ for (const scheme of ["dark", "light"] as const) {
           await route.fulfill({
             json: {
               message: "Dom will try them again at his next downtime.", imports: index.imports, edits: index.edits,
-              organizing: 7, organizing_full: [], organizing_stuck: 0,
+              organizing: 7, organizing_full: [], organizing_stuck: 0, organizing_disputed: [],
             },
           });
         });
@@ -3550,6 +3551,57 @@ for (const scheme of ["dark", "light"] as const) {
         expect(retried).toBe(1);
         await expect(status).not.toContainText("wait for room");
         await expect(box.getByRole("button", { name: "Try again" })).toHaveCount(0);
+        expect(problems).toEqual([]);
+      });
+
+      test(`memory: facts Dom thinks are already in your notes wait for It's there or Add it (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        const index = await (await page.request.get("/api/memory")).json();
+        const disputed = [
+          { id: "a1", text: "Has a dog named Rex", file: "private/NOTES.md", line: "Has a dog" },
+          {
+            id: "b2",
+            text: "Takes the 07:40 ferry to the harbour office on weekdays, and the 18:10 back unless the crossing is cancelled",
+            file: "memory/places/harbour-office-and-the-long-coastal-walk.md",
+            line: "Commutes by ferry",
+          },
+          { id: "c3", text: "Plays the cello", file: "", line: "" },
+          { id: "d4", text: "Swims on Fridays", file: "", line: "Goes to the pool" },
+        ];
+        const answer = (left: typeof disputed, message: string) => ({
+          message, imports: index.imports, edits: index.edits, organizing: left.length, organizing_full: [], organizing_stuck: 0,
+          organizing_disputed: left,
+        });
+        await page.route("**/api/memory", (route) => route.fulfill({ json: { ...index, ...answer(disputed, "") } }));
+        const asked: { id: string; decision: string }[] = [];
+        await page.route("**/api/memory/organize-disputed", async (route) => {
+          const body = route.request().postDataJSON();
+          asked.push(body);
+          const left = disputed.filter((fact) => !asked.some((one) => one.id === fact.id));
+          await route.fulfill({
+            json: answer(left, body.decision === "there" ? "Taken off the queue." : "Dom will add it at his next downtime."),
+          });
+        });
+        await page.goto("/app/memory");
+        const list = page.getByRole("list", { name: /already in your notes/ });
+        await expect(page.getByText("Dom thinks 4 are already in your notes.")).toBeVisible();
+        await expect(list.getByRole("listitem")).toHaveCount(4);
+        await expect(list.getByRole("listitem").nth(0)).toContainText("Dom pointed at “Has a dog” in private/NOTES.md");
+        await expect(list.getByRole("listitem").nth(2)).toContainText("Dom didn't name the line.");
+        await expect(list.getByRole("listitem").nth(3)).toContainText("Dom pointed at “Goes to the pool”, which isn't in your notes.");
+        const box = page.getByRole("status").filter({ hasText: "wait to be organized" }).locator("..");
+        expect(await box.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+        await page.evaluate(() => document.fonts.ready);
+        await expect(box).toHaveScreenshot(`memory-disputed-${device}-${scheme}.png`);
+        // A row's other buttons stay where they are while one row goes.
+        const rex = list.getByRole("listitem").filter({ hasText: "Has a dog named Rex" });
+        await rex.getByRole("button", { name: "It's there: Has a dog named Rex" }).click();
+        await expect(page.getByText("Taken off the queue.")).toBeVisible();
+        await expect(list.getByRole("listitem")).toHaveCount(3);
+        await list.getByRole("button", { name: "Add it: Plays the cello" }).click();
+        await expect(page.getByText("Dom will add it at his next downtime.")).toBeVisible();
+        await expect(page.getByText("Dom thinks 2 are already in your notes.")).toBeVisible();
+        expect(asked).toEqual([{ id: "a1", decision: "there" }, { id: "c3", decision: "add" }]);
         expect(problems).toEqual([]);
       });
     });
