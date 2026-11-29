@@ -696,7 +696,18 @@ async def test_phone_mode_restores_1280x1024_and_clears_clipboard_on_done_timeou
         replies.extend([call("finish", result="Signed in"), {"content": "invalid"}])
     else:
         replies.append({"content": "invalid"})
-    worker = await worker_for(app, *replies, handoff_seconds=2 if end_by != "timeout" else 1.0)
+    # A long handoff for every case: the viewer's requests take as long as the machine makes them, and a handoff short
+    # enough to wait for can pass before phone mode is even switched on. The timeout case brings it forward below.
+    worker = await worker_for(app, *replies, handoff_seconds=600)
+    waits = []
+    real_timeout_at = asyncio.timeout_at
+
+    def recording_timeout_at(when):
+        wait = real_timeout_at(when)
+        waits.append(wait)
+        return wait
+
+    monkeypatch.setattr(asyncio, "timeout_at", recording_timeout_at)
     worker.sandbox = sandbox
     worker._needs_screen_restore = False
     app.desktop_worker.lanes[app.desktop_worker.default].sandbox = sandbox
@@ -741,6 +752,9 @@ async def test_phone_mode_restores_1280x1024_and_clears_clipboard_on_done_timeou
             )
             assert done.status_code == 200
             assert done.json()["ok"] is True
+        elif end_by == "timeout":
+            [wait] = [wait for wait in waits if wait.when() == worker.handoff_deadline]
+            wait.reschedule(asyncio.get_running_loop().time())  # the handoff's own deadline, reached with phone mode on
         elif end_by == "crash":
             # Simulate an unexpected exception inside _wait_for_owner while phone mode is active.
             async def boom(*args, **kwargs):

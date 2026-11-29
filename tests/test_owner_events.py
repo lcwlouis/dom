@@ -131,10 +131,10 @@ async def test_chats_command_records_what_was_listed(app):
     assert await texts(app) == ["Fran ran /chats: 2 groups (The Group, Book Club), DM with Sam, your DM"]
 
 
-async def test_status_command_records_each_chats_state(app):
+async def test_status_command_records_no_summary(app):
+    # PAC §9.2: /status no longer copies its summary (which now holds what other chats know) into the event log.
     await say(app, OWNER, OWNER, "/status", 10)
-    (text,) = await texts(app)
-    assert text.startswith("Fran ran /status: ") and "Book Club " in text and "your DM " in text
+    assert await texts(app) == ["Fran ran /status"]
 
 
 async def test_pending_command_records_the_waiting_chats(app):

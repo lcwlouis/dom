@@ -345,6 +345,26 @@ export type MemoryIndex = MemoryWaiting & {
   max_soul_request: number;
   max_soul_turns: number;
   max_soul_chat: number;
+  doctor: MemoryHealth;
+};
+/** GET /api/memory/doctor (dom/memory_doctor.py, `MemoryDoctor.summary`): the Memory health line. `enabled` follows
+ * "Let Dom edit his own memory"; `jev` is false when no decisions model is set up, so only the simple checks run.
+ * `status` is how the last run ended: done, no-jev, partial (its decisions spent), held (the spend rules) or
+ * unanswered (Jev down); the rest waits for the next run. `failed_at` and `failure` (a short reason) are set while the
+ * latest run failed; it is tried again later. `full` lists the notes past 90% of their cap. */
+export type MemoryHealth = {
+  enabled: boolean;
+  running: boolean;
+  jev: boolean;
+  last_run: string | null;
+  failed_at: string | null;
+  failure: string | null;
+  status: "done" | "no-jev" | "partial" | "held" | "unanswered" | null;
+  counts: { notes?: number; lines?: number; checked?: number; filed?: number; questions?: number; decisions?: number };
+  fixes: number;
+  fix_notes: number;
+  questions: number;
+  full: { file: string; used: number; limit: number }[];
 };
 /** GET /api/search (dom/web/api_search.py): hits by kind; `full` is false for another chat's one-line preview. */
 export type SearchData = {
@@ -541,6 +561,12 @@ export type WaitingCard =
       macs?: string[];
       reason?: string;
       leak_score?: number | null;
+      /** Activity sharing's cards (activity_draft, activity_level): the entry, its family and rev, the chat. */
+      family?: string;
+      entry_id?: number;
+      rev?: number;
+      new_family?: boolean;
+      chat_id?: number;
     });
 export type DesktopAction =
   | "visit_site"
@@ -817,6 +843,8 @@ export type ChatContext = {
   prefix: { chars: number; hash: string; matches_last_turn: boolean; parts: { name: string; chars: number }[] };
   notes: { captured_at: string | null; files: { name: string; chars: number }[] };
   cache: { turns: number; system_moves: number; tools_moves: number; moved_turns: number; cached_percent: number | null; series: CachePoint[] };
+  /** A turned-on chat's <active_context> block for its next turn (PAC §12), in the per-turn tail, never the prefix. */
+  active_context?: { text: string; chars: number } | null;
 };
 export type ContextData = {
   budget: { budget_tokens: number; keep_tokens: number; max_messages: number };
@@ -841,7 +869,7 @@ export type SpendView = {
   month_ends: string;
   cap_owner_dm: boolean;
   areas: (Money & { area: SpendArea; label: string; help: string })[];
-  daily: { date: string; spent: number; areas: Record<SpendArea, number> }[];
+  daily: { date: string; spent: number; estimated: boolean; areas: Record<SpendArea, number> }[];
   help: Record<"daily_spend_cap_usd" | "monthly_spend_cap_usd" | "cap_owner_dm" | "area_caps", string>;
   one_off_room: number | null;
 };
@@ -1090,4 +1118,131 @@ export type TracePart = {
   redactions: number;
   media_stripped: number;
   truncated: boolean;
+};
+
+/** GET /api/memory/activities and every write under it (dom/web/api_activities.py): the whole page model. */
+export type PacLevel = "general" | "nothing" | "specific";
+export type PacCell = { level: PacLevel | null; origin: string | null; event_id: number | null };
+export type PacMode = "off" | "shadow" | "on";
+export type PacEntry = {
+  id: number;
+  predicate: string;
+  rev: number;
+  origin: string;
+  sentence: string;
+  uses: number;
+  last_used: string | null;
+  rarely_used: boolean;
+  slot: "part" | "until" | null;
+};
+export type PacFamily = {
+  family: string;
+  general: { id: number; predicate: string; rev: number; slot: "part" | "until" | null; sentence: string };
+  lifetime_minutes: number;
+  entries: PacEntry[];
+  count: number;
+  max: number;
+};
+export type PacHears = { position: "activity" | "availability"; text: string; pending: boolean; visible_at?: string | null; event_id?: number | null };
+export type PacChat = {
+  chat_id: number;
+  title: string;
+  class: "groups" | "friends";
+  on: boolean;
+  on_at: string | null;
+  own_levels: number;
+  members: number | null;
+  hears: PacHears[];
+};
+export type PacSettings = {
+  revision: string;
+  mode: PacMode;
+  covers: boolean;
+  hold_seconds: number;
+  notify: "silent" | "sound";
+  jev_model: string;
+  leak_guard_on: boolean;
+};
+export type ActivitiesData = {
+  state: {
+    paused: boolean;
+    degraded: boolean;
+    degraded_reason: string | null;
+    canary: { at: string; missed: string[]; reached: number; reason: string } | null;
+    dropped: { at: string; events: number[] } | null;
+  };
+  now: {
+    pick: {
+      entry_id: number | null;
+      cover: string | null;
+      until: string | null;
+      sentence: string;
+      family: string | null;
+      event_id: number | null;
+      source_msg: number | null;
+      source_at: string;
+    } | null;
+    typed: { position: "availability"; sentence: string; until: string | null; event_id: number | null }[];
+    directives: { kind: "media" | "pace" | "tone"; value: string; target: string; until: string | null; sentence: string | null; skipped: string[]; event_id: number | null }[];
+  };
+  waiting: {
+    drafts: { proposal_id: number; entry_id: number; rev: number; predicate: string; family: string; new_family: boolean; created: string }[];
+    cards: { proposal_id: number; entry_id: number; chat_id: number; title: string; predicate: string | null; now_hears: string | null }[];
+  };
+  chats: PacChat[];
+  families: PacFamily[];
+  levels: {
+    columns: { key: string; title: string }[];
+    rows: { family: string; general: string; cells: Record<string, PacCell>; entries: { id: number; predicate: string; cells: Record<string, PacCell> }[] }[];
+  };
+  noticed: { entry_id: number; chat_id: number; days: string[]; proposal_id: number | null; snoozed_until: string | null; retired: boolean; predicate: string | null; title: string; snapshot: { rev: number | null; family_event: number | null; entry_event: number | null; on: boolean } }[];
+  covers: { code: string; sentence: string; last_used: string | null }[];
+  archive: { id: number; predicate: string; status: "rejected" | "expired" | "archived"; family: string; at: string; rev: number }[];
+  history: { id: number; at: string; words: string; action: string }[];
+  health: { counts: Record<string, number>; caps: Record<string, number>; shadow: Record<string, number> };
+  limits: { families: number; specifics: number };
+  has_history: boolean;
+  settings: PacSettings;
+  summary: string[];
+};
+
+/** GET /api/memory/carried (dom/active_context/history.py as_json): one page of statuses, newest first. */
+export type CarriedHeard = {
+  id: number;
+  chat_id: number;
+  title: string;
+  rendering: "specific" | "general" | "cover" | "typed";
+  sentence: string;
+  from: string;
+  until: string | null;
+  ended: string | null;
+  ended_words: string;
+  withdrawn_how: string | null;
+  withdrawn_via: string | null;
+  event_id: number | null;
+  replies: { searchable?: number; hidden?: number };
+  gated: boolean;
+};
+export type CarriedStatus = {
+  id: number;
+  position: "activity" | "availability";
+  specific: string | null;
+  general: string | null;
+  cover: string | null;
+  state: { state: string; t: string | null } | null;
+  source_msg: number | null;
+  started: string;
+  ended_at: string | null;
+  ended: "expired" | "replaced" | "done" | "stopped" | "withdrawn" | null;
+  ended_words: string;
+  live: boolean;
+  heard: CarriedHeard[];
+  started_local: string;
+};
+export type CarriedData = {
+  statuses: CarriedStatus[];
+  chats: { chat_id: number; title: string }[];
+  next: number | null;
+  mode: PacMode;
+  tz: string;
 };

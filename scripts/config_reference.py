@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator, Set
 
 from pydantic import BaseModel
 
-from dom.config import AcpAgent, AssistantConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
+from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
@@ -61,7 +61,7 @@ def render() -> str:
         "Regenerate this file from the checkout after changing an option.",
         "```sh\nuv run python scripts/config_reference.py > docs/configuration.md\n```",
         "## Top-level keys",
-        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "stt", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update"})),
+        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "stt", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"})),
         "## Models",
         table((f"models.{key}", default, meaning) for key, (default, meaning) in MODEL_ROLES.items()),
         "Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud providers. "
@@ -259,6 +259,11 @@ def render() -> str:
         "See the [T3 Code bridge guide](t3-bridge.md) for service setup and CLI compatibility.",
         "## Update",
         table(fields(UpdateConfig, "update.")),
+        "## Activity sharing",
+        "What chats you've turned on may know about what you're doing: one short sentence you approved, never your "
+        "words (see [Activity sharing](activity-sharing.md)). System → Settings → What other chats may know edits these; "
+        "`on` needs the leak guard.",
+        table(fields(ActiveContextConfig, "active_context.")),
         "See [Deploy on a Raspberry Pi](deploy-pi.md) for how `/update` and `dom deploy` switch releases.",
         "See the [setup guide](setup.md) for examples and [Privacy](privacy.md) for how Dom uses the configured services.",
     ]

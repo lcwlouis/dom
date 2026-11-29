@@ -324,6 +324,33 @@ async def ask(label: str, argv: list[str], env: dict[str, str], prompt: str, *, 
             await process.stop()
 
 
+OWNER_ONLY_TOOLS = frozenset({"carried_history"})
+WITHHELD_RESULT = "[owner-only result withheld]"
+
+
+def withhold_owner_only(tools: list[dict], messages: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Drop owner-only tools from what an agent is offered, and replace their earlier results with a placeholder."""
+    def name(tool: dict) -> str | None:
+        return tool.get("function", tool).get("name") if isinstance(tool, dict) else None
+
+    kept = [tool for tool in tools if name(tool) not in OWNER_ONLY_TOOLS]
+    if isinstance(tools, WithheldTools):
+        kept = WithheldTools(kept)
+    withheld_ids = {
+        call.get("id") for message in messages if message.get("role") == "assistant"
+        for call in message.get("tool_calls") or [] if isinstance(call, dict)
+        and isinstance(call.get("function"), dict) and call["function"].get("name") in OWNER_ONLY_TOOLS
+    }
+    out = []
+    for message in messages:
+        if message.get("role") == "tool" and (
+            message.get("tool_call_id") in withheld_ids or message.get("name") in OWNER_ONLY_TOOLS
+        ):
+            message = {**message, "content": WITHHELD_RESULT}
+        out.append(message)
+    return kept, out
+
+
 def render_prompt(messages: list[dict], tools: list[dict]) -> str:
     """The conversation as one text prompt, with Dom's tools described in it when there are any."""
     parts = [PLAIN_TEXT_NOTICE]
@@ -434,6 +461,9 @@ class AcpClient:
             messages, _ = await modalities.prepare(messages, frozenset())
         agent: AcpAgent = getattr(self.config.acp, self.name)
         argv, env, session_cwd = launch(self.config, self.name)
+        # The Carried history is the owner's alone (PAC I11): no agent is offered its tool, a call naming it stays
+        # text, and an earlier result in the conversation is withheld before the prompt is rendered.
+        tools, messages = withhold_owner_only(tools, messages)
         prompt = render_prompt(messages, tools)
         started = monotonic()
         try:

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import Sidebar from "$lib/components/shell/Sidebar.svelte";
   import TopBar from "$lib/components/shell/TopBar.svelte";
   import Toaster from "$lib/components/Toaster.svelte";
@@ -16,6 +17,8 @@
   import Files from "./routes/Files.svelte";
   import Home from "./routes/Home.svelte";
   import Memory from "./routes/Memory.svelte";
+  import Activities from "./routes/Activities.svelte";
+  import Carried from "./routes/Carried.svelte";
   import World from "./routes/World.svelte";
   import OwnWork from "./routes/OwnWork.svelte";
   import Reminders from "./routes/Reminders.svelte";
@@ -52,6 +55,8 @@
     void route.path;
     shell.refresh();
   });
+  // Whether Memory → Carried history is in the navigation: asked once, then kept fresh by its own pages.
+  onMount(() => void shell.refreshCarried());
   $effect(() => {
     const timer = setInterval(() => document.visibilityState === "visible" && shell.refresh(), 60_000);
     return () => clearInterval(timer);
@@ -112,6 +117,10 @@
           <Talk />
         {:else if where.destination.id === "chats"}
           <Chats destination={where.destination} />
+        {:else if where.tab?.id === "activities"}
+          <Activities destination={where.destination} tab={where.tab} />
+        {:else if where.tab?.id === "carried"}
+          <Carried destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "world"}
           <World destination={where.destination} tab={where.tab} />
         {:else if where.destination.id === "memory"}

@@ -9,6 +9,7 @@
   import ImageIcon from "@lucide/svelte/icons/image";
   import MessageCircle from "@lucide/svelte/icons/message-circle";
   import Monitor from "@lucide/svelte/icons/monitor";
+  import Radio from "@lucide/svelte/icons/radio";
   import ShieldCheck from "@lucide/svelte/icons/shield-check";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Pencil from "@lucide/svelte/icons/pencil";
@@ -36,6 +37,7 @@
   import PageTabs from "$lib/components/PageTabs.svelte";
   import SectionHeading from "$lib/components/kit/SectionHeading.svelte";
   import SectionTabs from "$lib/components/kit/SectionTabs.svelte";
+  import ActivitySettings from "$lib/components/settings/ActivitySettings.svelte";
   import AssistantCard from "$lib/components/settings/AssistantCard.svelte";
   import DesktopSteps from "$lib/components/settings/DesktopSteps.svelte";
   import EnvKeys from "$lib/components/settings/EnvKeys.svelte";
@@ -82,7 +84,11 @@
   let revision = $state("");
   let failed = $state("");
   // Google sends the owner back here with ?google=connected or ?google=failed: open the tab that shows it.
-  let section = $state(new URLSearchParams(location.search).has("google") ? "services" : "models");
+  // ?section= opens one section (the Memory page links to What Dom may do); ?google, from Google's sign-in, Services.
+  const PAGE_SECTIONS = ["models", "providers", "permissions", "services"];
+  const opened = new URLSearchParams(location.search);
+  const asked = opened.get("section") ?? "";
+  let section = $state(opened.has("google") ? "services" : PAGE_SECTIONS.includes(asked) ? asked : "models");
   // One edit at a time across both tabs: each save takes the revision the last one returned.
   type Editing = { role: SettingsRole; adding?: boolean } | { provider: ProviderSetup | null } | { studio: StudioChain; index: number | null } | { stt: true };
   let editing = $state<Editing | null>(null);
@@ -308,7 +314,7 @@
   }
 
   // "What Dom may do": the switches in sections, each with the panels that belong to it, narrowed by the search box.
-  type SectionId = "messaging" | "assistant" | "media" | "desktop" | "memory" | "files" | "safety";
+  type SectionId = "messaging" | "assistant" | "media" | "desktop" | "memory" | "files" | "sharing" | "safety";
   // `panels` counts the cards a section shows besides its switches, for the heading's count.
   const SECTIONS: { id: SectionId; label: string; summary: string; icon: Component; ids: string[]; words: string; panels: number }[] = [
     {
@@ -336,6 +342,11 @@
     {
       id: "files", label: "Files", icon: FolderOpen, panels: 0, ids: ["workspace_share"],
       summary: "Who may read the shared workspace folder.", words: "workspace shared folder documents groups friends read",
+    },
+    {
+      id: "sharing", label: "What other chats may know", icon: Radio, panels: 1, ids: [],
+      summary: "What chats you turn on may hear about what you're up to.",
+      words: "activity activities sharing status mode shadow covers cover story hold undo note sound silent jev model chats other know",
     },
     {
       id: "safety", label: "Safety", icon: ShieldCheck, panels: 1, ids: ["leak_check"],
@@ -955,6 +966,9 @@
               {/if}
               {#if group.id === "assistant" && group.extras}
                 <AssistantCard bind:revision enabled={permissions.find((item) => item.id === "assistant")?.enabled ?? false} />
+              {/if}
+              {#if group.id === "sharing" && group.extras}
+                <ActivitySettings bind:revision />
               {/if}
               {#if group.id === "desktop" && group.extras && desktopSteps}
                 <DesktopSteps bind:revision budget={desktopSteps} onsaved={(result) => (desktopSteps = result.desktop_steps)} />

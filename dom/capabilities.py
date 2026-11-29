@@ -211,6 +211,9 @@ async def sheet(app: App, scope: Scope, tools: list[Tool]) -> str:
     ]
     if scope == "owner_dm":
         lines.append(f"T3 bridge: {'off' if app.t3 is None else 'on'}")
+        # Only while sharing is on with a chat turned on: it flips rarely, so the cached prefix stays stable (PAC §6.3).
+        if (active := getattr(app, "active_context", None)) is not None and (line := active.capability_line()):
+            lines.append(line)
     lines.append("cannot see read receipts, see deleted messages, or read chats he isn't in")
     return "<capabilities>\n" + "\n".join(lines) + "\n</capabilities>"
 

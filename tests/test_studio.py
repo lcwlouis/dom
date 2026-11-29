@@ -52,13 +52,13 @@ async def studio_server():
     runner = web.AppRunner(server)
     await runner.setup()
     with socket.socket() as listener:
-        listener.bind(("localhost", 0))
+        listener.bind(("127.0.0.1", 0))  # and reach it by that address: "localhost" tries ::1 first, where another process may listen
         site = web.SockSite(runner, listener)
         await site.start()
         port = listener.getsockname()[1]
         async with httpx.AsyncClient(trust_env=False) as http:
             yield StudioConfig(enabled=True, voice=True, video_notes=True, images=True, special=True,
-                               base_url=f"http://localhost:{port}"), http, seen, failures
+                               base_url=f"http://127.0.0.1:{port}"), http, seen, failures
         await runner.cleanup()
 
 
