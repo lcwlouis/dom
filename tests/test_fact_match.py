@@ -124,6 +124,10 @@ ROUND4 = [
     # Gate round 5: "rarely" after the verb still denies it.
     ("Drinks alcohol", "Drinks alcohol rarely"),
     ("Eats meat", "Eats meat very rarely"),
+    # Gate round 6 (Fable): a bare verb after "and" keeps the clause's change, negation or wish.
+    ("Works at Google", "Used to live in Berlin and work at Google"),
+    ("Works at Google", "Doesn't live in Berlin and work at Google"),
+    ("Works at Google", "Wants to live in Berlin and work at Google"),
 ]
 # And the rules behind them, each the other way round or in another form.
 RULES = [
@@ -200,3 +204,14 @@ def test_a_goal_notes_line_carries_the_wish_it_files():
     as_goal = join([tokens(line), tokens(line, wish=True)])
     assert carries("Wants to learn Spanish", as_goal) and carries("Learning Spanish", as_goal)
     assert not carries("Wants to learn Spanish", line)  # outside a goal note, a plain line is no wish
+
+
+@pytest.mark.parametrize("fact", [
+    "Lives in New Jersey, works in New York", "Lives in Berlin and works at Google", "Loves dogs and hates cats",
+    "Likes tea, dislikes coffee", "Has a dog and owns a car", "Uses a Mac and prefers dark mode",
+    "Likes tea but hates coffee", "Works at Google. Lives in Berlin.", "Likes tea (prefers green)",
+    "Used to live in Berlin and work at Google", "Wants to live in Japan", "Retired",
+])
+def test_every_fact_carries_its_own_words(fact):
+    """Gate round 6: whatever its clauses, a fact is carried by itself, so a verbatim line can always place it."""
+    assert carries(fact, fact), (coverage(fact, fact), tokens(fact))

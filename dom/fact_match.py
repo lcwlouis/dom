@@ -132,8 +132,11 @@ _PREDICATES = {
 }
 # Words that open a clause of their own after a comma or "and": "Lives in Singapore, moved there in 2020" holds two
 # facts, and the past of the second doesn't mark the first.
-_VERB_STARTS = (frozenset(_PREDICATES) | _PAST | _NEGATIONS | _CHANGES | _WISHES
-                | frozenset({"is", "are", "has", "have", "used", "no", "would", "went", "got", "became"}))
+# A bare verb ("…and work at Google") continues the clause before it, so "Used to live in Berlin and work at Google"
+# keeps its change on both; only an inflected one opens a new clause.
+_VERB_STARTS = (frozenset(surface for surface, canonical in _PREDICATES.items() if surface not in (canonical, "have"))
+                | _PAST | _NEGATIONS | _CHANGES | _WISHES
+                | frozenset({"is", "are", "has", "used", "no", "would", "went", "got", "became"}))
 _PREFERENCES = frozenset({"like", "love", "enjoy", "prefer", "adore"})  # after one, "over" is a contrast
 _NEGATIVE = frozenset({"hate", "dislike", "detest", "loathe", "allergic"})
 _RELATIONS = (

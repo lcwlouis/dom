@@ -198,11 +198,17 @@ a **content check** in code (`dom/fact_match.py`), must agree.
 - **people and names**: person words (mother or mum, father or dad, sister, wife, friend, colleague…) and capitalised
   names. A name never matches by prefix ("Julia" is not "Julian", "Austria" not "Australia"). A name counts as a
   person when it is possessive ("Bob's"), the subject of the line ("Sam is…"), or follows a person word or "with";
-- **clause flags**: a negation (not, never, doesn't, no…) marks the rest of its clause; a change marker (used to,
-  stopped, quit, gave up, ex-, former, until, no longer, anymore, retired) marks its whole clause; a contrast ("tea
-  over coffee" after a preference, "than", "rather", "instead") marks the rest of it. A clause ends at `.` `;` `!` `?`
-  or "but", "although", "though", "whereas", "however" (not at a comma, so "doesn't eat pork, chicken or beef" negates
-  all three).
+- **clause flags**: a negation (not, never, doesn't, no…) marks the rest of its clause, and a frequency word (rarely,
+  hardly, barely, seldom) the whole of it; a change (used to, stopped, quit, gave up, ex-, former, until, no longer,
+  anymore, retired, left, sold, cancelled, avoids, skips, switched…) or a simple past (lived, was, had, played…; not
+  after "has"/"have", nor "was born") marks its whole clause; a wish ("wants to", "hopes to", "would love to") has a
+  flag of its own; a contrast ("tea over coffee" after a preference, "than", "rather", "instead") marks the rest of it.
+  A clause ends at `.` `;` `!` `?` `(` `)`, at "but", "although", "though", "whereas", "however", and at a comma or
+  "and" followed by an inflected verb ("Lives in Singapore, moved there in 2020" is two clauses; "Used to live in
+  Berlin and work at Google" is one). A comma before a list keeps the clause ("doesn't eat pork, chicken or beef"
+  negates all three). Each of the fact's clauses is matched to a clause of the line, so "Works at Google and has a
+  dog" carries itself, and a negative predicate in another clause of the line ("Loves dogs and hates cats") doesn't
+  touch the first. A goal note's line also reads as "wants to <line>" ("Learn Spanish", "Live in Japan").
 
 A line carries a fact when it holds at least 70% of the fact's content words and fixed tokens, each with the same
 flags, and nothing in it contradicts the fact: every date, time, number, name and person of the fact is there, the

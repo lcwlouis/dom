@@ -1105,6 +1105,17 @@ async def test_a_wish_already_in_a_goal_note_is_known(make_app):
     assert await app.memory_import.staged() == []
 
 
+async def test_a_goal_line_that_opens_with_a_verb_carries_its_wish(make_app):
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Wants to live in Japan")
+    app.script.contents = [json.dumps({"entities": [
+        {"kind": "goals", "slug": "japan", "lines": [{"text": "Live in Japan", "facts": [1]}]},
+    ]})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+
+
 async def test_a_two_clause_fact_is_placed_by_its_own_words(make_app):
     app = make_app()
     await downtime(app)
