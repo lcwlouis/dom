@@ -343,7 +343,7 @@ async def test_import_preview_files_nothing_and_the_import_reports_what_it_filed
         # One waiting for room in a full note is named; one that failed too often waits for Try again, which frees both.
         await app.memory_import.stage("Walks on Sundays", "import:other")
         items = await app.memory_import.staged()
-        items[0].update(held="private/NOTES.md", held_version=version(""))
+        items[0].update(held="private/NOTES.md", held_version=version(""), replanned="yes")  # re-planned, still full
         items[1].update(attempts=3)
         await app.store.kv_set("import:staged", json.dumps(items))
         index = (await client.get("/api/memory")).json()
