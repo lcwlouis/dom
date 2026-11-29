@@ -189,7 +189,8 @@ def _page(conn: sqlite3.Connection, ac, now: datetime) -> dict:
                 hears.append({"position": pos, "text": render.short(line, now, tz), "pending": False})
             if pending and (db.parse(pending.get("visible_at")) is None or db.parse(pending["visible_at"]) > now):
                 hears.append({"position": pos, "text": render.short(pending["value"], now, tz), "pending": True,
-                              "visible_at": pending.get("visible_at")})
+                              "visible_at": pending.get("visible_at"),
+                              "event_id": (pending.get("events") or [None])[-1]})
         chats.append({
             "chat_id": cid, "title": row["title"] or str(cid), "class": db.chat_class(cid), "on": bool(row["pac_on"]),
             "on_at": row["pac_on_at"], "own_levels": own, "members": row["pac_members"], "hears": hears,

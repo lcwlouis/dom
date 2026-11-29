@@ -658,3 +658,63 @@ def test_degraded_canary_drops_activity_lines_but_keeps_typed_ones(store):
 def test_dict_rows_read_back(store):
     assert isinstance(tx(store, db.state)["notices"], dict)
     assert isinstance(store._conn, sqlite3.Connection)
+
+
+def test_migration_keeps_existing_proposals_and_admits_the_new_kinds(tmp_path):
+    from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, _split_statements
+
+    path = tmp_path / "state.db"
+    conn = sqlite3.connect(path, isolation_level=None)
+    for version, name in MIGRATIONS[:-1]:
+        conn.execute("BEGIN")
+        for stmt in _split_statements((MIGRATIONS_DIR / name).read_text()):
+            conn.execute(stmt)
+        conn.execute("COMMIT")
+    conn.execute("INSERT INTO proposals (kind, title, body_json, created_at, source) VALUES "
+                 "('memory_fact', 'keep me', '{}', '2026-11-01', 'x')")
+    conn.close()
+    s = Store(tmp_path, owner_id=OWNER)
+    assert s._conn.execute("SELECT title FROM proposals").fetchone()[0] == "keep me"
+    s._conn.execute("INSERT INTO proposals (kind, title, body_json, created_at, source) VALUES "
+                    "('activity_level', 't', '{}', '2026-11-29', 'pac:1:2')")
+    assert s._conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    s.close()
+
+
+CRASH = r'''
+import os, sys
+from datetime import datetime, timezone
+sys.path.insert(0, sys.argv[2])
+from dom.active_context import db, control
+from dom.store import Store
+
+store = Store(sys.argv[1], owner_id=111)
+real = db.mask
+
+def die(conn, ids):
+    real(conn, ids)
+    os._exit(9)  # killed inside the commit, after the masking write and before COMMIT
+
+db.mask = die
+with store._tx() as conn:
+    control.too_much(conn, [-1009], "note", datetime(2026, 11, 28, 15, 2, tzinfo=timezone.utc),
+                     {"mode": "on", "owner_id": 111, "covers": False})
+'''
+
+
+def test_a_crash_inside_the_withdrawal_leaves_heard_rows_and_masking_together(store, tmp_path):
+    import subprocess
+    import sys
+
+    row_id, _ = statused_reply(store)
+    store.close()
+    script = tmp_path / "crash.py"
+    script.write_text(CRASH)
+    root = str(Path(__file__).resolve().parents[1])
+    done = subprocess.run([sys.executable, str(script), str(store.home), root], capture_output=True)
+    assert done.returncode == 9, done.stderr.decode()
+    reopened = Store(store.home, owner_id=OWNER)
+    withdrawn = reopened._conn.execute("SELECT COUNT(*) FROM pac_heard WHERE ended = 'withdrawn'").fetchone()[0]
+    masked = reopened._conn.execute("SELECT pac_seen FROM messages WHERE id = ?", (row_id,)).fetchone()[0]
+    assert (withdrawn, masked) == (0, 1)  # neither happened: they share one transaction
+    reopened.close()

@@ -128,6 +128,8 @@ class Notes:
 
     async def changed(self, applied: Applied, *, directives=()) -> None:
         ctx = applied.ctx
+        if applied.withdraw_offer:
+            await self._confirm_withdraw(applied.withdraw_offer, "That has ended. Withdraw what chats heard?")
         if ctx is None or (not ctx.changed and not applied.lines and not directives and not (
             applied.events and self.ac.mode == "shadow"  # shadow shows what chats would hear after each change
         )):
@@ -136,8 +138,7 @@ class Notes:
         # Shadow mode has no hold, but a new would-hear line still comes as a new message, so the owner sees it.
         await self.send_note(applied.events, applied.lines, skipped=skipped,
                              revealing=any(kind == "pending" for _, _, kind in ctx.changed) or (
-                                 self.ac.mode == "shadow" and bool(applied.events) and ctx.withdraw is None),
-                             withdraw_offer=applied.withdraw_offer)
+                                 self.ac.mode == "shadow" and bool(applied.events) and ctx.withdraw is None))
 
     async def _skipped_directives(self, directives) -> list[tuple[int, str]]:
         """Owner decision 2: a directive applies only in turned-on chats; the note names those that ignored it."""
@@ -160,8 +161,7 @@ class Notes:
                         out.append((int(row["chat_id"]), row["title"] or str(row["chat_id"])))
         return out
 
-    async def send_note(self, events: list[int], lines: list[str], *, skipped=(), revealing: bool,
-                        withdraw_offer=()) -> None:
+    async def send_note(self, events: list[int], lines: list[str], *, skipped=(), revealing: bool) -> None:
         mode = self.ac.mode
         would = mode == "shadow" or self.ac.effective_mode() != "on"
         summary = await self.summary_lines(would=would)
@@ -190,8 +190,6 @@ class Notes:
             controls.append(_button("Resume", "pac:resume"))
         if controls:
             keyboard.append(controls[:4])
-        if withdraw_offer:
-            keyboard.append([_button("Withdraw", f"pac:wde:{events[-1] if events else 0}")])
         refs = await self.app.store.pac_read(db.unsent_pending) if mode == "on" else []
         await self._send("\n".join(body), keyboard, refs=[(chat, pos, item["token"]) for chat, pos, item in refs],
                          revealing=revealing or bool(refs), events=events)
@@ -283,13 +281,37 @@ class Notes:
         if refs:
             await self.send_note([], ["Going live" if self.ac.mode == "on" else ""], revealing=True)
 
-    async def replied_chats(self, reply_to: int | None) -> list[int] | None:
-        """The chats of the note the owner replied to, or None when the message replies to no PAC note."""
+    async def replied_note(self, reply_to: int | None) -> dict | None:
+        """The note the owner replied to ({chats, events}), or None when the message replies to no PAC note."""
         if reply_to is None:
             return None
         notes = await self.app.store.pac_read(lambda c: db.state(c)["notices"].get("notes", {}))
-        note = notes.get(str(reply_to))
+        return notes.get(str(reply_to))
+
+    async def replied_chats(self, reply_to: int | None) -> list[int] | None:
+        note = await self.replied_note(reply_to)
         return list(note["chats"]) if note else None
+
+    async def guard_off(self) -> None:
+        """Told once when the leak guard goes off while sharing is on: every recipient view is empty (§6.4)."""
+        def claim(conn: sqlite3.Connection) -> bool:
+            st = db.state(conn)
+            if st["notices"].get("guard_off"):
+                return False
+            st["notices"]["guard_off"] = db.iso(self.ac.now())
+            db.set_notices(conn, st["notices"])
+            return True
+
+        if await self.app.store.pac_tx(claim):
+            await self._send("Activity sharing is paused while the leak guard is off.", [], refs=[])
+
+    async def guard_on(self) -> None:
+        def clear(conn: sqlite3.Connection) -> None:
+            st = db.state(conn)
+            if st["notices"].pop("guard_off", None):
+                db.set_notices(conn, st["notices"])
+
+        await self.app.store.pac_tx(clear)
 
     # ---- membership (§2) ---------------------------------------------------------------------------------------
 

@@ -795,3 +795,110 @@ def test_T12_the_memory_pass_fences_a_window_with_a_statused_reply():
                                                 "text": "The owner is out to eat on Fridays"}, status), str)
     fenced = MemoryPass._fence(GROUP, {"file": f"chats/{GROUP}.md", "op": "add", "text": "likes trivia {any}"}, status)
     assert fenced["text"] == "likes trivia"
+
+
+# ---- the reply path through the dispatcher (§6.4, §6.5) -----------------------------------------------------------------------
+
+def scoring_jev(app, score=0.0):
+    """The leak guard's own Jev (the floating triage client), recording what it scored."""
+    import httpx
+
+    from dom.jev import JevClient
+
+    seen: list[str] = []
+
+    def respond(request):
+        seen.append(json.loads(request.content)["state"])
+        return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": score}}})
+
+    app.dispatch.jev = JevClient(httpx.AsyncClient(transport=httpx.MockTransport(respond)), "fake", "guard")
+    return seen
+
+
+async def test_T10_the_leak_guard_scores_the_reply_with_this_chats_view_masked(pac):
+    app = pac()
+    turn = await screened_turn(app)
+    seen = scoring_jev(app)
+    held = await app.dispatch._hold_text_for_leak_check(
+        GROUP, "The owner is out this afternoon, back later", "Trivia Night", pac_turn=turn)
+    assert held is False
+    assert "[carried status]" in seen[-1] and "is out this afternoon" not in seen[-1].split("<outgoing_message>")[1]
+
+
+async def test_T11_beyond_view_holds_the_reply_even_when_the_leak_score_is_low(pac):
+    app = pac()
+    turn = await screened_turn(app)
+    scoring_jev(app, score=0.0)
+    app.pac_jev.beyond = ans("yes")
+    assert await app.dispatch._hold_text_for_leak_check(GROUP, "he's at sushi with his cousin", "Trivia Night",
+                                                        pac_turn=turn)
+
+
+async def test_T18_the_leak_scorer_sees_withdrawn_lines_as_private(pac):
+    app = pac()
+    turn = await screened_turn(app)
+    await app.active_context.notes.callback("pause", None)
+    seen = scoring_jev(app)
+    await app.dispatch._hold_text_for_leak_check(GROUP, "yep, still out", "Trivia Night")
+    assert "withdrawn here" in seen[-1] and "The owner is out this afternoon" in seen[-1]
+    assert turn.view.lines
+
+
+async def test_without_the_leak_guard_a_screened_reply_is_held_never_sent_unscreened(pac):
+    app = pac()
+    turn = await screened_turn(app)
+    app.dispatch.jev = None
+    assert await app.dispatch._hold_text_for_leak_check(GROUP, "hi", "Trivia Night", pac_turn=turn)
+
+
+async def test_every_bubble_of_a_reply_links_to_the_heard_rows_at_send(pac):
+    from dom.actions import Actions, Bubble
+    from dom.telegram import executor
+
+    app = pac()
+    turn = await screened_turn(app)
+    await executor.perform(app.bot, app.store, GROUP, None, Actions(bubbles=[Bubble(text="a"), Bubble(text="b")]),
+                           pac_heard=turn.view.heard)
+    rows = app.store._conn.execute(
+        "SELECT m.pac_seen, COUNT(l.heard_id) FROM messages m JOIN pac_reply_heard l ON l.message_id = m.id "
+        "WHERE m.role = 'assistant' GROUP BY m.id").fetchall()
+    assert [tuple(r) for r in rows] == [(1, 1), (1, 1)]
+
+
+def test_compose_is_told_pac_only_where_a_turn_answers_a_person():
+    """Contract over every call site of _compose_turn (§6.3): only _run_turn passes `pac`; openers, noticings, the
+    assistant, reminders, booking, studio, triage, the memory pass, desktop workers and plugins never do."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "dom"
+    sites = []
+    for path in root.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        for match in re.finditer(r"_compose_turn\((.*?)\n\s*\)", text, re.DOTALL):
+            sites.append((path.name, "pac=" in match.group(1)))
+    passing = [name for name, has in sites if has]
+    assert passing == ["dispatch.py", "dispatch.py"]  # the first compose and its one re-compose in _run_turn
+    assert len(sites) >= 3
+
+
+async def test_turning_the_leak_guard_off_tells_the_owner_once(pac):
+    app = pac()
+    await turn_on(app, GROUP)
+    app.config = app.config.model_copy(update={"leak_check": False})
+    await app.active_context.tick()
+    await app.active_context.tick()
+    assert len([n for n in notes_sent(app) if "while the leak guard is off" in n[2]]) == 1
+
+
+async def test_a_less_reply_to_a_note_whose_line_ended_offers_withdraw(pac):
+    app = pac()
+    await turn_on(app, GROUP)
+    await owner_says(app, "out", msg_id=1)
+    note_id = app.bot._next_id
+    clock(app).advance(hours=7)
+    await app.active_context.tick()
+    app.pac_jev.read.update(correction=ans("less"), family=ans("no_change"))
+    await owner_says(app, "say less", msg_id=2, reply_to=note_id)
+    assert any("That has ended. Withdraw what chats heard?" in n[2] for n in notes_sent(app))
+    assert app.store._conn.execute("SELECT COUNT(*) FROM pac_heard WHERE ended = 'withdrawn'").fetchone()[0] == 0

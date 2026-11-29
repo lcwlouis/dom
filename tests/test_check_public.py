@@ -147,6 +147,15 @@ def test_seven_digit_numbers_without_telegram_id_fields_are_allowed(repository):
     assert scan(repository).returncode == 0
 
 
+def test_a_build_date_in_a_model_slug_is_not_an_identifier(repository):
+    stamp = "2026" + "1014"
+    track(repository, "config.py", f'MODEL = "vendor/model-1.14-{stamp}"\n')
+    assert scan(repository).returncode == 0
+    track(repository, "other.md", f"chat {stamp} here\nmodel-v2-" + "5738" + "2604\n")
+    result = scan(repository)
+    assert "other.md:1: Telegram ID" in result.stdout and "other.md:2: Telegram ID" in result.stdout
+
+
 def test_the_bare_sticker_share_prefix_is_allowed(repository):
     prefix = "https://t" + ".me/addstickers/"
     track(repository, "page.html", f'<a href="{prefix}{{{{ name }}}}">\nLINK = "{prefix}"\n')

@@ -353,8 +353,10 @@ class ActiveContext:
         stage1 = picker.stage1(answers)
         plan = planning.ReadPlan(seq=row_id, source_ids=[text.id for text in pac_input.texts], epoch=job.epoch)
         planning.plan_typed(plan, answers, pac_input.times, pac_input.chats)
-        replied = await self.notes.replied_chats(job.payload.get("reply_to"))
-        planning.plan_corrections(plan, answers, replied_note_chats=replied, chats=pac_input.chats)
+        note = await self.notes.replied_note(job.payload.get("reply_to"))
+        planning.plan_corrections(plan, answers, replied_note_chats=list(note["chats"]) if note else None,
+                                  chats=pac_input.chats)
+        plan.replied_events = list(note.get("events") or []) if note else []
         draft_family: str | None = None
         draft = False
         if stage1.outcome == "clear":
@@ -611,6 +613,8 @@ class ActiveContext:
         if self.mode == "off":
             return
         now = self.now()
+        if self.mode == "on":
+            await (self.notes.guard_on() if self.leak_guard_on() else self.notes.guard_off())
 
         def promote(conn: sqlite3.Connection) -> None:
             db.purge(conn, now)

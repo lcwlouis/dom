@@ -26,6 +26,7 @@ PRIVATE_HOST = re.compile(
     r"(?<![\w.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
     r"(?:ts\.net|local|lan|internal|home\.arpa)(?![\w-]|\.[\w-])", re.IGNORECASE,
 )
+DATED_SLUG = re.compile(r"([a-z][a-z0-9.]*-[0-9][0-9.]*-)(20[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]))(?![\w-])")
 TELEGRAM_ID = re.compile(r"(?<!\w)(?:-100[0-9]{10}|-?[0-9]{8,12})(?!\w)")
 HANDLE = re.compile(r"(?<![\w@])@[A-Za-z0-9_]{5,32}(?!\w)")
 IPV4 = re.compile(r"(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:/[0-9]{1,2})?(?!\w)")
@@ -92,6 +93,8 @@ def categories(
             yield "email address"
     line = EMAIL.sub(lambda match: " " * len(match.group()), line)
     fixtures = path.parts[0] == "tests" or path == POLICY_PATH
+    # A build date inside a model slug ("jev-1.14-20261014") is a date, not an identifier.
+    line = DATED_SLUG.sub(lambda match: match[1] + " " * len(match[2]), line)
     identifiers = [match.group() for match in TELEGRAM_ID.finditer(line)]
     identifiers.extend(match[1] for match in CONTEXTUAL_ID.finditer(line))
     # These two JSON values are Linux syscall constants, not identifiers.

@@ -36,6 +36,7 @@ class ReadPlan:
     correction_class: str | None = None        # groups | friends
     correction_family: str | None = None
     exclude_entry: int | None = None           # "that's wrong": pick again without it
+    replied_events: list[int] = field(default_factory=list)  # the changes of the note the owner replied to
     deadline: datetime | None = None
     targets_off: list[str] = field(default_factory=list)  # directive targets naming chats that are off
 
@@ -228,6 +229,15 @@ def apply_read(
     source = plan.source_ids[-1] if plan.source_ids else None
 
     # Corrections act on the line each chat sees now, before anything else moves (§4.2).
+    if plan.correction in ("less", "wrong") and plan.replied_events:
+        # A reply in words to a note whose line has ended still changes the level for the future, and offers to
+        # withdraw what chats heard then (§6.7).
+        from dom.active_context.control import _ended_offer
+
+        for event_id in plan.replied_events:
+            ended, live = _ended_offer(conn, event_id, now)
+            if ended and not live:
+                applied.withdraw_offer.extend(ended)
     if plan.correction in ("less", "more"):
         chats = _chats_for(conn, plan, owner_id)
         for audience, members in _audiences(plan, chats):
