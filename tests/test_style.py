@@ -126,14 +126,19 @@ def test_a_real_question_may_get_a_long_answer():
 
 @pytest.mark.parametrize("ask", [
     "tell me everything", "explain how the booking works", "walk me through it", "Tell me more", "break it down for me",
-    "how does it work", "give me the rundown",
+    "how does it work", "give me the rundown", "can you explain why", "ok. describe the place", "pls elaborate",
+    "how does cpf top up work",
 ])
 def test_a_request_for_detail_may_get_a_long_answer_without_a_question_mark(ask):
     """S2: asking for detail is not only a question mark."""
     assert not too_long(["x" * 500], ask, ROOM)
 
 
-@pytest.mark.parametrize("said", ["ok", "go over there", "lol nice", "it was fine"])
+@pytest.mark.parametrize("said", [
+    "ok", "go over there", "lol nice", "it was fine", "tell me about it", "i can't explain it lol", "hard to describe",
+    "ate the whole thing", "i had to go through it", "go over the bridge", "no details on that yet",
+    "tell me all the time", "how does he work so much",
+])
 def test_a_short_message_that_asks_for_nothing_still_gets_put_back(said):
     assert too_long(["x" * 500], said, ROOM)
 

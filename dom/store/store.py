@@ -25,7 +25,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from dom.active_context import control
 from dom.deletion import hash_matches, stamp_matches
-from dom.style import BASELINE, Line, RoomStyle, measure_room
+from dom.style import BASELINE, TURN_GAP, Line, RoomStyle, measure_room
 from dom.models import (
     VISIBILITY_OWNER_PRIVATE,
     VISIBILITY_PUBLIC,
@@ -105,6 +105,7 @@ _CHAT_AUTH_STATUSES = {"approved", "pending_approval", "ignored", "left", "block
 _CHAT_AUTH_COLUMNS = "chat_id, authorization_status, title, invited_by_handle, approval_prompt_sent"
 # Visibility labels that mark owner-only rows ("admin_private" comes from V2 databases).
 _PRIVATE_SCOPES = (VISIBILITY_OWNER_PRIVATE, "admin_private")
+ANSWERED_MOST = 12  # the most unread messages one turn answers, for the style gates
 _PRIVATE_SCOPES_SQL = "(" + ", ".join(f"'{s}'" for s in _PRIVATE_SCOPES) + ")"
 
 
@@ -2209,20 +2210,37 @@ class Store:
         return (row["unread_count"], _row_to_message(row)) if row is not None else (0, None)
 
     async def unread_human_texts(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[str]:
-        """The text of every unread human message in one topic (None for General or a chat without topics) up to
-        `through_msg_id`, oldest first: what a turn answers. A chat other than the owner's DM never sees his private
-        scopes here."""
+        """What a turn answers, oldest first: the newest unread human message in one topic (None for General or a chat
+        without topics) up to `through_msg_id`, with the unread ones its sender sent just before it (no one else's in
+        between, none more than TURN_GAP apart, at most ANSWERED_MOST). A catch-up turn after Dom was away answers the
+        latest burst, never the whole backlog. A chat other than the owner's DM never sees his private scopes here."""
         return await self._run(self._unread_human_texts, str(chat_id), through_msg_id, thread_id)
 
     def _unread_human_texts(self, chat_id: str, through_msg_id: int, thread_id: int | None) -> list[str]:
         hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         t_sql, t_args = self._thread_filter(thread_id, True)
         rows = self._conn.execute(
-            f"SELECT m.text FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.role = 'user' "
-            f"AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} ORDER BY m.msg_id",
-            (chat_id, through_msg_id, *t_args),
+            f"SELECT m.text, m.sender_user_id, m.created_at FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
+            f"AND m.role = 'user' AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} "
+            f"ORDER BY m.msg_id DESC LIMIT ?",
+            (chat_id, through_msg_id, *t_args, ANSWERED_MOST),
         ).fetchall()
-        return [row[0] for row in rows if row[0]]
+        run: list[str] = []
+        sender, later = None, None
+        for text, who, at in rows:
+            try:
+                when = datetime.fromisoformat(at)
+            except (TypeError, ValueError):
+                break
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            if run and (who != sender or later is None or later - when > TURN_GAP):
+                break
+            sender, later = who, when
+            if text:
+                run.append(text)
+        run.reverse()
+        return run
 
     async def get_unread_topics(self, chat_id: int | str) -> list[tuple[int | None, int, StoredMessage]]:
         """Unread messages grouped by forum topic (`None` for General/non-forum), ordered by earliest unread msg_id."""

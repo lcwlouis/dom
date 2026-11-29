@@ -1601,6 +1601,24 @@ async def test_unread_human_texts_are_what_a_turn_answers(setup_dispatch):
     assert await app.store.unread_human_texts(GROUP, 3, None) == ["second"]
 
 
+async def test_a_catch_up_turn_answers_the_newest_burst_not_the_backlog(setup_dispatch):
+    """Re-check S-2: after Dom was away, the backlog from everyone is not what the style gates measure against."""
+    app, _, _ = await setup_dispatch(chat_id=GROUP)
+    rows = (
+        (1, "what did everyone think of the long thing we talked about yesterday?", 4242, "09:00"),
+        (2, "and who is coming on saturday?", FRIEND, "10:00"),
+        (3, "hey", FRIEND, "10:30"),
+        (4, "you up", FRIEND, "10:33"),
+    )
+    for msg_id, text, sender, at in rows:
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), msg_id=msg_id, text=text, role="user", sender_user_id=sender,
+            visibility_scope=f"chat:{GROUP}", created_at=f"2026-11-20T{at}:00+00:00",
+        ))
+    assert await app.store.unread_human_texts(GROUP, 4, None) == ["hey", "you up"]  # 30 min gap ends the burst
+    assert await app.store.unread_human_texts(GROUP, 2, None) == ["and who is coming on saturday?"]  # another sender
+
+
 async def test_the_owner_asking_what_the_note_answers_is_not_length_put_back(setup_dispatch, monkeypatch):
     """S2: an answer built from the turn note's own facts (the agenda here) to the owner's question may run long."""
     agenda = json.dumps({"bubbles": [{"text": "you've got the dentist at 9, lunch with the team at 1 and gym at 6 " * 2}]})

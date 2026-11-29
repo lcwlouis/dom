@@ -133,8 +133,7 @@ class CrossChat:
             raise ValueError("Only the owner can publish messages to other chats.")
         if voice and video_note:
             raise ValueError("Choose either voice or video_note, not both.")
-        text, reason = validate_text(text, reason)
-        text = scrub_dashes(text)  # Dom composed it, as he does a reply (P1); the owner's own /relay stays verbatim
+        text, reason = validate_text(scrub_dashes(text), reason)  # Dom composed it, as a reply (P1); /relay stays verbatim
         clean_scene = " ".join(str(scene or "").split())[:200] if video_note else ""
         if video_note and len(text) > 200:
             raise ValueError("Write a video note script of up to 200 characters.")

@@ -70,8 +70,9 @@ def _scrub_plain(text: str) -> str:
 
 def scrub_dashes(text: str) -> str:
     """`text` with every em and en dash rewritten the way the room would type it: a hyphen between digits or inside
-    a word pair and as a minus sign, commas around a paired aside, a full stop or a comma between clauses (by the next word's case), "- "
-    at the start of a line and "..." at its end. Code spans, code blocks and links are left exactly as they are."""
+    a word pair and as a minus sign, commas around a paired aside, a full stop or a comma between clauses (by the
+    next word's case), "- " at the start of a line and "..." at its end. Code spans, code blocks and links are left
+    exactly as they are."""
     if not any(dash in text for dash in DASHES):
         return text
     kept: list[str] = []
@@ -230,13 +231,16 @@ LENGTH_FACTOR = 2.0  # D24 (b): put back over twice max(the room's median, the m
 BUBBLE_LIMIT = 2  # D24 (b): at most two bubbles, unless the messages answered asked two things or more
 LONG_QUESTION = 40  # a question this long or longer may get a long answer
 _QUESTION = re.compile(r"\?+")
-# A request for detail, question mark or not: "tell me everything", "explain how it works", "walk me through it".
+# A request for detail, question mark or not: "tell me everything", "explain how it works", "walk me through it". Only
+# the imperative forms: "explain" or "describe" opening a sentence or after "pls"/"can you", never "i can't explain it"
+# or "hard to describe", and nothing that reads as chatter ("go over the bridge", "the whole thing", "tell me about it").
 _DETAIL = re.compile(
-    r"\b(?:tell\s+(?:me|us)\s+(?:everything|all|more|the\s+(?:whole|full)|about)|explain|elaborate|describe"
-    r"|(?:walk|take|run|talk)\s+(?:me|us)\s+through|go\s+(?:through|over)\s+(?:it|this|that|the|everything|what)|break\s+(?:it|this|that)\s+down"
-    r"|in\s+(?:detail|depth)|(?:the\s+)?(?:full|whole)\s+(?:story|thing|rundown|details)|(?:more\s+)?details?\s+(?:on|about|of)"
-    r"|give\s+(?:me|us)\s+(?:a|the)\s+(?:rundown|summary|breakdown|overview)|how\s+does\s+\S+(?:\s+\S+)?\s+work)\b",
-    re.IGNORECASE,
+    r"(?:^|(?<=[.!?,;:\n])\s*|\b(?:pls|plz|please|can|could|would|will)\s+(?:you\s+)?)(?:explain|describe|elaborate)\b"
+    r"|\btell\s+(?:me|us)\s+(?:everything|more|all\s+about|the\s+(?:whole|full)\s+story)\b"
+    r"|\b(?:walk|take|talk|run)\s+(?:me|us)\s+through\b|\bbreak\s+(?:it|this|that)\s+down\b|\bin\s+(?:detail|depth)\b"
+    r"|\bgive\s+(?:me|us)\s+(?:a|the)\s+(?:rundown|summary|breakdown|overview)\b"
+    r"|\bhow\s+does\s+\S+(?:\s+\S+){0,2}\s+work\b(?!\s+\w)",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 
