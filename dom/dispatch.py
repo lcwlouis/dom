@@ -113,6 +113,7 @@ class _MigratedReply:
     ephemeral_recipient: int | None
     ephemeral_ineligible_reason: str | None
     typing_cps: float
+    pac_turn: PacTurn | None = None  # what the reply was composed with: re-checked and linked when it is sent again
 
 
 @dataclass
@@ -1093,10 +1094,19 @@ class Dispatcher:
             if not await self._approved(target_id):
                 return
             in_group = reply.ephemeral_recipient is None or await self._is_admin(target_id)
+            pac_heard: tuple[int, ...] = ()
+            if reply.pac_turn is not None:
+                # The same re-check and links as the first send (PAC §6.5, §6.6): a reply composed under a status that
+                # has changed or been withdrawn since isn't sent; one that goes out is linked to what its chat heard.
+                if not await app.active_context.still_valid(reply.pac_turn):
+                    log.info("migrated reply in chat %s dropped: its activity view changed before it could be resent",
+                             target_id)
+                    return
+                pac_heard = await app.active_context.heard_at_send(reply.pac_turn.chat_id)
             with self.protect_send() as commit:
                 try:
                     await executor.perform(
-                        app.bot, app.store, target_id, None, reply.actions, sleep=app.sleep,
+                        app.bot, app.store, target_id, None, reply.actions, sleep=app.sleep, pac_heard=pac_heard,
                         thread_id=None, stickers=app.stickers.sendable(), gifs=app.gifs,
                         ephemeral_recipient=reply.ephemeral_recipient, ephemeral_in_chat=in_group,
                         ephemeral_ineligible_reason=reply.ephemeral_ineligible_reason,
@@ -1982,6 +1992,7 @@ class Dispatcher:
                         ephemeral_recipient=recipient,
                         ephemeral_ineligible_reason=ineligible_reason,
                         typing_cps=typing_cps,
+                        pac_turn=attempt.pac_turn,
                     )
 
             queue_studio = None
