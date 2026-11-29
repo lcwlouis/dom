@@ -19,7 +19,7 @@ from fastapi.responses import Response
 
 from dom import memory_import, notes, proposals, selfwork, skills, traits, turn_log
 from dom.agent import unfence
-from dom.home import WORLD, MAX_SOUL, MAX_SOUL_EDIT, content_version, limit_for
+from dom.home import LOCAL, WORLD, MAX_SOUL, MAX_SOUL_EDIT, content_version, limit_for
 from dom.proposals import settled_outcome, soul_edit_problem, world_edit_problem
 from dom.skills import skill_diff
 from dom.store.store import AUTO_SENT_SOURCE, CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
@@ -651,7 +651,7 @@ async def _memory_sections(app: App) -> list[tuple[str, list[tuple[str, str]]]]:
         *((rel, former_label(rel)) for rel in private.former_files()),
     ]
     return [
-        ("Shared memory", [(SOUL, SOUL), (MEMORY, "MEMORY.md"), (WORLD, "WORLD.md"), (HABITS, "HABITS.md"), ("memory/JOURNAL.md", "Journal")]),
+        ("Shared memory", [(SOUL, SOUL), (MEMORY, "MEMORY.md"), (WORLD, "WORLD.md"), (HABITS, "HABITS.md"), (LOCAL, "LOCAL.md"), ("memory/JOURNAL.md", "Journal")]),
         ("People", sorted(((rel, _person_label(rel, names)) for rel in people), key=lambda item: item[1].casefold())),
         ("Places, projects and goals", [
             (rel, f"{Path(rel).parent.name[:-1].title()} · {Path(rel).stem.replace('-', ' ')}") for rel in entities

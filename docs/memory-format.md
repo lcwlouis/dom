@@ -90,6 +90,23 @@ preview parser matches is `{entities REF(|REF)*}`, where `REF` is `person:<digit
 `<key>` made of lowercase letters, digits and dashes (1 to 64 characters, starting with a letter or digit). A group may
 stand anywhere in the line, with the space before it hidden along with it.
 
+## Everyday local knowledge: `memory/LOCAL.md`
+
+A short public file of the everyday facts and usage rules of where the owner lives: how people there text, the words
+that are used and what they mean, food, transport, housing, school and the calendar. It is free text (not note lines),
+up to 8,000 characters, edited by the owner on the Memory page (Shared memory → LOCAL.md) and never by Dom: no memory
+pass, memory edit or tool writes it. Every chat reads it, groups and friends' DMs included, in the system prefix after
+`HABITS.md`; a home with no file carries no block. The prefix changes only when the owner edits the file, so it costs
+one cache write and then cache reads. Saving it from the dashboard runs the private-text and credential check, so a
+line copied from `private/` or a key is refused.
+
+At start Dom copies the pack shipped for `[world] country` (`dom/packs/<COUNTRY>.md`, today `SG`) into the file, once:
+never over an existing file, and never again after the file is deleted (the key `local:seeded` remembers). Another
+country gets nothing until a pack for it exists, and the owner can write the file by hand. **To turn it off, delete
+`memory/LOCAL.md`.** The Singapore pack's facts were checked against official sources (MOM, LTA, IRAS, MOE and SEAB,
+MINDEF, NEA and the weather service, CPF Board, HDB, MAS, UNESCO); what could not be confirmed or changes often was
+left out, and its first rule is not to caricature: Dom uses a particle only when the room's own line says the room does.
+
 ## Dom's world: `memory/WORLD.md`
 
 Dom's life sheet: where he lives, where he works, his routine and his regular spots. It is a note like the others
