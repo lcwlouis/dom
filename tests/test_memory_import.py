@@ -1094,6 +1094,26 @@ async def test_a_wish_filed_as_a_goal_line_is_placed(make_app):
     assert await app.memory_import.staged() == []
 
 
+async def test_a_wish_already_in_a_goal_note_is_known(make_app):
+    """Gate round 6: a goal note's line reads as a goal when the organizer names it as known, too."""
+    app = make_app()
+    await downtime(app)
+    app.home.scoped(allow_private=True)._write_regular("memory/goals/learn-spanish.md", "- Learn Spanish\n")
+    await stage_all(app, "Wants to learn Spanish")
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Learn Spanish"}]})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+
+
+async def test_a_two_clause_fact_is_placed_by_its_own_words(make_app):
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Works at Google and has a dog")
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Works at Google and has a dog", "facts": [1]}]})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+
+
 async def test_add_it_keeps_the_organizers_own_line_when_it_carries_the_fact(make_app):
     from dom.memory_import import fact_id
 

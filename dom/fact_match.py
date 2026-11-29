@@ -414,11 +414,13 @@ def _same(a: str, b: str) -> bool:
 
 def _predicates_agree(fact: Tokens, line: Tokens) -> bool:
     if fact.predicates and line.predicates:
-        # The line has the fact's predicates, and the clause that holds them adds no negative one ("Hates working from
-        # home" isn't "Works from home", while "Loves dogs and hates cats" still carries "Loves dogs").
-        wanted = {word for word, _ in fact.predicates}
-        return fact.predicates <= line.predicates and (not line.clauses or any(
-            wanted <= clause and not (clause - wanted) & _NEGATIVE for clause in line.clauses))
+        # The line has the fact's predicates, and each of the fact's clauses finds a clause of the line that holds its
+        # predicates and adds no negative one: "Hates working from home" isn't "Works from home", while "Loves dogs and
+        # hates cats" still carries "Loves dogs", and "Works at Google and has a dog" carries itself.
+        wanted = frozenset(word for word, _ in fact.predicates)
+        return fact.predicates <= line.predicates and (not line.clauses or all(
+            any(own <= clause and not (clause - own) & _NEGATIVE for clause in line.clauses)
+            for own in (fact.clauses or {wanted})))
     one = fact.predicates or line.predicates
     return not any(word in _NEGATIVE for word, _ in one)
 

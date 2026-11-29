@@ -255,6 +255,15 @@ def _existing_keys(text: str) -> set[str]:
     return {key for line in text.splitlines() if (key := _line_key(line))}
 
 
+def _note_tokens(rel: str, text: str) -> fact_match.Tokens:
+    """A note line's tokens. A goal note's line is a goal ("Learn Spanish" carries "Wants to learn Spanish"), whether
+    the organizer writes it or names it as known."""
+    tokens = fact_match.tokens(text)
+    if rel.startswith("memory/goals/"):
+        tokens = fact_match.join([tokens, fact_match.tokens(text, wish=True)])
+    return tokens
+
+
 def _owner_lines(home) -> list[tuple[str, str]]:
     """Every line of the owner's own notes (OWNER_NOTES and the place, project and goal notes, not the former files),
     with its note, as the model reads it: where a line the organizer names as "known" must be."""
@@ -405,7 +414,7 @@ class _Plan:
             claims.setdefault(i, []).append(_clean_bullet(entry.get("line")))
         for i, quotes in claims.items():
             if owner is None:
-                owner = [(rel, body, fact_match.tokens(body)) for rel, body in _owner_lines(self.home)]
+                owner = [(rel, body, _note_tokens(rel, body)) for rel, body in _owner_lines(self.home)]
             named = [(quote, self._resolve(quote, owner)) for quote in quotes]
             if any(line is not None and fact_match.carries(self.wanted[i], line[2]) for _, line in named):
                 self.known.add(i)
@@ -439,10 +448,7 @@ class _Plan:
             for part in (text, *text.splitlines()):
                 if _key(_clean_bullet(part)) in self.by_key:
                     ids.add(self.by_key[_key(_clean_bullet(part))])
-        source = f"{text} {also}" if also else text
-        tokens = fact_match.tokens(source)
-        if rel.startswith("memory/goals/"):  # a goal note's line is a goal: "Learn Spanish" carries "Wants to learn Spanish"
-            tokens = fact_match.join([tokens, fact_match.tokens(source, wish=True)])
+        tokens = _note_tokens(rel, f"{text} {also}" if also else text)
         settled = self.capability | self.known | set(self.disputed)
         ids = {i for i in ids - settled if fact_match.coverage(self.wanted[i], tokens) > 0}
         return _Line(rel, text, ids, tokens)
@@ -1285,7 +1291,7 @@ async def requeue_import(store, home, owner_id: int | None, timezone: str, *, ap
 
     Call it only while Dom is stopped: the queue is rewritten here without the running organizer's lock."""
     home = home.scoped(allow_private=True)
-    lines = [fact_match.tokens(line) for _, line in _owner_lines(home)]
+    lines = [_note_tokens(rel, line) for rel, line in _owner_lines(home)]
     if owner_id is not None:
         tz = ZoneInfo(timezone)
         for reminder in await store.list_reminders(owner_id, limit=100_000):
