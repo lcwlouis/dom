@@ -109,7 +109,9 @@ async def test_public_reflection_proposes_at_most_once_a_week_without_editing_so
         "entry": "A quiet day.", "mood": "calm", "nudges": {},
         "soul_edit": {"old": "curious", "new": "thoughtful", "why": "A gentler voice"},
     })
-    app = make_app(contents=(reply, reply, reply))
+    # a different entry each night: an entry that repeats the one before is asked for again
+    replies = [reply.replace("A quiet day.", text) for text in ("A quiet day.", "Rain all morning.", "Long walk home.")]
+    app = make_app(contents=tuple(replies))
     put(app.home, "SOUL.md", "A curious friend.")
     await reflection.run(app)
     app.dispatch.now.advance(days=6)

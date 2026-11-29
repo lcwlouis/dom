@@ -1047,6 +1047,35 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByText(line, { exact: true })).toBeVisible();
   });
 
+  test("Home's vibe strip shows each pick's mood as text, and Add the moods writes once and clears the notice", async ({ page }) => {
+    const problems = await watch(page);
+    let added = 0;
+    await page.route("**/api/home", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (!added) data.vibe.notice = "Your Classic preset lists no moods, so Dom only picks it when nothing else suits. One tap adds a moods line.";
+      await route.fulfill({ response, json: data });
+    });
+    await page.route("**/api/presets/classic-moods", async (route) => {
+      added += 1;
+      await route.fulfill({ json: { message: "Added the moods to Classic." } });
+    });
+    for (const viewport of [viewports.phone, viewports.desktop]) {
+      added = 0;
+      await page.setViewportSize(viewport);
+      await page.goto("/app");
+      const strip = page.getByRole("list", { name: /earlier vibe picks/ });
+      await expect(strip.getByRole("listitem")).toHaveCount(5);
+      await expect(strip.getByRole("listitem").first()).toContainText("sad");
+      await expect(strip.getByRole("listitem").nth(1)).toContainText("switched");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      await page.getByRole("button", { name: "Add the moods" }).click();
+      await expect(page.getByRole("button", { name: "Add the moods" })).toHaveCount(0);
+      expect(added).toBe(1);
+    }
+    expect(problems).toEqual([]);
+  });
+
   test("a server that doesn't say whether its model reasons gets no reasoning effort control", async ({ page }) => {
     const problems = await watch(page);
     await page.goto("/app/system");

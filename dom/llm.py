@@ -3,28 +3,44 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import re
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from time import monotonic
 from typing import Awaitable, Callable
 
 import httpx
 
 from dom import modalities, turn_log
 from dom.acp import AcpError, acp_clients
-from dom.adapters import adapter_for, openrouter_host  # noqa: F401  (openrouter_host: other modules import it from here)
+from dom.adapters import WireRequest, adapter_for, openrouter_host  # noqa: F401  (openrouter_host: other modules import it from here)
 from dom.config import ACP_ROLES, Config, ModelRole, ProviderEndpoint
-from dom.usage import Kind, UsageRecorder, check_model_allowed, provider_address, request_kind
+from dom.usage import Kind, UsageRecorder, check_model_allowed, is_local_url, provider_address, request_kind
 
 TIMEOUT_SECONDS = 90
 CONNECT_TIMEOUT_SECONDS = 5  # an unreachable home lab should fail over fast
+# A streamed call (the home lab only) has three deadlines. The first token takes as long as the server needs to read
+# the prompt: about 1.5 ms per uncached token measured on the home lab, so a fully cold 30k-token prompt needs about
+# 60 s. Once tokens flow, a gap this long is a stall. The overall limit is the call's `timeout`.
+FIRST_BYTE_BASE_SECONDS = 15
+FIRST_BYTE_SECONDS_PER_TOKEN = 0.0015
+FIRST_BYTE_RANGE = (20, 60)
+CHUNK_GAP_SECONDS = 20
+BYTES_PER_TOKEN = 4  # a rough estimate of the prompt size from the request body
 
 log = logging.getLogger("dom.llm")
 RETRY_BACKOFF = (1, 3)  # seconds before the 1st and 2nd retry
 MEDIA_REFUSALS = (400, 413, 415, 422)  # a server turning down the request itself, as it does for a type it can't read
+
+
+def first_byte_deadline(prompt_tokens: int) -> float:
+    """How long a streamed call may stay silent before its first event, by the size of the prompt."""
+    low, high = FIRST_BYTE_RANGE
+    return min(max(FIRST_BYTE_BASE_SECONDS + FIRST_BYTE_SECONDS_PER_TOKEN * prompt_tokens, low), high)
 
 
 def _retryable(status: int) -> bool:
@@ -156,6 +172,9 @@ class ChatClient:
         self.host = url.host
         self.address = provider_address(url)
         self.adapter = adapter_for(endpoint.base_url)
+        # Only a chat call to the home lab streams: hosted providers answer within the call's own limit, and some
+        # refuse `stream_options`.
+        self.streams = kind == "chat" and self.adapter.streams and is_local_url(endpoint.base_url)
 
     @property
     def available(self) -> bool:
@@ -189,12 +208,15 @@ class ChatClient:
             self.endpoint.base_url, self.endpoint.model, self.endpoint.reasoning_effort, wire, tools, self.api_key,
             max_tokens,
         )
+        if self.streams:
+            wire_request = self.adapter.streamed(wire_request)
         url, headers, body = wire_request.url, wire_request.headers, wire_request.body
         openrouter, deepseek = self.adapter.name == "openrouter", self.adapter.name == "deepseek"
         anthropic = self.adapter.name == "anthropic"
         kind = request_kind(self.kind)
 
         for delay in (None,) if once else (*RETRY_BACKOFF, None):
+            streamed_usage: dict = {}
             await check_model_allowed()
             if not self.available:
                 raise MissingProviderKey("Set the provider's API key in .env.")
@@ -203,15 +225,20 @@ class ChatClient:
                     self.endpoint.model, kind, messages, tools, fallback=fallback, host=self.address, body=body, url=url,
                 ) as call:
                     started_at = self.usage.now() if deepseek and self.usage is not None else None
-                    response = await self.http.post(
-                        url, json=body, headers=headers, follow_redirects=False,
-                        timeout=httpx.Timeout(timeout, connect=min(timeout, CONNECT_TIMEOUT_SECONDS)),
-                    )
+                    if self.streams:
+                        response = await self._stream(wire_request, timeout, call, streamed_usage)
+                    else:
+                        response = await self.http.post(
+                            url, json=body, headers=headers, follow_redirects=False,
+                            timeout=httpx.Timeout(timeout, connect=min(timeout, CONNECT_TIMEOUT_SECONDS)),
+                        )
                     if call is not None:
                         call.received(response)
             except (httpx.TransportError, asyncio.CancelledError):
-                if kind == "escalation" and self.usage is not None:
-                    await self.usage.record_response(None, self.kind, self.endpoint.model, self.address, fallback=fallback)
+                if self.usage is not None and (kind == "escalation" or streamed_usage):
+                    # a stream that failed after its usage chunk was still billed; an escalation is counted as a call
+                    lost = httpx.Response(200, json={"usage": streamed_usage}) if streamed_usage else None
+                    await self.usage.record_response(lost, self.kind, self.endpoint.model, self.address, fallback=fallback)
                 raise
             if self.usage is not None:
                 await self.usage.record_response(
@@ -228,6 +255,81 @@ class ChatClient:
             raise ProviderBudgetError(response, BudgetRefusal("deepseek_credits", None, None, None, None))
         response.raise_for_status()
         return self.adapter.parse(response.json(), self.endpoint.model)
+
+
+    async def _stream(
+        self, wire_request: WireRequest, timeout: float, call: turn_log.ModelCall | None, usage: dict,
+    ) -> httpx.Response:
+        """Send a streamed request and return the answer as one response, so everything after the call (usage, trace,
+        status handling, `parse`) reads it as it reads any other. A server that answers with a plain body instead of an
+        event stream, or with an error status, is read whole under the overall limit. Silence raises `httpx.ReadTimeout`
+        at a deadline (see the constants), which fails over like any transport error; a stream that isn't a complete
+        answer raises `httpx.RemoteProtocolError`, which does too. The usage chunk is copied into `usage` as it arrives,
+        so a stream that fails after it is still recorded. The deadline that fired and the time to the first token go on
+        the trace."""
+        request = self.http.build_request(
+            "POST", wire_request.url, json=wire_request.body, headers=wire_request.headers,
+            timeout=httpx.Timeout(timeout, connect=min(timeout, CONNECT_TIMEOUT_SECONDS)),
+        )
+        first_byte = min(first_byte_deadline(len(request.content) // BYTES_PER_TOKEN), timeout)
+        started = monotonic()
+        first_token_at: float | None = None
+
+        async def within(awaitable, *, whole: bool = False):
+            """Await one step of the stream under whichever deadline applies to it now: the first token's, the gap's
+            once tokens flow, or (for a plain body, which is not streamed) only the overall one."""
+            elapsed = monotonic() - started
+            if whole:
+                limit, deadline = timeout - elapsed, "overall"
+            else:
+                if first_token_at is None:
+                    limit, deadline = first_byte - elapsed, "first_byte"
+                else:
+                    limit, deadline = CHUNK_GAP_SECONDS, "between_chunks"
+                if timeout - elapsed <= limit:
+                    limit, deadline = timeout - elapsed, "overall"
+            try:
+                if limit <= 0:
+                    getattr(awaitable, "close", lambda: None)()  # never awaited
+                    raise TimeoutError
+                return await asyncio.wait_for(awaitable, limit)
+            except TimeoutError:
+                if call is not None:
+                    call.deadline = deadline
+                raise httpx.ReadTimeout(f"no stream data within the {deadline.replace('_', ' ')} deadline", request=request) from None
+
+        response = await within(self.http.send(request, stream=True, follow_redirects=False))
+        try:
+            if response.status_code != 200 or "text/event-stream" not in response.headers.get("content-type", ""):
+                await within(response.aread(), whole=True)
+                if call is not None and response.status_code == 200:
+                    call.first_byte_ms = round((monotonic() - started) * 1000)
+                return response
+            events: list[dict] = []
+            lines = response.aiter_lines()
+            while (line := await within(anext(lines, None))) is not None:
+                if not line.startswith("data:"):
+                    continue  # blank separators, comments and other fields
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    events.append(event := json.loads(data))
+                except ValueError:
+                    raise httpx.RemoteProtocolError("malformed stream event", request=request) from None
+                if isinstance(event, dict) and isinstance(event.get("usage"), dict):
+                    usage.update(event["usage"])
+                if first_token_at is None and self.adapter.carries_tokens(event):
+                    first_token_at = monotonic()
+                    if call is not None:
+                        call.first_byte_ms = round((first_token_at - started) * 1000)
+            try:
+                payload = self.adapter.assemble(events)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise httpx.RemoteProtocolError(f"incomplete stream: {exc}", request=request) from None
+            return httpx.Response(200, json=payload, request=request)
+        finally:
+            await response.aclose()
 
 
 class FallbackClient:

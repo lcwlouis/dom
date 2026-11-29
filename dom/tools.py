@@ -628,8 +628,9 @@ async def _switch_vibe(args: dict, ctx: TurnCtx) -> str:
 SWITCH_VIBE_TOOL = Tool(
     name="switch_vibe",
     description=(
-        "Change your own vibe (preset) for the rest of today. Use it at most once a day, only when this conversation "
-        "clearly calls for a different vibe than the one you woke up with, and give a short reason. "
+        "Change your own vibe (preset) for the rest of today to a different one. Use it at most once a day, only when "
+        "this conversation clearly calls for a different vibe than the one you woke up with, and give a short reason. "
+        "To stay as you are, do nothing: naming the preset you already have is refused. "
         "It does not work in a chat that has its own preset."
     ),
     schema={

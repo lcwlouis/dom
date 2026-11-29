@@ -13,6 +13,7 @@ from dom.home import MAX_SOUL, limit_for
 from dom.memory_import import MAX_DOCUMENT_BYTES
 
 from test_stickers import SET, sticker_bot
+from test_traits import put
 from test_web_auth import ORIGIN
 from tghelpers import FRIEND, GROUP, OWNER
 
@@ -49,6 +50,7 @@ WRITES = [
     ("/api/chats/traits/reset", {"chat_id": GROUP}),
     ("/api/stickers", {"action": "add", "name": SET}),
     ("/api/stickers/refresh", {}),
+    ("/api/presets/classic-moods", {}),
 ]
 
 
@@ -745,6 +747,31 @@ async def test_memory_names_chat_notes_by_title_and_unknown_groups_as_groups(mak
         chats = {f["path"]: f["label"] for s in index["sections"] if s["heading"] == "Chats" for f in s["files"]}
         assert chats[f"memory/chats/{GROUP}.md"] == "Weekend crew"
         assert chats["memory/chats/-100999.md"] == "Group -100999"
+
+
+async def test_add_the_moods_writes_the_one_line_and_refuses_a_second_time(make_app, browser):
+    app = make_app()
+    text = "---\ntitle: Classic\noutfits: [classic]\ntraits:\n---\nBe kind.\n"
+    put(app.home, "presets/classic.md", text)
+    async with browser(app) as client:
+        done = await client.post("/api/presets/classic-moods", headers=JSON, json={})
+        assert done.status_code == 200
+        saved = (app.home.root / "presets" / "classic.md").read_text()
+        assert saved.replace("moods: [calm, content, relaxed, thoughtful]\n", "") == text
+        assert set(traits.load_preset(app.home, "classic").moods) == {"calm", "content", "relaxed", "thoughtful"}
+        again = await client.post("/api/presets/classic-moods", headers=JSON, json={})
+        assert again.status_code == 409 and "already" in again.json()["detail"]
+        assert (app.home.root / "presets" / "classic.md").read_text() == saved
+        assert (await client.post("/api/presets/classic-moods", headers=JSON, json={"preset": "dry"})).status_code == 422
+
+
+async def test_add_the_moods_leaves_an_unreadable_classic_alone(make_app, browser):
+    app = make_app()
+    put(app.home, "presets/classic.md", "no front matter\n")
+    async with browser(app) as client:
+        refused = await client.post("/api/presets/classic-moods", headers=JSON, json={})
+    assert refused.status_code == 409 and "can't be read" in refused.json()["detail"]
+    assert (app.home.root / "presets" / "classic.md").read_text() == "no front matter\n"
 
 
 async def test_memory_health_reads_the_doctor_and_run_now_starts_it(make_app, browser):
