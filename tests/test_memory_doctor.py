@@ -190,9 +190,11 @@ async def test_a_failed_run_reaches_dom_once_shows_on_the_health_line_and_tries_
     app.dispatch.now.at = NOW + memory_doctor.RETRY_AFTER
     await downtime(app)
     app.memory_doctor.run_now()  # Run now fails the same way: no second event
+    for _ in range(200):  # the run reads the notes in a worker thread: wait for it, not for a number of loop turns
+        if calls >= 2 and not app.memory_doctor.running:
+            break
+        await asyncio.sleep(0.01)
     await app.memory_doctor.tick()
-    for _ in range(3):
-        await asyncio.sleep(0)
     assert calls >= 2
     assert len([row for row in await events(app) if "memory check" in row["text"]]) == 1
 

@@ -16,7 +16,7 @@ a server does not say whether its model reasons.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 import httpx
@@ -106,6 +106,7 @@ class Adapter:
     name = "openai"
     kind = "openai"  # the saved-provider kind (dom.config.ProviderKind) a chat provider at this address is
     capabilities = Capabilities("per_model")
+    streams = False  # whether this adapter can send a chat call as an event stream (`streamed`, `assemble`, `carries_tokens`)
 
     # --- chat ---------------------------------------------------------------------------------------------------
     def request(
@@ -138,6 +139,20 @@ class Adapter:
     def probe_reply(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
         """What a health probe accepts as an answer; `parse` already refuses a payload without a message."""
         return self.parse(payload, model)
+
+    def streamed(self, request: WireRequest) -> WireRequest:
+        """The same request, asking for an event stream. Only an adapter with `streams` is sent one."""
+        raise NotImplementedError(self.name)
+
+    def assemble(self, events: list[dict[str, Any]]) -> dict[str, Any]:
+        """The events of a stream, as the response body `parse` reads. Raises ValueError for a stream that is not a
+        complete answer (an error event, a reply that never finished, a part the server sent out of shape)."""
+        raise NotImplementedError(self.name)
+
+    def carries_tokens(self, event: Any) -> bool:
+        """Whether a stream event carries part of the reply (content, reasoning or a tool call), unlike the role-only
+        chunk a server may send long before it has read the prompt."""
+        raise NotImplementedError(self.name)
 
     # --- model list ---------------------------------------------------------------------------------------------
     list_path = "/models"
@@ -174,6 +189,86 @@ class Adapter:
         if names:
             return names, default
         return (DEFAULT_EFFORTS if reasoning else ()), default
+
+
+def _reasoning_text(delta: dict[str, Any]) -> str:
+    """A delta's reasoning: `reasoning_content` (llama.cpp, older vLLM) or `reasoning` (newer vLLM)."""
+    for key in ("reasoning_content", "reasoning"):
+        if isinstance(delta.get(key), str) and delta[key]:
+            return delta[key]
+    return ""
+
+
+class Generic(Adapter):
+    """Any other OpenAI-compatible server. Dom streams its chat calls only when it is on the owner's own network (the
+    home lab: llama.cpp, vLLM, MLX), so a stall shows as silence long before the overall timeout; a hosted one, and
+    every other adapter, takes one plain response."""
+
+    streams = True
+
+    def streamed(self, request: WireRequest) -> WireRequest:
+        body = {**request.body, "stream": True, "stream_options": {"include_usage": True}}
+        return replace(request, body=body)
+
+    def carries_tokens(self, event: Any) -> bool:
+        for choice in event.get("choices") or () if isinstance(event, dict) else ():
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if isinstance(delta, dict) and (delta.get("content") or _reasoning_text(delta) or delta.get("tool_calls")):
+                return True
+        return False
+
+    def assemble(self, events: list[dict[str, Any]]) -> dict[str, Any]:
+        """Chat completion chunks to one completion: content and reasoning joined in order, tool-call deltas joined by
+        index (id and name arrive once, arguments in pieces), the finish reason, and the usage chunk."""
+        content: list[str] = []
+        reasoning: list[str] = []
+        calls: dict[int, dict[str, Any]] = {}
+        finish: str | None = None
+        usage: dict[str, Any] | None = None
+        for event in events:
+            if not isinstance(event, dict):
+                raise ValueError("stream event is not an object")
+            if event.get("error"):
+                raise ValueError("stream carried an error event")
+            if isinstance(event.get("usage"), dict):
+                usage = event["usage"]
+            for choice in event.get("choices") or ():
+                if not isinstance(choice, dict):
+                    raise ValueError("stream choice is not an object")
+                if choice.get("index", 0) != 0:
+                    continue
+                delta = choice.get("delta") or {}
+                if not isinstance(delta, dict):
+                    raise ValueError("stream delta is not an object")
+                if isinstance(delta.get("content"), str):
+                    content.append(delta["content"])
+                if text := _reasoning_text(delta):
+                    reasoning.append(text)
+                for part in delta.get("tool_calls") or ():
+                    index = part["index"] if isinstance(part, dict) and isinstance(part.get("index"), int) else None
+                    if index is None:
+                        raise ValueError("stream tool call has no index")
+                    call = calls.setdefault(index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    function = part.get("function") or {}
+                    if isinstance(part.get("id"), str) and part["id"]:  # later deltas may repeat it empty
+                        call["id"] = part["id"]
+                    if isinstance(function.get("name"), str):
+                        call["function"]["name"] += function["name"]
+                    if isinstance(function.get("arguments"), str):
+                        call["function"]["arguments"] += function["arguments"]
+                if choice.get("finish_reason"):
+                    finish = choice["finish_reason"]
+        if finish is None:
+            raise ValueError("stream ended before the reply finished")
+        message: dict[str, Any] = {"role": "assistant", "content": "".join(content) if content or not calls else None}
+        if reasoning:
+            message["reasoning_content"] = "".join(reasoning)
+        if calls:
+            message["tool_calls"] = [calls[index] for index in sorted(calls)]
+        payload: dict[str, Any] = {"choices": [{"index": 0, "message": message, "finish_reason": finish}]}
+        if usage is not None:
+            payload["usage"] = usage
+        return payload
 
 
 class OpenAI(Adapter):
@@ -284,7 +379,7 @@ class Anthropic(Adapter):
                       else anthropic_api.budget_levels())
 
 
-_GENERIC = Adapter()
+_GENERIC = Generic()
 _OPENAI = OpenAI()
 _OPENROUTER = OpenRouter()
 _DEEPSEEK = DeepSeek()

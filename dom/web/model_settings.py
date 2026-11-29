@@ -79,7 +79,7 @@ from dom.llm import ChatClient, FallbackClient, MissingProviderKey, ProviderBudg
 from dom.provider_budget import budget_line
 from dom.search import PROVIDER_INFO, SearchClient, search_provider_kind
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
-from dom.usage import ModelCallSkipped, model_request, on_own_network, provider_address, unroutable_address
+from dom.usage import ModelCallSkipped, is_local_url, model_request, on_own_network, provider_address, unroutable_address
 from dom.studio.policy import switch_servable
 from dom.studio.profile import PROFILE_AT
 from dom.web.shared import _bounded_stream, owner_app
@@ -793,7 +793,7 @@ def provider_catalog(config: Config) -> list[ProviderSetupView]:
         kind = _implied_kind(setup.kind, setup.type, setup.base_url)
         found.setdefault((setup.base_url.rstrip("/"), setup.api_key_env, setup.type, search_kind), ProviderSetupView(
             name=name, kind=kind, type=setup.type, base_url=setup.base_url, api_key_env=setup.api_key_env,
-            key_set=_key_set(config, setup.api_key_env), is_local=_is_local(setup.base_url), saved=True,
+            key_set=_key_set(config, setup.api_key_env), is_local=is_local_url(setup.base_url), saved=True,
             listable=model_lists.listable(kind, setup.type, setup.base_url), uses=[],
             capabilities=capabilities_view(kind, setup.type, setup.base_url),
         ))
@@ -820,7 +820,7 @@ def provider_catalog(config: Config) -> list[ProviderSetupView]:
             names.add(name.lower())
             found[key] = ProviderSetupView(
                 name=name, kind=kind, type=type_, base_url=base_url, api_key_env=variable, key_set=key_set,
-                is_local=_is_local(base_url), saved=False, listable=model_lists.listable(kind, type_, base_url), uses=[],
+                is_local=is_local_url(base_url), saved=False, listable=model_lists.listable(kind, type_, base_url), uses=[],
                 capabilities=capabilities_view(kind, type_, base_url),
             )
         found[key].uses.append(ProviderUse(role=role, index=index))
@@ -1378,18 +1378,10 @@ def _redact(text: str, key: str | None) -> str:
     return text
 
 
-def _is_local(base_url: str) -> bool:
-    try:
-        host = httpx.URL(base_url).host
-    except httpx.InvalidURL:
-        return False
-    return bool(host and on_own_network(host))
-
-
 async def _probe_search(
     app: App, http: httpx.AsyncClient, config: Config, provider: ProviderEndpoint, *, fallback: bool = False,
 ) -> TestResult:
-    local = _is_local(provider.base_url)
+    local = is_local_url(provider.base_url)
 
     async def allowed() -> bool:  # a local endpoint costs nothing, so the spend cap never blocks testing or saving it
         return local or not await app.dispatch.usage.over_cap(app.config, app.bot, sleep=app.sleep)
@@ -1501,7 +1493,7 @@ def _decisions_refusal(response: httpx.Response) -> str:
 
 async def _probe_decisions(app: App, http: httpx.AsyncClient, config: Config, provider: ProviderEndpoint) -> TestResult:
     """A real Jev decisions request with one yes/no question, recorded as triage usage."""
-    local = _is_local(provider.base_url)
+    local = is_local_url(provider.base_url)
 
     async def allowed() -> bool:
         return local or not await app.dispatch.usage.over_cap(app.config, app.bot, sleep=app.sleep)
@@ -1560,7 +1552,7 @@ async def _probe(
         return await _probe_search(app, http, config, provider)
     if role == "embedding":
         return await _probe_embedding(app, http, config, provider)
-    local = _is_local(provider.base_url)
+    local = is_local_url(provider.base_url)
     escalation_owner = app.owner_id if role == "escalation" else None
 
     async def allowed() -> bool:  # a local endpoint costs nothing, so the spend cap never blocks testing or saving it
@@ -1625,7 +1617,7 @@ async def _probe(
 
 async def _probe_embedding(app: App, http: httpx.AsyncClient, config: Config, provider: ProviderEndpoint) -> TestResult:
     """Embed one short text: the same request the knowledge index makes, recorded in usage like it."""
-    local = _is_local(provider.base_url)
+    local = is_local_url(provider.base_url)
 
     async def allowed() -> bool:  # a local endpoint costs nothing, so the spend cap never blocks testing it
         return local or not await app.dispatch.usage.over_cap(app.config, app.bot, sleep=app.sleep)

@@ -6,7 +6,7 @@
   import Send from "@lucide/svelte/icons/send";
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import { onMount } from "svelte";
-  import { getJSON, type HomeData } from "$lib/api";
+  import { getJSON, send, type HomeData } from "$lib/api";
   import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import HourlyBars from "$lib/components/HourlyBars.svelte";
   import LocalClock from "$lib/components/LocalClock.svelte";
@@ -44,6 +44,19 @@
       document.removeEventListener("visibilitychange", onVisible);
     };
   });
+
+  let addingMoods = $state(false);
+  async function addMoods() {
+    addingMoods = true;
+    try {
+      await send("/api/presets/classic-moods", {});
+      await load();
+    } catch {
+      // send() has shown the server's reason; the notice stays until Classic lists moods
+    } finally {
+      addingMoods = false;
+    }
+  }
 
   const money = (amount: number) => `$${amount.toFixed(2)}`;
   const stateWord = { online: "Online", asleep: "Asleep", offline: "Offline" } as const;
@@ -127,6 +140,32 @@
           <blockquote class="mt-3 border-l-2 border-signal/60 pl-3.5 text-[0.95rem] leading-relaxed">
             {home.vibe.description}
           </blockquote>
+        {/if}
+        {#if home.vibe.history.length}
+          <div class="mt-5">
+            <p class="font-mono text-[0.7rem] tracking-[0.12em] text-muted-foreground uppercase">Earlier this week</p>
+            <ol class="mt-2 flex flex-wrap gap-1.5" aria-label="Dom's earlier vibe picks this week, newest first">
+              {#each home.vibe.history as pick, index (index)}
+                <li class="max-w-[9rem] rounded-md border bg-raised px-2 py-1 text-meta leading-tight">
+                  <span class="block font-mono text-[0.65rem] text-muted-foreground">{pick.day}</span>
+                  <span class="block truncate">{pick.title}</span>
+                  {#if pick.mood || pick.source === "switch"}
+                    <span class="block truncate text-[0.65rem] text-muted-foreground">
+                      <span class="sr-only">, </span>{pick.mood ? pick.mood : "switched"}
+                    </span>
+                  {/if}
+                </li>
+              {/each}
+            </ol>
+          </div>
+        {/if}
+        {#if home.vibe.notice}
+          <div class="mt-4 flex flex-col items-start gap-2.5">
+            <p class="text-sm text-muted-foreground">{home.vibe.notice}</p>
+            <Button variant="secondary" size="sm" disabled={addingMoods} onclick={addMoods}>
+              {addingMoods ? "Adding…" : "Add the moods"}
+            </Button>
+          </div>
         {/if}
         <div class="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">
           <p class="font-mono text-[0.7rem] tracking-[0.12em] text-muted-foreground uppercase">

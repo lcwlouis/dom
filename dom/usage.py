@@ -85,6 +85,15 @@ def on_own_network(host: str) -> bool:
     return (address.is_private or address.is_loopback or tailscale) and not unroutable_address(host)
 
 
+def is_local_url(base_url: str) -> bool:
+    """Whether an endpoint's URL points at the owner's own network (see `on_own_network`)."""
+    try:
+        host = httpx.URL(base_url).host
+    except httpx.InvalidURL:
+        return False
+    return bool(host and on_own_network(host))
+
+
 def provider_address(url: httpx.URL) -> str:
     """Identify the provider's host and optional port without credentials."""
     return url.netloc.decode("ascii")

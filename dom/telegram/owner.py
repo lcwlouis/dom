@@ -26,7 +26,7 @@ from aiogram.types import (
     Message,
 )
 
-from dom import memory_export, memory_import, proposals, release, skills, traits
+from dom import memory_export, memory_import, proposals, reflection, release, skills, traits
 from dom import window as chat_window
 from dom.studio.profile import unserved_note
 from dom._version import VERSION
@@ -351,8 +351,11 @@ async def set_global_preset(app: App, name: str, who: str) -> str | None:
     preset = load_preset(app.home, name) if name and name != AUTO else None
     if name and name != AUTO and preset is None:
         return None
-    if name == AUTO and not await ensure_pick(app.home, app.store, app.dispatch.now()):
-        return None
+    if name == AUTO:
+        now = app.dispatch.now()
+        today = now.astimezone(ZoneInfo(app.config.timezone)).date()
+        if not await ensure_pick(app.home, app.store, reflection.mood(app.home, today), now):
+            return None
     await app.store.kv_set(GLOBAL_PRESET_KEY, name)
     label = "Auto (Dom picks)" if name == AUTO else preset.title if preset else "None"
     message = f"{who} set Dom's preset everywhere to {label}"

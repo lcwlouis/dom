@@ -339,11 +339,17 @@ async def seed(app: handlers.App) -> None:
     app.home.write_habits_line(datetime(2026, 1, 1, 23, 30).time(), datetime(2026, 1, 1, 7, 30).time())
     app.home.write_preset("classic", (
         "---\ntitle: Classic\ndescription: Keeping it easy today. A little wit, a little warmth, and no unnecessary drama."
-        "\ntraits:\n  humor: 0.6\n---\n"
+        "\nmoods: [calm, content, relaxed]\ntraits:\n  humor: 0.6\n---\n"
     ))
-    app.home.write_preset("smooth", "---\ntitle: Smooth\ndescription: Calm and easy.\ntraits:\n  humor: 0.4\n---\n")
+    app.home.write_preset("smooth", "---\ntitle: Smooth\ndescription: Calm and easy.\nmoods: [tired, sad]\ntraits:\n  humor: 0.4\n---\n")
+    for days, (name, mood, source) in zip((5, 4, 3, 2, 1), (
+        ("smooth", "tired", "reflection"), ("classic", "relaxed", "reflection"), ("classic", "content", "reflection"),
+        ("smooth", "", "switch"), ("smooth", "sad", "reflection"),
+    )):
+        await traits.record_pick(store, traits.load_preset(app.home, name), f"you're feeling {mood} today" if mood else "a switch",
+                                 source, since=now.replace(hour=8, minute=4) - timedelta(days=days), now=now, mood=mood)
     await traits.record_pick(store, traits.load_preset(app.home, "classic"), "A slow Sunday.", "reflection",
-                             since=now.replace(hour=8, minute=4), now=now)
+                             since=now.replace(hour=8, minute=4), now=now, mood="relaxed")
     await owner.set_global_preset(app, traits.AUTO, "The owner")
     for chat_id, title in ((OWNER, "Owner"), (CREW, "Weekend crew"), (ALEX, "Alex")):
         await store.set_chat_auth_status(chat_id, "approved", title=title)

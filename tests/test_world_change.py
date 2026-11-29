@@ -105,7 +105,10 @@ async def test_the_owners_hand_edit_is_pinned_and_does_not_move_the_week(make_ap
 
 async def test_the_reflection_offers_the_change_once_a_week_in_the_same_request_and_applies_it(make_app):
     world = {"reason": "he took up climbing", "ops": [add("Thursday evening: usually gym {chat -5}")]}
-    app = make_app(contents=(json.dumps({**PUBLIC, "world_edit": world}), json.dumps(PUBLIC), json.dumps(PUBLIC)))
+    app = make_app(contents=(
+        json.dumps({**PUBLIC, "world_edit": world}), json.dumps({**PUBLIC, "entry": "rain all morning"}),
+        json.dumps({**PUBLIC, "entry": "a long walk home"}),  # a different entry each night: a repeat is asked for again
+    ))
     put(app.home, WORLD, "- Lives in a small flat {chat -1005}\n- Works from home\n- Lives by the sea {core owner 2026-01-01}\n")
     await title(app, GROUP, "Book Club")
     await record(app, "hello")
