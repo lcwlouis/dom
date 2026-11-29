@@ -145,6 +145,11 @@ def _parse(reply: str | None) -> tuple[list[Any], str] | None:
     return data["ops"], " ".join(words)
 
 
+STATUS_RULE = (
+    "Don't save the owner's availability or what the owner is doing: that is a status, not a fact about anyone."
+)
+
+
 class MemoryPass:
     def __init__(self, app: App):
         self.app = app
@@ -165,8 +170,13 @@ class MemoryPass:
             scope = store.scope_for(chat_id, "private" if chat_id > 0 else "group")
             home = app.home.scoped(allow_private=scope == "owner_dm")
             offered = self._offered(scope, chat_id, messages)
+            # PAC §11: a window that holds a reply Dom composed under the owner's status is fenced in code.
+            status = await self._status_guard(scope, messages)
+            if status is not None:
+                offered = {name: rel for name, rel in offered.items() if name == f"chats/{chat_id}.md"}
             request = [
-                {"role": "system", "content": SYSTEM_PROMPT + (" " + GROUP_RULES if scope == "group" else "")},
+                {"role": "system", "content": SYSTEM_PROMPT + (" " + GROUP_RULES if scope == "group" else "")
+                 + (" " + STATUS_RULE if status is not None else "")},
                 {"role": "user", "content": "\n\n".join([
                     *self._files(home, offered, scope, chat_id), store.format_chat_window_xml(str(chat_id), batch, ZoneInfo(app.config.timezone)),
                     FORMAT_NOTE, self._core_note(),
@@ -182,7 +192,7 @@ class MemoryPass:
             log.warning("memory pass in chat %s: the reply was not the JSON object, nothing written", chat_id)
         else:
             ops, summary = parsed
-            applied, refused = self._apply(home, scope, chat_id, offered, ops)
+            applied, refused = self._apply(home, scope, chat_id, offered, ops, status)
         if refused:
             follow_up = [
                 *request, {"role": "assistant", "content": reply},
@@ -195,7 +205,7 @@ class MemoryPass:
             again = _parse(second) if second is not None and await store.is_chat_approved(chat_id) else None
             if again is not None:
                 more, summary_again = again
-                done, _ = self._apply(home, scope, chat_id, offered, more)  # one retry, then stop
+                done, _ = self._apply(home, scope, chat_id, offered, more, status)  # one retry, then stop
                 applied += done
                 summary = summary or summary_again
         await store.advance_memory_cursor(chat_id, max(m.msg_id for m in messages if m.msg_id is not None))
@@ -286,10 +296,35 @@ class MemoryPass:
             kind = "entities"
         return f' purpose="{GROUP_FILE_PURPOSE[kind]}"'
 
-    def _apply(self, home, scope: Scope, chat_id: int, offered: dict[str, str], ops: list) -> tuple[int, list[_Refused]]:
+    async def _status_guard(self, scope: Scope, messages: list) -> frozenset[str] | None:
+        """The fixed texts a line may not contain when the window holds a reply composed under a status: every active
+        entry's predicate and the typed templates. None when no such reply is in the window."""
+        if scope == "owner_dm" or not any(getattr(m, "pac_seen", 0) >= 1 for m in messages):
+            return None
+        from dom.active_context.seeds import COVERS, TYPED_FIXED_TEXT
+
+        try:
+            predicates = await self.app.store.pac_read(lambda conn: [
+                row[0] for row in conn.execute("SELECT predicate FROM pac_entries WHERE status = 'active'")
+            ])
+        except Exception:
+            log.exception("could not read the activity list for the memory pass")
+            predicates = []
+        return frozenset(text.casefold() for text in (*predicates, *COVERS.values(), *TYPED_FIXED_TEXT) if text)
+
+    def _apply(
+        self, home, scope: Scope, chat_id: int, offered: dict[str, str], ops: list,
+        status: frozenset[str] | None = None,
+    ) -> tuple[int, list[_Refused]]:
         """Apply each op; returns how many were written and the ones refused for size."""
         applied, refused = 0, []
         for op in ops:
+            if status is not None and isinstance(op, dict):
+                op = self._fence(chat_id, op, status)
+                if isinstance(op, str):
+                    turn_log.event("memory_op", op=None, result=op)
+                    log.warning("memory op skipped in chat %s: %s", chat_id, op)
+                    continue
             problem = self._write(home, scope, chat_id, offered, op, refused)
             turn_log.event(
                 "memory_op", op=op, result="written" if problem is None else "refused for size" if not problem else problem,
@@ -299,6 +334,20 @@ class MemoryPass:
             elif problem:
                 log.warning("memory op skipped in chat %s: %s", chat_id, problem)
         return applied, refused
+
+    @staticmethod
+    def _fence(chat_id: int, op: dict, status: frozenset[str]) -> dict | str:
+        """PAC §11: only this chat's own note, chat-tagged (an `{any}` tag is stripped), and never a line holding an
+        active entry's predicate or a typed template's fixed text."""
+        if op.get("file") != f"chats/{chat_id}.md":
+            return "a window with a reply under the owner's status may only edit this chat's own note"
+        text = op.get("text")
+        if isinstance(text, str):
+            text = re.sub(r"\s*\{any\}", "", text)
+            if any(fixed in text.casefold() for fixed in status):
+                return "the line repeats what this chat heard about the owner's status"
+            op = {**op, "text": text}
+        return op
 
     def _write(self, home, scope: Scope, chat_id: int, offered: dict[str, str], op: Any, refused: list[_Refused]) -> str | None:
         """None when written; "" when refused for size (queued in `refused`); otherwise why it was skipped."""

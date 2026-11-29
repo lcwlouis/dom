@@ -1,14 +1,20 @@
 <script lang="ts">
   import Info from "@lucide/svelte/icons/info";
   import { mergeProps } from "bits-ui";
-  import type { Snippet } from "svelte";
+  import type { Component, Snippet } from "svelte";
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { cn } from "$lib/utils";
 
   // The glyph rule (E80): descriptive text that would otherwise sit on screen all the time folds into this glyph.
   // Hover or keyboard focus shows it; a tap or a click pins it open, so phones can read it too. Critical
   // warnings are never folded: they stay as text (see web/README.md).
-  let { label, children, class: className }: { label: string; children: Snippet; class?: string } = $props();
+  // `icon` replaces the (i) for a hint with its own glyph (a level's origin, how a status ended); the rule is the same.
+  let {
+    label,
+    children,
+    icon: Icon = Info,
+    class: className,
+  }: { label: string; children: Snippet; icon?: Component; class?: string } = $props();
   let open = $state(false);
   // A click or tap pins the text open until the next click on the glyph, a click or tap anywhere else, Esc, or
   // focus leaving the glyph.
@@ -41,7 +47,7 @@
           className,
         )}
       >
-        <Info class="size-3.5" aria-hidden="true" />
+        <Icon class="size-3.5" aria-hidden="true" />
       </button>
     {/snippet}
   </Tooltip.Trigger>

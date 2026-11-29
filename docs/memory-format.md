@@ -174,13 +174,38 @@ their own wording, which never changes, so they stay skipped.
 ### When a note is full
 
 The organizer works through the approved facts in batches of 20 during Dom's downtime, one model call per batch (plus
-at most one condense call, below), each under the spend rules. It sees only your own notes: `USER.md` and `NOTES.md`
-in full and the project, goal and place notes with their lines, all of them while they fit in 6,000 characters; past
-that, the notes the batch's facts name (by the note's name, or a line sharing words with a fact) come first, and the
-rest are listed by name only. It never sees a person's note (yours included: the organizer never files there), a chat
-note, `MEMORY.md` or `WORLD.md`. The organizer model numbers each line it writes with the facts it holds, and lists the
-facts it finds already in a note with the line that holds them, but neither is taken on its word alone: a second judge,
-a **content check** in code (`dom/fact_match.py`), must agree.
+at most one condense call, below) and at most two Jev decisions (below), each under the spend rules and recorded as
+memory usage. They are background work, so they stop at the monthly spend cap and at the memory area's monthly limit
+even though they run for your DM, where the daily cap doesn't apply unless `cap_owner_dm` is on. It sees only your own notes: `USER.md` and `NOTES.md` in full and the project, goal and place notes with
+their lines, all of them while they fit in 6,000 characters; past that, the notes the batch's facts name (by the
+note's name, or a line sharing words with a fact) come first, and the rest are listed by name only. Each note comes
+with its limit and the characters left, and one with less than about a line left (80 characters) is marked full. It
+never sees a person's note (yours included: the organizer never files there), a chat note, `MEMORY.md` or `WORLD.md`.
+The organizer model numbers each line it writes with the facts it holds, and lists the facts it finds already in a
+note with the line that holds them, but neither is taken on its word alone: a **second judge** must agree.
+
+**The second judge** reads each line against each fact the organizer tied to it (or named it for) in two steps:
+
+1. the **content check** in code (`dom/fact_match.py`, below). A line that carries the fact is a yes. A no, without
+   asking anyone: a line that holds under a quarter of the fact's words and fixed tokens (`fact_match.RELATED`), and a
+   line that **contradicts** it (`fact_match.contradicts`), putting another value where the fact has one: another
+   date, month, year, time or number of the same kind ("5 December" for "12 December"), or another name or person in
+   place of the fact's ("with Anna" for "with Marie", "Munich" for "Berlin"). A line that only leaves a detail out, or
+   only adds a person ("Mother is allergic to penicillin"), is not a contradiction here: it goes to Jev;
+2. every line in between, a rewording the content check can't read, goes to **Jev** (`dom/fact_judge.py`, the
+   decisions model triage uses): does this note line state this fact? The line must state every detail of the fact
+   (who, what, when, where, how often); a terse note or a label states it as well as a sentence ("Goal: run a
+   marathon" for "Wants to run a marathon"), and more detail than the fact is fine, but a line holding only part of
+   the fact is a no ("Has a dog" for "Walks the dog every morning at 6"). So is one that contradicts it, a wish for a
+   fact, or one that says it ended while the fact says it holds (a fact that is itself in the past, "Lived in Berlin
+   until 2020", still matches a past line). All of a batch's lines go in one decision, at most 20 questions (each
+   fact's most promising line first), and only a yes with a confidence of 0.8 or more counts. A batch asks at most
+   twice: once for its plan, and once more only for the new lines of a condensed `USER.md` rewrite (a rewrite that
+   isn't condensed was in the plan's decision, and never spends the second).
+
+An unsure or refused answer is a no. No answer at all (Jev down, not configured, or silent on a line) is a no for the
+organizer too: the content check's verdict stands alone, as in v0.9.0, and the fact stays queued, or waits for you. A Jev call the spend rules hold back defers the facts it was about:
+they are neither disputed nor failed, and are tried again after 5 minutes. Jev only judges; it never writes a line.
 
 **What "carries" means.** The check reads a fact and a line as tokens:
 
@@ -216,32 +241,47 @@ predicates agree, and the line adds no person the fact lacks ("Mother is allergi
 "Allergic to penicillin"). So a fact of up to three such words needs all of them ("Plays tennis on Sundays" doesn't
 carry "Plays chess on Sundays"), and a longer one may lose under a third to rewording ("Reads mysteries every night
 before bed" carries "Reads mysteries at night"). The check leans strict because a wrong "carries" could drop a fact,
-while a wrong "doesn't" only keeps it queued or asks you. It is a heuristic over words, not an understanding of the sentence, and it has gaps both ways (the
+while a wrong "doesn't" only sends the line to Jev, keeps the fact queued or asks you. It is a heuristic over words, not an understanding of the sentence, and it has gaps both ways (the
 module doc of `dom/fact_match.py` lists what it reads). On the safe side a synonym ("Fond of tea" for "Likes tea") or
 an unusual phrasing keeps the fact queued or brings it to you. On the other side some opposite lines still read as the
 same fact: one with no verb of its own ("Thai food upsets him" for "Likes Thai food"), a person named mid-line without
 a cue, a modifier such as "late wife" or "sister-in-law", and some changes written as plain verbs. That is why the
-check is a second judge and never the only one.
+check is only part of the second judge, and the second judge never the only one.
 
 A fact leaves the queue only when:
 
 - **it was placed**: the lines the plan tied to it that were written (and the reminder made for it, if any) carry it
-  together. A line written for another fact never places it, even if it happens to carry it. A line tagged with
-  several facts counts only for the ones it carries; a line that carries none of its facts is not written at all; a
-  line already in the note word for word is not written again, and its fact counts as placed.
+  together, or the second judge says one of them states it. A line written for another fact never places it, even if
+  it happens to carry it. A line tagged with several facts counts only for the ones it holds; a line that holds none
+  of its facts is not written at all; a line already in the note word for word is not written again, and its fact
+  counts as placed.
 - **it is already known**: both judges agree. The organizer lists it as known and names a line of your own notes
-  (above), and that line carries it. A note line that carries a fact never makes it known without the organizer's
-  word, and the organizer's word never does without the check.
+  (above), and the second judge says that line states it. A note line that carries a fact never makes it known
+  without the organizer's word, and the organizer's word never does without the second judge.
 - **it states Dom's own abilities** (see above): it is left out and reported. A fact whose only line was refused for
   stating Dom's abilities, but which doesn't itself, stays queued.
 
 Everything else stays queued, with the reason:
 
 - **A full note.** A line that would take `NOTES.md` (2,200 characters), an entity note (1,400) or `USER.md` (1,375)
-  past its cap is not written, and its fact waits for room in that note. The other lines of the plan, in that note
-  and in the others, are still written. A waiting fact is not tried again until the note changes (you edit or trim
-  it, or Dom's own memory pass does) or you press **Try again**; the organizer's own writes to that note don't count
-  as a change.
+  past its cap is not written. The other lines of the plan, in that note and in the others, are still written. The
+  fact is planned once more straight away, marked as not fitting in that note, so the organizer files it somewhere
+  else (below). Only when that try finds no room either does the fact wait for room (`replanned` on the queue), and
+  then it is not tried again until the note it waits for changes (you edit or trim it, or Dom's own memory pass does)
+  or you press **Try again**; the organizer's own writes to that note don't count as a change.
+- **Where a fact goes when the main notes are full.** `USER.md` keeps only core identity (who you are: name, home,
+  work, family, health needs); background and secondary facts go to `NOTES.md`. When either is full, the organizer is
+  told to file the fact in the entity note it is about: a place it happens at, a project or hobby it belongs to, or a
+  goal it serves (`memory/places/`, `memory/projects/`, `memory/goals/`, 1,400 characters each), creating a new one
+  with a fitting slug when none fits. A new note is created by its first line, untagged and so yours alone (see
+  [Entity files](#entity-files-and-the-graph-index)). A batch starts **at most 3 new entity notes** (it is told so):
+  20 facts rarely bring more new subjects, and every note is a file the organizer reads in later batches and you look
+  after. A line for a fourth new note is held as if its note were full, so its fact is planned again at once, told to
+  file it in a note that exists; if that try is past the cap again, the fact is a failure like the ones below (tried
+  again after its backoff), never a wait for room in a note that doesn't exist. There is no cap per downtime: the
+  organizer runs batch after batch while Dom is in downtime, so a cap per run would only pause it until the next
+  tick, and later batches see the notes earlier ones started and file into them. A person's note is never a place for an imported fact: it is
+  read in every chat that person is in.
 - **`USER.md` is never cut to fit.** The organizer's rewrite of `USER.md` must keep every line already there (a
   rewrite that drops one is refused, checked on exactly the text that would be saved); a file with a pinned line only
   gains new lines. A rewrite over the cap is sent back once to be condensed, keeping every line already there and every
@@ -261,6 +301,23 @@ Everything else stays queued, with the reason:
   You have judged it new, so at the next downtime it is written: by the organizer's own line when that carries it,
   otherwise into `NOTES.md` in its own words (a full `NOTES.md` holds it as full, like any line).
   **Try again** leaves these alone.
+
+**After an upgrade.** Once per release that changes how facts are judged or routed (v0.9.1 is the first), the first
+downtime looks at the queue again by itself, before the organizer's batches. A fact waiting for your word ("Dom thinks
+it is already in your notes") whose named line is still in your notes is asked of the second judge again: a yes takes
+it off the queue as known; anything else leaves it for you. Every fact waiting for room or stuck after three failures
+loses its wait, so the organizer tries it afresh. Your own answers stay: a fact you said **It's there** about is already
+done, and one you said **Add it** about keeps its mark. The next **Imported memories organized** notice says what was
+looked at ("After the update, Dom looked at the waiting facts again: of the 12 facts he thought were already in your
+notes, he confirmed 9; 30 held or failed facts got a fresh try."). The release is recorded in `kv` as
+`import:rejudged`, and only once every fact waiting for your word got an answer, so this runs once, never in a loop
+(a fact Jev's replies leave out three times is left for you, so no reply is paid for in a loop).
+When the spend rules hold a Jev decision back, or Jev gives no answer (down, or silent on a fact), the answers already
+paid for are applied (a yes leaves the queue) and kept in `kv` as `import:rejudging` (a no is never asked again), the
+fresh tries wait, and the rest is asked at a downtime at least 5 minutes later, the same backoff as a held organize.
+Meanwhile the organizer's batches still run (they wait too when the spend rules are the reason). With no Jev
+configured, the facts waiting for your word stay yours, as in v0.9.0, and the fresh tries go ahead. Jev answers 20 questions per decision, so a queue of 172 disputed facts costs 9 decisions, and the fresh
+tries cost what any organize does (one model call and at most two Jev decisions per batch of 20).
 
 A reminder is made once per fact: the queue notes it on the fact as soon as it exists, so a retry (after a full note
 or a crash) never makes a second one, and the reminders themselves refuse a second active reminder with the same text,
@@ -301,7 +358,68 @@ overall and per import source, never a fact's text.
 - The organizer then takes the queue 20 facts per model call during Dom's downtime, plus at most one condense call for
   a batch whose `USER.md` rewrite is over the cap, each under the spend rules (a call the rules hold back waits 5
   minutes, a busy day waits for the next downtime). 600 facts are 30 batches: about 30 to 60 calls, more only for the
-  facts that fail and are retried (at most three tries each).
+  facts that fail and are retried (at most three tries each) or that are re-planned once after finding a note full,
+  plus at most two Jev decisions per batch.
+
+## The memory doctor
+
+While Dom is offline or asleep, and once the import organizer has nothing left to try, the memory doctor
+(`dom/memory_doctor.py`) reads every note: `USER.md`, `NOTES.md`, `MEMORY.md`, people, chats, places, projects and
+goals. It never reads a journal, `WORLD.md` or a former file, and it never writes a note. Each fix is a memory edit
+proposal (source `memory-doctor`) with a reason, one per line, grouped by note under Waiting for you on the Memory and
+Waiting pages, where a note's **Approve all** takes them together. Approving one is the same as approving any memory
+edit, so a removed line lands in the note's former file. It runs only while **Let Dom edit his own memory**
+(`memory_self_edit`) is on, the switch that lets Dom propose note edits at all.
+
+What it looks for:
+
+| Check | How | The fix |
+| --- | --- | --- |
+| Two lines that disagree | Lines about one subject (the note's person, place or project, a linked entity, or two rare words in common) with a conflict the word check sees (another date, month, name or number, an open status against a done one, a negation), confirmed by Jev | A question to you in your DM (below) |
+| Lines about what Dom can do | A line under a heading about Dom, or naming Dom or an assistant with words like can, sees, connected, access, is read by Jev with its heading. Your own rules about Dom ("never call me X") stay | Remove the line: Dom's capability sheet says what he can do |
+| A previous assistant's residue | To-do wording ("unanswered", "reminder delivered", "item completed", "offered to"), ids from another system (`goal_2a79f`), an assistant's name as the one acting, judged by Jev | Remove the line |
+| Duplicates | The same text twice, or two lines sharing at least two rare words that Jev says repeat each other | Remove the copy, only when the line kept is read everywhere the copy is (a `MEMORY.md` line is read in every chat, a private note only in your DM, a person's note, by id or by handle, wherever that person is), and never a core memory |
+| Out-of-date lines | A past date in a line about a plan, "next week" or "tomorrow" in a line at least 21 days old, "pending" or "preparing v2" in one at least 30 days old, confirmed by Jev with today's date and the day each line was first seen. Lines with `(until …)` are left to the code that moves them out | Remove the line |
+| Export dates | When at least five approved facts from one import, and half of them, end with the same `(Sep 2026)`, that is the day the other assistant exported them; a line that uses it as a start date ("since Sep 2026", "from Sep 2026", "started Sep 2026", "taken on Sep 2026"). Any other use stays: "trip to Japan in Sep 2026" may be a real date | The same line without that date |
+| Double bullets | `- - text` | `- text` |
+| Notes almost full | A capped note past 90% of its limit | One notice to you, and the Memory health line; it warns again only after the note drops below 85% |
+
+It stays quiet on what the audit of a real home showed to be fine: an entity link with no note file (entities can
+live in the index alone), a group's line that carries its own `{chat <id>}` tag, untagged lines in place, project and
+goal notes (they are yours by design), and journals and former files (records, never fixed).
+
+**Two lines that disagree.** Only you know which is right, so Dom asks: one short message in your DM with both
+lines and their notes, and three buttons, **1 is right**, **2 is right** and **Both are true**. A tap on 1 or 2 files
+the removal of the other line as a memory edit and approves it in the same tap, so it is checked and recorded like any
+approval; **Both are true** leaves the notes alone and that pair is never asked again. You can also answer in words:
+the question is in the DM's history, so Dom reads your answer in his next turn and proposes the edit with the usual
+approval card. He asks at most 3 questions a day, one at a time, at least 3 hours apart, when he is online in your DM
+and it has been quiet for 15 minutes. A question unanswered for 2 days stops waiting so the next can come (its
+buttons still work). A tap checks that both lines are still as they were asked; if either changed, Dom says so,
+changes nothing and closes the question. A pair is asked only when the DM may show both lines: never a line tagged to a
+group or another chat.
+
+**Cost and pace.** A run starts at most every 6 hours. Lines go to Jev (the decisions model triage uses) 20 to a
+decision, at most 10 decisions a run, each recorded as memory usage and under the spend rules; a decision the spend
+rules hold back, or a Jev outage, ends the run (nothing is lost: the next run, after at least 30 minutes, picks up
+there). Jev's answers are kept in `doctor_verdicts` by the text it judged, so a line is paid for once; the content
+checks look again only at notes that changed since their last full check (a pair needs one of its lines in one), and
+the out-of-date check reads every note but asks Jev about a line again only in a new month. At most 12 fixes are
+filed a day, and none while 20 of its fixes wait for you. Without Jev only the checks that need no model run (double
+bullets, export dates, exact duplicates, full notes), and no note counts as checked, so once Jev is there (a config
+reload can add it) every note gets the full check. A fix that couldn't be filed in a run (the day's cap was reached, or
+a note couldn't be read just then) leaves its note to be looked at again, and a question whose note couldn't be read
+waits for a later moment: only a line that is really gone, or a fix the proposal rules refuse, is closed. Each problem
+is recorded once in `doctor_findings` by its kind and its exact line, so a fix you rejected is never proposed again; a
+finding is settled when you decide its fix (or answer its question), and its note text is blanked 30 days later.
+Its fixes waiting for you don't count toward the 10 memory edits Dom may have waiting from his own chat turns, so an
+answer in words still gets its card. **Run now** on the Memory page's health line starts a run at once.
+
+**Spend and failures.** The doctor is background work: like the organizer and its Jev judge, it stops at the monthly
+spend cap and at the memory area's monthly limit even in your DM, where the daily cap doesn't apply unless
+`cap_owner_dm` is on. A run that fails tells Dom in your DM ("The memory check failed: <reason>; it will try again"),
+once until a run succeeds again, shows on the health line as the last attempt failing, with its time, and is tried
+again at a downtime at least 30 minutes later.
 
 ## Former files
 

@@ -5,7 +5,7 @@
 </script>
 
 <script lang="ts">
-  import type { Destination, Tab } from "$lib/nav";
+  import { visibleTabs, type Destination, type Tab } from "$lib/nav";
   import { cn } from "$lib/utils";
 
   // A destination's pages (System: Settings, Plugins, Usage, Turn log), as links under the page header.
@@ -47,7 +47,7 @@
   <nav aria-label={`${destination.label} pages`} class={className}>
     <!-- The pill itself scrolls on a narrow screen, so no scrollbar shows outside it. -->
     <ul bind:this={pill} onscroll={remember} class="no-scrollbar relative [scroll-behavior:auto] flex w-fit max-w-full gap-1 overflow-x-auto rounded-xl border bg-surface p-1 [&>li]:shrink-0">
-      {#each destination.tabs as item (item.id)}
+      {#each visibleTabs(destination) as item (item.id)}
         {@const here = item.id === tab?.id}
         <li>
           <a

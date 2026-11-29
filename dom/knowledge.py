@@ -43,7 +43,11 @@ _ENTITY_NOTE = notes.ENTITY_NOTE
 _INDEX_RULES = "3"  # bump when what a line's tags mean changes, so every note file is read again
 _PRIVATE_SCOPES = ("owner_private", "admin_private")
 # A message fact counts only while its message is live: deletions that skip the store hooks still hide it.
-_LIVE = "(k.message_id IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.id = k.message_id AND m.is_deleted = 0))"
+# A message fact is served only while its message is live and was never composed under a status line (PAC §6.5).
+_LIVE = (
+    "(k.message_id IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.id = k.message_id AND m.is_deleted = 0 "
+    "AND m.pac_seen = 0))"
+)
 
 
 @dataclass(frozen=True)
@@ -293,7 +297,7 @@ class KnowledgeIndex:
     def _sync_chunk(self) -> bool:
         """Mirror the next messages past the cursor, and the ones edited since they were read. One short transaction;
         True when more is waiting."""
-        columns = "id, chat_id, visibility_scope, role, text, created_at, is_deleted"
+        columns = "id, chat_id, visibility_scope, role, text, created_at, is_deleted, pac_seen"
         with self.store._tx() as conn:
             cursor = conn.execute("SELECT last_message_id FROM knowledge_sync WHERE id = 1").fetchone()[0]
             fresh = conn.execute(
@@ -310,7 +314,8 @@ class KnowledgeIndex:
                 ).fetchall()
             for row in [*edited, *fresh]:
                 conn.execute("DELETE FROM knowledge_facts WHERE message_id = ?", (row["id"],))
-                if row["is_deleted"] or row["role"] == "event" or not row["text"].strip():
+                # A reply composed under a status is never mirrored, like a deleted one (PAC §6.5).
+                if row["is_deleted"] or row["pac_seen"] or row["role"] == "event" or not row["text"].strip():
                     continue
                 private = int(row["visibility_scope"] in _PRIVATE_SCOPES)
                 fact_id = self._insert_fact(conn, "message", {
