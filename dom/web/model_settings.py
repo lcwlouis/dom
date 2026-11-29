@@ -1010,8 +1010,11 @@ PERMISSIONS = (
     Permission("memory_self_edit", ("memory_self_edit",), "Let Dom edit his own memory",
                "Dom proposes each change to his notes in your DM; nothing changes until you approve it."),
     Permission("cross_chat_auto_send", ("cross_chat_auto_send",), RELAY_SETTING,
-               "Your own /relay <chat> <text> in your DM goes out as you typed it if it passes the private-text check and the "
-               "leak scan. Anything Dom drafts himself still waits for your Approve."),
+               "A message Dom drafts for a group or friend while answering you in your DM goes out after a short undo "
+               "window, with a Cancel button in your DM, once it passes the private-text check and the leak scan. Your "
+               "own /relay <group> <text> (groups only) goes out at once. A draft that fails the private-text check is "
+               "refused with no card; one whose leak scan is raised or missing, or that Dom starts elsewhere, waits "
+               "for your Approve."),
     Permission("openers", ("openers", "enabled"), "Start conversations in your DM",
                "Dom may message you first a few times a day."),
     Permission("assistant", ("assistant", "enabled"), "Assistant mode",

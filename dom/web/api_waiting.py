@@ -23,7 +23,9 @@ from dom.web.shared import WHO, _proposals, decide_import_batch, owner_app
 
 router = APIRouter()
 PREFIX = "/api/waiting"
-JSON_POSTS = {f"{PREFIX}/decide", f"{PREFIX}/approve-all", f"{PREFIX}/chat", f"{PREFIX}/import", f"{PREFIX}/delete"}
+JSON_POSTS = {
+    f"{PREFIX}/decide", f"{PREFIX}/approve-all", f"{PREFIX}/chat", f"{PREFIX}/import", f"{PREFIX}/delete", f"{PREFIX}/cancel-send",
+}
 ID = Field(gt=0, lt=2**63)
 KINDS = ("soul_edit", "skill", "plugin", "memory_fact", "memory_edit", "lan_address", "cross_chat", "chat_approval")
 
@@ -62,6 +64,10 @@ class ImportDecision(Filtered):
     id: int = ID
     decision: Literal["selected", "all", "reject"]
     selected: list[int] = Field(default_factory=list, max_length=1000)
+
+
+class CancelSend(Filtered):
+    id: int = ID  # the pending send's number (not its proposal's)
 
 
 class Delete(Filtered):
@@ -122,11 +128,11 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
         "kind": kind, "source": source, "kinds": list(KINDS), "approve_all_kinds": list(APPROVE_ALL_KINDS),
         "approve_all_max": APPROVE_ALL_MAX,
         "sources": data["sources"],
-        "chats": data["pending_chats"], "cards": cards,
+        "chats": data["pending_chats"], "sending": data["sending"], "cards": cards,
         "desktop_permissions": desktop_permissions,
         "secret_requests": secret_requests,
         "settled": [
-            {"id": row["id"], "label": row["label"], "status": row["status"], "title": row["title"], "created_at": row["created_at"]}
+            {"id": row["id"], "label": row["label"], "status": row["status"], "outcome": row["outcome"], "title": row["title"], "created_at": row["created_at"]}
             for row in data["settled"]
         ],
         "notices": {"network": NETWORK_NOTICE, "storage": STORAGE_NOTICE},
@@ -180,6 +186,15 @@ async def decide_import(request: Request) -> dict:
     message, _ = await decide_import_batch(app, update.id, update.decision, {str(item) for item in update.selected})
     ok = message != "Already handled." and "still pending" not in message
     return {"ok": ok, "message": message, **await _view(app, update.kind, update.source)}
+
+
+@router.post(PREFIX + "/cancel-send")
+async def cancel_send(request: Request) -> dict:
+    """Cancel a message Dom drafted that is waiting out its undo window. One already sent says so (`ok: false`)."""
+    app = owner_app(request)
+    update = await _input(request, CancelSend)
+    message = await app.dispatch.cross_chat.cancel_send(update.id)
+    return {"ok": message.startswith("Cancelled."), "message": message, **await _view(app, update.kind, update.source)}
 
 
 @router.post(PREFIX + "/delete")
