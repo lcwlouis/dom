@@ -41,8 +41,8 @@ async def seed_local_pack(home: Home, store: Store, country: str) -> bool:
         exists = await asyncio.to_thread(scoped._regular_path(LOCAL).exists)
         if not exists:
             await asyncio.to_thread(scoped._write_regular, LOCAL, text)
-    except (OSError, PrivateAccessError, ValueError):
-        log.exception("could not seed %s", LOCAL)
+    except (OSError, PrivateAccessError, ValueError) as error:
+        log.warning("could not seed %s: %s", LOCAL, error)
         return False
     await store.kv_set(SEEDED_KEY, country.strip().upper())
     return not exists
