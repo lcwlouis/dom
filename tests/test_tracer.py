@@ -8,7 +8,6 @@ import os
 import sqlite3
 import stat
 import threading
-import statistics
 import time
 import urllib.parse
 import zlib
@@ -267,36 +266,30 @@ async def test_a_tool_call_is_traced_with_its_arguments_and_result(traced):
     assert '"image" is not a tool' in tool["result"]
 
 
-async def test_tracing_adds_no_latency_to_the_reply_path(make_app):
-    """With the writer running beside the turns, a full owner-DM turn takes no measurably longer traced than
-    untraced: the reply path only appends references and hands the trace over, and the writer encodes in a thread."""
-    async def turns(app, first_id: int, count: int) -> float:
-        """The median turn time: one slow turn (another process on the machine) does not decide it."""
-        times = []
-        for index in range(count):
-            started = time.perf_counter()
-            await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text=f"hello {index}", msg_id=first_id + index))
-            await drain_dispatch(app.dispatch)
-            times.append(time.perf_counter() - started)
-        return statistics.median(times)
+async def test_tracing_adds_no_latency_to_the_reply_path(make_app, monkeypatch):
+    """With the writer running beside the turns, the reply path only appends references and hands the trace over:
+    every trace is encoded (redaction, serialising, the size cap) in a worker thread, never on the event loop. That
+    is the property a wall-clock comparison only hinted at, and it held only within noise on a shared CI runner."""
+    loop_thread = threading.get_ident()
+    encoded_on: list[int] = []
+    real_encode = tracer.encode
 
-    rounds = 12
-    plain = make_app()
-    await online(plain)
-    await turns(plain, 1, 3)  # warm both paths alike
-    untraced = await turns(plain, 10, rounds)
+    def spy(*args, **kwargs):
+        encoded_on.append(threading.get_ident())
+        return real_encode(*args, **kwargs)
 
+    monkeypatch.setattr(tracer, "encode", spy)
     app = make_app()
     await online(app)
     writer = writer_for(app)
     writer.start()
     try:
-        await turns(app, 100, 3)  # the fixture's apps share one home: new message ids
-        traced_time = await turns(app, 110, rounds)
+        for index in range(15):
+            await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text=f"hello {index}", msg_id=100 + index))
+            await drain_dispatch(app.dispatch)
     finally:
         await writer.close()
-    # Within 5 ms, or half a turn when the machine is loaded and every turn is slower.
-    assert traced_time - untraced < max(0.005, untraced / 2), (traced_time, untraced)
+    assert encoded_on and loop_thread not in encoded_on
     assert writer.written == 15 and len(rows(writer)) == 15
     writer.store.close()
 
