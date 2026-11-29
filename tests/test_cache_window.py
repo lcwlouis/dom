@@ -220,7 +220,8 @@ async def test_a_due_trim_asks_for_a_pass_and_the_trim_follows_it_in_the_next_tu
     assert first_id(turn_requests(app)[2]) == trimmed  # the start holds still between trims
     for request in turn_requests(app):  # the turn note stays after the window
         tail = request["messages"][-1]["content"].split("</chat_window>", 1)[1]
-        assert re.search(r"\n\nIt is [^<]*state: online[^<]*$", tail)
+        # (a note saved since the notes were loaded adds a <notes_changed> block to the note)
+        assert re.search(r"\n\nIt is [^<]*state: online[^<]*(<notes_changed.*</notes_changed>[^<]*)?$", tail, re.S)
 
 
 def first_id(request):

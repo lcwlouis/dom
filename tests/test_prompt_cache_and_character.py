@@ -1,4 +1,4 @@
-"""Tests for W5 (prompt cache: fixed-shape tool list, deferred note/memory swaps, read_notes)
+"""Tests for W5 (prompt cache: fixed-shape tool list, deferred note/memory swaps, changed lines in the turn note)
 and W14 (in character about Dom's machinery, coarse availability note, owner-DM timings in self_inspect)."""
 
 from __future__ import annotations
@@ -8,19 +8,16 @@ import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-import httpx
 import pytest
 from tghelpers import FINAL, FRIEND, GROUP, OWNER, drain_dispatch, tg, turn_requests
 
 from dom import window as chat_window
-from dom.llm import ChatClient
 from dom.models import StoredMessage
 from dom.plugins.manifest import Manifest, Plugin, ToolManifest
 from dom.presence import parse_habits
 from dom.prompt import FRAME, online_window_note
-from dom.tools import READ_NOTES_TOOL, SELF_INSPECT_TOOL, TurnCtx, enabled_tools
+from dom.tools import SELF_INSPECT_TOOL, TurnCtx, enabled_tools
 from dom.traits import AUTO, GLOBAL_PRESET_KEY
-from tghelpers import no_sleep
 
 BASE = datetime(2025, 12, 1, 10, 0, tzinfo=timezone.utc)
 OWNER_ONLY_NAMES = {
@@ -266,9 +263,13 @@ async def test_hashes_hold_when_notes_and_memory_change_until_trim_and_hour(make
     assert calls[0]["user_prefix_hash"] == calls[1]["user_prefix_hash"]
     assert calls[0]["user_prefix_hash"] is not None
     assert "- notes v1" in reqs[1]["messages"][1]["content"]
-    assert "- notes v2" not in reqs[1]["messages"][1]["content"]
-    assert "notes updated since " in reqs[1]["messages"][1]["content"].rsplit("</chat_window>", 1)[1]
-    assert "read_notes" in reqs[1]["messages"][1]["content"].rsplit("</chat_window>", 1)[1]
+    assert "- notes v2" not in reqs[1]["messages"][1]["content"].partition("<chat_window")[0]
+    note = reqs[1]["messages"][1]["content"].rsplit("</chat_window>", 1)[1]
+    assert "<notes_changed since=" in note
+    for rel in ("memory/MEMORY.md", "private/USER.md", "private/NOTES.md", f"memory/chats/{OWNER}.md"):
+        assert rel in note
+    assert "new: - notes v2" in note and "removed from the notes: - notes v1" in note
+    assert "read_notes" not in note
 
     # Turn 3 (after window trim, still < 1 hour): per-chat notes swapped in, MEMORY.md still cached!
     assert calls[2]["system_hash"] == calls[0]["system_hash"]
@@ -276,14 +277,16 @@ async def test_hashes_hold_when_notes_and_memory_change_until_trim_and_hour(make
     assert calls[2]["user_prefix_hash"] != calls[1]["user_prefix_hash"]
     assert "- notes v2" in reqs[2]["messages"][1]["content"]
     assert "- world v1" in reqs[2]["messages"][0]["content"]
-    # MEMORY.md is still behind disk, so the turn note still mentions updated notes.
-    assert "notes updated since " in reqs[2]["messages"][1]["content"].rsplit("</chat_window>", 1)[1]
+    # MEMORY.md is still behind disk, so the turn note still lists its changed lines, and only those.
+    note = reqs[2]["messages"][1]["content"].rsplit("</chat_window>", 1)[1]
+    assert "new: - world v2" in note and "removed from the notes: - world v1" in note
+    assert "notes v" not in note
 
     # Turn 4 (> 1 hour later): MEMORY.md refreshes, nothing is stale anymore.
     assert calls[3]["system_hash"] != calls[0]["system_hash"]
     assert calls[3]["tools_hash"] == calls[0]["tools_hash"]
     assert "- world v2" in reqs[3]["messages"][0]["content"]
-    assert "notes updated since " not in reqs[3]["messages"][1]["content"]
+    assert "<notes_changed" not in reqs[3]["messages"][1]["content"]
 
 
 async def test_group_user_prefix_hash_holds_even_when_new_participant_joins_before_trim(make_app):
@@ -319,106 +322,100 @@ async def test_group_user_prefix_hash_holds_even_when_new_participant_joins_befo
     assert calls[0]["system_hash"] == calls[1]["system_hash"]
     assert calls[0]["tools_hash"] == calls[1]["tools_hash"]
     assert calls[0]["user_prefix_hash"] == calls[1]["user_prefix_hash"]
-    assert "notes updated since " in reqs[1]["messages"][1]["content"].rsplit("</chat_window>", 1)[1]
+    note = reqs[1]["messages"][1]["content"].rsplit("</chat_window>", 1)[1]
+    assert "new: - group note v2" in note
+    # a joiner's lines are not news, only not in the notes above (review #151 S2)
+    assert "memory/people/333.md (not in the notes above):\n  - sam fresh note" in note and "new: - sam" not in note
 
     # Hourly cadence swapped the fresh notes in.
     assert calls[2]["user_prefix_hash"] != calls[1]["user_prefix_hash"]
     assert "- group note v2" in reqs[2]["messages"][1]["content"]
     assert "- sam fresh note" in reqs[2]["messages"][1]["content"]
-    assert "notes updated since " not in reqs[2]["messages"][1]["content"]
+    assert "<notes_changed" not in reqs[2]["messages"][1]["content"]
 
 
-# ---- W5: read_notes scope-filtered mid-turn read -------------------------------------------
+# ---- changed lines in the turn note (there is no read_notes tool) --------------------------
 
 
-async def test_read_notes_returns_fresh_notes_and_enforces_private_boundary(make_app):
+def _changed_note(app, which: int = -1) -> str:
+    return turn_requests(app)[which]["messages"][1]["content"].rsplit("</chat_window>", 1)[1]
+
+
+async def _turn(app, chat_id, sender, n, text="hi", *, minutes=2):
+    app.dispatch.now.advance(minutes=minutes)
+    await app.store.record_new_message(_msg(n, chat_id=chat_id, sender=sender, text=text))
+    await app.dispatch.tick()
+    await drain_dispatch(app.dispatch)
+
+
+async def test_a_line_saved_mid_hour_reaches_the_next_turn_note_and_the_prefix_bytes_hold(make_app):
+    app = make_app(contents=(FINAL, FINAL, FINAL))
+    await app.store.set_chat_auth_status(OWNER, "approved", title="Owner")
+    _write(app, f"memory/chats/{OWNER}.md", "- likes tea\n- plays chess\n")
+    await app.dispatch.presence.wake(OWNER, parse_habits(""))
+    await _turn(app, OWNER, OWNER, 1, minutes=0)
+    assert "<notes_changed" not in _changed_note(app)
+
+    _write(app, f"memory/chats/{OWNER}.md", "- likes tea\n- got a puppy\n")
+    await _turn(app, OWNER, OWNER, 2)
+    first, second = turn_requests(app)[:2]
+    note = _changed_note(app)
+    assert "new: - got a puppy" in note and "removed from the notes: - plays chess" in note
+    assert "likes tea" not in note  # an unchanged line is not repeated
+    assert first["messages"][0] == second["messages"][0]
+    assert first["tools"] == second["tools"]
+    assert first["messages"][1]["content"].partition("<chat_window")[0] == (
+        second["messages"][1]["content"].partition("<chat_window")[0])
+    assert "likes tea" in second["messages"][1]["content"].partition("<chat_window")[0]
+    assert "got a puppy" not in second["messages"][1]["content"].partition("<chat_window")[0]
+
+    # Saved again: the block keeps saying what differs from the prompt's copy, until the hour or a trim loads it.
+    await _turn(app, OWNER, OWNER, 3)
+    assert "new: - got a puppy" in _changed_note(app)
+
+
+async def test_an_over_cap_change_loads_the_notes_into_the_prompt_with_no_block(make_app):
+    app = make_app(contents=(FINAL, FINAL))
+    await app.store.set_chat_auth_status(OWNER, "approved", title="Owner")
+    _write(app, f"memory/chats/{OWNER}.md", "- likes tea\n")
+    await app.dispatch.presence.wake(OWNER, parse_habits(""))
+    await _turn(app, OWNER, OWNER, 1, minutes=0)
+
+    big = "".join(f"- fact number {n} " + "x" * 80 + "\n" for n in range(25))
+    assert len(big) > 1500
+    _write(app, f"memory/chats/{OWNER}.md", "- likes tea\n" + big)
+    await _turn(app, OWNER, OWNER, 2)
+    request = turn_requests(app)[1]["messages"][1]["content"]
+    assert "<notes_changed" not in request
+    assert "fact number 24" in request.partition("<chat_window")[0]  # now in the prompt itself
+
+
+async def test_a_group_turn_never_lists_a_private_or_other_chats_line(make_app):
+    app = make_app(contents=(FINAL, FINAL))
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Study Group")
+    _write(app, f"memory/chats/{GROUP}.md", "- group likes tea\n")
+    _write(app, f"memory/chats/{OWNER}.md", "- owner chat line\n")
+    _write(app, "memory/MEMORY.md", "- shared world\n")
+    _write(app, "private/NOTES.md", "- private v1\n")
+    await app.dispatch.presence.wake(GROUP, parse_habits(""))
+    await _turn(app, GROUP, FRIEND, 1, minutes=0)
+
+    _write(app, f"memory/chats/{GROUP}.md", "- group likes coffee\n")
+    _write(app, f"memory/chats/{OWNER}.md", "- owner chat OTHER-CHAT-SECRET\n")
+    _write(app, "memory/MEMORY.md", "- shared world\n- told in the owner chat OWNER-CHAT-TAGGED {chat " + str(OWNER) + "}\n")
+    _write(app, "private/NOTES.md", "- PRIVATE-SECRET\n")
+    _write(app, f"memory/people/{FRIEND}.md", "- fran is shared {any}\n- fran told the owner FRAN-ELSEWHERE {chat " + str(OWNER) + "}\n")
+    await _turn(app, GROUP, FRIEND, 2)
+    note = _changed_note(app)
+    assert "new: - group likes coffee" in note and "fran is shared" in note
+    for secret in ("PRIVATE-SECRET", "private/", "OTHER-CHAT-SECRET", "OWNER-CHAT-TAGGED", "FRAN-ELSEWHERE", "{chat", "{any"):
+        assert secret not in note
+
+
+async def test_read_notes_is_offered_in_no_scope(make_app):
     app = make_app()
-    _write(app, "memory/MEMORY.md", "- shared fact fresh\n")
-    _write(app, "private/USER.md", "- OWNER-PRIVATE-USER\n")
-    _write(app, "private/NOTES.md", "- OWNER-PRIVATE-NOTES\n")
-    _write(app, f"memory/chats/{OWNER}.md", "- owner chat note\n")
-    _write(app, f"memory/chats/{GROUP}.md", "- group chat note\n")
-    _write(app, f"memory/chats/{FRIEND}.md", "- friend chat note\n")
-    _write(app, f"memory/people/{FRIEND}.md", "- friend person note\n")
-    _write(app, "memory/people/333.md", "- stranger person note\n")
-
-    # Owner DM sees private notes + shared memory + owner chat notes.
-    owner_out = await READ_NOTES_TOOL.handler({}, _ctx(app, "owner_dm", OWNER, OWNER, (OWNER,)))
-    assert "OWNER-PRIVATE-USER" in owner_out
-    assert "OWNER-PRIVATE-NOTES" in owner_out
-    assert "shared fact fresh" in owner_out
-    assert "owner chat note" in owner_out
-    assert "group chat note" not in owner_out
-
-    # Group NEVER sees private notes — even when the sender is the owner!
-    group_out = await READ_NOTES_TOOL.handler({}, _ctx(app, "group", GROUP, OWNER, (FRIEND, OWNER)))
-    assert "OWNER-PRIVATE-USER" not in group_out
-    assert "OWNER-PRIVATE-NOTES" not in group_out
-    assert "private/" not in group_out
-    assert "shared fact fresh" in group_out
-    assert "group chat note" in group_out
-    assert "friend person note" in group_out
-    assert "stranger person note" not in group_out
-    assert "friend chat note" not in group_out
-
-    # Friend DM NEVER sees private notes or other chats.
-    friend_out = await READ_NOTES_TOOL.handler({}, _ctx(app, "friend_dm", FRIEND, FRIEND, (FRIEND,)))
-    assert "OWNER-PRIVATE-USER" not in friend_out
-    assert "OWNER-PRIVATE-NOTES" not in friend_out
-    assert "private/" not in friend_out
-    assert "friend chat note" in friend_out
-    assert "friend person note" in friend_out
-    assert "group chat note" not in friend_out
-
-    # Spoofed scope="owner_dm" with wrong chat_id never leaks private notes.
-    spoofed = await READ_NOTES_TOOL.handler({}, _ctx(app, "owner_dm", GROUP, FRIEND, (FRIEND,)))
-    assert "OWNER-PRIVATE-USER" not in spoofed
-    assert "OWNER-PRIVATE-NOTES" not in spoofed
-
-
-async def test_mid_turn_read_notes_tool_call_gets_fresh_notes_while_prefix_stays_cached(make_app):
-    tool_call = {
-        "role": "assistant",
-        "content": None,
-        "tool_calls": [{
-            "id": "call_1",
-            "type": "function",
-            "function": {"name": "read_notes", "arguments": "{}"},
-        }],
-    }
-    responses = [
-        {"choices": [{"message": {"role": "assistant", "content": FINAL}}]},
-        {"choices": [{"message": tool_call}]},
-        {"choices": [{"message": {"role": "assistant", "content": FINAL}}]},
-    ]
-    recorded: list[dict] = []
-
-    def handler(request):
-        recorded.append(json.loads(request.content))
-        return httpx.Response(200, json=responses.pop(0))
-
-    app = make_app()
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        app.client = ChatClient(app.config.models["chat"], None, http, sleep=no_sleep)
-        await app.store.set_chat_auth_status(OWNER, "approved", title="Owner")
-        _write(app, "private/NOTES.md", "- old note\n")
-        await app.dispatch.presence.wake(OWNER, parse_habits(""))
-        await app.store.record_new_message(_msg(1, text="hi"))
-        await app.dispatch.tick()
-        await drain_dispatch(app.dispatch)
-
-        _write(app, "private/NOTES.md", "- fresh note written mid-conversation\n")
-        app.dispatch.now.advance(minutes=2)
-        await app.store.record_new_message(_msg(2, text="did you remember that new thing?"))
-        await app.dispatch.tick()
-        await drain_dispatch(app.dispatch)
-
-    assert len(recorded) == 3
-    # Turn 2's first call keeps the old prompt prefix, then tool result delivers the fresh note.
-    assert "- old note" in recorded[1]["messages"][1]["content"]
-    assert "- fresh note written mid-conversation" not in recorded[1]["messages"][1]["content"]
-    tool_msg = next(m for m in recorded[2]["messages"] if m.get("role") == "tool")
-    assert "- fresh note written mid-conversation" in tool_msg["content"]
+    for scope in ("owner_dm", "friend_dm", "group"):
+        assert "read_notes" not in {tool.name for tool in await enabled_tools(app, scope)}
 
 
 # ---- W14: in character about machinery (E46) & owner-DM self_inspect timings ---------------
@@ -544,3 +541,53 @@ async def test_self_inspect_returns_recent_timings_only_in_owner_dm(make_app):
 
     assert "include_timings" in SELF_INSPECT_TOOL.description
     assert "why a reply was slow" in SELF_INSPECT_TOOL.description
+
+
+def _cache_snapshot(app, cache, participants=(), minutes=0, scope="group", chat=GROUP):
+    from dom.prompt import PromptCache  # noqa: F401  (the cache under test is passed in)
+
+    return cache.snapshot(app.home, scope, chat, list(participants), BASE + timedelta(minutes=minutes))
+
+
+def test_a_small_memory_change_stays_in_the_block_when_the_chats_notes_reload(make_app):
+    """Review #151 S3: an over-cap change to the chat's notes reloads them, never MEMORY.md (every chat's prefix)."""
+    from dom.prompt import PromptCache
+
+    app, cache = make_app(), PromptCache()
+    _write(app, "memory/MEMORY.md", "- shared v1\n")
+    _write(app, f"memory/chats/{GROUP}.md", "- group v1\n")
+    first = _cache_snapshot(app, cache)
+    _write(app, "memory/MEMORY.md", "- shared v1\n- shared v2\n")
+    _write(app, f"memory/chats/{GROUP}.md", "".join(f"- fact {n} " + "x" * 80 + "\n" for n in range(25)))
+    snap = _cache_snapshot(app, cache, minutes=1)
+    assert snap.memory_text == first.memory_text  # MEMORY.md still held: the system prefix holds
+    assert list(snap.changed) == ["memory/MEMORY.md"] and snap.changed["memory/MEMORY.md"].added == ("- shared v2",)
+    assert any("fact 24" in block for block in snap.notes_blocks)  # the chat's notes reloaded
+
+
+def test_a_newcomers_long_note_is_carried_in_the_block_without_reloading_the_notes(make_app):
+    """Review #151 S1: a person new to the chat with a note over 1,500 characters doesn't bust the chat's prefix."""
+    from dom.prompt import PromptCache
+
+    app, cache = make_app(), PromptCache()
+    _write(app, f"memory/chats/{GROUP}.md", "- group v1\n")
+    first = _cache_snapshot(app, cache, participants=[FRIEND])
+    _write(app, "memory/people/333.md", "".join(f"- sam fact {n} " + "y" * 60 + "\n" for n in range(25)))
+    snap = _cache_snapshot(app, cache, participants=[FRIEND, 333], minutes=1)
+    assert snap.notes_blocks == first.notes_blocks
+    assert snap.changed["memory/people/333.md"].joined and "not in the notes above" in snap.changed_block(timezone.utc)
+
+
+def test_a_line_moved_to_another_note_is_not_reported_removed(make_app):
+    """Review #151 S4: the memory doctor or organizer moving a line doesn't make it look untrue."""
+    from dom.prompt import PromptCache
+
+    app, cache = make_app(), PromptCache()
+    _write(app, "memory/MEMORY.md", "- shared\n")
+    _write(app, f"memory/chats/{GROUP}.md", "- sam's birthday is 3 May\n- group v1\n")
+    _cache_snapshot(app, cache)
+    _write(app, "memory/MEMORY.md", "- shared\n- sam's birthday is 3 May\n")
+    _write(app, f"memory/chats/{GROUP}.md", "- group v1\n")
+    snap = _cache_snapshot(app, cache, minutes=1)
+    assert all(not change.removed for change in snap.changed.values())
+    assert "removed from the notes" not in snap.changed_block(timezone.utc)

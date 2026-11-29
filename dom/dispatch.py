@@ -2674,9 +2674,8 @@ class Dispatcher:
         offered = {tool.name for tool in tools if scope in tool.scopes}
         if "switch_vibe" in offered and await switch_blocker(app.home, app.store, chat_id, self.now()) is not None:
             note += "\nyour vibe is settled for now, so don't try to change it; carry on as you are and don't bring it up"
-        if snap.stale_since is not None:
-            since = snap.stale_since.astimezone(self.presence.tz)
-            note += f"\nnotes updated since {since:%H:%M}; call read_notes only if your answer depends on something saved since then"
+        if changed := snap.changed_block(self.presence.tz):
+            note += f"\n{changed}"
         if skill is not None and "skill_view" in offered:  # offered exactly as skill_view offers it: by scope
             note += await self._skill_note(skill)
         if pac == "recipient":
