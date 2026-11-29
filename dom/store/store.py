@@ -604,11 +604,13 @@ def style_lines(
     private: bool = True,
 ) -> list[Line]:
     """Chat messages as dom.style measures them (who, sender, text, time, chat), oldest first: the newest `limit`
-    rows, or all since `since`. Only columns every schema since v0.9.1 has, so `dom eval tone` can read an install
-    that runs an older release. A media label ("[photo]") is not something anyone typed, and a withdrawn reply is
-    left out. `private=False` leaves out the owner's private scopes (code filters, never the prompt)."""
-    where = ["is_deleted = 0", "role IN ('user', 'assistant')", "pac_seen < 2",
-             "NOT (media_json IS NOT NULL AND text LIKE '[%')"]
+    rows, or all since `since`. Only columns every schema since v0.9.0 has, so `dom eval tone` can read an install
+    that runs an older release (`pac_seen` came with v0.9.1: before it nothing was withdrawn). A media label
+    ("[photo]") is not something anyone typed, and a withdrawn reply is left out. `private=False` leaves out the
+    owner's private scopes (code filters, never the prompt)."""
+    where = ["is_deleted = 0", "role IN ('user', 'assistant')", "NOT (media_json IS NOT NULL AND text LIKE '[%')"]
+    if any(column[1] == "pac_seen" for column in conn.execute("PRAGMA table_info(messages)")):
+        where.append("pac_seen < 2")
     args: list[Any] = []
     if chat_id is not None:
         where.append("chat_id = ?")

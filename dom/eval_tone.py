@@ -59,6 +59,10 @@ def _num(value: float | None, unit: str = "") -> str:
     return "-" if value is None else f"{value:.2f}{unit}" if isinstance(value, float) else f"{value}{unit}"
 
 
+def _chars(value: float | None) -> str:
+    return "-" if value is None else f"{value:.0f} chars"
+
+
 def _points(value: float | None) -> str:
     return "-" if value is None else f"{100 * value:+.1f} points"
 
@@ -70,10 +74,10 @@ ROWS: tuple[Row, ...] = (
     ("em or en dash", "dom_dash_rate", "room_dash_rate", _pct, "0%"),
     ("bubbles per reply (room: messages per turn)", "dom_messages_per_turn", "room_messages_per_turn", _num, "<= 1.6"),
     ("one-message turns", "dom_single_share", "room_single_share", _pct, ""),
-    ("median message length", "dom_median_length", "room_median_length", lambda v: _num(v, " chars"), ""),
+    ("median message length", "dom_median_length", "room_median_length", _chars, ""),
     ("median reply / message answered", "median_reply_ratio", None, lambda v: _num(v, "x"), "<= 1.5x"),
     ("length correlation, answered vs reply", "length_correlation", None, _num, ">= 0.25"),
-    ("median reply to a message of <= 20 chars", "median_reply_to_short", None, lambda v: _num(v, " chars"), "<= 35"),
+    ("median reply to a message of <= 20 chars", "median_reply_to_short", None, _chars, "<= 35"),
     ("lowercase start", "dom_lowercase_start", "room_lowercase_start", _pct, ""),
     ("lowercase start, Dom minus room", "lowercase_start_delta", None, _points, "within 20 points"),
     ("trailing skull", "dom_trailing_skull", "room_trailing_skull", _pct, "<= 1%"),

@@ -81,6 +81,26 @@ def test_eval_tone_reads_an_older_schema(tmp_path):
     assert "overall" in eval_tone.tone_report(tmp_path)
 
 
+def test_eval_tone_reads_a_v090_database_without_pac_seen(tmp_path):
+    """The real Dom ran v0.9.0 (no `pac_seen`, which came with v0.9.1) when the baseline was due."""
+    import sqlite3
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, chat_id TEXT, role TEXT, is_bot INTEGER, "
+                 "sender_user_id INTEGER, text TEXT, created_at TEXT, is_deleted INTEGER DEFAULT 0, media_json TEXT, "
+                 "visibility_scope TEXT)")
+    at = datetime.now(timezone.utc) - timedelta(hours=1)
+    rows = [("-100", "user", 0, 7, "you coming tonight", at), ("-100", "assistant", 0, None, "yeah, after work", at)]
+    conn.executemany("INSERT INTO messages (chat_id, role, is_bot, sender_user_id, text, created_at, visibility_scope) "
+                     "VALUES (?, ?, ?, ?, ?, ?, 'group')", [(*row[:5], (row[5] + timedelta(minutes=n)).isoformat())
+                                                             for n, row in enumerate(rows)])
+    conn.execute("PRAGMA user_version = 43")
+    conn.commit()
+    conn.close()
+    report = eval_tone.tone_report(tmp_path)
+    assert "overall" in report and "chat 1 (group)" in report
+
+
 async def test_eval_pairs_writes_a_page_inside_the_home_only(tmp_path, capsys):
     store = Store(tmp_path, owner_id=OWNER)
     await fill(store)
