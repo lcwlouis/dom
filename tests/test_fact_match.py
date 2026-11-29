@@ -22,6 +22,8 @@ SAME = [
     # Gate round 3: more real-looking rewordings.
     ("Lives in London", "Has been living in London since 2019"),
     ("Lives in Berlin", "Has lived in Berlin since 2019"),  # the present perfect is still true
+    ("Born in Singapore", "Was born in Singapore"),  # "was born" is a fixed fact, not a past one
+    ("Wants to visit Japan", "Hopes to visit Japan"),  # a wish carries a wish
     ("Works at Google as an engineer", "Engineer at Google"),
     ("Mum's birthday is on 12 March", "Mother's birthday: March 12th"),
     ("Wakes at 7am", "Wakes up at 07:00 on weekdays"),
@@ -87,6 +89,19 @@ ROUND4 = [
     ("Uses an iPhone", "Switched from iPhone to Pixel"),
     ("Works remotely", "Wishes to work remotely"),
     ("Lives in Berlin", "Lived in Berlin"),
+    # Gate round 4 (Opus): past tense, wishes, an added negative predicate.
+    ("Works at Google", "Worked at Google 2018-2022"),
+    ("Has a dog named Rex", "Had a dog named Rex"),
+    ("Is married to Sam", "Was married to Sam"),
+    ("Is vegan", "Was vegan for a year"),
+    ("Moving to Tokyo in March", "Moved to Tokyo in March"),
+    ("Plays guitar", "Played guitar in high school"),
+    ("Is a nurse", "Wants to be a nurse"),
+    ("Lives in Paris", "Hopes to live in Paris"),
+    ("Lives in Paris", "Would love to live in Paris"),
+    ("Wants to visit Japan", "Visited Japan"),
+    ("Works from home", "Hates working from home"),
+    ("Allergic to peanuts", "Outgrew a peanut allergy"),
 ]
 # And the rules behind them, each the other way round or in another form.
 RULES = [

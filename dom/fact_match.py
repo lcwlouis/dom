@@ -85,15 +85,18 @@ _CHANGES = frozenset({
     "anymore", "retired",
     # Verbs that end or turn down what the fact says ("Left Google", "Sold the car", "Cancelled the 5 December
     # appointment"), and wishes, which aren't the fact itself ("Wishes to work remotely").
-    "left", "sold", "cancelled", "canceled", "cancels", "dropped", "switched", "rejected", "declined",
+    "left", "sold", "cancelled", "canceled", "cancels", "dropped", "switched", "rejected", "declined", "outgrew",
     "avoid", "avoids", "avoided", "avoiding", "skip", "skips", "skipped", "skipping",
-    "wish", "wishes", "wished", "hope", "hopes", "hoping", "aspire", "aspires",
 })
+# A wish is not the fact itself ("Wants to be a nurse" is not "Is a nurse"; "Wants to visit Japan" is not "Visited
+# Japan"): its own flag, so it differs from both a plain fact and a change. "want to" and "would love/like to" too.
+_WISHES = frozenset({"wish", "wishes", "wished", "hope", "hopes", "hoped", "hoping", "aspire", "aspires", "dreams"})
+_WISH_PAIRS = {"want": "to", "wants": "to", "wanted": "to", "would": ("love", "like")}
 # A predicate's simple past ("Lived in Berlin") is a change against its present ("Lives in Berlin"), unless it follows
 # "has" or "have" ("Has lived in Berlin since 2019" is still true).
 _PAST = frozenset({
     "lived", "worked", "liked", "loved", "enjoyed", "preferred", "adored", "hated", "disliked", "detested", "loathed",
-    "wanted", "owned", "studied",
+    "wanted", "owned", "studied", "was", "were", "had", "played", "moved", "visited", "attended", "went", "dated",
 })
 _CHANGE_PAIRS = {"used": "to", "no": "longer", "gave": "up", "given": "up", "give": "up"}
 _CONTRASTS = frozenset({"than", "rather", "instead", "versus", "vs"})
@@ -282,9 +285,17 @@ def tokens(text: str) -> Tokens:
                 markers.add(i)
             elif low in _CHANGE_PAIRS and i + 1 < len(lows) and lows[i + 1] == _CHANGE_PAIRS[low]:
                 markers.update((i, i + 1))
+        for i, low in enumerate(lows):
+            if low in _WISHES:
+                markers.add(i)
+        wished = any(low in _WISHES for low in lows) or any(
+            low in _WISH_PAIRS and i + 1 < len(lows) and (lows[i + 1] == _WISH_PAIRS[low] if isinstance(
+                _WISH_PAIRS[low], str) else lows[i + 1] in _WISH_PAIRS[low]) for i, low in enumerate(lows))
+        # "was born" is a fixed fact, not a past one.
         past = any(low in _PAST and (i == 0 or lows[i - 1] not in ("has", "have", "ive", "weve", "theyve"))
+                   and not (low in ("was", "were") and i + 1 < len(lows) and lows[i + 1] == "born")
                    for i, low in enumerate(lows))
-        changed = bool(markers) or past
+        changed = bool(markers - {i for i, low in enumerate(lows) if low in _WISHES}) or past
         negated = contrasted = False
         predicate = ""  # the clause's last predicate
         after_predicate = False  # a content word came after it
@@ -292,7 +303,7 @@ def tokens(text: str) -> Tokens:
         for i, (kind, value) in enumerate(clause):
             if i in markers:
                 continue
-            flags = ("n" if negated else "") + ("c" if changed else "") + ("x" if contrasted else "")
+            flags = ("n" if negated else "") + ("c" if changed else "") + ("x" if contrasted else "") + ("w" if wished else "")
             if kind == "fixed":
                 fixed.update((token, flags) for token in value)
                 continue
@@ -354,7 +365,9 @@ def _same(a: str, b: str) -> bool:
 
 def _predicates_agree(fact: Tokens, line: Tokens) -> bool:
     if fact.predicates and line.predicates:
-        return fact.predicates <= line.predicates
+        # The line has the fact's predicates and adds no negative one ("Hates working from home" isn't "Works from home").
+        extra = {word for word, _ in line.predicates} - {word for word, _ in fact.predicates}
+        return fact.predicates <= line.predicates and not extra & _NEGATIVE
     one = fact.predicates or line.predicates
     return not any(word in _NEGATIVE for word, _ in one)
 

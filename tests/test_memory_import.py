@@ -1007,6 +1007,8 @@ async def test_a_fact_the_owner_says_is_there_leaves_the_queue_as_done(make_app)
 
 
 async def test_add_it_queues_the_fact_again_and_the_organizer_must_write_it(make_app):
+    """Gate round 4: the owner has judged the fact new, so "Add it" is carried out even when the organizer says
+    "known" again (or writes a line the check can't confirm): the fact goes into NOTES.md in its own words."""
     from dom.memory_import import fact_id
 
     app = make_app()
@@ -1014,23 +1016,33 @@ async def test_add_it_queues_the_fact_again_and_the_organizer_must_write_it(make
     put(app.home, "private/NOTES.md", "- Has a dog")
     await stage_all(app, "Has a dog named Rex")
     plan = json.dumps({"known": [{"fact": 1, "line": "- Has a dog"}]})
-    app.script.contents = [plan, plan, json.dumps({"notes_add": [{"text": "Dog: Rex", "facts": [1]}]})]
+    app.script.contents = [plan, plan]
     await app.memory_import.tick()
     assert await app.memory_import.decide_disputed(fact_id("Has a dog named Rex"), False)
     (item,) = await app.memory_import.staged()
     assert item.get("add") == "owner" and "disputed" not in item
-    # The organizer says "known" again: with the owner's word, that counts for nothing and the fact is tried again.
     await app.memory_import.tick()
     assert "1. Has a dog named Rex (the owner says it is not in the notes yet)" in app.script.requests[1]["messages"][1]["content"]
-    (item,) = await app.memory_import.staged()
-    assert "disputed" not in item and item["attempts"] == 1 and item["reason"] == "the organizer did not place it"
-    from datetime import timedelta
+    assert await app.memory_import.staged() == []
+    assert private(app).read("private/NOTES.md") == "- Has a dog\n- Has a dog named Rex"
 
-    app.dispatch.now.at += timedelta(minutes=10)
-    await downtime_until(app, app.dispatch.now.at)
+
+async def test_add_it_keeps_the_organizers_own_line_when_it_carries_the_fact(make_app):
+    from dom.memory_import import fact_id
+
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- Has a dog")
+    await stage_all(app, "Has a dog named Rex")
+    app.script.contents = [
+        json.dumps({"known": [{"fact": 1, "line": "- Has a dog"}]}),
+        json.dumps({"notes_add": [{"text": "Dog named Rex", "facts": [1]}]}),
+    ]
+    await app.memory_import.tick()
+    assert await app.memory_import.decide_disputed(fact_id("Has a dog named Rex"), False)
     await app.memory_import.tick()
     assert await app.memory_import.staged() == []
-    assert private(app).read("private/NOTES.md") == "- Has a dog\n- Dog: Rex"
+    assert private(app).read("private/NOTES.md") == "- Has a dog\n- Dog named Rex"
 
 
 async def test_approvals_while_the_organizer_waits_on_the_model_are_kept(make_app):

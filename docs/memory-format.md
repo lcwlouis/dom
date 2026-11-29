@@ -212,9 +212,12 @@ carry "Plays chess on Sundays"), and a longer one may lose under a third to rewo
 before bed" carries "Reads mysteries at night"). The check leans strict because a wrong "carries" could drop a fact,
 while a wrong "doesn't" only keeps it queued or asks you. Its known limits: a synonym ("Fond of tea" for "Likes tea",
 "Moved away from Berlin" for "Used to live in Berlin") is not recognised, so the fact stays queued or comes to you; a
-line that names the same things without a predicate of its own carries a fact with a positive one; and a name used as
-a person in a way the rules above don't see (an unrelated "Sam" mid-line) doesn't count as one. That is why the check
-is a second judge and never the only one.
+line that names the same things without a predicate of its own carries a fact with a positive one; a name used as a
+person in a way the rules above don't see (an unrelated "Sam" mid-line) doesn't count as one; two clauses joined by a
+comma ("Lives in New Jersey, works in New York") read as one; and modifiers such as "late wife" or "sister-in-law" are
+not seen. A simple past ("lived", "was", "had", "played") against a present, a wish ("wants to", "hopes to", "would
+love to") and an added negative predicate ("Hates working from home") are handled. That is why the check is a second
+judge and never the only one.
 
 A fact leaves the queue only when:
 
@@ -251,6 +254,8 @@ Everything else stays queued, with the reason:
   page lists it with the line Dom named (and its note, which opens), and you answer **It's there** (it leaves the queue
   as known; `POST /api/memory/organize-disputed {"id", "decision": "there"}`) or **Add it** (it is queued again,
   marked so the organizer is told to write it and any "known" entry for it counts for nothing; `"decision": "add"`).
+  You have judged it new, so at the next downtime it is written: by the organizer's own line when that carries it,
+  otherwise into `NOTES.md` in its own words (a full `NOTES.md` holds it as full, like any line).
   **Try again** leaves these alone.
 
 A reminder is made once per fact: the queue notes it on the fact as soon as it exists, so a retry (after a full note

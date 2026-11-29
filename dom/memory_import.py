@@ -966,6 +966,12 @@ class MemoryImport:
             for i in line.ids:
                 batch[i]["reminder"] = carrier  # a second reminder line for it in this plan doesn't make another
             await self._mark_reminded((facts.facts[i] for i in line.ids), carrier)
+
+        # 4. The owner's "Add it": he has judged the fact new, so when no line of the plan placed it, it is written to
+        # NOTES.md in its own words (a full note holds it as full, like any other line).
+        for i in sorted(facts.added - facts.capability):
+            if not facts._carried(i, (), facts.got[i]):
+                self._write_line(home, facts, facts.line("private/NOTES.md", facts.facts[i], ids={i}))
         return facts.outcome()
 
     @staticmethod
