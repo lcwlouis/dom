@@ -424,6 +424,18 @@ See the [T3 Code bridge guide](t3-bridge.md) for service setup and CLI compatibi
 | --- | --- | --- |
 | `update.repo_url` | `"https://github.com/lcwlouis/tele-bot-dominic.git"` | Public Git repository whose vX.Y.Z tags /update offers and deploys (https). |
 
+## Activity sharing
+
+What chats you've turned on may know about what you're doing: one short sentence you approved, never your words (see [Activity sharing](activity-sharing.md)). System → Settings → What other chats may know edits these; `on` needs the leak guard.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `active_context.mode` | `"off"` | off: nothing. shadow: Dom works out what each chat would hear from your DMs and shows you, and no chat hears anything. on: chats you turned on hear one short line you approved. On needs the leak guard. |
+| `active_context.covers` | `false` | Allow the two cover stories ('too tired to hang out', 'has a lot on') when you're staying in or skipping something. Off by default. |
+| `active_context.hold_seconds` | `30` | Seconds a new or more revealing line waits after its note reaches you before any chat sees it, so you can Undo it. |
+| `active_context.notify` | `"silent"` | Whether the note in your DM makes a sound. |
+| `active_context.jev_model` | `"typesafe/jev-1.14-20261014"` | The dated Jev build every activity-sharing check uses, with no fallbacks. Never the floating -latest alias. |
+
 See [Deploy on a Raspberry Pi](deploy-pi.md) for how `/update` and `dom deploy` switch releases.
 
 See the [setup guide](setup.md) for examples and [Privacy](privacy.md) for how Dom uses the configured services.

@@ -15,7 +15,7 @@ from time import monotonic
 from urllib.parse import urlencode
 from collections.abc import AsyncIterator, Coroutine, Iterator
 from xml.sax.saxutils import escape, quoteattr
-from typing import TYPE_CHECKING, Any, AsyncContextManager, Awaitable, Callable, get_args
+from typing import TYPE_CHECKING, Any, AsyncContextManager, Awaitable, Callable, Literal, get_args
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -26,6 +26,7 @@ from dom import guard, news, notice, salvage, turn_log, workspace
 from dom.secrets import redact_secrets
 from dom import window as chat_window
 from dom.actions import SEEN, Actions, Bubble, SendFile
+from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, execute_tool_call, malformed_shape, parse_actions, run_turn
@@ -173,6 +174,7 @@ class TurnAttempt:
     escalation_retry: RetryTask | None = None
     retry_offer: EscalationTurn | None = None
     late_document: str | None = None  # this turn answers a message whose document was still arriving; the note says where it is
+    pac_turn: PacTurn | None = None  # the activity-sharing view this recipient turn was composed with (PAC §6.6)
 
     def commit(self) -> None:
         self.committed = True
@@ -221,6 +223,7 @@ class Dispatcher:
         self.jobs.register("turn-log-retention", lambda local, habits: True, self._prune_turn_log)
         self.jobs.register("trace-retention", lambda local, habits: True, self._prune_traces)
         self.jobs.register("t3-maintenance", lambda local, habits: True, self._maintain_t3)
+        self.jobs.register("active-context", lambda local, habits: local.hour >= 4, lambda: app.active_context.daily())
         self.openers = Openers(app, presence.rng)
         self.escalation = Escalation(app, self._spawn)
         self.reminders = Reminders(app)
@@ -749,11 +752,13 @@ class Dispatcher:
         self.cross_chat.start()
         if self._loop is None or self._loop.done():
             self._loop = self._spawn(self._run())
+            self._spawn(self.app.active_context.start())
             if self.app.studio is not None:
                 self._spawn(maintain_studio(self.app))
 
     async def close(self) -> None:
         self._closing = True
+        await self.app.active_context.close()
         self.cross_chat.stop()
         self.escalation.close()
         committed = {attempt.task for attempt in self._active.values() if attempt.committed} | self._committed_tasks
@@ -828,6 +833,10 @@ class Dispatcher:
         self._spawn(self.app.chat_titles.refresh())  # a few Telegram asks, likewise on their own
         self._spawn(news.tick(self.app))  # the overnight news: searches and a call, so also on its own
         await self.jobs.tick()
+        try:
+            await self.app.active_context.tick()
+        except Exception:
+            log.exception("could not run activity sharing's upkeep")
         self._spawn(self.app.memory_import.tick())
         await self.openers.maybe(self.now())
         await self.app.assistant.tick(self.now())
@@ -1680,6 +1689,17 @@ class Dispatcher:
                     self._log_triage(triage)
             if triage is not None:
                 picked = triage.skill
+                if (
+                    scope == "group" and not (triage.confident and triage.action in ("ignore", "react"))
+                    and not self._directly_addressed(newest, window)
+                    and await self.app.active_context.directive(chat_id, "pace") == "quiet"
+                ):
+                    # The owner asked for quiet here: a reply verdict becomes a skip unless Dom is addressed (PAC §3.6).
+                    turn_log.outcome("Skipped: the owner asked for quiet here")
+                    attempt.commit()
+                    await self._mark_seen(chat_id, newest)
+                    await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
+                    return True, until, False
                 if triage.confident and triage.action == "ignore":
                     attempt.commit()
                     await self._mark_seen(chat_id, newest)
@@ -1911,13 +1931,28 @@ class Dispatcher:
                         fact = ""
                         try:
                             route = self._chat_route_id()
+                            pac = "owner" if scope == "owner_dm" else "recipient"
                             actions = await self._compose_turn(
                                 chat_id, scope, newest, live, window, until, away_count, final_bot_turn, habits,
-                                extra_note=note, attempt=attempt, skill=skill,
+                                extra_note=note, attempt=attempt, skill=skill, pac=pac,
                             )
-                            if await self._hold_for_leak_check(chat_id, scope, actions, title):
+                            if await self._hold_for_leak_check(chat_id, scope, actions, title, attempt.pac_turn):
                                 turn_log.outcome("Held back: possible leak")
                                 return False, False
+                            if attempt.pac_turn is not None and not await app.active_context.still_valid(attempt.pac_turn):
+                                # A composed line is gone, or a withdrawal landed meanwhile: compose once more (§6.6).
+                                turn_log.step("Recomposed: what this chat may know changed")
+                                actions = await self._compose_turn(
+                                    chat_id, scope, newest, live, window, until, away_count, final_bot_turn, habits,
+                                    extra_note=note, attempt=attempt, skill=skill, pac=pac,
+                                )
+                                if await self._hold_for_leak_check(chat_id, scope, actions, title, attempt.pac_turn):
+                                    turn_log.outcome("Held back: possible leak")
+                                    return False, False
+                                if attempt.pac_turn is not None and not await app.active_context.still_valid(attempt.pac_turn):
+                                    log.info("reply in chat %s dropped: its activity lines changed twice", chat_id)
+                                    turn_log.outcome("Dropped: what this chat may know changed")
+                                    return False, False
                             actions = await self._screen_studio(chat_id, scope, actions, title)
                             if scope != "owner_dm" and actions.elsewhere:
                                 if not title:
@@ -1958,13 +1993,20 @@ class Dispatcher:
                         ))
 
             sticker_cooldown = app.config.dispatch.sticker_cooldown_seconds
+            if scope != "owner_dm" and (actions.sticker or actions.gif):
+                media = await app.active_context.directive(chat_id, "media")
+                if media == "off":  # the owner asked for no stickers or GIFs here (PAC §3.6)
+                    actions = actions.model_copy(update={"sticker": None, "gif": None})
+                elif media == "less":
+                    sticker_cooldown = max(sticker_cooldown * 4, 30 * 60)
             if actions.sticker and actions.bubbles and sticker_cooldown > 0:
                 last_sticker = self._last_sticker.get(chat_id)
                 if last_sticker is not None and (self.now() - last_sticker).total_seconds() < sticker_cooldown:
                     actions = actions.model_copy(update={"sticker": None})  # Actions is a pydantic model
 
+            pac_heard = await app.active_context.heard_at_send(chat_id) if attempt.pac_turn is not None else ()
             sent = await executor.perform(
-                app.bot, app.store, chat_id, newest.msg_id, actions, sleep=app.sleep,
+                app.bot, app.store, chat_id, newest.msg_id, actions, sleep=app.sleep, pac_heard=pac_heard,
                 thread_id=thread_id, stickers=app.stickers.sendable(),
                 gifs=app.gifs, ephemeral_recipient=recipient, ephemeral_in_chat=in_group,
                 ephemeral_ineligible_reason=ineligible_reason, typed_already=attempt.credit + typing.seconds,
@@ -2109,23 +2151,26 @@ class Dispatcher:
         return actions.model_copy(update=update)
 
     async def _hold_for_leak_check(
-        self, chat_id: int, scope: Scope, actions: Actions, title: str,
+        self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
     ) -> bool:
         app = self.app
-        if (
-            self.jev is None or scope == "owner_dm" or app.config.leak_cutoff is None or actions.no_response
-            or not (actions.bubbles or actions.gif)
-        ):
+        if scope == "owner_dm" or actions.no_response or not (actions.bubbles or actions.gif):
             return False
+        if self.jev is None or app.config.leak_cutoff is None:
+            # A recipient reply composed with a view is never sent unscreened: without the leak guard the view is
+            # already empty (PAC §6.4), so `pac_turn` is None here unless something is wrong; fail closed.
+            return pac_turn is not None and pac_turn.screened
         text = "\n".join([bubble.text for bubble in actions.bubbles] + ([actions.gif] if actions.gif else []))
-        return await self._hold_text_for_leak_check(chat_id, text, title)
+        return await self._hold_text_for_leak_check(chat_id, text, title, pac_turn=pac_turn)
 
     async def _hold_text_for_leak_check(
         self, chat_id: int, text: str, title: str, *, hold_if_unavailable: bool = False,
+        pac_turn: PacTurn | None = None,
     ) -> bool:
         app = self.app
         if self.jev is None or app.config.leak_cutoff is None:
-            return False
+            return pac_turn is not None and pac_turn.screened
+        beyond = None
         try:
             with model_request("guard", chat_id, partial(self.model_allowed, chat_id)):
                 await check_model_allowed()
@@ -2135,7 +2180,19 @@ class Dispatcher:
                 recent = guard.format_recent_chat(reversed(recent_msgs))
                 # Times Dom offered this chat on the owner's behalf are public here; the rest of the text is scored.
                 scored = await app.booking.mask_offers(chat_id, text)
-                score = await guard.leak_score(self.jev, terms, scored, recent_chat=recent)
+                # PAC §6.4: this chat's exact view strings are public here; its withdrawn lines are private again.
+                pac = app.active_context
+                view = pac_turn.view if pac_turn is not None else await pac.view_for(chat_id)
+                scored = pac.mask_carried(scored, view)
+                if withdrawn := await pac.withdrawn_terms(chat_id, view):
+                    terms += ("\nStatus lines about the owner that were withdrawn here; restating or confirming one is "
+                              "a leak:\n" + "\n".join(withdrawn))
+                if pac_turn is not None and pac_turn.screened:
+                    score, beyond = await asyncio.gather(
+                        guard.leak_score(self.jev, terms, scored, recent_chat=recent), pac.beyond_view(pac_turn, text),
+                    )
+                else:
+                    score = await guard.leak_score(self.jev, terms, scored, recent_chat=recent)
         except ModelCallSkipped:
             if not await app.store.is_chat_approved(chat_id):
                 raise
@@ -2143,6 +2200,10 @@ class Dispatcher:
 
         if not await app.store.is_chat_approved(chat_id):
             raise ModelCallSkipped
+        if beyond:
+            # beyond_view held it: the reply said more about the owner than this chat's lines, or no answer came.
+            turn_log.event("leak_check", score=score, held=True, text=text, note="beyond the chat's activity lines")
+            score = 3.0
         if score is None:
             log.warning("leak check unavailable in chat %s", chat_id)
             turn_log.event("leak_check", score=None, held=hold_if_unavailable, text=text, note="leak check unavailable")
@@ -2433,7 +2494,7 @@ class Dispatcher:
         self, chat_id: int, scope: Scope, newest: StoredMessage | None, live: IncomingMessage | None,
         window: list[StoredMessage], until: datetime, away_count: int, final_bot_turn: bool, habits: Habits,
         *, extra_note: str = "", attempt: TurnAttempt | None = None, skill: str | None = None,
-        tool_free: bool = False,
+        tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None,
     ) -> Actions:
         """`tool_free` offers no tool at all, so nothing can run while the model holds the note's private facts. It is
         also text only: no media, sticker, GIF or place-photo note, no media-promise check, and no prose rescue (which
@@ -2586,6 +2647,15 @@ class Dispatcher:
             note += f"\nnotes updated since {since:%H:%M}; call read_notes only if your answer depends on something saved since then"
         if skill is not None and "skill_view" in offered:  # offered exactly as skill_view offers it: by scope
             note += await self._skill_note(skill)
+        if pac == "recipient":
+            # Only the per-turn tail ever holds activity-sharing text (PAC I8): never FRAME, the prefix or the notes.
+            pac_turn = await app.active_context.recipient_turn(chat_id)
+            if attempt is not None:
+                attempt.pac_turn = pac_turn
+            if pac_turn is not None:
+                note += f"\n{pac_turn.block}"
+        elif pac == "owner" and (carried := await app.active_context.owner_block()):
+            note += f"\n{carried}"
         if attempt is not None:
             if scope != "owner_dm":
                 note += f"\n{FACT_INSTRUCTION}"

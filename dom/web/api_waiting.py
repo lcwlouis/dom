@@ -25,7 +25,10 @@ router = APIRouter()
 PREFIX = "/api/waiting"
 JSON_POSTS = {f"{PREFIX}/decide", f"{PREFIX}/approve-all", f"{PREFIX}/chat", f"{PREFIX}/import", f"{PREFIX}/delete"}
 ID = Field(gt=0, lt=2**63)
-KINDS = ("soul_edit", "skill", "plugin", "memory_fact", "memory_edit", "lan_address", "cross_chat", "chat_approval")
+KINDS = (
+    "soul_edit", "skill", "plugin", "memory_fact", "memory_edit", "lan_address", "cross_chat", "chat_approval",
+    "activity_draft", "activity_level",
+)
 
 
 class Strict(BaseModel):
@@ -100,6 +103,12 @@ def _card(row: dict) -> dict:
         card |= {"text": body["text"], "reason": body["reason"], "leak_score": body.get("leak_score")}
     elif kind == "memory_edit":
         card |= {"file": body["file"], "diff": row.get("changes", [])}
+    elif kind == "activity_draft":
+        card |= {"text": f"The owner {body.get('predicate', '')}", "family": body.get("family", ""),
+                 "entry_id": body.get("entry_id"), "rev": body.get("rev", 0), "new_family": bool(body.get("new_family"))}
+    elif kind == "activity_level":
+        card |= {"text": f"The owner {body.get('predicate', '')}", "chat_id": body.get("chat_id"),
+                 "entry_id": body.get("entry_id")}
     else:
         card["text"] = f"{body.get('file', '')}: {body.get('text', '')}"
         if kind == "memory_fact":

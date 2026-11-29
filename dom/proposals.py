@@ -146,7 +146,11 @@ PROPOSAL_KINDS = {
     "soul_edit": "A change to my soul", "skill": "A skill I drafted", "plugin": "A plugin I drafted",
     "memory_fact": "Something to remember", "memory_edit": "An edit to my notes", "lan_address": "A change of LAN address",
     "cross_chat": "A message for another chat · expires in 2 h",
+    "activity_draft": "A new activity sentence", "activity_level": "Let a chat hear more",
 }
+# Activity sharing's cards: each is a sentence chats would hear, so neither is ever in Approve all, and each is
+# decided by its own commit-path transaction (dom.active_context), not by `_apply`.
+ACTIVITY_KINDS = ("activity_draft", "activity_level")
 
 
 # What the dashboard's "Approve all" accepts. The page shows each of these in full (a memory edit as its whole diff),
@@ -216,6 +220,8 @@ def summary(row: dict) -> str:
         return f"{heading}\n{body['file']}: {body['text']}"
     if row["kind"] == "memory_edit":
         return memory_edit_summary(heading, body)
+    if row["kind"] in ACTIVITY_KINDS:
+        return heading
     if row["kind"] == "cross_chat":
         score = body["leak_score"]
         if score is not None:
@@ -617,6 +623,12 @@ class Proposals:
         if row is None or row["status"] != "pending":
             return "already handled"
         body = json.loads(row["body_json"])
+        if row["kind"] == "activity_draft":
+            return await app.active_context.drafts.decide(
+                int(body["entry_id"]), int(body.get("rev", 0)), "approve" if approve else "reject", via="dashboard",
+            )
+        if row["kind"] == "activity_level":
+            return await app.active_context.learning.decide(proposal_id, "allow" if approve else "notnow", via="dashboard")
         try:
             if row["kind"] == "plugin":
                 return await app.plugins.decide(body["name"], body["hash"], "approve" if approve else "reject")

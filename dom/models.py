@@ -65,6 +65,9 @@ class StoredMessage(BaseModel):
     created_at: str
     updated_at: str | None = None
     origin: str | None = None  # "dashboard": typed on the dashboard's Talk page; None: typed in Telegram
+    authored: bool = False  # the owner's own words: from him, not forwarded, not from an inline bot (PAC §5.1)
+    pac_seen: int = 0  # 0 no status, 1 composed under a status line, 2 that line was withdrawn (PAC §6.5)
+    pac_heard: tuple[int, ...] = ()  # insert only: the heard rows a recipient reply was composed under
 
 
 class PersonIdentity(BaseModel):
@@ -94,3 +97,4 @@ class IncomingMessage(BaseModel):
     thread_id: int | None = None  # forum topic to answer in
     mentions_owner: bool = False
     message_url: str | None = None
+    forwarded: bool = False  # a forward, or text from an inline bot: never the sender's own words

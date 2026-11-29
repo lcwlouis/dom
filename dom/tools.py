@@ -14,6 +14,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 
 from dom import global_search, own_code
+from dom.active_context import history as _carried
 from dom._version import VERSION
 from dom.briefs import LIMITS as BRIEF_LIMITS, write_brief
 from dom.cross_chat import MAX_REASON, MAX_TEXT
@@ -123,7 +124,7 @@ async def _search(args: dict, ctx: TurnCtx) -> str:
     # `event`, never a message with a sender, so a participant's line that copies its wording can't pass for one.
     found = {
         row["id"]: {"event": row["text"], "created_at": row["created_at"]} if row["role"] == "event"
-        else {k: row[k] for k in ("chat_id", "msg_id", "sender_name", "text", "created_at")}
+        else {k: row[k] for k in ("chat_id", "msg_id", "sender_name", "text", "created_at", "under_status") if k in row}
         for row in recent
     }
     extra: list[dict] = []
@@ -138,6 +139,14 @@ async def _search(args: dict, ctx: TurnCtx) -> str:
     return json.dumps(ranked, ensure_ascii=False)
 
 
+CARRIED_HISTORY_TOOL = Tool(
+    name="carried_history",
+    description=_carried.TOOL_DESCRIPTION,
+    schema=_carried.TOOL_SCHEMA,
+    handler=_carried.tool,
+    scopes={"owner_dm"},
+)
+
 SEARCH_TOOL = Tool(
     name="search",
     description=(
@@ -147,7 +156,9 @@ SEARCH_TOOL = Tool(
         "any chat), never private notes or other chats (a note for you in its history comes as an event, not a "
         "message); in the owner's DM it searches everything you hold: every "
         "chat, memory files, briefs, reminders, desktop tasks, skills and plugins. Keyword is the fast default; use meaning when exact "
-        "words miss, or entity to retrieve facts and linked people, places, projects and goals."
+        "words miss, or entity to retrieve facts and linked people, places, projects and goals. A hit marked "
+        "under_status is something you said under an earlier status of the owner, not what is true now. Your replies in "
+        "chats that heard the owner's status aren't searchable from the owner's DM; carried_history shows what they heard."
     ),
     schema={
         "type": "object",
@@ -1076,4 +1087,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     owner_only.extend(await google_tools.offered(app, scope))
     owner_only.extend(await google_files.offered(app, scope))
     owner_only.extend(tool for tool in plugin_tools if _is_owner_only(tool))
+    # Offered while the Carried history holds a row, which flips rarely, so the tool list stays cache-stable (PAC §6.7).
+    if (active := getattr(app, "active_context", None)) is not None and active.history_offered():
+        owner_only.append(CARRIED_HISTORY_TOOL)
     return [*shared, *owner_only, MESSAGE_CHAT]

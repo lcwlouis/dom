@@ -85,6 +85,8 @@ MIGRATIONS: list[tuple[int, str]] = [
     (41, "0040_guest_desktop.sql"),
     (42, "0041_guest_artifact_token.sql"),
     (43, "0042_reminder_source.sql"),
+    # 44 (0043) and 45 (0044) are held by PR #134 and v091-relay-undo, which merge first.
+    (46, "0045_active_context.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -107,8 +109,9 @@ _ADD_COLUMN_RE = re.compile(
 _MESSAGE_COLUMNS = (
     "id, chat_id, msg_id, reply_to_msg_id, thread_id, sender_user_id, sender_handle, sender_name, "
     "is_bot, role, visibility_scope, text, media_json, is_edited, original_seen_before_edit, "
-    "previous_seen_text, is_deleted, created_at, updated_at, origin"
+    "previous_seen_text, is_deleted, created_at, updated_at, origin, authored, pac_seen"
 )
+REMOVED_REPLY = "[an earlier message from Dom, removed]"  # a reply composed under a withdrawn status (PAC §6.5)
 _MESSAGE_COLUMNS_M = ", ".join(f"m.{col.strip()}" for col in _MESSAGE_COLUMNS.split(","))
 _UNREAD_SQL = (
     "m.msg_id > CASE "
@@ -503,6 +506,9 @@ def _normalize_handle(handle: str | None) -> str | None:
 
 
 def _row_to_message(row: sqlite3.Row) -> StoredMessage:
+    keys = row.keys()
+    pac_seen = row["pac_seen"] if "pac_seen" in keys else 0
+    withdrawn = pac_seen == 2
     return StoredMessage(
         id=row["id"],
         chat_id=row["chat_id"],
@@ -515,15 +521,19 @@ def _row_to_message(row: sqlite3.Row) -> StoredMessage:
         is_bot=bool(row["is_bot"]),
         role=row["role"],
         visibility_scope=row["visibility_scope"],
-        text=row["text"],
-        media_json=row["media_json"],
+        # Every reader of a stored message (the window, the memory pass, the leak scorer's recent chat) gets the
+        # placeholder once its status was withdrawn: nothing reads the withdrawn reply as context again (I12).
+        text=REMOVED_REPLY if withdrawn else row["text"],
+        media_json=None if withdrawn else row["media_json"],
         is_edited=bool(row["is_edited"]),
         original_seen_before_edit=bool(row["original_seen_before_edit"]),
-        previous_seen_text=row["previous_seen_text"],
+        previous_seen_text=None if withdrawn else row["previous_seen_text"],
         is_deleted=bool(row["is_deleted"]),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
-        origin=row["origin"] if "origin" in row.keys() else None,
+        origin=row["origin"] if "origin" in keys else None,
+        authored=bool(row["authored"]) if "authored" in keys else False,
+        pac_seen=pac_seen,
     )
 
 
@@ -682,6 +692,18 @@ class Store:
 
         return await asyncio.to_thread(locked)
 
+    async def pac_tx(self, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+        """Run `fn(conn, *args)` in one BEGIN IMMEDIATE transaction: the Protected Active Context commit path."""
+        def run() -> T:
+            with self._tx() as conn:
+                return fn(conn, *args, **kwargs)
+
+        return await self._run(run)
+
+    async def pac_read(self, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+        """Run `fn(conn, *args)` to read PAC rows, under the store's lock and outside any transaction."""
+        return await self._run(lambda: fn(self._conn, *args, **kwargs))
+
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         self._conn.execute("BEGIN IMMEDIATE")
@@ -807,17 +829,19 @@ class Store:
                     chat_id, chat_type, visibility_scope, is_sleeping, sleep_until,
                     is_offline, offline_until, online_until, last_read_msg_id, updated_at,
                     authorization_status, title, invited_by_handle, approval_prompt_sent,
-                    traits_json, bot_depth, memory_cursor_msg_id, preset, group_no_answer_at
-                ) VALUES (?, 'supergroup', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+                    traits_json, bot_depth, memory_cursor_msg_id, preset, group_no_answer_at,
+                    pac_on, pac_on_at, pac_members
+                ) VALUES (?, 'supergroup', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_id, new_scope, old_row["is_sleeping"], old_row["sleep_until"],
                     old_row["is_offline"], old_row["offline_until"], old_row["online_until"], now,
                     old_row["authorization_status"], effective_title, old_row["invited_by_handle"],
                     old_row["approval_prompt_sent"], old_row["traits_json"], old_row["preset"],
-                    old_row["group_no_answer_at"],
+                    old_row["group_no_answer_at"], old_row["pac_on"], old_row["pac_on_at"], old_row["pac_members"],
                 ),
             )
+            self._migrate_pac(conn, old_id, new_id, now)
             # Mark the old group row left so background polling and approved chat lists follow the supergroup,
             # while leaving old messages, cursors, and in-flight work on the old id completely untouched.
             conn.execute(
@@ -839,6 +863,26 @@ class Store:
 
         self._append_transcript(new_id, "chat_migrated", old_chat_id=old_id, new_chat_id=new_id)
         return "migrated", effective_title
+
+    @staticmethod
+    def _migrate_pac(conn: sqlite3.Connection, old_id: str, new_id: str, now: str) -> None:
+        """Retarget activity sharing's rows from the old chat id to the supergroup's, in the migration's transaction
+        (PAC §8). Reply links key on messages.id, which a migration doesn't change; the old id's open learning cards
+        are dismissed."""
+        old_key, new_key = f"chat:{old_id}", f"chat:{new_id}"
+        conn.execute("UPDATE chats SET pac_on = 0 WHERE chat_id = ?", (old_id,))
+        conn.execute("UPDATE OR REPLACE pac_slots SET target = ? WHERE target = ?", (new_key, old_key))
+        conn.execute("UPDATE OR REPLACE pac_levels SET audience = ? WHERE audience = ?", (new_key, old_key))
+        for row in conn.execute(
+            "SELECT proposal_id FROM pac_evidence WHERE chat_id = ? AND proposal_id IS NOT NULL", (int(old_id),),
+        ).fetchall():
+            conn.execute("UPDATE proposals SET status = 'rejected', decided_at = ? WHERE id = ? AND status = 'pending'",
+                         (now, row[0]))
+        conn.execute("UPDATE OR REPLACE pac_evidence SET chat_id = ?, proposal_id = NULL WHERE chat_id = ?",
+                     (int(new_id), int(old_id)))
+        conn.execute("UPDATE OR REPLACE pac_card_state SET chat_id = ? WHERE chat_id = ?", (int(new_id), int(old_id)))
+        conn.execute("UPDATE OR REPLACE pac_views SET chat_id = ? WHERE chat_id = ?", (int(new_id), int(old_id)))
+        conn.execute("UPDATE pac_heard SET chat_id = ? WHERE chat_id = ?", (int(new_id), int(old_id)))
 
     # ---- chat authorization and pending turns ----------------------------
 
@@ -895,6 +939,9 @@ class Store:
                 """,
                 (status, title, invited_by_handle, approval_prompt_sent, _now(), chat_id),
             )
+            if status != "approved":
+                # Unapproving a chat turns its activity sharing off in the same transaction (PAC §2).
+                conn.execute("UPDATE chats SET pac_on = 0 WHERE chat_id = ?", (chat_id,))
             return self._read_chat_auth(conn, chat_id)
 
     async def set_chat_title(self, chat_id: int | str, title: str) -> None:
@@ -1102,6 +1149,25 @@ class Store:
             conn.execute("DELETE FROM pending_turns WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM chat_topic_reads WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM booking_offers WHERE chat_id = ?", (chat_id,))
+            # Activity sharing: the chat's heard rows and their reply links go; masked replies stay masked (PAC §8).
+            ids = [int(a) for a in aliases if re.fullmatch(r"-?\d+", a)]
+            if ids:
+                marks = ",".join("?" * len(ids))
+                conn.execute(
+                    f"DELETE FROM pac_reply_heard WHERE heard_id IN (SELECT id FROM pac_heard WHERE chat_id IN ({marks}))",
+                    ids,
+                )
+                conn.execute(f"DELETE FROM pac_heard WHERE chat_id IN ({marks})", ids)
+                conn.execute(f"DELETE FROM pac_views WHERE chat_id IN ({marks})", ids)
+                conn.execute(f"DELETE FROM pac_evidence WHERE chat_id IN ({marks})", ids)
+                conn.execute(f"DELETE FROM pac_card_state WHERE chat_id IN ({marks})", ids)
+                conn.execute(
+                    f"DELETE FROM pac_levels WHERE audience IN ({','.join('?' * len(ids))})", [f"chat:{i}" for i in ids],
+                )
+                conn.execute(
+                    "DELETE FROM pac_history WHERE ended_at IS NOT NULL AND NOT EXISTS "
+                    "(SELECT 1 FROM pac_heard h WHERE h.history_id = pac_history.id)",
+                )
             if delete_history:
                 marks = ",".join("?" * len(aliases))
                 self.drop_knowledge_messages(conn, f"chat_id IN ({marks})", tuple(aliases))
@@ -1383,19 +1449,37 @@ class Store:
             INSERT INTO messages (
                 chat_id, msg_id, reply_to_msg_id, thread_id, sender_user_id, sender_handle, sender_name,
                 is_bot, role, visibility_scope, text, media_json, is_edited,
-                original_seen_before_edit, previous_seen_text, is_deleted, created_at, updated_at, origin
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                original_seen_before_edit, previous_seen_text, is_deleted, created_at, updated_at, origin,
+                authored, pac_seen
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
             """,
             (
                 msg.chat_id, msg.msg_id, msg.reply_to_msg_id, msg.thread_id, msg.sender_user_id,
                 msg.sender_handle, msg.sender_name, int(msg.is_bot), msg.role,
                 msg.visibility_scope, msg.text, msg.media_json, int(msg.is_edited),
                 int(msg.original_seen_before_edit), msg.previous_seen_text,
-                msg.created_at, msg.updated_at, msg.origin,
+                msg.created_at, msg.updated_at, msg.origin, int(msg.authored), self._pac_seen_at_insert(conn, msg),
             ),
         )
         row_id = int(cur.lastrowid)
+        if msg.pac_heard and msg.role == "assistant":
+            conn.executemany(
+                "INSERT OR IGNORE INTO pac_reply_heard (message_id, heard_id) VALUES (?, ?)",
+                [(row_id, heard) for heard in dict.fromkeys(msg.pac_heard)],
+            )
         return row_id
+
+    @staticmethod
+    def _pac_seen_at_insert(conn: sqlite3.Connection, msg: StoredMessage) -> int:
+        """A recipient reply composed under status lines is stored at 1 with links to those heard rows, in the same
+        transaction; if one of them was withdrawn by then it goes in at 2 (PAC §6.5)."""
+        if not msg.pac_heard or msg.role != "assistant":
+            return 0
+        marks = ",".join("?" * len(msg.pac_heard))
+        withdrawn = conn.execute(
+            f"SELECT 1 FROM pac_heard WHERE id IN ({marks}) AND ended = 'withdrawn' LIMIT 1", tuple(msg.pac_heard),
+        ).fetchone()
+        return 2 if withdrawn is not None else 1
 
     async def record_t3(
         self, chat_id: int, tool: str, machine: str, target: str, summary: str, outcome: str, error: str,
@@ -2265,8 +2349,9 @@ class Store:
 
     def _reflection_messages(self, start: str, end: str, private: bool) -> str:
         owner = str(self.owner_id)
-        bounds = (
-            "m.is_deleted = 0 AND julianday(m.created_at) > julianday(?) AND julianday(m.created_at) <= julianday(?)"
+        bounds = (  # a reply composed under a status never reaches reflection, in either scope (PAC §6.5)
+            "m.is_deleted = 0 AND m.pac_seen = 0 "
+            "AND julianday(m.created_at) > julianday(?) AND julianday(m.created_at) <= julianday(?)"
         )
         if private:
             if self.owner_id is None or self._conn.execute(
@@ -3770,15 +3855,20 @@ class Store:
             return []
         sql = (
             "SELECT m.id, m.chat_id, m.msg_id, m.sender_handle, m.sender_name, m.role, "
-            "m.visibility_scope, m.text, m.created_at, m.media_json "
+            "m.visibility_scope, m.text, m.created_at, m.media_json, m.pac_seen "
             "FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid "
             "WHERE messages_fts MATCH ? AND m.is_deleted = 0"
         )
         params: list[Any] = [match]
-        if not self._is_owner_chat(requester_chat_id):  # the owner's DM searches every chat
+        # PAC §6.5: the filter keys on who asks. A reply composed under a status stays in its own chat's search
+        # until that status is withdrawn; the owner's DM (which searches every chat) and global search never see
+        # one, and find what those chats heard in the Carried history instead.
+        if self._is_owner_chat(requester_chat_id):
+            sql += " AND m.pac_seen = 0"
+        else:
             aliases = sorted(self._chat_id_aliases(requester_chat_id))
             marks = ",".join("?" * len(aliases))
-            sql += f" AND m.chat_id IN ({marks}) AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+            sql += f" AND m.chat_id IN ({marks}) AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL} AND m.pac_seen < 2"
             params.extend(aliases)
         limit = max(1, min(limit, 100))
         sql += " ORDER BY messages_fts.rank LIMIT ?"
@@ -3798,7 +3888,12 @@ class Store:
             return recency_weight(age) / (10 + position)
 
         ranked = sorted(enumerate(hits), key=score, reverse=True)  # stable: equal scores keep BM25 order
-        return [hit for _, hit in ranked[:limit]]
+        out = []
+        for _, hit in ranked[:limit]:
+            if hit.pop("pac_seen", 0) == 1:
+                hit["under_status"] = "earlier"  # said under an earlier status, not what is true now
+            out.append(hit)
+        return out
 
     # ---- identity ---------------------------------------------------------
 

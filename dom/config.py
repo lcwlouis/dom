@@ -1056,6 +1056,34 @@ class AcpConfig(BaseModel):
                 yield name, agent
 
 
+PAC_DEFAULT_JEV = "typesafe/jev-1.14-20261014"  # the dated Jev build the alias resolved to in November 2026
+
+
+class ActiveContextConfig(BaseModel):
+    """What other chats may know: Protected Active Context (docs/superpowers/specs/2026-11-29-protected-active-context.md)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    mode: Literal["off", "shadow", "on"] = Field(
+        "off", description="off: nothing. shadow: Dom works out what each chat would hear from your DMs and shows you, "
+        "and no chat hears anything. on: chats you turned on hear one short line you approved. On needs the leak guard.",
+    )
+    covers: bool = Field(False, description="Allow the two cover stories ('too tired to hang out', 'has a lot on') "
+                         "when you're staying in or skipping something. Off by default.")
+    hold_seconds: int = Field(30, ge=30, le=45, description="Seconds a new or more revealing line waits after its note "
+                              "reaches you before any chat sees it, so you can Undo it.")
+    notify: Literal["silent", "sound"] = Field("silent", description="Whether the note in your DM makes a sound.")
+    jev_model: str = Field(PAC_DEFAULT_JEV, min_length=3, max_length=120, description="The dated Jev build every "
+                           "activity-sharing check uses, with no fallbacks. Never the floating -latest alias.")
+
+    @field_validator("jev_model")
+    @classmethod
+    def _pinned(cls, value: str) -> str:
+        if value.startswith("~") or "latest" in value:
+            raise ValueError("active_context.jev_model must name a dated Jev build, not a floating alias")
+        return value
+
+
 class Config(BaseModel):
     model_config = ConfigDict(frozen=True, populate_by_name=True)
 
@@ -1108,6 +1136,7 @@ class Config(BaseModel):
     t3: T3Config = Field(default_factory=T3Config)
     acp: AcpConfig = Field(default_factory=AcpConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
+    active_context: ActiveContextConfig = Field(default_factory=ActiveContextConfig)
     ephemeral_replies: bool = Field(False, description="Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group; Dom knows whether he is one; where he is not, a private reply goes straight to the owner's DM, with a note saying why.")
     cross_chat_auto_send: bool = Field(False, description="Let the owner's own /relay <chat> <text> in his DM send a message to an approved group without an approval card: his typed text, verbatim, to the group whose title matches exactly. Forwards, replies, quotes, inline-bot text and edits never count, and the private-text check and the Jev leak score (under 0.5) still apply. Anything Dom drafts himself always waits for the owner's Approve or Reject.")
     memory_self_edit: bool = Field(False, description="Allow Dom to propose edits to his notes in the owner's DM. Each proposal appears on an approval card with a unified diff and a one-line reason; nothing changes until the owner approves.")

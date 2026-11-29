@@ -398,6 +398,7 @@ async def perform(
     authorize_message: Callable[[], Awaitable[None]] | None = None,
     typed_already: float | None = None,
     reply_elapsed: float = 0.0,
+    pac_heard: Sequence[int] = (),
     before_send: Callable[[], None] | None = None,
     on_migrate: Callable[[Actions], None] | None = None,
     flood_budget: float = MAX_FLOOD_WAIT_SECONDS,
@@ -552,6 +553,7 @@ async def perform(
                     visibility_scope=store.visibility_for(chat_id),
                     text=bubble.text,
                     created_at=(now() if now is not None else datetime.now(timezone.utc)).isoformat(),
+                    pac_heard=tuple(pac_heard),  # every bubble of a reply composed under status lines links to them
                 )
             )
         sent_ids.append(sent.message_id)
@@ -683,6 +685,7 @@ async def perform(
                 chat_id=str(chat_id), msg_id=sent.message_id, reply_to_msg_id=trigger_msg_id, thread_id=thread_id,
                 is_bot=True, role="assistant", visibility_scope=store.visibility_for(chat_id), text=fallback_text,
                 created_at=(now() if now is not None else datetime.now(timezone.utc)).isoformat(),
+                pac_heard=tuple(pac_heard),
             ))
         sent_ids.append(sent.message_id)
         media_fallback = True
