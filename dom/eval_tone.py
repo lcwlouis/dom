@@ -166,7 +166,7 @@ _PAGE = """<!DOCTYPE html>
 <style>
 body{{font:16px/1.45 system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;color:#1d1d1f;background:#fafafa}}
 h1{{font-size:1.4rem}} .pair{{background:#fff;border:1px solid #ddd;border-radius:12px;padding:1rem;margin:1rem 0}}
-.sides{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}} @media (max-width:600px){{.sides{{grid-template-columns:1fr}}}}
+.sides{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:1rem}}
 .asked{{color:#666;font-size:.9rem;white-space:pre-wrap;border-left:3px solid #ccc;padding-left:.5rem;margin-bottom:.5rem}}
 .said{{white-space:pre-wrap;margin-bottom:.75rem}} button{{font:inherit;padding:.4rem .9rem;border-radius:8px;border:1px solid #888;background:#fff;cursor:pointer}}
 button[aria-pressed=true]{{background:#1d1d1f;color:#fff}} #score{{font-weight:600}}
