@@ -94,7 +94,7 @@ def seen(store, row_id):
 def test_migration_0045_is_version_46_and_adds_every_table(tmp_path):
     from dom.store.store import MIGRATIONS, TARGET_VERSION
 
-    assert MIGRATIONS[-1] == (46, "0045_active_context.sql") and TARGET_VERSION == 46
+    assert (46, "0045_active_context.sql") in MIGRATIONS and TARGET_VERSION >= 46  # later migrations follow it
     s = Store(tmp_path / "x", owner_id=OWNER)
     tables = {r[0] for r in s._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"pac_entries", "pac_levels", "pac_evidence", "pac_card_state", "pac_state", "pac_slots", "pac_pick",
