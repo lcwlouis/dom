@@ -4,7 +4,6 @@ middleware in app.py; each other page has its own api_*.py."""
 from __future__ import annotations
 
 import asyncio
-import json
 from types import SimpleNamespace
 import subprocess
 import tomllib
@@ -18,6 +17,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
+from dom.models import media_label
 from dom.web.shared import _chats, _proposals, presence_line
 
 if TYPE_CHECKING:
@@ -150,25 +150,10 @@ def _preview(text: str, limit: int = 120) -> str:
     return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
 
 
-GENERATED_MEDIA = ("photo", "voice", "video_note", "special")  # what Dom makes himself (the studio, the media models)
-
-
-def generated_media_kind(row) -> str | None:
-    """The kind of media Dom made and sent in this message, if he did: its text holds the spoken script or the scene."""
-    if row.role != "assistant" or not row.media_json:
-        return None
-    try:
-        kind = json.loads(row.media_json).get("kind")
-    except (ValueError, AttributeError):
-        return None
-    return kind if kind in GENERATED_MEDIA else None
-
-
 def _line(row) -> str:
-    """A message in a chat that isn't the owner's DM, as one line (Chats, and Talk opened on another chat). Media Dom
-    made shows only its kind (`[voice]`), never its script or scene."""
-    kind = generated_media_kind(row)
-    return f"[{kind}]" if kind else _preview(row.text)
+    """A message in a chat that isn't the owner's DM, as one line (Chats, Talk opened on another chat, Home and search).
+    Media Dom made shows only its kind (`[voice]`), never its script or scene."""
+    return media_label(row.role, row.media_json) or _preview(row.text)
 
 
 @router.get("/api/home")

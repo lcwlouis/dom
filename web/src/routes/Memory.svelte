@@ -105,7 +105,9 @@
   onMount(load);
 
   function waiting(result: MemoryWaiting) {
-    if (index) index = { ...index, imports: result.imports, edits: result.edits, organizing: result.organizing };
+    if (!index) return;
+    const { imports, edits, organizing, organizing_full, organizing_stuck, organizing_disputed } = result;
+    index = { ...index, imports, edits, organizing, organizing_full, organizing_stuck, organizing_disputed };
   }
 
   // The open file's pane. On a phone the list hides once a file opens, so the pane is brought to the top of the view
@@ -281,8 +283,15 @@
       waiting(result);
       toast.show("ok", result.message);
       shell.refresh(); // the sidebar's Waiting for you count
-    } catch {
-      // the toast says why
+    } catch (error) {
+      // The toast says why. Already handled (elsewhere, or in another tab): show what still waits.
+      if (error instanceof ApiError && error.status === 404) {
+        try {
+          waiting(await getJSON<MemoryWaiting>("/api/memory"));
+        } catch {
+          // the page keeps what it showed
+        }
+      }
     } finally {
       deciding = false;
     }
@@ -367,13 +376,69 @@
       <h2 id="waiting-title" class="kicker">Waiting for you</h2>
       {#if results}<ApproveResults outcomes={results} ondismiss={() => ((results = null), (pending = {}))} />{/if}
       {#if memory.organizing}
-        <p role="status" class="flex items-start gap-2.5 rounded-xl border bg-surface px-4 py-3 text-sm">
+        {@const full = memory.organizing_full}
+        {@const held = full.reduce((sum, note) => sum + note.count, 0)}
+        <div class="flex flex-wrap items-start gap-x-2.5 gap-y-3 rounded-xl border bg-surface px-4 py-3 text-sm">
           <Hourglass class="mt-0.5 size-4 shrink-0 text-status-waiting" aria-hidden="true" />
-          <span>
-            {count(memory.organizing)} approved {memory.organizing === 1 ? "fact waits" : "facts wait"} to be organized into your notes.
-            <span class="text-muted-foreground">Dom does it while he's offline or asleep.</span>
-          </span>
-        </p>
+          <div role="status" class="grid min-w-0 flex-1 basis-64 gap-1.5">
+            <p>
+              {count(memory.organizing)} approved {memory.organizing === 1 ? "fact waits" : "facts wait"} to be organized into your notes.
+              <span class="text-muted-foreground">Dom does it while he's offline or asleep.</span>
+            </p>
+            {#if held}
+              <p>
+                {count(held)} {held === 1 ? "waits" : "wait"} for room:
+                {#each full as note, i (note.file)}<!--
+                  --><button type="button" class="font-mono text-[0.8125rem] break-all underline decoration-border underline-offset-4 hover:decoration-current" onclick={() => openFile(note.file)}>{note.file}</button><!--
+                  -->{i < full.length - 2 ? ", " : i === full.length - 2 ? " and " : ""}<!--
+                -->{/each}
+                {full.length === 1 ? "is" : "are"} full.
+                <span class="text-muted-foreground">Dom tries again once you make room there.</span>
+              </p>
+            {/if}
+            {#if memory.organizing_stuck}
+              <p>
+                {count(memory.organizing_stuck)} couldn't be placed after 3 tries.
+                <span class="text-muted-foreground">They stay queued until you try again.</span>
+              </p>
+            {/if}
+          </div>
+          {#if held || memory.organizing_stuck}
+            <Button variant="outline" size="sm" class="ml-auto" disabled={deciding} onclick={() => decide("/api/memory/organize-retry", {})}>Try again</Button>
+          {/if}
+          {#if memory.organizing_disputed.length}
+            {@const disputed = memory.organizing_disputed}
+            <div class="grid basis-full gap-2 border-t pt-3 sm:pl-6.5">
+              <p id="disputed-title">
+                Dom thinks {count(disputed.length)} {disputed.length === 1 ? "is" : "are"} already in your notes.
+                <span class="text-muted-foreground">The line he named doesn't say so, so {disputed.length === 1 ? "it waits" : "they wait"} for you.</span>
+              </p>
+              <ul class="grid gap-2" aria-labelledby="disputed-title">
+                {#each disputed as fact (fact.id)}
+                  <li class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-canvas/40 px-3 py-2.5">
+                    <div class="grid min-w-0 flex-1 basis-56 gap-0.5">
+                      <p class="break-words">{fact.text}</p>
+                      <p class="break-words text-xs text-muted-foreground">
+                        {#if fact.line && fact.file}
+                          Dom pointed at “{fact.line}” in
+                          <button type="button" class="text-left font-mono break-all underline decoration-border underline-offset-4 hover:decoration-current" onclick={() => openFile(fact.file)}>{fact.file}</button>
+                        {:else if fact.line}
+                          Dom pointed at “{fact.line}”, which isn't in your notes.
+                        {:else}
+                          Dom didn't name the line.
+                        {/if}
+                      </p>
+                    </div>
+                    <div class="ml-auto flex shrink-0 gap-2">
+                      <Button variant="outline" size="sm" disabled={deciding} aria-label={`It's there: ${fact.text}`} title="It's in your notes: take it off the queue" onclick={() => decide("/api/memory/organize-disputed", { id: fact.id, decision: "there" })}>It's there</Button>
+                      <Button variant="secondary" size="sm" disabled={deciding} aria-label={`Add it: ${fact.text}`} title="Dom writes it at his next downtime" onclick={() => decide("/api/memory/organize-disputed", { id: fact.id, decision: "add" })}>Add it</Button>
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+        </div>
       {/if}
       {#if memory.imports.length || edits.length}
         <ul class="grid gap-4" aria-labelledby="waiting-title">

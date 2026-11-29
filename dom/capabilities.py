@@ -82,7 +82,9 @@ _HAS = (
     r"|\bno (?:longer )?access\b|\bno longer (?:has|have|got|supports?|understands?)\b|\b(?:has|have)(?:n(?:'|’)t| not) (?:got|any)\b"
     r"|\b(?:now )?(?:has|have|gained|got|lost|loses|lose) (?:access|the ability|a tool)\b)"
 )
-_GRANT = r"\b(?:(?:do|does|did)(?:n(?:'|’)t| not) )?(?:lets?|allows?|allowed|permits?|gives?|gave|giving) (?:dom(?:inic)?|me)\b(?: to)?"
+_GRANT_VERB = r"\b(?:(?:do|does|did)(?:n(?:'|’)t| not) )?(?:lets?|allows?|allowed|permits?|permitted|gives?|gave|giving)"
+_GRANT = _GRANT_VERB + r" (?:dom(?:inic)?|me)\b(?: to)?"
+_GRANT_DOM = _GRANT_VERB + r" dom(?:inic)?\b(?: to)?"
 # Words that point at one thing ("a photo", "the photos") rather than a kind of thing: "I can take a photo of the menu"
 # is an errand, not a statement of what Dom can do. They break a first-person claim, never a claim that names Dom.
 _POINTER = r"(?:a|an|the|my|this|that|these|those|some|her|his|their|our)"
@@ -101,10 +103,13 @@ def _stated_by(subject: str, fill: str, has_fill: str) -> str:
 
 _CLAIM_ABOUT_DOM = re.compile(
     _stated_by(_DOM, _FILL, r"(?:\s+[\w'’-]+){0,5}?")
-    + rf"|{_GRANT}\s+{_VERB}{_FILL}\s+\b(?:{_ABILITY})\b"
-    r"|\b(?:dom(?:inic)?|the bot)(?:'|’)s (?:own )?(?:tools|abilities|capabilities|limits|limitations|permissions)\b",
+    + r"|\b(?:dom(?:inic)?|the bot)(?:'|’)s (?:own )?(?:tools|abilities|capabilities|limits|limitations|permissions)\b",
     re.IGNORECASE,
 )
+_GRANT_TO = {
+    True: re.compile(rf"{_GRANT}\s+{_VERB}{_FILL}\s+\b(?:{_ABILITY})\b", re.IGNORECASE),
+    False: re.compile(rf"{_GRANT_DOM}\s+{_VERB}{_FILL}\s+\b(?:{_ABILITY})\b", re.IGNORECASE),
+}
 _CLAIM_ABOUT_ME = re.compile(_stated_by(_ME, _FILL_BARE, _HAS_FILL_BARE), re.IGNORECASE)
 # "I" or "me" is Dom only on a line that is his alone: not someone's words ("Lou said I can...", "Lou: I can't..."),
 # not in quotation marks, and with no one else named or pointed at ("Lou's camera broke; I can check photos").
@@ -114,12 +119,45 @@ _REPORTED = re.compile(
 )
 _NAMED = re.compile(r"(?<=\S\s)(?!(?:Dom|Dominic)\b)[A-Z][a-z]|^[A-Z][a-z]+(?:'|’)s\b")  # a capitalised word that isn't his
 _POINTED_AT = re.compile(r"\b(?:he|she|they|him|them|we|you|us)\b", re.IGNORECASE)
+# Someone other than Dom, as the subject of a clause: a capitalised name that isn't his, a pronoun, or the owner ("Lou
+# allowed Dom to...", "she told Dom he can't..."). "I" is someone else only where it is not Dom: in an import.
+_NOT_A_NAME = r"(?!(?:Dom|Dominic|The|A|An|This|That|It|Its|My|His|Her|Their|Our)\b)"
+_SOMEONE = {
+    first_person: rf"(?:(?<![\w'’]){_NOT_A_NAME}[A-Z][a-z]+|(?i:\b(?:he|she|they|we|you|the owner{'' if first_person else '|i'})\b))"
+    for first_person in (True, False)
+}
+_SAYS = (
+    r"(?i:said|says|told|tells|asked|asks|wrote|writes|mentioned|decided|decides|ruled|rules|wants?|wanted"
+    r"|insists?|insisted|reminded|reminds|warned|warns|agreed|agrees)"
+)
+_ADVERB = r"(?i:also|now|still|just|only|then|already|always|never|sometimes)"
+# A rule or permission someone else states or gives, ending right where the claim about Dom starts: the line records
+# their directive, not what Dom is able to do. "Lou said Dom can't send stickers in the work group" is kept. A grant
+# needs its giver right before it: "Lou lets Dom use the desktop" is a permission, "the setting lets Dom" is not.
+_STATED_BY_SOMEONE = {
+    first_person: re.compile(rf"{someone}[^.;:\n]{{0,40}}?\b{_SAYS}\b[^.;:\n]{{0,25}}$")
+    for first_person, someone in _SOMEONE.items()
+}
+_GIVEN_BY_SOMEONE = {
+    first_person: re.compile(rf"{someone}(?:\s+{_ADVERB})*\s+$") for first_person, someone in _SOMEONE.items()
+}
 
 
-def states_own_capability(text: str) -> bool:
-    """Whether a note line is about what Dom himself can or cannot do. Notes never hold one: the capability sheet does."""
-    if _CLAIM_ABOUT_DOM.search(text):
-        return True
+def states_own_capability(text: str, *, first_person: bool = True) -> bool:
+    """Whether a note line is about what Dom himself can or cannot do. Notes never hold one: the capability sheet does.
+
+    A bare claim ("Dom can't see videos", "Dom can browse the web") counts. A rule or permission someone else states or
+    gives is their directive and does not ("Lou said Dom can't send stickers in the work group", "Lou lets Dom use the
+    desktop"). `first_person` says whether "I" and "me" are Dom: true in his own memory pass, false in an import, where
+    they are the owner."""
+    for match in _CLAIM_ABOUT_DOM.finditer(text):
+        if not _STATED_BY_SOMEONE[first_person].search(text[:match.start()]):
+            return True
+    for match in _GRANT_TO[first_person].finditer(text):
+        if not _GIVEN_BY_SOMEONE[first_person].search(text[:match.start()]):
+            return True
+    if not first_person:
+        return False
     return not any(guard.search(text) for guard in (_REPORTED, _NAMED, _POINTED_AT)) and _CLAIM_ABOUT_ME.search(text) is not None
 
 

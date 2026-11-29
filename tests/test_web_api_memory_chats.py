@@ -39,6 +39,8 @@ WRITES = [
     ("/api/memory/proposal", {"id": 1, "decision": "approve"}),
     ("/api/memory/index/confirm", {}),
     ("/api/memory/index/cancel", {}),
+    ("/api/memory/organize-retry", {}),
+    ("/api/memory/organize-disputed", {"id": "abc", "decision": "there"}),
     (f"/api/chats/action", {"chat_id": GROUP, "action": "sleep"}),
     ("/api/chats/preset", {"chat_id": "all", "preset": ""}),
     ("/api/chats/traits", {"chat_id": GROUP, "traits": {"humor": 0.7}}),
@@ -338,6 +340,35 @@ async def test_import_preview_files_nothing_and_the_import_reports_what_it_filed
         # Approved, a fact waits for the downtime organizer, and the page says how many do.
         await app.memory_import.stage("Owns a kettle", "import:other")
         assert (await client.get("/api/memory")).json()["organizing"] == 1
+        # One waiting for room in a full note is named; one that failed too often waits for Try again, which frees both.
+        await app.memory_import.stage("Walks on Sundays", "import:other")
+        items = await app.memory_import.staged()
+        items[0].update(held="private/NOTES.md", held_version=version(""))
+        items[1].update(attempts=3)
+        await app.store.kv_set("import:staged", json.dumps(items))
+        index = (await client.get("/api/memory")).json()
+        assert (index["organizing"], index["organizing_full"], index["organizing_stuck"]) == (
+            2, [{"file": "private/NOTES.md", "count": 1}], 1,
+        )
+        retried = (await client.post("/api/memory/organize-retry", headers=JSON, json={})).json()
+        assert (retried["organizing"], retried["organizing_full"], retried["organizing_stuck"]) == (2, [], 0)
+        assert await app.memory_import.ready() == await app.memory_import.staged()
+        # One Dom said is already in a note, when the line he named doesn't hold it, is listed for the owner's answer.
+        items = await app.memory_import.staged()
+        items[1].update(disputed="- Walks the dog", disputed_file="private/NOTES.md")
+        await app.store.kv_set("import:staged", json.dumps(items))
+        index = (await client.get("/api/memory")).json()
+        (disputed,) = index["organizing_disputed"]
+        assert (index["organizing"], disputed["text"], disputed["file"], disputed["line"]) == (
+            2, "Walks on Sundays", "private/NOTES.md", "Walks the dog",
+        )
+        added = (await client.post("/api/memory/organize-disputed", headers=JSON, json={"id": disputed["id"], "decision": "add"})).json()
+        assert added["message"] == "Dom will add it at his next downtime." and added["organizing_disputed"] == []
+        assert [item.get("add") for item in await app.memory_import.staged()] == [None, "owner"]
+        missing = await client.post("/api/memory/organize-disputed", headers=JSON, json={"id": disputed["id"], "decision": "there"})
+        assert missing.status_code == 404
+        bad = await client.post("/api/memory/organize-disputed", headers=JSON, json={"id": disputed["id"], "decision": "drop"})
+        assert bad.status_code == 422
 
 
 async def test_chats_list_has_state_presets_and_no_message_text(make_app, browser):

@@ -214,11 +214,9 @@ async def test_a_guest_desktop_the_owner_disabled_is_not_advertised(make_app, mo
     "Dom can now see photos",
     "Dom is able to see images",
     "I can send voice notes",
-    "Lou lets me read screenshots",
     "Dom is allowed to use the desktop",
     "Dom no longer sees photos",
     "Dom lost access to the calendar",
-    "Lou doesn't let me see photos",
     "Dominic will be able to search the web soon",
     "Dom no longer has web search",
     "Dom doesn't support voice notes",
@@ -245,6 +243,43 @@ def test_paraphrased_claims_about_dom_are_caught(line):
 ])
 def test_ordinary_lines_that_share_words_with_a_claim_are_kept(line):
     assert not capabilities.states_own_capability(line)
+
+
+@pytest.mark.parametrize("line", [
+    "Lou said Dom can't send stickers in the work group",
+    "Lou allowed Dom to send photos to the family group",
+    "Lou lets Dom use the desktop for shopping research",
+    "Lou lets me read screenshots",
+    "Lou doesn't let me see photos",
+    "Sam told Dom he can't post photos in the group",
+])
+@pytest.mark.parametrize("first_person", [True, False])
+def test_a_rule_or_permission_someone_else_gives_is_their_directive_and_kept(line, first_person):
+    assert not capabilities.states_own_capability(line, first_person=first_person)
+
+
+@pytest.mark.parametrize("line", [
+    "Dom can't see videos",
+    "Dom can browse the web",
+    "Dom is allowed to use the desktop",
+    "the setting lets Dom read screenshots",
+    "Dom said he can't see photos",
+    "Lou said Dom can't send stickers; Dom can browse the web",
+])
+@pytest.mark.parametrize("first_person", [True, False])
+def test_a_bare_claim_about_dom_is_refused_whoever_i_is(line, first_person):
+    assert capabilities.states_own_capability(line, first_person=first_person)
+
+
+@pytest.mark.parametrize("line", ["I can't see photos", "I have no desktop access", "I can send voice notes"])
+def test_i_is_dom_in_his_own_pass_and_the_owner_in_an_import(line):
+    assert capabilities.states_own_capability(line)
+    assert not capabilities.states_own_capability(line, first_person=False)
+
+
+def test_i_reporting_a_rule_is_dom_in_his_pass_and_the_owner_in_an_import():
+    assert capabilities.states_own_capability("I said Dom can browse the web")
+    assert not capabilities.states_own_capability("I said Dom can browse the web", first_person=False)
 
 
 async def test_building_a_prompt_reads_soul_once(make_app, monkeypatch):

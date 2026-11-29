@@ -9,6 +9,7 @@ recorded hash is compared with the one before it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING
 
@@ -93,12 +94,28 @@ async def _windows(app: App, chat_id: int) -> list[dict]:
             *[await _window(app, chat_id, topic, f"Topic {topic}") for topic in topics]]
 
 
-async def _chat(app: App, row: dict, sheets: dict[Scope, str], title: str) -> dict:
+class _Prefixes:
+    """The system message's parts for one page request. They read SOUL.md, MEMORY.md, HABITS.md and the skills from
+    disk, so they are built off the event loop, once for each scope and memory snapshot, and shared by every chat
+    that has the same."""
+
+    def __init__(self, app: App, sheets: dict[Scope, str]):
+        self.app, self.sheets = app, sheets
+        self._built: dict[tuple[Scope, str | None], list[tuple[str, str]]] = {}
+
+    async def blocks(self, scope: Scope, memory: str | None) -> list[tuple[str, str]]:
+        key = (scope, memory)
+        if key not in self._built:
+            self._built[key] = await asyncio.to_thread(prefix_blocks, self.app.home, memory, self.sheets[scope])
+        return self._built[key]
+
+
+async def _chat(app: App, row: dict, prefixes: _Prefixes, title: str) -> dict:
     chat_id = int(row["chat_id"])
     scope = app.store.scope_for(chat_id, "private" if chat_id > 0 else "group")
     config = app.config
     memory, files, captured = app.dispatch.prompt_cache.loaded(chat_id, scope)
-    blocks = prefix_blocks(app.home, memory, sheets[scope])
+    blocks = await prefixes.blocks(scope, memory)
     prefix = "\n\n".join(text for _, text in blocks)
     turns = await app.store.chat_turns(str(chat_id), limit=CACHE_TURNS)
     cache = cache_series(turns)
@@ -127,7 +144,8 @@ async def read(app: App, title) -> dict:
     sheets = await _sheets(app)
     by_scope = {sheet["scope"]: sheet["text"] for sheet in sheets}
     config = app.config
-    chats = [await _chat(app, row, by_scope, title(row)) for row in await app.store.list_approved_chats()]
+    prefixes = _Prefixes(app, by_scope)
+    chats = [await _chat(app, row, prefixes, title(row)) for row in await app.store.list_approved_chats()]
     return {
         "budget": {
             "budget_tokens": config.window_budget_tokens, "keep_tokens": config.window_keep_tokens,

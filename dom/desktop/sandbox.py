@@ -544,7 +544,10 @@ class LocalSandbox:
             return mount
         who = words[0].decode(errors="replace")[:12] if words and words[0].isdigit() else "unknown"
         problem = f"the desktop can't write to the workspace: its user is uid {who}, the folder belongs to uid {owner}"
-        log.error("%s. The desktop starts without it; run the sandbox as the host user or chown the folder.", problem)
+        log.error(
+            "%s. The desktop starts without it; change the folder's owner to the desktop's uid (%s), or run Dom as that "
+            "user (docs/desktop.md).", problem, who,
+        )
         workspace.set_mount_problem(self.config.home, problem)
         return ()
 

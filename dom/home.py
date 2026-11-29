@@ -249,7 +249,7 @@ class Home:
                 text = _pin_hand_edits(current, text, today or date.today())
             return self._save_memory_text(rel, current, text, limit)
 
-    def _note_rels(self) -> list[str]:
+    def note_rels(self) -> list[str]:
         """Every note file this Home can read, MEMORY.md first."""
         people, chats = self.list_memory_notes()
         rels = ["memory/MEMORY.md", WORLD, *people, *chats, *self.list_entity_notes()]
@@ -258,7 +258,7 @@ class Home:
     def core_memories(self) -> list[dict[str, str]]:
         """All core memories in the notes this Home can read, one entry per line."""
         found = []
-        for rel in self._note_rels():
+        for rel in self.note_rels():
             for raw in self.read(rel).split("\n"):
                 line = notes.parse_line(raw)
                 if (core := line.core) is None:
@@ -321,7 +321,7 @@ class Home:
         """Move lines whose `(until DATE)` has passed to the former file. Core memories never expire."""
         moved = 0
         with _MEMORY_WRITE_LOCK:
-            for rel in self._note_rels():
+            for rel in self.note_rels():
                 try:
                     path = self._regular_path(rel)
                 except ValueError:

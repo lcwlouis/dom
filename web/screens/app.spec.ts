@@ -326,6 +326,52 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("files: a workspace listing that lands after switching area is dropped, so Upload never shows for the wrong place", async ({ page }) => {
+    const problems = await watch(page);
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let landed = false;
+    await page.route("**/api/files/list?area=workspace*", async (route) => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+      landed = true;
+    });
+    await page.goto("/app/work/files");
+    await page.getByRole("button", { name: "Guest desktop", exact: true }).click();
+    await expect(page.getByRole("list", { name: /^Guest desktop tasks with screenshots/ })).toBeVisible();
+    release();
+    await expect.poll(() => landed).toBe(true);
+    await page.waitForTimeout(100); // give the late answer every chance to be (wrongly) used
+    await expect(page.getByRole("button", { name: "Guest desktop", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "Upload here" })).toHaveCount(0);
+    await expect(page.getByText("notes.md")).toHaveCount(0);
+
+    // The same for a folder: Dom's files answers first, the held workspace answer after, and Dom's files stays.
+    await page.unroute("**/api/files/list?area=workspace*");
+    let releaseAgain: () => void = () => {};
+    const heldAgain = new Promise<void>((resolve) => (releaseAgain = resolve));
+    let landedAgain = false;
+    await page.route("**/api/files/list?area=workspace*", async (route) => {
+      const response = await route.fetch();
+      await heldAgain;
+      await route.fulfill({ response });
+      landedAgain = true;
+    });
+    await page.getByRole("button", { name: "Workspace", exact: true }).click();
+    await page.getByRole("button", { name: "Dom's files", exact: true }).click();
+    const entries = page.getByRole("list", { name: "Files and folders" });
+    await expect(page.getByRole("navigation", { name: "Folder" }).getByRole("button", { name: "Dom's files" })).toBeVisible();
+    await expect(entries.getByRole("button", { name: "memory, folder" })).toBeVisible();
+    releaseAgain();
+    await expect.poll(() => landedAgain).toBe(true);
+    await page.waitForTimeout(100);
+    await expect(entries.getByRole("button", { name: "memory, folder" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upload here" })).toHaveCount(0);
+    await expect(page.getByText("notes.md")).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+
   test("talk: work after a turn that is written later appears in the open trace", async ({ page }) => {
     const problems = await watch(page);
     let late = false; // set once a poll has brought the studio job's part
@@ -398,6 +444,22 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: /^Replied in 2 bubbles/ }).click();
     await expect(page.getByText("Fallback", { exact: true })).toHaveCount(1);
     await expect(details).toHaveText("Triage backup");
+    expect(problems).toEqual([]);
+  });
+
+  test("turn log: a leak-check backup is named as one, not as triage", async ({ page }) => {
+    const problems = await watch(page);
+    await page.route("**/api/system/turns*", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const turn = data.turns.find((row: { outcome: string }) => row.outcome === "Replied in 2 bubbles");
+      const call = turn.model_calls[0];
+      turn.model_calls = [{ ...call, kind: "guard", model: "acme/guard", host: "decide.example.test", fallback: true }, call];
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/system/turns");
+    await page.getByRole("button", { name: /^Replied in 2 bubbles/ }).click();
+    await expect(page.locator("[data-turn-backups]")).toHaveText("Leak-check backup");
     expect(problems).toEqual([]);
   });
 
@@ -2605,6 +2667,42 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("waiting and access: an owner-started guest run offers no session, a guest's own request does", async ({ page }) => {
+    const problems = await watch(page);
+    const card = { task_id: null, self_task_id: null, site: "", google: false, created_at: "2026-11-22T20:00:00+00:00", can_allow_always: false, dashboard_only: false, action: "guest_desktop" };
+    const perms = [
+      { ...card, id: 7101, action_label: "Guest asked for the desktop", detail: "Book club: compare two library apps", can_allow_session: true },
+      { ...card, id: 7102, action_label: "Owner-started guest run", detail: "Book club: find the venue's hours", can_allow_session: false },
+    ];
+    await page.route("**/api/waiting", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.desktop_permissions = perms;
+      data.count += 2;
+      await route.fulfill({ response, json: data });
+    });
+    await page.route("**/api/access", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.pending_permissions = perms;
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/app/waiting");
+    const guest = page.getByRole("group", { name: "Guest asked for the desktop" });
+    const owner = page.getByRole("group", { name: "Owner-started guest run" });
+    await expect(guest.getByRole("button", { name: /^Allow .*screenshots$/ })).toBeVisible();
+    await expect(owner.getByRole("button", { name: "Allow once" })).toBeVisible();
+    await expect(owner.getByRole("button", { name: /^Allow .*screenshots$/ })).toHaveCount(0);
+    await expect(owner.getByRole("button", { name: "Allow always" })).toHaveCount(0);
+
+    await page.goto("/app/system/access");
+    const pending = page.getByText("Pending approvals (2)").locator("xpath=ancestor::*[@data-slot='card'][1]");
+    await expect(pending.getByRole("button", { name: /^Allow .*screenshots$/ })).toHaveCount(1);
+    await expect(pending.getByRole("button", { name: "Allow once" })).toHaveCount(2);
+    await expect(pending.getByRole("button", { name: "Allow always" })).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+
   test("waiting: edits to one note are one group, and Approve all says what became of each, in place too", async ({ page }) => {
     const problems = await watch(page);
     const before = await (await page.request.get("/api/waiting")).json();
@@ -2709,7 +2807,7 @@ test.describe("interactions under the CSP", () => {
       const result = { facts: [{ text: "Has a dog called Pepper" }], duplicates: 1, rejected: 1, too_long: 0, ignored: 1, over_limit: 0 };
       const card = { id: 9001, service: "Claude", facts: [{ id: 9001, text: "Has a dog called Pepper" }] };
       await route.fulfill({
-        json: { message: "Imported 1 fact from claude.", count: 1, result, imports: [...index.imports, card], edits: index.edits, organizing: 0 },
+        json: { message: "Imported 1 fact from claude.", count: 1, result, imports: [...index.imports, card], edits: index.edits, organizing: 0, organizing_full: [], organizing_stuck: 0, organizing_disputed: [] },
       });
     });
     await page.goto("/app/memory");
@@ -3000,6 +3098,30 @@ test.describe("interactions under the CSP", () => {
       await expect(panel.getByText("Asleep", { exact: true })).toHaveCount(2);
       await expect(panel.getByText("Idle", { exact: true })).toHaveCount(0);
       await expect(panel.getByText("Thinking or replying", { exact: true })).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("talk: with another chat open, Dom's status says it is his DM's and the view's note is an (i)", async ({ page }) => {
+    const problems = await watch(page);
+    for (const viewport of [viewports.phone, viewports.desktop]) {
+      await page.setViewportSize(viewport);
+      await page.goto("/app/talk");
+      await page.getByRole("combobox", { name: "Chat" }).click();
+      await page.getByRole("option", { name: /Weekend crew/ }).click();
+      await expect(page.getByRole("textbox", { name: "Note for Dom in Weekend crew" })).toBeEnabled();
+      const about = page.getByRole("button", { name: "About this chat on Talk" });
+      await expect(about).toBeVisible();
+      await expect(page.getByText("Notes you add here only Dom sees.")).toHaveCount(0);  // folded into the glyph
+      await about.focus();
+      await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: "Notes you add here only Dom sees." })).toBeVisible();
+      let panel = page.getByRole("complementary", { name: "Dom right now" });
+      if (viewport === viewports.phone) {
+        await page.getByRole("button", { name: "Dom right now" }).click();
+        panel = page.getByRole("dialog", { name: "Dom right now" });
+      }
+      await expect(panel.getByRole("heading", { name: "Dom · in your DM" })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
     }
     expect(problems).toEqual([]);
@@ -3386,4 +3508,102 @@ for (const scheme of ["dark", "light"] as const) {
       expect(problems).toEqual([]);
     });
   });
+}
+
+// Approved facts that wait: the line names the full notes (each opens its note) and Try again frees what is held.
+for (const scheme of ["dark", "light"] as const) {
+  for (const [device, viewport] of Object.entries(viewports)) {
+    test.describe(`memory organizing ${device} ${scheme}`, () => {
+      test.use({ viewport, colorScheme: scheme });
+
+      test(`memory: facts waiting for room in full notes, and Try again (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        const index = await (await page.request.get("/api/memory")).json();
+        const held = {
+          organizing: 7,
+          organizing_full: [{ file: "private/NOTES.md", count: 3 }, { file: "private/USER.md", count: 2 }],
+          organizing_stuck: 1,
+          organizing_disputed: [],
+        };
+        await page.route("**/api/memory", (route) => route.fulfill({ json: { ...index, ...held } }));
+        let retried = 0;
+        await page.route("**/api/memory/organize-retry", async (route) => {
+          retried += 1;
+          expect(route.request().postDataJSON()).toEqual({});
+          await route.fulfill({
+            json: {
+              message: "Dom will try them again at his next downtime.", imports: index.imports, edits: index.edits,
+              organizing: 7, organizing_full: [], organizing_stuck: 0, organizing_disputed: [],
+            },
+          });
+        });
+        await page.goto("/app/memory");
+        const status = page.getByRole("status").filter({ hasText: "wait to be organized" });
+        await expect(status).toContainText("7 approved facts wait to be organized into your notes.");
+        await expect(status).toContainText("5 wait for room: private/NOTES.md and private/USER.md are full.");
+        await expect(status).toContainText("1 couldn't be placed after 3 tries.");
+        const box = status.locator("..");
+        expect(await box.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+        await page.evaluate(() => document.fonts.ready);
+        await expect(box).toHaveScreenshot(`memory-organizing-${device}-${scheme}.png`);
+        await box.getByRole("button", { name: "Try again" }).click();
+        await expect(page.getByText("Dom will try them again at his next downtime.")).toBeVisible();
+        expect(retried).toBe(1);
+        await expect(status).not.toContainText("wait for room");
+        await expect(box.getByRole("button", { name: "Try again" })).toHaveCount(0);
+        expect(problems).toEqual([]);
+      });
+
+      test(`memory: facts Dom thinks are already in your notes wait for It's there or Add it (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        const index = await (await page.request.get("/api/memory")).json();
+        const disputed = [
+          { id: "a1", text: "Has a dog named Rex", file: "private/NOTES.md", line: "Has a dog" },
+          {
+            id: "b2",
+            text: "Takes the 07:40 ferry to the harbour office on weekdays, and the 18:10 back unless the crossing is cancelled",
+            file: "memory/places/harbour-office-and-the-long-coastal-walk.md",
+            line: "Commutes by ferry",
+          },
+          { id: "c3", text: "Plays the cello", file: "", line: "" },
+          { id: "d4", text: "Swims on Fridays", file: "", line: "Goes to the pool" },
+        ];
+        const answer = (left: typeof disputed, message: string) => ({
+          message, imports: index.imports, edits: index.edits, organizing: left.length, organizing_full: [], organizing_stuck: 0,
+          organizing_disputed: left,
+        });
+        await page.route("**/api/memory", (route) => route.fulfill({ json: { ...index, ...answer(disputed, "") } }));
+        const asked: { id: string; decision: string }[] = [];
+        await page.route("**/api/memory/organize-disputed", async (route) => {
+          const body = route.request().postDataJSON();
+          asked.push(body);
+          const left = disputed.filter((fact) => !asked.some((one) => one.id === fact.id));
+          await route.fulfill({
+            json: answer(left, body.decision === "there" ? "Taken off the queue." : "Dom will add it at his next downtime."),
+          });
+        });
+        await page.goto("/app/memory");
+        const list = page.getByRole("list", { name: /already in your notes/ });
+        await expect(page.getByText("Dom thinks 4 are already in your notes.")).toBeVisible();
+        await expect(list.getByRole("listitem")).toHaveCount(4);
+        await expect(list.getByRole("listitem").nth(0)).toContainText("Dom pointed at “Has a dog” in private/NOTES.md");
+        await expect(list.getByRole("listitem").nth(2)).toContainText("Dom didn't name the line.");
+        await expect(list.getByRole("listitem").nth(3)).toContainText("Dom pointed at “Goes to the pool”, which isn't in your notes.");
+        const box = page.getByRole("status").filter({ hasText: "wait to be organized" }).locator("..");
+        expect(await box.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+        await page.evaluate(() => document.fonts.ready);
+        await expect(box).toHaveScreenshot(`memory-disputed-${device}-${scheme}.png`);
+        // A row's other buttons stay where they are while one row goes.
+        const rex = list.getByRole("listitem").filter({ hasText: "Has a dog named Rex" });
+        await rex.getByRole("button", { name: "It's there: Has a dog named Rex" }).click();
+        await expect(page.getByText("Taken off the queue.")).toBeVisible();
+        await expect(list.getByRole("listitem")).toHaveCount(3);
+        await list.getByRole("button", { name: "Add it: Plays the cello" }).click();
+        await expect(page.getByText("Dom will add it at his next downtime.")).toBeVisible();
+        await expect(page.getByText("Dom thinks 2 are already in your notes.")).toBeVisible();
+        expect(asked).toEqual([{ id: "a1", decision: "there" }, { id: "c3", decision: "add" }]);
+        expect(problems).toEqual([]);
+      });
+    });
+  }
 }

@@ -188,14 +188,23 @@ _FOR_A_TIME = re.compile(
     r"weekend|next\s+\w+|later\s+today)\b",
     re.IGNORECASE,
 )
+# "the second / the minute <clause>" is a time when what follows is a clause with its own subject, whoever that is: "the
+# second you send it", "the minute mia gets back", "the second it's done". A pronoun takes any verb but a past one ("the
+# second you sent" is the second thing you sent, a noun); another subject needs a present verb ("the task finishes").
+_PAST = r"(?:\w+ed|sent|gave|made|took|got|found|wrote|showed|brought|left|did|said|told|drew|bought|sang|read)"
+_PRONOUN = r"(?:i|i'm|im|you|you're|youre|u|we|we're|they|they're|he|he's|she|she's|it|it's|its|that|that's|this)"
+_TIME_CLAUSE = (
+    rf"(?:the\s+(?:second|minute)|as\s+soon\s+as)\s+"
+    rf"(?:{_PRONOUN}\s+(?!{_PAST}\b)\w+|(?:the\s+|that\s+|this\s+|my\s+|your\s+)?\w+\s+(?!(?:was|has)\b)\w+(?:s|es)\b)"
+)
 _NOT_AN_ACTION = re.compile(
     r"n't\b|\b(?:not|never|no|cannot|cant|wont|if|unless|maybe|perhaps|probably|someday|eventually|tomorrow|tonight|later|"
     r"next|once|after|before\s+you|when|whenever|until|till|while|because|so\s+that|"
     r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|in\s+the\s+(?:morning|evening)|"
     r"sometime|some\s+time|soon|one\s+day|at\s+some\s+point|"
-    # waiting on something else to happen first: "i'll add it the moment that task finishes", "the second it's done i'll ...";
-    # a leading "the second ..." is handled in promised_action: after the promise it is a noun ("the second you sent")
-    r"the\s+moment|the\s+instant|the\s+second\s+(?:it|that|this)\b|"
+    # waiting on something else to happen first: "i'll add it the moment that task finishes", "i'll add it the second you
+    # send it"; a leading "the second ..." is handled in promised_action, and "the second you sent" is a noun
+    r"the\s+moment|the\s+instant|" + _TIME_CLAUSE + r"|"
     r"said|says|told|asked|wrote|texted|replied|quoted|goes|want|wanna|should|would|could|can|did|does)\b|https?://",
     re.IGNORECASE,
 )
@@ -206,7 +215,7 @@ _ON_YOUR_WORD = re.compile(
     re.IGNORECASE,
 )
 _FIRST_PERSON_CLAUSE = re.compile(rf"\b{_FIRST_PERSON}\b", re.IGNORECASE)
-_AHEAD_OF_THE_PROMISE = re.compile(r"\bthe\s+second\b", re.IGNORECASE)  # "the second i'm home i'll ...": a time, not a noun
+_AHEAD_OF_THE_PROMISE = re.compile(r"\bthe\s+(?:second|minute)\b", re.IGNORECASE)  # "the second i'm home i'll ...": a time
 _CLAUSE_BREAK = re.compile(r"\s*[,;:\u2014\u2013]\s*|\s+-+\s+|\s+(?:and|then|but)\s+", re.IGNORECASE)
 _QUOTE_CHARS = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d')
 ACTION_QUOTE_MAX = 160

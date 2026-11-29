@@ -89,7 +89,7 @@ async def test_the_setting_is_off_by_default(make_app, client):
     await approve_chat(app, GROUP, "Book club")
     use_jev(app, client, 0.0)
     [reply] = await relay(app)
-    assert "Settings" in reply
+    assert '"Send /relay messages to groups without a card" in Settings → What Dom may do' in reply
     assert await app.store.cross_chat_items() == []
 
 
@@ -208,6 +208,8 @@ async def test_the_owner_turns_it_on_from_what_dom_may_do(make_app, browser):
     async with browser(app) as client:
         permissions = (await client.get("/api/permissions")).json()
         assert {item["id"]: item["enabled"] for item in permissions["items"]}["cross_chat_auto_send"] is False
+        # The /relay refusal names the switch by this same label.
+        assert {item["id"]: item["label"] for item in permissions["items"]}["cross_chat_auto_send"] in (await relay(app))[0]
         on = await client.post("/api/permissions", headers=POST_HEADERS, json={
             "revision": permissions["revision"], "id": "cross_chat_auto_send", "enabled": True,
         })

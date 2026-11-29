@@ -71,6 +71,7 @@ from dom.config import (
 )
 from dom import model_lists
 from dom.adapters import adapter_for
+from dom.cross_chat import RELAY_SETTING
 from dom.doctor import _probe_hint, is_zdr_refusal
 from dom.embedding import EmbeddingProvider
 from dom.jev import DEFAULT_BASE_URL as DECISIONS_BASE_URL, JevClient, JevUnavailable
@@ -1008,7 +1009,7 @@ ACP_DESCRIPTION = (
 PERMISSIONS = (
     Permission("memory_self_edit", ("memory_self_edit",), "Let Dom edit his own memory",
                "Dom proposes each change to his notes in your DM; nothing changes until you approve it."),
-    Permission("cross_chat_auto_send", ("cross_chat_auto_send",), "Send /relay messages to groups without a card",
+    Permission("cross_chat_auto_send", ("cross_chat_auto_send",), RELAY_SETTING,
                "Your own /relay <chat> <text> in your DM goes out as you typed it if it passes the private-text check and the "
                "leak scan. Anything Dom drafts himself still waits for your Approve."),
     Permission("openers", ("openers", "enabled"), "Start conversations in your DM",
