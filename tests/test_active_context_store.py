@@ -147,6 +147,8 @@ WRITERS = {
     ("dom/active_context/db.py", "set_level"), ("dom/active_context/control.py", "set_level"),
     ("dom/active_context/control.py", "chat_on"), ("dom/active_context/control.py", "undo"),
     ("dom/active_context/plan.py", "step"), ("dom/active_context/learning.py", "decide"),
+    # The dashboard's Allow now on a pair, and Try again re-making a change the owner made whose note was dropped.
+    ("dom/active_context/learning.py", "allow_now"), ("dom/active_context/control.py", "try_again"),
 }
 
 

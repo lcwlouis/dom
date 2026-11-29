@@ -81,7 +81,8 @@ class PacTurn:
 
     @property
     def screened(self) -> bool:
-        return bool(self.view.lines)
+        """A non-empty view, directive lines alone included, screens the reply (§6.4)."""
+        return not self.view.empty
 
 
 class ActiveContext:
@@ -586,12 +587,13 @@ class ActiveContext:
         answers = await self._decide(state, reading.BEYOND_QUESTION, timeout=SCREEN_BUDGET)
         answer = (answers or {}).get("beyond")
         if not isinstance(answer, dict) or answer.get("confidence") is None or picker.choice(answer) not in ("yes", "no"):
-            await self._screen_miss()
+            await self.screen_miss()
             return True
         await self.app.store.pac_tx(_reset_misses)
         return picker.choice(answer) == "yes" and picker.confidence(answer) >= 0.5
 
-    async def _screen_miss(self) -> None:
+    async def screen_miss(self) -> None:
+        """One more reply whose screen gave no answer or couldn't run (§6.4); 3 in a row degrade with `screen`."""
         def miss(conn: sqlite3.Connection) -> bool:
             st = db.state(conn)
             misses = st["screen_misses"] + 1

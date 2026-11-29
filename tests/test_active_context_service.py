@@ -18,6 +18,7 @@ from dom.active_context.service import ActiveContext, PacTurn, View
 from dom.config import ActiveContextConfig
 from dom.models import StoredMessage
 from dom.telegram import handlers
+from test_studio import studio_server  # noqa: F401 (a fixture)
 from tghelpers import GROUP, OWNER, tg
 
 FRIEND_DM = 222
@@ -511,6 +512,16 @@ async def test_beyond_view_runs_for_every_reply_with_a_view_and_none_without(pac
     assert len(app.pac_jev.states) == before + 1
 
 
+async def test_a_view_with_only_directive_lines_is_screened(pac):
+    """§6.4: a non-empty view is screened, directive lines alone included."""
+    app = pac()
+    turn = PacTurn(GROUP, View(GROUP, directives=("Keep replies short here.",)), 0, "<active_context/>")
+    assert turn.screened
+    before = len(app.pac_jev.states)
+    await app.active_context.beyond_view(turn, "short and sweet")
+    assert len(app.pac_jev.states) == before + 1
+
+
 async def test_T18_withdrawn_lines_are_private_terms_for_that_chat_only(pac):
     app = pac()
     await turn_on(app, GROUP2)
@@ -851,6 +862,75 @@ async def test_without_the_leak_guard_a_screened_reply_is_held_never_sent_unscre
     assert await app.dispatch._hold_text_for_leak_check(GROUP, "hi", "Trivia Night", pac_turn=turn)
 
 
+async def test_a_screened_group_reply_is_held_when_the_spend_cap_skips_its_check(pac, monkeypatch):
+    """§6.4 end to end: a group turn composed under a status crosses the spend cap before its screen runs. The reply is
+    held (never sent unchecked) and the miss counts toward the `screen` degradation."""
+    import httpx
+
+    from dom.jev import JevClient
+    from dom.presence import parse_habits
+    from dom.telegram.handlers import handle_message
+    from tghelpers import drain_dispatch
+
+    app = pac()
+    await screened_turn(app)
+    dispatch = app.dispatch
+    app.script.contents[:] = [json.dumps({"bubbles": [{"text": "he's out, back later"}]})]
+    scored: list[str] = []
+
+    def respond(request):
+        questions = json.loads(request.content)["questions"]
+        if "leak" in questions:
+            scored.append("leak")
+            return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": 0}}})
+        return httpx.Response(200, json={"answers": {"action": {"type": "choice", "choice": "reply", "confidence": 1}}})
+
+    dispatch.jev = JevClient(httpx.AsyncClient(transport=httpx.MockTransport(respond)), "fake", "guard")
+    paused = False
+    compose = dispatch._compose_turn
+
+    async def compose_then_cross_the_cap(*args, **kwargs):
+        nonlocal paused
+        actions = await compose(*args, **kwargs)
+        paused = True  # this turn's spend crossed the cap: the guard's Jev call is now skipped
+        return actions
+
+    async def spend_paused(chat_id):
+        return paused
+
+    monkeypatch.setattr(dispatch, "_compose_turn", compose_then_cross_the_cap)
+    monkeypatch.setattr(dispatch, "spend_paused", spend_paused)
+    await dispatch.presence.go_online(GROUP, parse_habits(""))
+    await handle_message(app, tg(text="where is he?"))
+    await drain_dispatch(dispatch)
+    assert paused and not scored
+    assert not [call for call in app.bot.calls if call[0] == "send" and call[1] == GROUP]
+    assert (await app.store.pac_read(db.state))["screen_misses"] == 1
+
+
+@pytest.mark.parametrize("failure", ["skipped", "no_score"])
+async def test_a_screened_reply_is_held_whenever_its_check_cannot_run(pac, monkeypatch, failure):
+    """Text or media, a reply composed with a view is held when the leak check can't run (spend held back, Jev down
+    or past its time), and that counts as a screen miss; an unscreened bubble keeps going out."""
+    import httpx
+
+    from dom.jev import JevClient
+    from dom.usage import ModelCallSkipped
+
+    app = pac()
+    turn = await screened_turn(app)
+    if failure == "skipped":
+        async def skipped():
+            raise ModelCallSkipped
+        monkeypatch.setattr("dom.dispatch.check_model_allowed", skipped)
+    else:
+        app.dispatch.jev = JevClient(
+            httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(503))), "fake", "guard")
+    assert await app.dispatch._hold_text_for_leak_check(GROUP, "hi", "Trivia Night", pac_turn=turn)
+    assert (await app.store.pac_read(db.state))["screen_misses"] == 1
+    assert not await app.dispatch._hold_text_for_leak_check(GROUP, "hi", "Trivia Night")
+
+
 async def test_every_bubble_of_a_reply_links_to_the_heard_rows_at_send(pac):
     from dom.actions import Actions, Bubble
     from dom.telegram import executor
@@ -863,6 +943,122 @@ async def test_every_bubble_of_a_reply_links_to_the_heard_rows_at_send(pac):
         "SELECT m.pac_seen, COUNT(l.heard_id) FROM messages m JOIN pac_reply_heard l ON l.message_id = m.id "
         "WHERE m.role = 'assistant' GROUP BY m.id").fetchall()
     assert [tuple(r) for r in rows] == [(1, 1), (1, 1)]
+
+
+async def test_a_voice_script_sent_under_a_status_is_linked_and_masked_on_withdrawal(pac, studio_server):
+    """Studio media is a reply like a bubble (§6.5): its `[voice] <script>` row links to the heard rows at send, so it
+    stays out of other readers and is hidden everywhere once the status is withdrawn."""
+    from dom.actions import Actions
+    from dom.telegram import executor
+    from test_studio import connect
+
+    app = pac()
+    await connect(app, studio_server)
+    turn = await screened_turn(app)
+    sent: list[int] = []
+
+    async def on_sent(msg_id):
+        sent.append(msg_id)
+
+    await executor.deliver_studio(app, GROUP, "group", None, None, Actions(voice="he's out, back later"), on_sent,
+                                  pac_turn=turn)
+    assert sent and app.bot.of("voice")
+    seen = lambda: app.store._conn.execute(  # noqa: E731
+        "SELECT m.pac_seen, COUNT(l.heard_id) FROM messages m LEFT JOIN pac_reply_heard l ON l.message_id = m.id "
+        "WHERE m.role = 'assistant' AND m.text LIKE '[voice]%' GROUP BY m.id").fetchall()
+    assert [tuple(r) for r in seen()] == [(1, len(turn.view.heard))] and turn.view.heard
+    await app.active_context.notes.callback("pause", None)  # Pause withdraws
+    assert [tuple(r) for r in seen()] == [(2, len(turn.view.heard))]
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+async def test_pause_before_or_while_media_is_made_stops_its_send(pac, studio_server, when):
+    """§6.6 for media: the view and any withdrawal are re-checked before generation and again right before the send."""
+    from dom.actions import Actions
+    from dom.telegram import executor
+    from test_studio import connect
+
+    app = pac()
+    await connect(app, studio_server)
+    turn = await screened_turn(app)
+    if when == "before":
+        await app.active_context.notes.callback("pause", None)
+    else:
+        make = app.studio.voice
+
+        async def voice_then_pause(text):
+            data = await make(text)
+            await app.active_context.notes.callback("pause", None)
+            return data
+
+        app.studio.voice = voice_then_pause
+    sent: list[int] = []
+
+    async def on_sent(msg_id):
+        sent.append(msg_id)
+
+    await executor.deliver_studio(app, GROUP, "group", None, None, Actions(voice="he's out, back later"), on_sent,
+                                  pac_turn=turn)
+    assert not sent and not app.bot.of("voice")
+    assert not app.store._conn.execute("SELECT 1 FROM messages WHERE text LIKE '[voice]%'").fetchall()
+
+
+async def _statused_reply(app, text="he's out, back later"):
+    """A group reply composed under a status, stored as `perform` stores it, and its turn."""
+    from dom.actions import Actions, Bubble
+    from dom.telegram import executor
+
+    turn = await screened_turn(app)
+    await executor.perform(app.bot, app.store, GROUP, None, Actions(bubbles=[Bubble(text=text)]),
+                           pac_heard=turn.view.heard)
+    return turn
+
+
+async def test_the_noticings_pass_never_reads_a_reply_composed_under_a_status(pac):
+    app = pac()
+    await _statused_reply(app)
+    from datetime import datetime, timezone
+
+    app.script.contents[:] = []
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(GROUP), msg_id=900, role="user", sender_user_id=7, visibility_scope="group",
+        text="anyone up for trivia?", created_at=app.dispatch.now().isoformat(),
+    ))
+    span = datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc)
+    _, group = await app.store.noticing_messages_since(*span)
+    texts = [row["text"] for row in group]
+    assert "anyone up for trivia?" in texts and "he's out, back later" not in texts
+
+
+async def test_home_recent_replies_masks_a_withdrawn_reply_like_the_window(pac):
+    from dom.store.store import REMOVED_REPLY
+
+    app = pac()
+    await _statused_reply(app)
+    [row] = [row for row in await app.store.recent_replies(5) if row["chat_id"] == str(GROUP)]
+    assert row["text"] == "he's out, back later"  # still live: the owner's dashboard shows what the chat heard
+    await app.active_context.notes.callback("pause", None)
+    [row] = [row for row in await app.store.recent_replies(5) if row["chat_id"] == str(GROUP)]
+    assert row["text"] == REMOVED_REPLY and row["media_json"] is None
+
+
+async def test_the_media_library_drops_media_whose_status_was_withdrawn(pac, studio_server):
+    from dom.actions import Actions
+    from dom.telegram import executor
+    from test_studio import connect
+
+    app = pac()
+    await connect(app, studio_server)
+    turn = await screened_turn(app)
+
+    async def on_sent(msg_id):
+        pass
+
+    await executor.deliver_studio(app, GROUP, "group", None, None, Actions(image="a quiet sushi bar"), on_sent,
+                                  pac_turn=turn)
+    assert len(await app.store.media_library(chat_id=GROUP, limit=10)) == 1
+    await app.active_context.notes.callback("pause", None)
+    assert await app.store.media_library(chat_id=GROUP, limit=10) == []
 
 
 def test_compose_is_told_pac_only_where_a_turn_answers_a_person():
@@ -978,3 +1174,85 @@ async def test_carried_withdraw_409_on_stale_200_on_replay_and_delete_keeps_mask
         gone = await client.post("/api/memory/carried/delete", headers=JSON_POST, json={"all": True})
         assert gone.json()["deleted"] == 1
     assert app.store._conn.execute("SELECT pac_seen FROM messages WHERE id = ?", (row,)).fetchone()[0] == 2
+
+
+async def test_allow_now_on_a_pair_without_a_card_compares_its_snapshot(pac, browser):
+    """§12: `POST /activities/evidence` allow with no card sends the pair's snapshot from the page, and gets 409 when
+    the pair moved since (a level edit here, the entry reworded, the chat turned off)."""
+    app = pac()
+    await turn_on(app, GROUP)
+    eat = await app.store.pac_read(lambda c: c.execute(
+        "SELECT id FROM pac_entries WHERE predicate = 'is out to eat'").fetchone()[0])
+    await app.store.pac_tx(lambda c: c.execute(
+        "INSERT INTO pac_evidence (entry_id, chat_id, days) VALUES (?, ?, '[\"2026-01-01\"]')", (eat, GROUP)))
+    async with browser(app) as client:
+        page = (await client.get("/api/memory/activities")).json()
+        [item] = [i for i in page["noticed"] if i["entry_id"] == eat and i["chat_id"] == GROUP]
+        assert item["snapshot"] and item["proposal_id"] is None
+        missing = await client.post("/api/memory/activities/evidence", headers=JSON_POST,
+                                    json={"op": "allow", "entry_id": eat, "chat_id": GROUP})
+        assert missing.status_code == 422
+        await app.store.pac_tx(db.set_level, f"f:out", f"chat:{GROUP}", "nothing", "dashboard", app.active_context.now())
+        stale = await client.post("/api/memory/activities/evidence", headers=JSON_POST,
+                                  json={"op": "allow", "entry_id": eat, "chat_id": GROUP, "snapshot": item["snapshot"]})
+        assert stale.status_code == 409, stale.text
+        assert await app.store.pac_read(db.level_row, f"e:{eat}", f"chat:{GROUP}") is None
+        page = (await client.get("/api/memory/activities")).json()
+        [item] = [i for i in page["noticed"] if i["entry_id"] == eat and i["chat_id"] == GROUP]
+        fresh = await client.post("/api/memory/activities/evidence", headers=JSON_POST,
+                                  json={"op": "allow", "entry_id": eat, "chat_id": GROUP, "snapshot": item["snapshot"]})
+        assert fresh.status_code == 200, fresh.text
+        assert (await app.store.pac_read(db.level_row, f"e:{eat}", f"chat:{GROUP}"))["level"] == "specific"
+
+
+async def test_try_again_reapplies_a_dropped_change_with_a_new_note_and_hold(pac, browser, monkeypatch):
+    """§7.2 N-3: Try again re-applies the change whose note never arrived, as a new change behind a new note and its
+    30 s hold; once something newer changed the same row it refuses instead."""
+    from aiogram.exceptions import TelegramNetworkError
+
+    app = pac()
+    await turn_on(app, GROUP)
+    clock(app).advance(seconds=31)
+    send = app.bot.send_message
+
+    async def fail(*args, **kwargs):
+        raise TelegramNetworkError(method=None, message="down")
+
+    monkeypatch.setattr(app.bot, "send_message", fail)
+    await owner_says(app, "out")
+    assert await hears(app, GROUP) == ()
+    monkeypatch.setattr(app.bot, "send_message", send)
+    before = len(notes_sent(app))
+    async with browser(app) as client:
+        page = (await client.get("/api/memory/activities")).json()
+        assert page["state"]["dropped"]
+        again = await client.post("/api/memory/activities/try-again", headers=JSON_POST, json={})
+        assert again.status_code == 200, again.text
+        assert not again.json()["state"]["dropped"]
+        assert len(notes_sent(app)) == before + 1  # a new note
+        assert await hears(app, GROUP) == ()  # and its hold
+        clock(app).advance(seconds=31)
+        assert await hears(app, GROUP) == ("The owner is out this afternoon.",)
+        replay = await client.post("/api/memory/activities/try-again", headers=JSON_POST, json={})
+        assert replay.status_code == 409
+
+
+async def test_try_again_refuses_a_change_something_newer_replaced(pac, browser, monkeypatch):
+    from aiogram.exceptions import TelegramNetworkError
+
+    app = pac()
+    await turn_on(app, GROUP)
+    clock(app).advance(seconds=31)
+    send = app.bot.send_message
+
+    async def fail(*args, **kwargs):
+        raise TelegramNetworkError(method=None, message="down")
+
+    monkeypatch.setattr(app.bot, "send_message", fail)
+    await owner_says(app, "out")
+    monkeypatch.setattr(app.bot, "send_message", send)
+    await app.active_context.notes.callback("pause", None)  # newer: the pick is cleared again by Pause
+    async with browser(app) as client:
+        again = await client.post("/api/memory/activities/try-again", headers=JSON_POST, json={})
+        assert again.status_code == 409, again.text
+    assert await hears(app, GROUP) == ()

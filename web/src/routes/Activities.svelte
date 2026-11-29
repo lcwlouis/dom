@@ -515,7 +515,7 @@
                   </p>
                 </div>
                 <div class="flex items-center gap-1">
-                  <Button size="sm" variant="outline" disabled={page.busy} onclick={() => page.act("evidence", { op: "allow", entry_id: item.entry_id, chat_id: item.chat_id, ...(item.proposal_id ? { proposal_id: item.proposal_id } : {}) })}>
+                  <Button size="sm" variant="outline" disabled={page.busy} onclick={() => page.act("evidence", { op: "allow", entry_id: item.entry_id, chat_id: item.chat_id, ...(item.proposal_id ? { proposal_id: item.proposal_id } : { snapshot: item.snapshot }) })}>
                     Allow now <span class="sr-only">{name}</span>
                   </Button>
                   <RowMenu label={`Actions for ${name}`} disabled={page.busy}>

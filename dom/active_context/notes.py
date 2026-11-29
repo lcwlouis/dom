@@ -263,13 +263,17 @@ class Notes:
 
         def drop(conn: sqlite3.Connection) -> list[int]:
             events = db.drop_pending_refs(conn, refs)
+            redo: list[dict] = []
             for event_id in sorted(events, reverse=True):
                 row = conn.execute("SELECT action, target FROM pac_events WHERE id = ?", (event_id,)).fetchone()
-                control.undo(conn, event_id, "note", now, env, revert=True)
+                spec = control.redo_of(conn, event_id)  # what Try again re-applies (§7.2)
+                if control.undo(conn, event_id, "note", now, env, revert=True).ok and spec is not None:
+                    spec["expect"] = control.target_event(conn, spec["target"])  # what the revert left there
+                    redo.append(spec)
                 if row and row["action"] == "card_allow":
                     _reopen_card(conn, row["target"], now)
             st = db.state(conn)
-            st["notices"]["dropped"] = {"at": db.iso(now), "events": events}
+            st["notices"]["dropped"] = {"at": db.iso(now), "events": events, "redo": redo[::-1]}
             db.set_notices(conn, st["notices"])
             db.event(conn, "note_dropped", now, stage="N3")
             return events

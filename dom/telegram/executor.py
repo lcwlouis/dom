@@ -38,6 +38,7 @@ from dom.stickers import resolve_sticker, sticker_fallback
 from dom.telegram.format import TextChunk, format_delivery, format_text, with_entities
 
 if TYPE_CHECKING:
+    from dom.active_context.service import PacTurn
     from dom.telegram.handlers import App
 
 T = TypeVar("T")
@@ -584,7 +585,7 @@ async def perform(
                     lambda p=picked: bot.send_sticker(chat_id, p, message_thread_id=thread_id),
                     store, chat_id, "sticker", {"kind": "sticker", "emoji": emoji}, now, on_sent,
                     thread_id=thread_id, sleep=sleep, record=record, budget=flood, trigger_msg_id=trigger_msg_id,
-                    authorize_message=authorize_message,
+                    authorize_message=authorize_message, pac_heard=pac_heard,
                 )
             except TelegramMigrateToChat:
                 if on_migrate is not None:
@@ -619,7 +620,7 @@ async def perform(
                     lambda u=url: bot.send_animation(chat_id, u, message_thread_id=thread_id),
                     store, chat_id, "gif", {"kind": "gif", "query": actions.gif}, now, on_sent,
                     thread_id=thread_id, sleep=sleep, record=record, budget=flood, trigger_msg_id=trigger_msg_id,
-                    authorize_message=authorize_message,
+                    authorize_message=authorize_message, pac_heard=pac_heard,
                 )
             except TelegramMigrateToChat:
                 if on_migrate is not None:
@@ -715,7 +716,7 @@ async def _send_media(
     *, thread_id: int | None = None, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, record: bool = True,
     budget: FloodBudget | None = None, trigger_msg_id: int | None = None,
     history_text: str | None = None, authorize_message: Callable[[], Awaitable[None]] | None = None,
-    keep: Callable[[Any], Awaitable[dict]] | None = None,
+    keep: Callable[[Any], Awaitable[dict]] | None = None, pac_heard: Sequence[int] = (),
 ) -> int | None:
     """Await one media send and record it; a Telegram refusal is logged and means nothing was sent. `keep` gets the
     sent message and returns more media_json fields (its Telegram file_id, where the file was saved); it never fails
@@ -751,6 +752,7 @@ async def _send_media(
             text=history_text if history_text is not None else f"[{kind}]",
             media_json=json.dumps(media) if media is not None else None,
             created_at=(now() if now is not None else datetime.now(timezone.utc)).isoformat(),
+            pac_heard=tuple(pac_heard),  # media of a reply composed under status lines links to them like a bubble
         ))
     if on_sent is not None:
         await on_sent(sent.message_id)
@@ -813,24 +815,26 @@ async def _look_before_send(
 async def deliver_studio(
     app: App, chat_id: int, scope: str, thread_id: int | None, trigger_msg_id: int | None,
     actions: Actions, on_sent: Callable[[int], Awaitable[None]],
-    still_wanted: Callable[[], Awaitable[bool]] | None = None,
+    still_wanted: Callable[[], Awaitable[bool]] | None = None, pac_turn: PacTurn | None = None,
 ) -> None:
     """Generate and send screened media after the text, without occupying a turn. Traced as work after the turn.
     `still_wanted`, when given, is asked with every policy check, right up to the send: an opener's media is dropped
-    if the chat moved on, Dom went away or openers were turned off while it was made."""
+    if the chat moved on, Dom went away or openers were turned off while it was made. `pac_turn` is the activity
+    sharing view a recipient reply was composed with: the media is dropped when that view no longer holds or a
+    withdrawal landed meanwhile (PAC §6.6), and what is sent links to the heard rows at send like a bubble (§6.5)."""
     with turn_log.follow_up("studio", chat_id, scope):
         turn_log.event(
             "studio", requested={key: value for key, value in (
                 ("image", actions.image), ("voice", actions.voice), ("video_note", actions.video_note),
             ) if value},
         )
-        await _deliver_studio(app, chat_id, scope, thread_id, trigger_msg_id, actions, on_sent, still_wanted)
+        await _deliver_studio(app, chat_id, scope, thread_id, trigger_msg_id, actions, on_sent, still_wanted, pac_turn)
 
 
 async def _deliver_studio(
     app: App, chat_id: int, scope: str, thread_id: int | None, trigger_msg_id: int | None,
     actions: Actions, on_sent: Callable[[int], Awaitable[None]],
-    still_wanted: Callable[[], Awaitable[bool]] | None = None,
+    still_wanted: Callable[[], Awaitable[bool]] | None = None, pac_turn: PacTurn | None = None,
 ) -> None:
     if actions.private or actions.no_response:
         return
@@ -847,7 +851,11 @@ async def _deliver_studio(
             and enabled(app.config.studio, scope, kind)
             and await app.dispatch._approved(chat_id)
             and (still_wanted is None or await still_wanted())
+            and (pac_turn is None or await app.active_context.still_valid(pac_turn))
         )
+
+    async def heard() -> tuple[int, ...]:
+        return await app.active_context.heard_at_send(chat_id) if pac_turn is not None else ()
 
     async def generate(
         kind: Kind, text: str, *, reuse_video_voice: bool = False, scene: str = "", place: str = "",
@@ -1077,7 +1085,7 @@ async def _deliver_studio(
                         lambda: send(chat_id, BufferedInputFile(data, filename=filename), message_thread_id=thread_id),
                         app.store, chat_id, message_kind, media, now, on_sent, thread_id=thread_id,
                         sleep=app.sleep, budget=budget, trigger_msg_id=trigger_msg_id, history_text=f"[{message_kind}] {text}",
-                        keep=keep,
+                        keep=keep, pac_heard=await heard(),
                     )
                 if delivered is not None:
                     try:
@@ -1097,7 +1105,7 @@ async def _deliver_studio(
                                   message_thread_id=thread_id,
                                   link_preview_options=LinkPreviewOptions(is_disabled=True)),
                 app.store, chat_id, "text", None, now, on_sent, thread_id=thread_id,
-                sleep=app.sleep, budget=budget, trigger_msg_id=trigger_msg_id, history_text=text,
+                sleep=app.sleep, budget=budget, trigger_msg_id=trigger_msg_id, history_text=text, pac_heard=await heard(),
             )
 
     try:

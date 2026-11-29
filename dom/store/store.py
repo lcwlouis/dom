@@ -1739,8 +1739,8 @@ class Store:
         return await self._run(self._media_library, None if chat_id is None else str(chat_id), limit, before)
 
     def _media_library(self, chat_id: str | None, limit: int, before: tuple[str, int] | None) -> list[dict[str, Any]]:
-        where = [
-            "role = 'assistant'", "is_deleted = 0", "json_valid(media_json)",
+        where = [  # media whose status was withdrawn is hidden here too, as its file is (PAC §6.5)
+            "role = 'assistant'", "is_deleted = 0", "pac_seen < 2", "json_valid(media_json)",
             "(json_extract(media_json, '$.file') IS NOT NULL OR json_extract(media_json, '$.file_id') IS NOT NULL)",
         ]
         args: list[Any] = []
@@ -2240,10 +2240,13 @@ class Store:
         return (row["msg_id"], row["created_at"]) if row is not None else None
 
     async def recent_replies(self, limit: int = 3) -> list[dict[str, Any]]:
-        """Dom's latest sent reply in each approved chat, newest first, for the dashboard's Home."""
+        """Dom's latest sent reply in each approved chat, newest first, for the dashboard's Home. A reply whose status
+        was withdrawn shows as the window shows it (PAC §6.5)."""
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
-                "SELECT m.chat_id, m.text, m.created_at, m.role, m.media_json FROM messages m "
+                f"SELECT m.chat_id, CASE WHEN m.pac_seen = 2 THEN '{REMOVED_REPLY}' ELSE m.text END AS text, "
+                "m.created_at, m.role, CASE WHEN m.pac_seen = 2 THEN NULL ELSE m.media_json END AS media_json "
+                "FROM messages m "
                 "JOIN chats c ON c.chat_id = m.chat_id AND c.authorization_status = 'approved' "
                 "WHERE m.id IN (SELECT MAX(id) FROM messages WHERE role = 'assistant' AND is_deleted = 0 "
                 "AND msg_id IS NOT NULL GROUP BY chat_id) ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
@@ -4467,8 +4470,8 @@ class Store:
                 return [], []
             owner = str(self.owner_id)
             start_s, end_s = start.isoformat(), end.isoformat()
-            bounds = (
-                "m.is_deleted = 0 AND julianday(m.created_at) > julianday(?) "
+            bounds = (  # like reflection, never a reply composed under a status (PAC §6.5)
+                "m.is_deleted = 0 AND m.pac_seen = 0 AND julianday(m.created_at) > julianday(?) "
                 "AND julianday(m.created_at) <= julianday(?)"
             )
             owner_rows = [

@@ -197,6 +197,19 @@ def _eligible_chat(conn: sqlite3.Connection, chat_id: int) -> bool:
     return bool(row and row["pac_on"]) and not st["paused"] and not st["degraded"]
 
 
+def allow_now(conn: sqlite3.Connection, entry_id: int, chat_id: int, seen: dict, via: str, now: datetime,
+              env: dict) -> control.Result:
+    """The dashboard's Allow now for a pair with no open card: writes (e:<id>, chat:<c>) = specific in the commit
+    path (held, like any loosening), compare-and-swapping the pair's snapshot the page showed (§4.3, §12)."""
+    if _snapshot(conn, entry_id, chat_id) != seen:
+        raise db.Refused("stale", "That's changed since; see the dashboard")
+    return control.set_level(conn, f"e:{entry_id}", f"chat:{chat_id}", "specific", via, now, env)
+
+
+def snapshot(conn: sqlite3.Connection, entry_id: int, chat_id: int) -> dict:
+    return _snapshot(conn, entry_id, chat_id)
+
+
 def _snapshot(conn: sqlite3.Connection, entry_id: int, chat_id: int) -> dict:
     """What a card was made from: the entry's rev, the chat's family and entry rows (by event id) and its pac_on."""
     row = db.entry(conn, entry_id) or {}

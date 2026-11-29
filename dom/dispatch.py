@@ -1989,7 +1989,7 @@ class Dispatcher:
                 def queue_studio() -> None:
                     if not self._closing:
                         self._spawn(executor.deliver_studio(
-                            app, chat_id, scope, thread_id, newest.msg_id, actions, on_sent,
+                            app, chat_id, scope, thread_id, newest.msg_id, actions, on_sent, pac_turn=attempt.pac_turn,
                         ))
 
             sticker_cooldown = app.config.dispatch.sticker_cooldown_seconds
@@ -2155,13 +2155,8 @@ class Dispatcher:
     async def _hold_for_leak_check(
         self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
     ) -> bool:
-        app = self.app
         if scope == "owner_dm" or actions.no_response or not (actions.bubbles or actions.gif):
             return False
-        if self.jev is None or app.config.leak_cutoff is None:
-            # A recipient reply composed with a view is never sent unscreened: without the leak guard the view is
-            # already empty (PAC §6.4), so `pac_turn` is None here unless something is wrong; fail closed.
-            return pac_turn is not None and pac_turn.screened
         text = "\n".join([bubble.text for bubble in actions.bubbles] + ([actions.gif] if actions.gif else []))
         return await self._hold_text_for_leak_check(chat_id, text, title, pac_turn=pac_turn)
 
@@ -2170,8 +2165,9 @@ class Dispatcher:
         pac_turn: PacTurn | None = None,
     ) -> bool:
         app = self.app
+        screened = pac_turn is not None and pac_turn.screened
         if self.jev is None or app.config.leak_cutoff is None:
-            return pac_turn is not None and pac_turn.screened
+            return await self._screen_unavailable(chat_id, text, "no leak guard") if screened else False
         beyond = None
         try:
             with model_request("guard", chat_id, partial(self.model_allowed, chat_id)):
@@ -2189,7 +2185,7 @@ class Dispatcher:
                 if withdrawn := await pac.withdrawn_terms(chat_id, view):
                     terms += ("\nStatus lines about the owner that were withdrawn here; restating or confirming one is "
                               "a leak:\n" + "\n".join(withdrawn))
-                if pac_turn is not None and pac_turn.screened:
+                if screened:
                     score, beyond = await asyncio.gather(
                         guard.leak_score(self.jev, terms, scored, recent_chat=recent), pac.beyond_view(pac_turn, text),
                     )
@@ -2198,6 +2194,8 @@ class Dispatcher:
         except ModelCallSkipped:
             if not await app.store.is_chat_approved(chat_id):
                 raise
+            if screened:
+                return await self._screen_unavailable(chat_id, text, "the spend rules held the check back")
             return hold_if_unavailable  # a paused guard still lets ordinary bubbles through
 
         if not await app.store.is_chat_approved(chat_id):
@@ -2207,6 +2205,8 @@ class Dispatcher:
             turn_log.event("leak_check", score=score, held=True, text=text, note="beyond the chat's activity lines")
             score = 3.0
         if score is None:
+            if screened:
+                return await self._screen_unavailable(chat_id, text, "leak check unavailable")
             log.warning("leak check unavailable in chat %s", chat_id)
             turn_log.event("leak_check", score=None, held=hold_if_unavailable, text=text, note="leak check unavailable")
             return hold_if_unavailable
@@ -2224,6 +2224,14 @@ class Dispatcher:
         await self._note_failure(
             chat_id, "leak-guard", "A reply was held back because it looked like it exposed private information.",
         )
+        return True
+
+    async def _screen_unavailable(self, chat_id: int, text: str, why: str) -> bool:
+        """A reply composed with this chat's activity lines whose check can't run is held, never sent unchecked, and
+        counts as a screen miss (PAC §6.4). Always True: hold it."""
+        log.warning("reply in chat %s held: composed with activity lines and %s", chat_id, why)
+        turn_log.event("leak_check", score=None, held=True, text=text, note=f"activity lines unscreened: {why}")
+        await self.app.active_context.screen_miss()
         return True
 
     async def desktop_handoff(

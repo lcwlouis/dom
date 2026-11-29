@@ -16,7 +16,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom.active_context import control, db, history, render
+from dom.active_context import control, db, history, learning, render
 from dom.active_context.checks import REASONS
 from dom.active_context.seeds import COVERS, MAX_FAMILIES, MAX_SPECIFICS
 from dom.web.api_memory import PREFIX
@@ -79,11 +79,20 @@ class LevelEdit(Strict):
     event_id: int | None = Field(default=None, ge=0)
 
 
+class PairSnapshot(Strict):
+    """What the page showed for a pair: its entry's rev, the chat's family and entry rows and its pac_on (§4.3)."""
+    rev: int | None
+    family_event: int | None
+    entry_event: int | None
+    on: bool
+
+
 class EvidenceOp(Strict):
     op: Literal["allow", "notnow", "unretire", "forget"]
     entry_id: int = Field(gt=0, lt=2**63)
     chat_id: int
     proposal_id: int | None = Field(default=None, gt=0, lt=2**63)
+    snapshot: PairSnapshot | None = None  # Allow without a card compares it, and is refused when the pair moved
 
 
 class ChatToggle(Strict):
@@ -251,7 +260,8 @@ def _page(conn: sqlite3.Connection, ac, now: datetime) -> dict:
         "(SELECT 1 FROM pac_evidence e WHERE e.entry_id = s.entry_id AND e.chat_id = s.chat_id)",
     ):
         noticed.append({"entry_id": row[0], "chat_id": row[1], "days": json.loads(row[2] or "[]"), "proposal_id": row[3],
-                        "snoozed_until": row[4], "retired": bool(row[5]), "predicate": row[6], "title": row[7] or str(row[1])})
+                        "snoozed_until": row[4], "retired": bool(row[5]), "predicate": row[6], "title": row[7] or str(row[1]),
+                        "snapshot": learning.snapshot(conn, row[0], row[1])})
     covers = []
     for code, predicate in COVERS.items():
         last = conn.execute("SELECT MAX(at) FROM pac_events WHERE action = 'cover' AND stage = ?", (code,)).fetchone()[0]
@@ -400,18 +410,20 @@ async def levels(request: Request) -> dict:
 async def evidence(request: Request) -> dict:
     app = owner_app(request)
     edit = await _input(request, EvidenceOp)
-    learning = app.active_context.learning
+    cards = app.active_context.learning
     if edit.op in ("allow", "notnow") and edit.proposal_id:
-        message = await learning.decide(edit.proposal_id, edit.op, via="dashboard")
+        message = await cards.decide(edit.proposal_id, edit.op, via="dashboard")
         _result(message in ("Allowed", "Not now", "Won't ask again"), message)
     elif edit.op == "allow":
-        result = await _commit(app, control.set_level, f"e:{edit.entry_id}", f"chat:{edit.chat_id}", "specific",
+        if edit.snapshot is None:
+            raise HTTPException(422, "Reload the page and try again")
+        result = await _commit(app, learning.allow_now, edit.entry_id, edit.chat_id, edit.snapshot.model_dump(),
                                "dashboard", _now(app), _env(app))
         message = result.message
     elif edit.op == "notnow":
         message = await app.store.pac_tx(control.snooze, edit.entry_id, edit.chat_id, _now(app))
     else:
-        message = await learning.forget(edit.entry_id, edit.chat_id, edit.op)
+        message = await cards.forget(edit.entry_id, edit.chat_id, edit.op)
     return {"ok": True, "message": message, **await _view(app)}
 
 
@@ -478,14 +490,18 @@ async def try_again(request: Request) -> dict:
     app = owner_app(request)
     await _input(request, Empty)
 
-    def clear(conn: sqlite3.Connection) -> None:
+    def apply(conn: sqlite3.Connection, now: datetime, env: dict) -> control.Result:
         st = db.state(conn)
-        st["notices"].pop("dropped", None)
-        db.set_notices(conn, st["notices"])
+        dropped = st["notices"].pop("dropped", None)
+        if not dropped:
+            return control.Result(False, "Nothing to try again")
+        result = control.try_again(conn, list(dropped.get("redo") or []), "dashboard", now, env)
+        db.set_notices(conn, st["notices"])  # tried once: a part that changed since stays as it is now
+        return result
 
-    await app.store.pac_tx(clear)
-    await app.active_context.notes.resend()
-    return {"ok": True, "message": "Tell Dom again in your DM to re-apply it", **await _view(app)}
+    result = await _commit(app, apply, _now(app), _env(app))
+    _result(result.ok, result.message)
+    return {"ok": True, "message": result.message, **await _view(app)}
 
 
 @router.post(ACT + "/settings")

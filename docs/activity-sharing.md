@@ -37,7 +37,16 @@ After each change one silent message in your DM says what each set of chats hear
 waits 30 s (`hold_seconds`) after that message reaches you, so **Undo** reverses it before any chat sees it.
 **Too much** makes those chats say less from now on, **Pause sharing** clears what every chat knows, and a reply to
 the note in words ("say less", "that's wrong", "they can know") is a correction. Dom saying *less* on his own is
-automatic; saying *more* always needs you.
+automatic; saying *more* always needs you. If the note can't reach you after three tries, the change is dropped and
+no chat hears it; **Try again** on Memory → Activities makes it again as a new change, behind a new note and its
+30 s, unless something newer has changed it meanwhile.
+
+## Dom's replies under a status
+
+Every reply Dom composes in a chat that hears something (text, a GIF, or a voice note, video note or photo) is
+checked by the leak guard and a second pinned check before it goes out. If either check can't run (the spend cap held
+it back, Jev is down or too slow), the reply is held, never sent unchecked. Media made after the reply is checked
+again just before it is sent, and dropped if what that chat may know changed meanwhile (a Pause, Undo or Too much).
 
 ## The Carried history
 

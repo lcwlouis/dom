@@ -1175,7 +1175,7 @@ export type ActivitiesData = {
     columns: { key: string; title: string }[];
     rows: { family: string; general: string; cells: Record<string, PacCell>; entries: { id: number; predicate: string; cells: Record<string, PacCell> }[] }[];
   };
-  noticed: { entry_id: number; chat_id: number; days: string[]; proposal_id: number | null; snoozed_until: string | null; retired: boolean; predicate: string | null; title: string }[];
+  noticed: { entry_id: number; chat_id: number; days: string[]; proposal_id: number | null; snoozed_until: string | null; retired: boolean; predicate: string | null; title: string; snapshot: { rev: number | null; family_event: number | null; entry_event: number | null; on: boolean } }[];
   covers: { code: string; sentence: string; last_used: string | null }[];
   archive: { id: number; predicate: string; status: "rejected" | "expired" | "archived"; family: string; at: string; rev: number }[];
   history: { id: number; at: string; words: string; action: string }[];

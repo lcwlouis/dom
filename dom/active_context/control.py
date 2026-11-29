@@ -119,6 +119,105 @@ def undo(conn: sqlite3.Connection, event_id: int, via: str, now: datetime, env: 
     return Result(True, "Undone", events=[undo_event], ctx=ctx)
 
 
+def target_event(conn: sqlite3.Connection, target: str) -> int | str | None:
+    """What a change's target row holds now: its event id (pick, slot, level), or a chat's `on` or `off`."""
+    if target == "pick":
+        row = db.pick(conn)
+    elif target.startswith("slot|"):
+        _, name, aud = target.split("|", 2)
+        row = db.slot(conn, name, aud)
+    elif target.startswith("level|"):
+        _, subject, aud = target.split("|", 2)
+        row = db.level_row(conn, subject, aud)
+    elif target.startswith("chat|"):
+        chat = conn.execute("SELECT pac_on FROM chats WHERE chat_id = ?", (target.partition("|")[2],)).fetchone()
+        return "on" if chat and chat["pac_on"] else "off"
+    else:
+        return None
+    return row["event_id"] if row else None
+
+
+def redo_of(conn: sqlite3.Connection, event_id: int) -> dict | None:
+    """Before a dropped change is reverted (N-3): what its target row holds, so Try again can re-apply it as a new
+    change (§7.2). Codes and ids only, never owner text (I7). None when the row no longer holds this change."""
+    row = conn.execute("SELECT action, target, at FROM pac_events WHERE id = ?", (event_id,)).fetchone()
+    target = (row["target"] or "") if row else ""
+    if target.startswith("chat|"):
+        chat = conn.execute("SELECT pac_on, pac_on_at, pac_members FROM chats WHERE chat_id = ?",
+                            (target.partition("|")[2],)).fetchone()
+        if chat is None or not chat["pac_on"] or chat["pac_on_at"] != row["at"]:
+            return None
+        return {"target": target, "members": chat["pac_members"]}
+    if target_event(conn, target) != event_id:
+        return None
+    if target == "pick":
+        pick = db.pick(conn)
+        return {"target": target, "entry_id": pick["entry_id"], "cover": pick["cover"], "until": pick["until"],
+                "source_msg_ids": pick["source_msg_ids"]}
+    if target.startswith("slot|"):
+        _, name, aud = target.split("|", 2)
+        slot = db.slot(conn, name, aud)
+        return {"target": target, "value_json": slot["value_json"], "until": slot["until"]}
+    _, subject, aud = target.split("|", 2)
+    level = db.level_row(conn, subject, aud)
+    return {"target": target, "level": level["level"], "origin": level["origin"], "action": row["action"]}
+
+
+def try_again(conn: sqlite3.Connection, redo: list[dict], via: str, now: datetime, env: dict) -> Result:
+    """Re-apply a dropped change as a new change, so it gets a new note and hold like any loosening (§7.2, N-3). A part
+    whose row changed since it was reverted, or whose time has run out, is skipped; with nothing left it is refused."""
+    seq = db.latest_owner_seq(conn, env["owner_id"])
+    events: list[int] = []
+    for spec in redo:
+        target = spec.get("target") or ""
+        if target_event(conn, target) != spec.get("expect"):
+            continue  # something newer changed it: re-applying would undo that
+        if target == "pick" or target.startswith("slot|"):
+            until = db.parse(spec.get("until"))
+            if until is None or until <= now:
+                continue
+            if target == "pick":
+                source = json.loads(spec.get("source_msg_ids") or "{}")
+                events.append(db.write_pick(
+                    conn, now, entry_id=spec.get("entry_id"), cover=spec.get("cover"), until=until,
+                    source_ids=source.get("ids", []), seq=seq, action="try_again", stage=via, check_seq=False,
+                    deadline=db.parse(source.get("deadline")),
+                ))
+            else:
+                _, name, aud = target.split("|", 2)
+                value = json.loads(spec["value_json"]) if spec.get("value_json") else None
+                events.append(db.write_slot(conn, now, name, aud, value, until, seq=seq, action="try_again",
+                                            check_seq=False))
+        elif target.startswith("level|"):
+            _, subject, aud = target.split("|", 2)
+            card = spec.get("action") == "card_allow"
+            events.append(db.set_level(conn, subject, aud, spec.get("level"), spec.get("origin") or "dashboard", now,
+                                       action="card_allow" if card else "try_again", stage=via))
+            if card and subject.startswith("e:") and aud.startswith("chat:"):
+                # The card that reopened when the Allow was dropped is the one this answers.
+                pair = (int(subject[2:]), int(aud[5:]))
+                found = conn.execute("SELECT proposal_id FROM pac_evidence WHERE entry_id = ? AND chat_id = ?", pair).fetchone()
+                if found and found[0]:
+                    conn.execute("UPDATE proposals SET status = 'approved', decided_at = ? WHERE id = ? AND status = 'pending'",
+                                 (db.iso(now), found[0]))
+                conn.execute("UPDATE pac_evidence SET days = '[]' WHERE entry_id = ? AND chat_id = ?", pair)
+        elif target.startswith("chat|"):
+            chat = target.partition("|")[2]
+            row = conn.execute("SELECT authorization_status FROM chats WHERE chat_id = ?", (chat,)).fetchone()
+            if row is None or row["authorization_status"] != "approved":
+                continue
+            event_id = db.event(conn, "chat_on", now, stage=via, target=target)
+            at = conn.execute("SELECT at FROM pac_events WHERE id = ?", (event_id,)).fetchone()[0]
+            conn.execute("UPDATE chats SET pac_on = 1, pac_on_at = ?, pac_members = ? WHERE chat_id = ?",
+                         (at, spec.get("members"), chat))
+            events.append(event_id)
+    if not events:
+        return Result(False, "That's changed since; nothing to try again")
+    ctx = db.Ctx(now, event_id=events[-1])
+    _recompute(conn, ctx, env)
+    return Result(True, "Tried again", events=events, ctx=ctx)
+
+
 def too_much(conn: sqlite3.Connection, chats: list[int], via: str, now: datetime, env: dict) -> Result:
     """Less for the newest activity line's audiences, origin `tap` (§4.2)."""
     from dom.active_context.plan import step
