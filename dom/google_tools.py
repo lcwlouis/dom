@@ -19,6 +19,7 @@ import html
 import logging
 import re
 import secrets
+import zlib
 from dataclasses import dataclass
 from datetime import date, datetime, time as dtime, timedelta
 from email.message import EmailMessage
@@ -602,19 +603,48 @@ async def _delete_event(g: GoogleIntegration, calendar: dict[str, str], event_id
     return await _govern(g, "calendar_delete", "calendar_write", Card(lines, f"{item['attendee_count']} attendees"), perform, tag=calendar["id"])
 
 
-async def _calendar_row(g: GoogleIntegration, item: dict[str, str], now: datetime) -> dict[str, Any]:
-    row: dict[str, Any] = {"id": item["id"], "name": item["name"], "color": "", "upcoming": None, "more": False}
+# What the dashboard colours Dom's calendars with. Dom connects without the calendar list, which holds Google's own colour
+# for each, so a calendar takes a stable one by its id.
+CALENDAR_COLORS = ("#16a765", "#4986e7", "#f83a22", "#b99aff", "#ffad46", "#42d692", "#fa573c", "#9a9cff")
+NAME_CHECK_SECONDS = 24 * 3600
+
+
+async def _calendar_name(g: GoogleIntegration, item: dict[str, str]) -> str:
+    """The name of one of Dom's calendars: the one his book holds, checked against `calendars/{id}` (which the grant allows
+    for a calendar the app made) at most once a day. A name that cannot be read stays as it was, and is not asked again
+    until tomorrow."""
+    calendar_id = item["id"]
+    checked = g.name_checked.get(calendar_id)
+    if checked is not None and g.clock() - checked < NAME_CHECK_SECONDS:
+        return item["name"]
+    g.name_checked[calendar_id] = g.clock()
     try:
         with g.budget(FOREGROUND_SECONDS):
-            entry = await g.call(
-                "GET", f"{CALENDAR_API}/users/me/calendarList/{quote(item['id'], safe='')}", params={"fields": "summary,backgroundColor"},
-            )
-        if isinstance(entry, dict):
-            row["name"] = " ".join(str(entry.get("summary") or item["name"]).split())[:CALENDAR_NAME_LIMIT * 2]
-            color = entry.get("backgroundColor")
-            row["color"] = color if isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color) else ""
-    except GoogleError as exc:  # the colour is a nicety, and some grants do not allow reading it
-        log.info("calendar entry not read: %s", exc)
+            entry = await g.call("GET", f"{CALENDAR_API}/calendars/{quote(calendar_id, safe='')}", params={"fields": "summary"})
+    except GoogleError as exc:  # the stored name serves
+        log.info("calendar name not read: %s", exc)
+        return item["name"]
+    name = " ".join(str(entry.get("summary") or "").split())[:CALENDAR_NAME_LIMIT * 2] if isinstance(entry, dict) else ""
+    if not name or name == item["name"]:
+        return item["name"]
+
+    def rename(book: dict[str, Any]) -> None:
+        for kept in book["calendars"]:
+            if kept["id"] == calendar_id:
+                kept["name"] = name
+
+    try:
+        await g.edit_book(rename)
+    except GoogleError as exc:  # disconnected meanwhile
+        log.info("calendar name not kept: %s", exc)
+    return name
+
+
+async def _calendar_row(g: GoogleIntegration, item: dict[str, str], now: datetime) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "id": item["id"], "name": await _calendar_name(g, item), "upcoming": None, "more": False,
+        "color": CALENDAR_COLORS[zlib.crc32(item["id"].encode()) % len(CALENDAR_COLORS)],
+    }
     try:
         with g.budget(FOREGROUND_SECONDS):
             data = await g.call("GET", _events_url(item["id"]), params={

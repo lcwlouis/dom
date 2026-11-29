@@ -6,7 +6,7 @@ import asyncio
 import base64
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 from typing import Callable
 
@@ -16,7 +16,10 @@ from dom.config import StudioConfig
 
 log = logging.getLogger(__name__)
 HEALTH_TTL = 60
-AWAY_SECONDS = 300
+AWAY_START = HEALTH_TTL + 10  # the first wait once away; each probe that fails doubles it
+AWAY_MAX = 30 * 60
+EARLY_PROBE_GAP = 120  # a media request may probe an away studio early, this often at most
+LOST_AFTER = 30 * 60  # away this long and the owner is told
 MAX_MEDIA_BYTES = 25 * 1024 * 1024
 
 
@@ -30,9 +33,13 @@ class StudioClient:
         self._health: dict | None = None
         self._health_until = 0.0
         self._probing = False
-        self._health_failures = 0  # health probes failed in a row (a connect error resets it: the studio is away)
+        self._health_failures = 0  # health probes failed in a row; the second one makes the studio away
         self._away_until = 0.0
         self._away_since: datetime | None = None
+        self._away_at = 0.0  # `clock()` when it went away
+        self._away_wait = AWAY_START  # how long the next away stretch lasts
+        self._early_at = -EARLY_PROBE_GAP  # `clock()` of the last early probe
+        self.lost_told: datetime | None = None  # the `away_since` the owner was told about, until the studio is back
         self._busy_until = 0.0
 
     @property
@@ -45,9 +52,18 @@ class StudioClient:
         return self.health is not None and self._clock() >= max(self._busy_until, self._away_until)
 
     @property
+    def away_since(self) -> datetime | None:
+        return self._away_since
+
+    @property
+    def away_for(self) -> float:
+        return self._clock() - self._away_at if self._away_since is not None else 0.0
+
+    @property
     def status(self) -> str:
         if self._away_since is not None:
-            return f"away since {self._away_since:%H:%M} UTC"
+            next_check = datetime.now(timezone.utc) + timedelta(seconds=max(self._away_until - self._clock(), 0.0))
+            return f"away since {self._away_since:%H:%M} UTC, next check {next_check:%H:%M} UTC"
         if self._clock() < self._busy_until:
             return "busy"
         return "on" if self.ready else "away"
@@ -60,9 +76,9 @@ class StudioClient:
 
     async def _request(self, path: str, timeout: float, *, payload: dict | None = None,
                        mime: str = "application/json") -> bytes | None:
-        if self._clock() < self._away_until:
-            return None
         name = path.split("/")[0]  # the request kind (a portrait's outfit is left out of the log)
+        if name != "health" and self._clock() < self._away_until:  # a health probe is `_probe`'s to schedule
+            return None
         try:
             async with asyncio.timeout(timeout):
                 async with self._http.stream(
@@ -85,13 +101,12 @@ class StudioClient:
                         raise ValueError("empty response")
                     return bytes(data)
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
-            # Only a studio that cannot be reached is away. A slow render (a special note can take minutes) or a
-            # dropped stream fails this one request without pausing the others.
-            self._away_since = self._away_since or datetime.now(timezone.utc)
-            self._away_until = self._clock() + AWAY_SECONDS
-            self._health = None
-            self._health_failures = 0
-            log.warning("studio %s connection failed (%s)", name, type(error).__name__)
+            # A request that cannot reach the studio finds it away at once. Health is judged by `refresh`, which waits
+            # for a second failed probe. A slow render (a special note can take minutes) or a dropped stream fails
+            # this one request without pausing the others.
+            self._log_failure(name, "could not connect", error)
+            if name != "health":
+                self._go_away()
         except (httpx.TransportError, TimeoutError) as error:
             self._log_failure(name, "timed out or broke off", error)
         except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
@@ -99,18 +114,39 @@ class StudioClient:
         return None
 
     def _log_failure(self, name: str, what: str, error: BaseException | str) -> None:
-        """One failed health probe is Wi-Fi noise (INFO); a second in a row, or any other request, is a WARNING."""
-        quiet = name == "health" and self._health_failures == 0
-        detail = error if isinstance(error, str) else type(error).__name__
-        log.log(logging.INFO if quiet else logging.WARNING, "studio %s request %s (%s)", name, what, detail)
+        """A request failing is a WARNING, except a health probe: the first is Wi-Fi noise (INFO), and later ones are
+        already counted by `_go_away` (DEBUG), so a studio that is off logs one WARNING, not one per probe."""
+        level = logging.WARNING if name != "health" else logging.INFO if self._health_failures == 0 else logging.DEBUG
+        log.log(level, "studio %s request %s (%s)", name, what, error if isinstance(error, str) else type(error).__name__)
+
+    def _go_away(self) -> None:
+        """The studio cannot be reached: nothing is sent until the next check, which comes twice as late as the last one,
+        up to AWAY_MAX. A good probe starts the wait again."""
+        if self._away_since is None:
+            self._away_since, self._away_at = datetime.now(timezone.utc), self._clock()
+            log.warning("studio lost: not answering, next check in %d s", self._away_wait)
+        self._away_until = self._clock() + self._away_wait
+        self._away_wait = min(self._away_wait * 2, AWAY_MAX)
+        self._health, self._health_failures = None, 2  # the next failed probe is another stretch away, not a first
 
     async def refresh(self) -> None:
-        if self._probing or self._clock() < max(self._health_until, self._away_until):
+        if not self._clock() < max(self._health_until, self._away_until):
+            await self._probe()
+
+    async def probe_early(self) -> None:
+        """A media request meets an away studio: look once now instead of waiting out the backoff, at most once every
+        EARLY_PROBE_GAP seconds. A probe that fails leaves the schedule as it was."""
+        if self._away_since is None or self._clock() - self._early_at < EARLY_PROBE_GAP:
+            return
+        self._early_at = self._clock()
+        await self._probe(early=True)
+
+    async def _probe(self, early: bool = False) -> None:
+        if self._probing:
             return
         self._probing = True
         try:
             data = await self._request("health", self.config.timeouts.health)
-            self._health_until = self._clock() + HEALTH_TTL
             health = None
             if data is not None:
                 try:
@@ -121,14 +157,18 @@ class StudioClient:
                     health = None
                     self._log_failure("health", "returned invalid JSON", "ValueError")
             if health is not None:
-                self._health, self._health_failures, self._away_since = health, 0, None
-            elif self._clock() < self._away_until:
-                pass  # the request found the studio unreachable and already marked it away
-            else:
-                # One failed probe keeps the last good health for one more interval; two in a row clear it.
+                if self._away_since is not None:
+                    log.info("studio back after %d s", self.away_for)
+                self._health, self._health_failures, self._away_since, self._away_wait = health, 0, None, AWAY_START
+                self._away_until = 0.0
+                self._health_until = self._clock() + HEALTH_TTL
+            elif not early:
+                self._health_until = self._clock() + HEALTH_TTL
+                # One failed probe keeps the last good health for one more interval; two in a row, of any kind, make
+                # the studio away.
                 self._health_failures += 1
                 if self._health_failures >= 2:
-                    self._health = None
+                    self._go_away()
         finally:
             self._probing = False
 

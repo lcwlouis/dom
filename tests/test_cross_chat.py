@@ -47,6 +47,9 @@ async def test_cross_chat_voice_note_requires_approval_and_delivers_via_studio(m
     class FakeStudio:
         ready = True
 
+        async def probe_early(self):
+            pass
+
         def model_for(self, worker):
             return "fake-tts"
 
@@ -93,6 +96,9 @@ async def test_cross_chat_video_note_requires_approval_and_delivers_via_studio(m
 
     class FakeStudio:
         ready = True
+
+        async def probe_early(self):
+            pass
 
         def model_for(self, worker):
             return "fake-video"

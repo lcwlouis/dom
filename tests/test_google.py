@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import sqlite3
+import zlib
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -21,7 +22,7 @@ from dom.google import (
     BASE_SCOPES, CALENDAR_API, CALLBACK_PATH, GMAIL_API, REVOKE_URL, SCOPE_APP_CALENDAR, SCOPE_CALENDAR, SCOPE_GMAIL_COMPOSE, SCOPE_GMAIL_READ, SCOPE_OPENID, SCOPES,
     SWITCHES, TOKEN_URL, GoogleError, GoogleIntegration, GoogleSlow,
 )
-from dom.google_tools import _calendar, _gmail, offered
+from dom.google_tools import CALENDAR_COLORS, NAME_CHECK_SECONDS, _calendar, _gmail, offered
 from dom.secrets import redact_secrets
 from dom.telegram.handlers import handle_callback
 from dom.tools import TurnCtx, enabled_tools
@@ -95,8 +96,13 @@ class FakeGoogle:
             made = DOM_CAL.replace("domcal", f"cal{len(self.calendars) + 1}")
             self.calendars[made] = json.loads(body)["summary"]
             return httpx.Response(200, json={"id": made, "summary": self.calendars[made]})
-        if "/calendarList/" in path and request.method == "GET":
-            return httpx.Response(200, json={"summary": self.calendars.get(path.rsplit("/", 1)[1], "?"), "backgroundColor": "#16a765"})
+        if "/calendarList" in path:  # the grant (calendar.events, calendar.app.created) does not allow the calendar list
+            return httpx.Response(401, json={"error": {"message": "Request had insufficient authentication scopes."}})
+        if re.search(r"/calendars/[^/]+$", path) and request.method == "GET":
+            calendar_id = path.rsplit("/", 1)[1]
+            if calendar_id not in self.calendars:
+                return httpx.Response(404, json={"error": {"message": "gone"}})
+            return httpx.Response(200, json={"summary": self.calendars[calendar_id]})
         if "/calendars/" in path and "/events" not in path and request.method == "DELETE":
             self.calendars.pop(path.rsplit("/", 1)[1], None)
             return httpx.Response(204)
@@ -1568,7 +1574,7 @@ async def test_w1_the_dashboard_lists_dom_s_calendars_and_removes_one_after_a_co
     assert view["own_calendars_granted"] is True and view["calendars"] == [{"id": DOM_CAL, "name": "Dom - Test"}]
     fake.events = [event("e1", "Dentist", "2099-03-02T15:00:00+00:00", "2099-03-02T16:00:00+00:00")]
     rows = (await client.get("/api/integrations/google/calendars", headers=HEADERS)).json()["calendars"]
-    assert rows == [{"id": DOM_CAL, "name": "Dom - Test", "color": "#16a765", "upcoming": 1, "more": False}]
+    assert rows == [{"id": DOM_CAL, "name": "Dom - Test", "color": CALENDAR_COLORS[zlib.crc32(DOM_CAL.encode()) % len(CALENDAR_COLORS)], "upcoming": 1, "more": False}]
     assert await reminders_of(app)
     # Only a calendar Dom made can be named, and nothing is deleted for another one.
     refused = await client.post("/api/integrations/google/calendars/remove", headers=HEADERS, json={"id": "primary"})
@@ -1589,6 +1595,68 @@ async def test_w1_a_calendar_google_cannot_count_still_shows_and_a_missing_one_i
     fake.calendars.pop(DOM_CAL)  # gone at Google already: its delete answers 204 in the fake, and a 404 is allowed too
     assert (await client.post("/api/integrations/google/calendars/remove", headers=HEADERS, json={"id": DOM_CAL})).status_code == 200
     assert await app.google.own_calendars() == []
+
+
+# ---- v0.9.2 W5: the dashboard never reads the calendar list ---------------------------------------------------------------
+
+def _refreshes(fake: FakeGoogle) -> int:
+    return len([r for r in fake.requests if str(r.url) == TOKEN_URL and "refresh_token" in r.content.decode()])
+
+
+async def test_w5_dom_s_own_calendars_are_never_read_from_the_calendar_list(setup):
+    app, fake, client = await ready(setup, "calendar_write")
+    fake.events = [event("e1", "Dentist", "2099-03-02T15:00:00+00:00", "2099-03-02T16:00:00+00:00")]
+    rows = (await client.get("/api/integrations/google/calendars", headers=HEADERS)).json()["calendars"]
+    assert [r["name"] for r in rows] == ["Dom - Test"] and rows[0]["color"] in CALENDAR_COLORS
+    assert not [r for r in fake.requests if "calendarList" in r.url.path]
+    assert _refreshes(fake) == 0  # no 401, so no token refresh either
+
+
+async def test_w5_a_calendar_name_is_read_from_calendars_at_most_once_a_day_and_kept_in_the_book(setup):
+    app, fake, client = await ready(setup, "calendar_write")
+    now = app.google.clock()
+    app.google.clock = lambda: now
+    url = "/api/integrations/google/calendars"
+    await client.get(url, headers=HEADERS)
+    await client.get(url, headers=HEADERS)
+    assert len(fake.sent("GET", DOM_CAL)) == 1  # the second load asks nothing
+    fake.calendars[DOM_CAL] = "  Dom -   Renamed "  # renamed in Google
+    app.google.clock = lambda: now + NAME_CHECK_SECONDS - 1
+    assert (await client.get(url, headers=HEADERS)).json()["calendars"][0]["name"] == "Dom - Test"
+    app.google.clock = lambda: now + NAME_CHECK_SECONDS + 1
+    assert (await client.get(url, headers=HEADERS)).json()["calendars"][0]["name"] == "Dom - Renamed"
+    assert len(fake.sent("GET", DOM_CAL)) == 2
+    assert await app.google.own_calendars() == [{"id": DOM_CAL, "name": "Dom - Renamed"}]  # kept for the next start
+
+
+async def test_w5_a_name_google_will_not_give_keeps_the_stored_one_and_is_not_asked_again_today(setup):
+    app, fake, client = await ready(setup, "calendar_write")
+    fake.calendars.pop(DOM_CAL)  # the read answers 404
+    url = "/api/integrations/google/calendars"
+    for _ in range(2):
+        rows = (await client.get(url, headers=HEADERS)).json()["calendars"]
+        assert rows[0]["name"] == "Dom - Test"
+    assert len(fake.sent("GET", DOM_CAL)) == 1
+
+
+async def test_w5_a_401_a_fresh_token_does_not_cure_is_the_grant_and_is_logged_once_an_hour(setup, caplog):
+    app, fake, client = await ready(setup, "calendar_read")
+    caplog.set_level(logging.INFO, logger="dom.google")
+    now = app.google.clock()
+    app.google.clock = lambda: now
+    url = f"{CALENDAR_API}/users/me/calendarList/primary"
+    before = _refreshes(fake)
+    for _ in range(2):
+        with pytest.raises(GoogleError, match="does not allow"):
+            await app.google.call("GET", url)
+    assert _refreshes(fake) - before == 2  # one refresh per call, never a loop
+    assert len([r for r in fake.requests if r.url.path.endswith("calendarList/primary")]) == 4  # two tries each
+    lines = [r for r in caplog.records if "grant does not allow" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].levelno == logging.INFO and "calendarList/primary" in lines[0].getMessage()
+    app.google.clock = lambda: now + 3600
+    with pytest.raises(GoogleError):
+        await app.google.call("GET", url)
+    assert len([r for r in caplog.records if "grant does not allow" in r.getMessage()]) == 2
 
 
 # ---- v0.8.6 W1 review fixes ----------------------------------------------------------------------------------------

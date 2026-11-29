@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile, InputProfilePhotoStatic
 
+from dom.studio.client import LOST_AFTER
 from dom.studio.policy import SWITCH_KINDS, backups, local, outfits, unserved
 from dom.traits import vibe
 
@@ -30,10 +31,30 @@ async def maintain(app: App) -> None:
         try:
             if app.studio is not None and app.config.studio.enabled:
                 await app.studio.refresh()
+                await tell_owner_if_away(app)
                 await sync_profile(app)
         except Exception as error:
             log.warning("studio maintenance failed (%s)", type(error).__name__)
         await asyncio.sleep(10)
+
+
+async def tell_owner_if_away(app: App) -> None:
+    """One owner event when the studio has been away for LOST_AFTER, and one when it answers again. They enter Dom's DM
+    history like any failure of his own work, so he can say why there are no voice notes. `lost_told` keeps them to one
+    each; the event key keeps a restart from repeating one."""
+    client = app.studio
+    if client is None or app.owner_id is None:
+        return
+    since, told = client.away_since, client.lost_told
+    if since is not None and told is None and client.away_for >= LOST_AFTER:
+        zone = app.dispatch.now().tzinfo
+        await app.store.record_owner_event_once(
+            f"studio-lost:{since:%Y%m%d%H%M}", f"The studio host has not answered since {since.astimezone(zone):%H:%M}: no voice, video or image notes until it does.",
+        )
+        client.lost_told = since
+    elif since is None and told is not None:
+        await app.store.record_owner_event_once(f"studio-back:{told:%Y%m%d%H%M}", "The studio host answers again: voice, video and image notes are back.")
+        client.lost_told = None
 
 
 async def sync_profile(app: App) -> None:

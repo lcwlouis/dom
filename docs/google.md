@@ -59,10 +59,14 @@ and writing happens only on calendars Dom made.
   Google card says "Reconnect to let Dom keep his own calendars", the "Dom's own calendars" switch stays locked, and the
   tool offers only reading until you press **Connect again** and Google grants it. Add `calendar.app.created` to the
   consent screen first (below).
-- **On the dashboard.** Settings → Services → Google lists Dom's calendars with their colour and the number of upcoming
-  events (read from Google when the page opens, so the card itself never waits on Google). The trash button next to one
+- **On the dashboard.** Settings → Services → Google lists Dom's calendars with a colour and the number of upcoming
+  events (read from Google when the page opens, so the card itself never waits on Google). The name is the one Dom's
+  book holds, checked against the calendar itself (`calendars/{id}`, which `calendar.app.created` allows) at most once a
+  day, so a rename in Google follows. The colour is a fixed one picked by the calendar's id, not Google's: Dom's grant
+  does not include the calendar list, and asking for it only produced a 401 and a token refresh on every page load.
+  A 401 that a fresh token does not cure is reported as the grant not allowing the call, and logged once per path per hour. The trash button next to one
   deletes it from your Google account after a confirmation, and cancels its nudges. It works with the write switch off
-  (it is your own action) but needs a live connection with the scope. Colour appears when Google lets Dom read it.
+  (it is your own action) but needs a live connection with the scope.
 - **Disconnecting** revokes the token but keeps the list of calendars, so connecting the same account again picks them
   up (nothing shows while disconnected). The calendars themselves stay in your Google account until you remove them here.
 - **If Google loses the answer** to "make a calendar" (a timeout), Dom does not try again, and tells you it may or may
