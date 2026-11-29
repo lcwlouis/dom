@@ -292,8 +292,11 @@ def _staged_items(raw: str | None) -> list[dict[str, Any]]:
     try:
         items = json.loads(raw)
     except ValueError:
-        return []
+        items = None
     if not isinstance(items, list):
+        # Never silently: the approved facts are still in their proposals, and `dom memory requeue-import` queues them.
+        log.error("the import queue (%s) could not be read; run `dom memory requeue-import` to queue its facts again",
+                  STAGED_KEY)
         return []
     out: list[dict[str, Any]] = []
     for item in items:
@@ -361,8 +364,8 @@ class _Line:
 
 class _Plan:
     """One organizer plan applied to one batch. A fact counts as placed only by content (`dom.fact_match`): the lines
-    tied to it that were written (with the reminder made for it, if any) carry it together, or one written line carries
-    it. It counts as known only when two judges agree: the plan lists it as known naming a line of the owner's notes,
+    tied to it that were written (with the reminder made for it, if any) carry it together; a line written for another
+    fact never places it. It counts as known only when two judges agree: the plan lists it as known naming a line of the owner's notes,
     and that line carries it. When the plan says known and the line doesn't carry it, the fact is neither dropped nor
     written: it waits for the owner (disputed). A line is written only when the plan as a whole carries one of its
     facts, so a retry doesn't pile up lines."""
@@ -381,7 +384,6 @@ class _Plan:
             i: fact_match.tokens(item["reminder"]) if item.get("reminder") else fact_match.Tokens()
             for i, item in enumerate(batch)
         }
-        self.written: list[fact_match.Tokens] = []
         self.user_lines: list[_Line] = []  # the new USER.md lines written, which carry facts with the other lines
         self.failures: dict[int, list[str]] = {i: [] for i in range(len(self.facts))}
         self.out = _Outcome()
@@ -474,7 +476,6 @@ class _Plan:
     def wrote(self, line: _Line, content: str | None = None) -> None:
         for i in line.ids:
             self.got[i] = fact_match.join([self.got[i], line.tokens])
-        self.written.append(line.tokens)
         if line.rel:
             self.out.files.add(line.rel)
             if content is not None:
@@ -495,7 +496,7 @@ class _Plan:
                 out.known.add(i)
             elif i in self.disputed:
                 out.disputed[i] = self.disputed[i]
-            elif self._carried(i, (), self.got[i]) or any(fact_match.carries(self.wanted[i], t) for t in self.written):
+            elif self._carried(i, (), self.got[i]):  # only the lines tied to it: model and check, never the check alone
                 out.placed.add(i)
             elif full := next((result[5:] for result in self.failures[i] if result.startswith("full:")), None):
                 out.full[i] = full
@@ -972,6 +973,11 @@ class MemoryImport:
         if not line.ids:
             return
         facts.before_write(line.rel)
+        if _key(line.text) in _existing_keys(home.read(line.rel)):
+            # The note already has this exact line: the model named it for these facts and the check carries them, so
+            # they are placed, and a second copy (which would only eat the note's room) is not written.
+            facts.wrote(line)
+            return
         try:
             res = home.memory_write(line.rel, "add", line.text)
         except Exception:

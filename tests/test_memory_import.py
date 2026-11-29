@@ -596,6 +596,34 @@ async def test_one_line_tagged_with_every_fact_places_only_the_fact_it_carries(m
     assert "Filed 1 imported fact" in organized_notices(app)[0]
 
 
+async def test_a_line_written_for_another_fact_never_places_a_fact_on_the_check_alone(make_app):
+    """Gate round 4: "Likes jazz" shares its word with the line written for "Jazz festival tickets booked", but the
+    model tied that line to fact 2 only. The check alone never files a fact."""
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Likes jazz", "Jazz festival tickets booked", "Wants a Tesla", "Tesla stock sold in 2024")
+    app.script.contents = [json.dumps({"notes_add": [
+        {"text": "Jazz festival tickets booked", "facts": [2]},
+        {"text": "Tesla stock sold in 2024", "facts": [4]},
+    ]})]
+    await app.memory_import.tick()
+    staged = {item["text"] for item in await app.memory_import.staged()}
+    assert staged == {"Likes jazz", "Wants a Tesla"}
+    assert "Filed 2 imported facts" in organized_notices(app)[0]
+
+
+async def test_a_line_already_in_the_note_is_not_written_twice_and_places_its_fact(make_app):
+    """A re-staged fact whose exact line is already in the note counts as placed; the note keeps one copy."""
+    app = make_app()
+    await downtime(app)
+    app.home.scoped(allow_private=True)._write_regular("private/NOTES.md", "# Notes\n\n- Likes tea\n")
+    await stage_all(app, "Likes tea")
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Likes tea", "facts": [1]}]})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert app.home.scoped(allow_private=True).read("private/NOTES.md").count("Likes tea") == 1
+
+
 async def test_a_user_md_rewrite_tagged_with_facts_it_never_wrote_keeps_them_queued(make_app):
     app = make_app()
     await downtime(app)

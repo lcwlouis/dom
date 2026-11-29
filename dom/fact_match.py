@@ -75,12 +75,25 @@ _APOSTROPHES = re.compile(r"['’]")
 _NEGATIONS = frozenset({
     "not", "no", "never", "nor", "neither", "without", "cannot", "dont", "doesnt", "didnt", "isnt", "arent", "wasnt",
     "werent", "cant", "couldnt", "wont", "wouldnt", "shouldnt", "havent", "hasnt", "hadnt",
+    # Frequency words that mostly deny: "Rarely eats breakfast" is not "Eats breakfast".
+    "rarely", "barely", "hardly", "seldom", "scarcely",
 })
 # A change marker says the fact was true and no longer is (or is true only until a time). Two-word ones are given by
 # their first word and the word that must follow it.
 _CHANGES = frozenset({
     "stopped", "stop", "stops", "quit", "quits", "quitting", "ex", "former", "formerly", "previously", "until", "till",
     "anymore", "retired",
+    # Verbs that end or turn down what the fact says ("Left Google", "Sold the car", "Cancelled the 5 December
+    # appointment"), and wishes, which aren't the fact itself ("Wishes to work remotely").
+    "left", "sold", "cancelled", "canceled", "cancels", "dropped", "switched", "rejected", "declined",
+    "avoid", "avoids", "avoided", "avoiding", "skip", "skips", "skipped", "skipping",
+    "wish", "wishes", "wished", "hope", "hopes", "hoping", "aspire", "aspires",
+})
+# A predicate's simple past ("Lived in Berlin") is a change against its present ("Lives in Berlin"), unless it follows
+# "has" or "have" ("Has lived in Berlin since 2019" is still true).
+_PAST = frozenset({
+    "lived", "worked", "liked", "loved", "enjoyed", "preferred", "adored", "hated", "disliked", "detested", "loathed",
+    "wanted", "owned", "studied",
 })
 _CHANGE_PAIRS = {"used": "to", "no": "longer", "gave": "up", "given": "up", "give": "up"}
 _CONTRASTS = frozenset({"than", "rather", "instead", "versus", "vs"})
@@ -269,7 +282,9 @@ def tokens(text: str) -> Tokens:
                 markers.add(i)
             elif low in _CHANGE_PAIRS and i + 1 < len(lows) and lows[i + 1] == _CHANGE_PAIRS[low]:
                 markers.update((i, i + 1))
-        changed = bool(markers)
+        past = any(low in _PAST and (i == 0 or lows[i - 1] not in ("has", "have", "ive", "weve", "theyve"))
+                   for i, low in enumerate(lows))
+        changed = bool(markers) or past
         negated = contrasted = False
         predicate = ""  # the clause's last predicate
         after_predicate = False  # a content word came after it

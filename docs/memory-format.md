@@ -219,8 +219,9 @@ is a second judge and never the only one.
 A fact leaves the queue only when:
 
 - **it was placed**: the lines the plan tied to it that were written (and the reminder made for it, if any) carry it
-  together, or one written line carries it. A line tagged with several facts counts only for the ones it carries; a
-  line that carries none of its facts is not written at all.
+  together. A line written for another fact never places it, even if it happens to carry it. A line tagged with
+  several facts counts only for the ones it carries; a line that carries none of its facts is not written at all; a
+  line already in the note word for word is not written again, and its fact counts as placed.
 - **it is already known**: both judges agree. The organizer lists it as known and names a line of your own notes
   (above), and that line carries it. A note line that carries a fact never makes it known without the organizer's
   word, and the organizer's word never does without the check.

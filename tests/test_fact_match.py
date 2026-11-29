@@ -21,6 +21,7 @@ SAME = [
     ("Does not eat meat", "Doesn't eat meat at all"),
     # Gate round 3: more real-looking rewordings.
     ("Lives in London", "Has been living in London since 2019"),
+    ("Lives in Berlin", "Has lived in Berlin since 2019"),  # the present perfect is still true
     ("Works at Google as an engineer", "Engineer at Google"),
     ("Mum's birthday is on 12 March", "Mother's birthday: March 12th"),
     ("Wakes at 7am", "Wakes up at 07:00 on weekdays"),
@@ -72,6 +73,21 @@ OPUS = [
     ("Wife is called Mia", "Ex-wife is called Mia"),
     ("Has 5 cats", "May adopt more cats"),
 ]
+# Gate round 4 (Fable): frequency words, verbs that end or turn down a fact, wishes, and the simple past.
+ROUND4 = [
+    ("Eats breakfast", "Rarely eats breakfast"),
+    ("Speaks French", "Barely speaks French"),
+    ("Fluent in Spanish", "Hardly fluent in Spanish"),
+    ("Works at Google", "Left Google"),
+    ("Works at Google", "Rejected by Google"),
+    ("Owns a car", "Sold the car"),
+    ("Eats spicy food", "Avoids spicy food"),
+    ("Goes to the gym on Mondays", "Skips the gym on Mondays"),
+    ("Dentist appointment on 5 December", "Cancelled dentist appointment on 5 December"),
+    ("Uses an iPhone", "Switched from iPhone to Pixel"),
+    ("Works remotely", "Wishes to work remotely"),
+    ("Lives in Berlin", "Lived in Berlin"),
+]
 # And the rules behind them, each the other way round or in another form.
 RULES = [
     ("Allergic to penicillin", "Mother is allergic to penicillin"),  # a person the fact lacks
@@ -97,7 +113,7 @@ def test_the_same_fact_reworded_is_carried(fact, line):
     assert carries(fact, line), (coverage(fact, line), tokens(fact), tokens(line))
 
 
-@pytest.mark.parametrize("fact,line", DIFFERENT + FABLE + OPUS + [pair for pair in RULES if pair[0] != "Dentist in May"])
+@pytest.mark.parametrize("fact,line", DIFFERENT + FABLE + OPUS + ROUND4 + [pair for pair in RULES if pair[0] != "Dentist in May"])
 def test_an_unrelated_contradicting_or_partial_line_does_not_carry_the_fact(fact, line):
     assert not carries(fact, line), (coverage(fact, line), tokens(fact), tokens(line))
 
@@ -107,7 +123,7 @@ def test_a_date_carries_its_month_but_a_month_never_carries_a_date():
     assert not carries("Dentist on 5 May", "Dentist in May")
 
 
-@pytest.mark.parametrize("fact,line", FABLE + OPUS)
+@pytest.mark.parametrize("fact,line", FABLE + OPUS + ROUND4)
 def test_the_reviewers_pairs_fail_both_ways(fact, line):
     assert not carries(line, fact), (coverage(line, fact), tokens(line), tokens(fact))
 
