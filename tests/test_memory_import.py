@@ -1116,6 +1116,17 @@ async def test_a_goal_line_that_opens_with_a_verb_carries_its_wish(make_app):
     assert await app.memory_import.staged() == []
 
 
+async def test_a_reworded_quote_of_a_goal_line_still_finds_it(make_app):
+    """Gate round 7 nit: "Learning Spanish" names the goal line "Learn Spanish", which carries the wish."""
+    app = make_app()
+    await downtime(app)
+    app.home.scoped(allow_private=True)._write_regular("memory/goals/learn-spanish.md", "- Learn Spanish\n")
+    await stage_all(app, "Wants to learn Spanish")
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Learning Spanish"}]})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+
+
 async def test_a_two_clause_fact_is_placed_by_its_own_words(make_app):
     app = make_app()
     await downtime(app)

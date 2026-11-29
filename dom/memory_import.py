@@ -414,7 +414,10 @@ class _Plan:
             claims.setdefault(i, []).append(_clean_bullet(entry.get("line")))
         for i, quotes in claims.items():
             if owner is None:
-                owner = [(rel, body, _note_tokens(rel, body)) for rel, body in _owner_lines(self.home)]
+                # Each line's plain words find the line a quote names; its note reading (a goal line is a goal) is
+                # what must carry the fact.
+                owner = [(rel, body, _note_tokens(rel, body), fact_match.tokens(body))
+                         for rel, body in _owner_lines(self.home)]
             named = [(quote, self._resolve(quote, owner)) for quote in quotes]
             if any(line is not None and fact_match.carries(self.wanted[i], line[2]) for _, line in named):
                 self.known.add(i)
@@ -424,7 +427,8 @@ class _Plan:
             log.info("import organizer said a fact is known, and the line it named doesn't carry it; asking the owner")
 
     @staticmethod
-    def _resolve(quote: str, owner: list[tuple[str, str, fact_match.Tokens]]) -> tuple[str, str, fact_match.Tokens] | None:
+    def _resolve(quote: str, owner: list[tuple[str, str, fact_match.Tokens, fact_match.Tokens]],
+                 ) -> tuple[str, str, fact_match.Tokens, fact_match.Tokens] | None:
         """The owner's note line a "known" entry names: the one it copies (by the duplicate check's normalisation), or,
         when the copy isn't exact, the one that holds the quote and that the quote holds (the same line reworded)."""
         if not quote:
@@ -435,7 +439,7 @@ class _Plan:
             return exact
         said = fact_match.tokens(quote)
         return next((line for line in owner
-                     if fact_match.carries(said, line[2]) and fact_match.carries(line[2], said)), None)
+                     if fact_match.carries(said, line[3]) and fact_match.carries(line[3], said)), None)
 
     def line(self, rel: str, text: str, entry: object = None, ids: set[int] | None = None, also: str = "") -> _Line:
         """The plan's line `text` for the note `rel`, tied to its facts. `also` is more of what it carries (a
