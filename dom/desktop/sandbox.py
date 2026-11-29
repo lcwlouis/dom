@@ -31,12 +31,16 @@ SELF_WORK = "self-work"
 # The container of tasks that groups and friends ask for. It has no browser profile on disk (the profile lives in the
 # container and goes with it), none of the owner's mounts, and no logins; the owner's own tasks never run in it.
 GUEST = "guest"
-# Run in a throwaway container with the workspace mounted: the id of the desktop's own user, then a write and a delete in
-# the folder made as that user. The image starts as root but runs the browser and its file tools as `$USER` (gem), so
-# root's id is not the one the folder's owner has to match.
+# Run in a throwaway container with the workspace mounted: the uid of the desktop's own user, then a write and a delete
+# in the folder made as that user. The image starts as root and creates that user (USER, with uid USER_UID and gid
+# USER_GID) in its entrypoint, which this probe skips with `--entrypoint sh`, so the uid comes from the image's env (an
+# image without USER_UID names a user that already exists). The write runs as that uid with setpriv (the image has no
+# su), which drops root's capabilities, so it is a real permission check.
 WORKSPACE_PROBE = (
-    'u="${USER:-gem}"; id -u "$u" || exit 1; '
-    'su -s /bin/sh "$u" -c \'f=/workspace/.dom-probe-$$; : > "$f" && rm -f "$f"\''
+    'uid="${USER_UID:-}"; gid="${USER_GID:-}"; '
+    'if [ -z "$uid" ]; then uid=$(id -u "${USER:-gem}") || exit 1; gid=$(id -g "${USER:-gem}") || exit 1; fi; '
+    '[ -n "$gid" ] || gid="$uid"; echo "$uid"; '
+    'setpriv --reuid="$uid" --regid="$gid" --clear-groups sh -c \'f=/workspace/.dom-probe-$$; : > "$f" && rm -f "$f"\''
 )
 CONTAINER_MEMORY_MB = 1600  # the --memory limit of a local container
 SECCOMP_PROFILE = Path(__file__).resolve().with_name("seccomp-chromium.json")
@@ -543,7 +547,11 @@ class LocalSandbox:
             self._workspace_mounted = True
             return mount
         who = words[0].decode(errors="replace")[:12] if words and words[0].isdigit() else "unknown"
-        problem = f"the desktop can't write to the workspace: its user is uid {who}, the folder belongs to uid {owner}"
+        if who == str(owner):  # the right user, yet the write failed: the folder's mode, a read-only mount, or the probe
+            problem = (f"the desktop can't write to the workspace: its user (uid {who}) owns the folder, but a test write "
+                       f"failed (exit {code})")
+        else:
+            problem = f"the desktop can't write to the workspace: its user is uid {who}, the folder belongs to uid {owner}"
         log.error(
             "%s. The desktop starts without it; change the folder's owner to the desktop's uid (%s), or run Dom as that "
             "user (docs/desktop.md).", problem, who,
