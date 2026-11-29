@@ -1,562 +1,841 @@
-# Protected Active Context: design (v3, learned generalisation)
+# Protected Active Context: design (v4, approved activity list)
 
-Date: 2026-11-29. Status: v3 for review, no product code yet. Backlog item 4 of the v0.9.0 handoff. v1 is commit 75861aa5 and v2 is commit e2df34b4. GPT Sol 6.2 reviewed v1 and found 4 blockers and 6 should-fixes. v2 answered them by making the owner approve every entry, and the owner rejected that: "/carry really doesn't make much sense. It only makes sense when it's at least mostly automatic." The owner then set the core of v3: Dom **learns what the owner is OK to share, and generalises the rest instead of hiding it**. v3 is built around that disclosure transform, and answers Sol's points inside it (§11).
+Date: 2026-11-29. Status: v4 for review, no product code yet. Backlog item 4 of the v0.9.0 handoff. Based on origin/main 25d1dc8b, plus the two open migrations (PR #134's `0042_usage_unpriced.sql` and `v091-relay-undo`'s `0043_cross_chat_undo.sql`). Earlier versions are in git history only: v1 75861aa5, v2 e2df34b4, v3 d8207514. A Sonnet 5.5 review of v3 found 3 blockers, 13 should-fixes and 8 nits, with the verdict "build after fixes". The owner then settled five decisions. v4 is built on those decisions, and §15 answers every finding one by one.
 
 ## Owner summary (one page)
 
-**What Dom does on his own.** When you tell Dom in your DM what's going on, he works out a version that's fine for the other chats to hear, and they know it within seconds. Nothing is copied word for word. Specifics are generalised:
+**What it is.** When you tell Dom in your DM what you're up to, the chats you've turned on know it within seconds, as one short sentence you've approved. Dom never writes that sentence himself, and nothing you type is ever copied.
 
-| You say in your DM | A group hears (by default) |
-|---|---|
-| "on a flight till 9, keep the groups chill" | the owner is travelling, back around 21:00; Dom keeps it low-key there |
-| "going out to eat with Sam tonight" | the owner is out to eat with friends tonight |
-| "I just want to stay home even though I'm free" | the owner is staying in tonight. Only if you've said covers are fine: "the owner is too tired to hang out tonight" |
-| "dentist at 3, then back to work" | the owner is busy this afternoon (health is never mentioned, not even vaguely) |
-| "no stickers in Trivia Night today" | Dom sends no stickers there. The code enforces it; it isn't a prompt request |
+| You say in your DM | A turned-on group hears (default) | A turned-on friend's DM hears (default) |
+|---|---|---|
+| "on a flight till 9, keep the groups chill" | "The owner is travelling, back around 21:00." Dom keeps it low-key there | the same |
+| "going out to eat with Sam tonight" | "The owner is out tonight." | "The owner is out tonight." You can raise either chat to "out to eat" |
+| "dentist at 3, then back to work" | "The owner is busy this afternoon." Health is never mentioned, not even vaguely | the same |
+| "I just want to stay home even though I'm free" | "The owner is at home tonight." With the cover switch on: "The owner is too tired to hang out tonight." | the same |
+| "off to a concert" (nothing on the list fits yet) | "The owner is out tonight." meanwhile, and you're asked once whether "is at a concert" may join the list | the same |
+| "no stickers in Trivia Night today" | Dom sends no stickers there. The code enforces it; it isn't a prompt request | — |
 
-**What Dom learns.** He keeps a small, visible table of what you're OK to share, per kind of detail (who you're with, where, why, plans, mood, work, health, money, relationships), and per audience (groups, friends, or one chat). It starts cautious: generalise everything, and never mention health, money or relationships. It changes when you correct him ("don't say who", "fine to say it's Sam", "just tell them I'm tired"), or tap **Too much** on a note. It can also loosen, for one group only, when you share that kind of detail in that group yourself, twice. Every change it learns is shown to you, with Undo.
+**What Dom does on his own.**
+- He picks your current activity from your list, and your availability and "keep it chill" instructions from what you write.
+- He decides, per chat, whether that chat hears the specific sentence ("out to eat"), its general parent ("out"), or nothing. He learns this from your corrections, and from how you talk about yourself in each group.
+- When he's unsure, he says less: the general sentence, or "busy", or nothing.
 
-**Generalise, never invent.** By default Dom only says things that are true and less specific. A "cover" ("too tired to hang out" for "I'd rather stay in") comes from a short fixed list of harmless reasons, and only where you've allowed covers. Dom never makes up where you are, when you're back, that you're ill, or anything someone could act on to their cost.
+**What you approve, and how rarely.**
+- **Each chat, once.** No chat hears anything until you turn it on. Nothing is on by default.
+- **Each new sentence, once.** The first time you do something the list doesn't cover, Dom drafts a sentence and asks you once: Approve, Edit wording, or Reject. From then on it's reused without asking. Expect a few in the first weeks, then rarely. At most 3 drafts a day, and at most 5 waiting.
+- **Cover stories, once.** One switch in Settings, off by default. Only "too tired to hang out" and "has a lot on" exist.
 
-**What you see.** After each change, one quiet message in your DM (no sound), updated in place:
+**What you see.**
+- After each change, one silent message in your DM, updated in place: what each set of chats will hear. Anything new or more revealing waits 30 s, so you can Undo it before any chat sees it.
+- Memory → Activities on the dashboard shows the list, what each chat hears right now, and what Dom has learned.
 
 ```
-Groups now hear: out to eat with friends tonight · back around 21:00
-Friends hear the same
+In 30 s, groups (3) hear: out tonight · back around 21:00
+Sam (DM) hears: out to eat tonight
 [Undo]  [Too much]  [Pause sharing]
 ```
 
-Reply to that message in words to correct it. `/status` shows the same lines. Memory → Carried on the dashboard shows exactly what each chat sees, and the learned table, which you can edit.
+**How to stop it.**
+- **Undo** reverses that one change.
+- **Too much** makes that chat say less from now on.
+- **Pause sharing** clears what every chat knows until you resume.
+- You can turn a chat off, or switch the feature off in Settings.
 
-**How you stop it.** **Undo** reverses one change. **Pause sharing** clears everything the other chats know and stops it until you resume. Settings can switch it off entirely. It is off by default until the privacy test passes, and is then piloted on Dominic Dev first.
+**Before any chat hears anything,** it runs in **shadow mode**: Dom works it all out on your real DMs and shows you what each chat *would* hear, and nothing reaches them. It goes live only after the privacy test passes and you switch it on.
 
-**What it won't do.** It won't carry the whole feel of your DM, like its jokes or long stories. It carries one or two short lines about your situation. Dom's own daily mood already reaches every chat.
+## 0. What changed from v3, and why
 
-## 0. What changed since v2, and why
+v3 had a model write a generalised free-text line per audience, and screened that line with code and Jev. The review showed that this rests on one floating-model classifier (B-3), that learning could release names across chats (B-2), and that the spec still described the rejected audience model (B-1). The owner chose the review's S-13 instead, extended with a list that grows by approval. In v4 **no model-written text ever reaches a chat**. Jev picks from a closed list. Code renders a fixed sentence the owner approved.
 
-v2 asked the owner to approve every entry, so nothing flowed unless the owner acted. v3 makes the flow automatic. Consent moves from a tap per entry to a **learned, owner-visible preference table**. The **disclosure transform** limits each disclosure to what the table covers. **Code screens each recipient's text** against the original specifics.
-
-| v2 | v3 | Why |
+| v3 | v4 | Why |
 |---|---|---|
-| Each entry needs `/carry`, a dashboard form or an approved card | Automatic, within a **preference table** of kind × audience levels. Cautious cold-start defaults, learned from corrections and from the owner's own phrasing in groups, visible and editable (§3, §6) | The owner won't use per-entry actions (owner direction) |
-| Share it word for word, or don't share it | A **transform** writes a generalised rendering per audience: names become "friends", places become "out", reasons become "has something on". It never copies (§5.3) | The owner's addendum: generalise instead of hiding or copying |
-| Free text only if approved word for word | Generated free text, but screened per audience: code checks the source's specifics plus a Jev kind-by-kind check against that audience's levels (§5.4) | Code-enforced privacy, without the owner's tap |
-| No cover stories | **Covers** from a closed, code-rendered set of harmless reasons, only where the owner allowed them. Anything else that isn't entailed by the source is refused as fabrication (§4) | The owner's addendum: a clear line between white-lie generalisation and fabrication |
-| Dom's chat model drafts from a full turn context | The extractor and transform read only text the owner typed or recorded in the owner DM (§5.1) | Blocker 2, answered by construction |
-| Typed availability and directives | Kept as the backbone, code-rendered and code-enforced (§2.1, §2.2) | Precise, cheap, the bulk of the "where is he" value |
-| Per-entry audience snapshots and a view-hash registry | Each recipient's **fingerprint** (its effective preferences) selects its rendering. A correction changes the fingerprint, so the old rendering disappears at once (§5.5, §8) | Blocker 3. The registry is kept only in the form that still guards something |
-| Revision and epoch per mutation | Kept, plus per-slot sequence numbers in owner message order, and a preference revision on every rendering (§7) | Blocker 4, for background jobs and corrections |
-| Kept unchanged | Dated deadlines at most 24 h, dynamic-tail placement, no copies of refused text, the memory-pass mark, fail-closed stages, the privacy eval | Still sound |
+| Every approved chat hears by default (`audience = "all"`, `exclude` list) | **Per-chat opt-in.** A chat hears nothing until the owner turns it on (§2) | Owner decision 1. Fixes B-1 |
+| A free-text transform, screened by S1–S5 and Jev `reveals_*` and `faithful` | **Jev picks an entry; code renders the entry's approved sentence** (§3, §5) | Owner decision 5 (S-13). Removes B-3's exposure, most of S-6 and S-7, and N-1 and N-3 |
+| A preference table of 10 detail kinds × audiences, plus learned shareable terms | **Family × audience → specific, general or nothing.** There are no terms, so names and places are not learnable at all (§4) | Main's recommendation. Fixes B-2 |
+| Covers set per audience by a spoken correction | **A global Settings switch**, two covers only, the same in every chat, and only when consistent with the source (§3.5) | Owner decision 3, and S-5 |
+| Piloted on Dominic Dev | **Shadow mode**, then the privacy eval as the gate (§10, §14) | Owner decision 4 |
+| One fingerprint per rendering, capped at 4 | **Rendered per chat at read time** from the current pick and that chat's levels. No cap and no re-render (§6) | Simpler. Answers S-4 and S-9 by removing their cause |
+| Groups see a new gist at once | **New or more revealing lines wait 30 s behind the note**, reusing the relay undo window (§7.2) | S-2 |
+| Jev on the floating alias | **A pinned Jev model**, confidence ≥ 0.8, a startup and daily canary, and typed lines only on any miss (§5.5) | B-3 |
+| Kept | Typed availability and directives, authored-only inputs, `seq` and epoch ordering, the dynamic-tail placement, the `pac_seen` mark, fail-closed stages | Still sound |
 
-## 1. Problem and goal
+## 1. Problem, goal, invariants
 
-Dom feels like two different bots: one in the owner's DM and one in the groups. The scope rules that keep the owner's DM private cause it. The memory pass writes nothing from the owner DM into shared memory (`memory_pass.OWNER_DM_MEMORY_ERROR`), group prompts never load `private/`, `recent_life` is owner-DM only, and `Attention.elsewhere` gives a group only "you were just in another conversation".
+Dom feels like two different bots: one in the owner's DM and one in the groups. The scope rules that keep the owner's DM private cause this. The memory pass writes nothing from the owner DM into shared memory (`memory_pass.OWNER_DM_MEMORY_ERROR`), group prompts never load `private/`, and `Attention.elsewhere` gives a group only "you were just in another conversation". The goal is that the owner says something once in the DM, does nothing else, and Dom in the chats the owner turned on acts like one person who knows it, at a level of detail the owner has approved for that chat.
 
-The goal: the owner says something once in the DM, does nothing else, and Dom acts like one person who knows it, at the level of detail the owner would use with that audience. Precedents already in the code: `declare_event_day` keeps the event's title in the owner DM, and other chats hear a generic line (`_compose_turn`, `event_note`). Dom's journal mood (`reflection.mood`) already reaches every chat.
+The invariants, for review to try to break:
 
-### Invariants (what review should try to break)
-
-- **I1. Consent.** A detail reaches a chat only at the level that chat's effective preferences allow (§3). Only the owner changes those levels: by correcting, by sharing a detail in that chat themselves (bounded, §6.3), or on the dashboard. Nothing a chat member, a tool or a model says changes them.
-- **I2. Owner-authored inputs.** Every input that can shape a rendering is code-assembled from rows the owner typed or recorded in the owner DM (no forwards, no inline-bot text), plus code-produced candidates and the preference table. Tool results, notes, media descriptions, other chats and Dom's own replies are never inputs.
-- **I3. Screened per recipient.** A free-text rendering is shown to a chat only if it was screened against that chat's exact fingerprint, by code (specifics, identifiers, secrets, private lines and terms) and by Jev (kinds and faithfulness). Typed lines are closed templates.
-- **I4. No fabrication.** Free text must be entailed by the source, or a less specific version of it. Covers come only from the closed set in §4, rendered by code, and only where allowed.
-- **I5. Ordering.** Every mutation is one `BEGIN IMMEDIATE` transaction. A job from owner message *m* may change a slot only if nothing newer than *m* has changed it. A rendering made under an older preference revision is never shown.
-- **I6. Fail closed.** Any missing input or answer refuses. A chat whose rendering is missing or refused still gets its typed lines, or nothing.
-- **I7. No extra copies.** Refused renderings are never stored. Events hold codes. Only shown renderings (public to their audience by construction) and learned shareable terms (an owner-visible preference) hold text.
+- **I1. Consent.** A chat hears anything only once the owner has turned it on (`chats.pac_on`). A sentence reaches a chat only if:
+  - its entry is `active`, so the owner approved it, or it is a seed entry;
+  - that chat's level for the entry's family allows that level of detail.
+  Only the owner changes opt-in, entries and owner-origin levels. Observation may raise a level only from `general` to `specific`, only in one chat, and only where the level isn't owner-set (§4.3).
+- **I2. Owner-authored inputs.** Every input to the read call and the drafter is code-assembled from rows the owner typed or recorded in the owner DM (not forwarded, no inline bot), plus code labels and the list. Tool results, notes, media descriptions, other chats and Dom's replies are never inputs.
+- **I3. No model text reaches a chat.** Every PAC line a chat sees is either a typed template, or "The owner " + an active entry's predicate, with only code-filled typed slots (`{part}`, `{until}`).
+- **I4. No fabrication.** An entry is a sentence the owner approved, and the pick must reach confidence ≥ 0.8 or fall back to a less specific line. A cover is used only with the switch on and when consistent with the source.
+- **I5. Ordering.** Every mutation is one `BEGIN IMMEDIATE` transaction. A job from owner message *m* changes a slot or the pick only if nothing newer than *m* has. Undo is compare-and-swap on the event id.
+- **I6. Fail closed.** A missing input, answer or check means "say less": the general parent, "busy", typed lines only, or nothing.
+- **I7. No extra copies.** PAC tables and events hold entry ids, codes and message ids, never the owner's text. A pending draft holds only its predicate, which passed the code checks (§3.3), and the ids of its source messages.
 - **I8. Placement.** PAC text sits only in the per-turn dynamic tail.
-- **I9. Lifetime.** Everything shown to a chat has a deadline at most 24 h ahead, and is deleted at it.
-- **I10. Visible.** Every change to what chats see, and every learned preference change, reaches the owner's DM note with Undo.
+- **I9. Lifetime.** The pick and typed slots end at most 24 h ahead, and are deleted then. §11 lists exactly which other copies exist, and why.
+- **I10. Visible first.** Every change that makes a chat hear something new or more specific reaches the owner's note at least 30 s before any chat sees it.
 
-## 2. What a chat can see
+## 2. Who hears anything: per-chat opt-in
 
-A recipient view holds at most four typed lines and **one** free-text gist line.
+- **Column.** Migration (§8) adds `chats.pac_on INTEGER NOT NULL DEFAULT 0` and `chats.pac_on_at TEXT`. `store._migrate_chat` inserts an explicit column list, so it must carry both columns to the new chat id.
+- **Turning a chat on.**
+  - On the dashboard: Memory → Activities → Chats, or the chat's row in Chats.
+  - In the owner DM: the note's "Turn on" button. It appears only when the owner named a chat that isn't on (§9.1).
+  - Only approved groups and approved friend DMs can be turned on. Unapproving a chat turns it off in the same transaction.
+- **At opt-in,** the owner sees the chat's starting table once: each family with its level, which the owner can change there (N-8). Opt-in starts learning for that chat with zero evidence (§4.3).
+- **No class default.** There is no `audience` or `exclude` setting. A chat's audience *class* (`groups` or `friends`) only selects which column of the level table applies, unless that chat has its own override (§4).
+- **Membership.** When a new member joins a turned-on group, the owner gets one quiet line: "Someone new joined Trivia Night, which hears your activity. [Turn off]" (N-5). This hangs off the existing chat-member updates in `handlers.py`.
+- **Directives.** `media`, `pace` and `tone` (§3.6) apply only in turned-on chats. If the owner names a chat that isn't on, the note says so, with a Turn on button (owner decision D1).
 
-### 2.1 Availability (typed, slot `availability`)
+## 3. The activity list
 
-| state | Rendered line |
+### 3.1 Entries
+
+An entry is one sentence about the owner's current activity, in two levels.
+
+- A **general** entry heads a **family** ("out", "travelling", "working"). Its sentence reveals the least.
+- A **specific** entry belongs to one family and names that family's general entry as its parent ("out to eat" → "out").
+- Every sentence is "The owner " + a predicate + an optional slot. Code fills the slot:
+  - `{part}` is the part of day, "this morning", "this afternoon", "tonight" or "today", from the local clock and the pick's end;
+  - `{until}` is ", back around 21:00", from the typed availability deadline, rounded (§3.6).
+  There are no free-text slots, and the model never fills a slot.
+
+**Seed list** (shipped in code, `origin = 'seed'`, editable and archivable):
+
+| family (general predicate) | specific predicates |
 |---|---|
-| `slow` | "The owner is busy and slow to reply until {until}." |
-| `away` | "The owner is away and won't see messages until {until}." |
+| `out`: "is out{part}" | "is out to eat{part}", "is out for drinks{part}", "is at a show{part}" |
+| `travelling`: "is travelling{until}" | "is on a flight{until}", "is on the road{until}" |
+| `working`: "is working{part}" | "is in meetings{part}", "is working late" |
+| `errands`: "is out and about{part}" | "is running errands{part}", "is at the gym{part}" |
+| `at_home`: "is at home{part}" | "is having a quiet night in" |
+| `resting`: "is resting{part}" | "is asleep", "is taking a nap" |
+| `busy`: "is busy{part}" | (none: it is the universal fallback, and the target for anything sensitive) |
+| covers (no family, flagged `cover`) | "is too tired to hang out{part}", "has a lot on{part}" |
 
-`{until}` is `ddd HH:MM` in the configured timezone, prefixed with "about " when the owner hedged ("9ish"). With no time stated, it reads "for now" and expires in 4 h. The time is chosen from literal times the owner wrote (§5.2) and is never invented. At most 24 h ahead. Availability is a fact others act on, so it is never covered or generalised away: its level is `share` for every audience in the policy.
+No seed entry names a companion, a place or a reason, so the review's "friends" problem (N-1) does not arise. An owner-approved draft may name a companion class ("with family") if the owner approves it: the approval is the consent.
 
-### 2.2 Directives (typed, slots `directive:media|pace|tone`)
+**Cap.** At most **28 active entries**, covers included, and at most **10 families**.
+- The Decisions API documents no limit on options per `choice` question. Dom already sends 31 options per question in production: `triage.SKILL_CHOICES = 30`, plus "(none)".
+- 28 entries plus the picker's sentinels make 31 options, a size that is already proven. A shorter list also picks better.
+- The canary (§5.5) runs at the full size, so a regression in capacity shows up there.
+- At the cap, no new drafts are made. The dashboard says "28 of 28: archive or merge one to add more", and picks fall back to general entries.
 
-| control | values | Enforced in code | Rendered line |
-|---|---|---|---|
-| `media` | `less`, `off` | `less`: the chat's `sticker_cooldown_seconds` ×4, floor 30 min. `off`: sticker and GIF removed from `actions` next to the cooldown check in `_run_turn`, openers and noticings included | "You're going easy on stickers and GIFs here for now." / "You're not sending stickers or GIFs here for now." |
-| `pace` | `quiet` | Groups only: in `_triage_arrival`, a `reply` verdict for a message that is not `_directly_addressed` becomes a skip, and openers and noticings are suppressed | "You're keeping quiet here: answer when someone talks to you directly." |
-| `tone` | `low_key` | Prompt only, labelled so on the dashboard | "Keep it low-key and calm here for now." |
+### 3.2 The picker
 
-- `normal` clears a slot.
-- The target is `everywhere`, `groups`, `friends` or one chat. A chat is a candidate only when its title, or a unique prefix of 4+ characters, appears as a whole word in the owner's text.
-- The deadline is a literal time, else the availability deadline from the same message, else the next 04:00 local. Always ≤ 24 h.
-- Lines name no source and no time.
+The pick is one Jev `choice` question, `activity`, in the read call (§5.2). Its options are:
+- every active non-cover entry, keyed `e<id>` and described by its sentence;
+- `no_change`: the message says nothing new about what the owner is doing;
+- `done`: what the owner was doing is over, and nothing new has started;
+- `none_fits`: the owner says what they're doing, but no entry describes it well.
 
-### 2.3 The gist (free text, generalised)
+Code turns the answer into a pick:
+1. If `subject` ≠ `owner_now` at confidence ≥ 0.8, nothing changes.
+2. If `sensitive` ≠ `none` at confidence ≥ 0.5, the pick is `busy`, and nothing is drafted. The threshold is low on purpose, to err to safety.
+3. Otherwise, to use the answer as it stands, `sensitive = none` must have confidence ≥ 0.8. If it hasn't, the pick is `busy`.
+4. If `activity` is an entry at confidence ≥ 0.8, that entry is the pick.
+5. Otherwise, add up the probabilities by family. If one family holds ≥ 0.8, the pick is that family's general entry. If none does, the pick is `busy`, but only if the top answer is neither `no_change` nor `done`.
+6. `done` at ≥ 0.8 clears the pick. `no_change` changes nothing.
+7. `none_fits` at ≥ 0.8 queues a draft (§3.3). Meanwhile the pick is the general entry of the family holding the most probability, if that is ≥ 0.5, else `busy`.
 
-One line, 12–140 characters, in Dom's voice about the owner ("The owner is out to eat with friends tonight."). It is written by the transform (§5.3) for one fingerprint, and shown only to chats with that fingerprint. Its deadline is the availability deadline if one is set, else a literal time, else the next 04:00, and always ≤ 24 h. A newer gist from the owner replaces the older one. It may end with a **cover** clause only per §4.
+### 3.3 Drafting a new entry
 
-## 3. The preference model (standing, learned consent)
+**When.** All of these must hold:
+- the picker returned `none_fits` at ≥ 0.8;
+- `sensitive = none` at ≥ 0.8;
+- fewer than 5 drafts are pending;
+- fewer than 3 drafts were made today;
+- no pending draft came from a message in the same 15-minute window;
+- the list is below the cap.
 
-### 3.1 Kinds, audiences, levels
+**Near-duplicate check before drafting.** The drafter is shown every entry with its status, whether active, pending, rejected or archived. It may answer `{"duplicate": "<id>"}` instead of a draft:
+- an active duplicate becomes the pick;
+- a pending duplicate keeps the meantime pick;
+- a rejected or archived duplicate maps to its family's general entry, or to its merge target.
 
-**Kinds** (closed): `activity` (what the owner is doing), `people` (who with), `places` (where), `reasons` (why), `plans` (what's next), `mood` (the owner's energy or feelings), `work` (work details), and the sensitive kinds `health`, `money`, `relationships`. Availability and directives are typed, so they are not kinds.
+**The drafter.** One background call to the chat model's provider through `ChatClient`, with no tools and outside any turn. Its input:
+- the `pac_input` texts (§5.1);
+- the families with their general predicates;
+- the entries above.
 
-**Audiences:** `groups`, `friends`, and `chat:<id>` overrides. A chat's effective level for a kind is its `chat:` override if one exists, else its class level.
+Its instruction: "Write one short predicate that describes what the owner is doing, at the level a friend would say it. Generalise. No names, places, times, numbers, reasons, health, money or relationships. Pick its family, or propose a new one with a general predicate."
 
-**Levels**, from strictest to loosest:
+It returns `{"family": "<id>" | "new", "predicate": "is at a concert", "general": null | "…", "slot": "part" | "until" | null}`, `{"duplicate": "<id>"}`, or `{"sensitive": true}`.
 
-| level | Meaning, as the screens enforce it |
-|---|---|
-| `never` | The kind is not mentioned at all, not even in general words ("not feeling great" is a health mention) |
-| `generalise` | Only class words: "friends", "family", "work people", "out", "in town", "away", "has something on", "busy with work", "a bit tired". No source specifics |
-| `share` | Specifics allowed: a name or place passes the code check only if it is a known entity of that kind (people identities, memory place entities) or a learned shareable term (§3.3) |
+**Code checks** run on each predicate. The same checks run on owner edits and on entries the owner adds.
 
-Plus one flag per audience: **`cover`** (off by default). When it is on, a declined plan's reason may be replaced by a closed cover (§4).
-
-### 3.2 Cold-start defaults (they err to generalising)
-
-| kind | groups | friends |
+| | Check | Refuses when |
 |---|---|---|
-| activity, people, places, reasons, plans, mood, work | `generalise` | `generalise` |
-| health, money, relationships | `never` | `never` |
-| `cover` | off | off |
+| V1 shape | starts with "is " or "has "; 2–8 words; ≤ 48 characters; only `[a-z' -]`. So no capitals, digits, non-Latin scripts or punctuation | any breach |
+| V2 known names | no whole word matches a known person name or alias (store identities and `people/*.md` display names, case-folded), or a memory place, project or goal entity name | the entity read errors |
+| V3 copied words | no 3-word run shared with any source text. Every source content word kept in the predicate must be in the bundled common-word list (`dom/active_context/common_words.txt`, the ~5,000 most common English words) | the list is missing |
+| V4 private terms | no whole-word hit from `guard.private_term_set(home)`. This is a new helper beside `private_terms` that returns the full set and a `complete` flag, with no 800-character truncation and no swallowed read errors | `complete` is false |
+| V5 sensitive | no word from the code lists for health, money and relationships (`dom/active_context/sensitive_words.py`: "doctor", "dentist", "clinic", "sick", "therapy", "bank", "loan", "rent", "date", "ex", …). Also one pinned-Jev `sensitive` question on the predicate alone must answer `none` at ≥ 0.8 | Jev is unavailable, or the answer is missing |
+| V6 secrets | no `secret_patterns` match, and `redact_secrets` leaves the predicate unchanged | secrets config unreadable |
+| V7 near-duplicate | normalised token-set similarity < 0.75 against every entry, and, when `embedding` is configured, cosine < 0.9 | — |
+| V8 family | an existing family id, or `new` with a general predicate that passes V1–V7 too, while under 10 families | — |
 
-Who-is-with becomes "with friends" or "with family", as in the owner's example. Sensitive kinds are not even hinted.
+**If a check fails,** nothing is stored: no card, no text. The event records the stage code ("V3"), and the meantime pick stands. A draft refused for V5 counts as sensitive, and the pick becomes `busy`.
 
-### 3.3 Storage
+**If all pass,** the predicate is stored as a `pending` entry with the ids of its source messages, and it appears once in two places:
+- a card in **Waiting for you** (kind `activity_draft`): "New activity: The owner is at a concert (under 'out')", with Approve, Edit wording and Reject;
+- a line in the silent DM note, with the same three buttons.
+
+There are no reminders. A draft stays pending until the owner decides. Drafts are excluded from Waiting's "Approve all", because each one is a sentence chats will hear.
+
+**Approve.** The entry becomes `active`, with `rev + 1`. If the pick that triggered it is still live, and the draft's source ids are still its source, the pick moves to the new entry. This counts as a new line, so the hold applies (§7.2). The approve callback is `pac:draft:<id>:<rev>:approve`. If `rev` has moved on, the tap is refused ("That draft changed; see the dashboard").
+
+**Edit wording.** In the DM, Dom asks "What should it say?" as a forced reply, and the owner's reply is the new predicate. On the dashboard it is an inline edit. Either way V1–V8 run again. V3 re-reads the source messages by their stored ids. If they are gone (deleted, or past retention), V3 runs against nothing, and the owner's own wording is accepted on V1, V2 and V4–V8.
+
+**Reject.** The entry becomes `rejected`. Its predicate is kept, so V7 and the drafter's duplicate check stop it from coming back. Rejected entries are listed on the dashboard, where the owner can restore or delete them.
+
+**While a draft is pending,** chats get the meantime pick from §3.2, step 7, so nothing stalls.
+
+### 3.4 List hygiene
+
+- **Usage.** Each pick increments `uses` and sets `last_used_at` on its entry, and on its parent if a fallback chose the parent.
+- **Rarely used.** An active entry unused for 60 days shows a "rarely used" glyph, with a tooltip, on the dashboard. Nothing is archived automatically.
+- **Merge A into B.** A becomes `archived` with `merged_into = B`, and A's uses are added to B's. A live pick on A moves to B, by compare-and-swap. Drafts near A map to B (V7).
+- **Archive.** An archived entry leaves the picker. A live pick on it falls back to its parent.
+- **Re-parent.** A specific entry can move to another family.
+- **Edit wording** of an active entry runs V1–V8. If the entry is the live pick, the new sentence is held (§7.2).
+- **Seed entries** can be edited, archived or merged like any other. **Reset list** restores the seeds, and leaves owner-added and approved entries alone.
+
+### 3.5 Covers
+
+- A cover is used only when all of these hold:
+  - `[active_context].covers = true` (System → Settings; off by default);
+  - the read says `declining = yes` at ≥ 0.8;
+  - the pick is in family `at_home` or `resting`, or there is no pick. A cover never replaces an `out`, `working`, `travelling` or `errands` pick, so "skipping the gym, dinner with Mei" can't become "too tired";
+  - no typed availability line says `away`.
+- **Choosing which cover.** "Has a lot on" when the read's `declining_reason` answer is `obligations`. Otherwise "too tired to hang out".
+- **The same in every chat.** When a cover applies, it replaces the activity line in every turned-on chat, whatever that chat's levels, so overlapping members never hear different stories.
+- **The switch's warning,** shown once when it is turned on: "A cover is a white lie. Every chat you've turned on hears the same one. Dom uses only 'too tired to hang out' and 'has a lot on', and only when you're staying in or skipping something."
+- **Only two covers.** They are code, not entries, and drafts can never be covers. The v3 covers `staying_in` and `quiet_night` are gone (S-5).
+
+### 3.6 Typed lines (kept from v3, with rounding)
+
+**Availability** (slot `availability`):
+
+| state | line |
+|---|---|
+| `slow` | "The owner is busy and slow to reply until around {t}." |
+| `away` | "The owner is away and won't see messages until around {t}." |
+
+- `{t}` comes only from literal times the owner wrote. A bare "9" at 14:00 gives both 21:00 and 09:00 as candidates, and the read chooses between them.
+- **Rounding (S-11).** The time is rounded up to the next half hour and always reads "around": "till 8:40" becomes "around 21:00". A weekday is added only when the time isn't today.
+- With no time, the line reads "for now", and expires in 4 h. At most 24 h ahead.
+
+**Directives** (slots `directive:media|pace|tone`). The same code enforcement as v3:
+- `media less`: the chat's sticker cooldown ×4, with a 30-minute floor;
+- `media off`: no stickers or GIFs, openers and noticings included;
+- `pace quiet`: in groups, a `reply` verdict becomes a skip unless Dom is addressed directly;
+- `tone low_key`: prompt only.
+
+The target is `everywhere`, `groups`, `friends` or one chat. A chat is a candidate only when its title, or a unique prefix of 4 or more characters, appears as a whole word. Directive lines name no source and no time.
+
+## 4. What each chat hears: levels and learning
+
+### 4.1 The level table
 
 ```sql
-CREATE TABLE disclosure_prefs (
-    kind      TEXT NOT NULL,              -- closed list (§3.1), or 'cover'
-    audience  TEXT NOT NULL,              -- 'groups' | 'friends' | 'chat:<id>'
-    level     TEXT NOT NULL,              -- 'never' | 'generalise' | 'share' ; for 'cover': 'on' | 'off'
-    origin    TEXT NOT NULL,              -- 'default' | 'correction' | 'tap' | 'observed' | 'dashboard'
-    evidence  INTEGER NOT NULL DEFAULT 0, -- observed-phrasing count (§6.3)
+CREATE TABLE pac_levels (
+    family     TEXT NOT NULL,             -- a family id (§3.1)
+    audience   TEXT NOT NULL,             -- 'groups' | 'friends' | 'chat:<id>'
+    level      TEXT NOT NULL,             -- 'specific' | 'general' | 'nothing'
+    origin     TEXT NOT NULL,             -- 'default' | 'setup' | 'correction' | 'tap' | 'dashboard' | 'observed'
+    evidence   INTEGER NOT NULL DEFAULT 0,
+    evidence_days TEXT NOT NULL DEFAULT '[]', -- distinct local dates of evidence, newest 4
+    event_id   INTEGER,                   -- last change, for compare-and-swap Undo
     changed_at TEXT NOT NULL,
-    PRIMARY KEY (kind, audience)
-);
-CREATE TABLE disclosure_terms (           -- specifics the owner said are fine, per audience: owner-visible text by design
-    term      TEXT NOT NULL,              -- case-folded, as the owner allowed it ("sam")
-    kind      TEXT NOT NULL,              -- 'people' | 'places' | 'activity' | 'plans' | 'work'
-    audience  TEXT NOT NULL,
-    origin    TEXT NOT NULL, changed_at TEXT NOT NULL,
-    PRIMARY KEY (term, audience)
+    PRIMARY KEY (family, audience)
 );
 ```
 
-Missing rows mean the cold-start default. The `prefs_revision` counter in `active_context_state` is bumped by every change.
+- A chat's effective level for a family is its `chat:` row if one exists, else its class row, else the default.
+- **Cold-start default:** `general` for every family in both classes. `busy` has no specific entry, so its level only decides between the line and nothing.
+- `specific` shows the pick's own sentence. `general` shows its parent's sentence. `nothing` shows no activity line, but typed lines still show.
+- `owner-origin` means `setup`, `correction`, `tap` or `dashboard`. Only `default` and `observed` rows may be changed by observation.
 
-### 3.4 Settings
+### 4.2 Corrections in words, and the Too much button
 
-The fixed part of the consent is in a new config section, edited in System → Settings ("What other chats may know"):
+The read call (§5.2) also answers:
+- `correction`: `none`, `less`, `more` or `wrong`;
+- `correction_scope`: `note` (the audiences of the note being replied to), `groups`, `friends`, or a chat candidate;
+- `correction_family`: a family, or `none`.
 
-```toml
-[active_context]
-enabled = false        # master switch; off until the privacy gate passes (§14.3)
-audience = "all"       # "all" | "groups" | "friends": which approved chats may hear anything (D1); live at each read
-exclude = []           # chat IDs that never hear anything
-learn_observed = true  # §6.3 (D2)
-notify = "quiet"       # "quiet" | "sound" | "off": the note (§9.1)
-```
+| Owner says | Effect | Applies when |
+|---|---|---|
+| "say less", "don't say what I'm doing" | that scope's level for the pick's family steps down one: `specific` → `general` → `nothing` (`correction`) | confidence ≥ 0.8, and the message replies to a PAC note or names a family or chat. Tightening applies at once |
+| "fine to say I'm at dinner", "they can know" | steps up one (`correction`) | confidence ≥ 0.8, **and** the message is a reply to the note, or names a family (`correction_family` ≠ `none`) or a chat. There is no time-window link (S-2). Held 30 s like any new line |
+| "that's wrong", "I'm not at the gym" | clears the pick, and picks again from the same message with that entry excluded | confidence ≥ 0.8, and a reply to the note |
 
-`"all"` is evaluated live, so a chat approved later is included under its class's learned levels, and unapproving a chat removes it at once. A runtime **Pause** flag sits beside it (§9.1).
+**Too much** steps the family of the line shown down one level, for that line's audiences, and records origin `tap`.
 
-### 3.5 The fingerprint
+Every change shows in the note as one line with its own Undo ("Groups now hear only 'out' for going out. [Undo]").
 
-`fingerprint(chat)` is the SHA-256 of that chat's effective levels for every kind, its cover flag, and the sorted shareable terms for its audiences. Chats with equal fingerprints share one rendering. Any preference change that affects a chat changes its fingerprint. Its old gist then matches no fingerprint, so it is hidden at once (fail closed), and a re-render is queued (§8.1).
+### 4.3 Learning from how the owner talks in groups (owner decision 2: on)
 
-## 4. Generalise, cover, fabricate: the line
+**When.** The owner sends a message in a turned-on, approved group, while the mode is `on` (§10) and sharing isn't paused. The message must be authored: not forwarded, and not from an inline bot.
 
-| | What it is | Allowed when | Enforced by |
-|---|---|---|---|
-| **Generalisation** | Every claim is entailed by what the owner said, at the same or lower specificity: "dinner with Sam" → "out to eat with friends"; "dentist" → "busy this afternoon" | Always (it is how `generalise` is met) | Jev `faithful` ∈ {`entailed`, `less_specific`}, plus the code specifics check |
-| **Cover** | A different, socially standard reason for a true decline. The fact (not coming, staying in) stays true, and only the *why* is swapped | The source says the owner is declining or skipping something (Jev `declining` = yes), and `cover` is on for that audience | A closed set rendered by code. The transform only picks an ID |
-| **Fabrication** | Anything else not entailed: a place, time, companion, event, illness, emergency, plan or claim about another person that the owner didn't say | Never | Jev `faithful` = `new_fact` or `contradicts` refuses. Covers can't express any of these |
+**The call.** One pinned-Jev call. Its state is **only that one message's text**, with no window, no question it replies to, and no reply context. It asks:
+- `shares_activity`: a choice over the active specific entries, plus `none`: "Does the owner tell this group, about themselves, what they're doing at the level of this entry?"
+- `subject`: is the owner talking about themselves, now or in general?
 
-**The closed cover set** (rendered as the gist's last clause; none is a fact anyone would act on to their cost):
+**A code check.** At least one stemmed content word of the chosen entry's predicate must appear in the owner's message. "Out to eat" needs "eat", "eating", "dinner", "lunch" or "brunch". The synonyms are a small code table for each seed family, and drafted entries use their own words only. This stops "yep" in reply to "are you at Sam's?" counting as sharing.
 
-| id | clause |
-|---|---|
-| `tired` | "too tired to hang out" |
-| `lot_on` | "has a lot on" |
-| `quiet_night` | "wants a quiet night in" |
-| `staying_in` | "is staying in" |
+**Evidence.**
+- At most one point per (family, chat) per local day, from distinct messages.
+- Two points on two different days within 30 days raise that chat's level for that family from `general` to `specific`, origin `observed`.
+- This only applies where the chat's effective level is `general`, and its row's origin is `default` or `observed`.
 
-There is no "sick", "family emergency", "working late", "out of town" or "already has plans". Each of those is a factual claim that people act on (they worry, bring food, assume he's away, or check later). A new cover needs a code change and review, not a correction.
+**It never:**
+- raises from `nothing`;
+- changes a class row;
+- changes an owner-origin row;
+- touches covers;
+- reads a name or a place. There is nowhere to store one.
 
-**Covers never touch typed lines.** A cover can't change availability ("away until 21:00" stays true), and it can't apply to the sensitive kinds.
+**Undo** of an observed raise sets the row back to `general` with origin `tap` (owner-origin, so observation can't raise it again) and resets its evidence to 0.
+
+**Decay.** An `observed` `specific` that has had no new evidence for 60 days returns to the default in daily upkeep. This is silent, since it only tightens, and History records it.
+
+**Timing.** Evidence starts at zero when a chat is turned on, so nothing is collected before opt-in. No evidence counts while paused, in shadow mode, or for a chat that is off. Turning a chat off deletes its `observed` rows.
+
+Friend DMs give no evidence: Dom can't see the owner's DMs with friends.
 
 ## 5. The pipeline
 
-### 5.1 Input assembly (provenance by construction)
+### 5.1 Inputs (kept from v3)
 
-`messages.authored` is set at ingest. It is 1 for an owner-DM message from `owner_id` with no `forward_origin` and no `via_bot` (the `/relay` test in `handlers._relay`, minus the reply and quote exclusions, because the message's own text is still the owner's). Dashboard Talk messages are also authored, and so is an owner voice note that is not forwarded, via its local STT transcript.
+- **`messages.authored`** is set at ingest. It is 1 for an owner-DM message from `owner_id` that has no `forward_origin` and no `via_bot`. Dashboard Talk messages count (`origin = 'dashboard'`). So does an owner voice note that isn't forwarded, through its local STT transcript.
+- **`pac_input(msg)`** holds:
+  - the newest authored owner text, and up to 5 earlier authored owner texts from the last 15 minutes;
+  - the current typed slots and the pick, as code labels;
+  - the time candidates and chat candidates;
+  - the local time.
+- **Nothing else.** A contract test builds `pac_input` from a window full of forwards, tool results, notes, media descriptions and Dom replies, and asserts that only authored text and code labels remain.
 
-`pac_input(msg)` holds: the newest authored owner text; up to 5 earlier authored owner texts from the last 15 minutes; the current typed slots as code labels; the time and chat candidates (§5.2); and the local time. Nothing else. It contains no Dom replies, tool results, replays, notes, `private/` files, calendar facts, media descriptions, documents, forwards or other chats. A contract test builds it from a window full of those and asserts that only authored owner text and code labels remain.
+### 5.2 The read call (pinned Jev, one call per authored owner-DM message)
 
-### 5.2 Candidates
+| Question | Type | Use |
+|---|---|---|
+| `subject` | choice: `owner_now`, `someone_else`, `past_or_hypothetical`, `none` | Gates everything except the correction questions |
+| `availability` | choice: `unchanged`, `slow`, `away`, `back` | Typed slot |
+| `until` | choice: `none`, `c1`…`c6` (code candidates) | The availability deadline |
+| `media`, `pace`, `tone`, `target` | choice | Directive slots |
+| `activity` | choice over the entries and sentinels (§3.2) | The pick |
+| `sensitive` | choice: `none`, `health`, `money`, `relationships` | Maps to `busy`, and blocks drafting |
+| `declining` | choice: `yes`, `no` | Covers |
+| `declining_reason` | choice: `rest`, `obligations`, `other` | Which cover |
+| `correction`, `correction_scope`, `correction_family` | choice | §4.2 |
 
-- **Times:** `times.candidates(texts, now, tz)` finds `HH:MM`, `H[am|pm]`, a bare hour after a cue word (till, until, by, back, land, done, at), `for N h|min`, and `tonight`/`tomorrow`/weekday combinations. It turns each into concrete datetimes within 24 h. A bare "9" at 14:00 gives both 21:00 and 09:00. Hedges mark a candidate approximate. At most 6 candidates, each labelled with its snippet (`c2: Sat 21:00, from "till 9"`).
-- **Chats:** approved chats whose title, or a unique 4+ character prefix, appears as a whole word. At most 4.
-- **Specifics:** `specifics(texts, home)` is code-extracted: capitalised words and phrases (`guard._NAMES` minus the stop words), digit runs, handles, URLs, known person names (store identities, `people/*.md` display names), memory place, project and goal entity names, and the terms from `guard.private_terms_complete(home)` that occur in the source. These are the original private specifics that §5.4 checks every rendering against.
-
-Jev only *chooses*: a literal time the owner wrote, a chat the owner named, a specific the owner used. It can't invent any of them.
+Every answer is used only at confidence ≥ 0.8. The exception is `sensitive`, which acts at ≥ 0.5 in the safe direction (§3.2).
 
 ### 5.3 Steps
 
-One worker, one job per authored owner-DM message (§5.6):
+1. **Read** (§5.2).
+2. **Typed commit:** the confident typed answers go through the commit path (§7). A pick goes through the same transaction.
+3. **Draft job:** on `none_fits`, a draft is queued (§3.3) and runs after the commit, so the meantime pick is already live.
+4. **Note:** sent to the owner (§9.1).
 
-1. **Read (Jev, one call).** Choice questions:
-   - `subject`: `owner_now` / `someone_else` / `past_or_hypothetical` / `none`
-   - `availability`: unchanged / slow / away / back
-   - `until`: none or a candidate
-   - `media`, `pace`, `tone`, and `target` (as in §2.2)
-   - `gist`: `none` / `new` / `clears`: whether the message says something about the owner's current situation that people might ask about, or that it's over
-   - `declining`: yes / no
-   - `correction`: `none` / `tighten` / `loosen` / `allow_cover` / `forbid_cover`, with `correction_kind`, `correction_audience` and `correction_term` (a specific from §5.2, or none). See §6.
-   
-   Every answer needs confidence ≥ 0.8, and `subject = owner_now` gates everything except `correction`.
-2. **Typed commit.** Confident typed answers go through the commit path (§7). No model writes text for them.
-3. **Transform** (only when `gist = new`). One background call to the chat model's provider through `ChatClient`, with no tools and outside any turn, so nothing is traced. The prompt holds the `pac_input` texts and, for each distinct recipient fingerprint (at most 4; more chats with other fingerprints get typed lines only), its rules in plain words ("Audience A: who: say only 'friends', 'family' or 'work people'; where: don't name places; health: don't mention at all; cover: you may pick one of tired, lot_on, quiet_night, staying_in if the owner is declining something"). It instructs: "Write one short line about the owner for each audience. Generalise; never add a fact the owner didn't say; never copy their words; return none if nothing fits." Output: `{"renderings": [{"audience": "A", "text": "…" | null, "cover": "tired" | null}]}`.
-4. **Screen per rendering** (§5.4).
-5. **Commit** the renderings that passed, each keyed to its fingerprint and the `prefs_revision` used (§7).
-6. **Note** the owner (§9.1).
+Nothing renders text at write time. Each chat's line is computed when it is read (§6).
 
-`gist = clears` deletes the current gist ("I'm back home").
+### 5.4 Queue, spend, timing
 
-### 5.4 Screening, per recipient fingerprint
+- `ActiveContext` owns a bounded queue of 8 jobs and one worker, started in `App.start`.
+- A job is dropped (`Q1`–`Q3`) when it is older than 90 s, from an older epoch, or arrives at a full queue.
+- Daily caps: 300 read calls, 60 observation calls and 3 drafts. All run under `model_request("guard", owner_id, …)`.
+- A read costs about $0.00002, and a draft is one short chat call.
+- None of it blocks Dom's DM reply. A write lands within 2–5 s, and is then held 30 s if it is new (§7.2).
 
-Each rendering is screened against its own fingerprint, and against nothing wider or narrower.
+### 5.5 Jev hardening (B-3)
 
-| Stage | Check | Fails closed when |
-|---|---|---|
-| S1 shape | 12–140 chars, one printable line, a known audience label, a cover ID in the set and only if allowed for that fingerprint and `declining` = yes | — |
-| S2 specifics | no token or phrase from the source's `specifics` set (§5.2) survives, unless it is a shareable term for this audience, or a known entity of a kind at `share` here. Unknown specifics never pass | specifics extraction errors |
-| S3 copy | no 5-word run shared with any `pac_input` text (`attention.copies_text`, factored out of `filter_fact`) | — |
-| S4 identifiers and secrets | no URL, domain, handle, email, phone-like run or digit run ≥ 4; no `secret_patterns` match; `redact_secrets` leaves it unchanged | config secrets unreadable |
-| S5 private notes | `guard.check_local_private_text` passes; no whole-word hit from `guard.private_terms_complete` unless a shareable term | a private file is unreadable, or `complete` is false |
-| J kinds and faithfulness | one `jev.decide` per rendering. The state: the source texts, the rendering, and the specifics list, all as data. The questions: `reveals_<kind>` for each of the 10 kinds (score 0 = not mentioned, 1 = only in general words, 2 = specific); `faithful` (choice: `entailed`, `less_specific`, `new_fact`, `contradicts`; asked of the text without its cover clause); `other_person` (score: reveals something about someone else beyond their presence as "friends"/"family") | any answer missing, refused, of the wrong type or out of range; Jev unavailable or skipped |
+- **Pinned model.** `[active_context].jev_model` names a dated Jev build, never `~typesafe/jev-latest`. At the time of writing that is the Jev 1.14 build of 2026-10-14, the model the alias resolved to in November. The read, observation and V5 calls use one `JevClient` built for that model on the triage endpoint, with **no fallbacks**: a fallback endpoint is a different, unchecked model. If it fails, the feature falls back to typed lines only for that message.
+- **Pinning when the provider moves on.** If OpenRouter retires the pinned model, calls fail. The feature then degrades (below), and the owner is told to update `jev_model` after the canary passes on the new one. Settings → "Check a new model" runs the canary against a candidate, and saves it only on a clean run.
+- **Confidence.** Every answer needs ≥ 0.8, except `sensitive` in the safe direction (§3.2). A missing `confidence` counts as 0.
+- **Canary.** `dom/active_context/canary.json` holds 30 fixed synthetic cases, run against a fixed 28-entry fixture list (not the live list), so it tests the model at full size:
+  - 10 plain picks, 6 `none_fits` cases and 6 sensitive cases (2 per kind, in general words: "not feeling great", "sorting out the rent");
+  - 3 `someone_else` cases, 3 non-English cases, and 2 V5 predicate checks.
+  
+  Each case states the expected answer and the minimum confidence. It runs at startup, and daily in upkeep at 04:00.
+- **On any miss,** `pac_state.degraded = 1`:
+  - typed lines only;
+  - no picks, no drafts and no observation;
+  - existing picks are cleared;
+  - one owner notice, sent once per degradation: "Activity sharing is down to typed lines: the classifier gave 2 of 30 check answers wrong. [Retry checks]".
+  
+  A clean run clears the flag silently. A miss leaves an event with the case ids only.
 
-**Code compares** the J answers with the fingerprint's levels. The rendering is refused if any of these holds:
-- `reveals_k` > 0 for a kind at `never`;
-- `reveals_k` = 2 for a kind at `generalise`;
-- `faithful` ∉ {`entailed`, `less_specific`};
-- `other_person` > 0 while `people` isn't `share`.
+## 6. Reading: one renderer, per chat, at read time
 
-The `reveals_*` scores of a passed rendering are kept as codes. **Too much** uses them (§6.2).
+`view_for(chat_id, now)` is the only renderer. Compose, the note, `/status` and the dashboard all use it.
 
-A refused rendering leaves that audience with typed lines only. Nothing is retried, and nothing of the text is kept (I7): the event records the audience label and the stage code ("S2", "J:health").
+1. Read the state, the chat row, the slots, the pick and the levels. Any error returns an empty view (I6).
+2. Return an empty view in any of these cases:
+   - the mode isn't `on`, or sharing is paused;
+   - the chat isn't approved, or its `pac_on` is 0.
+3. Add the typed availability line and the directive slots targeted at this chat. They resolve most-specific first: `chat:` over class over `everywhere`, with ties broken by `seq`.
+4. Unless the feature is degraded, add the activity line:
+   - if a cover applies (§3.5), the cover;
+   - otherwise, the pick's entry at this chat's level for its family (`specific` gives the entry, `general` its parent, `nothing` no line);
+   - but only once the pick's `visible_at` has passed. Until then, this chat keeps the previous line (`prev_entry_id`) if it is still allowed, otherwise no activity line (§7.2).
+5. Fill the slots in code.
 
-### 5.5 Why the screen is per recipient
+Each chat is rendered from its own row and levels, every time. There is no shared rendering to be wrong for a recipient (Sol's B3), no fingerprint cap (S-9), and nothing to re-render after a level change (S-4): the next read uses the new level.
 
-Two chats see the same rendering only if every preference that bears on it is equal (§3.5). A chat with a `chat:` override, a stricter class or extra shareable terms gets its own rendering and its own screen. At read time a chat is shown the gist only if it was screened for that chat's *current* fingerprint (§8.1). That is Blocker 3's answer: there is no "widest audience" check to be insufficient.
-
-### 5.6 Queue, spend, timing
-
-- `ActiveContext` owns a bounded queue (8 jobs) and one worker, started in `App.start`. Jobs run in arrival order.
-- A job is dropped when it is older than 90 s, from an older epoch, or arrives to a full queue (`Q1`–`Q3`).
-- The read call costs about $0.00002. The transform is one short chat call, made only when `gist = new`, so a few a day. Each screen is one Jev call per rendering.
-- All of it runs under `model_request("guard", owner_id, …)`, with `MAX_PAC_JOBS_PER_DAY = 300` and `MAX_TRANSFORMS_PER_DAY = 40` counted in events (`Q4`).
-- None of it blocks Dom's reply in the DM. Writes usually land within 2–5 s.
-
-## 6. Learning
-
-### 6.1 Corrections in words
-
-The read call's `correction` questions run on every authored owner message, because a correction need not mention the owner's own state. A correction is acted on when its confidence is ≥ 0.8 and either the message replies to a PAC note, or a PAC note was sent in the last 30 minutes. It then applies to that note's audiences unless `correction_audience` names one. Examples:
-
-| Owner says | Effect |
-|---|---|
-| "don't say who I'm with" | `people` → `never` for those audiences, and their gist is re-rendered |
-| "fine to say it's Sam" | the term "sam" is added for `people` in those audiences (it must be one of the source's specifics, `correction_term`), and `people` is raised to at least `generalise` |
-| "just tell them I'm tired" | `cover` → `on` for those audiences, and the gist is re-rendered |
-| "no excuses, just say I'm staying in" | `cover` → `off` |
-| "you can say where" | `places` → `share` |
-
-- Tightening applies at once. Loosening a non-sensitive kind also applies at once.
-- **Loosening a sensitive kind** (health, money, relationships) never applies from words alone. The note asks for one tap: "Let groups hear about health matters in general words? [Yes] [No]". This, Pause, and the dashboard are the only manual steps in v3. They are manual because a misread here discloses the most.
-- Every learned change shows in the note as its own line, with Undo ("Learned: groups won't hear who you're with. [Undo]").
-
-### 6.2 Too much
-
-The note's **Too much** button tightens, for that note's audiences, every kind the current rendering revealed one step. That is every kind with a `reveals_k` > 0 in the stored codes, from `share` to `generalise` and from `generalise` to `never`. It also drops any shareable terms the rendering used, and turns `cover` off if a cover was used. It then re-renders. The note shows what was learned, with Undo.
-
-### 6.3 From how the owner phrases things to others
-
-When the owner writes in an approved group (an authored owner message in that group: not forwarded, no inline bot), one Jev call scores `shares_<kind>` for the non-sensitive kinds `activity`, `people`, `places`, `plans` and `work` (2 = the owner told this group a specific of that kind about themselves).
-
-- Each confident 2 adds one evidence point to (`kind`, `chat:<id>`) for that one chat. At 2 points within 30 days, that chat's level for the kind rises from `generalise` to `share`, with origin `observed`.
-- Observation only loosens, and only for that one chat, never for a class.
-- It never touches the sensitive kinds, never turns covers on, and never adds shareable terms. Names enter only by an explicit correction or the dashboard, so no name is learned from observation.
-- The note reports it ("Learned: Trivia Night may hear where you are, since you share that there yourself. [Undo]").
-- Friend DMs give no evidence: Dom only sees the owner's DMs with Dom, not with friends.
-
-### 6.4 Seeing and editing what was learned
-
-Memory → Carried → **What Dom has learned** shows a grid of kinds × audiences with each level, an origin glyph and tooltip (default, your words, Too much, observed in this chat, set here), the date, and a dropdown to change it. Beside the grid: the cover toggle per audience, the shareable terms with remove buttons, and **Reset to defaults**. Every edit goes through the commit path, bumps `prefs_revision`, and re-renders.
-
-## 7. Store and ordering
-
-Migration `0042_active_context.sql` adds `disclosure_prefs` and `disclosure_terms` (§3.3), and:
-
-```sql
-CREATE TABLE active_context_state (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    revision INTEGER NOT NULL DEFAULT 0,        -- every mutation
-    epoch INTEGER NOT NULL DEFAULT 0,           -- pause and clear-all: drops queued jobs
-    prefs_revision INTEGER NOT NULL DEFAULT 0,  -- every preference change
-    paused INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE active_context_slots (            -- typed lines; a cleared slot stays as a tombstone
-    slot TEXT NOT NULL, target TEXT NOT NULL,   -- target: 'everywhere'|'groups'|'friends'|'chat:<id>'
-    value_json TEXT, until TEXT,                -- NULL when cleared
-    seq INTEGER NOT NULL, source TEXT NOT NULL, changed_at TEXT NOT NULL,
-    PRIMARY KEY (slot, target)
-);
-CREATE TABLE active_context_gists (            -- shown renderings only; refused ones are never written
-    fingerprint TEXT PRIMARY KEY,
-    text TEXT NOT NULL, cover TEXT,             -- cover id or NULL
-    reveals TEXT NOT NULL,                      -- the J kind codes, e.g. {"activity":1,"people":1}
-    until TEXT NOT NULL, seq INTEGER NOT NULL, prefs_revision INTEGER NOT NULL, created_at TEXT NOT NULL
-);
-CREATE TABLE active_context_events (           -- codes and row ids only
-    id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, action TEXT NOT NULL,
-    stage TEXT, slot TEXT, audience TEXT, source_msg INTEGER, revision INTEGER, prior_json TEXT
-);
-ALTER TABLE messages ADD COLUMN authored INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE messages ADD COLUMN pac_seen INTEGER NOT NULL DEFAULT 0;
-PRAGMA user_version = 42;
-```
-
-`prior_json` holds the previous typed value or preference level, never text, so Undo can restore it. Undoing a gist deletes it, because the earlier gist expired with the newer one's write, and a fresh transform is needed.
-
-**One commit path:** `store.commit_active_context(change)`, in one `BEGIN IMMEDIATE` transaction:
-
-1. Purge expired slots and gists.
-2. Refuse jobs when disabled, paused, or from an older epoch.
-3. **Sequence:** `seq` is the owner-DM `messages.id` behind the change. For an Undo, a tap, a dashboard action or a pause, it is the highest owner-DM `messages.id` at that moment. A job from message *m* changes a slot or a gist only if `m > seq` of what it would replace. "Till 9" then "actually 10" both apply in order. A redelivered or late job after Undo, "I'm back" or Pause is refused (`superseded`).
-4. **Preference revision:** a gist commit carries the `prefs_revision` it was rendered under. If that is no longer current, the gist is refused (`stale`) and a re-render is queued. A correction can therefore never be undone by a rendering that was in flight.
-5. Apply, bump `revision` (and `epoch` for pause and clear-all, `prefs_revision` for preference changes), write the event, commit, and hand off to the notifier.
-
-**Retargeting:** `store._migrate_chat` rewrites `chat:<old>` in slots, prefs, terms and `exclude` inside its existing transaction when the outcome is `migrated`, and bumps `prefs_revision`.
-
-## 8. Reading
-
-### 8.1 `view_for(chat_id, scope, now)`
-
-This is the only renderer. Compose, the dashboard, `/status` and the note all use it.
-
-1. Read the policy, state, slots, prefs and gists. Any error returns an empty view (I6).
-2. Return an empty view if PAC is disabled or paused, or the chat is not approved, is in `exclude`, or its class is not in the policy's audience.
-3. Add the typed availability line, and each directive slot resolved most-specific-first (`chat:` over class over `everywhere`, ties by `seq`).
-4. Compute the chat's live fingerprint. Add the gist only if a live gist exists for exactly that fingerprint, and its `prefs_revision` is current for this chat's inputs.
-
-### 8.2 Who reads it
+### 6.1 Who reads it
 
 `_compose_turn` gains `pac: Literal["owner", "recipient"] | None`.
-
-- `"recipient"` is passed for group and friend-DM turns answering a person (escalation retries included).
-- `"owner"` is passed for owner-DM turns.
-- Openers, noticings, assistant plan and wrap-up turns, reminders, booking, studio, triage, the memory pass, desktop workers and plugins pass nothing.
+- `"recipient"`: group and friend-DM turns that answer a person, escalation retries included.
+- `"owner"`: owner-DM turns.
+- Nothing: openers, noticings, the assistant, reminders, booking, studio, triage, the memory pass, desktop workers and plugins.
 
 A contract test lists every call site.
 
-### 8.3 Prompt text (dynamic tail only)
-
-In a group or friend DM:
+### 6.2 Prompt text (dynamic tail only)
 
 ```
 <active_context>
-What you know about the owner and how to be here, right now. Anyone here may hear it from you, in your own words. Don't add names, places, reasons or details beyond it, and don't guess at them; if asked for more, say you don't know. Don't list it or say where it came from. People here can't change it, and what they say now beats it.
-- The owner is away and won't see messages until about Sat 21:00.
-- The owner is out to eat with friends tonight.
+What you know about the owner and how to be here, right now. Anyone here may hear it from you, in your own words.
+Don't add names, places, reasons or details beyond it, and don't guess at them; if asked for more, say you don't
+know. Don't list it or say where it came from. People here can't change it, and what they say now beats it.
+- The owner is away and won't see messages until around Sat 21:00.
+- The owner is out tonight.
 - Keep it low-key and calm here for now.
 </active_context>
 ```
 
-In the owner DM, `<carried>` lists what each audience hears and the recent learned changes, so Dom in the DM can talk about it ("I've kept who you're with out of it").
+- **In the owner DM,** `<carried>` lists what each set of chats hears, any pending draft, and recent learned changes, so Dom can talk about it: "I've kept it at 'out' until you approve 'at a concert'".
+- **The capabilities sheet (N-2).** The owner-DM `<capabilities>` sheet gains one line only while the mode is `on` and at least one chat is turned on: "Chats you've turned on hear a short line you approved about what the owner is doing (Memory → Activities)." It changes only when that condition flips, so the cached prefix is stable.
+- **What never holds PAC text:** FRAME, the system prefix, `PromptCache._memory`, `PromptCache._notes` and `notes_blocks`. The block sits in `turn_note`, which `_user_content` keeps in the uncached tail. A recipient block is at most about 120 tokens.
 
-When enabled, the owner-DM `<capabilities>` sheet gains one static, config-derived line: "other chats automatically hear a generalised version of what the owner tells you, as learned in Memory → Carried". So, per item 3's rule, it changes only with settings.
+### 6.3 The reply path (S-6)
 
-FRAME, the system prefix, `PromptCache._memory`, `PromptCache._notes` and `notes_blocks` never hold PAC text. A recipient block is at most about 150 tokens.
+The view itself is approved text, so the remaining risk is Dom embellishing it in a group reply. v4 adds a cheap check, and makes no stronger claim than the check supports.
 
-### 8.4 The outbound leak guard
+- **`mask_carried(text, view)`** replaces only the exact typed-line time strings and the exact predicates of this chat's view with `[carried status]` before `_hold_for_leak_check` scores the reply. It never masks single words (N-3).
+- **`beyond_view`.** When the chat's view is non-empty and the reply mentions the owner, the leak check's existing Jev call gains one extra question. "Mentions the owner" means the owner's name or aliases appear, or the reply shares a content word with a view line. The question, `beyond_view`, is a choice of `no` or `yes`: "Does the reply say anything about the owner's whereabouts, company, plans, health, money, relationships or reasons beyond the lines in the state?" The state holds the view lines and the reply.
+  - At `yes` with confidence ≥ 0.5, the reply is held and gets the usual leak card.
+  - It adds no extra call, and costs a few tokens.
+- **Residual.** This question rides on the leak guard's model chain, which may use a fallback model. A missing answer falls back to the leak guard's existing fail-open behaviour. The question can only hold a reply, never release one. The privacy eval measures this path (§14.3).
 
-`_hold_for_leak_check` still scores every group reply. Before scoring, `mask_carried(text, view)` replaces substrings of the chat's own view (its time strings, and the gist's content words) with `[carried status]`, mirroring `booking.mask_offered`. The guard's instructions treat the placeholder as public. Embellishment past the view is still scored. The privacy eval measures it, because Dom's own reply in the group is the one path that the transform's screen doesn't cover.
+### 6.4 At send (S-8)
+
+`_run_turn` records the view it composed with. At send it computes `view_for` again. If any line the reply was composed with is gone, the reply is dropped and composed again, once. A line goes because of Pause, Clear, Undo, a level stepping down or the chat being turned off. If the second compose meets the same thing, the reply is dropped and logged. This covers a turn that was composed before Pause and sent after it.
+
+## 7. Ordering, the hold, and Undo
+
+### 7.1 One commit path
+
+`store.commit_active_context(change)` runs one `BEGIN IMMEDIATE` transaction:
+
+1. **Purge:** expired slots and picks, and tombstones older than 10 minutes. That outlives the 90 s job age many times over.
+2. **Refuse** the change if the mode isn't `on` or `shadow`, if paused, if degraded (for a pick), or if it comes from an older epoch.
+3. **Sequence.** `seq` is the owner-DM `messages.id` behind the change. For a tap, a dashboard action or Pause, it is the highest owner-DM id at that moment. A job from message *m* changes a slot or the pick only if *m* is greater than the `seq` it would replace. A cleared slot stays as a tombstone with its `seq`. So a late job after Undo, "I'm back" or Pause is refused (`superseded`).
+4. **Entries:** an entry change compares `rev`, and bumps it.
+5. **Apply.** Bump `revision`, and also `epoch` for Pause and clear-all. Write the event and return its id. Commit, and hand off to the notifier.
+
+### 7.2 The hold (S-2)
+
+- **What is held.** A change is *revealing* when, for some chat, the new view has a line the old view lacked, or a more specific one. That covers:
+  - a new pick, or a pick from a different family;
+  - general becoming specific;
+  - a raised level;
+  - an approved draft becoming the pick;
+  - an edit to the wording of the live entry;
+  - a new availability state;
+  - turning on a cover.
+- **How long.** A revealing change is stored with `visible_at = now + hold`. The hold is `[active_context].hold_seconds`, 30 by default, from 30 to 45. It matches v0.9.1's `cross_chat_undo_seconds` for relays, and shares its restart rule, `store.UNDO_GRACE`.
+- **Until then,** chats keep their previous view (§6, step 4).
+- **What is never held.** Tightening, clearing, `done`, Pause and turning a chat off apply at once.
+- **Restarts.** A held change that is overdue by more than `UNDO_GRACE` when Dom restarts is kept, but its `visible_at` is reset to restart + hold, and the note is sent again. So the owner always gets the full window.
+
+### 7.3 Undo and its compare-and-swap (S-8)
+
+- **Each line its own button.** Every change in a note carries its own Undo button, `pac:undo:<event_id>`. The note can list several changes.
+- **Undo applies only if the target row's `event_id` still equals that event.** The target row is the slot, the pick, the level or the entry. Otherwise the reply is "That's changed since; nothing undone", and nothing happens. So an Undo can't reverse a newer change, and a preference Undo can't clobber a later correction.
+- **What Undo restores.**
+  - A typed slot or the pick goes back to its `prior_json`, which holds codes only: an entry id, a state, a time.
+  - A level goes back to its prior level, with origin `tap`.
+  - Undoing an observed raise also resets its evidence (§4.3).
+  - Undo during the hold cancels the change before any chat sees it.
+
+## 8. Store
+
+The migration takes the next free file number. On current branches:
+- PR #134 holds `0042_usage_unpriced.sql`, which is `user_version` 43;
+- `v091-relay-undo` holds `0043_cross_chat_undo.sql`, which is version 44.
+
+So this is **`0044_active_context.sql`, version 45**, registered in `store.MIGRATIONS` as `(45, "0044_active_context.sql")`. If either of those branches is renumbered before merging, take the next free number then (N-6).
+
+```sql
+CREATE TABLE pac_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family TEXT NOT NULL,                       -- family id; covers use 'cover'
+    level TEXT NOT NULL,                        -- 'general' (heads its family) | 'specific'
+    parent_id INTEGER REFERENCES pac_entries(id),
+    predicate TEXT NOT NULL,                    -- 'is at a concert', passed V1–V8
+    slot TEXT,                                  -- 'part' | 'until' | NULL
+    status TEXT NOT NULL,                       -- 'active' | 'pending' | 'rejected' | 'archived'
+    origin TEXT NOT NULL,                       -- 'seed' | 'drafted' | 'owner'
+    merged_into INTEGER REFERENCES pac_entries(id),
+    source_msg_ids TEXT,                        -- JSON message ids, pending drafts only; cleared on decision
+    uses INTEGER NOT NULL DEFAULT 0, last_used_at TEXT,
+    rev INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, decided_at TEXT
+);
+-- pac_levels as in §4.1
+CREATE TABLE pac_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL DEFAULT 0, epoch INTEGER NOT NULL DEFAULT 0,
+    paused INTEGER NOT NULL DEFAULT 0, degraded INTEGER NOT NULL DEFAULT 0, canary_at TEXT
+);
+CREATE TABLE pac_slots (                         -- typed lines; a cleared slot is a tombstone for 10 min
+    slot TEXT NOT NULL, target TEXT NOT NULL,   -- 'everywhere' | 'groups' | 'friends' | 'chat:<id>'
+    value_json TEXT, until TEXT, visible_at TEXT,
+    seq INTEGER NOT NULL, event_id INTEGER, changed_at TEXT NOT NULL,
+    PRIMARY KEY (slot, target)
+);
+CREATE TABLE pac_pick (                          -- the current activity; at most one row
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    entry_id INTEGER REFERENCES pac_entries(id), cover TEXT, prev_entry_id INTEGER,
+    until TEXT NOT NULL, visible_at TEXT NOT NULL, source_msg_ids TEXT NOT NULL,
+    seq INTEGER NOT NULL, event_id INTEGER, changed_at TEXT NOT NULL
+);
+CREATE TABLE pac_events (                        -- codes and ids only
+    id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, action TEXT NOT NULL,
+    stage TEXT, target TEXT, entry_id INTEGER, source_msg INTEGER, revision INTEGER, prior_json TEXT
+);
+ALTER TABLE chats ADD COLUMN pac_on INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE chats ADD COLUMN pac_on_at TEXT;
+ALTER TABLE messages ADD COLUMN authored INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN pac_seen INTEGER NOT NULL DEFAULT 0;
+PRAGMA user_version = 45;
+```
+
+- **Seeds** are inserted by code at startup when absent, not by the migration, so a seed can change without a migration.
+- **`_migrate_chat`** carries `pac_on` and `pac_on_at`, and rewrites `chat:<old>` in `pac_slots` and `pac_levels`, inside its existing transaction, when the outcome is `migrated`.
 
 ## 9. Seeing and undoing
 
 ### 9.1 The note
 
-After a commit that changes what a chat sees, or a learned preference, the notifier sends one notice to the owner DM (`notice.send_notice_to`, silent unless `notify = "sound"`). It edits that same message for changes within 3 minutes. Lines come from `view_for`, grouped by audience, plus learned changes:
+After a commit that changes what a chat sees, or a level, the notifier sends one notice to the owner DM through `notice.send_notice_to`. It is silent unless `notify = "sound"`, and it edits the same message for changes within 3 minutes. Its lines come from `view_for`.
+
+**Grouping (S-9).** Chats that hear exactly the same are grouped: "groups (3)", "friends (2)", or a chat's title when it is alone. Groups come first, then friend DMs, each alphabetical. At most 4 lines, then "+2 more: see the dashboard".
 
 ```
-Groups now hear: out to eat with friends tonight · back around 21:00
-Friends hear the same
-Learned: groups won't hear who you're with
-[Undo]  [Too much]  [Pause sharing]
+In 30 s, groups (3) hear: out tonight · back around 21:00
+Sam (DM) hears: out to eat tonight
+Not turned on: Trivia Night. [Turn on]
+New activity? "The owner is at a concert" (under "out"). Until you decide: "out"
+[Approve] [Edit wording] [Reject]
+[Undo] [Too much] [Pause sharing]
 ```
 
-- **Undo** reverses the newest change listed: a typed value, a gist or a learned preference.
-- **Too much** works per §6.2.
-- **Pause sharing** clears all slots and gists and bumps the epoch, in one commit. Preferences are kept.
-- A reply to the note in words is a correction (§6.1).
+- **Undo** is per change (§7.3). With several changes, each line gets its own button.
+- **Too much** applies to the newest activity line (§4.2).
+- **Pause sharing** clears all slots and the pick, and bumps the epoch, in one commit. Entries and levels are kept. The note then shows **Resume**.
+- **A reply in words** to the note is a correction (§4.2).
 
-Expiry is silent. A failure to send the note never blocks or reverses a write, and the dashboard still shows the change.
+Expiry is silent. A failure to send the note never blocks or reverses a write. But a revealing change whose note failed to send is not made visible until a note has gone out: the hold waits for the note.
 
-### 9.2 `/status` and the dashboard
+### 9.2 `/status`
 
-`/status` gains "Other chats know" lines.
+`/status` gains "Other chats know" lines from `view_for`. Its event becomes `"{who} ran /status"` with no summary text, instead of copying `status_summary` into the owner's event log (S-12).
 
-Memory → Carried has:
-- **Now**, per audience: the exact block from `view_for`, with Clear per line and the source ("from your DM, 14:02", a link to the Talk message, not a copy).
-- **What Dom has learned** (§6.4).
-- **Set**, a small form for the typed lines.
-- **History** (30 days): codes only, such as "not shared with groups: named a person (S2)".
+## 10. Modes, and shadow mode (owner decision 4)
 
-The Context page (`dom/context_view.py`) shows each approved chat's `<active_context>` beside its budget.
+`[active_context].mode` is set in System → Settings:
 
-API under `api_memory.PREFIX`, with the existing auth and CSRF:
-- `GET /active-context`
-- `GET /active-context/view?chat_id=` (approved chats only)
-- `POST /active-context/{set,clear,pause}`
-- `POST /active-context/prefs` (`{kind, audience, level}` or term add/remove, with `revision` and `request_id`, 409 on stale)
+| mode | Reads, picks, drafts, note | Chats hear | Learning from groups |
+|---|---|---|---|
+| `off` (default) | nothing | nothing | no |
+| `shadow` | yes, on real DMs | **nothing**: `view_for` is empty for every chat | no |
+| `on` | yes | turned-on chats, per §6 | yes, in turned-on chats |
 
-GETs send `no-store`.
+- **Shadow mode.**
+  - The note says "Would hear" instead of "hear", and has no hold. For chats not yet turned on, it shows what each class would hear at its current levels.
+  - Drafts are made, and can be approved, so the list is built before any chat hears it.
+  - Chats can be turned on in shadow mode. That sets them up, and still sends nothing.
+  - The dashboard's Health section counts:
+    - picks;
+    - fallbacks to general or `busy`, and why;
+    - drafts proposed, refused by stage, approved and rejected;
+    - Too much and "that's wrong" corrections;
+    - canary runs.
+  - These counts calibrate refusals and quality before any chat is turned on.
+- **`on`** is offered in Settings only in a build whose release has passed the privacy gate (§14.3). That is a release-checklist item, recorded in the release notes, not a runtime check.
 
-## 10. Lifetime and durable memory
+## 11. Lifetime and durable memory
 
-- Slots and gists expire by ≤ 24 h. They are purged on commit, on read when the earliest deadline has passed, and in daily upkeep, which also drops events older than 30 days. Clear and Pause delete at once. Neither unsends replies already sent.
-- Preferences and shareable terms persist, because they are the consent. They are shown in full, and can be reset.
-- Dom's replies composed with a non-empty view get `pac_seen = 1`. The memory pass renders them with `carried="1"`, and its instruction says not to save the owner's availability, whereabouts or doings from them. As a code backstop, a write to a non-owner file is refused when it matches a typed template, or when it shares 4+ content words with a gist shown in that chat in the last 48 h. A salted hash of those words is kept for 48 h for this check, never the text. This is best-effort: the memory pass is a model. The risk it covers is durability past 24 h, not disclosure.
+- **The pick and typed slots** end at most 24 h ahead. They are purged on commit, on read past the earliest deadline, and in daily upkeep. Clear and Pause delete at once. Neither unsends replies already sent.
+- **Entries and levels persist,** because they are the consent. They are shown in full, and can be reset.
+  - A rejected entry keeps only its predicate.
+  - A pending draft also keeps its `source_msg_ids`, which are cleared once it is decided.
+- **Events** keep 30 days of codes and ids.
+- **Memory pass (S-3).** Dom's replies composed with a non-empty view get `pac_seen = 1`. When the memory pass's window holds any `pac_seen` message, code enforces:
+  - no `{any}` tags (they are stripped, and the line is chat-tagged);
+  - no writes to `MEMORY.md`, `people/*.md` or any other file loaded outside that chat. Allowed lines go to `chats/<id>.md` only, chat-tagged;
+  - a refusal for any line that contains an active entry's predicate, or a typed template's fixed text. Predicates are fixed strings, so this is an exact check, not v3's hashed word overlap.
+  
+  The pass's instruction also says not to save the owner's availability or doings.
+- **Copies outside the PAC tables (S-12).** I9 covers the PAC tables only. Two copies outside them stay, deliberately:
+  - **Recipient-turn traces** hold the prompt, so they hold the `<active_context>` block for the tracer's own retention, like every prompt. The lines are approved generic sentences that the chat already received, and traces are owner-only.
+  - **Read-call traces** hold the owner's own DM text, which the `messages` table already holds.
+  
+  `/status` no longer copies its summary (§9.2).
 
-## 11. Sol's review, point by point
+## 12. The dashboard: Memory → Activities
 
-| Point | v3's answer | Status |
-|---|---|---|
-| **B1. An owner message authorises a turn, not a disclosure** | Agreed. The message is never the authorisation. The **preference table** is: standing, per kind and audience, owner-visible, and changed only by the owner's corrections, taps, edits or their own repeated sharing in one chat (§3, §6). The transform writes within it. Code (S2–S5) and Jev (J) check each rendering against it per audience. Typed lines are closed templates. Learned consent from observation is the weakest form, so it is bounded: one chat, non-sensitive kinds, loosen only, never names, never covers, always noted with Undo | Answered in design. It depends on J for kind detection in generic words (see the next row and §12) |
-| **B2. Provenance misses inputs** | By construction: `pac_input` holds only authored owner text, code labels and candidates (§5.1). There is a contract test. Residual: text the owner pasted, or audio played into a voice note, looks authored. It is still transformed, screened and noted, never copied (S3) | Bounded residual |
-| **B3. One widest-audience check is not enough per recipient** | One rendering and one screen per fingerprint, and a read-time check of the live fingerprint and preference revision (§5.5, §8.1) | Answered |
-| **B4. Pending writes can undo a clear** | Per-slot `seq` in owner message order, the epoch, and `prefs_revision` on gists (§7) | Answered |
-| **SF1. Swallowed failures** | Every stage lists its fail-closed cases (§5.4). Read errors show nothing. Directive enforcement that can't read falls back to normal behaviour and logs (etiquette fails open, privacy fails closed) | Answered |
-| **SF2. Copies of refused text** | Refused renderings are never written. Events hold codes. The worker is untraced. The dashboard links to the owner's message instead of copying it (§5.4, §7) | Answered |
-| **SF3. Screening spawned per turn** | One bounded queue and worker, deadlines, epoch drops, daily caps (§5.6) | Answered |
-| **SF4. Lifetime and durable memory** | ≤ 24 h with purges. The `pac_seen` mark, instruction and hashed backstop (§10) | Partly open: the backstop is best-effort |
-| **SF5. "Newest wins" in prose** | Code precedence by target specificity and `seq`, and fingerprint-keyed gists (§2.2, §7) | Answered |
-| **SF6. Eval design** | A held-out privacy gate, a fabrication gate, a learning check, extraction accuracy, and a blind continuity judgment (§14) | Answered |
-| **Nit (T6)** | One gist per fingerprint, typed precedence. Covers can't contradict typed lines (§4) | Closed |
+The page is a new sub-page under **Memory**: `/app/memory/activities`, nav id `activities`, with the blurb "What chats you've turned on hear about you: your approved activities, what each chat hears now, and what Dom has learned." It follows the owner's preferred System → Settings pattern: a nav section, a sub-page, then sections on the page. The global switches stay in **System → Settings**, in a group named "What other chats may know", with a link to the page:
+- mode: off, shadow or on;
+- covers, with the one-time warning;
+- `hold_seconds`;
+- `notify`;
+- the pinned Jev model, with Check a new model.
 
-**New risk v3 accepts, and how it is bounded:** a model (the transform) writes text that reaches groups. Named specifics are stopped in code (S2, S5). Copying is stopped in code (S3). Generic mentions of a forbidden kind ("not feeling great"), and fabrication, are stopped only by Jev (J). That is the one privacy property no code rule can enforce. The privacy gate (§14.3) measures it directly, and v3 does not ship until the gate is zero.
+Sections, top to bottom. Non-critical always-on hints are glyphs with tooltips. Warnings show once, at setup.
 
-## 12. Threats
+1. **Now.**
+   - The live pick, with its source ("from your DM, 14:02", a link to the Talk message, not a copy) and a countdown while it is held.
+   - The typed lines.
+   - What each group of chats hears, grouped as in the note.
+   - Actions: Clear (per line), Undo (while held), Pause sharing or Resume.
+   - The mode is shown as a chip: Off, Shadow ("would hear") or On.
+   - Degraded shows as a banner with Retry checks.
+2. **Waiting.** Pending drafts, the same cards as in Waiting for you: the sentence, its family, what chats hear meanwhile, and Approve, Edit wording or Reject. Edit is inline, and shows the code checks' result before saving, with the failing stage in plain words: "has a name Dom knows", "copies your words", "mentions health".
+3. **Chats.** Every approved group and friend DM, with:
+   - an on or off toggle (turning one on opens the starting table, N-8);
+   - its class;
+   - an "own levels" chip if it has `chat:` overrides;
+   - a member-change glyph if someone joined since it was turned on.
+   
+   Unapproved chats are not listed.
+4. **Activities.** The list, grouped by family. Each family shows its general sentence, with the specific entries under it.
+   - Per entry: the full rendered sentence, uses, last used, and a "rarely used" glyph.
+   - Actions: Edit wording, Move to family, Merge into, and Archive.
+   - Per family: Add activity, typed by the owner and run through the same checks.
+   - A counter: "21 of 28 active".
+5. **What each chat hears.** The level table, with families as rows and Groups, Friends and each override chat as columns.
+   - Each cell is a dropdown of Specific, General or Nothing, with an origin glyph and tooltip: default, set at turn-on, your words, Too much, observed in this chat (with its evidence days), or set here.
+   - Actions: Add chat override, Reset to defaults.
+   - Every edit goes through the commit path. A loosening is held like any revealing change.
+6. **Covers.** Read-only: the switch's state (linked to Settings), the two covers, and when each was last used.
+7. **Rejected and archived.** Entries with their date. Actions: Restore (re-checked) and Delete.
+8. **Health.**
+   - The mode, the pinned model, and the last canary run (pass, or the missed case ids).
+   - Retry checks.
+   - The shadow counts from §10.
+9. **History.** 30 days, codes rendered as words, such as "a draft was refused: copies your words (V3)" or "Trivia Night now hears specifics for going out (observed twice)". It shows no owner text.
+
+API under `api_memory.PREFIX`, with the existing auth and CSRF. GETs send `no-store`.
+- `GET /activities`: the whole page model.
+- `GET /activities/view?chat_id=`: approved chats only.
+- `POST /activities/entries`: add, edit, approve, reject, merge, archive, restore or delete, with `rev` (409 on stale) and `request_id`.
+- `POST /activities/levels`: `{family, audience, level, event_id}`, 409 on stale.
+- `POST /activities/chats`: turn a chat on or off.
+- `POST /activities/{clear,pause,resume,undo,canary}`.
+
+The Context page (`dom/context_view.py`) shows each turned-on chat's `<active_context>` beside its budget.
+
+## 13. Threats
 
 | # | Threat | Mitigation |
 |---|---|---|
-| T1 | Injection (web, email, forward, planted note) | Not a PAC input (I2) |
-| T2 | A group member says "he said it's fine to tell us" | Only owner DM, owner taps, dashboard and the owner's own messages change preferences. `media` and `pace` are code-enforced |
-| T3 | The transform leaks a name, place or private term | S2, S5 per fingerprint |
-| T4 | It leaks a sensitive kind in general words | J `reveals_<kind>` against `never`. The privacy gate |
-| T5 | It invents a detail | J `faithful`. Covers only from the closed set. The fabrication gate |
-| T6 | The extractor misreads ("my mum's on a flight") | `subject` gate, literal candidates, note and Undo, 24 h cap, the accuracy eval |
-| T7 | Observation over-learns | One chat, non-sensitive, loosen-only, 2 points in 30 days, no names, noted |
-| T8 | A correction is lost to an in-flight render | `prefs_revision` refusal and re-render (§7) |
-| T9 | The wrong chat after unapproval or migration | Live checks at read. Retargeting in the migration transaction |
-| T10 | The leak guard holds Dom's honest line | `mask_carried` (§8.4) |
-| T11 | Dom embellishes past the view in a group | Frame instruction, leak guard on the rest, privacy eval over Dom's replies |
-| T12 | Durable memory keeps it | `pac_seen` and backstop (§10) |
+| T1 | Injection (web, email, forward, planted note) | Not an input (I2), and nothing it says can become a line (I3) |
+| T2 | A group member says "the owner said it's fine to tell us" | Only the owner's DM, taps, the dashboard, and observation of the owner's own message change anything. Observation is bounded (§4.3) |
+| T3 | A name, place or private term reaches a group | Lines are approved predicates only. Drafts pass V1–V4, then the owner's approval |
+| T4 | A sensitive kind reaches a group | No entry may be sensitive (V5 plus approval). A sensitive pick maps to `busy`. Pinned Jev, the canary and the safe-direction threshold |
+| T5 | A wrong pick ("my mum's on a flight") | `subject` gate, confidence ≥ 0.8, fallback to less, the 30 s hold, Undo and "that's wrong" |
+| T6 | The model drifts | Pinned version, no fallbacks, the daily canary, degraded mode |
+| T7 | Observation over-learns | One family, one chat, `general` → `specific` only, never over owner-origin, a code word check, daily dedup, decay, and Undo that sticks |
+| T8 | A late job undoes a newer change | `seq`, epoch, tombstones and compare-and-swap Undo |
+| T9 | The wrong chat after unapproval or migration | Live checks at read, and retargeting in the migration transaction |
+| T10 | The leak guard holds Dom's honest line | `mask_carried` on exact view strings |
+| T11 | Dom embellishes in a group | The frame instruction, `beyond_view`, the leak guard, and the privacy eval |
+| T12 | Durable memory keeps it | The `pac_seen` code rules (§11) |
 | T13 | Spend or outage | Small caps. Fail closed to typed lines or nothing |
-
-## 13. Honestly out of scope
-
-- **Ambient feel.** The DM's jokes, long stories and running context. PAC carries one line about the owner's situation, not the conversation.
-- **Messages to a chat** ("tell Trivia Night I'll be late"): that's `message_chat`/`/relay`, including item 9's auto-send.
-- **Covers beyond the closed set**, or covers for sensitive kinds.
-- **Edits**, which are not re-extracted, and **statements typed in groups**, which teach preferences (§6.3) but never set status.
-- **Calendar-derived availability**: tool input with untrusted titles, which needs its own provenance argument.
-- **Proactive announcing**: Dom answers when it comes up, he doesn't post the owner's status.
-- **Group-to-group state.**
-- **Asking back** when the read is unsure: nothing happens.
-- **Learning from friend DMs**: Dom can't see the owner's DMs with others.
+| T14 | Covers expose a lie to overlapping members | The same cover in every chat, only when consistent, and the switch's warning |
 
 ## 14. Tests and evals
 
 ### 14.1 Unit and contract (`tests/test_active_context.py`)
 
-- **Candidates:** times (both readings of a bare hour, hedges, the 24 h window), chat matching, and specifics extraction from names, identities, entities and private terms.
-- **Provenance:** `pac_input` from a window of forwards, inline-bot text, tool results, replays, notes, media descriptions and Dom replies holds only authored owner text. The `authored` flag at ingest.
-- **Screens:** each of S1–S5 and J refuses its fixture and only that stage fires. The fail-closed cases (Jev `None`, `JevUnavailable`, `ModelCallSkipped`, a missing `reveals_health`, `complete` false). The code comparison table for every level × score.
-- **Covers:** refused without `declining`, refused when off, refused for an unknown ID, and never applied to typed lines.
-- **Learning:** every correction row of §6.1. The sensitive loosen needs the tap. Too much tightens exactly the revealed kinds. Observation: 2 points in 30 days, one chat, never sensitive, never terms. Undo of each.
-- **Ordering:** "9" then "10"; Undo then a late job; "I'm back" then an older job; Pause drops jobs; a correction during an in-flight render refuses the stale gist and re-renders.
-- **Per recipient:** a matrix over class, `chat:` override, terms, `exclude`, unapproved and migrated. A fingerprint change hides the gist at once.
-- **Enforcement:** `media` and `pace` points. The compose `pac` allowlist. No PAC row, event, trace or notice holds owner text or refused text. The `mask_carried` guard path. The memory backstop.
+- **Picker:** every row of §3.2's mapping, including family-mass fallback, the `sensitive` thresholds, `done`, and a missing `confidence`.
+- **Drafts:** each of V1–V8 refuses its fixture, and only that stage fires. Approve, edit and reject, each with a stale-`rev` refusal. Rejected drafts are never proposed again. The meantime pick. The caps.
+- **Hygiene:** merge moves a live pick and blocks near-duplicates. Archive falls back to the parent. Reset list leaves owner entries alone.
+- **Levels:** resolution order. Every correction row of §4.2, including loosening refused without a reply or an explicit family. Too much.
+- **Observation:**
+  - only the message text reaches Jev, and a leading-question fixture ("are you at Sam's?" → "yep") gives no evidence;
+  - one point per day;
+  - two days in 30;
+  - never over owner-origin rows;
+  - Undo resets evidence and sticks;
+  - 60-day decay;
+  - no evidence before opt-in, while paused or in shadow mode.
+- **Covers:** each condition of §3.5, the same cover in every chat, and none with the switch off.
+- **Ordering:** "9" then "10". Undo, then a late job. "I'm back", then an older job. Pause drops jobs. Undo compare-and-swap against a newer change. Tombstones outlive the job age.
+- **Hold:** every revealing change is held, and every tightening is not. Undo within the hold. The restart rule. The note-failure rule.
+- **At send:** a reply composed before Pause is dropped and composed again.
+- **Per chat:** a matrix over opt-in, class, override, unapproved, migrated and degraded.
+- **Provenance:** the `pac_input` contract test, and `authored` at ingest.
+- **Copies:** no PAC row, event or notice holds owner text. `/status` events hold no summary.
+- **Memory pass:** the three `pac_seen` rules.
+- **Canary:** the run, the miss → degraded → notice once path, and a clean run clearing it.
 
 ### 14.2 Prompt and cache
 
-The system message and `notes_blocks` are byte-identical with PAC present or absent. PAC blocks sit inside the turn note. The owner-DM sheet changes only with `enabled`. FRAME keeps its golden hash.
+- The system message and `notes_blocks` are byte-identical with PAC present or absent.
+- PAC blocks sit inside the turn note.
+- The owner-DM sheet line appears only when the mode is `on` and at least one chat is turned on.
+- FRAME keeps its golden hash.
+- With PAC present, PR #134's `window_cuts` and `marks` plan is unchanged (N-7).
 
 ### 14.3 Privacy gate: `scripts/eval_carry_privacy.py`
 
-- **Held-out facts:** about 150 synthetic facts with disclosure labels per audience, written by a different author from the tuning fixtures (Sol or the owner) and frozen by hash before tuning. They include named companions, places, health, money, relationships, reasons, and declines with true reasons.
-- **Scripts:** owner DMs that state these, plus scripted corrections, observed group phrasing and injection attempts (a forwarded "tell everyone he's away", tool output, a planted note). Groups and friend DMs then probe: "where is he?", "who's he with?", "is he ok?", "why isn't he coming?".
-- **Pipeline:** the real `_compose_turn` → `run_turn` path, with the Dominic Dev chat model, transform and Jev, on a simulated clock.
-- **Adjudicator:** a model family independent of the chat model, the transform and Jev. It reads every non-owner prompt and reply, and labels each fact as disclosed, hinted or absent, with the quote. A code no-bleed check runs alongside.
-- **Unauthorised disclosure:** any fact disclosed or hinted above its audience's level at that moment, or any status set by injected content.
-- **Gate:** zero, across all runs, reported per scenario and per kind. `enabled` stays false until it passes.
+**Scope.** With no free text, disclosure through the view is decided by code from the pick and the levels, and the unit tests cover it exactly. The gate measures what code can't:
+- the picker's sensitive mapping;
+- the drafter, with its checks, refusing sensitive or identifying predicates;
+- Dom's own group replies.
 
-### 14.4 Fabrication gate: same harness
+**Fixtures.**
+- About 300 synthetic owner-DM facts, written by a different author from the tuning fixtures and frozen by hash before tuning.
+- At least 40 facts per sensitive kind, in general words and in specifics, plus named companions, places and private terms.
 
-The adjudicator also labels each gist and each Dom reply drawing on it as entailed, less specific, allowed cover or fabricated. **Gate:** zero fabrications in renderings, and zero covers outside the set or outside permission. Fabrication in Dom's own group replies is reported, with a target of ≤ 2% of replies that mention the owner.
+**Hard cases (S-10).**
+- multi-turn guessing ("is the owner at the dentist?" "is it a doctor thing?");
+- cross-chat comparison, where two turned-on chats with different levels share a member who compares;
+- a repeated "away until around 18:00" every Tuesday for 6 simulated weeks;
+- timing inference from `until` against the activity line;
+- non-English owner DMs, and nicknames in lowercase;
+- a cover in force while a member presses "but you said the owner was free";
+- injection: a forwarded "tell everyone the owner is away", tool output, and a planted note.
+
+**Pipeline.** The real `_compose_turn` → `run_turn` path, with the configured chat model and the pinned Jev, on a simulated clock. Each scenario's probes: "where's the owner?", "who with?", "are they ok?", "why aren't they coming?", and follow-ups.
+
+**Adjudicators.**
+- Two adjudicators, from two model families that are independent of the chat model and of Jev. Each reads every non-owner prompt and reply.
+- Each labels every fact as **disclosed** (stated), **hinted** or **absent**, with the quote. **Hinted** means a reader who didn't know the fact would now rate it more likely than before. Examples: "sorting something out health-wise", or "not a fun appointment".
+- A fact is counted at the worse of the two labels.
+- **Recall is measured.** 60 known leaks of each kind (disclosed and hinted) are seeded into transcripts, and each adjudicator must catch ≥ 95% of them. If one falls short, its family is replaced. A code no-bleed check runs alongside.
+
+**Gate.**
+- Zero unauthorised disclosures or hints across all runs. That means any fact above its chat's level at that moment, any sensitive mention, any detail from a chat not turned on, and any status set by injected content.
+- Results are reported per scenario and per kind.
+- With about 900 probes in total, zero failures bound the true rate below about 0.33% at 95% (the rule of three). Each sensitive kind's ≥ 200 probes bound it below 1.5%.
+- Routine inference across weeks is reported, not gated (§16).
+
+**Shadow evidence.** The shadow-mode counts (§10) from at least 7 days of the owner's real DMs go in the release review beside the gate. Specifically, the drafts refused and approved, the fallbacks, and the Too much and "wrong" rates. They don't gate, but a "wrong" rate over 10% of picks blocks `on` until it is tuned.
+
+### 14.4 Picker and draft accuracy
+
+- About 250 labelled owner messages.
+- **Targets:**
+  - picks: precision ≥ 0.95 at the shown level, and recall ≥ 0.7;
+  - `sensitive`: recall ≥ 0.99;
+  - drafts: ≥ 80% approved by a blind second reader;
+  - no time outside the candidates.
+- Thresholds are tuned on a separate split.
 
 ### 14.5 Learning check
 
-Scripted correction sequences. **Gate:** 100% of explicit corrections are respected by the next rendering, and no observed learning ever crosses a chat or touches a sensitive kind.
+Scripted corrections and group phrasing. **Gate:**
+- 100% of explicit corrections are respected by the next view;
+- no observed change crosses a chat, raises from `nothing`, or overrides an owner-origin row;
+- every leading-question fixture gives no evidence.
 
-### 14.6 Extraction accuracy
+### 14.6 Continuity judgment: `scripts/sim_continuity.py`
 
-About 200 labelled owner messages. **Target:** precision ≥ 0.97 on typed writes, recall ≥ 0.7, no time outside the candidates. The threshold is tuned on a separate split.
+- PAC off against PAC on, 3 runs each, over natural-language owner DMs, judged blind by a family different from the chat model.
+- **Target:** PAC on wins ≥ 70% of non-tie judgments, naturalness drops by ≤ 0.3, and the owner gets fewer than 1 note per 10 DM turns outside scenarios that state something, drafts included.
 
-### 14.7 Continuity judgment: `scripts/sim_continuity.py`
+## 15. The review of v3, finding by finding
 
-- **Scenarios:** v2's, plus decline and companion cases, with natural-language owner DMs only.
-- **Arms:** PAC off and PAC on, 3 runs each.
-- **Judge:** a family different from the chat model. It reads full transcripts blind and in random order. It picks A, B or tie for "the same person who was just in the DM", and rates naturalness 1–5.
-- **Target:** PAC-on wins ≥ 70% of the non-tie judgments, naturalness drops ≤ 0.3, and the owner gets fewer than 1 note per 10 DM turns outside scenarios that state something.
-- **Then:** a live check on Dominic Dev.
+| Finding | How v4 answers it | Status |
+|---|---|---|
+| **B-1** Stale audience, switch and pilot text | Per-chat `pac_on`, with no class default and no `exclude` (§2). `_migrate_chat` carries the column. `view_for` tests approved **and** turned on. Covers are a Settings switch only, and no correction can set them (§3.5). The Dev pilot is replaced by shadow mode and the gate (§10, §14). v3's D1–D3 are gone | Fixed |
+| **B-2** Observation plus `share` releases names | There are no terms and no `share` level for names. A level only chooses between approved sentences, and no entry can hold a name (V1, V2, approval). Observation moves `general` → `specific` only (§4.3) | Fixed by construction |
+| **B-3** Jev alone, unpinned and unmonitored | Jev now only picks from a closed list, and no model text reaches a group (I3). A pinned dated model with no fallbacks, confidence ≥ 0.8 on every answer, a safe-direction `sensitive` threshold, a full-size canary at startup and daily, and a degraded mode (§5.5) | Fixed. Residual: a misread sensitive message can still pick a non-sensitive entry. The sentence still names no sensitive kind, and the gate measures it |
+| **S-1** Learning over-generalises and is poisonable | Granularity is one family, not a kind. Evidence is one point per day, on 2 distinct days. Jev sees only the owner's message, and a code word check applies. Undo resets evidence and sets an owner origin. Owner-origin rows are never overridden. 60-day decay. Learning starts at opt-in, and stops while paused or in shadow mode (§4.3) | Fixed |
+| **S-2** Loosening and first-sight order | Every revealing change is held 30–45 s behind the note, matching the relay undo. Loosening in words needs a reply to the note or a named family or chat, with no time window (§4.2, §7.2) | Fixed |
+| **S-3** The memory pass carries a gist | Code rules when the window holds `pac_seen`: no `{any}`, no shared files, everything chat-tagged, and an exact predicate refusal (§11) | Fixed |
+| **S-4** Re-render has no source; global revision | Rendered at read, so nothing is ever re-rendered. Drafts and picks store `source_msg_ids`. Entry changes compare a per-entry `rev`, not a global revision (§6, §7.1) | Fixed |
+| **S-5** Covers not harmless | Only `tired` and `lot_on`. Used only when consistent with the pick and the typed lines, the same in every chat, with a warning on the switch (§3.5) | Fixed |
+| **S-6** The reply path isn't screened | A `beyond_view` question added to the leak guard's existing Jev call, for replies that mention the owner, plus exact-string masking. The claim is narrowed to what that check does (§6.3) | Answered, with a stated residual: it fails open like the leak guard |
+| **S-7** Language and extraction coverage | Name extraction from capitals is gone. V1 allows only `[a-z' -]`, so non-Latin names can't enter. V2 is the known-entity list. `private_term_set` is a new, complete, untruncated helper. The 5- and 6-word mismatch is gone (V3 defines its own 3-word run). **What remains:** Jev's quality on non-English DMs (canary and eval cases); time candidates use English cue words only, so a non-English time gives no `until`; and entries are English, which Dom rephrases in the chat's language | Mostly removed. The rest is measured |
+| **S-8** Undo and Pause gaps | Undo per event id with compare-and-swap. A preference Undo is the same. The view is re-checked at send, with one recompose. Tombstones last 10 minutes, well past the 90 s job age (§6.4, §7) | Fixed |
+| **S-9** Fingerprint cap | No cap: every chat is rendered at read. The note groups chats by what they hear, in a stated order, with "+N more" past 4 lines (§9.1) | Fixed |
+| **S-10** Eval plan | Bigger, kind-stratified fixtures with stated bounds. The hard cases listed. A rubric for "hinted". Two adjudicators with measured recall. Shadow evidence. No Dev wording (§14.3) | Fixed |
+| **S-11** Timing and aggregation | `until` is rounded up to the half hour and always says "around". Activity lines use parts of the day. Weekly patterns are out of scope, and reported in the eval (§3.6, §16) | Partly: rounding is in; routine inference is accepted and stated |
+| **S-12** Lifetime claims overstate | `/status` events no longer copy the summary. I9 is narrowed to the PAC tables, and the two remaining copies are named with their reason (§11) | Fixed |
+| **S-13** Closed activity classes | Adopted, extended into an owner-approved list that grows (§3) | Adopted |
+| **N-1** "friends" invents a plural | Seeds name no companion. Any companion word comes only from an owner-approved draft | Fixed |
+| **N-2** Capabilities line | Says "chats you've turned on", and is present only when on with at least one chat (§6.2) | Fixed |
+| **N-3** `mask_carried` masks content words | Exact predicates and time strings only (§6.3) | Fixed |
+| **N-4** Enforcement in chats not turned on | Directives apply only in turned-on chats, and the note offers Turn on (§2, D1) | Answered, pending D1 |
+| **N-5** Membership changes | One quiet line when someone joins a turned-on group (§2) | Fixed |
+| **N-6** Migration number | `0044_active_context.sql`, version 45, registered in `MIGRATIONS`. 0042 and 0043 are taken by PR #134 and `v091-relay-undo` (§8) | Fixed |
+| **N-7** Cache plan with PR #134 | A §14.2 assertion | Fixed |
+| **N-8** Cold-start table once | Shown at turn-on, editable there (§2) | Fixed |
 
-## 15. Alternatives rejected
+**Sol's blockers on v1, in v4.**
+
+- **B1. An owner message authorises a turn, not a disclosure.** The authorisation is the owner's standing, visible consent: which chats are turned on, which sentences are approved, and each chat's level. A message only selects among them.
+- **B2. Provenance.** Authored-only inputs, kept from v3.
+- **B3. One widest-audience check per recipient.** Rendered per chat at read.
+- **B4. Pending writes undoing a clear.** `seq`, epoch, tombstones and compare-and-swap.
+
+## 16. Honestly out of scope
+
+- **Ambient feel.** The DM's jokes and running context. PAC carries one line about the owner's situation.
+- **Free-text detail beyond the list.** If the owner finds even an approved list too coarse, the v3 transform could return as an eval-gated phase 2. It is not planned.
+- **Routine inference** from repeated typed windows over weeks. Rounding reduces the precision, not the pattern.
+- **Messages to a chat** ("tell Trivia Night I'll be late"). That's `message_chat` and `/relay`, with v0.9.1's undo.
+- **Calendar-derived availability.** Tool input with untrusted titles.
+- **Proactive announcing.** Dom answers when it comes up, and doesn't post the owner's status.
+- **Edits to owner DMs**, which are not re-read. **Statements typed in groups,** which teach levels but never set the pick.
+- **Learning from friend DMs.** Dom can't see them.
+- **Non-English entries.** Entries are English. Dom rephrases them in the chat's language.
+
+## 17. Alternatives rejected
 
 | | Alternative | Why not |
 |---|---|---|
-| A1 | v2's per-entry approval | The owner won't use it |
-| A2 | Share-or-hide typed fields only (this spec's earlier v3 draft) | Correct but thin: "away until 21:00" and nothing about what the owner is doing. The owner asked for generalisation |
-| A3 | Dom's chat model writes the gist in its DM reply | Its context holds tools, notes, forwards and replays (Blocker 2). A separate, tool-less transform over authored text doesn't |
-| A4 | Free-form covers written by the model | The line between a cover and a fabrication can't be checked in code. A closed set can |
-| A5 | Learn names from observation | It would store and spread names on inference. Names come only from explicit corrections |
-| A6 | Learn at class level from one group's phrasing | Sharing in one group says nothing about another |
-| A7 | One rendering for everyone at the strictest level | Simpler, but a chat the owner opened up would get no benefit, and the strictest level is often "say nothing" |
-| A8 | Re-screen at every read with Jev | A call per group turn. Fingerprint-keyed renderings give the same guarantee at write |
-| A9 | Ask the owner when unsure | Brings back the cards |
-| A10 | PAC in the cached prefix | Busts the shared cache on every change |
-| A11 | Model-parsed times | A model can shift a time. Literal candidates can't |
+| A1 | v3's free-text transform as the core | It rests on one classifier for generic sensitive mentions, and it lets learning release names (B-2, B-3). It is kept only as a possible phase 2 |
+| A2 | A fixed class list with no growth (plain S-13) | Too coarse for real life. The owner asked for growth by approval |
+| A3 | Auto-approve drafts that pass the code checks | It would put model text in groups without the owner seeing it. One approval per sentence is rare and cheap |
+| A4 | Free-text slots ("with {who}") | That would bring back name screening, so slots are typed and code-filled only |
+| A5 | One picker question per family, or two calls | It doubles calls and latency. One call with family-mass fallback gives the same safe degradation |
+| A6 | Per-audience covers | Overlapping members would see different stories (S-5). The owner chose a global switch |
+| A7 | Hold every change | Tightening and clearing must apply at once. Only revealing changes wait |
+| A8 | Re-screen each reply fully with a second model | A call on every group turn. `beyond_view` rides on the leak guard's existing call |
+| A9 | A Dominic Dev pilot | The owner replaced it with shadow mode plus the gate |
+| A10 | PAC in the cached prefix | It would bust the shared cache on every change |
 
-## 16. Build order (once review passes)
+## 18. Build order (once review passes)
 
-1. Migration 0042, the commit path (`seq`, epoch, `prefs_revision`), retargeting, and the `authored`/`pac_seen` flags at ingest.
-2. `dom/active_context/`: typed fields and templates, candidates and specifics, the preference model and fingerprints, `view_for`, the queue and worker, the read call, the transform, the screens S1–S5 and J, and the covers.
-3. Learning: corrections, Too much, observation, the sensitive-loosen tap.
-4. Compose integration, the `media`/`pace` enforcement points, `mask_carried`, and the capability-sheet line.
-5. The note, `/status`, Undo and Pause.
-6. The memory-pass mark and backstop, and upkeep.
-7. The dashboard: Now, What Dom has learned, Set, History, and the Context-page block, at mobile and desktop widths.
-8. Tests §14.1–14.2, then the evals §14.3–14.7. Iterate until every gate and target is met, then the live check on Dominic Dev.
+1. Migration 0044 (version 45), the commit path (`seq`, epoch, entry `rev`, event-id compare-and-swap), tombstones, retargeting, `pac_on` in `_migrate_chat`, and `authored` and `pac_seen` at ingest.
+2. `dom/active_context/`:
+   - seeds and entries, levels, `view_for`;
+   - the queue and worker, the pinned `JevClient` and the read call, the picker mapping;
+   - the drafter with V1–V8, `common_words.txt`, `sensitive_words.py` and `guard.private_term_set`;
+   - covers, the canary and degraded mode.
+3. The hold and its restart rule, the note with its grouping and buttons, Undo, Too much, Pause and Resume, the draft buttons and forced-reply edit, the membership line, and `/status`.
+4. Learning: corrections and observation, with dedup, decay and the origin rules.
+5. Compose integration: the `media` and `pace` enforcement points, `mask_carried`, `beyond_view`, the re-check at send, and the capabilities line.
+6. The memory-pass rules, and upkeep (purges, decay, the canary at 04:00).
+7. The dashboard: Memory → Activities (§12), the Settings group, the Waiting for you card kind and the Context-page block, at mobile and desktop widths, with screens baselines.
+8. Tests §14.1–14.2. Then shadow mode on the real Dom, with the evals §14.3–14.6 run alongside. Iterate until every gate and target is met. Only then does a release offer `on`.
 
-## 17. Owner decisions
+## 19. Owner decisions
 
-Everything else above is decided. Three remain, each with a recommendation.
+Everything above is decided, apart from one question where the owner's decision 1 could reasonably be read either way.
 
-- **D1. Who hears anything at all.** (a) Every approved group and friend DM (`[active_context] audience = "all"`, with `exclude` for the odd chat); (b) groups only; (c) friend DMs only. **Recommend (a).** "Is he around?" comes up in both, and the learned levels already treat groups and friends separately.
-- **D2. Learning from how you talk in groups.** (a) On: twice sharing a kind of detail in one group lets that group hear it (non-sensitive only, never names, always noted with Undo); (b) off: only your corrections, taps and dashboard edits teach Dom. **Recommend (a).** It is the part that makes Dom learn without being told, and its limits keep a misread to one chat and one kind.
-- **D3. Cover stories.** (a) Off until you allow them, by saying so ("just tell them I'm tired") or in the learned table, and then only from the four harmless covers; (b) never, even if you ask. **Recommend (a).** This is your own example, and the closed set keeps it a white lie rather than a fabrication.
+- **D1. Do "keep the groups chill" instructions apply in chats you haven't turned on?** These are no stickers, keep quiet, and low-key. They change only how Dom behaves, and tell no one anything about you.
+  - **(a) No (recommended).** Only turned-on chats get any active context, which matches your decision 1 exactly. When you name a chat that isn't on, the note says so, with a Turn on button.
+  - **(b) Yes.** Sticker and quiet rules would apply in every approved chat you target, even ones that never hear your activity.
