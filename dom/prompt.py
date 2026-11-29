@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 import re
 from xml.sax.saxutils import escape, quoteattr
 
@@ -19,6 +19,8 @@ from dom.traits import Preset, normalise
 
 MEMORY_REFRESH_INTERVAL = timedelta(hours=1)
 NOTES_REFRESH_INTERVAL = timedelta(hours=1)
+# Longest changed-lines block a turn note carries; past it the chat's notes are loaded into the prompt instead.
+CHANGED_LINES_LIMIT = 1500
 
 MACHINERY_RULE = (
     "Never speak of your own machinery in replies: no online minutes left, restarts, versions, timings or tool names. "
@@ -135,17 +137,6 @@ def _read_chat_notes(
     return notes
 
 
-def read_fresh_notes(
-    home: Home, scope: Scope, chat_id: int, participant_ids: list[int], *, allow_private: bool = False,
-) -> str:
-    """Scope-filtered fresh notes from disk (never exposing private/ outside the owner DM)."""
-    public = home.scoped(allow_private=False)
-    blocks = [_file(public, "memory/MEMORY.md")]
-    files = _read_chat_notes(public, scope, chat_id, participant_ids, allow_private=allow_private)
-    blocks.extend(_format_file(rel, content) for rel, content in files.items())
-    return "\n\n".join(blocks)
-
-
 @dataclass(frozen=True)
 class _MemorySnap:
     content: str
@@ -161,15 +152,56 @@ class _NotesSnap:
 
 
 @dataclass(frozen=True)
+class NoteChange:
+    """What a held note file gained or lost on disk since the prompt loaded it, line by line."""
+    added: tuple[str, ...]
+    removed: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class PromptSnapshot:
     memory_text: str
     notes_blocks: list[str]
-    stale_since: datetime | None
+    changed: dict[str, NoteChange]  # held file -> what changed on disk since; empty when nothing did
+    stale_since: datetime | None  # when the oldest changed file was loaded
+
+    def changed_block(self, tz: tzinfo) -> str:
+        """The turn note's block of changed lines, or "" when none changed."""
+        if not self.changed or self.stale_since is None:
+            return ""
+        since = self.stale_since.astimezone(tz)
+        return (
+            f'<notes_changed since="{since:%H:%M}">\n'
+            "Saved after the notes above were loaded: new lines are not in them, and lines no longer true still are.\n"
+            f"{_changes_text(self.changed)}\n</notes_changed>"
+        )
+
+
+def _lines(text: str) -> list[str]:
+    return [line.rstrip() for line in text.split("\n") if line.strip()]
+
+
+def _diff(held: str, live: str) -> NoteChange | None:
+    """The lines `live` has that `held` lacks and the other way round (a set difference: notes are line-based)."""
+    held_lines, live_lines = _lines(held), _lines(live)
+    held_set, live_set = set(held_lines), set(live_lines)
+    added = tuple(line for line in live_lines if line not in held_set)
+    removed = tuple(line for line in held_lines if line not in live_set)
+    return NoteChange(added, removed) if added or removed else None
+
+
+def _changes_text(changed: dict[str, NoteChange]) -> str:
+    out: list[str] = []
+    for rel, change in changed.items():
+        out.append(rel)
+        out.extend(f"new: {escape(line)}" for line in change.added)
+        out.extend(f"no longer true: {escape(line)}" for line in change.removed)
+    return "\n".join(out)
 
 
 class PromptCache:
     """Hold MEMORY.md and per-chat notes steady between trims / hourly refreshes so vLLM's
-    prefix cache stays warm, while tracking when fresher notes exist on disk."""
+    prefix cache stays warm, and report which held lines changed on disk since, for the turn note."""
 
     def __init__(
         self,
@@ -196,14 +228,16 @@ class PromptCache:
             snap.captured_at if snap is not None else None,
         )
 
-    def memory_text(self, home: Home, now: datetime) -> tuple[str, datetime | None]:
-        """Cached MEMORY.md text plus the snapshot timestamp if disk has newer content, else None."""
+    def _memory_view(self, home: Home, now: datetime) -> tuple[_MemorySnap, str]:
+        """The held MEMORY.md snapshot (refreshed when it is due) and what the disk holds now."""
         live = _read_note(home.scoped(allow_private=False), "memory/MEMORY.md")
-        snap = self._memory
-        if snap is None or now - snap.captured_at >= self.memory_interval:
+        if self._memory is None or now - self._memory.captured_at >= self.memory_interval:
             self._memory = _MemorySnap(live, now)
-            return live, None
-        return snap.content, (snap.captured_at if live != snap.content else None)
+        return self._memory, live
+
+    def memory_text(self, home: Home, now: datetime) -> str:
+        """The cached MEMORY.md text."""
+        return self._memory_view(home, now)[0].content
 
     def snapshot(
         self,
@@ -215,29 +249,48 @@ class PromptCache:
         *,
         trim_seq: int = 0,
     ) -> PromptSnapshot:
-        mem_text, mem_stale = self.memory_text(home, now)
+        memory, live_memory = self._memory_view(home, now)
         allow_private = scope == "owner_dm"
         live_notes = _read_chat_notes(home, scope, chat_id, participant_ids, allow_private=allow_private)
         key = (chat_id, scope)
-        snap = self._notes.get(key)
-        if snap is None or snap.trim_seq != trim_seq or now - snap.captured_at >= self.notes_interval:
-            rendered = tuple(_format_file(rel, text) for rel, text in live_notes.items())
-            self._notes[key] = _NotesSnap(rendered, live_notes, now, trim_seq)
-            notes_stale = None
-        else:
-            rendered = snap.rendered
+        held = self._notes.get(key)
+        if held is not None and (held.trim_seq != trim_seq or now - held.captured_at >= self.notes_interval):
+            held = None  # a trim or the hourly refresh loads the notes into the prompt afresh
+        changed: dict[str, NoteChange] = {}
+        loaded_at: list[datetime] = []
+        if change := _diff(memory.content, live_memory):
+            changed["memory/MEMORY.md"] = change
+            loaded_at.append(memory.captured_at)
+        if held is not None:
             public = home.scoped(allow_private=False)
             private = home.scoped(allow_private=True) if allow_private else public
-            changed = any(
-                (live_notes[rel] if rel in live_notes else _read_note(
+            file_changes: dict[str, NoteChange] = {}
+            for rel, text in held.files.items():
+                # a held file the live read leaves out (a person no longer in the chat, an emptied note) is read
+                # directly: only its own lines count as removed
+                live = live_notes[rel] if rel in live_notes else _read_note(
                     private if rel.startswith("private/") else public, rel, chat_id, everything=scope == "owner_dm",
-                )) != text
-                for rel, text in snap.files.items()
-            )
-            added = any(text for rel, text in live_notes.items() if rel not in snap.files)
-            notes_stale = snap.captured_at if (changed or added) else None
-        stale_times = [t for t in (mem_stale, notes_stale) if t is not None]
-        return PromptSnapshot(mem_text, list(rendered), min(stale_times) if stale_times else None)
+                )
+                if change := _diff(text, live):
+                    file_changes[rel] = change
+            file_changes.update({
+                rel: NoteChange(tuple(_lines(text)), ()) for rel, text in live_notes.items()
+                if rel not in held.files and _lines(text)
+            })
+            if file_changes:
+                changed.update(file_changes)
+                loaded_at.append(held.captured_at)
+        if len(_changes_text(changed)) > CHANGED_LINES_LIMIT:
+            # too much to say in a turn note: load the new notes into the prompt now, as a trim would
+            if "memory/MEMORY.md" in changed:
+                self._memory = memory = _MemorySnap(live_memory, now)
+            held, changed, loaded_at = None, {}, []
+        if held is None:
+            rendered = tuple(_format_file(rel, text) for rel, text in live_notes.items())
+            self._notes[key] = _NotesSnap(rendered, live_notes, now, trim_seq)
+        else:
+            rendered = held.rendered
+        return PromptSnapshot(memory.content, list(rendered), changed, min(loaded_at) if loaded_at else None)
 
 
 def prefix_blocks(

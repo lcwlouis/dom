@@ -10,7 +10,7 @@ from dom import global_search, journal_archive, notes
 from dom.home import Home, PrivateAccessError
 from dom.memory_pass import MemoryPass
 from dom.models import StoredMessage
-from dom.prompt import PromptCache, build_messages, read_fresh_notes
+from dom.prompt import PromptCache, build_messages
 from dom.store.store import recency_weight
 from test_memory_pass import add, approve, files, ops, put as say, request_text
 from test_traits import put
@@ -213,8 +213,7 @@ def seed_people(root):
 def every_prompt_text(home, scope, chat_id, people):
     messages = build_messages(home, scope, chat_id, people, "<chat_window/>", "note")
     snap = PromptCache().snapshot(home, scope, chat_id, people, datetime(2026, 3, 1, tzinfo=timezone.utc))
-    fresh = read_fresh_notes(home, scope, chat_id, people)
-    return json.dumps(messages) + "\n".join(snap.notes_blocks) + snap.memory_text + fresh
+    return json.dumps(messages) + "\n".join(snap.notes_blocks) + snap.memory_text
 
 
 def test_leak_eval_a_fact_tagged_to_group_a_never_reaches_group_bs_prompt(tmp_path):
