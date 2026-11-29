@@ -3572,7 +3572,8 @@ class Store:
 
     async def add_doctor_finding(self, finding: dict[str, Any]) -> int | None:
         """Record a finding; None when its key is already there (another run recorded it first)."""
-        columns = ("key", "kind", "file", "line", "other_file", "other_line", "reason", "status", "proposal_id", "created_at")
+        columns = ("key", "kind", "file", "line", "other_file", "other_line", "reason", "status", "proposal_id", "created_at",
+                   "settled_at")
 
         def insert() -> int | None:
             with self._tx() as conn:
@@ -3628,6 +3629,17 @@ class Store:
         return await self._run(lambda: self._conn.execute(
             "SELECT COUNT(*) FROM doctor_findings WHERE proposal_id IS NOT NULL AND created_at >= ?", (since,),
         ).fetchone()[0])
+
+    async def settle_doctor_findings(self, at: str) -> None:
+        """Filed fixes whose proposal the owner decided (or that is gone) take its status and decision time, so their
+        text is forgotten on schedule."""
+        await self._run(self._conn.execute, """
+            UPDATE doctor_findings SET
+                status = COALESCE((SELECT p.status FROM proposals p WHERE p.id = doctor_findings.proposal_id), 'gone'),
+                settled_at = COALESCE((SELECT p.decided_at FROM proposals p WHERE p.id = doctor_findings.proposal_id), ?)
+            WHERE status = 'proposed' AND proposal_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM proposals p WHERE p.id = doctor_findings.proposal_id AND p.status = 'pending')
+        """, (at,))
 
     async def forget_doctor_text(self, before: str) -> None:
         """Blank the note text of findings settled before this time: the key alone keeps a fix from coming back."""

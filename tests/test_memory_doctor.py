@@ -7,13 +7,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from dom import memory_doctor
+from dom import memory_doctor, memory_edit
 from dom.jev import JevUnavailable
 from dom.memory_doctor import SOURCE, STATE_KEY, MemoryDoctor, parse_lines
-from dom.memory_edit import resolve_note_path
+from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL, NoteUnreadable, resolve_note_path
 from dom.models import StoredMessage
 from dom.telegram.handlers import handle_callback
 from dom.usage import ModelCallSkipped
+from test_memory_edit import _ctx
 from test_owner_controls import callback
 from test_traits import put
 from tghelpers import OWNER, tg
@@ -31,8 +32,10 @@ class DoctorJev:
         self.lines, self.pairs, self.expired = dict(lines or {}), dict(pairs or {}), set(expired)
         self.forbid, self.error = set(forbid), error
         self.calls: list[list[str]] = []
+        self.states: list[str] = []
 
     async def decide(self, state, questions):
+        self.states.append(state)
         items = {key: _TEXT.findall(body) for _, key, body in _ITEM.findall(state)}
         assert set(items) == set(questions)
         self.calls.append([text for texts in items.values() for text in texts])
@@ -553,3 +556,204 @@ async def test_a_run_cut_short_by_its_decision_cap_goes_on_later(make_app, monke
     await app.memory_doctor.tick()
     assert len(jev.calls) == 2 and len(jev.calls[1]) == 5
     assert json.loads(await app.store.kv_get(STATE_KEY))["status"] == "done"
+
+
+# ---- review fixes ----------------------------------------------------------------------------------------------
+
+
+async def test_the_doctors_waiting_fixes_leave_dom_room_for_his_own_edits(make_app):
+    app = doctor_app(make_app)
+    for n in range(memory_doctor.MAX_FILED_PER_DAY):
+        put(app.home, f"memory/projects/p{n}.md", f"- - Line number {n}\n")
+    await app.memory_doctor.run()
+    assert len(await doctor_rows(app)) == memory_doctor.MAX_FILED_PER_DAY > memory_edit.PENDING_LIMIT
+    # The owner answers a question in words: Dom's own edit is not held back by the doctor's fixes.
+    for n in range(memory_edit.PENDING_LIMIT):
+        raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
+            {"file": "private/USER.md", "op": "add", "text": f"Fact {n}", "reason": "The owner said so"}, _ctx(app))
+        assert json.loads(raw)["status"] == "waiting for the owner's approval"
+    # Dom's own limit still counts his own proposals.
+    raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
+        {"file": "private/USER.md", "op": "add", "text": "One more", "reason": "The owner said so"}, _ctx(app))
+    assert raw.startswith(f"error: {memory_edit.PENDING_LIMIT} memory edit proposals already wait")
+
+
+def test_a_handle_note_is_read_wherever_that_person_is():
+    def line(rel, raw):
+        return parse_lines(rel, raw)[0]
+
+    user = line("private/USER.md", "- Likes tea")
+    handle = line("memory/people/handle_sam_k.md", "- Likes tea")
+    assert memory_doctor.reach(handle) == {"person:handle_sam_k"}
+    assert not memory_doctor.covers(user, handle) and not memory_doctor.covers(handle, user)
+    # A note the doctor does not know is never covered by a narrower line.
+    odd = line("memory/odd.md", "- Likes tea")
+    assert not memory_doctor.covers(user, odd)
+
+
+async def test_a_handle_notes_copy_of_a_user_md_line_stays(make_app):
+    app = doctor_app(make_app, DoctorJev())
+    put(app.home, "private/USER.md", "- Likes green tea\n")
+    put(app.home, "memory/people/handle_sam_k.md", "- Likes green tea\n")
+    await app.memory_doctor.run()
+    assert await doctor_rows(app) == []
+
+
+async def test_a_run_without_jev_leaves_the_notes_for_jev_to_check_later(make_app):
+    app = doctor_app(make_app)  # no Jev yet
+    put(app.home, "private/USER.md", "## About Dom\n- can read photos\n")
+    await app.memory_doctor.run()
+    state = json.loads(await app.store.kv_get(STATE_KEY))
+    assert state["status"] == "no-jev" and state["notes"] == {}
+    app.dispatch.jev = DoctorJev(lines={"can read photos": "capability"})  # a config reload adds Jev
+    await app.memory_doctor.run()
+    (row,) = await doctor_rows(app)
+    assert body(row)["new"] == "## About Dom\n"
+
+
+async def test_a_tap_after_the_kept_line_changed_changes_nothing_and_closes_the_question(make_app):
+    app = await asked_app(make_app)
+    (card,) = question_cards(app)
+    finding = int(card[3]["reply_markup"].inline_keyboard[0][0].callback_data.rsplit(":", 1)[1])
+    changed = f"- Birthday is 14 Jul\n- Likes tea\n- {BIRTHDAY_B}\n"
+    put(app.home, "private/USER.md", changed)
+    outcome = await app.memory_doctor.answer(finding, "first", app.bot._next_id)
+    assert outcome == "That line changed since I asked; nothing was changed."
+    assert private(app).read("private/USER.md") == changed
+    assert await app.proposals.pending() == [] and await app.proposals.settled() == []
+    row = await app.store.doctor_finding(finding)
+    assert row["status"] == "gone" and row["settled_at"]
+    assert await app.memory_doctor.answer(finding, "second", app.bot._next_id) == "already handled"
+
+
+def test_in_an_export_month_is_not_a_start_date():
+    lines = parse_lines("private/USER.md", "- Trip to Japan in Sep 2026\n- As of Sep 2026 lives by the sea\n"
+                                           "- Took on the choir since Sep 2026\n- Taken on Sep 2026 at the clinic\n")
+    fixes = memory_doctor.stamp_fixes(lines, {(9, 2026)})
+    assert sorted(fix.new for fix in fixes) == ["- Taken on at the clinic", "- Took on the choir"]
+
+
+async def test_a_decided_fix_is_settled_and_its_text_forgotten_after_30_days(make_app):
+    app = doctor_app(make_app)
+    put(app.home, "private/NOTES.md", "- - Walks the dog\n")
+    await app.memory_doctor.run()
+    (row,) = await doctor_rows(app)
+    await app.proposals.decide(row["id"], False)
+    await app.memory_doctor.run()
+    (finding,) = await app.store.doctor_findings(("rejected",))
+    assert finding["settled_at"] and finding["line"] == "- - Walks the dog"
+    app.dispatch.now.at = NOW + memory_doctor.TEXT_KEPT + timedelta(days=1)
+    await app.memory_doctor.run()
+    (finding,) = await app.store.doctor_findings(("rejected",))
+    assert finding["line"] == "" and finding["reason"] == ""
+
+
+async def test_the_out_of_date_question_shows_each_lines_age(make_app):
+    line = "Moving desks next week"
+    jev = DoctorJev()
+    app = doctor_app(make_app, jev)
+    put(app.home, "private/NOTES.md", f"- {line}\n")
+    await app.memory_doctor.run()
+    app.dispatch.now.at = NOW + timedelta(days=30)
+    await app.memory_doctor.run()
+    (state,) = [state for state in jev.states if "Today is" in state]
+    seen = json.loads(await app.store.kv_get(STATE_KEY))["seen"]
+    (since,) = seen.values()  # the day the line was first seen (the note's date on the first run)
+    assert f"<since>{since}</since>\n<text>{line}</text>" in state
+
+
+async def test_a_note_that_cannot_be_read_now_is_asked_about_later_not_dropped(make_app, monkeypatch):
+    jev = DoctorJev(pairs={frozenset({BIRTHDAY_A, BIRTHDAY_B}): "contradict"})
+    app = doctor_app(make_app, jev)
+    put(app.home, "private/USER.md", f"- {BIRTHDAY_A}\n- {BIRTHDAY_B}\n")
+    await app.memory_doctor.run()
+    await online_and_quiet(app)
+    real = memory_doctor.read_regular_note
+
+    def unreadable(home, rel):
+        raise OSError("disk busy")
+
+    monkeypatch.setattr(memory_doctor, "read_regular_note", unreadable)
+    assert await app.memory_doctor.ask_due() is False
+    (row,) = await app.store.doctor_findings(("question",))
+    assert row["settled_at"] is None
+    monkeypatch.setattr(memory_doctor, "read_regular_note", real)
+    assert await app.memory_doctor.ask_due() is True
+
+
+async def test_a_tap_when_the_note_cannot_be_read_leaves_the_question_open(make_app, monkeypatch):
+    app = await asked_app(make_app)
+    (card,) = question_cards(app)
+    finding = int(card[3]["reply_markup"].inline_keyboard[0][0].callback_data.rsplit(":", 1)[1])
+    real = memory_doctor.read_regular_note
+
+    def unreadable(home, rel):
+        raise OSError("disk busy")
+
+    monkeypatch.setattr(memory_doctor, "read_regular_note", unreadable)
+    assert await app.memory_doctor.answer(finding, "first", app.bot._next_id) == "That note can't be read now; try again."
+    assert (await app.store.doctor_finding(finding))["status"] == "asked"
+    monkeypatch.setattr(memory_doctor, "read_regular_note", real)
+    assert await app.memory_doctor.answer(finding, "first", app.bot._next_id) == "Removed it from USER.md."
+
+
+@pytest.mark.parametrize("error", [OSError("disk busy"), NoteUnreadable("Cannot check private/NOTES.md")])
+async def test_a_fix_that_could_not_be_filed_now_is_filed_next_run(make_app, monkeypatch, error):
+    app = doctor_app(make_app)
+    put(app.home, "memory/projects/garden.md", "- - Waters the herbs\n")
+    real = app.proposals.create
+
+    async def failing(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(app.proposals, "create", failing)
+    await app.memory_doctor.run()
+    assert await app.store.doctor_findings(("refused",)) == []
+    monkeypatch.setattr(app.proposals, "create", real)
+    await app.memory_doctor.run()
+    assert len(await doctor_rows(app)) == 1
+
+
+async def test_a_fix_the_proposal_rules_refuse_is_settled_as_refused(make_app, monkeypatch):
+    app = doctor_app(make_app)
+    put(app.home, "memory/projects/garden.md", "- - Waters the herbs\n")
+
+    async def refusing(*args, **kwargs):
+        raise ValueError("over limit")
+
+    monkeypatch.setattr(app.proposals, "create", refusing)
+    await app.memory_doctor.run()
+    (row,) = await app.store.doctor_findings(("refused",))
+    assert row["settled_at"]
+
+
+async def test_fixes_past_the_days_cap_are_filed_the_next_day(make_app):
+    app = doctor_app(make_app)
+    for n in range(memory_doctor.MAX_FILED_PER_DAY + 3):
+        put(app.home, f"memory/projects/p{n}.md", f"- - Line number {n}\n")
+    await app.memory_doctor.run()
+    for row in await doctor_rows(app):
+        await app.proposals.decide(row["id"], True)
+    app.dispatch.now.at = NOW + timedelta(days=1)
+    await app.memory_doctor.run()
+    assert len(await doctor_rows(app)) == 3
+
+
+async def test_dom_cannot_share_a_place_project_or_goal_line_with_other_chats(make_app):
+    app = doctor_app(make_app)
+    put(app.home, "memory/places/the-cafe.md", "- Blue chairs by the water\n- Opens at 9 {any}\n")
+    refused = [
+        {"op": "add", "text": "Quiet on Mondays {any}"},
+        {"op": "add", "text": "Quiet on Mondays {chat -100}"},
+        {"op": "replace", "old": "- Blue chairs by the water", "text": "- Blue chairs by the water {any}"},
+        {"op": "replace", "old": "- Blue chairs by the water", "text": "- Blue chairs by the water {chat -100}"},
+    ]
+    for args in refused:
+        raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
+            {"file": "memory/places/the-cafe.md", "reason": "Share it", **args}, _ctx(app))
+        assert raw.startswith("error:") and "yours alone" in raw, args
+    # Editing a line already shared keeps its tag, and an untagged line is fine.
+    for args in ({"op": "replace", "old": "Opens at 9", "text": "Opens at 10"}, {"op": "add", "text": "Quiet on Mondays"}):
+        raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
+            {"file": "memory/places/the-cafe.md", "reason": "Update", **args}, _ctx(app))
+        assert json.loads(raw)["status"] == "waiting for the owner's approval", args

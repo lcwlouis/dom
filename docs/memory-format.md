@@ -377,9 +377,9 @@ What it looks for:
 | Two lines that disagree | Lines about one subject (the note's person, place or project, a linked entity, or two rare words in common) with a conflict the word check sees (another date, month, name or number, an open status against a done one, a negation), confirmed by Jev | A question to you in your DM (below) |
 | Lines about what Dom can do | A line under a heading about Dom, or naming Dom or an assistant with words like can, sees, connected, access, is read by Jev with its heading. Your own rules about Dom ("never call me X") stay | Remove the line: Dom's capability sheet says what he can do |
 | A previous assistant's residue | To-do wording ("unanswered", "reminder delivered", "item completed", "offered to"), ids from another system (`goal_2a79f`), an assistant's name as the one acting, judged by Jev | Remove the line |
-| Duplicates | The same text twice, or two lines sharing at least two rare words that Jev says repeat each other | Remove the copy, only when the line kept is read everywhere the copy is (a `MEMORY.md` line is read in every chat, a private note only in your DM), and never a core memory |
-| Out-of-date lines | A past date in a line about a plan, "next week" or "tomorrow" in a line at least 21 days old, "pending" or "preparing v2" in one at least 30 days old, confirmed by Jev with today's date. Lines with `(until …)` are left to the code that moves them out | Remove the line |
-| Export dates | When at least five approved facts from one import, and half of them, end with the same `(Sep 2026)`, that is the day the other assistant exported them; a line that uses it as a start date ("since Sep 2026", "started Sep 2026") | The same line without that date |
+| Duplicates | The same text twice, or two lines sharing at least two rare words that Jev says repeat each other | Remove the copy, only when the line kept is read everywhere the copy is (a `MEMORY.md` line is read in every chat, a private note only in your DM, a person's note, by id or by handle, wherever that person is), and never a core memory |
+| Out-of-date lines | A past date in a line about a plan, "next week" or "tomorrow" in a line at least 21 days old, "pending" or "preparing v2" in one at least 30 days old, confirmed by Jev with today's date and the day each line was first seen. Lines with `(until …)` are left to the code that moves them out | Remove the line |
+| Export dates | When at least five approved facts from one import, and half of them, end with the same `(Sep 2026)`, that is the day the other assistant exported them; a line that uses it as a start date ("since Sep 2026", "from Sep 2026", "started Sep 2026", "taken on Sep 2026"). Any other use stays: "trip to Japan in Sep 2026" may be a real date | The same line without that date |
 | Double bullets | `- - text` | `- text` |
 | Notes almost full | A capped note past 90% of its limit | One notice to you, and the Memory health line; it warns again only after the note drops below 85% |
 
@@ -394,8 +394,9 @@ approval; **Both are true** leaves the notes alone and that pair is never asked 
 the question is in the DM's history, so Dom reads your answer in his next turn and proposes the edit with the usual
 approval card. He asks at most 3 questions a day, one at a time, at least 3 hours apart, when he is online in your DM
 and it has been quiet for 15 minutes. A question unanswered for 2 days stops waiting so the next can come (its
-buttons still work). A pair is asked only when the DM may show both lines: never a line tagged to a group or another
-chat.
+buttons still work). A tap checks that both lines are still as they were asked; if either changed, Dom says so,
+changes nothing and closes the question. A pair is asked only when the DM may show both lines: never a line tagged to a
+group or another chat.
 
 **Cost and pace.** A run starts at most every 6 hours. Lines go to Jev (the decisions model triage uses) 20 to a
 decision, at most 10 decisions a run, each recorded as memory usage and under the spend rules; a decision the spend
@@ -404,9 +405,14 @@ there). Jev's answers are kept in `doctor_verdicts` by the text it judged, so a 
 checks look again only at notes that changed since their last full check (a pair needs one of its lines in one), and
 the out-of-date check reads every note but asks Jev about a line again only in a new month. At most 12 fixes are
 filed a day, and none while 20 of its fixes wait for you. Without Jev only the checks that need no model run (double
-bullets, export dates, exact duplicates, full notes). Each problem is recorded once in `doctor_findings` by its kind
-and its exact line, so a fix you rejected is never proposed again; a finding's note text is blanked 30 days after it is
-settled. **Run now** on the Memory page's health line starts a run at once.
+bullets, export dates, exact duplicates, full notes), and no note counts as checked, so once Jev is there (a config
+reload can add it) every note gets the full check. A fix that couldn't be filed in a run (the day's cap was reached, or
+a note couldn't be read just then) leaves its note to be looked at again, and a question whose note couldn't be read
+waits for a later moment: only a line that is really gone, or a fix the proposal rules refuse, is closed. Each problem
+is recorded once in `doctor_findings` by its kind and its exact line, so a fix you rejected is never proposed again; a
+finding is settled when you decide its fix (or answer its question), and its note text is blanked 30 days later.
+Its fixes waiting for you don't count toward the 10 memory edits Dom may have waiting from his own chat turns, so an
+answer in words still gets its card. **Run now** on the Memory page's health line starts a run at once.
 
 ## Former files
 

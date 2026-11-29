@@ -44,7 +44,7 @@ chat history like any other DM message.
 Memory self-edit (`memory_self_edit = false` by default) is an optional,
 owner-DM-only path alongside the background memory pass. When enabled, Dom can
 propose edits to notes (`USER.md`, `NOTES.md`, the private and public journals,
-`MEMORY.md`, people notes and chat notes) as a unified diff with a one-line
+`MEMORY.md`, people notes, chat notes, and place, project and goal notes) as a unified diff with a one-line
 reason on an approval card. Nothing is written until the owner approves, and
 approval rebases the proposal's change onto the file as it is by then (a line-by-line
 three-way merge that compares what the edits say, so several edits to one note can be approved in turn) and refuses
@@ -54,7 +54,8 @@ not empty). The tool is never
 offered outside the owner DM, screens public note edits locally so credentials
 and `private/` notes cannot be moved into `memory/`, respects each file's size
 bounds, and cannot touch `SOUL.md`, `HABITS.md`, `config.toml`, skills or
-plugins.
+plugins. A place, project or goal note's untagged lines are the owner's alone, so an edit there can't add a `{any}` or
+`{chat <id>}` tag that would share a line with other chats (editing a line already shared keeps its tag).
 
 ## Memory across chats
 
@@ -105,7 +106,8 @@ v0.8.4 code backs them up with source tags (see `docs/memory-format.md`):
   line's own note, for the owner to approve: it never moves a line into another note, and removes a duplicate only when
   the line it keeps is read everywhere the copy is. Its questions about two disagreeing lines go only to the owner's
   DM, and only for lines the owner's DM may show: never a line tagged to another chat, nor a group's or friend's chat
-  notes. Jev sees the lines it judges, as it does for triage.
+  notes. Jev sees the lines it judges, as it does for triage. A person's note, by id or by handle, counts as read
+wherever that person is, so a copy there is never removed in favour of a private line.
 
 ## Media Dom sees and sends
 

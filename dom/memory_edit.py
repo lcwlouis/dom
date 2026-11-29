@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from difflib import SequenceMatcher, unified_diff
 
 from dom import notes
@@ -20,7 +21,8 @@ from dom.tools import Tool, TurnCtx
 
 REASON_LIMIT = 200
 MAX_JOURNAL_CHARS = 65536
-PENDING_LIMIT = 10
+PENDING_LIMIT = 10  # Dom's own waiting edits; the memory doctor's fixes have their own cap (dom/memory_doctor.py)
+DOCTOR_SOURCE = "memory-doctor"  # the memory doctor's proposals
 
 _OPS = ("add", "replace", "remove", "set")
 _SHORT_NAMES = {
@@ -42,6 +44,10 @@ _ENTITY_NOTE = re.compile(r"\A(?:memory/)?(places|projects|goals)/([a-z0-9][a-z0
 _DATE_HEADING = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z")
 _CLAUSE_SPLIT = re.compile(r"(?:[.;!?]+|:)\s+")
 _SENTENCE_SPLIT = re.compile(r"[.;!?]+\s+")
+
+
+class NoteUnreadable(ValueError):
+    """A note an edit depends on could not be read just now: the same edit may pass later."""
 
 
 def resolve_note_path(file: object) -> str:
@@ -191,7 +197,7 @@ def check_no_private_to_public(config: Config, home: Home, rel: str, old: str, n
         try:
             content = read_regular_note(private, private_rel)
         except (OSError, ValueError):
-            raise ValueError(f"Cannot check {private_rel}, so no public note can be edited.") from None
+            raise NoteUnreadable(f"Cannot check {private_rel}, so no public note can be edited.") from None
         is_journal = private_rel.endswith("JOURNAL.md") or private_rel.startswith("private/journal/")
         for raw_line in content.splitlines():
             clean = notes.strip_tags(raw_line).strip(" \t#-*")
@@ -223,6 +229,23 @@ def check_no_private_to_public(config: Config, home: Home, rel: str, old: str, n
                     raise ValueError("Cannot move private notes into a public note.")
 
 
+def check_owner_only(rel: str, old: str, new: str) -> None:
+    """Refuse an edit that shares a place, project or goal note's line with other chats. An untagged line there is
+    the owner's alone; a `{any}` or `{chat <id>}` tag is the owner's own call on the dashboard, never an edit's. A
+    changed line may keep the tag of the line it replaces, so editing a line already shared stays possible."""
+    if not notes.ENTITY_NOTE.fullmatch(rel):
+        return
+    old_lines, new_lines = old.split("\n"), new.split("\n")
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old_lines, new_lines).get_opcodes():
+        if tag not in ("insert", "replace"):
+            continue
+        before = Counter(source for line in old_lines[i1:i2] if (source := notes.parse_line(line).source) is not None)
+        after = Counter(source for line in new_lines[j1:j2] if (source := notes.parse_line(line).source) is not None)
+        if after - before:
+            raise ValueError(f"{rel} is yours alone: an edit can't share its lines with other chats ({{any}} or a "
+                             "chat tag). Leave the line untagged.")
+
+
 MAX_DIFF_CHARS = 6000  # a full rewrite of a bounded note fits; a huge journal rewrite does not
 
 
@@ -248,6 +271,7 @@ def prepare_proposal(config: Config, home: Home, body: dict) -> tuple[str, dict]
     check_size_bounds(rel, current, new)
     if rel == "memory/MEMORY.md" and notes.chat_tagged(new):  # read in every chat: no approval card for a line it would refuse
         raise ValueError("MEMORY.md is read in every chat, so its lines can't be tagged to one chat.")
+    check_owner_only(rel, current, new)
     check_no_private_to_public(config, home, rel, current, new)
     diff = "\n".join(memory_diff(rel, current, new))
     if not diff:
@@ -369,7 +393,8 @@ async def _propose_memory_edit(args: dict, ctx: TurnCtx) -> str:
         return "error: memory edits can only be proposed in the owner's DM"
     if not app.config.memory_self_edit:
         return "error: memory self-edit is turned off"
-    pending = [row for row in await app.proposals.pending() if row["kind"] == "memory_edit"]
+    pending = [row for row in await app.proposals.pending()
+               if row["kind"] == "memory_edit" and row["source"] != DOCTOR_SOURCE]
     if len(pending) >= PENDING_LIMIT:
         return f"error: {len(pending)} memory edit proposals already wait for the owner; wait for them to decide"
     payload = {key: args[key] for key in ("file", "op", "text", "old", "reason") if key in args}
@@ -387,7 +412,8 @@ PROPOSE_MEMORY_EDIT_TOOL = Tool(
         "private/JOURNAL.md, memory/JOURNAL.md, memory/MEMORY.md, memory/people/<id>.md, memory/chats/<id>.md, or a "
         "place, project or goal note: memory/places/<slug>.md, memory/projects/<slug>.md, memory/goals/<slug>.md) "
         "with a one-line reason. Sends an approval card with a diff; nothing changes until the owner approves. "
-        "Never move private notes into public memory/ files. SOUL.md, HABITS.md, config, skills and plugins cannot "
+        "Never move private notes into public memory/ files. Place, project and goal notes are the owner's alone: "
+        "never add {any} or {chat <id>} tags there. SOUL.md, HABITS.md, config, skills and plugins cannot "
         "be edited here."
     ),
     schema={
