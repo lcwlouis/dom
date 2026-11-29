@@ -20,6 +20,8 @@ export type HomeData =
         turns: number;
         replies: number;
         spend: number;
+        /** Some of it is an estimate (a model Dom has no price for): show the ≈. */
+        spend_estimated: boolean;
         cap: number;
         hourly: number[];
         next_reminder: { when: string; text: string } | null;
@@ -397,6 +399,8 @@ export type MessageTurn = {
   cached_tokens: number | null;
   output_tokens: number | null;
   cost_usd: number | null;
+  /** Part of the cost is a guess: a model with no known price counts at the dearest known rate. */
+  cost_estimated: boolean;
   duration_ms: number;
   first_bubble_ms: number | null;
   lane: string | null;
@@ -692,12 +696,13 @@ export type PanelResult = {
   columns: string[];
   rows: string[][];
 };
-export type Breakdown = { name: string; calls: number; spend: number }[];
-export type UsageTokens = { calls: number; spend: number; input_tokens: number; output_tokens: number };
+export type Breakdown = { name: string; calls: number; spend: number; estimated: boolean }[];
+export type UsageTokens = { calls: number; spend: number; estimated: boolean; input_tokens: number; output_tokens: number };
 /** One kind's share of a day's bar, with what a tap on it shows. */
 export type UsagePart = UsageTokens & { kind: string; y: number; height: number; models: (UsageTokens & { model: string })[] };
 export type UsageData = {
   spent: number;
+  estimated: boolean;
   cap: number;
   ratio: number;
   tone: "arc" | "amber" | "signal";
@@ -707,7 +712,7 @@ export type UsageData = {
   today_models: Breakdown;
   month_kinds: Breakdown;
   month_models: Breakdown;
-  bars: { date: string; spent: number; fallbacks: number; parts: UsagePart[] }[];
+  bars: { date: string; spent: number; estimated: boolean; fallbacks: number; parts: UsagePart[] }[];
 };
 export type ModelCall = {
   kind: string;
@@ -814,7 +819,7 @@ export type RestartResult = { ok: boolean; message: string; boot: string };
 
 /** GET /api/spend and POST /api/spend/caps (dom/web/spend_settings.py). A null cap means none is set. */
 export type SpendArea = "chat" | "media" | "search" | "desktop" | "memory";
-export type Money = { spent: number; cap: number | null; left: number | null };
+export type Money = { spent: number; estimated: boolean; cap: number | null; left: number | null };
 export type SpendView = {
   revision: string;
   timezone: string;

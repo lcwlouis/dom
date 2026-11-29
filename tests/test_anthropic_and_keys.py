@@ -65,7 +65,8 @@ async def test_chat_client_speaks_native_anthropic_messages_and_tools():
     assert reply["role"] == "assistant"
     assert reply["content"] == "Checking that."
     assert reply["tool_calls"][0]["function"] == {"name": "search", "arguments": '{"q": "durian"}'}
-    assert token_counts({"input_tokens": 120, "output_tokens": 30, "cache_read_input_tokens": 80}) == (120, 30, 80)
+    # Anthropic's input_tokens leaves out what it read from the cache; the prompt count adds those back.
+    assert token_counts({"input_tokens": 120, "output_tokens": 30, "cache_read_input_tokens": 80}) == (200, 30, 80)
 
 
 async def test_model_lists_fetch_uses_anthropic_headers_and_parses_display_name():

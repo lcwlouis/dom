@@ -2,6 +2,7 @@
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import { onMount } from "svelte";
   import { getJSON, send, type SpendArea, type SpendView } from "$lib/api";
+  import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
@@ -143,13 +144,13 @@
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb} />
 <PageTabs {destination} {tab} />
 
-{#snippet meter(id: string, title: string, spent: number, cap: number | null, left: number | null, off: string, note: string)}
+{#snippet meter(id: string, title: string, spent: number, estimated: boolean, cap: number | null, left: number | null, off: string, note: string)}
   <Card.Root aria-labelledby={id}>
     <Card.Header>
       <Card.Title id={id} class="text-lg">{title}</Card.Title>
     </Card.Header>
     <Card.Content class="grid gap-2">
-      <p class="font-mono text-3xl font-semibold tracking-tight">{money(spent)}</p>
+      <p class="font-mono text-3xl font-semibold tracking-tight">{#if estimated}<EstimateMark />{/if}{money(spent)}</p>
       {#if cap}
         <Progress value={Math.min(spent, cap)} max={cap} aria-label={`${title}: ${money(spent)} of ${money(cap)}`} />
         <p class="text-sm text-muted-foreground">of {money(cap)} · <span class="font-mono">{money(left ?? 0)}</span> left</p>
@@ -173,9 +174,9 @@
   {@const data = view}
   {@const plot = chart(data)}
   <div class="grid gap-4 md:grid-cols-2">
-    {@render meter("spend-today", "Today", data.today.spent, data.today.cap, data.today.left, "No daily cap.", "")}
+    {@render meter("spend-today", "Today", data.today.spent, data.today.estimated, data.today.cap, data.today.left, "No daily cap.", "")}
     {@render meter(
-      "spend-month", "This month", data.month.spent, data.month.cap, data.month.left, "No monthly cap.",
+      "spend-month", "This month", data.month.spent, data.month.estimated, data.month.cap, data.month.left, "No monthly cap.",
       `Resets on ${resets(data.month_ends)}.${data.one_off_room !== null ? ` Event days may still draw ${money(data.one_off_room)}.` : ""}`,
     )}
   </div>
@@ -194,7 +195,7 @@
               <InfoGlyph label={`About ${area.label}`}>{area.help}</InfoGlyph>
             </span>
             <span class="text-right text-sm">
-              <span class="font-mono">{money(area.spent)}</span>
+              <span class="font-mono">{#if area.estimated}<EstimateMark />{/if}{money(area.spent)}</span>
               {#if area.cap}<span class="text-muted-foreground"> of {money(area.cap)}</span>{/if}
             </span>
             {#if area.cap}

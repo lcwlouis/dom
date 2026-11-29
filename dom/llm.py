@@ -191,6 +191,7 @@ class ChatClient:
         )
         url, headers, body = wire_request.url, wire_request.headers, wire_request.body
         openrouter, deepseek = self.adapter.name == "openrouter", self.adapter.name == "deepseek"
+        anthropic = self.adapter.name == "anthropic"
         kind = request_kind(self.kind)
 
         for delay in (None,) if once else (*RETRY_BACKOFF, None):
@@ -215,6 +216,7 @@ class ChatClient:
             if self.usage is not None:
                 await self.usage.record_response(
                     response, self.kind, self.endpoint.model, self.address, fallback=fallback, deepseek_started_at=started_at,
+                    anthropic=anthropic,
                 )
             if delay is None or not _retryable(response.status_code):
                 break
