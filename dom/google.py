@@ -110,6 +110,7 @@ BACKOFF_CAP = 8.0
 CALLS_PER_MINUTE = 60
 TIMEOUT = 15.0
 GRANT_LOG_SECONDS = 3600.0
+GRANT_LOG_PATHS = 64
 RECONNECT_LEAD = "Google needs you to reconnect"
 _ERROR_CODE = re.compile(r"[a-z_]{1,40}")
 
@@ -194,7 +195,7 @@ class GoogleIntegration:
         self.wall = time.time
         self._calendar_locks: dict[str, asyncio.Lock] = {}
         self._making: set[str] = set()  # names of calendars being made right now
-        self.name_checked: dict[str, float] = {}  # calendar id -> `clock()` of the last time its name was read from Google
+        self.calendar_names: dict[str, tuple[float, str]] = {}  # calendar id -> (`clock()`, the name to show) of the last read of its name from Google; display only
         self._grant_refused: dict[str, float] = {}  # path -> `clock()` of the last log line for a 401 that survived a refresh
         self.folder_flight: asyncio.Task[str] | None = None  # the one task finding or making Dom's Drive folder (shared by callers)
         self.contacts_warm = False  # the People API wants one empty search before the first real one
@@ -769,13 +770,16 @@ class GoogleIntegration:
         raise GoogleError("Google is not answering.")
 
     def _grant_refusal(self, url: str) -> NoReturn:
-        """A 401 that a fresh token did not cure means the grant does not allow this call (calendarList under
-        calendar.events, say). Say so, and log it once per path per hour: a dashboard that asks again must not fill the log."""
+        """A 401 that a fresh token did not cure: Google's cause is not known (a missing scope is usually a 403), so say what
+        happened and nothing more. Logged once per path per hour, and at most GRANT_LOG_PATHS paths are remembered, so a
+        path with an id in it cannot grow the table without end."""
         path, now = urlsplit(url).path, self.clock()
         if now - self._grant_refused.get(path, -GRANT_LOG_SECONDS) >= GRANT_LOG_SECONDS:
+            if len(self._grant_refused) >= GRANT_LOG_PATHS:
+                self._grant_refused.pop(next(iter(self._grant_refused)))
             self._grant_refused[path] = now
-            log.info("Google %s answered 401 with a fresh token: the grant does not allow it", path)
-        raise GoogleError("Google refused: the connected grant does not allow this. Reconnect Google, or leave it be if Dom does not need it.")
+            log.info("Google %s answered 401 even with a fresh token", path)
+        raise GoogleError("Google refused the request even with a fresh token.")
 
     async def _bounded(
         self, method: str, url: str, params: dict | None, body: Any, data: dict | None, headers: dict[str, str], max_bytes: int,

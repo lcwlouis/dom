@@ -39,7 +39,6 @@ class StudioClient:
         self._away_at = 0.0  # `clock()` when it went away
         self._away_wait = AWAY_START  # how long the next away stretch lasts
         self._early_at = -EARLY_PROBE_GAP  # `clock()` of the last early probe
-        self.lost_told: datetime | None = None  # the `away_since` the owner was told about, until the studio is back
         self._busy_until = 0.0
 
     @property
@@ -136,9 +135,9 @@ class StudioClient:
     async def probe_early(self) -> None:
         """A media request meets an away studio: look once now instead of waiting out the backoff, at most once every
         EARLY_PROBE_GAP seconds. A probe that fails leaves the schedule as it was."""
-        if self._away_since is None or self._clock() - self._early_at < EARLY_PROBE_GAP:
+        if self._away_since is None or self._probing or self._clock() - self._early_at < EARLY_PROBE_GAP:
             return
-        self._early_at = self._clock()
+        self._early_at = self._clock()  # only a probe that runs uses up the slot
         await self._probe(early=True)
 
     async def _probe(self, early: bool = False) -> None:

@@ -793,6 +793,24 @@ async def test_a_media_request_probes_an_away_studio_early_at_most_every_two_min
         assert len(calls) == 2 and client.ready and client.away_since is None
 
 
+async def test_an_early_probe_that_is_skipped_for_one_in_flight_keeps_its_slot():
+    clock = [0.0]
+    respond, calls = _studio_that(lambda: False)
+    config = StudioConfig(enabled=True, base_url="https://studio.example.test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = StudioClient(config, TOKEN, http, lambda: clock[0])
+        for _ in range(2):
+            await client.refresh()
+            clock[0] += HEALTH_TTL
+        calls.clear()
+        client._probing = True  # a scheduled probe is already running
+        await client.probe_early()
+        assert not calls
+        client._probing = False
+        await client.probe_early()
+        assert len(calls) == 1  # the skipped one did not use up the two minutes
+
+
 async def test_the_owner_hears_once_that_the_studio_is_lost_and_once_that_it_is_back(make_app):
     app = make_app()
     up, clock = [True], [0.0]
@@ -820,6 +838,73 @@ async def test_the_owner_hears_once_that_the_studio_is_lost_and_once_that_it_is_
         await tell_owner_if_away(app)
         events = await _owner_events(app)
         assert len(events) == 2 and "answers again" in events[1]
+
+
+async def _outage(app, up, clock, config, http, *, ready_first=False):
+    """A fresh client for the same store, as a restart makes one."""
+    app.studio = client = StudioClient(config, TOKEN, http, lambda: clock[0])
+    return client
+
+
+async def test_a_restart_mid_outage_then_recovery_still_tells_the_owner_it_is_back(make_app):
+    app = make_app()
+    up, clock = [True], [0.0]
+    respond, calls = _studio_that(lambda: up[0])
+    config = StudioConfig(enabled=True, base_url="https://studio.example.test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.config.studio.enabled = True
+        client = await _outage(app, up, clock, config, http)
+        await client.refresh()
+        up[0] = False
+        for _ in range(2):
+            clock[0] += HEALTH_TTL
+            await client.refresh()
+        clock[0] += LOST_AFTER
+        await tell_owner_if_away(app)
+        assert len(await _owner_events(app)) == 1
+        client = await _outage(app, up, clock, config, http)  # Dom restarts while the studio is still down
+        await client.refresh()
+        await tell_owner_if_away(app)
+        assert len(await _owner_events(app)) == 1  # a probe that has not failed twice is not "back"
+        up[0] = True
+        clock[0] += HEALTH_TTL
+        await client.refresh()
+        await tell_owner_if_away(app)
+        await tell_owner_if_away(app)
+        events = await _owner_events(app)
+        assert len(events) == 2 and "answers again" in events[1]
+        client = await _outage(app, up, clock, config, http)  # and a later restart does not repeat it
+        await client.refresh()
+        await tell_owner_if_away(app)
+        assert len(await _owner_events(app)) == 2
+
+
+async def test_a_restart_mid_outage_that_continues_never_tells_the_owner_it_is_lost_twice(make_app):
+    app = make_app()
+    up, clock = [True], [0.0]
+    respond, calls = _studio_that(lambda: up[0])
+    config = StudioConfig(enabled=True, base_url="https://studio.example.test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.config.studio.enabled = True
+        client = await _outage(app, up, clock, config, http)
+        await client.refresh()
+        up[0] = False
+        for _ in range(2):
+            clock[0] += HEALTH_TTL
+            await client.refresh()
+        clock[0] += LOST_AFTER
+        await tell_owner_if_away(app)
+        assert len(await _owner_events(app)) == 1
+        client = await _outage(app, up, clock, config, http)
+        for _ in range(2):  # the restarted client finds the studio away again, with a new start time
+            await client.refresh()
+            clock[0] += HEALTH_TTL
+        assert client.away_since is not None
+        client._away_since += timedelta(minutes=45)  # the real clock moved on, so this outage's key differs
+        clock[0] += LOST_AFTER
+        await tell_owner_if_away(app)
+        await tell_owner_if_away(app)
+        assert len(await _owner_events(app)) == 1
 
 
 async def _owner_events(app):

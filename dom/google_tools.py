@@ -610,34 +610,26 @@ NAME_CHECK_SECONDS = 24 * 3600
 
 
 async def _calendar_name(g: GoogleIntegration, item: dict[str, str]) -> str:
-    """The name of one of Dom's calendars: the one his book holds, checked against `calendars/{id}` (which the grant allows
-    for a calendar the app made) at most once a day. A name that cannot be read stays as it was, and is not asked again
-    until tomorrow."""
+    """The name to show for one of Dom's calendars: Google's own, read from `calendars/{id}` (which the grant allows for a
+    calendar the app made) at most once a day and only kept in memory. Dom's book keeps the name it made the calendar
+    with: booking and the calendar tools find a calendar by it, so a rename in Google must not reach it. A name that
+    cannot be read shows as the book has it, and is not asked again until tomorrow."""
     calendar_id = item["id"]
-    checked = g.name_checked.get(calendar_id)
-    if checked is not None and g.clock() - checked < NAME_CHECK_SECONDS:
-        return item["name"]
-    g.name_checked[calendar_id] = g.clock()
+    kept = g.calendar_names.get(calendar_id)
+    if kept is not None and g.clock() - kept[0] < NAME_CHECK_SECONDS:
+        return kept[1]
+    name = item["name"]
+    g.calendar_names[calendar_id] = (g.clock(), name)  # a failed read is not repeated today
     try:
         with g.budget(FOREGROUND_SECONDS):
             entry = await g.call("GET", f"{CALENDAR_API}/calendars/{quote(calendar_id, safe='')}", params={"fields": "summary"})
-    except GoogleError as exc:  # the stored name serves
+    except GoogleError as exc:
         log.info("calendar name not read: %s", exc)
-        return item["name"]
-    name = " ".join(str(entry.get("summary") or "").split())[:CALENDAR_NAME_LIMIT * 2] if isinstance(entry, dict) else ""
-    if not name or name == item["name"]:
-        return item["name"]
-
-    def rename(book: dict[str, Any]) -> None:
-        for kept in book["calendars"]:
-            if kept["id"] == calendar_id:
-                kept["name"] = name
-
-    try:
-        await g.edit_book(rename)
-    except GoogleError as exc:  # disconnected meanwhile
-        log.info("calendar name not kept: %s", exc)
-    return name
+        return name
+    read = " ".join(str(entry.get("summary") or "").split())[:CALENDAR_NAME_LIMIT * 2] if isinstance(entry, dict) else ""
+    if read:
+        g.calendar_names[calendar_id] = (g.clock(), read)
+    return read or name
 
 
 async def _calendar_row(g: GoogleIntegration, item: dict[str, str], now: datetime) -> dict[str, Any]:

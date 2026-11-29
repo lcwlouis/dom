@@ -28,9 +28,12 @@ row, whether refused, timed out or broken off, mark the studio away and log one 
 request that cannot connect marks it away at once. While away, the next check comes 70 s later, then 140 s, 280 s and so
 on up to 30 minutes; a check that works starts the 70 s again and logs "studio back". The repeated checks log at DEBUG,
 so a studio that is off leaves a handful of lines a day, not one per minute. A media request that finds the studio away
-looks once at once (at most every 2 minutes), so a studio that came back is used without waiting out the backoff. Away
+looks once at once (at most every 2 minutes, and only when a probe is not already running). That happens only when
+Dom attempts media anyway, which is when a cloud studio can serve it; with a local studio alone, Dom is told media is
+unavailable and does not try, so a returning studio is noticed at the next scheduled check. Away
 for 30 minutes, the owner gets one note in their DM history ("The studio host has not answered since HH:MM"), and
-another when it answers again; Dom reads them like any failure of his own work, so he can say why there are no voice
+another when it answers again (what was told is kept in the database, so a restart in the middle of an outage neither
+repeats the first note nor loses the second); Dom reads them like any failure of his own work, so he can say why there are no voice
 notes. Settings → Services shows "away since HH:MM UTC, next check HH:MM UTC". Every studio log line names the request
 (`health`, `voice`, ...).
 

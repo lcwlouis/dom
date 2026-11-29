@@ -19,7 +19,7 @@ from aiogram.types import CallbackQuery, User
 
 from dom.config import WebConfig, set_dotenv
 from dom.google import (
-    BASE_SCOPES, CALENDAR_API, CALLBACK_PATH, GMAIL_API, REVOKE_URL, SCOPE_APP_CALENDAR, SCOPE_CALENDAR, SCOPE_GMAIL_COMPOSE, SCOPE_GMAIL_READ, SCOPE_OPENID, SCOPES,
+    BASE_SCOPES, CALENDAR_API, CALLBACK_PATH, GMAIL_API, GRANT_LOG_PATHS, REVOKE_URL, SCOPE_APP_CALENDAR, SCOPE_CALENDAR, SCOPE_GMAIL_COMPOSE, SCOPE_GMAIL_READ, SCOPE_OPENID, SCOPES,
     SWITCHES, TOKEN_URL, GoogleError, GoogleIntegration, GoogleSlow,
 )
 from dom.google_tools import CALENDAR_COLORS, NAME_CHECK_SECONDS, _calendar, _gmail, offered
@@ -96,7 +96,7 @@ class FakeGoogle:
             made = DOM_CAL.replace("domcal", f"cal{len(self.calendars) + 1}")
             self.calendars[made] = json.loads(body)["summary"]
             return httpx.Response(200, json={"id": made, "summary": self.calendars[made]})
-        if "/calendarList" in path:  # the grant (calendar.events, calendar.app.created) does not allow the calendar list
+        if "/calendarList" in path:  # Google answered 401 here even with a fresh token; the cause is unconfirmed
             return httpx.Response(401, json={"error": {"message": "Request had insufficient authentication scopes."}})
         if re.search(r"/calendars/[^/]+$", path) and request.method == "GET":
             calendar_id = path.rsplit("/", 1)[1]
@@ -1612,7 +1612,7 @@ async def test_w5_dom_s_own_calendars_are_never_read_from_the_calendar_list(setu
     assert _refreshes(fake) == 0  # no 401, so no token refresh either
 
 
-async def test_w5_a_calendar_name_is_read_from_calendars_at_most_once_a_day_and_kept_in_the_book(setup):
+async def test_w5_a_calendar_name_is_read_from_calendars_at_most_once_a_day(setup):
     app, fake, client = await ready(setup, "calendar_write")
     now = app.google.clock()
     app.google.clock = lambda: now
@@ -1626,7 +1626,19 @@ async def test_w5_a_calendar_name_is_read_from_calendars_at_most_once_a_day_and_
     app.google.clock = lambda: now + NAME_CHECK_SECONDS + 1
     assert (await client.get(url, headers=HEADERS)).json()["calendars"][0]["name"] == "Dom - Renamed"
     assert len(fake.sent("GET", DOM_CAL)) == 2
-    assert await app.google.own_calendars() == [{"id": DOM_CAL, "name": "Dom - Renamed"}]  # kept for the next start
+
+
+async def test_w5_a_rename_in_google_shows_on_the_dashboard_and_never_breaks_booking(setup):
+    from dom.booking import BOOKING_CALENDAR
+    app, fake, client = await ready(setup, "calendar_write")
+    await app.google.forget_calendar(DOM_CAL)
+    await app.google.keep_calendar(DOM_CAL, BOOKING_CALENDAR)  # the book names the booking calendar as booking finds it
+    fake.calendars[DOM_CAL] = "My own name for it"  # the owner renames it in Google
+    rows = (await client.get("/api/integrations/google/calendars", headers=HEADERS)).json()["calendars"]
+    assert rows[0]["name"] == "My own name for it"  # the dashboard shows Google's name
+    assert await app.google.own_calendars() == [{"id": DOM_CAL, "name": BOOKING_CALENDAR}]  # Dom's book is not rewritten
+    assert (await app.booking._calendar()) == {"id": DOM_CAL, "name": BOOKING_CALENDAR}  # booking still finds its calendar
+    assert (await client.get("/api/integrations/google/booking", headers=HEADERS)).json()["calendar_made"] is True
 
 
 async def test_w5_a_name_google_will_not_give_keeps_the_stored_one_and_is_not_asked_again_today(setup):
@@ -1639,7 +1651,7 @@ async def test_w5_a_name_google_will_not_give_keeps_the_stored_one_and_is_not_as
     assert len(fake.sent("GET", DOM_CAL)) == 1
 
 
-async def test_w5_a_401_a_fresh_token_does_not_cure_is_the_grant_and_is_logged_once_an_hour(setup, caplog):
+async def test_w5_a_401_a_fresh_token_does_not_cure_is_reported_as_it_is_and_logged_once_an_hour(setup, caplog):
     app, fake, client = await ready(setup, "calendar_read")
     caplog.set_level(logging.INFO, logger="dom.google")
     now = app.google.clock()
@@ -1647,16 +1659,25 @@ async def test_w5_a_401_a_fresh_token_does_not_cure_is_the_grant_and_is_logged_o
     url = f"{CALENDAR_API}/users/me/calendarList/primary"
     before = _refreshes(fake)
     for _ in range(2):
-        with pytest.raises(GoogleError, match="does not allow"):
+        with pytest.raises(GoogleError, match="even with a fresh token") as refused:
             await app.google.call("GET", url)
     assert _refreshes(fake) - before == 2  # one refresh per call, never a loop
     assert len([r for r in fake.requests if r.url.path.endswith("calendarList/primary")]) == 4  # two tries each
-    lines = [r for r in caplog.records if "grant does not allow" in r.getMessage()]
+    lines = [r for r in caplog.records if "even with a fresh token" in r.getMessage()]
     assert len(lines) == 1 and lines[0].levelno == logging.INFO and "calendarList/primary" in lines[0].getMessage()
     app.google.clock = lambda: now + 3600
     with pytest.raises(GoogleError):
         await app.google.call("GET", url)
-    assert len([r for r in caplog.records if "grant does not allow" in r.getMessage()]) == 2
+    assert len([r for r in caplog.records if "even with a fresh token" in r.getMessage()]) == 2
+    assert "reconnect" not in str(refused.value).lower()  # the cause is not known, so no advice
+
+
+async def test_w5_the_table_of_refused_paths_is_bounded(setup):
+    app, fake, client = await ready(setup, "calendar_read")
+    for number in range(GRANT_LOG_PATHS * 2):
+        with pytest.raises(GoogleError):
+            app.google._grant_refusal(f"{CALENDAR_API}/calendars/cal{number}/events")
+    assert len(app.google._grant_refused) == GRANT_LOG_PATHS
 
 
 # ---- v0.8.6 W1 review fixes ----------------------------------------------------------------------------------------

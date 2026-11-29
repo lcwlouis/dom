@@ -60,11 +60,14 @@ and writing happens only on calendars Dom made.
   tool offers only reading until you press **Connect again** and Google grants it. Add `calendar.app.created` to the
   consent screen first (below).
 - **On the dashboard.** Settings → Services → Google lists Dom's calendars with a colour and the number of upcoming
-  events (read from Google when the page opens, so the card itself never waits on Google). The name is the one Dom's
-  book holds, checked against the calendar itself (`calendars/{id}`, which `calendar.app.created` allows) at most once a
-  day, so a rename in Google follows. The colour is a fixed one picked by the calendar's id, not Google's: Dom's grant
-  does not include the calendar list, and asking for it only produced a 401 and a token refresh on every page load.
-  A 401 that a fresh token does not cure is reported as the grant not allowing the call, and logged once per path per hour. The trash button next to one
+  events (read from Google when the page opens, so the card itself never waits on Google). The name is Google's current one,
+  read from the calendar itself (`calendars/{id}`) at most once a day, and only for display: Dom's book keeps the name he
+  made the calendar with, because booking and the calendar tools find a calendar by it, so a rename in Google changes
+  what the dashboard shows and nothing else. The colour is a fixed one picked by the calendar's id, not Google's: the
+  `calendarList` read answered 401 even with a fresh token (cause unconfirmed; Google lists `calendar.app.created` for it,
+  and a missing scope is usually a 403), and asking again only cost a token refresh on every page load, so Dom no longer
+  depends on that call. A 401 that a fresh token does not cure is reported as "Google refused the request even with a fresh
+  token", and logged once per path per hour. The trash button next to one
   deletes it from your Google account after a confirmation, and cancels its nudges. It works with the write switch off
   (it is your own action) but needs a live connection with the scope.
 - **Disconnecting** revokes the token but keeps the list of calendars, so connecting the same account again picks them
