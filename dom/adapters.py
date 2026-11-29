@@ -106,7 +106,7 @@ class Adapter:
     name = "openai"
     kind = "openai"  # the saved-provider kind (dom.config.ProviderKind) a chat provider at this address is
     capabilities = Capabilities("per_model")
-    streams = False  # whether a chat call is sent as an event stream (`streamed`, `assemble`)
+    streams = False  # whether this adapter can send a chat call as an event stream (`streamed`, `assemble`, `carries_tokens`)
 
     # --- chat ---------------------------------------------------------------------------------------------------
     def request(
@@ -149,6 +149,11 @@ class Adapter:
         complete answer (an error event, a reply that never finished, a part the server sent out of shape)."""
         raise NotImplementedError(self.name)
 
+    def carries_tokens(self, event: Any) -> bool:
+        """Whether a stream event carries part of the reply (content, reasoning or a tool call), unlike the role-only
+        chunk a server may send long before it has read the prompt."""
+        raise NotImplementedError(self.name)
+
     # --- model list ---------------------------------------------------------------------------------------------
     list_path = "/models"
 
@@ -186,15 +191,31 @@ class Adapter:
         return (DEFAULT_EFFORTS if reasoning else ()), default
 
 
+def _reasoning_text(delta: dict[str, Any]) -> str:
+    """A delta's reasoning: `reasoning_content` (llama.cpp, older vLLM) or `reasoning` (newer vLLM)."""
+    for key in ("reasoning_content", "reasoning"):
+        if isinstance(delta.get(key), str) and delta[key]:
+            return delta[key]
+    return ""
+
+
 class Generic(Adapter):
-    """Any other OpenAI-compatible server, in practice the home lab (llama.cpp, vLLM, MLX). Its chat calls stream, so a
-    stall shows as silence long before the overall timeout; every other adapter takes one plain response."""
+    """Any other OpenAI-compatible server. Dom streams its chat calls only when it is on the owner's own network (the
+    home lab: llama.cpp, vLLM, MLX), so a stall shows as silence long before the overall timeout; a hosted one, and
+    every other adapter, takes one plain response."""
 
     streams = True
 
     def streamed(self, request: WireRequest) -> WireRequest:
         body = {**request.body, "stream": True, "stream_options": {"include_usage": True}}
         return replace(request, body=body)
+
+    def carries_tokens(self, event: Any) -> bool:
+        for choice in event.get("choices") or () if isinstance(event, dict) else ():
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if isinstance(delta, dict) and (delta.get("content") or _reasoning_text(delta) or delta.get("tool_calls")):
+                return True
+        return False
 
     def assemble(self, events: list[dict[str, Any]]) -> dict[str, Any]:
         """Chat completion chunks to one completion: content and reasoning joined in order, tool-call deltas joined by
@@ -219,16 +240,17 @@ class Generic(Adapter):
                 delta = choice.get("delta") or {}
                 if not isinstance(delta, dict):
                     raise ValueError("stream delta is not an object")
-                for key, parts in (("content", content), ("reasoning_content", reasoning)):
-                    if isinstance(delta.get(key), str):
-                        parts.append(delta[key])
+                if isinstance(delta.get("content"), str):
+                    content.append(delta["content"])
+                if text := _reasoning_text(delta):
+                    reasoning.append(text)
                 for part in delta.get("tool_calls") or ():
                     index = part["index"] if isinstance(part, dict) and isinstance(part.get("index"), int) else None
                     if index is None:
                         raise ValueError("stream tool call has no index")
                     call = calls.setdefault(index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
                     function = part.get("function") or {}
-                    if isinstance(part.get("id"), str):
+                    if isinstance(part.get("id"), str) and part["id"]:  # later deltas may repeat it empty
                         call["id"] = part["id"]
                     if isinstance(function.get("name"), str):
                         call["function"]["name"] += function["name"]

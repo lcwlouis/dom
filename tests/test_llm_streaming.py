@@ -223,3 +223,177 @@ async def test_the_first_byte_deadline_follows_the_prompt_size():
     assert llm.first_byte_deadline(0) == 20  # floor
     assert llm.first_byte_deadline(10_000) == pytest.approx(30)
     assert llm.first_byte_deadline(1_000_000) == 60  # ceiling
+
+
+# The stream a real vLLM 0.31 home-lab server sends: the newer `reasoning` key, a finish chunk, a usage chunk with an
+# empty `choices`, then [DONE]. Its JSON has a space after each colon.
+VLLM_CACHED = {"prompt_tokens": 1200, "completion_tokens": 9, "total_tokens": 1209, "prompt_tokens_details": {"cached_tokens": 1024}}
+VLLM_STREAM = [
+    'data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}]}\n\n',
+    'data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"reasoning": "The user"}, "finish_reason": null}]}\n\n',
+    'data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"reasoning": " says hi."}, "finish_reason": null}]}\n\n',
+    'data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": null}]}\n\n',
+    'data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"content": " there"}, "finish_reason": null}]}\n\n',
+    'data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": "stop"}]}\n\n',
+    f'data: {{"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [], "usage": {json.dumps(VLLM_CACHED)}}}\n\n',
+    "data: [DONE]\n\n",
+]
+
+
+async def test_a_vllm_stream_assembles_with_its_reasoning_and_cached_tokens():
+    recorded = []
+
+    class Recorder:
+        async def record_response(self, response, *args, **kwargs):
+            recorded.append(response.json()["usage"])
+
+    reply, trace = await traced(lambda: client(lambda request: streaming(VLLM_STREAM), usage=Recorder()).complete([], []))
+    assert reply == {"role": "assistant", "content": "hi there", "reasoning_content": "The user says hi."}
+    assert recorded == [VLLM_CACHED]
+    assert trace.model_calls[0].cached_tokens == 1024 and trace.model_calls[0].deadline is None
+
+
+async def test_a_later_tool_call_delta_with_an_empty_id_keeps_the_id():
+    def handler(request):
+        return streaming(sse(
+            chunk({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "note", "arguments": ""}}]}),
+            chunk({"tool_calls": [{"index": 0, "id": "", "function": {"arguments": "{}"}}]}),
+            chunk(finish="tool_calls"),
+        ))
+
+    reply = await client(handler).complete([], [])
+    assert reply["tool_calls"][0]["id"] == "c1"
+
+
+# --- only the home lab streams ---------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("base_url, streams", [
+    ("http://home/v1", True), ("http://192.168." "1.20:8000/v1", True), ("http://127.0.0.1:8000/v1", True),
+    ("https://llm.lab." "local/v1", True),
+    ("https://api.groq.com/openai/v1", False), ("https://api.mistral.ai/v1", False),
+    ("https://api.together.xyz/v1", False), ("https://generativelanguage.googleapis.com/v1beta/openai", False),
+], ids=lambda value: str(value))
+async def test_only_a_local_generic_endpoint_streams(base_url, streams):
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return streaming(sse(chunk({"content": "hi"}), chunk(finish="stop"))) if streams else httpx.Response(200, json=OK)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    endpoint = ModelEndpoint(base_url=base_url, model="m", api_key_env=None)
+    reply = await ChatClient(endpoint, None, http, sleep=_nosleep).complete([], [])
+    assert reply["content"] == "hi"
+    assert ("stream" in seen[0]) is streams and ("stream_options" in seen[0]) is streams
+
+
+async def test_a_hosted_generic_endpoint_keeps_the_overall_deadline_not_the_first_byte_one(monkeypatch):
+    monkeypatch.setattr(llm, "FIRST_BYTE_RANGE", (0.05, 0.05))
+
+    async def handler(request):
+        await asyncio.sleep(0.2)  # slower than a home-lab first-byte deadline, well inside the call's own limit
+        return httpx.Response(200, json=OK)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    endpoint = ModelEndpoint(base_url="https://api.groq.com/openai/v1", model="m", api_key_env=None)
+    assert (await ChatClient(endpoint, None, http, sleep=_nosleep).complete([], []))["content"] == "hi"
+
+
+# --- the gap clock starts with the first token -----------------------------------------------------------------------
+
+async def test_a_role_only_chunk_does_not_start_the_gap_clock(quick, monkeypatch):
+    monkeypatch.setattr(llm, "FIRST_BYTE_RANGE", (0.5, 0.5))  # prefill may take 0.25 s here; a gap may not
+    monkeypatch.setattr(llm, "CHUNK_GAP_SECONDS", 0.1)
+
+    def handler(request):
+        pieces = sse(chunk({"role": "assistant", "content": ""}), chunk({"content": "hi"}), chunk(finish="stop"))
+        return streaming(pieces, {1: 0.25})
+
+    reply, trace = await traced(lambda: client(handler).complete([], []))
+    assert reply["content"] == "hi" and trace.model_calls[0].deadline is None
+    assert trace.model_calls[0].first_byte_ms >= 250  # the wait for the first token, not the first event
+
+
+async def test_prefill_longer_than_the_first_byte_deadline_after_a_role_chunk_fails_at_first_byte(quick):
+    def handler(request):
+        return streaming(sse(chunk({"role": "assistant", "content": ""}), chunk({"content": "hi"}), chunk(finish="stop")), {1: 5})
+
+    async def ask():
+        with pytest.raises(httpx.ReadTimeout):
+            await client(handler).complete([], [])
+
+    _, trace = await traced(ask)
+    assert trace.model_calls[0].deadline == "first_byte"
+
+
+@pytest.mark.parametrize("delta", [{"reasoning": "hm"}, {"reasoning_content": "hm"}, {"content": "x"},
+                                   {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "n", "arguments": ""}}]}])
+async def test_any_content_reasoning_or_tool_call_starts_the_gap_clock(quick, delta):
+    def handler(request):
+        return streaming(sse(chunk(delta), chunk({"content": "late"}), chunk(finish="stop")), {1: 5})
+
+    async def ask():
+        with pytest.raises(httpx.ReadTimeout):
+            await client(handler).complete([], [])
+
+    _, trace = await traced(ask)
+    assert trace.model_calls[0].deadline == "between_chunks"
+
+
+# --- a plain body, a cancelled turn, and usage that arrived before a failure ----------------------------------------
+
+async def test_a_plain_body_is_read_under_the_overall_deadline_not_the_first_byte_one(monkeypatch):
+    monkeypatch.setattr(llm, "FIRST_BYTE_RANGE", (0.05, 0.05))
+
+    class SlowBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await asyncio.sleep(0.2)
+            yield json.dumps(OK).encode()
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "application/json"}, stream=SlowBody())
+
+    reply = await client(handler).complete([], [], timeout=5)
+    assert reply["content"] == "hi"
+
+
+async def test_a_superseded_turn_cancelling_mid_stream_closes_the_connection():
+    closed, started = asyncio.Event(), asyncio.Event()
+
+    class Hanging(Stream):
+        async def __aiter__(self):
+            yield sse(chunk({"content": "hel"}))[0].encode()
+            started.set()
+            await asyncio.sleep(30)
+
+        async def aclose(self):
+            closed.set()
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Hanging([]))
+
+    task = asyncio.create_task(client(handler).complete([], []))
+    await asyncio.wait_for(started.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert closed.is_set()
+
+
+@pytest.mark.parametrize("failure", ["stall", "malformed"])
+async def test_usage_is_recorded_when_a_stream_fails_after_its_usage_chunk(quick, failure):
+    recorded = []
+
+    class Recorder:
+        async def record_response(self, response, *args, **kwargs):
+            recorded.append(None if response is None else response.json()["usage"])
+
+    def handler(request):
+        events = sse(chunk({"content": "hi"}), chunk(finish="stop"), {"choices": [], "usage": USAGE}, done=False)
+        if failure == "malformed":
+            return streaming([*events, "data: {not json\n\n"])
+        return streaming([*events, "data: [DONE]\n\n"], {len(events): 5})
+
+    with pytest.raises(httpx.TransportError):
+        await client(handler, usage=Recorder()).complete([], [])
+    assert recorded == [USAGE]

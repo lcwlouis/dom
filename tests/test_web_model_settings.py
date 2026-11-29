@@ -179,7 +179,6 @@ async def test_test_call_uses_only_saved_provider_and_blocks_redirects(dashboard
         assert request.headers["Authorization"] == f"Bearer {SECRET}"
         assert json.loads(request.content) == {
             "model": "backup-model", "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 256,
-            "stream": True, "stream_options": {"include_usage": True},  # a generic address's chat call streams
         }
         if len(seen) == 1:
             return httpx.Response(302, headers={"Location": "https://other.example.test/v1"})
