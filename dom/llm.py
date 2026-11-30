@@ -274,6 +274,7 @@ class ChatClient:
         first_byte = min(first_byte_deadline(len(request.content) // BYTES_PER_TOKEN), timeout)
         started = monotonic()
         first_token_at: float | None = None
+        last_event_at = started  # the gap clock runs from the last event, so comments and blank lines don't renew it
 
         async def within(awaitable, *, whole: bool = False):
             """Await one step of the stream under whichever deadline applies to it now: the first token's, the gap's
@@ -285,7 +286,7 @@ class ChatClient:
                 if first_token_at is None:
                     limit, deadline = first_byte - elapsed, "first_byte"
                 else:
-                    limit, deadline = CHUNK_GAP_SECONDS, "between_chunks"
+                    limit, deadline = CHUNK_GAP_SECONDS - (monotonic() - last_event_at), "between_chunks"
                 if timeout - elapsed <= limit:
                     limit, deadline = timeout - elapsed, "overall"
             try:
@@ -317,10 +318,15 @@ class ChatClient:
                     events.append(event := json.loads(data))
                 except ValueError:
                     raise httpx.RemoteProtocolError("malformed stream event", request=request) from None
+                last_event_at = monotonic()
                 if isinstance(event, dict) and isinstance(event.get("usage"), dict):
                     usage.update(event["usage"])
-                if first_token_at is None and self.adapter.carries_tokens(event):
-                    first_token_at = monotonic()
+                try:
+                    carries_tokens = first_token_at is None and self.adapter.carries_tokens(event)
+                except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                    raise httpx.RemoteProtocolError(f"malformed stream event: {exc}", request=request) from None
+                if carries_tokens:
+                    first_token_at = last_event_at
                     if call is not None:
                         call.first_byte_ms = round((first_token_at - started) * 1000)
             try:

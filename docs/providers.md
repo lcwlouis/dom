@@ -27,7 +27,7 @@ the next provider like any other:
 | Deadline | Limit |
 | --- | --- |
 | First token | `15 s + 1.5 ms` per estimated prompt token, kept between 20 s and 60 s (about 1.5 ms per uncached token was measured; a fully cold 30k-token prompt needs about 60 s). A role-only opening chunk, sent before the server has read the prompt, doesn't count: the clock stops at the first content, reasoning or tool-call delta |
-| Between events | 20 s once tokens flow |
+| Between events | 20 s once tokens flow, counted from the last data event: SSE comments (`: keep-alive`) and blank lines don't renew it |
 | Overall | the call's own limit, 90 s for a chat turn |
 
 A server that ignores `stream` and answers with a plain body is read whole under the overall limit once its headers
