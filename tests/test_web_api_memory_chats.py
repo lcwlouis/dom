@@ -44,6 +44,7 @@ WRITES = [
     ("/api/memory/organize-retry", {}),
     ("/api/memory/doctor-run", {}),
     ("/api/memory/organize-disputed", {"id": "abc", "decision": "there"}),
+    ("/api/memory/organize-disputed-batch", {"ids": ["abc"]}),
     (f"/api/chats/action", {"chat_id": GROUP, "action": "sleep"}),
     ("/api/chats/preset", {"chat_id": "all", "preset": ""}),
     ("/api/chats/traits", {"chat_id": GROUP, "traits": {"humor": 0.7}}),
@@ -373,6 +374,36 @@ async def test_import_preview_files_nothing_and_the_import_reports_what_it_filed
         assert missing.status_code == 404
         bad = await client.post("/api/memory/organize-disputed", headers=JSON, json={"id": disputed["id"], "decision": "drop"})
         assert bad.status_code == 422
+
+
+async def test_adding_selected_disputed_imports_queues_only_unsettled_selections(make_app, browser):
+    app = make_app()
+    for text in ("Plays the cello", "Walks on Sundays", "Owns a kettle", "Likes tea"):
+        await app.memory_import.stage(text, "import:other")
+    items = await app.memory_import.staged()
+    for item in items[:3]:
+        item.update(disputed="- An unrelated fact", disputed_file="private/NOTES.md", attempts=3)
+    await app.store.kv_set("import:staged", json.dumps(items))
+    async with browser(app) as client:
+        disputed = (await client.get("/api/memory")).json()["organizing_disputed"]
+        first, second, unselected = [item["id"] for item in disputed]
+        endpoint = "/api/memory/organize-disputed-batch"
+        request = {"ids": [first, second, first, "already-handled"]}
+        response = await client.post(endpoint, headers=JSON, json=request)
+        assert response.status_code == 200
+        result = response.json()
+        assert result["message"] == "Queued 2 facts for Dom to add at his next downtime. 1 already handled."
+        assert result["organizing"] == 4
+        assert [item["id"] for item in result["organizing_disputed"]] == [unselected]
+        staged = await app.memory_import.staged()
+        assert [item.get("add") for item in staged] == ["owner", "owner", None, None]
+        assert all("attempts" not in item for item in staged[:2])
+        assert staged[2:] == items[2:]
+        retried = await client.post(endpoint, headers=JSON, json=request)
+        assert retried.json()["message"] == "3 already handled."
+        assert await app.memory_import.staged() == staged
+        empty = await client.post(endpoint, headers=JSON, json={"ids": []})
+        assert empty.status_code == 422
 
 
 async def test_chats_list_has_state_presets_and_no_message_text(make_app, browser):

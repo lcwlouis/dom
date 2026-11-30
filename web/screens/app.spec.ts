@@ -3802,7 +3802,9 @@ for (const scheme of ["dark", "light"] as const) {
         });
         await page.goto("/app/memory");
         const list = page.getByRole("list", { name: /already in your notes/ });
+        const addSelected = page.getByRole("button", { name: /Add selected/ });
         await expect(page.getByText("Dom thinks 4 are already in your notes.")).toBeVisible();
+        await expect(addSelected).toBeDisabled();
         await expect(list.getByRole("listitem")).toHaveCount(4);
         await expect(list.getByRole("listitem").nth(0)).toContainText("Dom pointed at “Has a dog” in private/NOTES.md");
         await expect(list.getByRole("listitem").nth(2)).toContainText("Dom didn't name the line.");
@@ -3820,6 +3822,21 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(page.getByText("Dom will add it at his next downtime.")).toBeVisible();
         await expect(page.getByText("Dom thinks 2 are already in your notes.")).toBeVisible();
         expect(asked).toEqual([{ id: "a1", decision: "there" }, { id: "c3", decision: "add" }]);
+        const batch = page.waitForRequest("**/api/memory/organize-disputed-batch");
+        await page.route("**/api/memory/organize-disputed-batch", (route) =>
+          route.fulfill({ json: { ...answer([], "Queued 2 facts for Dom to add at his next downtime."), organizing: 3 } }),
+        );
+        await list.getByRole("checkbox", { name: /Takes the 07:40 ferry/ }).check();
+        await expect(addSelected).toHaveText("Add selected (1)");
+        await page.getByRole("button", { name: "Clear selection" }).click();
+        await expect(addSelected).toBeDisabled();
+        await list.getByRole("checkbox", { name: /Takes the 07:40 ferry/ }).check();
+        await list.getByRole("checkbox", { name: "Swims on Fridays" }).check();
+        await expect(addSelected).toHaveText("Add selected (2)");
+        await addSelected.click();
+        expect((await batch).postDataJSON()).toEqual({ ids: ["b2", "d4"] });
+        await expect(list).toHaveCount(0);
+        await expect(box.locator("..").getByText("Queued 2 facts for Dom to add at his next downtime.")).toBeVisible();
         expect(problems).toEqual([]);
       });
     });

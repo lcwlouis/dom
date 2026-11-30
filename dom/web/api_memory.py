@@ -13,7 +13,7 @@ import base64
 import binascii
 import logging
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
@@ -58,7 +58,7 @@ GUARDED_GETS = {f"{PREFIX}/export", f"{PREFIX}/index/estimate", f"{PREFIX}/index
 JSON_POSTS = {
     f"{PREFIX}/save", f"{PREFIX}/soul", f"{PREFIX}/import", f"{PREFIX}/import-preview", f"{PREFIX}/import-review", f"{PREFIX}/proposal",
     f"{PREFIX}/index/confirm", f"{PREFIX}/index/cancel", f"{PREFIX}/organize-retry",
-    f"{PREFIX}/organize-disputed", f"{PREFIX}/doctor-run",
+    f"{PREFIX}/organize-disputed", f"{PREFIX}/organize-disputed-batch", f"{PREFIX}/doctor-run",
 }
 MAX_SAVE = 1024 * 1024 + 4096  # a 1 MB file with JSON around it
 MAX_IMPORT = memory_import.MAX_DOCUMENT_BYTES * 4 // 3 + 4096  # the document as base64 with JSON around it
@@ -116,10 +116,17 @@ class DoctorRun(Strict):
     pass
 
 
+DisputedId = Annotated[str, Field(min_length=1, max_length=64)]
+
+
 class OrganizeDisputed(Strict):
     """The owner's answer about a fact Dom thinks is already in the notes: "there" (It's there) or "add" (Add it)."""
-    id: str = Field(min_length=1, max_length=64)
+    id: DisputedId
     decision: Literal["there", "add"]
+
+
+class OrganizeDisputedBatch(Strict):
+    ids: list[DisputedId] = Field(min_length=1)
 
 
 async def _waiting(app) -> dict:
@@ -334,6 +341,19 @@ async def decide_disputed(request: Request) -> dict:
     if not await app.memory_import.decide_disputed(update.id, update.decision == "there"):
         raise HTTPException(404, "Already handled.")
     message = "Taken off the queue." if update.decision == "there" else "Dom will add it at his next downtime."
+    return {"message": message, **await _waiting(app)}
+
+
+@router.post(PREFIX + "/organize-disputed-batch")
+async def add_disputed_batch(request: Request) -> dict:
+    app = owner_app(request)
+    update = await _input(request, OrganizeDisputedBatch)
+    ids = set(update.ids)
+    added = await app.memory_import.decide_disputed_batch(ids)
+    skipped = len(ids) - added
+    message = f"Queued {added} {'fact' if added == 1 else 'facts'} for Dom to add at his next downtime." if added else ""
+    if skipped:
+        message = f"{message} {skipped} already handled.".strip()
     return {"message": message, **await _waiting(app)}
 
 

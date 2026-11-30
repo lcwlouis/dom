@@ -827,22 +827,28 @@ class MemoryImport:
         """The owner's answer about a disputed fact: "It's there" (`there`) takes it off the queue as known; "Add it"
         queues it again, marked so the organizer writes it and its "known" entries count for nothing. False when no
         disputed fact has that id (already decided)."""
+        return bool(await self.decide_disputed_batch({item_id}, there=there))
+
+    async def decide_disputed_batch(self, ids: set[str], *, there: bool = False) -> int:
+        """Decide the selected facts still awaiting the owner's answer, in one queue update."""
         async with self._lock:
             items = await self.staged()
-            item = next((item for item in items if "disputed" in item and fact_id(item["text"]) == item_id), None)
-            if item is None:
-                return False
+            selected = [item for item in items if "disputed" in item and fact_id(item["text"]) in ids]
+            if not selected:
+                return 0
             if there:
-                items.remove(item)
-                done = _done_keys(await self.app.store.kv_get(DONE_KEY)) | {_key(item["text"])}
+                known = {_key(item["text"]) for item in selected}
+                items = [item for item in items if _key(item["text"]) not in known]
+                done = _done_keys(await self.app.store.kv_get(DONE_KEY)) | known
                 await self.app.store.kv_set_many({STAGED_KEY: _dump_staged(items), DONE_KEY: json.dumps(sorted(done))})
             else:
-                for name in _WAIT_FIELDS + ("disputed", "disputed_file"):
-                    item.pop(name, None)
-                item["add"] = "owner"
+                for item in selected:
+                    for name in _WAIT_FIELDS + ("disputed", "disputed_file"):
+                        item.pop(name, None)
+                    item["add"] = "owner"
                 await self._save_staged(items)
             self._retry_after = None
-            return True
+            return len(selected)
 
     async def retry(self) -> int:
         """The owner's Try again: every staged fact is tried at the next downtime, held and failed ones included. A

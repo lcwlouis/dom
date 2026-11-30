@@ -19,6 +19,7 @@
   import Hourglass from "@lucide/svelte/icons/hourglass";
   import NotebookPen from "@lucide/svelte/icons/notebook-pen";
   import { onMount, tick } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import { getJSON, send, ApiError, type ApproveAllResult, type CoreMemories, type CoreMemory, type MemoryFile, type MemoryHealth, type MemoryIndex, type MemoryWaiting } from "$lib/api";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import PinnedWorkspace, { pinScroll } from "$lib/components/kit/PinnedWorkspace.svelte";
@@ -46,6 +47,7 @@
   import { Badge } from "$lib/components/ui/badge";
   import { Button, buttonVariants } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
+  import { Checkbox } from "$lib/components/ui/checkbox";
   import { Label } from "$lib/components/ui/label";
   import type { Destination, Tab } from "$lib/nav";
   import { cn } from "$lib/utils";
@@ -109,6 +111,10 @@
     if (!index) return;
     const { imports, edits, organizing, organizing_full, organizing_stuck, organizing_disputed } = result;
     index = { ...index, imports, edits, organizing, organizing_full, organizing_stuck, organizing_disputed };
+    const stillDisputed = new Set(organizing_disputed.map((fact) => fact.id));
+    for (const id of selectedDisputed) {
+      if (!stillDisputed.has(id)) selectedDisputed.delete(id);
+    }
   }
 
   // The open file's pane. On a phone the list hides once a file opens, so the pane is brought to the top of the view
@@ -275,6 +281,14 @@
   let deciding = $state(false);
   let results = $state<Outcome[] | null>(null); // what Approve all did to a group, until dismissed
   let pending = $state<Record<string, string>>({});
+  const selectedDisputed = new SvelteSet<string>();
+  let disputedBatchMessage = $state("");
+
+  async function addSelectedDisputed() {
+    if (!selectedDisputed.size) return;
+    const result = await decide("/api/memory/organize-disputed-batch", { ids: [...selectedDisputed] });
+    if (result) disputedBatchMessage = result.message;
+  }
 
   async function decide<T extends MemoryWaiting & { message: string }>(path: string, body: object) {
     if (deciding) return;
@@ -284,6 +298,7 @@
       waiting(result);
       toast.show("ok", result.message);
       shell.refresh(); // the sidebar's Waiting for you count
+      return result;
     } catch (error) {
       // The toast says why. Already handled (elsewhere, or in another tab): show what still waits.
       if (error instanceof ApiError && error.status === 404) {
@@ -398,7 +413,7 @@
 {:else}
   {@const memory = index}
   <MemoryHealthLine health={memory.doctor} busy={checking} onrun={runDoctor} onopen={(file) => guard(() => openFile(file))} class="mb-6 max-w-4xl" />
-  {#if memory.imports.length || edits.length || memory.organizing || results}
+  {#if memory.imports.length || edits.length || memory.organizing || results || disputedBatchMessage}
     <section aria-labelledby="waiting-title" class="mb-6 grid max-w-4xl gap-4">
       <h2 id="waiting-title" class="kicker">Waiting for you</h2>
       {#if results}<ApproveResults outcomes={results} ondismiss={() => ((results = null), (pending = {}))} />{/if}
@@ -438,14 +453,36 @@
             <div class="grid basis-full gap-2 border-t pt-3 sm:pl-6.5">
               <p id="disputed-title">
                 Dom thinks {count(disputed.length)} {disputed.length === 1 ? "is" : "are"} already in your notes.
-                <span class="text-muted-foreground">The line he named doesn't say so, so {disputed.length === 1 ? "it waits" : "they wait"} for you.</span>
+                <span class="text-muted-foreground">Dom couldn't confirm {disputed.length === 1 ? "the match" : "the matches"}.</span>
               </p>
+              <div class="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-lg border bg-surface p-2">
+                <Button size="sm" disabled={deciding || !selectedDisputed.size} onclick={addSelectedDisputed}>
+                  Add selected{selectedDisputed.size ? ` (${count(selectedDisputed.size)})` : ""}
+                </Button>
+                {#if selectedDisputed.size}
+                  <Button size="sm" variant="ghost" disabled={deciding} onclick={() => selectedDisputed.clear()}>Clear selection</Button>
+                {:else}
+                  <p class="text-meta text-muted-foreground">{disputedBatchMessage || "Select the facts you want Dom to add."}</p>
+                {/if}
+              </div>
               <ul class="grid gap-2" aria-labelledby="disputed-title">
                 {#each disputed as fact (fact.id)}
                   <li class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-canvas/40 px-3 py-2.5">
                     <div class="grid min-w-0 flex-1 basis-56 gap-0.5">
-                      <p class="break-words">{fact.text}</p>
-                      <p class="break-words text-xs text-muted-foreground">
+                      <div class="flex items-start gap-2.5">
+                        <Checkbox
+                          id={`disputed-${fact.id}`}
+                          class="mt-0.5"
+                          disabled={deciding}
+                          checked={selectedDisputed.has(fact.id)}
+                          onCheckedChange={(checked) => {
+                            if (checked) selectedDisputed.add(fact.id);
+                            else selectedDisputed.delete(fact.id);
+                          }}
+                        />
+                        <Label for={`disputed-${fact.id}`} class="min-w-0 break-words text-sm leading-snug font-normal">{fact.text}</Label>
+                      </div>
+                      <p class="ml-7 break-words text-xs text-muted-foreground">
                         {#if fact.line && fact.file}
                           Dom pointed at “{fact.line}” in
                           <button type="button" class="text-left font-mono break-all underline decoration-border underline-offset-4 hover:decoration-current" onclick={() => openFile(fact.file)}>{fact.file}</button>
@@ -466,6 +503,9 @@
             </div>
           {/if}
         </div>
+      {/if}
+      {#if disputedBatchMessage && !memory.organizing_disputed.length}
+        <p class="text-sm text-muted-foreground">{disputedBatchMessage}</p>
       {/if}
       {#if memory.imports.length || edits.length}
         <ul class="grid gap-4" aria-labelledby="waiting-title">
