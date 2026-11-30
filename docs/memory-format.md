@@ -203,16 +203,17 @@ note with the line that holds them, but neither is taken on its word alone: a **
 
 **The second judge** reads each line against each fact the organizer tied to it (or named it for) in two steps:
 
-1. the **content check** in code (`dom/fact_match.py`, below). A line that carries the fact is a yes. A no, without
+1. the **content check** in code (`dom/fact_match.py`, below). A line that carries the fact as written is a yes. A no, without
    asking anyone: a line that holds under a quarter of the fact's words and fixed tokens (`fact_match.RELATED`), and a
    line that **contradicts** it (`fact_match.contradicts`), putting another value where the fact has one: another
    date, month, year, time or number of the same kind ("5 December" for "12 December"), or another name or person in
    place of the fact's ("with Anna" for "with Marie", "Munich" for "Berlin"). A line that only leaves a detail out, or
    only adds a person ("Mother is allergic to penicillin"), is not a contradiction here: it goes to Jev. A date range
-  reads as both of its ends in full however it is written, so "June 5 to 12", "5–12 June" and "June 5 to June 12" are
+  is one token for both of its ends however it is written, so "June 5 to 12", "5–12 June" and "June 5 to June 12" are
   one range (and "Mar–May 2027" is March 2027 to May 2027, "2014–17" is 2014 to 2017), never a contradiction of
-  itself;
-2. every line in between, a rewording the content check can't read, goes to **Jev** (`dom/fact_judge.py`, the
+  itself, and never its two ends as single days ("June 5 and June 12 only" doesn't carry "June 5–12");
+2. every line in between, a rewording the content check can't read, and every line that carries the fact only by a
+   **reading** (below), goes to **Jev** (`dom/fact_judge.py`, the
    decisions model triage uses): does this note line state this fact? The line must state every detail of the fact
    (who, what, when, where, how often); a terse note or a label states it as well as a sentence ("Goal: run a
    marathon" for "Wants to run a marathon"), and more detail than the fact is fine, but a line holding only part of
@@ -223,15 +224,24 @@ note with the line that holds them, but neither is taken on its word alone: a **
    twice: once for its plan, and once more only for the new lines of a condensed `USER.md` rewrite (a rewrite that
    isn't condensed was in the plan's decision, and never spends the second).
 
-A line in a place, project or goal note is read with its note's name, its subject, which a terse line leaves out:
-"Launch: March 2027" in `memory/projects/harbor-app.md` carries "The Harbor app launches in March 2027", and Jev is
-asked about it as "Launch: March 2027 (in the owner's project note: harbor app)". The name adds its words, never a
-person, so another month in the same project is still another month.
+**Readings.** Three things help a line match a fact that the line doesn't write itself, and a match that needs any of
+them is never a yes on the content check alone: only Jev's confident yes takes the fact off the queue, and with Jev
+down, unsure or not configured it waits for you. A match without them keeps the content check's yes.
 
-When the line the organizer names as holding a fact is not word for word a line of your notes, the closest line that
-holds the quote or that the quote holds (quoted short, or with a word more) is the one judged, as a named line would
-be: such a strong near match gets the second judge's check before it can wait for you. A quote no line comes close to
-stays "isn't in your notes", and a contradiction or an unsure answer still waits for you.
+- **A range written another way.** "Lisbon trip: 5–12 June" for "Visiting Lisbon June 5 to 12" goes to Jev; the
+  same range spelled the same way ("June 5–12" and "June 5 - 12") is the fact as written.
+- **A note's subject.** A line in a place, project or goal note is read with its note's subject, which a terse line
+  leaves out: "Launch: March 2027" in `memory/projects/harbor-app.md` may state "The Harbor app launches in March
+  2027", and Jev is asked about it as "Launch: March 2027 (in the owner's project note: harbor app)". The subject is
+  the note's name without its dates and numbers (`lighthouse-2027.md` is "lighthouse"): it says which project, place
+  or goal a line is about, never a date, number, person or other detail the fact states. Another month in the same
+  project is still another month, refused without asking.
+- **A near match of the organizer's quote.** When the line the organizer names as holding a fact is not word for word
+  a line of your notes, a line with exactly the quote's words, reworded ("Learning Spanish" for "Learn Spanish"), is
+  that line. Otherwise the closest line that holds the quote or that the quote holds (quoted short, or with a word
+  more) is judged, but only Jev can say it states the fact: a short quote ("Launch: March 2027") can fit another
+  project's line ("Vega app launch: March 2027" in the Harbor app's note). A quote no line comes close to stays
+  "isn't in your notes", and a contradiction or an unsure answer still waits for you.
 
 An unsure or refused answer is a no. No answer at all (Jev down, not configured, or silent on a line) is a no for the
 organizer too: the content check's verdict stands alone, as in v0.9.0, and the fact stays queued, or waits for you. A Jev call the spend rules hold back defers the facts it was about:

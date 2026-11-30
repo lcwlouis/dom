@@ -1068,6 +1068,34 @@ async def test_memory_changes_reports_a_mixed_batch_from_the_decisions_and_the_n
     assert json.loads(await MEMORY_CHANGES_TOOL.handler({"ids": [applied]}, _ctx(app)))["changes"][0]["status"] == "applied"
 
 
+def test_an_applied_edit_is_read_in_order_and_by_count(make_app):
+    # Review finding: a line moved to another section, then moved back, still read as applied (the same line set).
+    from dom.memory_edit import note_shows
+
+    app = make_app()
+    home = app.home.scoped(allow_private=True)
+    rel = "private/NOTES.md"
+    before = "## Drinks\n- Tea\n\n## Snacks\n- Rice cakes\n"
+    moved = "## Drinks\n\n## Snacks\n- Rice cakes\n- Tea\n"
+    move = {"file": rel, "old": before, "new": moved}
+    put(app.home, rel, moved)
+    assert note_shows(home, move) is None
+    put(app.home, rel, "## Drinks\n- Tea {any}\n\n## Snacks\n- Rice cakes\n- Tea {any}\n")  # tags don't count
+    assert note_shows(home, move) == f"{rel} changed since: still in the note: '- Tea'"
+    put(app.home, rel, before)  # moved back
+    assert note_shows(home, move) == f"{rel} changed since: its lines are no longer where the edit put them"
+    # A later edit elsewhere in the note, and a tag a later pass adds, leave it applied.
+    put(app.home, rel, "## Drinks\n\n## Snacks\n- Crackers\n- Rice cakes {any}\n- Tea {any}\n")
+    assert note_shows(home, move) is None
+
+    # A second copy of a line: the count shows it, not the line set.
+    copy = {"file": rel, "old": "- Tea\n", "new": "- Tea\n- Tea\n"}
+    put(app.home, rel, "- Tea\n- Tea\n")
+    assert note_shows(home, copy) is None
+    put(app.home, rel, "- Tea\n")
+    assert note_shows(home, copy) == f"{rel} changed since: not in the note now: '- Tea'"
+
+
 async def test_memory_changes_names_imported_facts_by_what_they_wait_for_and_is_owner_dm_only(make_app):
     app = make_app()
     _enable_self_edit(app)

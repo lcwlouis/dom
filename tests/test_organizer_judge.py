@@ -564,6 +564,9 @@ async def test_a_spend_limit_holds_the_rejudge_back(make_app, limit):
 
 
 # ---- v0.9.3 review regressions: fictional versions of what the owner's import review showed -----------------------
+# A match that leans on a reading (a range written another way, a note's subject, a near match of the organizer's
+# quote) is never a yes on the word check alone: only Jev's confident yes takes the fact off the queue, and without it
+# the fact waits for the owner. A line that states the fact as written keeps the word check's yes.
 
 
 def test_a_date_range_reads_the_same_however_it_is_written():
@@ -576,6 +579,11 @@ def test_a_date_range_reads_the_same_however_it_is_written():
     ):
         assert fact_match.tokens(fact).fixed == fact_match.tokens(line).fixed, (fact, line)
         assert not fact_match.contradicts(fact, line)
+        # Spelled another way, the range is a reading: Jev's to confirm, not the word check's.
+        assert fact_match.carries(fact, line) and not fact_match.as_written(fact, line), (fact, line)
+        assert fact_judge.first_pass(fact_match.tokens(fact), fact_match.tokens(line)) is None, (fact, line)
+    # Spelled the same way (spacing and dash aside), it is the fact as written.
+    assert fact_match.as_written("Visiting Lisbon June 5–12", "Lisbon trip: June 5 - 12")
     # A different range is still another range, and an ISO date or a year and month is no range.
     assert fact_match.contradicts("Visiting Lisbon June 5 to 12", "Lisbon trip: 5–19 June")
     for written, plain in (
@@ -586,40 +594,123 @@ def test_a_date_range_reads_the_same_however_it_is_written():
         assert fact_match.tokens(written).fixed == fact_match.tokens(plain).fixed, written
 
 
-async def test_an_equivalent_date_range_is_known_without_asking_anyone(make_app):
+def test_a_range_never_matches_its_two_ends_as_single_days():
+    # Review finding 1: a continuous range and two single days gave the same tokens.
+    for fact, line in (
+        ("Porto trip June 5–12", "Porto trip: June 5 and June 12 only"),
+        ("Porto trip June 5 and June 12", "Porto trip: June 5–12"),
+        ("Porto trip from June 5 to June 12", "Porto trip: June 5 and June 12 only"),
+        ("Lived in Leeds 2014-17", "Lived in Leeds in 2014 and 2017"),
+        ("Sabbatical March to May", "Sabbatical: March and May"),
+    ):
+        assert not fact_match.carries(fact, line), (fact, line)
+        assert fact_judge.first_pass(fact_match.tokens(fact), fact_match.tokens(line)) is not True, (fact, line)
+
+
+async def test_a_range_written_another_way_is_known_only_on_jevs_yes(make_app):
     app = make_app()
     await downtime(app)
-    put(app.home, "private/NOTES.md", "- Lisbon trip: 5–12 June")
-    app.dispatch.jev = jev = JudgeJev()
-    await stage_all(app, "Visiting Lisbon June 5 to 12")
-    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Lisbon trip: 5–12 June"}]})]
+    put(app.home, "private/NOTES.md", "- Lisbon trip: 5–12 June\n- Porto trip: June 5 and June 12 only")
+    app.dispatch.jev = jev = JudgeJev(yes={"Lisbon trip: 5–12 June"})
+    await stage_all(app, "Visiting Lisbon June 5 to 12", "Porto trip June 5–12")
+    app.script.contents = [json.dumps({"known": [
+        {"fact": 1, "line": "Lisbon trip: 5–12 June"}, {"fact": 2, "line": "Porto trip: June 5 and June 12 only"},
+    ]})]
     await app.memory_import.tick()
-    assert await app.memory_import.staged() == [] and jev.calls == []
-    assert "1 was already in your notes" in organized_notices(app)[0]
+    assert jev.calls == [[("Visiting Lisbon June 5 to 12", "Lisbon trip: 5–12 June"),
+                          ("Porto trip June 5–12", "Porto trip: June 5 and June 12 only")]]
+    # Jev's yes takes the reworded range off the queue; the two single days wait for the owner.
+    assert [(item["text"], item["line"]) for item in await app.memory_import.disputed()] == [
+        ("Porto trip June 5–12", "Porto trip: June 5 and June 12 only")]
+    assert [item["text"] for item in await app.memory_import.staged()] == ["Porto trip June 5–12"]
 
 
-async def test_a_terse_project_line_is_read_with_its_projects_name(make_app):
+async def test_a_range_written_another_way_waits_for_the_owner_without_jev(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- Lisbon trip: 5–12 June\n- Faro trip: June 20–24")
+    await stage_all(app, "Visiting Lisbon June 5 to 12", "Visiting Faro June 20–24")
+    app.script.contents = [json.dumps({"known": [
+        {"fact": 1, "line": "Lisbon trip: 5–12 June"}, {"fact": 2, "line": "Faro trip: June 20–24"},
+    ]})]
+    await app.memory_import.tick()
+    # The range spelled as the fact spells it is known as before; the other one is the owner's to answer.
+    assert [item["text"] for item in await app.memory_import.disputed()] == ["Visiting Lisbon June 5 to 12"]
+    assert [item["text"] for item in await app.memory_import.staged()] == ["Visiting Lisbon June 5 to 12"]
+
+
+async def test_a_terse_project_line_is_read_with_its_projects_subject_and_judged_by_jev(make_app):
     from dom.memory_import import _said
 
     app = make_app()
     await downtime(app)
     put(app.home, "memory/projects/harbor-app.md", "- Launch: March 2027")
-    app.dispatch.jev = jev = JudgeJev()
+    said = "Launch: March 2027 (in the owner's project note: harbor app)"
+    app.dispatch.jev = jev = JudgeJev(yes={said})
     await stage_all(app, "The Harbor app launches in March 2027")
     app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Launch: March 2027"}]})]
     await app.memory_import.tick()
-    assert await app.memory_import.staged() == [] and jev.calls == []
-    # Jev, when asked about such a line, reads it with its note too; another note's line gets nothing added.
-    assert _said("memory/projects/harbor-app.md", "Launch: March 2027") == (
-        "Launch: March 2027 (in the owner's project note: harbor app)")
+    # The note's subject helps the line carry the fact, so Jev confirms it.
+    assert jev.calls == [[("The Harbor app launches in March 2027", said)]]
+    assert await app.memory_import.staged() == []
     assert _said("private/NOTES.md", "Launch: March 2027") == "Launch: March 2027"
-    # The name is the line's subject, not a free pass: another month in the same project is still another month.
+    # The subject is no free pass: another month in the same project is still another month, refused unasked.
     await stage_all(app, "The Harbor app launches in May 2027")
     app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Launch: March 2027"}]})]
     await app.memory_import.tick()
     (item,) = await app.memory_import.staged()
     assert (item["disputed_file"], item["disputed"]) == ("memory/projects/harbor-app.md", "- Launch: March 2027")
-    assert jev.calls == []
+    assert len(jev.calls) == 1
+
+
+async def test_a_notes_name_never_supplies_a_detail_the_fact_states(make_app):
+    from dom.memory_import import _note_tokens, _said
+
+    # Review finding 2: the year in lighthouse-2027.md confirmed "launch March 2027" for a line that says only March.
+    rel = "memory/projects/lighthouse-2027.md"
+    assert _said(rel, "Launch: March") == "Launch: March (in the owner's project note: lighthouse)"
+    assert fact_judge.first_pass(fact_match.tokens("Lighthouse launches in March 2027"),
+                                 _note_tokens(rel, "Launch: March")) is not True
+    app = make_app()
+    await downtime(app)
+    put(app.home, rel, "- Launch: March")
+    app.dispatch.jev = jev = JudgeJev()  # Jev says no: the line doesn't say which year
+    await stage_all(app, "Lighthouse launches in March 2027")
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Launch: March"}]})]
+    await app.memory_import.tick()
+    assert jev.calls == [[("Lighthouse launches in March 2027",
+                           "Launch: March (in the owner's project note: lighthouse)")]]
+    assert [(item["file"], item["line"]) for item in await app.memory_import.disputed()] == [(rel, "Launch: March")]
+
+
+async def test_a_short_quote_matching_another_projects_line_goes_to_jev(make_app):
+    # Review finding 3: "Launch: March 2027" resolved to "Vega app launch: March 2027" in harbor-app.md, and the word
+    # check (helped by the note's subject) took it as the Harbor launch without asking Jev.
+    app = make_app()
+    await downtime(app)
+    rel = "memory/projects/harbor-app.md"
+    put(app.home, rel, "- Vega app launch: March 2027")
+    app.dispatch.jev = jev = JudgeJev()
+    await stage_all(app, "The Harbor app launches in March 2027")
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Launch: March 2027"}]})]
+    await app.memory_import.tick()
+    assert jev.calls == [[("The Harbor app launches in March 2027",
+                           "Vega app launch: March 2027 (in the owner's project note: harbor app)")]]
+    assert [(item["file"], item["line"]) for item in await app.memory_import.disputed()] == [
+        (rel, "Vega app launch: March 2027")]
+
+
+async def test_a_near_match_waits_for_the_owner_when_jev_is_down(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- Swims at the lido every Sunday morning")
+    app.dispatch.jev = JudgeJev(error=JevUnavailable("down", transport=True))
+    await stage_all(app, "Swims at the lido every Sunday")
+    # Quoted short: the near match carries the fact by every word, and still isn't a yes on its own.
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Swims at the lido every Sunday"}]})]
+    await app.memory_import.tick()
+    assert [(item["text"], item["line"]) for item in await app.memory_import.disputed()] == [
+        ("Swims at the lido every Sunday", "Swims at the lido every Sunday morning")]
 
 
 async def test_a_strong_near_match_gets_the_second_check_before_the_owner(make_app):

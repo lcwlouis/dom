@@ -427,14 +427,16 @@ def _review(app, public_id: str) -> str:
     return dashboard_url(app.config.web.public_url, f"/app/waiting?proposal={public_id}") or "the owner's /proposals command"
 
 
-def _line_set(text: str) -> set[str]:
+def _note_lines(text: str) -> list[str]:
     """A note's lines as an applied edit is compared with it: without tags (a later pass may add them), not blank."""
-    return {body for line in text.splitlines() if (body := notes.strip_meta(line).strip())}
+    return [body for line in text.splitlines() if (body := notes.strip_meta(line).strip())]
 
 
 def note_shows(home: Home, body: dict) -> str | None:
-    """Whether the note shows an approved edit now: None when every line it added is there and every line it removed
-    is gone, else what doesn't match (the note was changed since, by hand or by another edit)."""
+    """Whether the note shows an approved edit now: None when approving it again would change nothing (each of its
+    changes is in the note, in its place: `rebase_edit` finds every hunk already there), else what doesn't match (the
+    note was changed since, by hand or by another edit). Lines are compared in order and counted, so a line moved back
+    to where it was, or a copy taken out again, no longer shows the edit."""
     rel = body["file"]
     try:
         current = _read_note(home, rel)
@@ -442,15 +444,19 @@ def note_shows(home: Home, body: dict) -> str | None:
         return str(error)
     if current is None:
         return f"{rel} no longer exists"
-    now, old, new = _line_set(current), _line_set(body["old"]), _line_set(body["new"])
-    missing = sorted(new - old - now)
-    back = sorted((old - new) & now)
-    if not missing and not back:
+    now, old, new = _note_lines(current), _note_lines(body["old"]), _note_lines(body["new"])
+    replayed = rebase_edit("\n".join(old), "\n".join(new), "\n".join(now))
+    if replayed is not None and replayed.splitlines() == now:
         return None
+    # The lines the edit touched, each counted against the copies the edit left.
+    touched = {line for start, end, lines in _hunks(old, new) for line in (*old[start:end], *lines)}
+    have, after = Counter(now), Counter(new)
+    missing = sorted(line for line in touched if have[line] < after[line])
+    back = sorted(line for line in touched if have[line] > after[line])
     parts = [f"not in the note now: {missing[0]!r}" + (f" and {len(missing) - 1} more" if len(missing) > 1 else "")] if missing else []
     if back:
         parts.append(f"still in the note: {back[0]!r}" + (f" and {len(back) - 1} more" if len(back) > 1 else ""))
-    return f"{rel} changed since: " + "; ".join(parts)
+    return f"{rel} changed since: " + ("; ".join(parts) or "its lines are no longer where the edit put them")
 
 
 async def change_status(app, row: dict) -> dict:

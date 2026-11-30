@@ -7,8 +7,11 @@ A text becomes tokens of five kinds, each with the flags of the clause it stands
 - **predicates**: the verbs that make a fact what it is (lives, works, likes, loves, hates, prefers, enjoys, wants,
   has, owns, uses, studies, allergic), so "Lives in London" and "Works in London" are different facts;
 - **fixed tokens**: dates (day and month together, as `@d12-05`), months (`@m12`), years, times (`@t19:00`, from
-  "7pm" or "19:00") and numbers, each matched whole: "may" is May only next to a day or a year. A range is both of its
-  ends in full, however it is written ("5-12 June", "June 5 to 12", "Mar-May 2025", "2014-17");
+  "7pm" or "19:00") and numbers, each matched whole: "may" is May only next to a day or a year. A range is one token
+  for both of its ends (`@r06-05/06-12`), however it is written ("5-12 June", "June 5 to June 12", "Mar-May 2025",
+  "2014-17"), so it never matches its two ends written as two dates ("June 5 and June 12"). How each range was
+  spelled is kept too (`Tokens.ranges`): a line that writes the fact's range another way carries it only by this
+  reading, which the second judge leaves to Jev (`as_written`);
 - **people**: person words (mother, dad, sister, friend…) and the names used as a person (possessive, the subject of
   a line, after a person word or "with"); **names** are the capitalised words, which never match by prefix;
 - **flags**: a negation (not, never, doesn't…) marks the rest of its clause, and a frequency word (rarely, hardly…)
@@ -40,7 +43,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from dom.style import DASHES
 
@@ -72,17 +75,22 @@ _MONTHS = {
 # "dec") are a month only next to a day or a year, where the date patterns below read them.
 _MONTH_WORDS = {name: number for name, number in _MONTHS.items() if len(name) > 4 or name == "june" or name == "july"}
 _MONTH = "(?:" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + ")"
-# A range reads as both of its ends in full, so "5-12 June", "June 5 to 12" and "June 5 to June 12" are one range: the
-# end written short takes its month and year from the other ("Mar-May 2025" is March 2025 to May 2025, "2014-17" is
-# 2014 to 2017). "until" and "till" are no range mark here: they mark a change (_CHANGES).
+# A range reads as one token for both of its ends, so "5-12 June", "June 5 to 12" and "June 5 to June 12" are one range:
+# the end written short takes its month and year from the other ("Mar-May 2025" is March 2025 to May 2025, "2014-17"
+# is 2014 to 2017). "until" and "till" are no range mark here: they mark a change (_CHANGES).
 _TO = rf"(?:\s*[-{DASHES}]\s*|\s+(?:to|through|thru)\s+)"  # a hyphen or a dash, or a word
+_DAY = r"(?:st|nd|rd|th)?"
+# Month names that are a month in a range without a year ("March to May"): the full names, and "May" capitalised.
+_LONG_MONTH = "(?:" + "|".join(sorted(_MONTH_WORDS, key=len, reverse=True)) + "|(?-i:May))"
 _SCAN = re.compile(
-    rf"(?P<rdm>\b(?P<rdm1>\d{{1,2}})(?:st|nd|rd|th)?{_TO}(?P<rdm2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<rdmm>{_MONTH})\b\.?"
-    rf"(?:,?\s+(?P<rdmy>\d{{4}})\b)?)"
-    rf"|(?P<rmd>\b(?P<rmdm>{_MONTH})\.?\s+(?P<rmd1>\d{{1,2}})(?:st|nd|rd|th)?{_TO}(?P<rmd2>\d{{1,2}})(?:st|nd|rd|th)?\b"
+    rf"(?P<rdm>\b(?P<rdm1>\d{{1,2}}){_DAY}(?:\s+(?:of\s+)?(?P<rdmm1>{_MONTH})\b\.?)?{_TO}(?P<rdm2>\d{{1,2}}){_DAY}\s+"
+    rf"(?:of\s+)?(?P<rdmm>{_MONTH})\b\.?(?:,?\s+(?P<rdmy>\d{{4}})\b)?)"
+    rf"|(?P<rmd>\b(?P<rmdm>{_MONTH})\.?\s+(?P<rmd1>\d{{1,2}}){_DAY}{_TO}(?:(?P<rmdm2>{_MONTH})\.?\s+)?(?P<rmd2>\d{{1,2}}){_DAY}\b"
     rf"(?!\s*(?::|[ap]\.?m\b))(?:,?\s+(?P<rmdy>\d{{4}})\b)?)"
     rf"|(?P<rmm>\b(?P<rmm1>{_MONTH})\.?{_TO}(?P<rmm2>{_MONTH})\.?\s+(?P<rmmy>\d{{4}})\b)"
-    rf"|(?P<ryy>\b(?P<ryy1>(?:19|20)\d{{2}})\s*[-{DASHES}]\s*(?P<ryy2>\d{{2}})\b(?![-{DASHES}:/]?\d))"
+    rf"|(?P<rml>\b(?P<rml1>{_LONG_MONTH}){_TO}(?P<rml2>{_LONG_MONTH})\b)"
+    rf"|(?P<ryy>\b(?P<ryy1>(?:19|20)\d{{2}})(?:\s*[-{DASHES}]\s*(?P<ryy2>(?:19|20)\d{{2}}|\d{{2}})"
+    rf"|\s+(?:to|through|thru)\s+(?P<ryy3>(?:19|20)\d{{2}}))\b(?![-{DASHES}:/]?\d))"
     rf"|(?P<iso>\b(?P<iy>\d{{4}})-(?P<im>\d{{1,2}})-(?P<id>\d{{1,2}})(?:[T ](?P<ih>\d{{1,2}}):(?P<imin>\d{{2}}))?)"
     rf"|(?P<dm>\b(?P<dmd>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<dmm>{_MONTH})\b\.?(?:,?\s+(?P<dmy>\d{{4}})\b)?)"
     rf"|(?P<md>\b(?P<mdm>{_MONTH})\.?\s+(?P<mdd>\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(?P<mdy>\d{{4}})\b)?)"
@@ -205,7 +213,9 @@ PREFIX_LETTERS = 6
 class Tokens:
     """A text's tokens (see the module doc). Each of `content`, `fixed` and `predicates` holds (token, flags) pairs,
     where flags is "" or some of "n" (negated), "c" (changed, or a simple past), "x" (contrasted) and "w" (a wish).
-    `clauses` holds each clause's predicates."""
+    `clauses` holds each clause's predicates. `ranges` holds how each range was spelled (see `_spelled`), and `read` the
+    tokens a reading supplies that the text itself doesn't write (a note's subject from its name, or every token of a
+    line found by a near match): see `as_written`."""
     content: frozenset[tuple[str, str]] = frozenset()
     fixed: frozenset[tuple[str, str]] = frozenset()
     predicates: frozenset[tuple[str, str]] = frozenset()
@@ -213,6 +223,8 @@ class Tokens:
     people: frozenset[str] = frozenset()
     # Each clause's predicates, so a negative predicate in one clause ("…and hates cats") doesn't touch another.
     clauses: frozenset[frozenset[str]] = frozenset()
+    ranges: frozenset[str] = frozenset()
+    read: frozenset[tuple[str, str]] = frozenset()
 
     @property
     def words(self) -> frozenset[str]:
@@ -258,24 +270,49 @@ def _date(month: int, day: str | None, year: str | None) -> list[str]:
     return out
 
 
+def _spelled(match: re.Match, year: str | None) -> str:
+    """How a range was written, without its year (a year written or left out is its own token): lower case, any dash a
+    hyphen with no space around it, no commas or dots. "June 5 - 12" and "june 5-12" are one spelling; "5-12 June"
+    and "June 5 to 12" are two."""
+    text = match.group(0)
+    if year is not None and match[year] is not None:
+        text = text[: match.start(year) - match.start()]
+    text = re.sub(rf"\s*[-{DASHES}]\s*", "-", text.casefold())
+    return " ".join(re.sub(r"[,.]", " ", text).split())
+
+
 def _scan(text: str) -> list[tuple[str, object]]:
     """The text as ("fixed", [tokens]), ("word", (as written, possessive)) and ("end", None) items, in order."""
     items: list[tuple[str, object]] = []
     for match in _SCAN.finditer(text):
         group = match.lastgroup
         if match["rdm"] or match["rmd"]:
-            month = _MONTHS[(match["rdmm"] or match["rmdm"]).lower()]
-            year = match["rdmy"] or match["rmdy"]
-            first, last = (match["rdm1"], match["rdm2"]) if match["rdm"] else (match["rmd1"], match["rmd2"])
-            items.append(("fixed", _date(month, first, year) + _date(month, last, year)))
-        elif match["rmm"]:
-            year = match["rmmy"]
-            items.append(("fixed", _date(_MONTHS[match["rmm1"].lower()], None, year) + _date(_MONTHS[match["rmm2"].lower()], None, year)))
+            day = "rdm" if match["rdm"] else "rmd"
+            last_month = _MONTHS[(match["rdmm"] or match["rmdm2"] or match["rmdm"]).lower()]
+            first_month = _MONTHS[(match["rdmm1"] or match["rmdm"] or match["rdmm"]).lower()]
+            year = match[f"{day}y"]
+            ends = (int(match[f"{day}1"]), int(match[f"{day}2"]))
+            if not all(1 <= end <= 31 for end in ends):
+                ends = None
+            fixed = [f"@m{first_month}", f"@m{last_month}"] + ([_number(year)] if year else [])
+            if ends is None:  # not a day range after all ("June 40-50"): its months and year, and both numbers
+                items.append(("fixed", fixed + [_number(match[f"{day}1"]), _number(match[f"{day}2"])]))
+            else:
+                token = f"@r{first_month:02d}-{ends[0]:02d}/{last_month:02d}-{ends[1]:02d}"
+                items.append(("range", (fixed + [token], _spelled(match, f"{day}y"))))
+        elif match["rmm"] or match["rml"]:
+            kind = "rmm" if match["rmm"] else "rml"
+            first, last = (_MONTHS[match[f"{kind}{n}"].lower()] for n in (1, 2))
+            year = match["rmmy"] if kind == "rmm" else None
+            fixed = ([_number(year)] if year else []) + [f"@r{first:02d}/{last:02d}"]
+            items.append(("range", (fixed, _spelled(match, "rmmy" if kind == "rmm" else None))))
         elif match["ryy"]:
-            first, short = match["ryy1"], match["ryy2"]
-            last = first[:2] + short
-            # "2014-17" is 2014 to 2017; "2019-05" (a month, or anything else that isn't a later year) stays as written.
-            items.append(("fixed", [_number(first), _number(last if last > first else short)]))
+            first, end = match["ryy1"], match["ryy2"] or match["ryy3"]
+            last = end if len(end) == 4 else first[:2] + end
+            if last > first:  # "2014-17" is 2014 to 2017
+                items.append(("range", ([f"@r{first}/{last}"], _spelled(match, None))))
+            else:  # "2019-05" (a month, or anything else that isn't a later year) stays as written
+                items.append(("fixed", [_number(first), _number(end)]))
         elif match["iso"]:
             month = int(match["im"])
             fixed = _date(month, match["id"], match["iy"]) if 1 <= month <= 12 else [_number(match["iy"])]
@@ -348,6 +385,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
     predicates: set[tuple[str, str]] = set()
     names: set[str] = set()
     people: set[str] = set()
+    ranges: set[str] = set()
     every: list[str] = []
     clause_sets: list[set[str]] = []
     for starts, clause in _clauses(_scan(text)):
@@ -385,6 +423,10 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                 every.append(words[i][0])  # a fact of marker words only ("Retired") is still compared by its words
                 continue
             flags = ("n" if negated else "") + ("c" if changed else "") + ("x" if contrasted else "") + ("w" if wished else "")
+            if kind == "range":
+                value, spelled = value
+                ranges.add(spelled)
+                kind = "fixed"
             if kind == "fixed":
                 fixed.update((token, flags) for token in value)
                 continue
@@ -425,7 +467,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
     if not (content or fixed or predicates):  # a fact of stop words only ("Likes it") is compared by all its words
         return Tokens(frozenset((_stem(word), "") for word in every if word))
     return Tokens(frozenset(content), frozenset(fixed), frozenset(predicates), frozenset(names), frozenset(people),
-                  frozenset(frozenset(c) for c in clause_sets if c))
+                  frozenset(frozenset(c) for c in clause_sets if c), frozenset(ranges))
 
 
 def _as_tokens(value: Tokens | str) -> Tokens:
@@ -514,14 +556,44 @@ def contradicts(fact: Tokens | str, line: Tokens | str) -> bool:
 
 
 def join(parts: Iterable[Tokens]) -> Tokens:
-    """What several lines hold together (a fact the plan split over a note line and a reminder)."""
+    """What several lines hold together (a fact the plan split over a note line and a reminder). A token one of them
+    writes is written, even where another only reads it."""
     parts = list(parts)
-    return Tokens(*(frozenset().union(*(getattr(part, name) for part in parts))
-                    for name in ("content", "fixed", "predicates", "names", "people", "clauses")))
+    joined = Tokens(*(frozenset().union(*(getattr(part, name) for part in parts))
+                      for name in ("content", "fixed", "predicates", "names", "people", "clauses", "ranges")))
+    written = frozenset().union(*((part.content | part.fixed | part.predicates) - part.read for part in parts))
+    return replace(joined, read=frozenset().union(*(part.read for part in parts)) - written)
 
 
 def carries(fact: Tokens | str, line: Tokens | str) -> bool:
     return coverage(fact, line) >= CARRIES
+
+
+def as_written(fact: Tokens | str, line: Tokens | str) -> bool:
+    """Whether the line carries the fact by what it writes: without the tokens a reading supplies (`Tokens.read`), and
+    with each of the fact's ranges spelled as the fact spells it. A line that carries the fact only with a reading (a
+    range written another way, a note's subject, a line found by a near match) may say something else ("June 5-12" is
+    not "June 5 and June 12"), so the second judge takes such a line to Jev, never as a yes of its own."""
+    fact, line = _as_tokens(fact), _as_tokens(line)
+    if not fact.ranges <= line.ranges:
+        return False
+    if line.read:
+        line = replace(line, content=line.content - line.read, fixed=line.fixed - line.read,
+                       predicates=line.predicates - line.read, read=frozenset())
+    return carries(fact, line)
+
+
+def guessed(line: Tokens) -> Tokens:
+    """A line's tokens as only a reading of it: the line was found by a near match of what someone quoted, so none of
+    it carries a fact on the word check alone (`as_written`)."""
+    return replace(line, read=line.content | line.fixed | line.predicates)
+
+
+def subject(text: str) -> str:
+    """The words of `text` without its dates, months, times and numbers: what a note's name says of its subject
+    ("lighthouse 2027" is "lighthouse"), never a detail a fact must state."""
+    return " ".join(value[0] for kind, value in _scan(text)
+                    if kind == "word" and _APOSTROPHES.sub("", value[0].casefold()) not in _MONTH_WORDS)
 
 
 def shortest(fact: Tokens | str) -> int:

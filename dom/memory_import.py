@@ -284,27 +284,30 @@ def _plain(body: str) -> str:
 
 
 def _entity_name(rel: str) -> str:
-    """The name a place, project or goal note goes by (its slug, as words), "" for any other note."""
-    return PurePath(rel).stem.replace("-", " ") if notes.ENTITY_NOTE.fullmatch(rel) else ""
+    """The subject a place, project or goal note is about: its slug as words, without a date or number ("lighthouse"
+    for lighthouse-2027.md), "" for any other note. It says which project, place or goal a line is about, never a
+    detail a fact states."""
+    return fact_match.subject(PurePath(rel).stem.replace("-", " ")) if notes.ENTITY_NOTE.fullmatch(rel) else ""
 
 
 def _said(rel: str, text: str) -> str:
-    """A note line as the second judge's Jev reads it: a place, project or goal note's terse line with the note it is
-    in, since the note's name is its subject ("Launch: March 2025" in the project note "lighthouse")."""
+    """A note line as the second judge's Jev reads it: a place, project or goal note's terse line with the subject of
+    the note it is in ("Launch: March 2025" in the project note "lighthouse")."""
     name = _entity_name(rel)
     return f"{text} (in the owner's {PurePath(rel).parent.name[:-1]} note: {name})" if name else text
 
 
 def _note_tokens(rel: str, text: str) -> fact_match.Tokens:
     """A note line's tokens. A goal note's line is a goal ("Learn Spanish" carries "Wants to learn Spanish"), whether
-    the organizer writes it or names it as known. A place, project or goal note's line is read with the note's name,
-    its subject, which a terse line leaves out: "Launch: March 2025" in projects/lighthouse.md carries "Lighthouse
-    launches in March 2025". The name adds words and dates, never a person, predicate or flag of its own."""
+    the organizer writes it or names it as known. A place, project or goal note's line is read with the note's
+    subject, which a terse line leaves out ("Launch: March 2025" in projects/lighthouse.md). The subject adds only its
+    words, as a reading (`Tokens.read`): never a date, number, person, predicate or flag, and a fact it helps to carry
+    goes to Jev, never through on the word check alone."""
     goal = rel.startswith("memory/goals/")
     if name := _entity_name(rel):
-        named = [fact_match.tokens(name, wish=wish) for wish in ((False, True) if goal else (False,))]
-        context = fact_match.Tokens(content=frozenset().union(*(part.content for part in named)),
-                                    fixed=frozenset().union(*(part.fixed for part in named)))
+        named = frozenset().union(*(fact_match.tokens(name, wish=wish).content
+                                    for wish in ((False, True) if goal else (False,))))
+        context = fact_match.Tokens(content=named, read=named)
     tokens = fact_match.tokens(text)
     if goal:  # read as each wish form too, so "Live in Japan" carries "Wants to live in Japan"
         tokens = fact_match.join([tokens, fact_match.tokens(text, wish=True), *(
@@ -550,7 +553,10 @@ class _Plan:
                  ) -> tuple[str, str, fact_match.Tokens, fact_match.Tokens] | None:
         """The owner's note line a "known" entry names: the one it copies (by the duplicate check's normalisation), or,
         when the copy isn't exact, the closest line that holds the quote or that the quote holds (the line reworded,
-        quoted short or quoted with more)."""
+        quoted short or quoted with more). A line whose words are the quote's, every one both ways ("Learning
+        Spanish" for "Learn Spanish"), is that line. Any other is only a guess at what the organizer meant (a short
+        quote can fit another project's line), so its tokens are all a reading (`fact_match.guessed`): only Jev can
+        say it states the fact."""
         if not quote:
             return None
         key = _key(quote)
@@ -559,14 +565,16 @@ class _Plan:
             return exact
         said = fact_match.tokens(quote)
         # A strong near match: the line the quote is part of, or that is part of the quote (the organizer quoted a
-        # line short, or with a word more). The closest one is judged against the fact like any named line, so the
-        # fact gets the second judge's check (the word check, then Jev) before it can wait for the owner.
+        # line short, or with a word more). The closest one goes to Jev before the fact can wait for the owner; the
+        # word check can still refuse it (a contradiction, or too little of the fact).
         best, score = None, 0.0
         for line in owner:
             there, back = fact_match.coverage(said, line[3]), fact_match.coverage(line[3], said)
             if max(there, back) >= fact_match.CARRIES and there + back > score:
                 best, score = line, there + back
-        return best
+        if best is None or score == 2:  # none, or the same words reworded
+            return best
+        return best[0], best[1], fact_match.guessed(best[2]), best[3]
 
     def line(self, rel: str, text: str, entry: object = None, ids: set[int] | None = None, also: str = "") -> _Line:
         """The plan's line `text` for the note `rel`, tied to its facts. `also` is more of what it carries (a
@@ -596,8 +604,9 @@ class _Plan:
         return kept
 
     def _carried(self, i: int, lines: Sequence[_Line]) -> bool:
-        """Whether these lines hold fact `i`: together by the word check, or one of them by Jev's confident yes."""
-        if fact_match.carries(self.wanted[i], fact_match.join(line.tokens for line in lines)):
+        """Whether these lines hold fact `i`: together by the word check (as written), or one of them by Jev's
+        confident yes."""
+        if fact_match.as_written(self.wanted[i], fact_match.join(line.tokens for line in lines)):
             return True
         return any(self.judged.get((i, _key(line.said)), False) for line in lines)
 

@@ -3785,6 +3785,15 @@ for (const scheme of ["dark", "light"] as const) {
         await page.getByRole("button", { name: `${edits} edits` }).click();
         await expect(page.locator("#waiting-body")).toBeVisible();
         await expect(page.locator("#memory-edit-0")).toBeFocused();
+
+        // The Waiting page's Open note opens the note here in view, below the whole queue.
+        await page.goto("/app/waiting");
+        await page.getByRole("button", { name: "Open note memory/MEMORY.md" }).first().click();
+        await expect(page).toHaveURL(/\/app\/memory\?file=memory%2FMEMORY\.md$/);
+        await expect(page.locator("#waiting-body")).toBeVisible();
+        await expect(page.locator("#memory-notes").getByText("memory/MEMORY.md", { exact: true })).toBeInViewport();
+        await expect(page.getByRole("tab", { name: "Preview" })).toBeInViewport();
+        await expect(page.locator("#memory-notes")).toBeFocused();
         expect(problems).toEqual([]);
       });
     });

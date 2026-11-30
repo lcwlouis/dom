@@ -97,8 +97,11 @@
       index = await getJSON<MemoryIndex>("/api/memory");
       failed = "";
       const wanted = new URLSearchParams(location.search).get("file"); // a search result opens its file
-      if (open === null && wanted) await openFile(wanted);
-      else if (open === null && !talking && matchMedia("(min-width: 1024px)").matches) await openFile(FIRST);
+      if (open === null && wanted) {
+        // A link to a note (Waiting's Open note, a search hit) shows the note, however long the queue above it.
+        openFile(wanted);
+        goToNotes();
+      } else if (open === null && !talking && matchMedia("(min-width: 1024px)").matches) await openFile(FIRST);
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
     }
