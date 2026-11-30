@@ -242,3 +242,21 @@ def test_another_date_name_person_or_number_contradicts_the_fact(fact, line):
 ])
 def test_a_rewording_a_missing_detail_or_an_added_person_is_no_contradiction(fact, line):
     assert not fact_match.contradicts(fact, line)
+
+
+@pytest.mark.parametrize(("fact", "line"), [
+    ("Flight from Porto to Lisbon on 3 May", "- Flight from Lisbon to Porto on 3 May"),
+    ("Sam lends Alex the car", "- Alex lends Sam the car"),
+])
+def test_the_same_words_with_the_roles_swapped_are_never_carried_by_the_word_check(fact, line):
+    """v0.9.3 (found reviewing #157): word sets alone took a flight's way back, or who lends to whom swapped, for the
+    fact, so the organizer could clear an approved fact (E126). Two names in one clause in another order go to Jev."""
+    from dom.fact_judge import first_pass
+
+    assert not fact_match.carries(fact, line)
+    assert first_pass(fact_match.tokens(fact), fact_match.tokens(line)) is None  # Jev decides, never the word check
+
+
+def test_names_in_the_same_order_or_in_swapped_clauses_still_carry():
+    assert fact_match.carries("Flight from Porto to Lisbon on 3 May", "- flight porto to lisbon, 3 May")
+    assert fact_match.carries("Lives in Berlin and works in Munich", "- Works in Munich and lives in Berlin")
