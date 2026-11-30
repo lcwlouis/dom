@@ -517,13 +517,14 @@ class KnowledgeIndex:
         self, query: str, chat_id: str, owner: bool, people: tuple[int, ...], limit: int,
     ) -> list[KnowledgeHit]:
         needle = query.strip().lower().replace(" ", "-")
+        # an earlier name of a renamed note finds the note it became (Home.moved_entities)
+        renamed = [new.split(":", 1) for old, new in self.home.moved_entities().items() if old.partition(":")[2] == needle]
         entities = self.store._conn.execute(
             "SELECT id, kind, entity_key FROM knowledge_entities "
             "WHERE lower(label) LIKE ? OR lower(entity_key) = ? "
-            # an earlier name of a renamed note finds the note it became (`entity_aliases`)
-            "OR EXISTS (SELECT 1 FROM entity_aliases a WHERE a.old_key = ? AND a.kind = knowledge_entities.kind "
-            "AND a.new_key = knowledge_entities.entity_key) ORDER BY kind, entity_key LIMIT 8",
-            (f"%{query.strip().lower()}%", needle, needle),
+            + "".join(" OR (kind = ? AND entity_key = ?)" for _ in renamed)
+            + " ORDER BY kind, entity_key LIMIT 8",
+            (f"%{query.strip().lower()}%", needle, *(part for pair in renamed for part in pair)),
         ).fetchall()
         if not entities:
             return []
@@ -547,11 +548,7 @@ class KnowledgeIndex:
         )
 
     def _related(self, entity: str, chat_id: str, owner: bool, people: tuple[int, ...], limit: int) -> list[str]:
-        kind, _, key = entity.partition(":")
-        renamed = self.store._conn.execute(
-            "SELECT new_key FROM entity_aliases WHERE kind = ? AND old_key = ?", (kind, key),
-        ).fetchone()
-        key = renamed[0] if renamed else key
+        kind, _, key = self.home.moved_entities().get(entity, entity).partition(":")  # an earlier name: the note it became
         scope, scope_params = self._scope(owner, chat_id, people)
         rows = self.store._conn.execute(
             "SELECT DISTINCT other.kind || ':' || other.entity_key AS ref FROM knowledge_entities target "

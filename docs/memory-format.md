@@ -95,20 +95,38 @@ stand anywhere in the line, with the space before it hidden along with it.
 Two changes are the owner's alone and need no approval card, because they change a label or a file name and never a
 remembered fact: a person's **preferred name** (`people_identities.preferred_name`, what the People list and the
 "about" chips show; the numeric profile path `memory/people/<id>.md` and the display name stay), and the **name of a place,
-project or goal note**. The Memory page offers both on the open note (`POST /api/memory/preferred-name` and
-`/api/memory/rename`, behind the dashboard's auth, same-origin and JSON checks). In the owner's DM Dom has the same two as
-tools, and the server allows a call only in a reply turn there, and only when the words the owner typed himself in the
-messages that turn answers (messages stored as `authored`: not forwarded, not from an inline bot) mention the name
-being set, or both the note and its new name. Text from another chat, an import, a note, a website, a search or a tool
-result is never in those words, so it cannot authorize either; Dom's own proposals to rewrite a remembered fact still go
-through the approval cards (`propose_memory_edit`).
+project or goal note**. The Memory page runs both at once on the open note (`POST /api/memory/preferred-name` and
+`/api/memory/rename`, behind the dashboard's auth, same-origin and JSON checks).
+
+In the owner's DM Dom has the same two as tools (`set_preferred_name`, `rename_note`), and a tool call changes nothing:
+it sends the owner a confirm card in his DM naming the action, the exact target and the exact new value ("Rename place
+“the bakery” → “corner bakery”? (memory/places/the-bakery.md → memory/places/corner-bakery.md …)"). Only the owner's tap
+on that card performs it, checked in code (`dom/entity_ops.py` `Confirms.tap`): his user ID, his DM, the card's own
+message, and a single-use token that is bound to that action, target and value, kept only in memory (a restart forgets
+it) and expiring with the card (`menu_card_minutes`, or 48 hours when cards stay until closed). Whatever led Dom to the
+call, the owner's words, a forward, a quote, an import, a note, a website, a search, a tool result or a background job,
+can at most produce a card. Dom's own proposals to rewrite a remembered fact still go through the approval cards
+(`propose_memory_edit`).
+
+A preferred name is one line of at most 40 characters, kept in one Unicode spelling (NFC). A new note name becomes its
+key the way every note name does: lowercase letters, digits and dashes, an accented letter folded to its base letter
+however it was typed (`Café` and `Cafe` + accent both give `cafe`). The note being renamed is named by its exact key
+(`a--b` stays `a--b`), else by what the owner called it.
 
 A rename moves `<key>.md` and `<key>.former.md` within the same folder (the entity keeps its kind and, line by line, its
 tags, so an untagged line is still the owner's alone), moves a place's photo, and points the `{entities ...}` references
-in every live note at the new key. A name that another note, a former file or an earlier name of another note already
-holds is refused and nothing moves. The old key is kept in the `entity_aliases` table, pointing at the current key: an
-archived note or journal (records, never rewritten) still shows its chip as the note it became, the old note path and
-the old place photo address still open it, and a search or `related` by the old key finds it.
+in every live note at the new key, rewriting only those references (every other byte, line ending and repeated
+reference stays). A name that another note, a former file (whether or not the renamed note has history) or an earlier
+name of another note already holds is refused and nothing moves.
+
+The old key is kept in `memory/renames.json` (`aliases`, pointing at the current key): an archived note or journal
+(records, never rewritten) still shows its chip as the note it became, the old note path, its former file's path and
+the old place photo address still open it, the dashboard search and an entity search or `related` by the old key find
+it, and any write to the old key (a memory pass or an import with an older plan, an approved edit proposed before the
+rename) lands in the renamed note, references included, so nothing brings the old file back. The whole rename holds the
+memory lock, so it never interleaves with another rename or a note write, and it is written down (`pending`) before
+anything moves: a rename a crash cuts short is finished at the next start (or undone, when the note itself had not
+moved), and until then its old key already resolves.
 
 ## Everyday local knowledge: `memory/LOCAL.md`
 

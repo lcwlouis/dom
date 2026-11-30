@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -18,6 +19,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from dom import notes
+
+log = logging.getLogger(__name__)
 
 # Character limits, keyed by path pattern relative to the home.
 LIMITS: dict[str, int] = {
@@ -50,6 +53,12 @@ _NOTE_FILES = (
     "memory/projects/*.md", "memory/goals/*.md", "private/USER.md", "private/NOTES.md",
 )
 _MEMORY_WRITE_LOCK = Lock()
+# The earlier names of renamed place, project and goal notes, and the rename under way, if one was cut short
+# (docs/memory-format.md "Preferred names and renames"). Written only under _MEMORY_WRITE_LOCK.
+RENAMES = "memory/renames.json"
+ENTITY_FOLDERS = {"place": "places", "project": "projects", "goal": "goals"}
+_ENTITY_KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_ENTITY_FILE = re.compile(r"memory/(places|projects|goals)/([a-z0-9][a-z0-9-]{0,63})((?:\.former)?\.md)")
 _JOURNAL_HEADING = re.compile(r"^## \d{4}-\d{2}-\d{2}[ \t\r]*$", re.MULTILINE)
 
 
@@ -64,6 +73,28 @@ class WriteResult:
     content: str
     error: str | None = None
     over_limit: bool = False
+
+
+class RenameRefused(ValueError):
+    """A rename that can't happen, with a sentence the owner can read. `reason`: missing, same, taken or stuck."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Renamed:
+    kind: str
+    old: str
+    new: str
+    updated_notes: int  # other notes whose `{entities ...}` references now name the new key
+    photo: bool  # the note has its reference photo under the new key
+
+
+def _entity_ref(ref: str) -> bool:
+    kind, _, key = ref.partition(":")
+    return kind in ENTITY_FOLDERS and _ENTITY_KEY.fullmatch(key) is not None
 
 
 def limit_for(rel: str) -> int | None:
@@ -122,7 +153,7 @@ class Home:
         pin a line (core marks in its text are dropped) and its lines get that chat's source tag unless it says `{any}`."""
         # Proposal decisions run in the store worker. Serialize their edits with memory passes.
         with _MEMORY_WRITE_LOCK:
-            return self._memory_write(rel, op, text, old, source, entities, today or date.today())
+            return self._memory_write(self.current_rel(rel), op, text, old, source, entities, today or date.today())
 
     def _memory_write(
         self,
@@ -209,6 +240,9 @@ class Home:
         self, rel: str, current: str, new: str, limit: int | None,
         former: list[tuple[str, str]] = (), today: date | None = None,
     ) -> WriteResult:
+        # A reference to a renamed note's earlier name, from a plan or proposal made before the rename, names the note it
+        # became (every write passes here, so none can bring an old key back).
+        new = notes.retarget_entities(new, self.moved_entities())
         if rel == "memory/MEMORY.md" and notes.chat_tagged(new):
             return WriteResult(False, current, "MEMORY.md is read in every chat, so its lines can't be tagged to one chat")
         # Shrinking is always allowed so a file that is already over its limit can be pruned. Tags are free (D18).
@@ -237,6 +271,7 @@ class Home:
         """Save an owner's full-file edit if it is based on the current text. With `pin`, a note line the owner
         added or changed becomes a core memory (D18)."""
         with _MEMORY_WRITE_LOCK:
+            rel = self.current_rel(rel)
             if rel == "memory/HABITS.md":
                 return WriteResult(False, "", "HABITS.md is read-only.")
             limit = MAX_SOUL if rel == "SOUL.md" else limit_for(rel)
@@ -420,37 +455,155 @@ class Home:
                 continue
         return found
 
-    def rename_entity_note(self, folder: str, old: str, new: str) -> int:
-        """Move `memory/<folder>/<old>.md` (and its former file) to `<new>`, then point the `{entities ...}` references
-        in every live note at the new key. The lines, their tags and the note's folder are untouched, so the entity
-        keeps its audience. Raises ValueError with a sentence the owner can read when the note is missing or the new
-        name is taken; nothing moves then. Returns how many other notes needed their references updated.
+    # ---- renamed place, project and goal notes ----------------------------------------------------------------
 
-        The move is a hard link then an unlink, so a name another writer took in between is never overwritten."""
-        kind = folder.removesuffix("s")
+    def _renames(self) -> tuple[dict[str, str], dict[str, str] | None]:
+        """The saved earlier names (`place:old` -> `place:new`) and the rename under way, if one was cut short."""
+        path = self.root / RENAMES
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() and not path.is_symlink() else {}
+        except (OSError, ValueError):
+            log.exception("could not read %s; earlier note names are not resolved until it is fixed", RENAMES)
+            saved = {}
+        aliases = saved.get("aliases") if isinstance(saved, dict) else None
+        pending = saved.get("pending") if isinstance(saved, dict) else None
+        clean = {
+            old: new for old, new in (aliases.items() if isinstance(aliases, dict) else ())
+            if isinstance(old, str) and isinstance(new, str) and _entity_ref(old) and _entity_ref(new)
+            and old.partition(":")[0] == new.partition(":")[0]
+        }
+        valid = isinstance(pending, dict) and pending.get("kind") in ENTITY_FOLDERS and all(
+            isinstance(pending.get(name), str) and _ENTITY_KEY.fullmatch(pending[name]) for name in ("old", "new")
+        ) and (pending.get("photo") is None or isinstance(pending.get("photo"), str))
+        return clean, pending if valid else None
+
+    def _save_renames(self, aliases: dict[str, str], pending: dict[str, str] | None) -> None:
+        text = json.dumps({"aliases": dict(sorted(aliases.items())), "pending": pending}, indent=2) + "\n"
+        self.scoped(allow_private=False)._write_regular(RENAMES, text)
+
+    def entity_aliases(self) -> dict[str, str]:
+        """Every earlier name of a renamed note, `place:old` -> `place:new` (always the note's current key), with the
+        rename under way if one was cut short."""
+        aliases, pending = self._renames()
+        if pending is not None:
+            aliases[f"{pending['kind']}:{pending['old']}"] = f"{pending['kind']}:{pending['new']}"
+        return aliases
+
+    def _live_entity(self, ref: str) -> bool:
+        kind, _, key = ref.partition(":")
+        path = self.root / "memory" / ENTITY_FOLDERS[kind] / f"{key}.md"
+        return path.is_file() and not path.is_symlink()
+
+    def moved_entities(self) -> dict[str, str]:
+        """The earlier names that name another note now: those no live note of that name has taken back."""
+        return {old: new for old, new in self.entity_aliases().items() if not self._live_entity(old)}
+
+    def current_rel(self, rel: str) -> str:
+        """The path a place, project or goal note (or its former file) has now: a renamed note's earlier path names
+        the note it became. Any other path, or a note that exists under that name, is returned as given."""
+        match = _ENTITY_FILE.fullmatch(rel)
+        if match is None:
+            return rel
+        folder, key, suffix = match.groups()
+        moved = self.moved_entities().get(f"{folder.removesuffix('s')}:{key}")
+        return rel if moved is None else f"memory/{folder}/{moved.partition(':')[2]}{suffix}"
+
+    def rename_problem(self, kind: str, old: str, new: str) -> RenameRefused | None:
+        """Why `kind:old` can't become `kind:new` now, or None. Nothing is read twice: call it under the memory lock
+        to act on the answer (rename_entity_note does)."""
+        folder, label = ENTITY_FOLDERS[kind], new.replace("-", " ")
+        if not self._live_entity(f"{kind}:{old}"):
+            return RenameRefused("missing", f"There is no {kind} called {old.replace('-', ' ')}.")
+        if new == old:
+            return RenameRefused("same", f"That {kind} is already called {label}.")
+        for rel in (f"memory/{folder}/{new}.md", notes.former_rel(f"memory/{folder}/{new}.md")):
+            path = self.root / rel
+            if path.exists() or path.is_symlink():  # a former file is a note's history: never another note's to take
+                return RenameRefused("taken", f"There is already a {kind} called {label}.")
+        taken = self.entity_aliases().get(f"{kind}:{new}")
+        if taken is not None and taken != f"{kind}:{old}":
+            return RenameRefused("taken", f"{label} is an earlier name of {taken.partition(':')[2].replace('-', ' ')}.")
+        return None
+
+    def rename_entity_note(self, kind: str, old: str, new: str, photo_folder: str | None = None) -> Renamed:
+        """Rename the note `kind:old` to `kind:new`: its file and former file move within their folder (the lines, their
+        tags and so their audience are untouched), every live note's `{entities ...}` reference to it follows, its photo
+        (`<photo_folder>/<key>.jpg`) moves, and the old key is kept as an earlier name. Raises RenameRefused when the
+        rename can't happen; nothing moves then.
+
+        The whole rename holds the memory lock, so no other rename, memory pass, proposal or import write runs in
+        between. It is written down (RENAMES `pending`) before anything moves, and every step can run again, so a crash
+        at any point is finished by finish_rename at the next start; until then the earlier name already resolves."""
         with _MEMORY_WRITE_LOCK:
-            home = self.scoped(allow_private=True)
-            rel, target = f"memory/{folder}/{old}.md", f"memory/{folder}/{new}.md"
-            source = home._regular_path(rel)
-            if not source.is_file():
-                raise ValueError(f"There is no {kind} called {old.replace('-', ' ')}.")
-            moves = [(source, home._regular_path(target))]
-            former = home._regular_path(notes.former_rel(rel))
-            if former.is_file():
-                moves.append((former, home._regular_path(notes.former_rel(target))))
-            for _, dest in moves:
-                if dest.exists() or dest.is_symlink():
-                    raise ValueError(f"There is already a {kind} called {new.replace('-', ' ')}.")
-            for src, dest in moves:
-                os.link(src, dest)
-                src.unlink()
-            changed = 0
-            for note in home.note_rels():
-                text = home.read_memory_file(note)
-                if (renamed := notes.rename_entity(text, f"{kind}:{old}", f"{kind}:{new}")) != text:
-                    home._write_regular(note, renamed)
-                    changed += note != target
-            return changed
+            self._finish_pending()  # one cut short by a crash finishes first
+            if (problem := self.rename_problem(kind, old, new)) is not None:
+                raise problem
+            aliases, _ = self._renames()
+            pending = {"kind": kind, "old": old, "new": new, "photo": photo_folder}
+            self._save_renames(aliases, pending)
+            return self._complete_rename(pending)
+
+    def finish_rename(self) -> tuple[str, Renamed | None] | None:
+        """At startup: finish a rename a crash cut short, or undo it when nothing had moved yet. Returns what happened
+        ("finished" or "undone", with the rename) or None when there was none. Raises RenameRefused when the files
+        disagree with it in a way only the owner can sort out; the rename stays recorded and blocks the next one."""
+        with _MEMORY_WRITE_LOCK:
+            return self._finish_pending()
+
+    def _finish_pending(self) -> tuple[str, Renamed | None] | None:
+        aliases, pending = self._renames()
+        if pending is None:
+            return None
+        folder = ENTITY_FOLDERS[pending["kind"]]
+        target = self.root / f"memory/{folder}/{pending['new']}.md"
+        if not (target.exists() or target.is_symlink()):  # the note never moved (the first step), so nothing else did
+            self._save_renames(aliases, None)
+            return "undone", None
+        return "finished", self._complete_rename(pending)
+
+    def _complete_rename(self, pending: dict[str, str]) -> Renamed:
+        kind, old, new = pending["kind"], pending["old"], pending["new"]
+        folder = ENTITY_FOLDERS[kind]
+        rel, target = f"memory/{folder}/{old}.md", f"memory/{folder}/{new}.md"
+        home = self.scoped(allow_private=True)
+        home._move_note(rel, target)
+        home._move_note(notes.former_rel(rel), notes.former_rel(target))
+        moved = {f"{kind}:{old}": f"{kind}:{new}"}
+        updated = 0
+        for note in home.note_rels():
+            path = home._regular_path(note)
+            if not path.is_file():
+                continue
+            with open(path, encoding="utf-8", newline="") as file:  # its line endings stay as they are
+                text = file.read()
+            if (retargeted := notes.retarget_entities(text, moved)) != text:
+                home._write_regular(note, retargeted)
+                updated += note != target
+        photo = False
+        if (photos := pending.get("photo")) is not None:
+            src, dest = home._regular_path(f"{photos}/{old}.jpg"), home._regular_path(f"{photos}/{new}.jpg")
+            if src.is_file():
+                os.replace(src, dest)  # one kept under the new name by a deleted note is replaced
+            photo = dest.is_file()
+        aliases, _ = self._renames()
+        aliases = {earlier: (f"{kind}:{new}" if now == f"{kind}:{old}" else now) for earlier, now in aliases.items()}
+        aliases.pop(f"{kind}:{new}", None)  # a name that is a note's own again (a rename back) is no earlier name
+        aliases[f"{kind}:{old}"] = f"{kind}:{new}"
+        self._save_renames(aliases, None)  # the earlier name and the end of the rename are one write
+        return Renamed(kind, old, new, updated, photo)
+
+    def _move_note(self, rel: str, target: str) -> None:
+        """Move one file, or finish a move cut short: a hard link then an unlink, so a file another writer put at
+        `target` is never overwritten. A file of its own there stops the rename."""
+        source, dest = self._regular_path(rel), self._regular_path(target)
+        if not source.is_file():
+            return  # moved already, or there was none (a note without a former file)
+        if dest.exists() or dest.is_symlink():
+            if not (dest.is_file() and os.path.samefile(source, dest)):
+                raise RenameRefused("stuck", f"Couldn't finish renaming {rel}: {target} is another file. Move one of them aside.")
+        else:
+            os.link(source, dest)
+        source.unlink()
 
     def read_memory_file(self, rel: str) -> str:
         path = self._regular_path(rel)
@@ -487,7 +640,7 @@ class Home:
     def _write_regular(self, rel: str, content: str) -> None:
         path = self._regular_path(rel)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=path.parent, delete=False) as temp:
             pending = Path(temp.name)
             try:
                 temp.write(content)

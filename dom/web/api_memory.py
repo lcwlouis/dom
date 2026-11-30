@@ -78,7 +78,7 @@ class Save(Strict):
 
 class PreferredName(Strict):
     person: int  # the Telegram user ID of the profile (its notes file is memory/people/<id>.md, which stays)
-    name: str = Field(max_length=200)
+    name: str = Field(max_length=200)  # checked to entity_ops.MAX_NAME characters once trimmed
 
 
 class Rename(Strict):
@@ -291,13 +291,11 @@ async def rename_note(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Rename, 4096)
     try:
-        done = await entity_ops.rename_entity(app, update.kind, update.key, update.name)
+        old = await asyncio.to_thread(entity_ops.note_key, app, update.kind, update.key)
+        done = await entity_ops.rename_entity(app, update.kind, old, entity_ops.new_key(update.kind, update.name))
     except entity_ops.OpError as exc:
         raise HTTPException(exc.status, str(exc)) from None
-    return {
-        "message": entity_ops.summary(done), "file": f"memory/{entity_ops.KINDS[done.kind]}/{done.new}.md",
-        "problems": list(done.problems),
-    }
+    return {"message": entity_ops.summary(done), "file": f"memory/{entity_ops.KINDS[done.kind]}/{done.new}.md"}
 
 
 @router.post(PREFIX + "/soul")

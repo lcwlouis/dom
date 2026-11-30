@@ -769,6 +769,7 @@
                   <NameChange
                     label="Preferred name"
                     current={labelOf(file.file)}
+                    maxlength={40}
                     help="What the People list and the “about” chips call them. Their notes file stays where it is."
                     disabled={dirty}
                     apply={setPreferredName}
@@ -777,6 +778,7 @@
                   <NameChange
                     label="Rename"
                     current={entity[2].replaceAll("-", " ")}
+                    maxlength={60}
                     help="Its lines, tags, links and photo come along, and the old name still opens it."
                     disabled={dirty}
                     apply={renameNote}

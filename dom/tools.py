@@ -57,7 +57,6 @@ class TurnCtx:
     t3_notes: list[str] = field(default_factory=list)
     participant_ids: tuple[int, ...] = ()
     reply_turn: bool = False  # the turn answers a message in the chat, not an opener, plan or noticing follow-up
-    owner_words: tuple[str, ...] = ()  # in a reply turn in the owner's DM: what he typed himself in the messages answered
 
     def is_owner_dm(self) -> bool:
         # A turn whose newest message is Dom's own bubble or an event has no sender. The owner's DM is a private chat

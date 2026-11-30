@@ -279,6 +279,8 @@ async def run(home: Path) -> bool:
                 logging.getLogger("dom").info("added the %s local pack as memory/LOCAL.md", config.world.country)
             from dom.deletion import recover_deletions
             await recover_deletions(app.home.root, app.store)
+            from dom import entity_ops
+            await entity_ops.recover(app)  # a note rename a crash cut short finishes before anything else writes
             await app.plugins.cleanup_drafts()
             await app.desktop_permissions.expire_pending()
             await app.secret_requests.expire_pending()

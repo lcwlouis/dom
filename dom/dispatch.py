@@ -2707,18 +2707,11 @@ class Dispatcher:
         )
         if attachments:
             messages[-1]["attachments"] = attachments
-        # What the owner himself typed in the messages this turn answers: the only words a tool may take as his request
-        # (dom/entity_ops.py). A forward, an inline bot's text, a note, a search result or a tool result is never here.
-        owner_words = ()
-        if attempt is not None and scope == "owner_dm" and newest is not None:
-            owner_words = tuple(await app.store.unread_human_texts(
-                chat_id, newest.msg_id, newest.thread_id, authored_only=True,
-            ))
         ctx = TurnCtx(
             scope, chat_id, sender_id, app.home, app.store, app.owner_id, self.presence, habits,
             model_allowed=partial(self.turn_allowed, chat_id, scope), reminders=self.reminders,
             desktop=app.desktop_worker, app=app, participant_ids=tuple(dict.fromkeys(participants)),
-            reply_turn=attempt is not None, owner_words=owner_words,
+            reply_turn=attempt is not None,
         )
         usage_mark = await app.store.last_usage_id()
         route = self._chat_route_id()

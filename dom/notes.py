@@ -184,11 +184,20 @@ def retag(text: str, old_chat: str, new_chat: str) -> str:
     return text.replace(f"{{chat {old_chat}}}", f"{{chat {new_chat}}}")
 
 
-def rename_entity(text: str, old: str, new: str) -> str:
-    """Point every `{entities ...}` reference to `old` (`place:old-key`) at `new` and nothing else: other references, tags
-    and text stay as they are, and a group that then names `new` twice keeps it once."""
+def retarget_entities(text: str, moved: dict[str, str]) -> str:
+    """Point each `{entities ...}` reference that `moved` names (`place:old-key` -> `place:new-key`) at its new key, and
+    change nothing else: a group naming none of them, every other reference, tag, character and line ending stay as they
+    were. Only a moved reference that would repeat one already in its group is dropped; other repeats are left alone."""
     def swap(group: re.Match[str]) -> str:
-        refs = [new if ref == old else ref for ref in group.group(1).split("|")]
-        return f"{{entities {'|'.join(dict.fromkeys(refs))}}}"
+        refs = group.group(1).split("|")
+        if not any(ref in moved for ref in refs):
+            return group.group(0)
+        out: list[str] = []
+        for ref in refs:
+            if ref not in moved:
+                out.append(ref)
+            elif (target := moved[ref]) not in refs and target not in out:
+                out.append(target)
+        return f"{{entities {'|'.join(out)}}}"
 
-    return _ONE_ENTITY_META.sub(swap, text)
+    return _ONE_ENTITY_META.sub(swap, text) if moved else text

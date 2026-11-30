@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
@@ -704,9 +703,6 @@ async def _memory_sections(app: App) -> list[tuple[str, list[tuple[str, str]]]]:
     ]
 
 
-_ENTITY_FILE = re.compile(r"memory/(places|projects|goals)/([a-z0-9][a-z0-9-]{0,63})\.md")
-
-
 async def entity_labels(app: App, content: str) -> dict[str, str]:
     """The name to show for each entity a file's lines link through `{entities kind:key|...}` (docs/memory-format.md),
     by its `kind:key` reference: a person by their name (else "Person <id>"), a place, project or goal by its key.
@@ -717,8 +713,7 @@ async def entity_labels(app: App, content: str) -> dict[str, str]:
     names = await app.store.people_names()
     # A renamed note's earlier name, as an archived note still writes it, reads as the note it became (unless a note of
     # that name exists again).
-    live = {f"{Path(rel).parent.name[:-1]}:{Path(rel).stem}" for rel in app.home.list_entity_notes()}
-    aliases = {old: new for old, new in (await app.store.entity_aliases()).items() if old not in live}
+    aliases = await asyncio.to_thread(app.home.moved_entities)
     return {
         ref: _person_label(f"memory/people/{ref[7:]}.md", names) if ref.startswith("person:")
         else aliases.get(ref, ref).partition(":")[2].replace("-", " ")
@@ -731,10 +726,8 @@ async def _memory_file(app: App, file: str) -> dict:
     sections = await _memory_sections(app)
     labels = {rel: label for _, files in sections for rel, label in files}
     archived = {rel for heading, files in sections if heading == ARCHIVE for rel, _ in files}
-    if file not in labels and (earlier := _ENTITY_FILE.fullmatch(file)):  # a renamed note's earlier name opens the note
-        moved = (await app.store.entity_aliases()).get(f"{earlier.group(1).removesuffix('s')}:{earlier.group(2)}")
-        if moved is not None:
-            file = f"memory/{earlier.group(1)}/{moved.partition(':')[2]}.md"
+    if file not in labels:  # a renamed note's earlier name (its former file's too) opens the note it became
+        file = await asyncio.to_thread(app.home.current_rel, file)
     if file not in labels:
         raise HTTPException(404, "Unknown memory file.")
     home = app.home.scoped(allow_private=file.startswith("private/"))

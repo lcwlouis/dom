@@ -17,6 +17,7 @@ import asyncio
 import io
 import logging
 import re
+import unicodedata
 from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -40,8 +41,10 @@ class PhotoError(ValueError):
 
 
 def slugify(name: str) -> str:
-    """A place's note name from what the owner calls it: lowercase letters, digits and dashes, or "" when nothing is left."""
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64].strip("-")
+    """A note's key from what the owner calls it: lowercase letters, digits and dashes, or "" when nothing is left. An
+    accented letter keeps its base letter however it was typed ("Café" composed or as e + accent are both `cafe`)."""
+    folded = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", "-", folded.lower()).strip("-")[:64].strip("-")
 
 
 def tidy(data: bytes) -> bytes:

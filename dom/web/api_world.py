@@ -116,7 +116,7 @@ async def add_place(request: Request) -> dict:
         raise HTTPException(422, "Give the place a name and one line about it.")
     rel = f"memory/places/{slug}.md"
     home = app.home.scoped(allow_private=False)
-    if await asyncio.to_thread(home.read_memory_file, rel) or f"place:{slug}" in await app.store.entity_aliases():
+    if await asyncio.to_thread(home.read_memory_file, rel) or f"place:{slug}" in await asyncio.to_thread(app.home.entity_aliases):
         raise HTTPException(409, "There is already a place with that name, or it is an earlier name of one.")
     # Tagged `{any}` and linked to itself: the owner chose to write it down, so every chat that hears of the place may know it.
     text = f"- {note} {{any}} {{entities place:{slug}}}"
@@ -129,11 +129,10 @@ async def add_place(request: Request) -> dict:
 
 async def _existing(app, slug: str) -> str:
     """The place's current key: a renamed place's earlier name opens the place it became."""
-    if f"memory/places/{slug}.md" not in app.home.scoped(allow_private=False).list_entity_notes():
-        if (moved := (await app.store.entity_aliases()).get(f"place:{slug}")) is None:
-            raise HTTPException(404, "Unknown place.")
-        return moved.partition(":")[2]
-    return slug
+    rel = await asyncio.to_thread(app.home.current_rel, f"memory/places/{slug}.md")
+    if rel not in app.home.scoped(allow_private=False).list_entity_notes():
+        raise HTTPException(404, "Unknown place.")
+    return rel.removeprefix("memory/places/").removesuffix(".md")
 
 
 @router.post(PREFIX + "/photo")

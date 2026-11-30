@@ -256,7 +256,7 @@ def memory_diff(rel: str, old: str, new: str) -> list[str]:
 
 def prepare_proposal(config: Config, home: Home, body: dict) -> tuple[str, dict]:
     """Validate a `memory_edit` proposal and build its normalized title and body."""
-    rel = resolve_note_path(body.get("file"))
+    rel = home.current_rel(resolve_note_path(body.get("file")))  # a renamed note's earlier name: the note it became
     reason = clean_reason(body.get("reason"))
     existing = _read_note(home, rel)
     current = existing or ""
@@ -350,7 +350,7 @@ def apply_proposal(config: Config, home: Home, body: dict) -> None:
     """Apply an approved `memory_edit` proposal after re-checking path, version, privacy and bounds."""
     if not config.memory_self_edit:
         raise ValueError("memory self-edit is turned off")
-    rel = resolve_note_path(body.get("file"))
+    rel = home.current_rel(resolve_note_path(body.get("file")))  # a note renamed since the proposal: the note it became
     old = body.get("old")
     new = body.get("new")
     version = body.get("version")

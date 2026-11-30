@@ -15,7 +15,7 @@ from pathlib import Path
 from datetime import date, datetime, timezone
 
 from dom import briefs, notes, skills
-from dom.home import Home, _split_journal
+from dom.home import ENTITY_FOLDERS, Home, _split_journal
 from dom.knowledge import KnowledgeIndex
 from dom.models import media_label
 from dom.store import Store
@@ -84,13 +84,18 @@ def _memory_paths(home: Path) -> list[str]:
 
 def _search_memory(home: Home, tokens: list[str]) -> list[Hit]:
     private = home.scoped(allow_private=True)
+    earlier: dict[str, list[str]] = {}  # a renamed note's earlier names find it too
+    for old, new in home.moved_entities().items():
+        kind, _, key = new.partition(":")
+        name = old.partition(":")[2]
+        earlier.setdefault(f"memory/{ENTITY_FOLDERS[kind]}/{key}.md", []).extend((name, name.replace("-", " ")))
     hits = []
     for rel in _memory_paths(private.root):
         try:
             text = notes.strip_tags(private.read_memory_file(rel)[:MAX_FILE])  # source and core marks are not memory
         except (OSError, ValueError):
             continue
-        if _matches(tokens, rel, text):
+        if _matches(tokens, rel, text, *earlier.get(rel, ())):
             hits.append(Hit("memory", rel, snippet(text, tokens), rel))
     return hits
 

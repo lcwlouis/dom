@@ -11,12 +11,14 @@
     label,
     current,
     help,
+    maxlength,
     disabled = false,
     apply,
   }: {
     label: string; // "Preferred name", "Rename"
     current: string;
     help?: string; // what a save changes, shown under the field
+    maxlength: number; // the server's own limit for this name
     disabled?: boolean;
     apply: (name: string) => Promise<void>;
   } = $props();
@@ -53,7 +55,7 @@
 {#if open}
   <form class="grid w-full min-w-0 gap-2 sm:w-80" onsubmit={save}>
     <Label for={id}>{label}</Label>
-    <Input {id} bind:value={name} maxlength={60} autocomplete="off" spellcheck="false" aria-invalid={error ? true : undefined} aria-describedby={`${id}-note`} />
+    <Input {id} bind:value={name} {maxlength} autocomplete="off" spellcheck="false" aria-invalid={error ? true : undefined} aria-describedby={`${id}-note`} />
     <p id={`${id}-note`} class={error ? "text-sm text-coral" : "text-sm text-muted-foreground"} role={error ? "alert" : undefined}>
       {error || help || ""}
     </p>
