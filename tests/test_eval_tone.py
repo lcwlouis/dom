@@ -171,3 +171,32 @@ async def test_the_repeat_gate_never_reads_a_reply_composed_under_an_activity_st
         assert "hidden reply — 19 lol" not in await store.recent_dom_bubbles(100, private=True)
     finally:
         store.close()
+
+
+def test_local_reference_terms_all_come_from_the_singapore_pack_and_match_whole_words():
+    """v0.9.3 A4: the term list is the pack's own, and a plain English word is no local reference."""
+    from dom import packs, style
+
+    pack = packs.pack_text("SG").lower()
+    assert all(term in pack for term in style.LOCAL_TERMS)
+    for text in ("took the MRT home", "got char  kway teow for lunch", "cpf is annoying", "a Void Deck cat", "kopi?"):
+        assert style.local_reference(text), text
+    for text in ("grab a coffee", "the orchard was nice", "a mrtx stop", "christmas dinner", "ok"):
+        assert not style.local_reference(text), text
+
+
+def test_the_tone_report_counts_the_share_of_replies_with_a_local_reference(tmp_path):
+    from dom import style
+    from dom.style import Line
+
+    def line(who, text, n):
+        return Line(who=who, sender=222 if who == "human" else None, text=text, at=NOW + timedelta(minutes=n), chat="-1")
+
+    said = ["took the mrt", "ok", "nice", "cool", "yeah"]
+    lines = []
+    for n, text in enumerate(said):
+        lines += [line("human", f"hi {n}", 2 * n), line("dom", text, 2 * n + 1)]
+    assert style.tells(lines)["local_reference_rate"] == pytest.approx(1 / 5)
+    assert style.tells([])["local_reference_rate"] is None
+    row = [r for r in eval_tone.ROWS if r[1] == "local_reference_rate"]
+    assert len(row) == 1 and row[0][4] == "5% to 10% (W7)"

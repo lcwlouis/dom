@@ -964,6 +964,43 @@ async def test_no_style_put_back_after_a_failover(env):
     assert len(script.requests) == 1 and actions.bubbles[0].text != "short"
 
 
+async def test_a_style_rewording_that_promises_an_action_is_dropped_for_the_first_answer(env):
+    """v0.9.3 A2: the rewording round withholds tools, so a promise it introduces ("i'll check") can't be kept and
+    wasn't checked: the first answer, which passed the promise check, goes out instead."""
+    from dom import turn_log
+
+    first = json.loads(LONG)["bubbles"][0]["text"]
+    promised = json.dumps({"bubbles": [{"text": "ok i'll check the calendar for you"}]})
+    tools = [Tool("search", "s", {"type": "object"}, None, {"owner_dm"})]
+    trace = turn_log.TurnTrace()
+    script = Script(reply(LONG), reply(promised))
+    with turn_log.track(trace):
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": "hi"}], tools,
+            ctx_for(env, scope="owner_dm", chat_id=OWNER), keep_word=True, style=turn_style(),
+        )
+    assert len(script.requests) == 2 and [b.text for b in actions.bubbles] == [first.strip()]
+    assert "Style rewording dropped: promise" in trace.steps
+    # without the promise the rewording stands, and with no tools on offer there is nothing to keep
+    for offered, keep_word in (([], True), (tools, False)):
+        actions = await run_turn(
+            make_client(Script(reply(LONG), reply(promised))), [{"role": "user", "content": "hi"}], offered,
+            ctx_for(env, scope="owner_dm", chat_id=OWNER), keep_word=keep_word, style=turn_style(),
+        )
+        assert actions.bubbles[0].text == "ok i'll check the calendar for you"
+
+
+async def test_a_second_style_put_back_is_refused_once_the_style_says_one_ran(env):
+    """v0.9.3 A1: a turn composed again carries the style's `put_back` flag, and run_turn sets it on a put-back."""
+    style = turn_style()
+    script = Script(reply(LONG), reply(SHORT))
+    await run_turn(make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=style)
+    assert style.put_back and len(script.requests) == 2
+    script = Script(reply(LONG))
+    actions = await run_turn(make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=style)
+    assert len(script.requests) == 1 and actions.bubbles[0].text.startswith("so basically")
+
+
 async def test_a_spend_cap_on_the_style_rewording_sends_the_first_answer(env):
     """Gate (Sol): the first answer is whole and paid for; a cap reached by the optional rewording doesn't lose it."""
     from dom.llm import ChatBudgetExhausted

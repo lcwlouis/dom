@@ -1006,3 +1006,18 @@ async def test_waiting_cards_name_the_note_so_the_page_groups_edits_and_facts_to
     # A fact names its note by key (NOTES.md); the card names it by path, as the edits do.
     assert files == {ref(app, "p", key): "private/NOTES.md" for key in (*edits, fact)}
     assert data["approve_all_kinds"] == ["memory_edit", "memory_fact"]
+
+
+def test_an_edit_quoting_a_line_as_the_prompt_showed_it_finds_the_line_with_its_dashes():
+    """v0.9.3 A3: prompts show notes without dashes, so Dom quotes the dash-free line; the edit still finds it."""
+    from dom.memory_edit import apply_edit_op
+
+    current = "- sam — a friend from school {any}\n- likes tea\n"
+    assert apply_edit_op("memory/MEMORY.md", current, "replace", "sam, an old friend", "sam, a friend") == (
+        "- sam, an old friend from school {any}\n- likes tea\n")
+    assert apply_edit_op("memory/MEMORY.md", current, "remove", old="- sam, a friend from school") == "- likes tea\n"
+    two = "- a — b\n- a — b\n"
+    with pytest.raises(ValueError, match="exactly once"):
+        apply_edit_op("memory/MEMORY.md", two, "remove", old="- a, b")
+    assert apply_edit_op("memory/MEMORY.md", current, "replace", "tea and cake", "tea") == (
+        "- sam — a friend from school {any}\n- likes tea and cake\n")  # an exact match keeps the file's own dashes
