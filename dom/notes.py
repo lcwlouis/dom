@@ -182,3 +182,13 @@ def former_line(raw: str, today: date, reason: str) -> str:
 def retag(text: str, old_chat: str, new_chat: str) -> str:
     """Point lines tagged to `old_chat` at `new_chat` (a group that migrated to a supergroup)."""
     return text.replace(f"{{chat {old_chat}}}", f"{{chat {new_chat}}}")
+
+
+def rename_entity(text: str, old: str, new: str) -> str:
+    """Point every `{entities ...}` reference to `old` (`place:old-key`) at `new` and nothing else: other references, tags
+    and text stay as they are, and a group that then names `new` twice keeps it once."""
+    def swap(group: re.Match[str]) -> str:
+        refs = [new if ref == old else ref for ref in group.group(1).split("|")]
+        return f"{{entities {'|'.join(dict.fromkeys(refs))}}}"
+
+    return _ONE_ENTITY_META.sub(swap, text)

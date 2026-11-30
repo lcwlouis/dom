@@ -90,6 +90,26 @@ preview parser matches is `{entities REF(|REF)*}`, where `REF` is `person:<digit
 `<key>` made of lowercase letters, digits and dashes (1 to 64 characters, starting with a letter or digit). A group may
 stand anywhere in the line, with the space before it hidden along with it.
 
+### Preferred names and renames
+
+Two changes are the owner's alone and need no approval card, because they change a label or a file name and never a
+remembered fact: a person's **preferred name** (`people_identities.preferred_name`, what the People list and the
+"about" chips show; the numeric profile path `memory/people/<id>.md` and the display name stay), and the **name of a place,
+project or goal note**. The Memory page offers both on the open note (`POST /api/memory/preferred-name` and
+`/api/memory/rename`, behind the dashboard's auth, same-origin and JSON checks). In the owner's DM Dom has the same two as
+tools, and the server allows a call only in a reply turn there, and only when the words the owner typed himself in the
+messages that turn answers (messages stored as `authored`: not forwarded, not from an inline bot) mention the name
+being set, or both the note and its new name. Text from another chat, an import, a note, a website, a search or a tool
+result is never in those words, so it cannot authorize either; Dom's own proposals to rewrite a remembered fact still go
+through the approval cards (`propose_memory_edit`).
+
+A rename moves `<key>.md` and `<key>.former.md` within the same folder (the entity keeps its kind and, line by line, its
+tags, so an untagged line is still the owner's alone), moves a place's photo, and points the `{entities ...}` references
+in every live note at the new key. A name that another note, a former file or an earlier name of another note already
+holds is refused and nothing moves. The old key is kept in the `entity_aliases` table, pointing at the current key: an
+archived note or journal (records, never rewritten) still shows its chip as the note it became, the old note path and
+the old place photo address still open it, and a search or `related` by the old key finds it.
+
 ## Everyday local knowledge: `memory/LOCAL.md`
 
 A short public file of the everyday facts and usage rules of where the owner lives: how people there text, the words

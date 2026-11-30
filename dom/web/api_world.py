@@ -99,7 +99,7 @@ async def read_world(request: Request) -> dict:
 @router.get(PREFIX + "/places/{slug}/photo")
 async def get_photo(request: Request, slug: str) -> Response:
     app = owner_app(request)
-    data = await asyncio.to_thread(app.place_photos.read, slug)
+    data = await asyncio.to_thread(app.place_photos.read, await _existing(app, slug))
     if data is None:
         raise HTTPException(404, "No photo for that place.")
     return Response(data, media_type="image/jpeg", headers={"Content-Disposition": "inline", "Cache-Control": "private, no-cache"})
@@ -116,8 +116,8 @@ async def add_place(request: Request) -> dict:
         raise HTTPException(422, "Give the place a name and one line about it.")
     rel = f"memory/places/{slug}.md"
     home = app.home.scoped(allow_private=False)
-    if await asyncio.to_thread(home.read_memory_file, rel):
-        raise HTTPException(409, "There is already a place with that name.")
+    if await asyncio.to_thread(home.read_memory_file, rel) or f"place:{slug}" in await app.store.entity_aliases():
+        raise HTTPException(409, "There is already a place with that name, or it is an earlier name of one.")
     # Tagged `{any}` and linked to itself: the owner chose to write it down, so every chat that hears of the place may know it.
     text = f"- {note} {{any}} {{entities place:{slug}}}"
     result = await asyncio.to_thread(home.save_memory, rel, text, content_version(""), today=_today(app))
@@ -128,8 +128,11 @@ async def add_place(request: Request) -> dict:
 
 
 async def _existing(app, slug: str) -> str:
+    """The place's current key: a renamed place's earlier name opens the place it became."""
     if f"memory/places/{slug}.md" not in app.home.scoped(allow_private=False).list_entity_notes():
-        raise HTTPException(404, "Unknown place.")
+        if (moved := (await app.store.entity_aliases()).get(f"place:{slug}")) is None:
+            raise HTTPException(404, "Unknown place.")
+        return moved.partition(":")[2]
     return slug
 
 

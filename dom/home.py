@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from hashlib import sha256
@@ -418,6 +419,38 @@ class Home:
             except (OSError, ValueError):
                 continue
         return found
+
+    def rename_entity_note(self, folder: str, old: str, new: str) -> int:
+        """Move `memory/<folder>/<old>.md` (and its former file) to `<new>`, then point the `{entities ...}` references
+        in every live note at the new key. The lines, their tags and the note's folder are untouched, so the entity
+        keeps its audience. Raises ValueError with a sentence the owner can read when the note is missing or the new
+        name is taken; nothing moves then. Returns how many other notes needed their references updated.
+
+        The move is a hard link then an unlink, so a name another writer took in between is never overwritten."""
+        kind = folder.removesuffix("s")
+        with _MEMORY_WRITE_LOCK:
+            home = self.scoped(allow_private=True)
+            rel, target = f"memory/{folder}/{old}.md", f"memory/{folder}/{new}.md"
+            source = home._regular_path(rel)
+            if not source.is_file():
+                raise ValueError(f"There is no {kind} called {old.replace('-', ' ')}.")
+            moves = [(source, home._regular_path(target))]
+            former = home._regular_path(notes.former_rel(rel))
+            if former.is_file():
+                moves.append((former, home._regular_path(notes.former_rel(target))))
+            for _, dest in moves:
+                if dest.exists() or dest.is_symlink():
+                    raise ValueError(f"There is already a {kind} called {new.replace('-', ' ')}.")
+            for src, dest in moves:
+                os.link(src, dest)
+                src.unlink()
+            changed = 0
+            for note in home.note_rels():
+                text = home.read_memory_file(note)
+                if (renamed := notes.rename_entity(text, f"{kind}:{old}", f"{kind}:{new}")) != text:
+                    home._write_regular(note, renamed)
+                    changed += note != target
+            return changed
 
     def read_memory_file(self, rel: str) -> str:
         path = self._regular_path(rel)

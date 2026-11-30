@@ -27,6 +27,7 @@
   import { setMemoryTags, stripTags } from "$lib/memory-tags";
   import DiffLines from "$lib/components/memory/DiffLines.svelte";
   import ImportSheet from "$lib/components/memory/ImportSheet.svelte";
+  import NameChange from "$lib/components/memory/NameChange.svelte";
   import MemoryHealthLine from "$lib/components/memory/MemoryHealth.svelte";
   import ScrollRegion from "$lib/components/kit/ScrollRegion.svelte";
   import ApproveResults from "$lib/components/waiting/ApproveResults.svelte";
@@ -135,6 +136,7 @@
     saveError = "";
     try {
       file = await getJSON<MemoryFile>(`/api/memory/file?file=${encodeURIComponent(path)}`);
+      open = file.file; // a renamed note's earlier name opens the note it became
       draft = file.content;
       view = "preview"; // preview by default; Edit is one tap away
     } catch (error) {
@@ -222,6 +224,24 @@
   }
   const bullet = (text: string) => text.replace(/^[ \t]*[-*][ \t]+/, "");
   const index_chat = (source: string) => (/^-?\d+$/.test(source) ? (index?.chat_names[source] ?? `chat ${source}`) : "");
+
+  // Owner-only renames (docs/memory-format.md): a person's preferred name, and a place, project or goal note's name.
+  const personId = $derived(file ? /^memory\/people\/(\d+)\.md$/.exec(file.file)?.[1] : undefined);
+  const entity = $derived(file ? /^memory\/(place|project|goal)s\/([a-z0-9][a-z0-9-]*)\.md$/.exec(file.file) : null);
+  async function setPreferredName(name: string) {
+    if (!personId) return;
+    const result = await send<{ message: string }>("/api/memory/preferred-name", { person: Number(personId), name }, { quiet: true });
+    toast.show("ok", result.message);
+    await load(); // the People list's label
+    if (file) await openFile(file.file);
+  }
+  async function renameNote(name: string) {
+    if (!entity) return;
+    const result = await send<{ message: string; file: string }>("/api/memory/rename", { kind: entity[1], key: entity[2], name }, { quiet: true });
+    toast.show("ok", result.message);
+    await load();
+    await openFile(result.file);
+  }
 
   let importOpen = $state(false); // the Import sheet
 
@@ -743,6 +763,27 @@
               {/if}
             </div>
             <p class="font-mono text-caption text-muted-foreground">{file.file}</p>
+            {#if personId || entity}
+              <div class="mt-2">
+                {#if personId}
+                  <NameChange
+                    label="Preferred name"
+                    current={labelOf(file.file)}
+                    help="What the People list and the “about” chips call them. Their notes file stays where it is."
+                    disabled={dirty}
+                    apply={setPreferredName}
+                  />
+                {:else if entity}
+                  <NameChange
+                    label="Rename"
+                    current={entity[2].replaceAll("-", " ")}
+                    help="Its lines, tags, links and photo come along, and the old name still opens it."
+                    disabled={dirty}
+                    apply={renameNote}
+                  />
+                {/if}
+              </div>
+            {/if}
             {#if file.file === SOUL || file.file === "memory/WORLD.md"}
               {@const about = file.file === SOUL ? "SOUL.md" : "WORLD.md"}
               <Card.Action>

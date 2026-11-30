@@ -99,6 +99,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (46, "0045_active_context.sql"),
     (47, "0046_memory_doctor.sql"),
     (48, "0047_public_ids.sql"),
+    (49, "0048_entity_aliases.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -2211,25 +2212,30 @@ class Store:
         ).fetchone()
         return (row["unread_count"], _row_to_message(row)) if row is not None else (0, None)
 
-    async def unread_human_texts(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[str]:
+    async def unread_human_texts(
+        self, chat_id: int | str, through_msg_id: int, thread_id: int | None, *, authored_only: bool = False,
+    ) -> list[str]:
         """What a turn answers, oldest first: the newest unread human message in one topic (None for General or a chat
         without topics) up to `through_msg_id`, with the unread ones its sender sent just before it (no one else's in
         between, none more than TURN_GAP apart, at most ANSWERED_MOST). A catch-up turn after Dom was away answers the
-        latest burst, never the whole backlog. A chat other than the owner's DM never sees his private scopes here."""
-        return await self._run(self._unread_human_texts, str(chat_id), through_msg_id, thread_id)
+        latest burst, never the whole backlog. A chat other than the owner's DM never sees his private scopes here. With `authored_only`, only the owner's own typed
+        words stay (not forwarded, not from an inline bot): what a tool may take as his request."""
+        return await self._run(self._unread_human_texts, str(chat_id), through_msg_id, thread_id, authored_only)
 
-    def _unread_human_texts(self, chat_id: str, through_msg_id: int, thread_id: int | None) -> list[str]:
+    def _unread_human_texts(
+        self, chat_id: str, through_msg_id: int, thread_id: int | None, authored_only: bool = False,
+    ) -> list[str]:
         hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         t_sql, t_args = self._thread_filter(thread_id, True)
         rows = self._conn.execute(
-            f"SELECT m.text, m.sender_user_id, m.created_at FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
+            f"SELECT m.text, m.sender_user_id, m.created_at, m.authored FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
             f"AND m.role = 'user' AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} "
             f"ORDER BY m.msg_id DESC LIMIT ?",
             (chat_id, through_msg_id, *t_args, ANSWERED_MOST),
         ).fetchall()
-        run: list[str] = []
+        run: list[tuple[str, bool]] = []
         sender, later = None, None
-        for text, who, at in rows:
+        for text, who, at, authored in rows:
             try:
                 when = datetime.fromisoformat(at)
             except (TypeError, ValueError):
@@ -2240,9 +2246,9 @@ class Store:
                 break
             sender, later = who, when
             if text:
-                run.append(text)
+                run.append((text, bool(authored)))
         run.reverse()
-        return run
+        return [text for text, authored in run if authored or not authored_only]
 
     async def get_unread_topics(self, chat_id: int | str) -> list[tuple[int | None, int, StoredMessage]]:
         """Unread messages grouped by forum topic (`None` for General/non-forum), ordered by earliest unread msg_id."""
@@ -3377,6 +3383,48 @@ class Store:
             return names
 
         return await self._run(select)
+
+    async def set_preferred_name(self, user_id: int, name: str) -> str | None:
+        """Save the name this person goes by (what the People list and entity chips show) and return it as saved, or
+        None when no one has that Telegram user ID. The profile path and display name stay as they are."""
+        def update() -> str | None:
+            with self._tx() as conn:
+                cur = conn.execute(
+                    "UPDATE people_identities SET preferred_name = ?, updated_at = ? WHERE telegram_user_id = ?",
+                    (name, _now(), user_id),
+                )
+                if not cur.rowcount:
+                    return None
+                return conn.execute(
+                    "SELECT preferred_name FROM people_identities WHERE telegram_user_id = ?", (user_id,),
+                ).fetchone()[0]
+
+        return await self._run(update)
+
+    async def entity_aliases(self) -> dict[str, str]:
+        """Earlier names of renamed notes: `place:old` -> `place:new`, always the note's current key."""
+        def select() -> dict[str, str]:
+            return {
+                f"{kind}:{old}": f"{kind}:{new}"
+                for kind, old, new in self._conn.execute("SELECT kind, old_key, new_key FROM entity_aliases")
+            }
+
+        return await self._run(select)
+
+    async def add_entity_alias(self, kind: str, old: str, new: str) -> None:
+        """Record that `kind:old` is now `kind:new`. Names that already led to `old` lead to `new`, and a name that
+        becomes a note's own again (a rename back) is no longer an alias."""
+        def write() -> None:
+            with self._tx() as conn:
+                conn.execute("UPDATE entity_aliases SET new_key = ? WHERE kind = ? AND new_key = ?", (new, kind, old))
+                conn.execute("DELETE FROM entity_aliases WHERE kind = ? AND old_key = ?", (kind, new))
+                conn.execute(
+                    "INSERT INTO entity_aliases(kind, old_key, new_key, created_at) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(kind, old_key) DO UPDATE SET new_key = excluded.new_key",
+                    (kind, old, new, _now()),
+                )
+
+        await self._run(write)
 
     async def person_handle(self, user_id: int) -> str:
         def select() -> str:

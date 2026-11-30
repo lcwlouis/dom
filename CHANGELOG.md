@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Set a preferred name; rename place, project and goal notes.** On the Memory page, a person's note has **Preferred name** and a place, project or goal note has **Rename**; in your DM you can ask Dom (`set_preferred_name`, `rename_note`). Both run only for you: the dashboard request itself, or words you typed yourself in the messages Dom is answering (a forward, an inline bot, a note, a search or a tool result never counts, and Dom is told to ask you instead). A rename keeps the note's lines, tags, folder, links and photo, updates the `{entities}` references in your live notes, refuses a name that is taken, and leaves the old name working: a former file, a bookmark or a search by it still finds the note (migration 0048 keeps the earlier names). Dom's own rewrites of what he remembers still wait for your approval.
+
 ## [0.9.2] - 2026-11-29
 
 - **After updating: ask Dom to drop the slang list.** The room line now tells Dom how each chat really texts, so the long slang list and the particle line in your `SOUL.md` only compete with it (owner decision D25). Ask Dom in your DM to replace them with one line, "talk the way the people in the chat talk"; he files it as a soul edit for you to approve under Waiting for you. Do it before the 3-day tone check, which measures the change.

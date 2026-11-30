@@ -20,7 +20,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom import guard, memory_export, memory_import
+from dom import entity_ops, guard, memory_export, memory_import
 from dom.home import LOCAL, MAX_SOUL_EDIT, WORLD, content_version
 from dom.proposals import APPROVE_ALL_MAX, soul_edit_lines
 from dom.telegram import owner
@@ -59,6 +59,7 @@ JSON_POSTS = {
     f"{PREFIX}/save", f"{PREFIX}/soul", f"{PREFIX}/import", f"{PREFIX}/import-preview", f"{PREFIX}/import-review", f"{PREFIX}/proposal",
     f"{PREFIX}/index/confirm", f"{PREFIX}/index/cancel", f"{PREFIX}/organize-retry",
     f"{PREFIX}/organize-disputed", f"{PREFIX}/organize-disputed-batch", f"{PREFIX}/doctor-run",
+    f"{PREFIX}/preferred-name", f"{PREFIX}/rename",
 }
 MAX_SAVE = 1024 * 1024 + 4096  # a 1 MB file with JSON around it
 MAX_IMPORT = memory_import.MAX_DOCUMENT_BYTES * 4 // 3 + 4096  # the document as base64 with JSON around it
@@ -73,6 +74,17 @@ class Save(Strict):
     file: str = Field(max_length=200)
     version: str = Field(max_length=64)
     content: str
+
+
+class PreferredName(Strict):
+    person: int  # the Telegram user ID of the profile (its notes file is memory/people/<id>.md, which stays)
+    name: str = Field(max_length=200)
+
+
+class Rename(Strict):
+    kind: Literal["place", "project", "goal"]
+    key: str = Field(max_length=64)  # the note's current name, as its file is called
+    name: str = Field(min_length=1, max_length=60)
 
 
 class SoulTurn(Strict):
@@ -259,6 +271,33 @@ async def save_file(request: Request) -> dict:
     await owner.record_event(app, f"Saved {update.file} in the dashboard")
     return {"message": f"Saved {listed['label']}.", "content": result.content, "version": content_version(result.content),
             "entities": await entity_labels(app, result.content)}
+
+
+@router.post(PREFIX + "/preferred-name")
+async def set_preferred_name(request: Request) -> dict:
+    """The name a person goes by in the People list and on note chips. The route's auth is the owner's request."""
+    app = owner_app(request)
+    update = await _input(request, PreferredName, 2048)
+    try:
+        saved = await entity_ops.set_preferred_name(app, update.person, update.name)
+    except entity_ops.OpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return {"message": f"Now called {saved}.", "name": saved}
+
+
+@router.post(PREFIX + "/rename")
+async def rename_note(request: Request) -> dict:
+    """Rename a place, project or goal note; the old name keeps opening it. The route's auth is the owner's request."""
+    app = owner_app(request)
+    update = await _input(request, Rename, 4096)
+    try:
+        done = await entity_ops.rename_entity(app, update.kind, update.key, update.name)
+    except entity_ops.OpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return {
+        "message": entity_ops.summary(done), "file": f"memory/{entity_ops.KINDS[done.kind]}/{done.new}.md",
+        "problems": list(done.problems),
+    }
 
 
 @router.post(PREFIX + "/soul")

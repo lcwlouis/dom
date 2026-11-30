@@ -57,6 +57,7 @@ class TurnCtx:
     t3_notes: list[str] = field(default_factory=list)
     participant_ids: tuple[int, ...] = ()
     reply_turn: bool = False  # the turn answers a message in the chat, not an opener, plan or noticing follow-up
+    owner_words: tuple[str, ...] = ()  # in a reply turn in the owner's DM: what he typed himself in the messages answered
 
     def is_owner_dm(self) -> bool:
         # A turn whose newest message is Dom's own bubble or an event has no sender. The owner's DM is a private chat
@@ -1023,6 +1024,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     the end of the owner block, so a change there reshapes only what follows it."""
     from dom import booking, files_tools, google_files, google_tools
     from dom.devices import FIND_DEVICES_TOOL
+    from dom.entity_ops import RENAME_NOTE_TOOL, SET_PREFERRED_NAME_TOOL
     from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL, offered
 
@@ -1045,6 +1047,8 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         FIND_DEVICES_TOOL,
         TASK_MODE_TOOL,
         REQUEST_SECRET_TOOL,
+        SET_PREFERRED_NAME_TOOL,
+        RENAME_NOTE_TOOL,
         *await booking.offered(app, scope),  # always offered in the owner's DM, so it sits with the stable tools
         *files_tools.offered(app, scope),
     ]

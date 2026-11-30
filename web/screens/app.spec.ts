@@ -51,6 +51,10 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "memory", path: "/app/memory", heading: "Memory" },
   // A person's notes by name, previewed: source tags and pins as chips, not text.
   { name: "memory-person", path: "/app/memory?file=memory/people/4002.md", heading: "Memory" },
+  // A place note: its Rename button beside the title, and the form it opens (the name, what comes along, Save).
+  { name: "memory-place", path: "/app/memory?file=memory/places/the-bakery.md", heading: "Memory" },
+  { name: "memory-place-rename", path: "/app/memory?file=memory/places/the-bakery.md", heading: "Memory", click: "Rename" },
+  { name: "memory-person-name", path: "/app/memory?file=memory/people/4002.md", heading: "Memory", click: "Preferred name" },
   // Every core memory, who pinned it and why.
   { name: "memory-core", path: "/app/memory", heading: "Memory", click: "Core memories" },
   // Dom's world: the life sheet with when and why he last changed it, and the places with a reference photo.
@@ -1627,6 +1631,43 @@ test.describe("interactions under the CSP", () => {
     expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
     await last.click();
     await expect(page.getByRole("button", { name: "Files", exact: true })).toBeInViewport();
+    expect(problems).toEqual([]);
+  });
+
+  test("memory: a place is renamed and a person's preferred name set from the open note, with a refusal shown beside the field", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/memory?file=memory/places/the-bakery.md");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Rename" });
+    await expect(name).toHaveValue("the bakery");
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled(); // nothing changed yet
+    await name.fill("The Corner Bakery");
+    // A taken name is refused where the owner typed it; the form stays open to try another.
+    await page.route("**/api/memory/rename", (route) => route.fulfill({ status: 409, json: { detail: "There is already a place called corner bakery." } }));
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "already a place called corner bakery" })).toBeVisible();
+    await expect(name).toHaveValue("The Corner Bakery");
+    // The next try goes through, and the note opens under the name the server answers with.
+    let body: unknown;
+    await page.unroute("**/api/memory/rename");
+    await page.route("**/api/memory/rename", async (route) => {
+      body = route.request().postDataJSON();
+      await route.fulfill({ json: { message: "Renamed the place the bakery.", file: "memory/places/the-bakery.md", problems: [] } });
+    });
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Rename", exact: true })).toBeVisible();
+    expect(body).toEqual({ kind: "place", key: "the-bakery", name: "The Corner Bakery" });
+    // A person's preferred name: the profile's ID goes with it, never a path.
+    await page.goto("/app/memory?file=memory/people/4002.md");
+    await page.getByRole("button", { name: "Preferred name", exact: true }).click();
+    await page.route("**/api/memory/preferred-name", async (route) => {
+      body = route.request().postDataJSON();
+      await route.fulfill({ json: { message: "Now called Lex.", name: "Lex" } });
+    });
+    await page.getByRole("textbox", { name: "Preferred name" }).fill("Lex");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Preferred name", exact: true })).toBeVisible();
+    expect(body).toEqual({ person: 4002, name: "Lex" });
     expect(problems).toEqual([]);
   });
 
