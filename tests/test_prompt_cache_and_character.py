@@ -594,3 +594,26 @@ def test_a_line_gone_from_a_note_reloads_it_and_is_never_quoted(make_app):
     assert "surprise party" not in snap.memory_text and "surprise party" not in snap.changed_block(timezone.utc)
     assert not any("sam's birthday" in block for block in snap.notes_blocks)
     assert "sam's birthday" not in snap.changed_block(timezone.utc) and not snap.changed
+
+
+def test_notes_reach_the_prompt_without_dashes_and_the_files_keep_theirs(make_app):
+    """v0.9.3 A3 (P1): the changed-lines block, memory, the chat's notes, the chat-specific MEMORY.md lines and the
+    local pack carry no em, en or figure dash to the model; the files on disk are never rewritten."""
+    from dom.prompt import PromptCache, prefix_blocks
+
+    app, cache = make_app(), PromptCache()
+    dashed = "- sam likes tea — green, not black 9–11 ‒ ok\n"
+    _write(app, "memory/MEMORY.md", "- shared\n")
+    _write(app, f"memory/chats/{GROUP}.md", "- group v1\n")
+    _write(app, "memory/LOCAL.md", dashed)
+    _cache_snapshot(app, cache)
+    _write(app, "memory/MEMORY.md", "- shared\n" + dashed + f"- only here — yes {{chat {GROUP}}}\n")
+    _write(app, f"memory/chats/{GROUP}.md", "- group v1\n" + dashed)
+    snap = _cache_snapshot(app, cache, minutes=1)
+    seen = [snap.changed_block(timezone.utc), snap.memory_text, *snap.notes_blocks, *(t for _, t in prefix_blocks(app.home))]
+    assert "sam likes tea" in snap.changed_block(timezone.utc)
+    reloaded = _cache_snapshot(app, PromptCache(), minutes=1)  # a fresh cache loads the notes and memory whole
+    from dom.prompt import _read_chat_notes
+    seen += [*reloaded.notes_blocks, reloaded.memory_text, *_read_chat_notes(app.home, "group", GROUP, []).values()]
+    assert "sam likes tea" in "".join(seen) and "only here, yes" in "".join(seen) and not any(dash in "".join(seen) for dash in "‒–—―")
+    assert "—" in (app.home.root / "memory/LOCAL.md").read_text()  # the file is untouched

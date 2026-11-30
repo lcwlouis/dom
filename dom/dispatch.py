@@ -178,6 +178,7 @@ class TurnAttempt:
     late_document: str | None = None  # this turn answers a message whose document was still arriving; the note says where it is
     superseded_by: str | None = None  # who sent the message that cancelled this attempt: owner, person or bot
     pac_turn: PacTurn | None = None  # the activity-sharing view this recipient turn was composed with (PAC §6.6)
+    style_put_back: bool = False  # a style put-back already ran in this turn, so a recompose doesn't run a second (P2)
 
     def commit(self) -> None:
         self.committed = True
@@ -2732,6 +2733,7 @@ class Dispatcher:
             style = tone.TurnStyle(
                 room=room, recent=await app.store.recent_dom_bubbles(tone.RECENT_BUBBLES, private=in_owner_dm),
                 answered=answered, check_length=task is None and not (briefing and tone.asks(answered)),
+                put_back=attempt is not None and attempt.style_put_back,
             )
         try:
             if attempt is None:
@@ -2781,6 +2783,7 @@ class Dispatcher:
         finally:
             if attempt is not None:
                 attempt.notices.extend(ctx.t3_notes)
+                attempt.style_put_back = attempt.style_put_back or (style is not None and style.put_back)
             try:
                 await self._measure_prompt(
                     chat_id, window, usage_mark, thread_id=newest.thread_id if newest is not None else None,

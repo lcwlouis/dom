@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Voice and style fixes from the v0.9.2 gate.** A reply composed again after an activity-status change no longer gets a second style put-back (one per turn, as promised); a style rewording that promises an action ("i'll check") with no tool to keep it is dropped and the first answer goes out; the notes the model reads (`<notes_changed>` lines, `memory/LOCAL.md`, held notes) no longer carry em, en or figure dashes, while the files keep theirs; and `dom eval tone` prints the share of Dom's replies with an everyday local reference (the Singapore pack's terms; the pack's target is 5% to 10%), which the 3-day check needs.
+
 ## [0.9.2] - 2026-11-29
 
 - **After updating: ask Dom to drop the slang list.** The room line now tells Dom how each chat really texts, so the long slang list and the particle line in your `SOUL.md` only compete with it (owner decision D25). Ask Dom in your DM to replace them with one line, "talk the way the people in the chat talk"; he files it as a soul edit for you to approve under Waiting for you. Do it before the 3-day tone check, which measures the change.
