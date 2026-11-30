@@ -101,11 +101,20 @@ async def test_a_tool_call_changes_nothing_and_files_a_card_naming_the_person_an
     await person(app)
     await person(app, OWNER, "owner_x", "Owner Example")
     filed, text, _, buttons = await name_card(app, " Rob ")
-    assert text == "Set Robin Example's preferred name → “Rob”? (person 7)"
+    assert text == "Set Robin Example's preferred name → “Rob”?\n(person 7)"
     assert set(buttons) == {"Set name", "Cancel"} and "don't say it is done" in filed["card"]
     mine = json.loads(await SET_PREFERRED_NAME_TOOL.handler({"name": "Boss"}, ctx(app)))
-    assert f"Set your preferred name → “Boss”? (person {OWNER})" in mine["card"]
+    assert f"Set your preferred name → “Boss”?\n(person {OWNER})" in mine["card"]
     assert await shown(app) == "Robin Example" and await shown(app, OWNER) == "Owner Example"
+
+
+async def test_an_old_label_with_hidden_characters_is_shown_plainly_on_the_card(make_app):
+    """Review #159: a Telegram display name saved before names were checked may hold direction or control characters
+    that could hide whose name changes; the card drops them and keeps the person's ID on its own line."""
+    app = make_app()
+    await person(app, 7, "robin_x", "Ro\u202ebin\u0007 Example")
+    _, text, _, _ = await name_card(app, "Rob")
+    assert text == "Set Robin Example's preferred name → “Rob”?\n(person 7)"
 
 
 async def test_only_the_owners_tap_on_that_card_sets_the_name_once(make_app):
@@ -138,8 +147,7 @@ async def test_no_other_tap_sets_it(make_app, how):
         assert "out of date" in await tap(app, f"{preferred_name.CALLBACK}:yes:{'A' * 22}", message_id=message_id)
     elif how == "other-card-token":  # a token from a card for another name can't confirm this one
         _, _, other_id, other = await name_card(app, "Bob")
-        await tap(app, other["Cancel"], message_id=other_id)
-        assert "out of date" in await tap(app, other["Set name"], message_id=message_id)
+        assert "out of date" in await tap(app, other["Set name"], message_id=message_id)  # live, on the wrong card
     elif how == "cancel":
         assert await tap(app, buttons["Cancel"], message_id=message_id) == "Cancelled"
         assert "out of date" in await tap(app, yes, message_id=message_id)  # gone with the cancel
@@ -158,7 +166,9 @@ async def test_a_card_sets_only_the_name_it_names(make_app):
     _, _, rob_id, rob = await name_card(app, "Rob")
     _, _, bob_id, bob = await name_card(app, "Bob")
     assert rob_id != bob_id
-    await tap(app, bob["Set name"], message_id=bob_id)
+    assert "out of date" in await tap(app, bob["Set name"], message_id=rob_id)  # live, but on the other card's message
+    assert await shown(app) == "Robin Example"
+    await tap(app, bob["Set name"], message_id=bob_id)  # still good on its own card
     assert await shown(app) == "Bob"
     assert "out of date" in await tap(app, bob["Set name"], message_id=rob_id)  # not onto the other card's message
     assert await shown(app) == "Bob"

@@ -221,7 +221,7 @@
   // A person's preferred name is the owner's to set (docs/memory-format.md). The profile's ID goes with the request, never a path.
   const personId = $derived(file ? /^memory\/people\/(\d+)\.md$/.exec(file.file)?.[1] : undefined);
   async function setPreferredName(name: string) {
-    if (!personId) return;
+    if (!personId || dirty) return; // a name save reloads the note: never over an unsaved draft
     const result = await send<{ message: string }>("/api/memory/preferred-name", { person: Number(personId), name }, { quiet: true });
     toast.show("ok", result.message);
     await load(); // the People list's label

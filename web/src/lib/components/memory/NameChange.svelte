@@ -57,10 +57,10 @@
     <Label for={id}>{label}</Label>
     <Input {id} bind:value={name} {maxlength} autocomplete="off" spellcheck="false" aria-invalid={error ? true : undefined} aria-describedby={`${id}-note`} />
     <p id={`${id}-note`} class={error ? "text-sm text-coral" : "text-sm text-muted-foreground"} role={error ? "alert" : undefined}>
-      {error || help || ""}
+      {error || (disabled ? "Save or discard the note's changes first." : help) || ""}
     </p>
     <div class="flex flex-wrap gap-2">
-      <Button type="submit" size="sm" disabled={busy || !name.trim() || name.trim() === current}>{busy ? "Saving…" : "Save"}</Button>
+      <Button type="submit" size="sm" disabled={disabled || busy || !name.trim() || name.trim() === current}>{busy ? "Saving…" : "Save"}</Button>
       <Button type="button" variant="outline" size="sm" disabled={busy} onclick={() => (open = false)}>Cancel</Button>
     </div>
   </form>

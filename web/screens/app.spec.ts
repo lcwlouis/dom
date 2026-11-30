@@ -1657,6 +1657,18 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("memory: a preferred name can't be saved over an unsaved note draft", async ({ page }) => {
+    await page.goto("/app/memory?file=memory/people/4002.md");
+    await page.getByRole("button", { name: "Preferred name", exact: true }).click();
+    await page.getByRole("textbox", { name: "Preferred name" }).fill("Lex");
+    await page.getByRole("tab", { name: "Edit" }).click();
+    const editor = page.locator("textarea").first();
+    await editor.fill((await editor.inputValue()) + "- a line not saved yet\n");
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await expect(page.getByText("Save or discard the note's changes first.")).toBeVisible();
+    await expect(editor).toHaveValue(/a line not saved yet/);
+  });
+
   test("memory: the soul conversation files Dom's edit, which is rejected in place", async ({ page }) => {
     const problems = await watch(page);
     await page.goto("/app/memory");

@@ -58,6 +58,12 @@ def clean_preferred_name(value: object) -> str:
     return " ".join(name.split())
 
 
+def _shown(label: str) -> str:
+    """An existing People label as the card shows it: it may be a Telegram display name saved before names were
+    checked, so control and direction-formatting characters, which could hide whose name changes, are dropped."""
+    return " ".join("".join(ch for ch in label if ch.isprintable()).split())[:MAX_NAME] or "this person"
+
+
 async def set_preferred_name(app: App, user_id: int, value: object) -> str:
     """Save the name `user_id` goes by and return it as the People list now shows it (read back from saved state)."""
     name = clean_preferred_name(value)
@@ -170,8 +176,8 @@ async def _set_preferred_name(args: dict, ctx: TurnCtx) -> str:
             raise OpError("Dom doesn't know that person.")
     except OpError as exc:
         return f"error: {exc}"
-    who = "your" if user_id == ctx.owner_id else f"{current}'s"
-    question = f"Set {who} preferred name → “{name}”? (person {user_id})"
+    who = "your" if user_id == ctx.owner_id else f"{_shown(current)}'s"
+    question = f"Set {who} preferred name → “{name}”?\n(person {user_id})"
     try:
         sent = await ctx.app.name_cards.offer(user_id, name, question)
     except Exception:
