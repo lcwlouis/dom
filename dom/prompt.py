@@ -15,6 +15,7 @@ from dom.home import LOCAL, Home, PrivateAccessError
 from dom.journal_archive import recent_life
 from dom.models import Scope
 from dom.skills import prompt_block
+from dom.style import scrub_dashes
 from dom.traits import Preset, normalise
 
 MEMORY_REFRESH_INTERVAL = timedelta(hours=1)
@@ -88,8 +89,9 @@ def report_messages(home: Home, sliders: dict[str, float], note: str) -> list[di
 
 def _read_note(home: Home, rel: str, chat_id: int | None = None, *, everything: bool = False) -> str:
     """A note as a prompt shows it: source tags and core marks stripped, and lines tagged to a chat other than
-    `chat_id` left out in code. `chat_id=None` is the shared context, which holds no chat-tagged line."""
-    return note_lines.for_chat(_read_raw(home, rel), chat_id, everything=everything)
+    `chat_id` left out in code, with em and en dashes rewritten (P1): the model reads no dash from a note, the file
+    keeps its own. `chat_id=None` is the shared context, which holds no chat-tagged line."""
+    return scrub_dashes(note_lines.for_chat(_read_raw(home, rel), chat_id, everything=everything))
 
 
 def _read_raw(home: Home, rel: str) -> str:
@@ -123,12 +125,12 @@ def _read_chat_notes(
     # MEMORY.md in the shared system prefix holds only untagged/{any} lines so it stays cache-stable across chats.
     # Surface any chat-tagged lines from MEMORY.md here, in the per-chat notes, so they are not lost in every chat.
     raw_memory = _read_raw(public, "memory/MEMORY.md")
-    scoped_memory = "\n".join(
+    scoped_memory = scrub_dashes("\n".join(
         note_lines.parse_line(line).body
         for line in raw_memory.split("\n")
         if (src := note_lines.parse_line(line).source) not in (None, note_lines.ANY)
         and (everything or src == str(chat_id))
-    ).strip()
+    ).strip())
     if scoped_memory:
         notes["memory/MEMORY.md (chat-specific)"] = scoped_memory
     for uid in sorted(set(participant_ids)):

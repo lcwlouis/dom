@@ -254,7 +254,8 @@ async def run_turn(
     runs long against the room and the messages answered, or reuses a phrase Dom has used a lot lately (dom.style).
     That is the turn's only style put-back, and only when no media or action promise was put back (P2); a turn that
     called a tool, or one the caller exempts (`check_length`), is not length-checked. The second answer's bubbles are
-    sent as they stand, in place of the first answer's; nothing else of it is taken.
+    sent as they stand, in place of the first answer's; nothing else of it is taken. A rewording that promises an action
+    (checked as `keep_word` does, tools being withheld in that round) is dropped and the first answer goes out.
 
     A reply that is not valid actions (or a turn that runs out of steps) is asked again once without
     tools, then put to the fallback model; if that fails too, NoFinalAnswer is raised so the caller can
@@ -303,7 +304,7 @@ async def run_turn(
 
     def style_faults(actions: Actions) -> list[str]:
         """Why the reply's style is put back, as notes for the model; empty when it isn't (or can't be: P2)."""
-        if style is None or put_back or actions.no_response or not actions.bubbles:
+        if style is None or put_back or style.put_back or actions.no_response or not actions.bubbles:
             return []
         texts = [bubble.text for bubble in actions.bubbles]
         notes = []
@@ -345,6 +346,8 @@ async def run_turn(
         """The first answer with the bubbles of the answer to one style put-back, sent as they stand (capped, and with
         no unkept media promise). Only the wording is put back: everything else (private, voice, image, sticker, the
         reaction) stays as the first answer had it, and a second answer with no bubbles leaves the first as it was."""
+        if style is not None:
+            style.put_back = True  # a turn composed again after this one doesn't put back a second time (P2)
         repeat = tone.REPEAT_REQUEST in notes
         long = any(note != tone.REPEAT_REQUEST for note in notes)
         trace.append("style")
@@ -361,6 +364,12 @@ async def run_turn(
             fixed = None
         except Exception as exc:  # a long reply is a lesser fault than losing it
             log.warning("style nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
+            fixed = None
+        if fixed is not None and keep_word and offered and not tools_called and fixed.action_promise() is not None:
+            # The reworded bubbles promise something no tool can now keep (tools are withheld in this round), so the
+            # first answer, which passed the promise check, goes out instead.
+            turn_log.step("Style rewording dropped: promise")
+            log.info("style rewording in chat %s promised an action; the first answer goes out", ctx.chat_id)
             fixed = None
         if fixed is None or fixed.no_response or not fixed.bubbles:
             result = actions
