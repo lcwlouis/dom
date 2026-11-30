@@ -239,11 +239,12 @@ async def test_the_journal_prompt_carries_the_day_and_no_private_fact(make_app):
     app = make_app(contents=(entry("a quiet one."),))
     app.config.world.__class__  # the world block is optional: nothing configured here
     await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
-    for who, text in ((OWNER, "morning all"), (333, "hi"), (333, "anyone up?")):
+    for msg_id, (who, text) in enumerate(((OWNER, "morning all"), (333, "hi"), (333, "anyone up?")), start=1):
         await app.store.record_new_message(StoredMessage(
-            chat_id=str(GROUP), role="user", visibility_scope=f"chat:{GROUP}", text=text, sender_user_id=who,
-            created_at=(app.dispatch.now() - timedelta(hours=2)).isoformat(),
+            chat_id=str(GROUP), msg_id=msg_id, role="user", visibility_scope=f"chat:{GROUP}", text=text,
+            sender_user_id=who, created_at=(app.dispatch.now() - timedelta(hours=2)).isoformat(),
         ))
+    await app.store.mark_chat_read(GROUP, 3)
     await app.store.record_new_message(StoredMessage(  # the owner's DM: never a count, never a flag
         chat_id=str(OWNER), role="user", visibility_scope="owner_private", text="private words", sender_user_id=OWNER,
         created_at=(app.dispatch.now() - timedelta(hours=1)).isoformat(),
@@ -254,6 +255,34 @@ async def test_the_journal_prompt_carries_the_day_and_no_private_fact(make_app):
     assert "private words" not in request[1]["content"]
     assert "quiet day may be written as a quiet day" in request[0]["content"]
     assert "don't repeat yesterday" in request[0]["content"]
+
+
+async def test_the_day_counts_only_the_messages_dom_read(make_app):
+    """A group Dom was offline in has messages he never read: they are not "messages you read", the chat is not one he
+    had activity in, and the owner's unread message is not "the owner wrote"."""
+    app = make_app(contents=(entry("a quiet one."),))
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
+    for msg_id, who in enumerate((333, 333, OWNER), start=1):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), msg_id=msg_id, role="user", visibility_scope=f"chat:{GROUP}", text=f"line {msg_id}",
+            sender_user_id=who, created_at=(app.dispatch.now() - timedelta(hours=2)).isoformat(),
+        ))
+    await app.store.mark_chat_read(GROUP, 2)  # the owner's third message came after Dom stopped reading
+    await reflection.run(app)
+    request = app.script.requests[0]["messages"][1]["content"]
+    assert "<day>\nChats with activity: 1. Messages you read: 2.\nThe owner did not write in them.\n</day>" in request
+
+
+async def test_the_journal_reads_the_routine_from_world_md_for_every_entry(make_app):
+    """The routine is in WORLD.md, so it goes to the model every day (not only on the weekly offer to edit it); a line
+    tagged to one chat stays out, and the frame names WORLD.md."""
+    app = make_app(contents=(entry("a quiet one."),))
+    put(app.home, "memory/WORLD.md", "## Routine\n- weekdays morning: markets with a friend\n- evenings: reading {chat -1009}\n")
+    await reflection.run(app)
+    request = app.script.requests[0]["messages"]
+    assert "WORLD.md" in request[0]["content"] and "routine in the soul" not in request[0]["content"]
+    assert "weekdays morning: markets with a friend" in request[1]["content"]
+    assert "evenings: reading" not in request[1]["content"]
 
 
 async def test_an_empty_day_says_so(make_app):

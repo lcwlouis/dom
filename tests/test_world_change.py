@@ -125,7 +125,8 @@ async def test_the_reflection_offers_the_change_once_a_week_in_the_same_request_
     await record(app, "again")
     await reflection.run(app)
     second = app.script.requests[1]["messages"]
-    assert "world_edit" not in second[0]["content"] and "<world" not in second[1]["content"]  # the week is not up
+    assert "world_edit" not in second[0]["content"]  # the week is not up: no edit offered, but the routine is still read
+    assert "<world" in second[1]["content"] and "Works from home" in second[1]["content"]
 
     app.dispatch.now.advance(days=6)
     await record(app, "a week later")

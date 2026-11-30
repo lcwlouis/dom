@@ -1656,3 +1656,27 @@ async def test_all_chats_are_read_for_the_room_only_when_this_chat_has_too_few(s
     assert (await app.store.room_style(GROUP, private=False)).measured == 20 and reads == [GROUP]
     reads.clear()
     assert (await app.store.room_style(FRIEND, private=False)).measured == 20 and reads == [FRIEND, None]
+
+
+async def test_a_turn_recomposed_after_an_activity_change_gets_no_second_style_put_back(setup_dispatch, monkeypatch):
+    """v0.9.3 A1: P2 allows one style put-back per turn, including across the recompose a changed activity status
+    forces (§6.6)."""
+    long = json.dumps({"bubbles": [{"text": "so the thing about that is a very long story about the market " * 3}]})
+    short = json.dumps({"bubbles": [{"text": "all good"}]})
+    app, _, _ = await online_with(setup_dispatch, long, short, long, short, chat_id=FRIEND)
+    pac_turn = SimpleNamespace(block="", screened=False, chat_id=FRIEND)
+
+    async def recipient_turn(chat_id):
+        return pac_turn
+
+    checks = iter([False, True])
+
+    async def still_valid(turn):
+        return next(checks)
+
+    monkeypatch.setattr(app.active_context, "recipient_turn", recipient_turn)
+    monkeypatch.setattr(app.active_context, "still_valid", still_valid)
+    await deliver(app, 42, chat_id=FRIEND, sender=FRIEND, text="hey")
+    put_back = [r for r in app.script.requests if "yours is" in r["messages"][-1]["content"]]
+    assert len(app.script.requests) == 3 and len(put_back) == 1  # compose, its put-back, the recompose as it stands
+    assert [c[2] for c in app.bot.of("send", FRIEND)][0].startswith("so the thing")

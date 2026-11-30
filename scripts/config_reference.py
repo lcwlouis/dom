@@ -244,7 +244,7 @@ def render() -> str:
         "comma or a full stop between clauses. Code spans and links are left alone, and fixed lines and a verbatim"
         " `/relay` are never touched.",
         "`dom eval tone --home <home> [--days 3] [--chat <id>]` prints these tells (dashes, bubbles per reply, "
-        "length against the message answered, casing, laughter, particles, recycled phrases, style put-backs), Dom"
+        "length against the message answered, casing, laughter, particles, everyday local references, recycled phrases, style put-backs), Dom"
         " against the room, overall and per chat. It opens `state.db` read-only, needs no running bot and no "
         "settings, and prints only numbers, with chats numbered instead of named. `dom eval pairs --home <home> "
         "--out <file inside the home>` writes a page of 40 blind pairs (a person's reply and Dom's, from the same "

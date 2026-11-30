@@ -90,6 +90,7 @@ ROWS: tuple[Row, ...] = (
     ("laughs: skull", "dom_laugh_💀", "room_laugh_💀", _pct, ""),
     ("particles per 100 messages", "dom_particles_per_100", "room_particles_per_100", _num, ""),
     ("particles, Dom minus room", "particles_delta", None, _num, "within 1 (W7)"),
+    ("replies with an everyday local reference", "local_reference_rate", None, _pct, "5% to 10% (W7)"),
     ("bubbles reusing a recent phrase", "recycled_rate", None, _pct, ""),
     ("most-used phrase on the worst day", "top_phrase_per_day", None, _num, "<= 3"),
     ("style put-backs (of answered turns)", "put_backs", None, _pct, "<= 15%"),

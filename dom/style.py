@@ -339,16 +339,18 @@ def repeated_bits(text: str, recent: Sequence[str], times: int = REPEAT_TIMES, *
     return sorted(p for p, n in counts.items() if n >= times)
 
 
-@dataclass(frozen=True)
+@dataclass
 class TurnStyle:
     """What run_turn checks a reply's style against: the room, Dom's recent bubbles and the messages answered (every
-    unread human message the turn answers, joined)."""
+    unread human message the turn answers, joined). `put_back` says a style put-back already ran in this turn: the
+    caller sets it on a turn it composes again, and run_turn sets it when it puts a reply back (P2: one per turn)."""
 
     room: RoomStyle
     recent: tuple[str, ...]
     answered: str
     factor: float = LENGTH_FACTOR
     check_length: bool = True  # False in the owner DM while task mode is on
+    put_back: bool = False
 
 
 # --- The tell scorer (dom eval tone) -----------------------------------------------------------------------------
@@ -378,6 +380,26 @@ def _correlation(xs: Sequence[float], ys: Sequence[float]) -> float | None:
 
 def _median(values: Sequence[float]) -> float | None:
     return median(values) if values else None
+
+
+# Everyday local things, as W7's Singapore pack names them (its "Everyday" section; a test checks every entry is in
+# dom/packs/SG.md). Slang and particles are counted by their own rows, and words that are as plain in any English
+# ("Christmas", "weather", "grab", "orchard") are left out, so the rate measures a reference that is local.
+LOCAL_TERMS = (
+    "kopitiam", "hawker", "kopi", "kosong", "peng", "chicken rice", "laksa", "char kway teow", "nasi lemak",
+    "bak chor mee", "prata", "kaya toast", "mrt", "lrt", "gojek", "simplygo", "erp", "coe", "hdb", "void deck",
+    "bto", "gst", "cpf", "paynow", "psle", "ite", "nsf", "nsman", "ippt", "national service", "chinese new year",
+    "hari raya", "vesak", "deepavali", "national day", "sgt", "marina bay", "sentosa", "east coast park",
+    "changi", "jurong", "tampines", "bugis",
+)
+_LOCAL_TERM = re.compile(
+    r"\b(?:" + "|".join(r"\s+".join(map(re.escape, term.split())) for term in LOCAL_TERMS) + r")\b", re.IGNORECASE,
+)
+
+
+def local_reference(text: str) -> bool:
+    """Whether `text` names an everyday local thing (LOCAL_TERMS)."""
+    return _LOCAL_TERM.search(text) is not None
 
 
 def _side(texts: list[str], sizes: list[int]) -> dict[str, float | None]:
@@ -451,5 +473,6 @@ def tells(lines: Sequence[Line]) -> dict[str, float | None]:
         "lowercase_start_delta": delta("lowercase_start"),
         "particles_delta": delta("particles_per_100"),
         "recycled_rate": _share(recycled),
+        "local_reference_rate": _share(local_reference(reply_text(line.text for line in t)) for t in dom_turns),
         "top_phrase_per_day": top_daily,
     }

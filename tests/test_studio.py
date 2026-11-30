@@ -819,6 +819,7 @@ async def test_the_owner_hears_once_that_the_studio_is_lost_and_once_that_it_is_
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
         app.studio = client = StudioClient(config, TOKEN, http, lambda: clock[0])
         app.config.studio.enabled = True
+        app.config.studio.voice = app.config.studio.images = True
         await client.refresh()
         up[0] = False
         for _ in range(2):
@@ -830,7 +831,8 @@ async def test_the_owner_hears_once_that_the_studio_is_lost_and_once_that_it_is_
         await tell_owner_if_away(app)
         await tell_owner_if_away(app)
         events = await _owner_events(app)
-        assert len(events) == 1 and "has not answered since" in events[0] and "no voice, video or image notes" in events[0]
+        assert len(events) == 1 and "has not answered since" in events[0] and "voice notes and photos can't be made until it does" in events[0]
+        assert "video" not in events[0]  # only what is on and has no cloud backup is named
         client._away_until = clock[0]
         up[0] = True
         await client.refresh()
@@ -910,3 +912,59 @@ async def test_a_restart_mid_outage_that_continues_never_tells_the_owner_it_is_l
 async def _owner_events(app):
     window = await app.store.get_recent_chat_window(app.owner_id, 20)
     return [row.text for row in window if row.role == "event" and "studio host" in row.text]
+
+
+async def test_the_lost_event_names_only_what_the_outage_actually_stops(make_app, monkeypatch):
+    """Cloud backups still serve a kind while the studio is away, so the event names the kinds with no backup, and says
+    nothing is held up when every switch that is on has one."""
+    from dom.config import StudioFallback
+
+    app = make_app()
+    up, clock = [True], [0.0]
+    respond, _ = _studio_that(lambda: up[0])
+    backup = StudioFallback(provider="openrouter_tts", model="a/b", api_key_env="BACKUP_KEY")
+    monkeypatch.setattr(type(app.config), "media_secret", lambda self, name, **kwargs: "a-key", raising=False)
+
+    async def lost(hours_ago, **switches):
+        studio = StudioConfig(enabled=True, base_url="https://studio.example.test", **switches)
+        app.config = app.config.model_copy(update={"studio": studio})
+        await app.store.kv_delete("studio:lost_told")
+        app.studio = client = StudioClient(studio, TOKEN, http, lambda: clock[0])
+        up[0] = True
+        await client.refresh()
+        up[0] = False
+        for _ in range(2):
+            clock[0] += HEALTH_TTL
+            await client.refresh()
+        client._away_since -= timedelta(hours=hours_ago)  # each outage starts at its own minute, so it is its own event
+        clock[0] += LOST_AFTER
+        await tell_owner_if_away(app)
+        return (await _owner_events(app))[-1]
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        text = await lost(1, voice=True, images=True, voice_fallbacks=(backup,))
+        assert "photos can't be made until it does" in text and "voice" not in text  # the voice backup still serves
+        text = await lost(2, voice=True, voice_fallbacks=(backup,))
+        assert "nothing Dom sends is held up" in text and "voice notes" not in text
+        # Review #155: a backup whose key is a chat key still running (before a restart after .env rotation) doesn't
+        # serve, as dispatch decides, so the event names voice after all.
+        monkeypatch.setattr(type(app.config), "media_secret",
+                            lambda self, name, extra_chat_values=(), **kwargs: None if "a-key" in extra_chat_values else "a-key",
+                            raising=False)
+        monkeypatch.setattr(type(app), "running_chat_keys", lambda self: frozenset({"a-key"}), raising=False)
+        text = await lost(3, voice=True, voice_fallbacks=(backup,))
+        assert "voice" in text and "held up" not in text
+
+
+async def test_an_away_studio_is_probed_in_the_background_when_a_turn_finds_media_unoffered(make_app, studio_server):
+    """With the studio away and no cloud backup, media is not offered, so no request would ever reach the executor's
+    early probe: the turn looks once itself, without making the reply wait."""
+    app = make_app(contents=('{"bubbles":["hey"]}',))
+    await connect(app, studio_server)
+    app.studio._go_away()
+    assert not app.studio.ready and studio_server[2] == [("/v1/health", None)]
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    await drain_dispatch(app.dispatch)
+    assert studio_server[2] == [("/v1/health", None), ("/v1/health", None)]
+    assert app.studio.ready and app.studio.away_since is None  # the studio answered, so the next turn offers media

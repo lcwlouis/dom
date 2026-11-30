@@ -588,3 +588,29 @@ async def test_a_reused_key_never_lets_an_old_number_reach_the_newcomer(make_app
     assert await store.resolve("s", last) is None and await store.resolve("s", str(last)) is None
     assert await store.resolve("s", newcomer["public_id"]) == last
     assert await store.resolve("s", made[0]["id"]) == made[0]["id"]  # the tasks still there keep their old numbers
+
+
+async def test_settling_an_old_integer_keyboard_labels_its_buttons_with_public_ids(make_app):
+    """A keyboard sent before the update carries integer ids. Settling it rebuilds its rows, and the new button labels
+    name each row by its public id, never by the integer the old buttons held."""
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    app = make_app()
+    body = {"name": "x", "description": "d", "body": "b", "old": "", "new": "b"}
+    first = await app.proposals.create("skill", "Skill: x", body, "chat", draft=False)
+    second = await app.proposals.create("skill", "Skill: y", {**body, "name": "y"}, "chat", draft=False)
+    reminder = await app.dispatch.reminders.create("2026-01-01T12:01", "Check the kettle", "normal", "")
+    for table, top in (("proposals", second), ("reminders", reminder)):
+        app.store._conn.execute("UPDATE id_cutover SET max_id = ? WHERE tbl = ?", (top, table))
+    proposal_ref, reminder_ref = await app.store.public_id("p", first), await app.store.public_id("r", reminder)
+    old = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Approve #1", callback_data=f"prop:yes:{first}")],
+        [InlineKeyboardButton(text="Approve #2", callback_data=f"prop:yes:{second}")],
+        [InlineKeyboardButton(text="Cancel", callback_data=f"rem:cancel:{reminder}")],
+    ])
+    await press(app, f"prop:yes:{first}", markup=old)
+    await press(app, f"rem:cancel:{reminder}", markup=old)
+    _, _, _, edited = app.bot.of("markup")[-1]
+    labels = [button.text for row in edited.inline_keyboard for button in row]
+    assert any(label.endswith(f"Approved #{proposal_ref}") for label in labels) and f"Cancelled #{reminder_ref}" in labels
+    assert not any(re.search(r"#\d+\b", label) for label in labels if label.startswith(("✅", "Cancelled")))

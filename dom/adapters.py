@@ -232,7 +232,12 @@ class Generic(Adapter):
                 raise ValueError("stream carried an error event")
             if isinstance(event.get("usage"), dict):
                 usage = event["usage"]
-            for choice in event.get("choices") or ():
+            choices = event.get("choices")
+            if choices is None:
+                choices = []  # a usage chunk may leave it out, or send it empty
+            if not isinstance(choices, list):
+                raise ValueError("stream choices is not a list")
+            for choice in choices:
                 if not isinstance(choice, dict):
                     raise ValueError("stream choice is not an object")
                 if choice.get("index", 0) != 0:
@@ -244,12 +249,17 @@ class Generic(Adapter):
                     content.append(delta["content"])
                 if text := _reasoning_text(delta):
                     reasoning.append(text)
-                for part in delta.get("tool_calls") or ():
+                parts = delta.get("tool_calls") or []
+                if not isinstance(parts, list):
+                    raise ValueError("stream tool calls are not a list")
+                for part in parts:
                     index = part["index"] if isinstance(part, dict) and isinstance(part.get("index"), int) else None
                     if index is None:
                         raise ValueError("stream tool call has no index")
                     call = calls.setdefault(index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
                     function = part.get("function") or {}
+                    if not isinstance(function, dict):
+                        raise ValueError("stream tool call function is not an object")
                     if isinstance(part.get("id"), str) and part["id"]:  # later deltas may repeat it empty
                         call["id"] = part["id"]
                     if isinstance(function.get("name"), str):

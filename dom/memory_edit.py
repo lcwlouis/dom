@@ -20,6 +20,7 @@ from dom import notes
 from dom.config import Config
 from dom.home import UNBOUNDED, Home, PrivateAccessError, content_version, limit_for
 from dom.notice import dashboard_url
+from dom.style import DASHES, scrub_dashes
 from dom.tools import Tool, TurnCtx
 
 REASON_LIMIT = 200
@@ -114,6 +115,28 @@ def _read_note(home: Home, rel: str) -> str | None:
     return path.read_text(encoding="utf-8")
 
 
+def _dashless_match(current: str, old: str) -> str:
+    """`current`, with the one place `old` names written as the prompt showed it. Prompts show notes with their dashes
+    rewritten (P1), so Dom quotes "- sam, a friend" for a file line holding an em dash there: when `old` isn't in the file as
+    it stands, the one line (or run of whole lines) whose dash-free form holds it is taken as that dash-free form.
+    Anything else (no match, or more than one) leaves `current` as it is, and the usual exact count decides."""
+    if old in current or not any(dash in current for dash in DASHES):
+        return current
+    lines = current.split("\n")
+    if "\n" not in old:
+        hits = [n for n, line in enumerate(lines) if old in scrub_dashes(line)]
+        if len(hits) == 1:
+            lines[hits[0]] = scrub_dashes(lines[hits[0]])
+        return "\n".join(lines) if len(hits) == 1 else current
+    want = old.split("\n")
+    hits = [n for n in range(len(lines) - len(want) + 1)
+            if [scrub_dashes(line) for line in lines[n:n + len(want)]] == want]
+    if len(hits) != 1:
+        return current
+    lines[hits[0]:hits[0] + len(want)] = want
+    return "\n".join(lines)
+
+
 def apply_edit_op(rel: str, current: str, op: object, text: object = "", old: object = None) -> str:
     """Compute the proposed file content for an edit operation without writing anything."""
     if op not in _OPS:
@@ -135,21 +158,23 @@ def apply_edit_op(rel: str, current: str, op: object, text: object = "", old: ob
             raise ValueError("replace needs `text`")
         old_norm = _normalize_newlines(old)
         text_norm = _normalize_newlines(text)
-        count = current.count(old_norm)
+        matched = _dashless_match(current, old_norm)
+        count = matched.count(old_norm)
         if count != 1:
             raise ValueError(f"`old` must match exactly once, found {count}")
-        new = current.replace(old_norm, text_norm, 1)
+        new = matched.replace(old_norm, text_norm, 1)
     elif op == "remove":
         if not isinstance(old, str) or not old:
             raise ValueError("remove needs non-empty `old`")
         old_norm = _normalize_newlines(old)
-        count = current.count(old_norm)
+        matched = _dashless_match(current, old_norm)
+        count = matched.count(old_norm)
         if count != 1:
             raise ValueError(f"`old` must match exactly once, found {count}")
         if "\n" in old_norm:
-            new = current.replace(old_norm, "", 1)
+            new = matched.replace(old_norm, "", 1)
         else:
-            lines = current.split("\n")
+            lines = matched.split("\n")
             new = "\n".join(line for line in lines if old_norm not in line)
     else:  # set
         if not isinstance(text, str):
