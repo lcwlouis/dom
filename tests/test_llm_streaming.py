@@ -197,8 +197,11 @@ async def test_a_slow_trickle_stops_at_the_overall_timeout(quick):
     sse({"choices": 5}, chunk(finish="stop")),  # a malformed `choices` field
     sse({"choices": "oops"}, chunk(finish="stop")),
     sse({"choices": [{"index": 0, "delta": 7}]}, chunk(finish="stop")),
+    sse(chunk({"content": "hi"}), {"choices": 0}, chunk(finish="stop")),  # review #155: a falsy non-list after text
+    sse(chunk({"content": "hi"}), chunk({"tool_calls": [{"index": 0, "function": "x"}]}), chunk(finish="tool_calls")),
+    sse(chunk({"content": "hi"}), chunk({"tool_calls": {"index": 0}}), chunk(finish="tool_calls")),
 ], ids=["bad-json", "never-finished", "error-event", "tool-call-out-of-shape", "choices-number", "choices-string",
-        "delta-number"])
+        "delta-number", "choices-zero-after-text", "function-string", "tool-calls-object"])
 async def test_a_malformed_stream_fails_over_instead_of_crashing(pieces):
     def handler(request):
         if request.url.host == "home":

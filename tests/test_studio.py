@@ -946,6 +946,14 @@ async def test_the_lost_event_names_only_what_the_outage_actually_stops(make_app
         assert "photos can't be made until it does" in text and "voice" not in text  # the voice backup still serves
         text = await lost(2, voice=True, voice_fallbacks=(backup,))
         assert "nothing Dom sends is held up" in text and "voice notes" not in text
+        # Review #155: a backup whose key is a chat key still running (before a restart after .env rotation) doesn't
+        # serve, as dispatch decides, so the event names voice after all.
+        monkeypatch.setattr(type(app.config), "media_secret",
+                            lambda self, name, extra_chat_values=(), **kwargs: None if "a-key" in extra_chat_values else "a-key",
+                            raising=False)
+        monkeypatch.setattr(type(app), "running_chat_keys", lambda self: frozenset({"a-key"}), raising=False)
+        text = await lost(3, voice=True, voice_fallbacks=(backup,))
+        assert "voice" in text and "held up" not in text
 
 
 async def test_an_away_studio_is_probed_in_the_background_when_a_turn_finds_media_unoffered(make_app, studio_server):

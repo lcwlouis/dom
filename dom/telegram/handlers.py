@@ -1369,7 +1369,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             changed = await app.dispatch.reminders.cancel(item_id)
             outcome = "Cancelled" if changed else "already handled"
             await _toast(app, query, outcome)
-            await _settle_button(app, query, outcome, f" #{raw_id}")
+            await _settle_button(app, query, outcome, f" #{await app.store.public_id('r', item_id)}")
         elif decision == "del":
             error = await _confirm_delete_reminder(app, item_id, token or None)
             await _toast(app, query, error)

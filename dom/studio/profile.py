@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
 from aiogram.exceptions import TelegramAPIError
@@ -51,7 +51,8 @@ async def tell_owner_if_away(app: App) -> None:
     since, told = client.away_since, await app.store.kv_get(LOST_TOLD)
     if since is not None and told is None and client.away_for >= LOST_AFTER:
         zone = app.dispatch.now().tzinfo
-        down = await asyncio.to_thread(unserved, app.config.studio, _has_key(app.config), studio_up=False)
+        down = await asyncio.to_thread(
+            unserved, app.config.studio, _has_key(app.config, app.running_chat_keys()), studio_up=False)
         await app.store.record_owner_event_once(
             f"studio-lost:{since:%Y%m%d%H%M}",
             f"The studio host has not answered since {since.astimezone(zone):%H:%M}: "
@@ -109,10 +110,12 @@ SWITCH_NAMES = {
 }
 
 
-def _has_key(config: Config) -> Callable[[str], bool]:
+def _has_key(config: Config, running: Iterable[str] = ()) -> Callable[[str], bool]:
+    running = tuple(running)
+
     def has_key(name: str) -> bool:
-        try:
-            return bool(config.media_secret(name))  # a backup whose key is also chat's never serves
+        try:  # a backup whose key is also chat's (on disk or still running) never serves, as dispatch decides
+            return bool(config.media_secret(name, extra_chat_values=running))
         except (OSError, ValueError):
             return False
     return has_key

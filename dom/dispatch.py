@@ -2654,7 +2654,11 @@ class Dispatcher:
                         })
                         remaining = {kind: count for kind, count in remaining.items() if kind in keyed}
                 media_offered = set(remaining)
-                if app.studio is not None and not local_ready and usable - media_offered:
+                local_only = await asyncio.to_thread(lambda: {
+                    kind for kind in usable
+                    if not any(_has_media_secret(b.api_key_env) for b in studio_providers(config.studio, kind))
+                }) if app.studio is not None and not local_ready else set()
+                if local_only:
                     # Away, so the kinds only the studio makes are not offered and nothing would ever ask for them,
                     # which is what reaches the executor's early probe. Look in the background instead, so the
                     # reply waits for nothing (the client probes at most once every EARLY_PROBE_GAP).
