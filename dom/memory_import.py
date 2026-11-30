@@ -283,14 +283,33 @@ def _plain(body: str) -> str:
     return _fact(body) or body
 
 
+def _entity_name(rel: str) -> str:
+    """The name a place, project or goal note goes by (its slug, as words), "" for any other note."""
+    return PurePath(rel).stem.replace("-", " ") if notes.ENTITY_NOTE.fullmatch(rel) else ""
+
+
+def _said(rel: str, text: str) -> str:
+    """A note line as the second judge's Jev reads it: a place, project or goal note's terse line with the note it is
+    in, since the note's name is its subject ("Launch: March 2025" in the project note "lighthouse")."""
+    name = _entity_name(rel)
+    return f"{text} (in the owner's {PurePath(rel).parent.name[:-1]} note: {name})" if name else text
+
+
 def _note_tokens(rel: str, text: str) -> fact_match.Tokens:
     """A note line's tokens. A goal note's line is a goal ("Learn Spanish" carries "Wants to learn Spanish"), whether
-    the organizer writes it or names it as known."""
+    the organizer writes it or names it as known. A place, project or goal note's line is read with the note's name,
+    its subject, which a terse line leaves out: "Launch: March 2025" in projects/lighthouse.md carries "Lighthouse
+    launches in March 2025". The name adds words and dates, never a person, predicate or flag of its own."""
+    goal = rel.startswith("memory/goals/")
+    if name := _entity_name(rel):
+        named = [fact_match.tokens(name, wish=wish) for wish in ((False, True) if goal else (False,))]
+        context = fact_match.Tokens(content=frozenset().union(*(part.content for part in named)),
+                                    fixed=frozenset().union(*(part.fixed for part in named)))
     tokens = fact_match.tokens(text)
-    if rel.startswith("memory/goals/"):  # read as each wish form too, so "Live in Japan" carries "Wants to live in Japan"
+    if goal:  # read as each wish form too, so "Live in Japan" carries "Wants to live in Japan"
         tokens = fact_match.join([tokens, fact_match.tokens(text, wish=True), *(
             fact_match.tokens(f"{form} {text}") for form in ("Wants to", "Would like to", "Would love to"))])
-    return tokens
+    return fact_match.join([tokens, context]) if name else tokens
 
 
 def _owner_lines(home) -> list[tuple[str, str]]:
@@ -476,7 +495,7 @@ class _Plan:
         """Each claimed fact is known when the second judge says a line it names states it, and disputed otherwise
         (see the class doc). One whose question the spend rules held back is neither: it waits (deferred)."""
         for i, named in claims.items():
-            if any(line is not None and self.holds(i, _plain(line[1]), line[2]) for _, line in named):
+            if any(line is not None and self.holds(i, _said(line[0], _plain(line[1])), line[2]) for _, line in named):
                 self.known.add(i)
                 continue
             if i in self.held_back and any(
@@ -505,10 +524,10 @@ class _Plan:
                     found.setdefault(i, []).append((share, said))
 
         for i, named in (claims or {}).items():
-            if not any(line is not None and self.holds(i, _plain(line[1]), line[2]) for _, line in named):
+            if not any(line is not None and self.holds(i, _said(line[0], _plain(line[1])), line[2]) for _, line in named):
                 for _, line in named:
                     if line is not None:
-                        ask(i, _plain(line[1]), line[2])
+                        ask(i, _said(line[0], _plain(line[1])), line[2])
         for i in range(len(self.facts)):
             tied = [line for line in lines if i in line.ids]
             if tied and not self._carried(i, tied):
@@ -530,7 +549,8 @@ class _Plan:
     def _resolve(quote: str, owner: list[tuple[str, str, fact_match.Tokens, fact_match.Tokens]],
                  ) -> tuple[str, str, fact_match.Tokens, fact_match.Tokens] | None:
         """The owner's note line a "known" entry names: the one it copies (by the duplicate check's normalisation), or,
-        when the copy isn't exact, the one that holds the quote and that the quote holds (the same line reworded)."""
+        when the copy isn't exact, the closest line that holds the quote or that the quote holds (the line reworded,
+        quoted short or quoted with more)."""
         if not quote:
             return None
         key = _key(quote)
@@ -538,8 +558,15 @@ class _Plan:
         if exact is not None:
             return exact
         said = fact_match.tokens(quote)
-        return next((line for line in owner
-                     if fact_match.carries(said, line[3]) and fact_match.carries(line[3], said)), None)
+        # A strong near match: the line the quote is part of, or that is part of the quote (the organizer quoted a
+        # line short, or with a word more). The closest one is judged against the fact like any named line, so the
+        # fact gets the second judge's check (the word check, then Jev) before it can wait for the owner.
+        best, score = None, 0.0
+        for line in owner:
+            there, back = fact_match.coverage(said, line[3]), fact_match.coverage(line[3], said)
+            if max(there, back) >= fact_match.CARRIES and there + back > score:
+                best, score = line, there + back
+        return best
 
     def line(self, rel: str, text: str, entry: object = None, ids: set[int] | None = None, also: str = "") -> _Line:
         """The plan's line `text` for the note `rel`, tied to its facts. `also` is more of what it carries (a
@@ -555,7 +582,7 @@ class _Plan:
         tokens = _note_tokens(rel, f"{text} {also}" if also else text)
         settled = self.capability | self.known | set(self.disputed)
         ids = {i for i in ids - settled if fact_match.coverage(self.wanted[i], tokens) > 0}
-        return _Line(rel, text, ids, tokens, f"{text} ({also})" if also else text)
+        return _Line(rel, text, ids, tokens, f"{text} ({also})" if also else _said(rel, text))
 
     def useful(self, lines: list[_Line], pool: Sequence[_Line]) -> list[_Line]:
         """The lines worth writing: each keeps only the facts the plan's lines (`pool`) carry together."""
@@ -943,7 +970,7 @@ class MemoryImport:
             verdict = fact_judge.first_pass(fact_match.tokens(fact), line[2])
             if verdict is None:
                 questions.append(key)
-                pairs.append((fact, _plain(line[1])))
+                pairs.append((fact, _said(line[0], _plain(line[1]))))
                 continue
             judged.add(key)
             if verdict:

@@ -22,6 +22,7 @@ from dom import memory_import, notes, proposals, selfwork, skills, traits, turn_
 from dom.agent import unfence
 from dom.style import scrub_dashes
 from dom.home import LOCAL, WORLD, MAX_SOUL, MAX_SOUL_EDIT, content_version, limit_for
+from dom.memory_edit import note_shows
 from dom.proposals import settled_outcome, soul_edit_problem, world_edit_problem
 from dom.skills import skill_diff
 from dom.store.store import AUTO_SENT_SOURCE, CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
@@ -225,7 +226,8 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
         if (key := _import_key(row)) is not None:
             if key not in imports:
                 service = key[0].partition(":")[2]
-                imports[key] = {"id": row["public_id"], "service": IMPORT_SERVICES.get(service, service), "facts": []}
+                # `batch` names the import for as long as any of its facts wait (the card's `id`, its first fact's, doesn't).
+                imports[key] = {"id": row["public_id"], "batch": key[1] or key[0], "service": IMPORT_SERVICES.get(service, service), "facts": []}
                 cards.append(imports[key])
             imports[key]["facts"].append(row)
         else:
@@ -477,6 +479,17 @@ async def _turns(app: App, chat: str = "") -> dict:
 
 
 
+async def approved_note(app: App, key: int | None, message: str) -> str:
+    """A dashboard decision's message. An approved note edit names its note, and only once the note shows the change
+    (`dom.memory_edit.note_shows`): otherwise it says what doesn't match."""
+    row = await app.store.get_proposal(key) if message == "Approved" and key else None
+    if row is None or row["kind"] != "memory_edit":
+        return message
+    body = json.loads(row["body_json"])
+    problem = await asyncio.to_thread(note_shows, app.home.scoped(allow_private=True), body)
+    return f"Approved, but {problem}." if problem else f"Approved. Saved to {body['file']}."
+
+
 async def decide_import_batch(app: App, proposal_ref: str, decision: str, selected_refs: list[str]) -> tuple[str, bool]:
     """Approve (the selected facts or all) or reject one import's pending facts through the proposals store.
     Returns the owner's message and whether the whole batch is now settled."""
@@ -488,19 +501,25 @@ async def decide_import_batch(app: App, proposal_ref: str, decision: str, select
         return "Already handled.", False
     if decision not in ("selected", "all", "reject"):
         raise HTTPException(400, "Choose an import action.")
+    batch = [row for row in rows if _import_key(row) == key]
     results = [
         await app.proposals.decide(row["id"], decision != "reject")
-        for row in rows if _import_key(row) == key and (decision != "selected" or row["id"] in selected)
+        for row in batch if decision != "selected" or row["id"] in selected
     ]
     label = "Rejected" if decision == "reject" else "Approved"
     errors = [result for result in results if result not in (label, "already handled")]
-    approved = results.count(label)
-    message = f"{label} {approved}."
-    if label == "Approved" and approved and not errors and anchor["body"].get("import_batch"):
-        message += " Dom will organize them into your notes during his downtime."
+    decided = results.count(label)
+    # What was queued, beside what still waits in this import: the facts left unticked, and any that couldn't be kept.
+    if label == "Approved" and anchor["body"].get("import_batch"):
+        message = (f"Queued {decided} {'fact' if decided == 1 else 'facts'} for Dom to organize at his next downtime."
+                   if decided else "Nothing was queued.")
+    else:
+        message = f"{label} {decided}."
+    if unticked := len(batch) - len(results):
+        message += f" {unticked} still {'waits' if unticked == 1 else 'wait'} for you."
     if errors:
         message += f" {len(errors)} still pending. {errors[0]}"
-    return message, len(results) == sum(_import_key(row) == key for row in rows) and not errors
+    return message, not unticked and not errors
 
 
 

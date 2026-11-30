@@ -297,8 +297,13 @@ async def test_import_uses_the_shared_pipeline_and_limits_then_review_decides_in
         first = body["imports"][0]
         chosen = first["facts"][0]["id"]
         part = await client.post("/api/memory/import-review", headers=JSON, json={"id": first["id"], "decision": "selected", "selected": [chosen]})
-        assert part.json()["message"] == "Approved 1. Dom will organize them into your notes during his downtime." and part.json()["settled"] is False
+        # What was queued, and what still waits beside it.
+        assert part.json()["message"] == "Queued 1 fact for Dom to organize at his next downtime. 1 still waits for you."
+        assert part.json()["settled"] is False
         assert [fact["text"] for fact in part.json()["imports"][0]["facts"]] == ["Likes book clubs"]
+        # The card's id moves on to its first fact still waiting; its batch names the same import throughout, so the
+        # page keeps the owner's ticks on the facts left.
+        assert part.json()["imports"][0]["id"] != first["id"] and part.json()["imports"][0]["batch"] == first["batch"]
         assert [item["text"] for item in await app.memory_import.staged()] == ["Owns a kettle"]
         rest = await client.post("/api/memory/import-review", headers=JSON, json={"id": part.json()["imports"][0]["id"], "decision": "reject"})
         assert rest.json()["message"] == "Rejected 1." and rest.json()["settled"] is True and rest.json()["imports"] == []

@@ -7,7 +7,8 @@ A text becomes tokens of five kinds, each with the flags of the clause it stands
 - **predicates**: the verbs that make a fact what it is (lives, works, likes, loves, hates, prefers, enjoys, wants,
   has, owns, uses, studies, allergic), so "Lives in London" and "Works in London" are different facts;
 - **fixed tokens**: dates (day and month together, as `@d12-05`), months (`@m12`), years, times (`@t19:00`, from
-  "7pm" or "19:00") and numbers, each matched whole: "may" is May only next to a day or a year;
+  "7pm" or "19:00") and numbers, each matched whole: "may" is May only next to a day or a year. A range is both of its
+  ends in full, however it is written ("5–12 June", "June 5 to 12", "Mar–May 2025", "2014–17");
 - **people**: person words (mother, dad, sister, friend…) and the names used as a person (possessive, the subject of
   a line, after a person word or "with"); **names** are the capitalised words, which never match by prefix;
 - **flags**: a negation (not, never, doesn't…) marks the rest of its clause, and a frequency word (rarely, hardly…)
@@ -69,8 +70,18 @@ _MONTHS = {
 # "dec") are a month only next to a day or a year, where the date patterns below read them.
 _MONTH_WORDS = {name: number for name, number in _MONTHS.items() if len(name) > 4 or name == "june" or name == "july"}
 _MONTH = "(?:" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + ")"
+# A range reads as both of its ends in full, so "5–12 June", "June 5 to 12" and "June 5 to June 12" are one range: the
+# end written short takes its month and year from the other ("Mar–May 2025" is March 2025 to May 2025, "2014–17" is
+# 2014 to 2017). "until" and "till" are no range mark here: they mark a change (_CHANGES).
+_TO = r"(?:\s*[-–—]\s*|\s+(?:to|through|thru)\s+)"
 _SCAN = re.compile(
-    rf"(?P<iso>\b(?P<iy>\d{{4}})-(?P<im>\d{{1,2}})-(?P<id>\d{{1,2}})(?:[T ](?P<ih>\d{{1,2}}):(?P<imin>\d{{2}}))?)"
+    rf"(?P<rdm>\b(?P<rdm1>\d{{1,2}})(?:st|nd|rd|th)?{_TO}(?P<rdm2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<rdmm>{_MONTH})\b\.?"
+    rf"(?:,?\s+(?P<rdmy>\d{{4}})\b)?)"
+    rf"|(?P<rmd>\b(?P<rmdm>{_MONTH})\.?\s+(?P<rmd1>\d{{1,2}})(?:st|nd|rd|th)?{_TO}(?P<rmd2>\d{{1,2}})(?:st|nd|rd|th)?\b"
+    rf"(?!\s*(?::|[ap]\.?m\b))(?:,?\s+(?P<rmdy>\d{{4}})\b)?)"
+    rf"|(?P<rmm>\b(?P<rmm1>{_MONTH})\.?{_TO}(?P<rmm2>{_MONTH})\.?\s+(?P<rmmy>\d{{4}})\b)"
+    r"|(?P<ryy>\b(?P<ryy1>(?:19|20)\d{2})\s*[-–—]\s*(?P<ryy2>\d{2})\b(?![-–—:/]?\d))"
+    rf"|(?P<iso>\b(?P<iy>\d{{4}})-(?P<im>\d{{1,2}})-(?P<id>\d{{1,2}})(?:[T ](?P<ih>\d{{1,2}}):(?P<imin>\d{{2}}))?)"
     rf"|(?P<dm>\b(?P<dmd>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<dmm>{_MONTH})\b\.?(?:,?\s+(?P<dmy>\d{{4}})\b)?)"
     rf"|(?P<md>\b(?P<mdm>{_MONTH})\.?\s+(?P<mdd>\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(?P<mdy>\d{{4}})\b)?)"
     rf"|(?P<my>\b(?P<mym>{_MONTH})\.?\s+(?P<myy>\d{{4}})\b)"
@@ -250,7 +261,20 @@ def _scan(text: str) -> list[tuple[str, object]]:
     items: list[tuple[str, object]] = []
     for match in _SCAN.finditer(text):
         group = match.lastgroup
-        if match["iso"]:
+        if match["rdm"] or match["rmd"]:
+            month = _MONTHS[(match["rdmm"] or match["rmdm"]).lower()]
+            year = match["rdmy"] or match["rmdy"]
+            first, last = (match["rdm1"], match["rdm2"]) if match["rdm"] else (match["rmd1"], match["rmd2"])
+            items.append(("fixed", _date(month, first, year) + _date(month, last, year)))
+        elif match["rmm"]:
+            year = match["rmmy"]
+            items.append(("fixed", _date(_MONTHS[match["rmm1"].lower()], None, year) + _date(_MONTHS[match["rmm2"].lower()], None, year)))
+        elif match["ryy"]:
+            first, short = match["ryy1"], match["ryy2"]
+            last = first[:2] + short
+            # "2014–17" is 2014 to 2017; "2019-05" (a month, or anything else that isn't a later year) stays as written.
+            items.append(("fixed", [_number(first), _number(last if last > first else short)]))
+        elif match["iso"]:
             month = int(match["im"])
             fixed = _date(month, match["id"], match["iy"]) if 1 <= month <= 12 else [_number(match["iy"])]
             if match["ih"] is not None:

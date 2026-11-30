@@ -14,7 +14,7 @@ from dom.agent import run_turn
 from dom.config import Config, load_config
 from dom.home import LIMITS
 from dom.llm import ChatClient
-from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
+from dom.memory_edit import MEMORY_CHANGES_TOOL, PROPOSE_MEMORY_EDIT_TOOL
 from dom.memory_pass import MemoryPass
 from dom.models import StoredMessage
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database
@@ -263,7 +263,8 @@ async def test_dashboard_renders_memory_edit_diff_and_approves(make_app, browser
 
         response = await client.post("/api/waiting/decide", json={"id": ref(app, "p", proposal_id), "decision": "approve"}, headers=POST_HEADERS)
         assert response.status_code == 200
-        assert response.json()["message"] == "Approved"
+        # Said once the note shows the change, naming it.
+        assert response.json()["message"] == "Approved. Saved to private/USER.md."
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Drinks oolong"
 
 
@@ -1006,3 +1007,89 @@ async def test_waiting_cards_name_the_note_so_the_page_groups_edits_and_facts_to
     # A fact names its note by key (NOTES.md); the card names it by path, as the edits do.
     assert files == {ref(app, "p", key): "private/NOTES.md" for key in (*edits, fact)}
     assert data["approve_all_kinds"] == ["memory_edit", "memory_fact"]
+
+
+# ---- what became of each memory change (memory_changes) --------------------
+
+
+async def _propose(app, file: str, **edit) -> str:
+    raw = await PROPOSE_MEMORY_EDIT_TOOL.handler({"file": file, "reason": "Keep notes current", **edit}, _ctx(app))
+    return json.loads(raw)["id"]
+
+
+async def test_memory_changes_reports_a_mixed_batch_from_the_decisions_and_the_notes(make_app):
+    from dom.config import WebConfig
+
+    app = make_app()
+    _enable_self_edit(app)
+    app.config = app.config.model_copy(update={"web": WebConfig(public_url="https://dom.example.org")})
+    put(app.home, "private/USER.md", "- Drinks coffee\n- Lives near the park")
+    put(app.home, "private/NOTES.md", "- Waters the ferns on Mondays")
+    applied = await _propose(app, "private/USER.md", op="replace", old="Drinks coffee", text="Drinks matcha")
+    rejected = await _propose(app, "private/NOTES.md", op="add", text="Plays chess on Thursdays")
+    waiting = await _propose(app, "private/NOTES.md", op="add", text="Reads before bed")
+    blocked = await _propose(app, "private/USER.md", op="replace", old="Lives near the park", text="Lives by the river")
+    undone = await _propose(app, "private/NOTES.md", op="remove", old="Waters the ferns on Mondays")
+    payload = json.loads(await PROPOSE_MEMORY_EDIT_TOOL.handler(
+        {"file": "private/NOTES.md", "op": "add", "text": "Bakes bread", "reason": "New hobby"}, _ctx(app)))
+    assert payload["review"] == f"https://dom.example.org/app/waiting?proposal={payload['id']}"
+
+    key = lambda public: app.store.resolve("p", public)  # noqa: E731
+    assert await app.proposals.decide(await key(applied), True) == "Approved"
+    assert await app.proposals.decide(await key(rejected), False) == "Rejected"
+    assert await app.proposals.decide(await key(undone), True) == "Approved"
+    # Since: the owner rewrites the line the blocked edit replaces, and puts back the line the approved removal took out.
+    put(app.home, "private/USER.md", "- Drinks matcha\n- Lives near the old park")
+    notes_now = app.home.scoped(allow_private=True).read("private/NOTES.md")
+    put(app.home, "private/NOTES.md", notes_now + "\n- Waters the ferns on Mondays")
+
+    answer = json.loads(await MEMORY_CHANGES_TOOL.handler({}, _ctx(app)))
+    by_id = {item["id"]: item for item in answer["changes"]}
+    assert {public: by_id[public]["status"] for public in (applied, rejected, waiting, blocked, undone)} == {
+        applied: "applied", rejected: "rejected", waiting: "pending", blocked: "blocked", undone: "changed_since",
+    }
+    assert answer["counts"] == {"applied": 1, "rejected": 1, "pending": 2, "blocked": 1, "changed_since": 1}
+    assert "changed since this proposal was created" in by_id[blocked]["detail"]
+    assert by_id[undone]["detail"] == "private/NOTES.md changed since: still in the note: '- Waters the ferns on Mondays'"
+    # Only what the owner can still act on links to its review.
+    assert by_id[waiting]["review"] == f"https://dom.example.org/app/waiting?proposal={waiting}"
+    assert by_id[blocked]["review"].endswith(f"?proposal={blocked}")
+    assert "review" not in by_id[applied] and "review" not in by_id[rejected]
+    assert by_id[applied]["file"] == "private/USER.md" and by_id[applied]["reason"] == "Keep notes current"
+    assert "imports" not in answer
+
+    # Named ids: only those, and an id that is no memory edit is said to be one.
+    other = await app.proposals.create("memory_fact", "Likes tea", {"file": "NOTES.md", "text": "Likes tea"}, "example")
+    named = json.loads(await MEMORY_CHANGES_TOOL.handler({"ids": [applied, ref(app, "p", other), "p-nothing"]}, _ctx(app)))
+    assert [item["id"] for item in named["changes"]] == [applied]
+    assert named["not_memory_edits"] == [ref(app, "p", other), "p-nothing"]
+    # The approved edit still reads applied after a later pass tags its line.
+    put(app.home, "private/USER.md", "- Drinks matcha {any}\n- Lives near the old park")
+    assert json.loads(await MEMORY_CHANGES_TOOL.handler({"ids": [applied]}, _ctx(app)))["changes"][0]["status"] == "applied"
+
+
+async def test_memory_changes_names_imported_facts_by_what_they_wait_for_and_is_owner_dm_only(make_app):
+    app = make_app()
+    _enable_self_edit(app)
+    assert MEMORY_CHANGES_TOOL.name in [tool.name for tool in await enabled_tools(app, "owner_dm")]
+    for scope in ("friend_dm", "group"):
+        assert MEMORY_CHANGES_TOOL.name not in [tool.name for tool in await enabled_tools(app, scope)]
+    for ctx in (_ctx(app, scope="group", chat_id=GROUP, sender_id=OWNER), _ctx(app, sender_id=FRIEND)):
+        assert (await MEMORY_CHANGES_TOOL.handler({}, ctx)).startswith("error:")
+    assert (await MEMORY_CHANGES_TOOL.handler({"ids": "p1"}, _ctx(app))).startswith("error:")
+
+    await app.proposals.create("memory_fact", "Owns a kettle", {"file": "USER.md", "text": "Owns a kettle", "import_batch": "b1"},
+                               "import:other", notify=False)
+    for text in ("Plays the cello", "Walks on Sundays", "Likes tea"):
+        await app.memory_import.stage(text, "import:other")
+    items = await app.memory_import.staged()
+    items[0].update(disputed="- Plays an instrument", disputed_file="private/NOTES.md")
+    items[1].update(attempts=3)
+    await app.store.kv_set("import:staged", json.dumps(items))
+    answer = json.loads(await MEMORY_CHANGES_TOOL.handler({}, _ctx(app)))
+    assert answer["changes"] == [] and answer["counts"] == {}
+    # Without a dashboard address the review is named, not linked.
+    assert answer["imports"] == {
+        "to_review": 1, "queued_for_downtime": 1, "waiting_for_room": 0, "stopped_after_retries": 1,
+        "awaiting_owner_answer": 1, "review": "the Memory page of the dashboard",
+    }

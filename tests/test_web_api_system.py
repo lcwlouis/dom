@@ -111,7 +111,8 @@ async def test_an_import_is_approved_by_selection_or_rejected_whole(make_app, br
         card, = (await client.get("/api/waiting")).json()["cards"]
         first, second, third = (fact["id"] for fact in card["facts"])
         part = (await client.post("/api/waiting/import", headers=JSON, json={"id": card["id"], "decision": "selected", "selected": [first]})).json()
-        assert part["ok"] is True and part["message"] == "Approved 1." and len(part["cards"][0]["facts"]) == 2
+        assert part["ok"] is True and part["message"] == "Approved 1. 2 still wait for you." and len(part["cards"][0]["facts"]) == 2
+        assert part["cards"][0]["batch"] == card["batch"] == "import:chatgpt"  # an import from before batches: its source
         rejected = (await client.post("/api/waiting/import", headers=JSON, json={"id": part["cards"][0]["id"], "decision": "reject"})).json()
         assert rejected["ok"] is True and rejected["message"] == "Rejected 2." and rejected["cards"] == []
         gone = (await client.post("/api/waiting/import", headers=JSON, json={"id": card["id"], "decision": "all"})).json()

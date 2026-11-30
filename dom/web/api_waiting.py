@@ -20,7 +20,7 @@ from dom.proposals import APPROVE_ALL_KINDS, APPROVE_ALL_MAX, MEMORY_FILES, soul
 from dom.public_id import GONE
 from dom.telegram import owner
 from dom.web.model_settings import _input
-from dom.web.shared import WHO, PublicRef, _proposals, decide_import_batch, linked_ref, owner_app, ref_key
+from dom.web.shared import WHO, PublicRef, _proposals, approved_note, decide_import_batch, linked_ref, owner_app, ref_key
 
 router = APIRouter()
 PREFIX = "/api/waiting"
@@ -120,7 +120,8 @@ def _card(row: dict) -> dict:
 async def _view(app, kind: str = "", source: str = "", linked: int | None = None) -> dict:
     data = await _proposals(app, kind, source, linked)
     cards = [
-        {"type": "import", "id": card["id"], "service": card["service"], "facts": [{"id": fact["public_id"], "text": fact["body"]["text"]} for fact in card["facts"]]}
+        {"type": "import", "id": card["id"], "batch": card["batch"], "service": card["service"],
+         "facts": [{"id": fact["public_id"], "text": fact["body"]["text"]} for fact in card["facts"]]}
         if "facts" in card else _card(card)
         for card in data["cards"]
     ]
@@ -156,8 +157,10 @@ async def read_waiting(
 async def decide(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Decide)
-    message = await app.proposals.decide(await ref_key(app, "p", update.id), update.decision == "approve")
-    return {"ok": message in ("Approved", "Rejected"), "message": message, **await _view(app, update.kind, update.source)}
+    key = await ref_key(app, "p", update.id)
+    message = await app.proposals.decide(key, update.decision == "approve")
+    return {"ok": message in ("Approved", "Rejected"), "message": await approved_note(app, key, message),
+            **await _view(app, update.kind, update.source)}
 
 
 @router.post(PREFIX + "/approve-all")

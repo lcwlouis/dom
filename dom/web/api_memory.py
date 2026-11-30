@@ -36,6 +36,7 @@ from dom.web.shared import (
     _memory_file,
     _memory_sections,
     _proposals,
+    approved_note,
     decide_import_batch,
     entity_labels,
     PublicRef,
@@ -133,7 +134,8 @@ async def _waiting(app) -> dict:
     """The memory proposals pending: imports grouped by batch, and soul and note edits with their diff."""
     cards = (await _proposals(app))["cards"]
     imports = [
-        {"id": card["id"], "service": card["service"], "facts": [{"id": fact["public_id"], "text": fact["body"]["text"]} for fact in card["facts"]]}
+        {"id": card["id"], "batch": card["batch"], "service": card["service"],
+         "facts": [{"id": fact["public_id"], "text": fact["body"]["text"]} for fact in card["facts"]]}
         for card in cards if "facts" in card
     ]
     edits = []
@@ -387,7 +389,7 @@ async def decide_memory_proposal(request: Request) -> dict:
     message = await app.proposals.decide(key, update.decision == "approve")
     if message not in ("Approved", "Rejected"):
         raise HTTPException(409, message)
-    return {"message": message, **await _waiting(app)}
+    return {"message": await approved_note(app, key, message), **await _waiting(app)}
 
 
 @router.get(PREFIX + "/export")

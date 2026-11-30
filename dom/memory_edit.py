@@ -12,16 +12,20 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from datetime import timedelta, timezone
 from difflib import SequenceMatcher, unified_diff
 
 from dom import notes
 from dom.config import Config
 from dom.home import UNBOUNDED, Home, PrivateAccessError, content_version, limit_for
+from dom.notice import dashboard_url
 from dom.tools import Tool, TurnCtx
 
 REASON_LIMIT = 200
 MAX_JOURNAL_CHARS = 65536
 PENDING_LIMIT = 10  # Dom's own waiting edits; the memory doctor's fixes have their own cap (dom/memory_doctor.py)
+CHANGES_LIMIT = 20  # memory edits one `memory_changes` answer lists
+CHANGES_SINCE = timedelta(days=14)  # how far back it looks for settled ones (a pending edit expires after as long)
 DOCTOR_SOURCE = "memory-doctor"  # the memory doctor's proposals
 
 _OPS = ("add", "replace", "remove", "set")
@@ -346,8 +350,10 @@ def rebase_edit(base: str, proposed: str, current: str) -> str | None:
     return "\n".join(merged) + ("\n" if trailing_newline and merged else "")
 
 
-def apply_proposal(config: Config, home: Home, body: dict) -> None:
-    """Apply an approved `memory_edit` proposal after re-checking path, version, privacy and bounds."""
+def _approved_write(config: Config, home: Home, body: dict) -> tuple[str, str, str] | None:
+    """What approving a `memory_edit` proposal would write now, after re-checking path, version, privacy and bounds:
+    (note, its current version, its new text), or None when every hunk is already in the note. Raises ValueError with
+    the reason when it can't be applied. Nothing is written."""
     if not config.memory_self_edit:
         raise ValueError("memory self-edit is turned off")
     rel = resolve_note_path(body.get("file"))
@@ -367,9 +373,18 @@ def apply_proposal(config: Config, home: Home, body: dict) -> None:
         if new is None:
             raise ValueError(f"{rel} changed since this proposal was created.")
         if new == current:
-            return  # every hunk is already in the file
+            return None  # every hunk is already in the file
     check_size_bounds(rel, current, new)
     check_no_private_to_public(config, home, rel, current, new)
+    return rel, current_version, new
+
+
+def apply_proposal(config: Config, home: Home, body: dict) -> None:
+    """Apply an approved `memory_edit` proposal after re-checking path, version, privacy and bounds."""
+    planned = _approved_write(config, home, body)
+    if planned is None:
+        return
+    rel, current_version, new = planned
     scoped = home.scoped(allow_private=rel.startswith("private/"))
     try:
         result = scoped.save_memory(rel, new, current_version, pin=False)  # an approved proposal is not a hand edit
@@ -402,7 +417,109 @@ async def _propose_memory_edit(args: dict, ctx: TurnCtx) -> str:
         proposal_id = await app.proposals.create("memory_edit", "", payload, "chat")
     except (OSError, ValueError) as error:
         return f"error: {error}"
-    return json.dumps({"id": await app.store.public_id("p", proposal_id), "status": "waiting for the owner's approval"})
+    public_id = await app.store.public_id("p", proposal_id)
+    return json.dumps({"id": public_id, "status": "waiting for the owner's approval", "review": _review(app, public_id)})
+
+
+def _review(app, public_id: str) -> str:
+    """Where the owner decides a waiting proposal: its dashboard link, or the Telegram command without a dashboard."""
+    return dashboard_url(app.config.web.public_url, f"/app/waiting?proposal={public_id}") or "the owner's /proposals command"
+
+
+def _line_set(text: str) -> set[str]:
+    """A note's lines as an applied edit is compared with it: without tags (a later pass may add them), not blank."""
+    return {body for line in text.splitlines() if (body := notes.strip_meta(line).strip())}
+
+
+def note_shows(home: Home, body: dict) -> str | None:
+    """Whether the note shows an approved edit now: None when every line it added is there and every line it removed
+    is gone, else what doesn't match (the note was changed since, by hand or by another edit)."""
+    rel = body["file"]
+    try:
+        current = _read_note(home, rel)
+    except ValueError as error:
+        return str(error)
+    if current is None:
+        return f"{rel} no longer exists"
+    now, old, new = _line_set(current), _line_set(body["old"]), _line_set(body["new"])
+    missing = sorted(new - old - now)
+    back = sorted((old - new) & now)
+    if not missing and not back:
+        return None
+    parts = [f"not in the note now: {missing[0]!r}" + (f" and {len(missing) - 1} more" if len(missing) > 1 else "")] if missing else []
+    if back:
+        parts.append(f"still in the note: {back[0]!r}" + (f" and {len(back) - 1} more" if len(back) > 1 else ""))
+    return f"{rel} changed since: " + "; ".join(parts)
+
+
+async def change_status(app, row: dict) -> dict:
+    """One memory edit as it stands, from its recorded decision and the note itself: `applied` (approved, and the note
+    shows it), `changed_since` (approved, but the note no longer shows all of it), `rejected`, `expired`, `pending`
+    (approving it would apply it) or `blocked` (approving it would fail, with why). A pending or blocked one names
+    where the owner reviews it."""
+    body = json.loads(row["body_json"])
+    public_id = await app.store.public_id("p", row["id"])
+    item = {"id": public_id, "file": body.get("file", ""), "reason": body.get("reason", ""), "status": row["status"]}
+    home = app.home.scoped(allow_private=True)
+    if row["status"] == "approved":
+        problem = note_shows(home, body)
+        item["status"] = "changed_since" if problem else "applied"
+        if problem:
+            item["detail"] = problem
+    elif row["status"] == "pending":
+        try:
+            _approved_write(app.config, home, body)
+        except (OSError, ValueError) as error:
+            item["status"], item["detail"] = "blocked", str(error) or "it can't be applied as it stands"
+        item["review"] = _review(app, public_id)
+    return item
+
+
+async def _memory_changes(args: dict, ctx: TurnCtx) -> str:
+    app = ctx.app
+    if app is None or not ctx.is_owner_dm():
+        return "error: memory changes can only be checked in the owner's DM"
+    ids = args.get("ids")
+    if ids is not None and (not isinstance(ids, list) or not all(isinstance(ref, str) for ref in ids)):
+        return "error: ids must be a list of proposal ids such as the ones propose_memory_edit returned"
+    if ids:
+        rows, unknown = [], []
+        for ref in dict.fromkeys(ids[:CHANGES_LIMIT]):
+            key = await app.store.resolve("p", ref)
+            row = await app.store.get_proposal(key) if key is not None else None
+            if row is None or row["kind"] != "memory_edit":
+                unknown.append(ref)
+            else:
+                rows.append(row)
+    else:
+        since = (app.dispatch.now().astimezone(timezone.utc) - CHANGES_SINCE).isoformat()
+        rows, unknown = await app.store.recent_proposals("memory_edit", since, CHANGES_LIMIT), []
+    changes = [await change_status(app, row) for row in rows]
+    counts = Counter(item["status"] for item in changes)
+    answer: dict = {"changes": changes, "counts": dict(counts)}
+    if unknown:
+        answer["not_memory_edits"] = unknown
+    imports = await _import_status(app)
+    if imports:
+        answer["imports"] = imports
+    return json.dumps(answer)
+
+
+async def _import_status(app) -> dict:
+    """Imported facts not yet in the notes, by what they wait for: the owner's review of the import, Dom's downtime
+    (routine), room in a full note, the owner's Try again after failing, or the owner's answer about a match."""
+    to_review = sum(1 for row in await app.proposals.pending()
+                    if row["kind"] == "memory_fact" and row["source"].startswith("import:"))
+    queued = await app.memory_import.waiting()
+    held = sum(note["count"] for note in queued["full"])
+    status = {
+        "to_review": to_review, "queued_for_downtime": queued["retrying"], "waiting_for_room": held,
+        "stopped_after_retries": queued["stuck"], "awaiting_owner_answer": queued["disputed"],
+    }
+    if not any(status.values()):
+        return {}
+    status["review"] = dashboard_url(app.config.web.public_url, "/app/memory") or "the Memory page of the dashboard"
+    return status
 
 
 PROPOSE_MEMORY_EDIT_TOOL = Tool(
@@ -442,5 +559,28 @@ PROPOSE_MEMORY_EDIT_TOOL = Tool(
         "required": ["file", "op", "reason"],
     },
     handler=_propose_memory_edit,
+    scopes={"owner_dm"},
+)
+
+MEMORY_CHANGES_TOOL = Tool(
+    name="memory_changes",
+    description=(
+        "Owner's DM only. What became of your memory edits, read from the recorded decisions and the notes "
+        "themselves: applied (approved and in the note), changed_since, rejected, expired, pending or blocked "
+        "(approving it would fail, with why), and imported facts not yet in the notes. Check it before you tell the "
+        "owner a memory change is done; say only what it reports, and for a mix, which applied, which were rejected "
+        "and which still wait or are blocked, with the review link for anything the owner can act on."
+    ),
+    schema={
+        "type": "object",
+        "properties": {
+            "ids": {
+                "type": "array", "items": {"type": "string"}, "maxItems": CHANGES_LIMIT,
+                "description": "Proposal ids propose_memory_edit returned. Leave out for your recent memory edits.",
+            },
+        },
+        "additionalProperties": False,
+    },
+    handler=_memory_changes,
     scopes={"owner_dm"},
 )

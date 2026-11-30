@@ -3974,6 +3974,15 @@ class Store:
 
         return await self._run(select)
 
+    async def recent_proposals(self, kind: str, since: str, limit: int) -> list[dict[str, Any]]:
+        """The proposals of one kind still pending or created since `since`, newest first, at most `limit`."""
+        return await self._run(lambda: [
+            dict(row) for row in self._conn.execute(
+                "SELECT * FROM proposals WHERE kind = ? AND (status = 'pending' OR created_at >= ?) ORDER BY id DESC LIMIT ?",
+                (kind, since, limit),
+            )
+        ])
+
     # A settled proposal is one decided and no longer waiting for anything: an undo send still inside its window is
     # approved from the moment it is filed, but it is on the Waiting list until it has gone out or been cancelled.
     # `send_status` and `send_drop_reason` carry how a message to another chat ended.
