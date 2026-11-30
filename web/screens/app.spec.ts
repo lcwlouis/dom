@@ -51,6 +51,8 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "memory", path: "/app/memory", heading: "Memory" },
   // A person's notes by name, previewed: source tags and pins as chips, not text.
   { name: "memory-person", path: "/app/memory?file=memory/people/4002.md", heading: "Memory" },
+  // A person's Preferred name button, and the form it opens (the name, what it changes, Save).
+  { name: "memory-person-name", path: "/app/memory?file=memory/people/4002.md", heading: "Memory", click: "Preferred name" },
   // Every core memory, who pinned it and why.
   { name: "memory-core", path: "/app/memory", heading: "Memory", click: "Core memories" },
   // Dom's world: the life sheet with when and why he last changed it, and the places with a reference photo.
@@ -1628,6 +1630,43 @@ test.describe("interactions under the CSP", () => {
     await last.click();
     await expect(page.getByRole("button", { name: "Files", exact: true })).toBeInViewport();
     expect(problems).toEqual([]);
+  });
+
+  test("memory: a person's preferred name is set from the open note, with a refusal shown beside the field", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/memory?file=memory/people/4002.md");
+    await page.getByRole("button", { name: "Preferred name", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Preferred name" });
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled(); // nothing changed yet
+    await name.fill("Lex");
+    // A refusal is shown where the owner typed it; the form stays open to try another.
+    await page.route("**/api/memory/preferred-name", (route) => route.fulfill({ status: 422, json: { detail: "A preferred name is 1 to 40 characters on one line, without { } or < >." } }));
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "1 to 40 characters" })).toBeVisible();
+    await expect(name).toHaveValue("Lex");
+    // The next try goes through; the profile's ID goes with it, never a path.
+    let body: unknown;
+    await page.unroute("**/api/memory/preferred-name");
+    await page.route("**/api/memory/preferred-name", async (route) => {
+      body = route.request().postDataJSON();
+      await route.fulfill({ json: { message: "Now called Lex.", name: "Lex" } });
+    });
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Preferred name", exact: true })).toBeVisible();
+    expect(body).toEqual({ person: 4002, name: "Lex" });
+    expect(problems).toEqual([]);
+  });
+
+  test("memory: a preferred name can't be saved over an unsaved note draft", async ({ page }) => {
+    await page.goto("/app/memory?file=memory/people/4002.md");
+    await page.getByRole("button", { name: "Preferred name", exact: true }).click();
+    await page.getByRole("textbox", { name: "Preferred name" }).fill("Lex");
+    await page.getByRole("tab", { name: "Edit" }).click();
+    const editor = page.locator("textarea").first();
+    await editor.fill((await editor.inputValue()) + "- a line not saved yet\n");
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await expect(page.getByText("Save or discard the note's changes first.")).toBeVisible();
+    await expect(editor).toHaveValue(/a line not saved yet/);
   });
 
   test("memory: the soul conversation files Dom's edit, which is rejected in place", async ({ page }) => {

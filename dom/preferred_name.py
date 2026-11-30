@@ -1,0 +1,205 @@
+"""Set the name a person goes by in the People list and on note chips: an owner-only change.
+
+Who may run it is decided by the server, never by a note or a prompt:
+
+- **Dashboard.** The route sits behind the dashboard's auth, same-origin and JSON checks (dom/web/api_memory.py), so the
+  request itself is the owner's, and it runs at once.
+- **Owner DM.** Dom's tool call changes nothing. It files a confirm card in the owner's DM that names the person and
+  the exact new name; only the owner's tap on that card performs it (`NameCards.tap`, checked in code: the owner's user
+  ID, his DM, that card's own message, and a single-use token bound to that person and name that expires with the
+  card). Whatever led Dom to the call, the owner's words, a forward, a quote, a note, a website, a search or a tool
+  result, can at most produce a card.
+
+Dom's own rewrites of what he remembers still go through the approval flow (dom/memory_edit.py); this is not one: it
+changes a label, not a remembered fact.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import secrets
+import unicodedata
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from dom.telegram import cards, owner
+from dom.telegram.executor import send_text
+from dom.tools import Tool, TurnCtx
+
+if TYPE_CHECKING:
+    from dom.telegram.handlers import App
+
+log = logging.getLogger(__name__)
+
+MAX_NAME = 40  # characters of a preferred name
+CALLBACK = "pname"  # `pname:yes:<token>` / `pname:no:<token>`
+CARD_HOURS = 48  # a card's lifetime when menu cards are set to stay until closed (menu_card_minutes = 0)
+
+
+class OpError(Exception):
+    """A refusal or failure with a sentence the owner can read, and the HTTP status the dashboard answers with."""
+
+    def __init__(self, message: str, status: int = 422):
+        super().__init__(message)
+        self.status = status
+
+
+def clean_preferred_name(value: object) -> str:
+    """One printable line the People list can show: no braces (tag syntax) or angle brackets (markup)."""
+    name = unicodedata.normalize("NFC", value).strip() if isinstance(value, str) else ""
+    if not name or len(name) > MAX_NAME or not name.isprintable() or re.search(r"[{}<>]", name):
+        raise OpError(f"A preferred name is 1 to {MAX_NAME} characters on one line, without {{ }} or < >.")
+    return " ".join(name.split())
+
+
+def _shown(label: str) -> str:
+    """An existing People label as the card shows it: it may be a Telegram display name saved before names were
+    checked, so control and direction-formatting characters, which could hide whose name changes, are dropped."""
+    return " ".join("".join(ch for ch in label if ch.isprintable()).split())[:MAX_NAME] or "this person"
+
+
+async def set_preferred_name(app: App, user_id: int, value: object) -> str:
+    """Save the name `user_id` goes by and return it as the People list now shows it (read back from saved state)."""
+    name = clean_preferred_name(value)
+    if await app.store.set_preferred_name(user_id, name) is None:
+        raise OpError("Dom doesn't know that person.", 404)
+    shown = (await app.store.people_names()).get(str(user_id))
+    if shown != name:
+        raise OpError("The name did not save. Try again.", 500)
+    await owner.record_event(app, f"Set the preferred name of person {user_id} to {name}")
+    return shown
+
+
+# ---- the owner DM's confirm card -------------------------------------------------------------------------------
+
+
+@dataclass
+class _Card:
+    user_id: int
+    name: str
+    expires: datetime
+    message_id: int | None = None  # the card's own message, once sent
+
+
+def _digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+class NameCards:
+    """The confirm cards waiting for the owner's tap, by their token's digest. Kept in memory: a restart forgets them,
+    and a tap on a forgotten card is refused, so nothing runs that the owner did not just confirm."""
+
+    def __init__(self, app: App):
+        self.app = app
+        self._cards: dict[str, _Card] = {}
+
+    def _lifetime(self) -> timedelta:
+        minutes = self.app.config.menu_card_minutes
+        return timedelta(minutes=minutes) if minutes else timedelta(hours=CARD_HOURS)
+
+    async def offer(self, user_id: int, name: str, question: str) -> bool:
+        """Send the owner a card asking `question`, whose button alone sets `user_id`'s preferred name to `name`.
+        Returns False when an identical card is already waiting."""
+        now = self.app.dispatch.now()
+        for digest, card in list(self._cards.items()):
+            if card.expires <= now:
+                del self._cards[digest]
+            elif (card.user_id, card.name) == (user_id, name):
+                return False
+        token = secrets.token_urlsafe(16)
+        card = _Card(user_id, name, now + self._lifetime())
+        markup = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Set name", callback_data=f"{CALLBACK}:yes:{token}"),
+            InlineKeyboardButton(text="Cancel", callback_data=f"{CALLBACK}:no:{token}"),
+        ]])
+        self._cards[_digest(token)] = card
+        try:
+            sent = await send_text(self.app.bot, self.app.owner_id, question, sleep=self.app.sleep, literal=True, reply_markup=markup)
+        except BaseException:
+            self._cards.pop(_digest(token), None)
+            raise
+        card.message_id = getattr(sent, "message_id", None)
+        await cards.track(self.app, self.app.owner_id, sent)  # it deletes itself when its time is up, like a menu card
+        return True
+
+    async def tap(
+        self, token: str, yes: bool, *, user_id: int, chat_id: int, chat_type: str, message_id: int | None,
+    ) -> tuple[str, str | None]:
+        """The owner's tap on a card: (what to toast, the label the card settles to, or None to leave it). Only the
+        owner, in his DM, on the card's own message, with its unused and unexpired token, sets the name it names."""
+        owner_id = self.app.owner_id
+        if owner_id is None or user_id != owner_id or chat_id != owner_id or chat_type != "private":
+            return "not allowed", None
+        digest = _digest(token)
+        card = self._cards.get(digest)
+        if card is None or card.message_id is None or card.message_id != message_id:
+            return "This card is out of date. Ask Dom again.", "Out of date"
+        del self._cards[digest]  # single use: gone before anything runs
+        if card.expires <= self.app.dispatch.now():
+            return "This card expired. Ask Dom again.", "Expired"
+        if not yes:
+            return "Cancelled", "Cancelled"
+        try:
+            shown = await set_preferred_name(self.app, card.user_id, card.name)
+        except OpError as exc:
+            await owner.record_event(self.app, f"A confirmed name change was not done: {exc}")
+            return str(exc), "Not done"
+        return f"Now called {shown}.", f"✅ Now called {shown}"
+
+
+# ---- the owner DM's tool: it files a card and changes nothing --------------------------------------------------
+
+
+FILED = (
+    "Sent the owner a card in his DM: {question} Nothing changes until he taps Set name on it, so don't say it is "
+    "done; tell him to tap it."
+)
+WAITING = "That card is already waiting in the owner's DM: {question} Nothing changes until he taps Set name on it."
+
+
+async def _set_preferred_name(args: dict, ctx: TurnCtx) -> str:
+    if ctx.app is None or not ctx.is_owner_dm():
+        return "error: only in the owner's DM."
+    user_id = args.get("user_id", ctx.owner_id)
+    try:
+        if not isinstance(user_id, int) or isinstance(user_id, bool):
+            raise OpError("user_id must be a Telegram user ID.")
+        name = clean_preferred_name(args.get("name"))
+        current = (await ctx.app.store.people_names()).get(str(user_id))
+        if current is None:
+            raise OpError("Dom doesn't know that person.")
+    except OpError as exc:
+        return f"error: {exc}"
+    who = "your" if user_id == ctx.owner_id else f"{_shown(current)}'s"
+    question = f"Set {who} preferred name → “{name}”?\n(person {user_id})"
+    try:
+        sent = await ctx.app.name_cards.offer(user_id, name, question)
+    except Exception:
+        log.exception("could not send a confirm card")
+        return "error: couldn't send the owner the card to confirm it. Nothing changed."
+    return json.dumps({"card": (FILED if sent else WAITING).format(question=question)})
+
+
+SET_PREFERRED_NAME_TOOL = Tool(
+    name="set_preferred_name",
+    description=(
+        "Owner's DM only. Asks the owner, with a confirm card in his DM, to set the name the People list and the chips "
+        "on notes show for someone (him, or a person's `user_id`). Nothing changes until he taps the card."
+    ),
+    schema={
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "maxLength": MAX_NAME, "description": "The name, as the owner typed it."},
+            "user_id": {"type": "integer", "description": "The person's Telegram user ID; leave out for the owner."},
+        },
+        "required": ["name"],
+    },
+    handler=_set_preferred_name,
+    scopes={"owner_dm"},
+)

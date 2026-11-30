@@ -1024,6 +1024,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     from dom import booking, files_tools, google_files, google_tools
     from dom.devices import FIND_DEVICES_TOOL
     from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
+    from dom.preferred_name import SET_PREFERRED_NAME_TOOL
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL, offered
 
     shared: list[Tool] = [tool for tool in _shared_core_tools(app.search_client) if scope in tool.scopes]
@@ -1045,6 +1046,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         FIND_DEVICES_TOOL,
         TASK_MODE_TOOL,
         REQUEST_SECRET_TOOL,
+        SET_PREFERRED_NAME_TOOL,
         *await booking.offered(app, scope),  # always offered in the owner's DM, so it sits with the stable tools
         *files_tools.offered(app, scope),
     ]

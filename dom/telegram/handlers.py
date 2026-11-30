@@ -41,6 +41,8 @@ from dom.jev import JevClient, decisions_client
 from dom.knowledge import KnowledgeIndex
 from dom.chat_titles import ChatTitles
 from dom.place_photos import PlacePhotos
+from dom import preferred_name
+from dom.preferred_name import NameCards
 from dom.world import World
 from dom.llm import ChatClient, FallbackClient, routed_client
 from dom.media import MediaDescriber
@@ -130,6 +132,7 @@ class App:
     desktop_permissions: DesktopPermissions = field(init=False)
     google: GoogleIntegration = field(init=False)
     booking: Booking = field(init=False)  # offers friends times inside the owner's windows (v0.8.6 W2)
+    name_cards: NameCards = field(init=False)  # the owner's confirm cards for a preferred name
     plugin_command_times: dict[int, float] = field(default_factory=dict)  # per-chat cooldown outside the owner DM
     menu_dirty: bool = False  # True if set_my_commands failed and must be retried on the next background tick
     traces: TraceWriter | None = None  # the debug tracer (dom.tracer), opened by `dom run`
@@ -179,6 +182,7 @@ class App:
         self.desktop_permissions = DesktopPermissions(self)
         self.google = GoogleIntegration(self)
         self.booking = Booking(self)
+        self.name_cards = NameCards(self)
         if self.config.desktop_hosts:
             self.desktop_worker = DesktopFleet(self)
         if self.cloud_studio is not None and self.cloud_studio.running_chat_keys is None:
@@ -1137,6 +1141,19 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         return
     owner_id = app.owner_id
     if owner_id is None or query.from_user.id != owner_id:
+        return
+    if action == preferred_name.CALLBACK:  # a confirm card for a preferred name (dom/preferred_name.py)
+        if query.from_user.is_bot or query.message is None:
+            return
+        decision, _, token = raw_chat_id.partition(":")
+        if decision in ("yes", "no") and token:
+            text, settled = await app.name_cards.tap(
+                token, decision == "yes", user_id=query.from_user.id, chat_id=query.message.chat.id,
+                chat_type=query.message.chat.type, message_id=query.message.message_id,
+            )
+            await _toast(app, query, text)
+            if settled is not None:
+                await _settle_confirm(app, query, settled)
         return
     if action == "pac":
         if (

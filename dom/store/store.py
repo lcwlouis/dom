@@ -3378,6 +3378,23 @@ class Store:
 
         return await self._run(select)
 
+    async def set_preferred_name(self, user_id: int, name: str) -> str | None:
+        """Save the name this person goes by (what the People list and entity chips show) and return it as saved, or
+        None when no one has that Telegram user ID. The profile path and display name stay as they are."""
+        def update() -> str | None:
+            with self._tx() as conn:
+                cur = conn.execute(
+                    "UPDATE people_identities SET preferred_name = ?, updated_at = ? WHERE telegram_user_id = ?",
+                    (name, _now(), user_id),
+                )
+                if not cur.rowcount:
+                    return None
+                return conn.execute(
+                    "SELECT preferred_name FROM people_identities WHERE telegram_user_id = ?", (user_id,),
+                ).fetchone()[0]
+
+        return await self._run(update)
+
     async def person_handle(self, user_id: int) -> str:
         def select() -> str:
             row = self._conn.execute(

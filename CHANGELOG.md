@@ -6,6 +6,10 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-11-30
+
+- **Set a person's preferred name.** On the Memory page a person's note has a **Preferred name** button that changes the name the People list and the chips on notes show, at once. In your DM you can ask Dom (`set_preferred_name`): he sends you a card naming the person and the exact new name ("Set Robin's preferred name → “Rob”?"), and only your tap on it sets it; a forward, a note, a website or anything else can at most produce a card, and a card is refused after a restart or once it expires. The profile's file and the person's display name stay as they were.
+
 ## [0.9.3] - 2026-11-30
 
 - **The import organizer no longer takes two names swapped in one clause for the fact.** The word check compared which words a line holds, not their order, so "Flight from Lisbon to Porto" counted as carrying "Flight from Porto to Lisbon" (and "Alex lends Sam the car" as "Sam lends Alex the car"), and the organizer could clear an approved imported fact against a line that says the opposite (since v0.9.1). A line that names two of the fact's capitalised words in one clause in the other order now goes to Jev, and waits for you when Jev can't say. Lower-case roles ("mom owes dad") and places swapped across two clauses are not caught yet.
