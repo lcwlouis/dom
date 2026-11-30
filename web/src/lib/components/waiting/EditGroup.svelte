@@ -1,6 +1,7 @@
 <script lang="ts">
   import CheckCheck from "@lucide/svelte/icons/check-check";
   import CircleX from "@lucide/svelte/icons/circle-x";
+  import FileText from "@lucide/svelte/icons/file-text";
   import Files from "@lucide/svelte/icons/files";
   import ScrollRegion from "$lib/components/kit/ScrollRegion.svelte";
   import DiffLines from "$lib/components/memory/DiffLines.svelte";
@@ -14,7 +15,7 @@
   // Several edits and facts to one note, read as one: the note's path once, then each change, oldest first, with
   // its own Approve and Reject at the right of its title, and Approve all for the group in the bar at the bottom.
   // Approve all asks first, as the page-wide one does, then applies them in this order, each merged into the note as
-  // it is by then.
+  // it is by then. Open note shows the note as it is now (`onopen`).
   type Item = { id: string; kind: string; label: string; title: string; diff?: string[]; text?: string };
   let {
     file,
@@ -24,6 +25,7 @@
     linked = null,
     ondecide,
     onapproveall,
+    onopen,
   }: {
     file: string;
     items: Item[];
@@ -32,6 +34,7 @@
     linked?: string | null;
     ondecide: (id: string, approve: boolean) => void;
     onapproveall: (ids: string[]) => void;
+    onopen?: () => void;
   } = $props();
   const uid = $props.id();
   let confirming = $state(false);
@@ -82,6 +85,9 @@
     <Button disabled={busy} onclick={() => (confirming = true)}>
       <CheckCheck data-icon="inline-start" aria-hidden="true" /> Approve all {items.length} in this note<span class="sr-only"> ({file})</span>
     </Button>
+    {#if onopen}
+      <Button variant="outline" onclick={onopen}><FileText data-icon="inline-start" aria-hidden="true" /> Open note<span class="sr-only"> {file}</span></Button>
+    {/if}
     <p class="text-meta text-muted-foreground">Oldest first, each merged into the note as it is by then.</p>
   </Card.Footer>
 </Card.Root>

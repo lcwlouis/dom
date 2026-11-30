@@ -171,8 +171,13 @@ async function cannedSoulReply(page: Page) {
       json: {
         reply: "I'd keep the quiet evenings, but I do light up over a **board game**. Want me to say so?",
         proposal: { id: edit.id, diff: edit.diff },
+        // The whole of Waiting for you, as the server answers it (POST /api/memory/soul).
         imports: memory.imports,
         edits: memory.edits,
+        organizing: memory.organizing,
+        organizing_full: memory.organizing_full,
+        organizing_stuck: memory.organizing_stuck,
+        organizing_disputed: memory.organizing_disputed,
       },
     });
   });
@@ -3005,7 +3010,7 @@ test.describe("interactions under the CSP", () => {
     await page.route("**/api/memory/import", async (route) => {
       filed = route.request().postDataJSON();
       const result = { facts: [{ text: "Has a dog called Pepper" }], duplicates: 1, rejected: 1, too_long: 0, ignored: 1, over_limit: 0 };
-      const card = { id: 9001, service: "Claude", facts: [{ id: 9001, text: "Has a dog called Pepper" }] };
+      const card = { id: 9001, batch: "b9001", service: "Claude", facts: [{ id: 9001, text: "Has a dog called Pepper" }] };
       await route.fulfill({
         json: { message: "Imported 1 fact from claude.", count: 1, result, imports: [...index.imports, card], edits: index.edits, organizing: 0, organizing_full: [], organizing_stuck: 0, organizing_disputed: [] },
       });
@@ -3044,8 +3049,8 @@ test.describe("interactions under the CSP", () => {
     await expect(sheet.getByRole("status")).toContainText("1 fact waits for your review");
     await sheet.getByRole("button", { name: "Review them" }).click();
     await expect(sheet).toBeHidden();
-    await expect(page.locator("#memory-import-9001")).toBeFocused();
-    await expect(page.locator("#memory-import-9001")).toContainText("Has a dog called Pepper");
+    await expect(page.locator("#memory-import-b9001")).toBeFocused();
+    await expect(page.locator("#memory-import-b9001")).toContainText("Has a dog called Pepper");
     expect(problems).toEqual([]);
   });
 
@@ -3711,6 +3716,81 @@ for (const scheme of ["dark", "light"] as const) {
   });
 }
 
+// A long queue never hides the notes: the summary counts what needs the owner and jumps to it, Waiting for you folds
+// (remembered), Go to notes and each edit card's Open note bring up the editor, and Keep selected leaves the facts the
+// owner unticked unticked, with what it queued beside it.
+for (const scheme of ["dark", "light"] as const) {
+  for (const [device, viewport] of Object.entries(viewports)) {
+    test.describe(`memory navigation ${device} ${scheme}`, () => {
+      test.use({ viewport, colorScheme: scheme });
+
+      test(`memory: the review count jumps to its cards and the notes stay in reach (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        await page.clock.setFixedTime(PREVIEW_NOW);
+        const index = await (await page.request.get("/api/memory")).json();
+        const card = index.imports[0];
+        const [first, second, third] = card.facts;
+        await page.route("**/api/memory/import-review", async (route) => {
+          expect(route.request().postDataJSON()).toEqual({ id: card.id, decision: "selected", selected: [first.id, second.id] });
+          // The card's id moves on to the fact still waiting; its batch stays.
+          const left = { ...card, id: third.id, facts: [third] };
+          await route.fulfill({
+            json: {
+              message: "Queued 2 facts for Dom to organize at his next downtime. 1 still waits for you.", settled: false,
+              imports: [left], edits: index.edits, organizing: 2, organizing_full: [], organizing_stuck: 0, organizing_disputed: [],
+            },
+          });
+        });
+        await page.goto("/app/memory");
+        const edits = index.edits.length;
+        const facts = card.facts.length;
+        const fold = page.getByRole("button", { name: "Waiting for you", exact: true });
+        const summary = fold.locator("xpath=ancestor::h2/..");
+        await expect(summary).toContainText(`${edits + facts} to review · ${edits} edits · ${facts} imported facts`);
+        await expect(page.getByRole("region", { name: "Memory health" })).toContainText("no memory-health fixes pending");
+
+        // The count jumps to its cards.
+        await summary.getByRole("button", { name: `${facts} imported facts` }).click();
+        const importCard = page.locator(`#memory-import-${card.batch}`);
+        await expect(importCard).toBeFocused();
+
+        // Keep two of three: the third stays unticked, and what was queued shows beside Keep.
+        await importCard.getByRole("checkbox", { name: third.text }).uncheck();
+        await importCard.getByRole("button", { name: "Keep 2 selected" }).click();
+        await expect(importCard.getByRole("status")).toHaveText("Queued 2 facts for Dom to organize at his next downtime. 1 still waits for you.");
+        await expect(importCard.getByRole("checkbox")).toHaveCount(1);
+        await expect(importCard.getByRole("checkbox", { name: third.text })).not.toBeChecked();
+        await expect(importCard.getByRole("button", { name: "Keep 0 selected" })).toBeDisabled();
+
+        // Open note on an edit card opens its note in the editor, in view.
+        await page.getByRole("button", { name: "Open note memory/MEMORY.md" }).click();
+        await expect(page.locator("#memory-notes")).toBeFocused();
+        await expect(page.locator("#memory-notes").getByText("memory/MEMORY.md", { exact: true })).toBeVisible();
+        await expect(page.getByRole("tab", { name: "Preview" })).toBeInViewport();
+
+        // Folded, the queue is one line and the tabs follow it; the fold is remembered.
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await fold.click();
+        await expect(fold).toHaveAttribute("aria-expanded", "false");
+        await expect(page.locator("#waiting-body")).toBeHidden();
+        await page.reload();
+        await expect(page.getByRole("button", { name: "Waiting for you", exact: true })).toHaveAttribute("aria-expanded", "false");
+        await expect(page.getByRole("link", { name: "Notes" }).first()).toBeInViewport();
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.evaluate(() => document.fonts.ready);
+        await expect(page.getByRole("button", { name: "Go to notes" })).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+        await expect(page).toHaveScreenshot(`memory-waiting-folded-${device}-${scheme}.png`);
+        // A count jump opens the fold again.
+        await page.getByRole("button", { name: `${edits} edits` }).click();
+        await expect(page.locator("#waiting-body")).toBeVisible();
+        await expect(page.locator("#memory-edit-0")).toBeFocused();
+        expect(problems).toEqual([]);
+      });
+    });
+  }
+}
+
 // Approved facts that wait: the line names the full notes (each opens its note) and Try again frees what is held.
 for (const scheme of ["dark", "light"] as const) {
   for (const [device, viewport] of Object.entries(viewports)) {
@@ -3739,18 +3819,23 @@ for (const scheme of ["dark", "light"] as const) {
           });
         });
         await page.goto("/app/memory");
-        const status = page.getByRole("status").filter({ hasText: "wait to be organized" });
-        await expect(status).toContainText("7 approved facts wait to be organized into your notes.");
-        await expect(status).toContainText("5 wait for room: private/NOTES.md and private/USER.md are full.");
-        await expect(status).toContainText("1 couldn't be placed after 3 tries.");
-        const box = status.locator("..");
+        // One row per reason, each with its glyph: stopped retries (an action), capacity (room brings them back) and
+        // routine work (nothing to do), never one sentence that reads as all the same.
+        const box = page.getByRole("group", { name: "Imported facts not yet in your notes" });
+        await expect(box).toContainText("Stopped after 3 tries · 1 fact couldn't be placed. It stays queued until you try again.");
+        await expect(box).toContainText("Waiting for room · 5 facts: private/NOTES.md and private/USER.md are full.");
+        await expect(box).toContainText("Organizing · 1 approved fact waits for Dom's next downtime. Nothing to do");
+        await expect(box.locator("[data-status]")).toHaveCount(3);
+        // Only the stopped ones count as something to act on in the summary.
+        await expect(page.getByRole("button", { name: "1 stopped after 3 tries" })).toBeVisible();
         expect(await box.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
         await page.evaluate(() => document.fonts.ready);
         await expect(box).toHaveScreenshot(`memory-organizing-${device}-${scheme}.png`);
         await box.getByRole("button", { name: "Try again" }).click();
         await expect(page.getByText("Dom will try them again at his next downtime.")).toBeVisible();
         expect(retried).toBe(1);
-        await expect(status).not.toContainText("wait for room");
+        await expect(box).not.toContainText("Waiting for room");
+        await expect(box).toContainText("Organizing · 7 approved facts wait for Dom's next downtime.");
         await expect(box.getByRole("button", { name: "Try again" })).toHaveCount(0);
         expect(problems).toEqual([]);
       });
@@ -3803,13 +3888,15 @@ for (const scheme of ["dark", "light"] as const) {
         await page.goto("/app/memory");
         const list = page.getByRole("list", { name: /already in your notes/ });
         const addSelected = page.getByRole("button", { name: /Add selected/ });
-        await expect(page.getByText("Dom thinks 4 are already in your notes.")).toBeVisible();
+        await expect(page.getByText("Dom thinks 4 facts are already in your notes.")).toBeVisible();
         await expect(addSelected).toBeDisabled();
         await expect(list.getByRole("listitem")).toHaveCount(4);
         await expect(list.getByRole("listitem").nth(0)).toContainText("Dom pointed at “Has a dog” in private/NOTES.md");
         await expect(list.getByRole("listitem").nth(2)).toContainText("Dom didn't name the line.");
         await expect(list.getByRole("listitem").nth(3)).toContainText("Dom pointed at “Goes to the pool”, which isn't in your notes.");
-        const box = page.getByRole("status").filter({ hasText: "wait to be organized" }).locator("..");
+        const box = page.getByRole("group", { name: "Imported facts not yet in your notes" });
+        await expect(box).toContainText("Needs your decision · Dom thinks 4 facts are already in your notes.");
+        await expect(box).not.toContainText("Organizing");  // every one waits for the owner: no routine row
         expect(await box.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
         await page.evaluate(() => document.fonts.ready);
         await expect(box).toHaveScreenshot(`memory-disputed-${device}-${scheme}.png`);
@@ -3820,11 +3907,11 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(list.getByRole("listitem")).toHaveCount(3);
         await list.getByRole("button", { name: "Add it: Plays the cello" }).click();
         await expect(page.getByText("Dom will add it at his next downtime.")).toBeVisible();
-        await expect(page.getByText("Dom thinks 2 are already in your notes.")).toBeVisible();
+        await expect(page.getByText("Dom thinks 2 facts are already in your notes.")).toBeVisible();
         expect(asked).toEqual([{ id: "a1", decision: "there" }, { id: "c3", decision: "add" }]);
         const batch = page.waitForRequest("**/api/memory/organize-disputed-batch");
         await page.route("**/api/memory/organize-disputed-batch", (route) =>
-          route.fulfill({ json: { ...answer([], "Queued 2 facts for Dom to add at his next downtime."), organizing: 3 } }),
+          route.fulfill({ json: { ...answer([], "Queued 2 facts for Dom to add at his next downtime."), organizing: 2 } }),
         );
         await list.getByRole("checkbox", { name: /Takes the 07:40 ferry/ }).check();
         await expect(addSelected).toHaveText("Add selected (1)");
@@ -3836,7 +3923,11 @@ for (const scheme of ["dark", "light"] as const) {
         await addSelected.click();
         expect((await batch).postDataJSON()).toEqual({ ids: ["b2", "d4"] });
         await expect(list).toHaveCount(0);
-        await expect(box.locator("..").getByText("Queued 2 facts for Dom to add at his next downtime.")).toBeVisible();
+        // The action went with the list: what it did stays above the queue until dismissed.
+        const done = page.locator("#waiting-body").getByRole("status").filter({ hasText: "Queued 2 facts for Dom to add at his next downtime." });
+        await expect(done).toBeVisible();
+        await page.getByRole("button", { name: "Dismiss this note" }).click();
+        await expect(done).toHaveCount(0);
         expect(problems).toEqual([]);
       });
     });

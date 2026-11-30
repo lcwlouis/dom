@@ -208,7 +208,10 @@ note with the line that holds them, but neither is taken on its word alone: a **
    line that **contradicts** it (`fact_match.contradicts`), putting another value where the fact has one: another
    date, month, year, time or number of the same kind ("5 December" for "12 December"), or another name or person in
    place of the fact's ("with Anna" for "with Marie", "Munich" for "Berlin"). A line that only leaves a detail out, or
-   only adds a person ("Mother is allergic to penicillin"), is not a contradiction here: it goes to Jev;
+   only adds a person ("Mother is allergic to penicillin"), is not a contradiction here: it goes to Jev. A date range
+  reads as both of its ends in full however it is written, so "June 5 to 12", "5–12 June" and "June 5 to June 12" are
+  one range (and "Mar–May 2027" is March 2027 to May 2027, "2014–17" is 2014 to 2017), never a contradiction of
+  itself;
 2. every line in between, a rewording the content check can't read, goes to **Jev** (`dom/fact_judge.py`, the
    decisions model triage uses): does this note line state this fact? The line must state every detail of the fact
    (who, what, when, where, how often); a terse note or a label states it as well as a sentence ("Goal: run a
@@ -219,6 +222,16 @@ note with the line that holds them, but neither is taken on its word alone: a **
    fact's most promising line first), and only a yes with a confidence of 0.8 or more counts. A batch asks at most
    twice: once for its plan, and once more only for the new lines of a condensed `USER.md` rewrite (a rewrite that
    isn't condensed was in the plan's decision, and never spends the second).
+
+A line in a place, project or goal note is read with its note's name, its subject, which a terse line leaves out:
+"Launch: March 2027" in `memory/projects/harbor-app.md` carries "The Harbor app launches in March 2027", and Jev is
+asked about it as "Launch: March 2027 (in the owner's project note: harbor app)". The name adds its words, never a
+person, so another month in the same project is still another month.
+
+When the line the organizer names as holding a fact is not word for word a line of your notes, the closest line that
+holds the quote or that the quote holds (quoted short, or with a word more) is the one judged, as a named line would
+be: such a strong near match gets the second judge's check before it can wait for you. A quote no line comes close to
+stays "isn't in your notes", and a contradiction or an unsure answer still waits for you.
 
 An unsure or refused answer is a no. No answer at all (Jev down, not configured, or silent on a line) is a no for the
 organizer too: the content check's verdict stands alone, as in v0.9.0, and the fact stays queued, or waits for you. A Jev call the spend rules hold back defers the facts it was about:
@@ -346,10 +359,12 @@ it updated, the reminders it set, how many wait for room and in which full
 notes (up to three by name, then "and N more (see Memory)", and always "Held until you make room there."), how many
 will be tried again shortly, how many failed three times, and the lines left out. The same report goes into Dom's own
 context as an owner event, which quotes at most three left-out lines, each shortened, and counts the rest. It is sent
-again only when something new was filed or what waits changed. The Memory page's "N approved facts wait to be
-organized" line names the full notes (each opens its note) and the facts that failed, with a **Try again** button
-(`POST /api/memory/organize-retry {}`), and lists the facts Dom thinks are already in your notes with their two
-buttons. `GET /api/memory` reports them as `organizing_full` (`[{"file", "count"}]`), `organizing_stuck` and
+again only when something new was filed or what waits changed. The Memory page shows the approved facts not yet in a
+note one row per reason, each with its glyph, so a decision never reads as routine work: **Needs your decision** (the
+facts Dom thinks are already in your notes, with their two buttons, and **Add selected** for several at once,
+`POST /api/memory/organize-disputed-batch {"ids": [...]}`, whose answer says what was queued and what still waits),
+**Stopped after 3 tries** (with **Try again**, `POST /api/memory/organize-retry {}`), **Waiting for room** (the full
+notes, each opens; room brings them back by themselves) and **Organizing** (Dom's next downtime, nothing to do). `GET /api/memory` reports them as `organizing_full` (`[{"file", "count"}]`), `organizing_stuck` and
 `organizing_disputed` (`[{"id", "text", "file", "line"}]`).
 
 Approving an imported fact and queueing it happen in one database transaction, so a crash between the two can't

@@ -1,6 +1,7 @@
 <script lang="ts">
   import CalendarCheck from "@lucide/svelte/icons/calendar-check";
   import CheckCheck from "@lucide/svelte/icons/check-check";
+  import FileText from "@lucide/svelte/icons/file-text";
   import KeyRound from "@lucide/svelte/icons/key-round";
   import Lightbulb from "@lucide/svelte/icons/lightbulb";
   import MessageSquarePlus from "@lucide/svelte/icons/message-square-plus";
@@ -35,6 +36,7 @@
   import { approveAllMessage, approveInBatches, groupByNote, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
   import Confirm from "$lib/components/work/Confirm.svelte";
   import { LINKED, linkedId, reveal } from "$lib/deep-link";
+  import { navigate } from "$lib/router.svelte";
   import { shell } from "$lib/shell.svelte";
   import { toast } from "$lib/toast.svelte";
   import { cn } from "$lib/utils";
@@ -112,6 +114,7 @@
   });
 
   const filter = () => ({ kind, source });
+  const noteLink = (file: string) => `/app/memory?file=${encodeURIComponent(file)}`; // Memory opens it in its editor
   const reload = () => page.load(`?${new URLSearchParams({ kind, source })}`);
 
   const proposals = $derived((page.data?.cards ?? []).filter((card): card is Proposal => card.type === "proposal"));
@@ -244,6 +247,9 @@
           <Button variant="outline" disabled={page.busy} onclick={() => decide(card.id, false)}>Not now</Button>
         {:else}
           {@render decideBar(card.id)}
+          {#if card.kind === "memory_edit" && card.file}
+            <Button variant="outline" href={noteLink(card.file)}><FileText data-icon="inline-start" aria-hidden="true" /> Open note<span class="sr-only"> {card.file}</span></Button>
+          {/if}
         {/if}
       {/snippet}
     </ReviewItem>
@@ -397,17 +403,18 @@
             <ul class="grid gap-4" aria-labelledby="waiting-memory">
               {#each memory as entry (entry.group ? `note:${entry.file}` : entry.item.id)}
                 {#if entry.group}
-                  <li><EditGroup file={entry.file} items={entry.items} busy={page.busy} problems={pending} {linked} ondecide={decide} onapproveall={approveAll} /></li>
+                  <li><EditGroup file={entry.file} items={entry.items} busy={page.busy} problems={pending} {linked} ondecide={decide} onapproveall={approveAll} onopen={() => navigate(noteLink(entry.file))} /></li>
                 {:else}
                   {@render proposal(entry.item)}
                 {/if}
               {/each}
-              {#each imports as card (card.id)}
+              {#each imports as card (card.batch)}
                 <li id={`waiting-import-${card.id}`} tabindex="-1" class={linked !== null && holds(card, linked) ? LINKED : "rounded-xl outline-none"}>
                   <ImportReview
                     {card}
                     busy={page.busy}
-                    ondecide={(decision, selected) => page.write("/api/waiting/import", { id: card.id, decision, selected, ...filter() })}
+                    ondecide={async (decision, selected) =>
+                      (await page.answer("/api/waiting/import", { id: card.id, decision, selected, ...filter() }))?.message}
                   />
                 </li>
               {/each}

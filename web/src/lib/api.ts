@@ -308,7 +308,8 @@ export type StudioEventDays = { events: StudioEventDay[]; ceiling: number; per_w
 
 /** GET /api/memory, GET /api/memory/file and the memory writes (dom/web/api_memory.py). */
 /** A row that is Dom's to hand out is named by an opaque public id (a kind letter and 15 hex characters), never a number: ids are strings, and lists are ordered by their dates. */
-export type MemoryImportCard = { id: string; service: string; facts: { id: string; text: string }[] };
+/** `batch` names the import while any of its facts wait; `id` is its first waiting fact's, so it moves on after Keep selected. */
+export type MemoryImportCard = { id: string; batch: string; service: string; facts: { id: string; text: string }[] };
 /** `file`: the note a memory edit changes (a soul edit has none), so several edits to one note show as one group. */
 export type MemoryEdit = { id: string; kind: "soul_edit" | "memory_edit"; label: string; title: string; file?: string; diff: string[] };
 /**
@@ -557,7 +558,7 @@ export type BriefsData = { briefs: Brief[] };
 /** GET /api/waiting and its writes (dom/web/api_waiting.py). Every write answers { ok, message, ...WaitingData }. */
 export type Trial = { label: string; elapsed_ms: number; failed: boolean; detail: string };
 export type WaitingCard =
-  | { type: "import"; id: string; service: string; facts: { id: string; text: string }[] }
+  | { type: "import"; id: string; batch: string; service: string; facts: { id: string; text: string }[] }
   | ({ type: "proposal"; id: string; kind: string; label: string; title: string } & {
       /** The note a memory edit or fact changes, as a path (private/NOTES.md). */
       file?: string;

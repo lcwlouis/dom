@@ -356,7 +356,10 @@ async def add_disputed_batch(request: Request) -> dict:
     message = f"Queued {added} {'fact' if added == 1 else 'facts'} for Dom to add at his next downtime." if added else ""
     if skipped:
         message = f"{message} {skipped} already handled.".strip()
-    return {"message": message, **await _waiting(app)}
+    waiting = await _waiting(app)
+    if left := len(waiting["organizing_disputed"]):  # what still waits, beside what was queued
+        message += f" {left} still {'waits' if left == 1 else 'wait'} for you."
+    return {"message": message, **waiting}
 
 
 @router.get(PREFIX + "/doctor")

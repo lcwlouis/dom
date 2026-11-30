@@ -397,7 +397,7 @@ async def test_adding_selected_disputed_imports_queues_only_unsettled_selections
         response = await client.post(endpoint, headers=JSON, json=request)
         assert response.status_code == 200
         result = response.json()
-        assert result["message"] == "Queued 2 facts for Dom to add at his next downtime. 1 already handled."
+        assert result["message"] == "Queued 2 facts for Dom to add at his next downtime. 1 already handled. 1 still waits for you."
         assert result["organizing"] == 4
         assert [item["id"] for item in result["organizing_disputed"]] == [unselected]
         staged = await app.memory_import.staged()
@@ -405,7 +405,7 @@ async def test_adding_selected_disputed_imports_queues_only_unsettled_selections
         assert all("attempts" not in item for item in staged[:2])
         assert staged[2:] == items[2:]
         retried = await client.post(endpoint, headers=JSON, json=request)
-        assert retried.json()["message"] == "3 already handled."
+        assert retried.json()["message"] == "3 already handled. 1 still waits for you."
         assert await app.memory_import.staged() == staged
         empty = await client.post(endpoint, headers=JSON, json={"ids": []})
         assert empty.status_code == 422

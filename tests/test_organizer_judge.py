@@ -578,9 +578,12 @@ def test_a_date_range_reads_the_same_however_it_is_written():
         assert not fact_match.contradicts(fact, line)
     # A different range is still another range, and an ISO date or a year and month is no range.
     assert fact_match.contradicts("Visiting Lisbon June 5 to 12", "Lisbon trip: 5–19 June")
-    assert {token for token, _ in fact_match.tokens("Born 2019-05-12").fixed} == {"@y2019", "@m5", "@d05-12"}
-    assert {token for token, _ in fact_match.tokens("Moved in 2019-05").fixed} == {"@y2019", "#5"}
-    assert {token for token, _ in fact_match.tokens("Dinner June 5 - 7pm").fixed} == {"@m6", "@d06-05", "@t19:00"}
+    for written, plain in (
+        ("Born 2019-05-12", "Born 12 May 2019"),  # an ISO date
+        ("Moved in 2019-05", "Moved in 2019 5"),  # a year and a month number, not 2019 to 2005
+        ("Dinner June 5 - 7pm", "Dinner on June 5 at 7pm"),  # a date and a time
+    ):
+        assert fact_match.tokens(written).fixed == fact_match.tokens(plain).fixed, written
 
 
 async def test_an_equivalent_date_range_is_known_without_asking_anyone(make_app):

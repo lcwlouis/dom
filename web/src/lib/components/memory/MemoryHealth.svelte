@@ -31,9 +31,10 @@
   // What the last check left, after "Checked 2 hr. ago": each part after a middle dot.
   const left = $derived(
     [
+      // Named as memory health's own, so it never reads as the whole of Waiting for you.
       health.fixes
-        ? `${plural(health.fixes, "fix", "fixes")} in ${plural(health.fix_notes, "note", "notes")} ${health.fixes === 1 ? "waits" : "wait"} for you`
-        : "nothing waits for you",
+        ? `${plural(health.fixes, "memory-health fix", "memory-health fixes")} in ${plural(health.fix_notes, "note", "notes")} ${health.fixes === 1 ? "waits" : "wait"} for you`
+        : "no memory-health fixes pending",
       health.questions ? `${plural(health.questions, "question", "questions")} for you in your DM` : "",
       cut ? "the rest at his next downtime" : health.status === "no-jev" ? "simple checks only, with no decisions model set up" : "",
     ].filter(Boolean),
