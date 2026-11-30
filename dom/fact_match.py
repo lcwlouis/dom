@@ -200,6 +200,9 @@ class Tokens:
     people: frozenset[str] = frozenset()
     # Each clause's predicates, so a negative predicate in one clause ("…and hates cats") doesn't touch another.
     clauses: frozenset[frozenset[str]] = frozenset()
+    # Each clause's capitalised words in the order they come, so "Porto to Lisbon" isn't carried by "Lisbon
+    # to Porto", while two clauses may swap ("lives in Berlin and works in Munich").
+    order: tuple[tuple[str, ...], ...] = ()
 
     @property
     def words(self) -> frozenset[str]:
@@ -324,6 +327,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
     people: set[str] = set()
     every: list[str] = []
     clause_sets: list[set[str]] = []
+    ordered: list[tuple[str, ...]] = []
     for starts, clause in _clauses(_scan(text)):
         # Each item's word as compared (lower case, no apostrophes), as written, and whether it was possessive.
         words = [(_APOSTROPHES.sub("", value[0].casefold()), *value) if kind == "word" else ("", "", False)
@@ -349,6 +353,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
         changed = bool(markers - {i for i, low in enumerate(lows) if low in _WISHES}) or past
         clause_predicates: set[str] = set()
         clause_sets.append(clause_predicates)
+        ordered.append(())
         negated = any(low in _FREQUENCY for low in lows)  # "rarely" denies its whole clause, before or after the verb
         contrasted = False
         predicate = ""  # the clause's last predicate
@@ -390,6 +395,8 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                     word = _stem(low)
                     initial = starts and i == first_word
                     subject = initial and following in _SUBJECT_VERBS
+                    if raw[:1].isupper():
+                        ordered[-1] += (word,)  # for order only: a sentence's first word may be a name ("Alex lends…")
                     if raw[:1].isupper() and (not initial or possessive or subject):
                         names.add(word)
                         previous = lows[i - 1] if i > 0 else ""
@@ -399,7 +406,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
     if not (content or fixed or predicates):  # a fact of stop words only ("Likes it") is compared by all its words
         return Tokens(frozenset((_stem(word), "") for word in every if word))
     return Tokens(frozenset(content), frozenset(fixed), frozenset(predicates), frozenset(names), frozenset(people),
-                  frozenset(frozenset(c) for c in clause_sets if c))
+                  frozenset(frozenset(c) for c in clause_sets if c), tuple(tuple(dict.fromkeys(c)) for c in ordered if len(c) > 1))
 
 
 def _as_tokens(value: Tokens | str) -> Tokens:
@@ -460,9 +467,20 @@ def coverage(fact: Tokens | str, line: Tokens | str) -> float:
         whole = whole and hit
     share = found / targets
     extra_people = line.people - {word for word, _ in fact.content}
-    if not whole or extra_people or not _predicates_agree(fact, line):
+    if not whole or extra_people or not _predicates_agree(fact, line) or _reordered(fact, line):
         return min(PARTLY, share)
     return share
+
+
+def _reordered(fact: Tokens, line: Tokens) -> bool:
+    """Whether the line names two or more of the fact's names and people in another order: the words match but the
+    roles swap ("Sam lends Alex" and "Alex lends Sam", a flight one way and the other). Only Jev can tell then."""
+    for own in fact.order:
+        for other in line.order:
+            shared = [word for word in own if word in other]
+            if len(shared) >= 2 and shared != [word for word in other if word in shared]:
+                return True
+    return False
 
 
 def _kind(token: str) -> str:
@@ -491,7 +509,8 @@ def join(parts: Iterable[Tokens]) -> Tokens:
     """What several lines hold together (a fact the plan split over a note line and a reminder)."""
     parts = list(parts)
     return Tokens(*(frozenset().union(*(getattr(part, name) for part in parts))
-                    for name in ("content", "fixed", "predicates", "names", "people", "clauses")))
+                    for name in ("content", "fixed", "predicates", "names", "people", "clauses")),
+                  tuple(clause for part in parts for clause in part.order))
 
 
 def carries(fact: Tokens | str, line: Tokens | str) -> bool:
