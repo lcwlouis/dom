@@ -92,17 +92,20 @@ def servable(config: StudioConfig, kind: Kind) -> bool:
     return local(config) or bool(backups(config, kind))
 
 
-def switch_servable(config: StudioConfig, switch: str, has_key: Callable[[str], bool]) -> bool:
-    """Whether anything set up can serve a studio switch: the local studio, or a cloud backup for its kind whose key
-    variable holds a value. `has_key` reads .env, so callers run this off the event loop."""
-    return local(config) or any(
+def switch_servable(
+    config: StudioConfig, switch: str, has_key: Callable[[str], bool], *, studio_up: bool = True,
+) -> bool:
+    """Whether anything set up can serve a studio switch: the local studio (unless `studio_up` says it is not answering),
+    or a cloud backup for its kind whose key variable holds a value. `has_key` reads .env, so callers run this off the
+    event loop."""
+    return (studio_up and local(config)) or any(
         has_key(backup.api_key_env) for kind in SWITCH_KINDS[switch] for backup in backups(config, kind))
 
 
-def unserved(config: StudioConfig, has_key: Callable[[str], bool]) -> list[str]:
+def unserved(config: StudioConfig, has_key: Callable[[str], bool], *, studio_up: bool = True) -> list[str]:
     """The switches that are on although nothing set up can serve them; Dom sends text in their place."""
     return [label for switch, label in SWITCH_LABELS.items()
-            if getattr(config, switch) and not switch_servable(config, switch, has_key)]
+            if getattr(config, switch) and not switch_servable(config, switch, has_key, studio_up=studio_up)]
 
 
 def enabled(config: StudioConfig, scope: str, kind: Kind) -> bool:

@@ -51,13 +51,20 @@ async def tell_owner_if_away(app: App) -> None:
     since, told = client.away_since, await app.store.kv_get(LOST_TOLD)
     if since is not None and told is None and client.away_for >= LOST_AFTER:
         zone = app.dispatch.now().tzinfo
+        down = await asyncio.to_thread(unserved, app.config.studio, _has_key(app.config), studio_up=False)
         await app.store.record_owner_event_once(
-            f"studio-lost:{since:%Y%m%d%H%M}", f"The studio host has not answered since {since.astimezone(zone):%H:%M}: no voice, video or image notes until it does.",
+            f"studio-lost:{since:%Y%m%d%H%M}",
+            f"The studio host has not answered since {since.astimezone(zone):%H:%M}: "
+            + (f"{_and(down)} can't be made until it does." if down else "nothing Dom sends is held up, since cloud backups cover what is on."),
         )
         await app.store.kv_set(LOST_TOLD, since.isoformat())
     elif since is None and told is not None and client.health is not None:
         await app.store.record_owner_event_once(f"studio-back:{datetime.fromisoformat(told):%Y%m%d%H%M}", "The studio host answers again: voice, video and image notes are back.")
         await app.store.kv_delete(LOST_TOLD)
+
+
+def _and(labels: list[str]) -> str:
+    return labels[0] if len(labels) == 1 else f"{', '.join(labels[:-1])} and {labels[-1]}"
 
 
 async def sync_profile(app: App) -> None:

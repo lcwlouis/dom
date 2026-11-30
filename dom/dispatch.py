@@ -2654,6 +2654,11 @@ class Dispatcher:
                         })
                         remaining = {kind: count for kind, count in remaining.items() if kind in keyed}
                 media_offered = set(remaining)
+                if app.studio is not None and not local_ready and usable - media_offered:
+                    # Away, so the kinds only the studio makes are not offered and nothing would ever ask for them,
+                    # which is what reaches the executor's early probe. Look in the background instead, so the
+                    # reply waits for nothing (the client probes at most once every EARLY_PROBE_GAP).
+                    self._spawn(app.studio.probe_early())
                 if sendable := [label for kind, label in MEDIA_LABELS.items() if kind in media_offered]:
                     note += f"\ncan send: {', '.join(dict.fromkeys(sendable))}"
                 # Without a note, Dom sees his past media in the window and may imitate it in text: say it's not now.

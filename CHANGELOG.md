@@ -6,6 +6,11 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Streaming failover holds against keep-alives and malformed events.** On a home-lab stream, SSE comment lines and blank lines no longer renew the 20 s between-events deadline: it runs from the last data event, so a stalled server that only sends keep-alives fails over on time. A stream event whose `choices` field is malformed (a number, say) failed the turn with a raw error instead of failing over; it now counts as a protocol error like any other malformed event.
+- **A studio that is away is looked at even when Dom can't ask for media.** While the studio was away and no cloud backup could serve a kind, Dom was not offered it, so nothing ever reached the early probe and a returning studio waited for the 30-minute backoff. A turn in a chat with such a kind on now starts that probe in the background (at most every 2 minutes; the reply waits for nothing). The note to the owner that the studio is lost now names only what the outage stops, and says nothing Dom sends is held up when cloud backups cover every switch that is on, instead of always saying no voice, video or image notes.
+- **The journal counts what Dom read and reads the routine from `WORLD.md`.** The `<day>` block counted every user message in approved groups; it now counts only messages Dom had read (and chats, and whether you wrote, from those). The journal asked for "the routine in the soul", which is in `WORLD.md`, and never sent it except on the week it offered a world edit: it now gets your `WORLD.md` (the lines no chat owns, as the weekly edit sees them) every night, and is told to draw on it.
+- **Settling an old Waiting or reminder keyboard shows public ids.** Tapping a button on a proposal or reminder keyboard sent before 0.9.2 gave the settled button the old integer in its label ("Approved #12"); it now names the row by its public id.
+
 ## [0.9.2] - 2026-11-29
 
 - **After updating: ask Dom to drop the slang list.** The room line now tells Dom how each chat really texts, so the long slang list and the particle line in your `SOUL.md` only compete with it (owner decision D25). Ask Dom in your DM to replace them with one line, "talk the way the people in the chat talk"; he files it as a soul edit for you to approve under Waiting for you. Do it before the 3-day tone check, which measures the change.

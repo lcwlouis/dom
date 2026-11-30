@@ -2498,8 +2498,8 @@ class Store:
         return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private)
 
     async def reflection_activity(self, start: datetime, end: datetime) -> tuple[int, int, bool]:
-        """Counts for the public journal: how many approved groups had messages in the window, how many messages Dom read
-        there, and whether the owner wrote in one. The same chats and scopes as the public reflection, nothing else."""
+        """Counts for the public journal: how many approved groups had messages Dom read in the window, how many of those
+        messages there were, and whether the owner wrote in one. The same chats and scopes as the public reflection, nothing else."""
         return await self._run(self._reflection_activity, start.isoformat(), end.isoformat())
 
     def _reflection_activity(self, start: str, end: str) -> tuple[int, int, bool]:
@@ -2508,7 +2508,7 @@ class Store:
             "FROM messages m JOIN chats c ON c.chat_id = m.chat_id "
             "WHERE m.is_deleted = 0 AND julianday(m.created_at) > julianday(?) AND julianday(m.created_at) <= julianday(?) "
             "AND CAST(m.chat_id AS INTEGER) < 0 AND c.authorization_status = 'approved' AND m.role = 'user' "
-            f"AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}",
+            f"AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL} AND NOT ({_UNREAD_SQL})",
             (self.owner_id, start, end),
         ).fetchone()
         return chats, read, bool(spoke)

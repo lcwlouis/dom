@@ -158,6 +158,24 @@ async def test_a_stall_mid_stream_fails_over_at_the_chunk_gap(quick):
     assert first.deadline == "between_chunks" and first.first_byte_ms is not None
 
 
+async def test_keep_alive_comments_and_blank_lines_do_not_renew_the_chunk_gap(quick):
+    """A stalled server that keeps sending SSE comments (`: ping`) and blank lines is still stalled: the gap runs from
+    the last event, so it fails over at the deadline instead of waiting for the overall one."""
+    def handler(request):
+        if request.url.host == "home":
+            pings = [": ping\n\n", "\n"] * 20
+            return streaming([*sse(chunk({"content": "hel"}), done=False), *pings], {index: 0.04 for index in range(1, 42)})
+        return httpx.Response(200, json=OK)
+
+    async def ask():
+        return await FallbackClient(client(handler, "home"), client(handler, "cloud")).complete([], [])
+
+    reply, trace = await traced(ask)
+    assert reply["content"] == "hi"
+    first = trace.model_calls[0]
+    assert first.deadline == "between_chunks" and first.status == "ReadTimeout"
+
+
 async def test_a_slow_trickle_stops_at_the_overall_timeout(quick):
     def handler(request):
         pieces = sse(*[chunk({"content": "x"}) for _ in range(40)], chunk(finish="stop"))
@@ -176,7 +194,11 @@ async def test_a_slow_trickle_stops_at_the_overall_timeout(quick):
     sse(chunk({"content": "hi"})),  # ended before a finish reason
     sse({"error": {"message": "out of memory"}}),
     sse(chunk({"tool_calls": [{"id": "c1", "function": {"name": "x"}}]}), chunk(finish="tool_calls")),  # no index
-], ids=["bad-json", "never-finished", "error-event", "tool-call-out-of-shape"])
+    sse({"choices": 5}, chunk(finish="stop")),  # a malformed `choices` field
+    sse({"choices": "oops"}, chunk(finish="stop")),
+    sse({"choices": [{"index": 0, "delta": 7}]}, chunk(finish="stop")),
+], ids=["bad-json", "never-finished", "error-event", "tool-call-out-of-shape", "choices-number", "choices-string",
+        "delta-number"])
 async def test_a_malformed_stream_fails_over_instead_of_crashing(pieces):
     def handler(request):
         if request.url.host == "home":

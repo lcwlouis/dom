@@ -24,7 +24,7 @@ from dom.active_context.service import ActiveContext
 from dom.claim import try_claim
 from dom.config import MODEL_ROLES, Config, load_config
 from dom.deletion import STALE_MESSAGE, hash_matches, stamp_matches, stamp_token
-from dom.public_id import OUT_OF_DATE
+from dom.public_id import GONE, OUT_OF_DATE
 from dom.dispatch import Dispatcher
 from dom.tracer import TraceWriter
 from dom import workspace
@@ -763,15 +763,18 @@ async def _settle_button(app: App, query: CallbackQuery, outcome: str, suffix: s
     reminders = await _row_ids(app, "r", rows, _REMINDER_BUTTON)
     active = {row["id"] for row in await app.dispatch.reminders.active()} if reminders else set()
     numbered = len(proposals) > 1
+    # An old keyboard's buttons carry the row's integer; the label names the row by its public id, as new ones do.
+    proposal_ids = await app.store.public_ids("p", proposals.values())
+    reminder_ids = await app.store.public_ids("r", reminders.values())
     keyboard = []
     for row in rows:
         data = [button.callback_data or "" for button in row]
         if (raw := _row_id(row, _PROPOSAL_BUTTON)) is not None and statuses.get(proposals.get(raw), "pending") != "pending":
-            text = _PROPOSAL_LABELS.get(statuses[proposals[raw]], "Handled") + (f" #{raw}" if numbered else "")
+            text = _PROPOSAL_LABELS.get(statuses[proposals[raw]], "Handled") + (f" #{proposal_ids.get(proposals[raw], GONE)}" if numbered else "")
             keyboard.append([InlineKeyboardButton(text=text, callback_data="noop")])
         elif (raw := _row_id(row, _REMINDER_BUTTON)) is not None and reminders.get(raw) not in active:
             ended = "Cancelled" if query.data == f"rem:cancel:{raw}" else "Ended"  # another may have fired since
-            keyboard.append([InlineKeyboardButton(text=f"{ended} #{raw}", callback_data="noop")])
+            keyboard.append([InlineKeyboardButton(text=f"{ended} #{reminder_ids.get(reminders.get(raw), GONE)}", callback_data="noop")])
         elif any(item.startswith("prop:all:") for item in data) and all(statuses.get(p) != "pending" for p in proposals.values()):
             continue  # nothing left on the page to approve
         else:
