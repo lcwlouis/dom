@@ -26,6 +26,7 @@
   import { setMemoryTags, stripTags } from "$lib/memory-tags";
   import DiffLines from "$lib/components/memory/DiffLines.svelte";
   import ImportSheet from "$lib/components/memory/ImportSheet.svelte";
+  import NameChange from "$lib/components/memory/NameChange.svelte";
   import MemoryHealthLine from "$lib/components/memory/MemoryHealth.svelte";
   import ScrollRegion from "$lib/components/kit/ScrollRegion.svelte";
   import ApproveResults from "$lib/components/waiting/ApproveResults.svelte";
@@ -216,6 +217,16 @@
   }
   const bullet = (text: string) => text.replace(/^[ \t]*[-*][ \t]+/, "");
   const index_chat = (source: string) => (/^-?\d+$/.test(source) ? (index?.chat_names[source] ?? `chat ${source}`) : "");
+
+  // A person's preferred name is the owner's to set (docs/memory-format.md). The profile's ID goes with the request, never a path.
+  const personId = $derived(file ? /^memory\/people\/(\d+)\.md$/.exec(file.file)?.[1] : undefined);
+  async function setPreferredName(name: string) {
+    if (!personId) return;
+    const result = await send<{ message: string }>("/api/memory/preferred-name", { person: Number(personId), name }, { quiet: true });
+    toast.show("ok", result.message);
+    await load(); // the People list's label
+    if (file) await openFile(file.file);
+  }
 
   let importOpen = $state(false); // the Import sheet
 
@@ -703,6 +714,18 @@
               {/if}
             </div>
             <p class="font-mono text-caption text-muted-foreground">{file.file}</p>
+            {#if personId}
+              <div class="mt-2">
+                <NameChange
+                  label="Preferred name"
+                  current={labelOf(file.file)}
+                  maxlength={40}
+                  help="What the People list and the “about” chips call them. Their notes file stays where it is."
+                  disabled={dirty}
+                  apply={setPreferredName}
+                />
+              </div>
+            {/if}
             {#if file.file === SOUL || file.file === "memory/WORLD.md"}
               {@const about = file.file === SOUL ? "SOUL.md" : "WORLD.md"}
               <Card.Action>

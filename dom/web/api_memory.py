@@ -20,7 +20,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom import guard, memory_export, memory_import
+from dom import guard, memory_export, memory_import, preferred_name
 from dom.home import LOCAL, MAX_SOUL_EDIT, WORLD, content_version
 from dom.proposals import APPROVE_ALL_MAX, soul_edit_lines
 from dom.telegram import owner
@@ -58,7 +58,7 @@ GUARDED_GETS = {f"{PREFIX}/export", f"{PREFIX}/index/estimate", f"{PREFIX}/index
 JSON_POSTS = {
     f"{PREFIX}/save", f"{PREFIX}/soul", f"{PREFIX}/import", f"{PREFIX}/import-preview", f"{PREFIX}/import-review", f"{PREFIX}/proposal",
     f"{PREFIX}/index/confirm", f"{PREFIX}/index/cancel", f"{PREFIX}/organize-retry",
-    f"{PREFIX}/organize-disputed", f"{PREFIX}/doctor-run",
+    f"{PREFIX}/organize-disputed", f"{PREFIX}/doctor-run", f"{PREFIX}/preferred-name",
 }
 MAX_SAVE = 1024 * 1024 + 4096  # a 1 MB file with JSON around it
 MAX_IMPORT = memory_import.MAX_DOCUMENT_BYTES * 4 // 3 + 4096  # the document as base64 with JSON around it
@@ -73,6 +73,11 @@ class Save(Strict):
     file: str = Field(max_length=200)
     version: str = Field(max_length=64)
     content: str
+
+
+class PreferredName(Strict):
+    person: int  # the Telegram user ID of the profile (its notes file is memory/people/<id>.md, which stays)
+    name: str = Field(max_length=200)  # checked to preferred_name.MAX_NAME characters once trimmed
 
 
 class SoulTurn(Strict):
@@ -252,6 +257,18 @@ async def save_file(request: Request) -> dict:
     await owner.record_event(app, f"Saved {update.file} in the dashboard")
     return {"message": f"Saved {listed['label']}.", "content": result.content, "version": content_version(result.content),
             "entities": await entity_labels(app, result.content)}
+
+
+@router.post(PREFIX + "/preferred-name")
+async def set_preferred_name(request: Request) -> dict:
+    """The name a person goes by in the People list and on note chips. The route's auth is the owner's request."""
+    app = owner_app(request)
+    update = await _input(request, PreferredName, 2048)
+    try:
+        saved = await preferred_name.set_preferred_name(app, update.person, update.name)
+    except preferred_name.OpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return {"message": f"Now called {saved}.", "name": saved}
 
 
 @router.post(PREFIX + "/soul")

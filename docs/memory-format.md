@@ -90,6 +90,25 @@ preview parser matches is `{entities REF(|REF)*}`, where `REF` is `person:<digit
 `<key>` made of lowercase letters, digits and dashes (1 to 64 characters, starting with a letter or digit). A group may
 stand anywhere in the line, with the space before it hidden along with it.
 
+### Preferred names
+
+A person's **preferred name** (`people_identities.preferred_name`) is what the People list and the "about" chips show.
+It is the owner's alone to set and needs no approval card, because it changes a label and never a remembered fact: the
+numeric profile path `memory/people/<id>.md`, the display name and the note's lines, tags and audience stay as they were.
+It is one line of at most 40 characters, kept in one Unicode spelling (NFC), without `{ }` or `< >`.
+
+The Memory page sets it at once on the open person note (`POST /api/memory/preferred-name`, behind the dashboard's auth,
+same-origin and JSON checks).
+
+In the owner's DM Dom has the same change as a tool (`set_preferred_name`), and a tool call changes nothing: it sends the
+owner a confirm card in his DM naming the person and the exact new name ("Set Robin's preferred name → “Rob”? (person
+7)"). Only the owner's tap on that card sets it, checked in code (`dom/preferred_name.py` `NameCards.tap`): his user ID,
+his DM, the card's own message, and a single-use token that is bound to that person and name, kept only in memory (a
+restart forgets it) and expiring with the card (`menu_card_minutes`, or 48 hours when cards stay until closed). Whatever
+led Dom to the call, the owner's words, a forward, a quote, an import, a note, a website, a search, a tool result or a
+background job, can at most produce a card. Dom's own proposals to rewrite a remembered fact still go through the
+approval cards (`propose_memory_edit`).
+
 ## Everyday local knowledge: `memory/LOCAL.md`
 
 A short public file of the everyday facts and usage rules of where the owner lives: how people there text, the words
