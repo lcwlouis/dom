@@ -1093,3 +1093,18 @@ async def test_memory_changes_names_imported_facts_by_what_they_wait_for_and_is_
         "to_review": 1, "queued_for_downtime": 1, "waiting_for_room": 0, "stopped_after_retries": 1,
         "awaiting_owner_answer": 1, "review": "the Memory page of the dashboard",
     }
+
+
+async def test_a_dashboard_approval_names_the_note_only_when_the_note_shows_the_change(make_app):
+    from dom.web.shared import approved_note
+
+    app = make_app()
+    _enable_self_edit(app)
+    put(app.home, "private/NOTES.md", "- Waters the ferns on Mondays")
+    key = await app.store.resolve("p", await _propose(app, "private/NOTES.md", op="add", text="Reads before bed"))
+    assert await app.proposals.decide(key, True) == "Approved"
+    assert await approved_note(app, key, "Approved") == "Approved. Saved to private/NOTES.md."
+    put(app.home, "private/NOTES.md", "- Waters the ferns on Mondays")  # changed again before the page asked
+    assert await approved_note(app, key, "Approved") == (
+        "Approved, but private/NOTES.md changed since: not in the note now: '- Reads before bed'.")
+    assert await approved_note(app, key, "Rejected") == "Rejected"

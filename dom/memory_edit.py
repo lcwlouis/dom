@@ -9,6 +9,7 @@ the file changed in the very lines the proposal touches.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections import Counter
@@ -462,13 +463,13 @@ async def change_status(app, row: dict) -> dict:
     item = {"id": public_id, "file": body.get("file", ""), "reason": body.get("reason", ""), "status": row["status"]}
     home = app.home.scoped(allow_private=True)
     if row["status"] == "approved":
-        problem = note_shows(home, body)
+        problem = await asyncio.to_thread(note_shows, home, body)  # reads the note: off the event loop
         item["status"] = "changed_since" if problem else "applied"
         if problem:
             item["detail"] = problem
     elif row["status"] == "pending":
-        try:
-            _approved_write(app.config, home, body)
+        try:  # the approval's own checks, dry: they read the note and the private notes
+            await asyncio.to_thread(_approved_write, app.config, home, body)
         except (OSError, ValueError) as error:
             item["status"], item["detail"] = "blocked", str(error) or "it can't be applied as it stands"
         item["review"] = _review(app, public_id)

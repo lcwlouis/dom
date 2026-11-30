@@ -8,7 +8,7 @@ A text becomes tokens of five kinds, each with the flags of the clause it stands
   has, owns, uses, studies, allergic), so "Lives in London" and "Works in London" are different facts;
 - **fixed tokens**: dates (day and month together, as `@d12-05`), months (`@m12`), years, times (`@t19:00`, from
   "7pm" or "19:00") and numbers, each matched whole: "may" is May only next to a day or a year. A range is both of its
-  ends in full, however it is written ("5–12 June", "June 5 to 12", "Mar–May 2025", "2014–17");
+  ends in full, however it is written ("5-12 June", "June 5 to 12", "Mar-May 2025", "2014-17");
 - **people**: person words (mother, dad, sister, friend…) and the names used as a person (possessive, the subject of
   a line, after a person word or "with"); **names** are the capitalised words, which never match by prefix;
 - **flags**: a negation (not, never, doesn't…) marks the rest of its clause, and a frequency word (rarely, hardly…)
@@ -42,6 +42,8 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
+from dom.style import DASHES
+
 # A line carries a fact when it holds at least 70% of the fact's content words and fixed tokens (and nothing in it
 # contradicts the fact, see above). Losing a fact is worse than trying it again: a false "carries" can drop an approved
 # fact, while a false "doesn't" only leaves it queued (retried, held for the owner, or shown on the Memory page). So a
@@ -70,17 +72,17 @@ _MONTHS = {
 # "dec") are a month only next to a day or a year, where the date patterns below read them.
 _MONTH_WORDS = {name: number for name, number in _MONTHS.items() if len(name) > 4 or name == "june" or name == "july"}
 _MONTH = "(?:" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + ")"
-# A range reads as both of its ends in full, so "5–12 June", "June 5 to 12" and "June 5 to June 12" are one range: the
-# end written short takes its month and year from the other ("Mar–May 2025" is March 2025 to May 2025, "2014–17" is
+# A range reads as both of its ends in full, so "5-12 June", "June 5 to 12" and "June 5 to June 12" are one range: the
+# end written short takes its month and year from the other ("Mar-May 2025" is March 2025 to May 2025, "2014-17" is
 # 2014 to 2017). "until" and "till" are no range mark here: they mark a change (_CHANGES).
-_TO = r"(?:\s*[-–—]\s*|\s+(?:to|through|thru)\s+)"
+_TO = rf"(?:\s*[-{DASHES}]\s*|\s+(?:to|through|thru)\s+)"  # a hyphen or a dash, or a word
 _SCAN = re.compile(
     rf"(?P<rdm>\b(?P<rdm1>\d{{1,2}})(?:st|nd|rd|th)?{_TO}(?P<rdm2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<rdmm>{_MONTH})\b\.?"
     rf"(?:,?\s+(?P<rdmy>\d{{4}})\b)?)"
     rf"|(?P<rmd>\b(?P<rmdm>{_MONTH})\.?\s+(?P<rmd1>\d{{1,2}})(?:st|nd|rd|th)?{_TO}(?P<rmd2>\d{{1,2}})(?:st|nd|rd|th)?\b"
     rf"(?!\s*(?::|[ap]\.?m\b))(?:,?\s+(?P<rmdy>\d{{4}})\b)?)"
     rf"|(?P<rmm>\b(?P<rmm1>{_MONTH})\.?{_TO}(?P<rmm2>{_MONTH})\.?\s+(?P<rmmy>\d{{4}})\b)"
-    r"|(?P<ryy>\b(?P<ryy1>(?:19|20)\d{2})\s*[-–—]\s*(?P<ryy2>\d{2})\b(?![-–—:/]?\d))"
+    rf"|(?P<ryy>\b(?P<ryy1>(?:19|20)\d{{2}})\s*[-{DASHES}]\s*(?P<ryy2>\d{{2}})\b(?![-{DASHES}:/]?\d))"
     rf"|(?P<iso>\b(?P<iy>\d{{4}})-(?P<im>\d{{1,2}})-(?P<id>\d{{1,2}})(?:[T ](?P<ih>\d{{1,2}}):(?P<imin>\d{{2}}))?)"
     rf"|(?P<dm>\b(?P<dmd>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<dmm>{_MONTH})\b\.?(?:,?\s+(?P<dmy>\d{{4}})\b)?)"
     rf"|(?P<md>\b(?P<mdm>{_MONTH})\.?\s+(?P<mdd>\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(?P<mdy>\d{{4}})\b)?)"
@@ -272,7 +274,7 @@ def _scan(text: str) -> list[tuple[str, object]]:
         elif match["ryy"]:
             first, short = match["ryy1"], match["ryy2"]
             last = first[:2] + short
-            # "2014–17" is 2014 to 2017; "2019-05" (a month, or anything else that isn't a later year) stays as written.
+            # "2014-17" is 2014 to 2017; "2019-05" (a month, or anything else that isn't a later year) stays as written.
             items.append(("fixed", [_number(first), _number(last if last > first else short)]))
         elif match["iso"]:
             month = int(match["im"])
