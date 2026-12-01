@@ -552,8 +552,9 @@ def _after_place(verb: str, complement: tuple[str, ...], topic: str) -> tuple[st
     if not complement or verb not in _LOCATIVE_VERBS:
         return None
     prep, *place = complement
-    # A nominal like "Porto drive" can name the destination. It does not encode an origin or entry.
-    if prep not in ("at", "in") and not (prep == "to" and verb in _MOTION_VERBS):
+    # Only "at" and "in" mark a place. After "to", a destination ("Drives to Porto") reads exactly like a person
+    # ("Walks to Mia"), and "Mia walk" makes Mia the walker, so those stay with Jev.
+    if prep not in ("at", "in"):
         return None
     if place and place[0] in ("a", "an", "the"):
         place = place[1:]

@@ -299,7 +299,8 @@ This catches role swaps such as "mom owes dad" vs "dad owes mom", "anna owes ben
 while plain label or modifier rewordings ("Coffee: black" for "Prefers black coffee", "Mia is my sister" for "Sister is called Mia") stay carried.
 A fronted time or place can label an activity ("Sunday call with Mom", "YMCA swim"). The word check also recognizes
 single-word labels when the clause supplies a clear cue, such as "Google: works there" or "Cilantro: hates". It asks
-Jev about ambiguous labels such as "Mia: texts daily", where Mia could be doing the texting. After "the", lower-case
+Jev about ambiguous labels such as "Mia: texts daily", where Mia could be doing the texting, and about a fronted
+destination ("Porto drive" for "Drives to Porto"), which reads exactly like a person ("Mia walk" for "Walks to Mia"). After "the", lower-case
 "us" reads as the country.
 
 A fact leaves the queue only when:
