@@ -192,6 +192,17 @@ def pending_rel(rel: str) -> str:
     return rel.removesuffix(".md") + ".pending.json"
 
 
+UNSETTLED = ".unsettled-"  # in a set-aside change record's name: the note needs the owner's look (`dom.home.Home`)
+SETTLED = ".settled-"  # the same record once the owner saved the note on the dashboard: kept, no longer a flag
+KEPT = "kept from an interrupted change"  # the former-file reason of a line recovery kept rather than lose
+
+
+def unsettled_rel(rel: str, stamp: str) -> str:
+    """`memory/places/home.md` -> `memory/places/home.unsettled-<stamp>.json`: a change record recovery could not be
+    sure of, set aside. While one is there the note waits for the owner's look (`dom.home.Home.needs_look`)."""
+    return rel.removesuffix(".md") + f"{UNSETTLED}{stamp}.json"
+
+
 def former_line(raw: str, today: date, reason: str) -> str:
     return f"{raw.rstrip()} [former {today.isoformat()}: {reason}]"
 

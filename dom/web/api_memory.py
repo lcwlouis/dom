@@ -248,7 +248,8 @@ async def save_file(request: Request) -> dict:
             raise HTTPException(422, str(exc)) from None
     home = app.home.scoped(allow_private=update.file.startswith("private/"))
     try:
-        result = home.save_memory(update.file, content, update.version, today=_today(app))
+        # The owner's own save of a note he has looked at: a note that waited for his look stops waiting.
+        result = home.save_memory(update.file, content, update.version, today=_today(app), reconcile=True)
     except (OSError, ValueError):
         log.exception("could not save a dashboard memory file")
         raise HTTPException(500, "Couldn't save this file. Check that Dom can write to it.") from None

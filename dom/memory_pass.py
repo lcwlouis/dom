@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from dom import notes, turn_log
 from dom.agent import unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
-from dom.home import PrivateAccessError, has_room, limit_for
+from dom.home import PrivateAccessError, limit_for
 from dom.models import Scope
 from dom.notice import send_notice
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -74,8 +74,6 @@ CONSOLIDATE_NOTE = (
     "Those writes were refused: the files below would go over their limit. Reply again in the same JSON format with "
     "replace or remove ops that merge or drop older entries so the new facts fit; add nothing else."
 )
-# A place, project or goal note's limit is soft: its oldest lines move to its archive to make room (dom.home.make_room).
-ROOM = ' room="when full, its oldest lines move to an archive that search still reads"'
 BATCH_SIZE = 100  # messages per pass; older unread ones are skipped, the cursor moves past them
 SUMMARY_WORDS = 12
 _OPS = ("add", "replace", "remove", "pin", "unpin")
@@ -266,7 +264,7 @@ class MemoryPass:
         """The notes as the model may edit them. Lines tagged to another chat are left out in code, so a fact told in
         one group is never in front of a pass that runs for another; tags and core marks stay so the model sees them."""
         return [
-            f'<file name="{name}" limit="{limit_for(rel)}"{ROOM if has_room(rel) else ""}{self._purpose(rel, scope)}>\n'
+            f'<file name="{name}" limit="{limit_for(rel)}"{self._purpose(rel, scope)}>\n'
             f'{notes.limit_to_chat(self._read(home, rel), chat_id, owner_untagged=self._owners(rel, scope))}\n</file>'
             for name, rel in offered.items()
         ]
@@ -383,7 +381,8 @@ class MemoryPass:
                 result = home.unpin_line(rel, old, str(chat_id))
             else:
                 result = home.memory_write(
-                    rel, kind, text, old, source=str(chat_id), entities=entities, today=self._today()
+                    rel, kind, text, old, source=str(chat_id), entities=entities, today=self._today(),
+                    owner_side=scope == "owner_dm",  # only the owner's own pass moves lines to an archive
                 )
         except (PermissionError, ValueError) as exc:
             return str(exc)

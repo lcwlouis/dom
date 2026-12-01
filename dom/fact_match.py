@@ -517,6 +517,12 @@ def carries(fact: Tokens | str, line: Tokens | str) -> bool:
     return coverage(fact, line) >= CARRIES
 
 
+def keeps_every_detail(fact: Tokens | str, line: Tokens | str) -> bool:
+    """Whether the line holds every content word, name, person, number and date of the fact, with the same flags and
+    nothing contradicting it: what a rewording may never lose (the memory doctor's tidy-ups)."""
+    return coverage(fact, line) >= 1.0
+
+
 def shortest(fact: Tokens | str) -> int:
     """A lower bound on the length of any text that carries the fact: its fixed tokens, names and people (all needed)
     and its shortest other content words, as many as CARRIES needs, one space apart. A predicate may be left out. No

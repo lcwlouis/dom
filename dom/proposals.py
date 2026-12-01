@@ -700,7 +700,7 @@ class Proposals:
                 return  # staged for downtime organization by _decide() so bulk imports never hit USER.md's cap
             rel = MEMORY_FILES[body["file"]]
             home = self.app.home.scoped(allow_private=rel.startswith("private/"))
-            result = home.memory_write(rel, "add", body["text"])
+            result = home.memory_write(rel, "add", body["text"], owner_side=True)  # the owner approved it
             if not result.ok:
                 raise Refused(f"{body['file']}: {result.error}")
             return

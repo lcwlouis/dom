@@ -340,22 +340,18 @@ Everything else stays queued, with the reason:
   otherwise into `NOTES.md` in its own words (a full `NOTES.md` holds it as full, like any line).
   **Try again** leaves these alone.
 
-**After an upgrade.** Once per release that changes how facts are judged or routed (v0.9.1 is the first), the first
-downtime looks at the queue again by itself, before the organizer's batches. A fact waiting for your word ("Dom thinks
-it is already in your notes") whose named line is still in your notes is asked of the second judge again: a yes takes
-it off the queue as known; anything else leaves it for you. Every fact waiting for room or stuck after three failures
-loses its wait, so the organizer tries it afresh. Your own answers stay: a fact you said **It's there** about is already
-done, and one you said **Add it** about keeps its mark. The next **Imported memories organized** notice says what was
-looked at ("After the update, Dom looked at the waiting facts again: of the 12 facts he thought were already in your
-notes, he confirmed 9; 30 held or failed facts got a fresh try."). The release is recorded in `kv` as
-`import:rejudged`, and only once every fact waiting for your word got an answer, so this runs once, never in a loop
-(a fact Jev's replies leave out three times is left for you, so no reply is paid for in a loop).
-When the spend rules hold a Jev decision back, or Jev gives no answer (down, or silent on a fact), the answers already
-paid for are applied (a yes leaves the queue) and kept in `kv` as `import:rejudging` (a no is never asked again), the
-fresh tries wait, and the rest is asked at a downtime at least 5 minutes later, the same backoff as a held organize.
-Meanwhile the organizer's batches still run (they wait too when the spend rules are the reason). With no Jev
-configured, the facts waiting for your word stay yours, as in v0.9.0, and the fresh tries go ahead. Jev answers 20 questions per decision, so a queue of 172 disputed facts costs 9 decisions, and the fresh
-tries cost what any organize does (one model call and at most two Jev decisions per batch of 20).
+**After an upgrade.** Once per release that changes how facts are routed, the first downtime looks at the queue again
+by itself, before the organizer's batches. In v0.9.5 (place, project and goal notes make room) every fact waiting for
+room in a full note loses its wait, so the organizer tries it afresh. Nothing else changes: a fact waiting for your
+word ("Dom thinks it is already in your notes") keeps waiting for you and is never judged again (a fact that reverses
+its line, "anna owes ben" for "ben owes anna", can read to the word check like the line itself, and only you can say),
+and a fact stuck after three failures keeps waiting for **Try again**. No paid call is made. The next **Imported
+memories organized** notice says how many got a fresh try ("After the update, Dom looked at the waiting facts again: 30
+facts held for room got a fresh try."). The release is recorded in `kv` as `import:rejudged`, so this runs once, never
+in a loop. (v0.9.1's look also asked Jev again about the facts waiting for your word; that is gone.)
+
+A fact found already in your notes leaves the queue only while the line holding it is still there: the judging reads
+your notes before its Jev decision, so if you remove the line meanwhile, the fact stays queued and is tried again.
 
 A reminder is made once per fact: the queue notes it on the fact as soon as it exists, so a retry (after a full note
 or a crash) never makes a second one, and the reminders themselves refuse a second active reminder with the same text,
@@ -421,7 +417,7 @@ What it looks for:
 | Export dates | When at least five approved facts from one import, and half of them, end with the same `(Sep 2026)`, that is the day the other assistant exported them; a line that uses it as a start date ("since Sep 2026", "from Sep 2026", "started Sep 2026", "taken on Sep 2026"). Any other use stays: "trip to Japan in Sep 2026" may be a real date | The same line without that date |
 | Double bullets | `- - text` | `- text` |
 | Notes almost full | A capped note past 90% of its limit (never a place, project or goal note: those make room) | One notice to you, and the Memory health line; it warns again only after the note drops below 85% |
-| A tight `USER.md` or `NOTES.md` | Either at 95% of its limit: the memory model proposes merging lines that say the same thing and shortening wordy ones, once per version of the note and not while the doctor's fixes to it wait for you. An edit is kept only when it merges at most 4 lines under one heading with one source tag, is shorter, keeps every fact of the lines it replaces by the word check, and touches no core memory | One fix per merge or shortening ("Tidy-up: …"); a line it replaces lands in the former file when you approve |
+| A tight `USER.md` or `NOTES.md` | Either at 95% of its limit: the memory model proposes merging lines that say the same thing and shortening wordy ones, once per version of the note and not while the doctor's fixes to it wait for you. An edit is kept only when it merges at most 4 lines under one heading with one source tag, is shorter, keeps every detail of each line it replaces (every content word, name, number and date), and touches no core memory. The model is asked once per version of the note: its answer is kept, so an edit the day's room leaves unfiled is filed on a later run without asking again, and a spend hold after one note's answer keeps that note's edits | One fix per merge or shortening ("Tidy-up: …"); a line it replaces lands in the former file when you approve |
 
 It stays quiet on what the audit of a real home showed to be fine: an entity link with no note file (entities can
 live in the index alone), a group's line that carries its own `{chat <id>}` tag, untagged lines in place, project and
@@ -465,8 +461,12 @@ again at a downtime at least 30 minutes later.
 Place, project and goal notes are not loaded whole into prompts (Dom reaches them through the knowledge index), so
 their 1,400-character limit is soft: it governs how much a note holds at once, not prompt size. When a write would
 take one past its limit, its oldest lines move to the note's **archive** (its former file, below) in the same change,
-instead of the write being refused. This holds for every writer: the import organizer, Dom's memory pass, an approved
-memory edit and your own save on the Memory page.
+instead of the write being refused.
+
+- **Who makes room.** Only your own writes: the owner-DM memory pass, the import organizer, a memory edit or fact you
+  approved, and your own save on the Memory page. A group's or a friend's memory pass never moves your lines out of a
+  note: its write is refused for size as before, and its new line waits until one of your writes or a tidy-up makes
+  room. There is no setting for this.
 
 - **Which lines move.** Only a line the note already held: never the line being written, a core memory or a heading.
   Oldest first, by the day the memory doctor first saw the line (a line it hasn't seen yet is new, so recent), then by
@@ -481,13 +481,23 @@ memory edit and your own save on the Memory page.
   `{any}` is shared, a `{chat <id>}` line stays in that chat. Lines that were replaced, removed or ran out of date are
   not facts any more and stay out of search.
 - **One change.** The note and its former file change together. The change is written down first
-  (`<note>.pending.json` beside the note), then the former file, then the note, then the record goes; after a crash
-  Dom finishes the change at start-up (or before the note's next write), so a line is in one place, never in none or
-  both. If the note was edited by hand in between, your edit stands and the archive goes back to what it held.
+  (`<note>.pending.json` beside the note: the note before and after, the former file before and after), then the
+  former file, then the note, then the record goes. After a crash Dom finishes the change at start-up (or before the
+  note's next write) only when both files are exactly as the change left them at some step.
+- **When recovery can't be sure.** If either file was edited by hand in between (outside Dom, while he was down), or
+  the record can't be read, Dom keeps every copy: neither file is overwritten or cut, and a line only the change held
+  (one it moved, or one it was adding) that neither file holds any more is added to the former file, a moved line as
+  the change wrote it and an added one marked `kept from an interrupted change`. A duplicate line is acceptable; a lost
+  line never is. The record is kept beside the note as `<note>.unsettled-<time>.json`, and the note waits for your
+  look: no more lines move to its archive (a write that needs room is refused for size) until you save the note on
+  the Memory page. Your save renames the record `<note>.settled-<time>.json`, still kept.
 - **What you see.** The import organizer's "Imported memories organized" notice says how many older lines moved and
   from which notes ("Made room by moving 2 older lines to the note's archive, still searchable: places/home.md (2)").
-  The Memory health data (`GET /api/memory/doctor`, `archives`) lists each note with lines in its archive: how many and
-  the last day one moved.
+  The Memory health data (`GET /api/memory/doctor`) lists each note with lines in its archive (`archives`: how many
+  and the last day one moved) and each note waiting for your look (`needs_look`). The health line's text for both is
+  a follow-up on the Memory page.
+- **Dated lines.** An archived line whose `(until YYYY-MM-DD)` has passed expires like a line in the note: the daily
+  sweep marks it `expired` instead of `archived`, and search stops finding it.
 
 `USER.md` and `NOTES.md` are read in every owner-DM prompt, so they stay tight instead: at 95% of its limit the memory
 doctor proposes a tidy-up for you to approve (see [The memory doctor](#the-memory-doctor)).

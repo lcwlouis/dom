@@ -297,8 +297,8 @@ _TIDY_SYSTEM = (
 def tidy_fixes(lines: Sequence[NoteLine], edits: object) -> list[Fix]:
     """The memory model's tidy-up edits (`lines`: ids from 1 into `lines`; `new`: the line that replaces them) that
     hold: at most MAX_TIDY_LINES lines, no line in two edits, never a core memory, every line under one heading with one
-    source tag (an edit never changes who may read a line), shorter than the lines it replaces, and keeping every one
-    of their facts by the word check. The new line takes the first line's place, bullet and tag, and their entities."""
+    source tag (an edit never changes who may read a line), shorter than the lines it replaces, and keeping every
+    detail of each of them: every content word, name, number and date (`fact_match.keeps_every_detail`). The new line takes the first line's place, bullet and tag, and their entities."""
     fixes: list[Fix] = []
     used: set[int] = set()
     for edit in edits if isinstance(edits, list) else []:
@@ -313,7 +313,7 @@ def tidy_fixes(lines: Sequence[NoteLine], edits: object) -> list[Fix]:
                 or len({line.source for line in old}) != 1 or len(text) >= sum(len(line.body) for line in old)):
             continue
         said = fact_match.tokens(text)
-        if not all(fact_match.carries(line.tokens, said) for line in old):
+        if not all(fact_match.keeps_every_detail(line.tokens, said) for line in old):
             continue
         lead = match.group(0) if (match := _LEAD.match(old[0].raw)) else "- "
         entities = notes.normalize_entities([ref for line in old for ref in line.entities])
@@ -646,7 +646,7 @@ class MemoryDoctor:
 
     async def _state(self) -> dict[str, Any]:
         """{"notes": {path: version checked}, "seen": {line hash: first day seen}, "warned": [path],
-        "tidied": {path: version a tidy-up was asked for},
+        "tidied": {path: {"version": the version a tidy-up was asked for, "edits": the usable edits it answered}},
         "last_run": iso, "status": "done"|"held"|"unanswered"|"partial", "counts": {...}, "last_asked": iso,
         "failed_at": iso and "failure": reason, while the latest run failed}"""
         raw = await self.app.store.kv_get(STATE_KEY)
@@ -787,14 +787,12 @@ class MemoryDoctor:
             same, _ = candidate_pairs(every, changed)
             fixes += self._duplicates(same)
             status = "no-jev"
-        try:
-            fixes += await self._tidy(files, lines_by_file, state)
-        except _Stop as stop:
-            status = stop.status if status in ("done", "no-jev") else status
+        tidy, held = await self._tidy(files, lines_by_file, state)
+        fixes += tidy
+        if held and status in ("done", "no-jev"):
+            status = "held"
 
         filed, unfinished = await self._file(fixes)
-        for rel in unfinished:
-            state["tidied"].pop(rel, None)  # a tidy-up not filed (the day's room) is asked for again
         asked = await self._queue(questions)
         warnings, newly_full = self._warnings(files, state)
         if newly_full:
@@ -831,10 +829,12 @@ class MemoryDoctor:
         self.app.home.dates.replace((await self._state())["seen"])
 
     async def _tidy(self, files: dict[str, tuple[str, float]], lines_by_file: dict[str, list[NoteLine]],
-                    state: dict[str, Any]) -> list[Fix]:
-        """Tidy-up fixes for USER.md and NOTES.md once either reaches TIDY_SHARE of its cap (see the module doc): one
-        memory-model call per note, once per version of it, and none while the doctor's fixes to it wait for the owner
-        (his decision changes the note first). Raises _Stop("held") when the spend rules hold the call back."""
+                    state: dict[str, Any]) -> tuple[list[Fix], bool]:
+        """Tidy-up fixes for USER.md and NOTES.md once either reaches TIDY_SHARE of its cap (see the module doc), and
+        none while the doctor's fixes to a note wait for the owner (his decision changes the note first). One
+        memory-model call per version of a note: its answer is kept with the version (`state["tidied"]`), so a fix
+        the day's room leaves unfiled is filed on a later run from that answer, never paid for again. Returns the
+        fixes, and whether the spend rules held a call back (the fixes of a note already answered still count)."""
         waiting = {json.loads(row["body_json"]).get("file") for row in await self.app.proposals.pending()
                    if row["source"] == SOURCE}
         fixes: list[Fix] = []
@@ -843,26 +843,30 @@ class MemoryDoctor:
                 continue
             text, limit = files[rel][0], limit_for(rel) or 0
             used, version = notes.visible_len(text), content_version(text)
-            if used < TIDY_SHARE * limit or state["tidied"].get(rel) == version:
-                continue
             lines = [line for line in lines_by_file.get(rel, []) if not line.core and notes.is_bullet(line.raw)]
-            if not lines:
+            answered = state["tidied"].get(rel)
+            if isinstance(answered, dict) and answered.get("version") == version:
+                fixes += tidy_fixes(lines, answered.get("edits"))
                 continue
+            if answered == version or used < TIDY_SHARE * limit or not lines:
+                continue  # (a bare version: v0.9.5's first build kept no answer, and this version was asked for)
             listed = "\n".join(f"<line id=\"{n}\" heading={quoteattr(line.heading)}>{escape(line.body)}</line>"
                                for n, line in enumerate(lines, 1))
             system = _TIDY_SYSTEM.format(name=rel, used=used, limit=limit, most=MAX_TIDY_LINES)
             try:
                 reply = await self.app.memory_import.ask(system, f"<note>\n{listed}\n</note>")
             except ModelCallSkipped:
-                raise _Stop("held") from None
+                return fixes, True
             except Exception as error:  # the model unreachable or its answer unreadable: asked again next run
                 log.warning("the memory doctor could not get a tidy-up of %s (%s); asked again next run", rel, error)
                 continue
-            state["tidied"][rel] = version
-            found = tidy_fixes(lines, reply.get("edits"))
+            edits = reply.get("edits")
+            kept = [edit for edit in edits if tidy_fixes(lines, [edit])] if isinstance(edits, list) else []
+            state["tidied"][rel] = {"version": version, "edits": kept}
+            found = tidy_fixes(lines, kept)
             log.info("memory doctor tidy-up of %s (%s of %s characters): %s edits", rel, used, limit, len(found))
             fixes += found
-        return fixes
+        return fixes, False
 
     def _archives(self) -> list[dict[str, Any]]:
         """Each place, project or goal note that moved lines to its archive to make room: how many, and the last day."""
@@ -1302,6 +1306,9 @@ class MemoryDoctor:
             "questions": len(questions),
             "full": state.get("full", []),
             "archives": await asyncio.to_thread(self._archives),
+            # Notes an interrupted change left for the owner's look: no more lines move to their archives until he
+            # saves the note on the dashboard (dom.home.Home.needs_look).
+            "needs_look": await asyncio.to_thread(self.app.home.scoped(allow_private=True).notes_needing_look),
         }
 
 

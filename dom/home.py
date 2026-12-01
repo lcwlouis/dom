@@ -13,8 +13,9 @@ from tempfile import NamedTemporaryFile
 from threading import Lock
 from importlib import resources
 from dataclasses import dataclass
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from fnmatch import fnmatchcase
+from glob import escape as glob_escape
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
@@ -40,6 +41,10 @@ LIMITS: dict[str, int] = {
 # note's archive (its former file) instead of the write being refused (`make_room`). Entity notes are not loaded whole
 # into prompts (Dom reaches them through the knowledge index), so the limit governs how much a note holds at once.
 ROOM_NOTES = ("memory/places/*.md", "memory/projects/*.md", "memory/goals/*.md")
+# Who may make room. Only the owner's own writes move lines to an archive: the owner-DM memory pass, the import
+# organizer, a memory edit or fact the owner approved, and his dashboard save (`owner_side=True`). A group's or a
+# friend's memory pass never moves the owner's lines out of a note: its write is refused for size as before, and its
+# new line waits until an owner-side write or a tidy-up makes room. There is no setting for this.
 ROOM_GROWTH = 2  # a note whose every movable line is recent may grow to this many times its limit
 RECENT = timedelta(days=30)  # a line first seen this recently is recent (the memory doctor's record, `LineDates`)
 WORLD = "memory/WORLD.md"  # Dom's life sheet: owned by Dom, hand edits by the owner are pinned (docs/memory-format.md)
@@ -198,12 +203,14 @@ class Home:
         source: str | None = None,
         entities: tuple[str, ...] = (),
         today: date | None = None,
+        owner_side: bool = False,
     ) -> WriteResult:
         """`source` marks a write that came from the memory pass: the chat the facts came from. Such a write cannot
-        pin a line (core marks in its text are dropped) and its lines get that chat's source tag unless it says `{any}`."""
+        pin a line (core marks in its text are dropped) and its lines get that chat's source tag unless it says `{any}`.
+        `owner_side` marks the owner's own write, the only kind that may move lines to an archive (see ROOM_GROWTH)."""
         # Proposal decisions run in the store worker. Serialize their edits with memory passes.
         with _MEMORY_WRITE_LOCK:
-            return self._memory_write(rel, op, text, old, source, entities, today or date.today())
+            return self._memory_write(rel, op, text, old, source, entities, today or date.today(), owner_side)
 
     def _memory_write(
         self,
@@ -214,6 +221,7 @@ class Home:
         source: str | None,
         entities: tuple[str, ...],
         today: date,
+        owner_side: bool,
     ) -> WriteResult:
         try:
             path = self._resolve(rel)
@@ -266,7 +274,7 @@ class Home:
         else:
             return WriteResult(False, current, f"unknown op {op!r}")
 
-        return self._save_memory_text(rel, current, new, limit, former, today)
+        return self._save_memory_text(rel, current, new, limit, former, today, owner_side=owner_side)
 
     @staticmethod
     def _shaped(rel: str, text: str, source: str | None, entities: tuple[str, ...] = ()) -> str:
@@ -288,10 +296,13 @@ class Home:
 
     def _save_memory_text(
         self, rel: str, current: str, new: str, limit: int | None,
-        former: list[tuple[str, str]] = (), today: date | None = None,
+        former: list[tuple[str, str]] = (), today: date | None = None, *,
+        owner_side: bool = False, reconciles: tuple[Path, ...] = (),
     ) -> WriteResult:
         """Every note write ends here. A place, project or goal note that would go past its limit makes room by
-        moving its oldest lines to its archive in the same change (`make_room`); any other note refuses."""
+        moving its oldest lines to its archive in the same change (`make_room`), when the write is the owner's own
+        (`owner_side`, see ROOM_GROWTH) and the note doesn't need his look (`needs_look`); otherwise it refuses.
+        `reconciles`: the set-aside records the owner's dashboard save settles (`save_memory`)."""
         if rel == "memory/MEMORY.md" and notes.chat_tagged(new):
             return WriteResult(False, current, "MEMORY.md is read in every chat, so its lines can't be tagged to one chat")
         today = today or date.today()
@@ -299,41 +310,39 @@ class Home:
         # Shrinking is always allowed so a file that is already over its limit can be pruned. Tags are free (D18).
         size, before = notes.visible_len(new), notes.visible_len(current)
         if limit is not None and size > limit and size >= before:
-            room = make_room(rel, current, new, limit, today, self.dates.first_seen) if has_room(rel) else None
+            refused = f"over limit: {size} > {limit} characters; merge or remove entries first"
+            room = None
+            if has_room(rel) and owner_side:
+                if set(self.needs_look(rel)) - set(reconciles):
+                    refused += (f"; no more lines move to {notes.former_rel(rel)} until the owner looks at {rel} "
+                                "(an interrupted move into its archive needs a look)")
+                else:
+                    room = make_room(rel, current, new, limit, today, self.dates.first_seen)
+                    if room is None:
+                        refused = (f"over limit: past {limit * ROOM_GROWTH} characters even with every older line moved "
+                                   "to the archive; merge or remove entries first")
             if room is None:
-                ceiling = limit * ROOM_GROWTH if has_room(rel) else limit
-                return WriteResult(
-                    False,
-                    current,
-                    f"over limit: {size} > {limit} characters; merge or remove entries first" if not has_room(rel) else
-                    f"over limit: past {ceiling} characters even with every older line moved to the archive; "
-                    "merge or remove entries first",
-                    over_limit=True,
-                )
+                return WriteResult(False, current, refused, over_limit=True)
             new, moved = room
             former = [*former, *((line, notes.ARCHIVED) for line in moved)]
         self._commit(rel, new, list(former), today)
+        for record in reconciles:  # kept, under a name that no longer flags the note
+            record.replace(record.with_name(record.name.replace(notes.UNSETTLED, notes.SETTLED, 1)))
         return WriteResult(True, new, moved=tuple(moved))
 
     def _commit(self, rel: str, new: str, former: list[tuple[str, str]], today: date) -> None:
         """Write a note, and the lines it gives up (`former`: each line and why) to its `<file>.former.md`, newest last,
         so nothing in a note vanishes silently. Both files change as one: the change is written down first
         (`notes.pending_rel`), then the former file, then the note, then the record goes. A crash midway leaves the
-        record, and `_settle` finishes the change before anything reads or writes the note again, so a line ends up in
-        one place, never in none or both."""
+        record, and `_settle` finishes the change before anything reads or writes the note again."""
         if not former:
             self._write_regular(rel, new)
             return
         former_rel = notes.former_rel(rel)
-        path = self._regular_path(former_rel)
-        before = path.read_text() if path.is_file() else ""
+        before = self._read_regular(former_rel)
         added = [notes.former_line(line, today, reason) for line, reason in former]
         after = "\n".join(filter(None, [before.rstrip("\n"), *added])) + "\n"
-        note = self._regular_path(rel)
-        record = {
-            "note": rel, "from": content_version(note.read_text() if note.is_file() else ""), "text": new,
-            "former_before": before, "former": after,
-        }
+        record = {"note": rel, "before": self._read_regular(rel), "text": new, "former_before": before, "former": after}
         pending = notes.pending_rel(rel)
         self._write_regular(pending, json.dumps(record))
         self._write_regular(former_rel, after)
@@ -341,40 +350,105 @@ class Home:
         self._regular_path(pending).unlink(missing_ok=True)
 
     def _settle(self, rel: str) -> None:
-        """Finish a note change a crash cut short (see `_commit`). When the note is still as the change found it, or
-        already as it left it, the former file and the note are written as the change meant. When the note was changed
-        by hand since (outside Dom, while he was down), that edit stands and the former file goes back to what it held
-        before, so the change is undone rather than half done. Called under the memory lock."""
+        """Finish a note change a crash cut short (see `_commit`), or keep every copy when that can't be done safely.
+
+        A change is finished only when both files are exactly in a state the change passes through: the former file as
+        it found it and the note as it found it (nothing written yet), or the former file as it left it and the note
+        as it found or left it. Anything else means a hand edit since (outside Dom, while he was down), or a record that
+        can't be read: then neither file is overwritten or cut, and every line only the change held is kept
+        (`_keep_every_line`; a duplicate is acceptable, a lost line never is). The record is set aside
+        (`notes.unsettled_rel`), and the note waits for the owner's look (`needs_look`). Called under the memory lock."""
         pending = self._regular_path(notes.pending_rel(rel))
         if not pending.is_file():
             return
         try:
             record = json.loads(pending.read_text())
-            fields = (record["from"], record["text"], record["former_before"], record["former"])
+            fields = (record["before"], record["text"], record["former_before"], record["former"])
             if record.get("note") != rel or not all(isinstance(field, str) for field in fields):
                 raise ValueError("malformed")
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            log.warning("could not read the unfinished change of %s (%s); left as it is", rel, error)
+        except (ValueError, KeyError, TypeError, AttributeError) as error:  # unreadable: both files stay as they are
+            self._set_aside(rel, pending, f"its record could not be read ({type(error).__name__})")
             return
         former_rel = notes.former_rel(rel)
-        note = self._regular_path(rel)
-        text = note.read_text() if note.is_file() else ""
-        if content_version(text) in (record["from"], content_version(record["text"])):
+        text, former = self._read_regular(rel), self._read_regular(former_rel)
+        found = text == record["before"]
+        if former == record["former_before"] and found:
             self._write_regular(former_rel, record["former"])
             self._write_regular(rel, record["text"])
-            log.info("finished an interrupted change of %s", rel)
+        elif former == record["former"] and (found or text == record["text"]):
+            self._write_regular(rel, record["text"])
         else:
-            former = self._regular_path(former_rel)
-            if former.is_file() and former.read_text() == record["former"]:
-                self._write_regular(former_rel, record["former_before"])
-            log.warning("%s changed since an interrupted change of it; the change was undone", rel)
+            self._keep_every_line(rel, record, text, former)
+            self._set_aside(rel, pending, "the note or its archive changed since")
+            return
         pending.unlink(missing_ok=True)
+        log.info("finished an interrupted change of %s", rel)
+
+    def _keep_every_line(self, rel: str, record: dict[str, str], text: str, former: str) -> None:
+        """Add to the former file each line only an unsettled change held (see `_settle`) that neither file holds now:
+        a line it moved out of the note, as the change wrote it, and a line it added to the note, marked notes.KEPT. A
+        line the note held before the change and doesn't now was removed by hand: that edit stands."""
+        in_note = set(text.split("\n"))
+        held = former.split("\n")
+        held_raw = {(notes.parse_former(line) or (line,))[0] for line in held}
+        before = Counter(record["former_before"].split("\n"))
+        missing: list[str] = []
+        for line in record["former"].split("\n"):
+            if before[line] > 0:
+                before[line] -= 1
+                continue
+            raw = (notes.parse_former(line) or (line,))[0]
+            if line.strip() and line not in held and raw not in in_note:
+                missing.append(line)
+        today = date.today()
+        had = set(record["before"].split("\n"))
+        for line in record["text"].split("\n"):
+            if line.strip() and line not in had and line not in in_note and line not in held_raw:
+                missing.append(notes.former_line(line, today, notes.KEPT))
+        if missing:
+            self._write_regular(notes.former_rel(rel), "\n".join(filter(None, [former.rstrip("\n"), *missing])) + "\n")
+            log.warning("kept %d line(s) of an interrupted change of %s in %s", len(missing), rel, notes.former_rel(rel))
+
+    def _set_aside(self, rel: str, pending: Path, why: str) -> None:
+        """Keep a change record recovery can't use under a name that flags its note for the owner (`needs_look`)."""
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        aside = notes.unsettled_rel(rel, stamp)
+        pending.replace(self._regular_path(aside))
+        log.warning("%s needs a look: an interrupted change of it was left as it is (%s). Its record is kept as %s; "
+                    "no more lines move to its archive until the owner saves the note on the dashboard", rel, why, aside)
+
+    def needs_look(self, rel: str) -> tuple[Path, ...]:
+        """The set-aside change records that flag a note for the owner's look (see `_settle`): while there is one, no
+        more lines move to its archive. His dashboard save of the note settles them (`save_memory`)."""
+        note = self._regular_path(rel)
+        if not note.parent.is_dir():
+            return ()
+        pattern = f"{glob_escape(note.name.removesuffix('.md'))}{notes.UNSETTLED}*.json"
+        return tuple(path for path in sorted(note.parent.glob(pattern)) if path.is_file() and not path.is_symlink())
+
+    def notes_needing_look(self) -> list[str]:
+        """Every note this Home can read that waits for the owner's look (see `needs_look`)."""
+        found: list[str] = []
+        for folder in self._note_folders():
+            try:
+                base = self._regular_path(folder)
+            except ValueError:
+                continue
+            if base.is_dir():
+                for path in sorted(base.glob(f"*{notes.UNSETTLED}*.json")):
+                    rel = f"{folder}/{path.name.split(notes.UNSETTLED, 1)[0]}.md"
+                    if path.is_file() and rel not in found:
+                        found.append(rel)
+        return found
+
+    def _read_regular(self, rel: str) -> str:
+        path = self._regular_path(rel)
+        return path.read_text() if path.is_file() else ""
 
     def _current(self, rel: str) -> str:
         """A note's text for a write, after finishing any change of it a crash cut short. Called under the memory lock."""
         self._settle(rel)
-        path = self._regular_path(rel)
-        return path.read_text() if path.is_file() else ""
+        return self._read_regular(rel)
 
     def settle_changes(self) -> int:
         """At start-up: finish every note change a crash cut short (see `_commit`). Returns how many there were."""
@@ -397,15 +471,22 @@ class Home:
         folders = ("memory", "memory/people", "memory/chats", "memory/places", "memory/projects", "memory/goals")
         return (*folders, *(("private",) if self.allow_private else ()))
 
-    def save_memory(self, rel: str, text: str, expected: str, *, pin: bool = True, today: date | None = None) -> WriteResult:
+    def save_memory(
+        self, rel: str, text: str, expected: str, *, pin: bool = True, today: date | None = None,
+        reconcile: bool = False,
+    ) -> WriteResult:
         """Save an owner's full-file edit if it is based on the current text. With `pin`, a note line the owner
-        added or changed becomes a core memory (D18)."""
+        added or changed becomes a core memory (D18). Every save is the owner's (his dashboard, or an edit he
+        approved), so a place, project or goal note makes room. With `reconcile` (his dashboard save, after he has
+        looked at the note), a note that waited for his look (`needs_look`) stops waiting; a flag raised by this very
+        save's recovery is not his to settle yet, so only the ones there before it count."""
         with _MEMORY_WRITE_LOCK:
             if rel == "memory/HABITS.md":
                 return WriteResult(False, "", "HABITS.md is read-only.")
             limit = MAX_SOUL if rel == "SOUL.md" else limit_for(rel)
             if limit is None and rel not in UNBOUNDED:
                 return WriteResult(False, "", f"{rel} is not a writable memory file")
+            looked = self.needs_look(rel) if reconcile else ()
             current = self._current(rel)
             if content_version(current) != expected:
                 return WriteResult(False, current, "This file changed since you opened it. Discard to reload it.")
@@ -413,7 +494,7 @@ class Home:
                 return WriteResult(False, current, f"over limit: {len(text)} > {MAX_SOUL} characters", over_limit=True)
             if pin and any(fnmatchcase(rel, pattern) for pattern in _NOTE_FILES):
                 text = _pin_hand_edits(current, text, today or date.today())
-            return self._save_memory_text(rel, current, text, limit)
+            return self._save_memory_text(rel, current, text, limit, owner_side=True, reconciles=looked)
 
     def note_rels(self) -> list[str]:
         """Every note file this Home can read, MEMORY.md first."""
@@ -484,9 +565,26 @@ class Home:
         return current, lines, current.count("\n", 0, current.index(old))
 
     def sweep_expired(self, today: date) -> int:
-        """Move lines whose `(until DATE)` has passed to the former file. Core memories never expire."""
+        """Move lines whose `(until DATE)` has passed to the former file. Core memories never expire. An archived line
+        (moved to make room, `make_room`) expires the same way: its mark turns from `archived` to `expired`, so search
+        stops finding it."""
         moved = 0
         with _MEMORY_WRITE_LOCK:
+            for rel in self.former_files():
+                note = notes.live_rel(rel)
+                if not has_room(note):
+                    continue
+                self._settle(note)
+                lines = self._read_regular(rel).split("\n")
+                gone = 0
+                for index, raw in enumerate(lines):
+                    former = notes.parse_former(raw)
+                    if former is not None and former[2] == notes.ARCHIVED and notes.expired_until(former[0], today):
+                        lines[index] = notes.former_line(former[0], today, "expired")
+                        gone += 1
+                if gone:
+                    self._write_regular(rel, "\n".join(lines))
+                    moved += gone
             for rel in self.note_rels():
                 try:
                     current = self._current(rel)

@@ -10,7 +10,7 @@ import pytest
 from dom import home as home_module, memory_edit, notes
 from dom.home import RECENT, ROOM_GROWTH, Home, make_room
 from dom.memory_import import REJUDGE_KEY
-from test_memory_doctor import NOW, doctor_app, doctor_rows, body
+from test_memory_doctor import doctor_app, doctor_rows, body
 from test_memory_import import downtime, organized_notices, stage_all
 from test_traits import put
 from tghelpers import GROUP, OWNER
@@ -85,7 +85,7 @@ def test_a_full_place_note_takes_a_new_line_and_the_old_line_moves_with_its_tags
     first = line(0, tag=f" {{chat {GROUP}}} {{entities place:home|person:7}}")
     put(home, NOTE, "\n".join([first, *(line(n) for n in range(1, 14))]))
     home.dates.replace({notes.seen_key(NOTE, notes.fact_text(first)): OLD.isoformat()})
-    result = home.memory_write(NOTE, "add", "Planted a lemon tree", today=TODAY)
+    result = home.memory_write(NOTE, "add", "Planted a lemon tree", today=TODAY, owner_side=True)
     assert result.ok and result.moved == (first,)
     note = home.read(NOTE)
     assert first not in note and "- Planted a lemon tree" in note and notes.visible_len(note) <= LIMIT
@@ -133,7 +133,7 @@ def test_a_crash_midway_leaves_the_line_in_one_place_once_settled(tmp_path, monk
 
     monkeypatch.setattr(Home, "_write_regular", crash)
     with pytest.raises(KeyboardInterrupt):
-        home.memory_write(NOTE, "add", "Planted a lemon tree", today=TODAY)
+        home.memory_write(NOTE, "add", "Planted a lemon tree", today=TODAY, owner_side=True)
     monkeypatch.setattr(Home, "_write_regular", real)
     assert (tmp_path / notes.pending_rel(NOTE)).exists()
 
@@ -144,7 +144,7 @@ def test_a_crash_midway_leaves_the_line_in_one_place_once_settled(tmp_path, monk
     assert not (tmp_path / notes.pending_rel(NOTE)).exists()
 
 
-def test_a_note_edited_by_hand_after_a_crash_keeps_the_edit_and_the_change_is_undone(tmp_path, monkeypatch):
+def test_a_note_edited_by_hand_after_a_crash_keeps_the_edit_and_every_line(tmp_path, monkeypatch):
     home = private_home(tmp_path)
     put(home, NOTE, "\n".join(line(n) for n in range(14)))
     home.dates.replace({notes.seen_key(NOTE, notes.fact_text(line(0))): OLD.isoformat()})
@@ -157,13 +157,17 @@ def test_a_note_edited_by_hand_after_a_crash_keeps_the_edit_and_the_change_is_un
 
     monkeypatch.setattr(Home, "_write_regular", crash)
     with pytest.raises(KeyboardInterrupt):
-        home.memory_write(NOTE, "add", "Planted a lemon tree", today=TODAY)
+        home.memory_write(NOTE, "add", "Planted a lemon tree", today=TODAY, owner_side=True)
     monkeypatch.setattr(Home, "_write_regular", real)
     put(home, NOTE, "- Typed by hand while Dom was down")
-    # The next write settles first: the hand edit stands, the archive is as it was, then the write goes on.
-    assert home.memory_write(NOTE, "add", "Got a cat", today=TODAY).ok
+    # The next write settles first: the hand edit stands, the archive keeps the moved line and the line only the change
+    # held, the note waits for the owner's look, and the write goes on.
+    assert home.memory_write(NOTE, "add", "Got a cat", today=TODAY, owner_side=True).ok
     assert home.read(NOTE) == "- Typed by hand while Dom was down\n- Got a cat"
-    assert home.read(notes.former_rel(NOTE)) == ""
+    archive = home.read(notes.former_rel(NOTE))
+    assert f"{line(0)} [former {TODAY.isoformat()}: {notes.ARCHIVED}]" in archive.splitlines()
+    assert f"- Planted a lemon tree [former {date.today().isoformat()}: {notes.KEPT}]" in archive.splitlines()
+    assert len(home.needs_look(NOTE)) == 1 and not (tmp_path / notes.pending_rel(NOTE)).exists()
 
 
 def test_superseded_lines_go_through_the_same_change(tmp_path):
@@ -203,7 +207,7 @@ async def test_a_move_keeps_the_index_consistent(make_app):
     put(app.home, NOTE, "\n".join([line(0, tag=" {any}"), *(line(n) for n in range(1, 14))]))
     app.home.dates.replace({notes.seen_key(NOTE, notes.fact_text(line(0))): OLD.isoformat()})
     await app.knowledge.rebuild()
-    assert home.memory_write(NOTE, "add", "Planted a lemon tree", today=TODAY).ok
+    assert home.memory_write(NOTE, "add", "Planted a lemon tree", today=TODAY, owner_side=True).ok
     await app.knowledge.refresh()
     hits = await app.knowledge.search("Line 00", requester_chat_id=OWNER, owner=True)
     assert [(hit.file, hit.text) for hit in hits if hit.text.startswith("- Line 00")] == [
@@ -336,3 +340,208 @@ async def test_a_notes_md_under_95_percent_is_not_tidied(make_app):
     put(app.home, TIGHT, "- Likes oat milk\n- " + "n" * 1500)
     await app.memory_doctor.run()
     assert app.script.requests == []
+
+
+# ---- review of PR #164 ----------------------------------------------------------------------------------------------
+
+
+def interrupted(home, monkeypatch, *, at: str) -> None:
+    """An archival write to NOTE (14 lines, line 0 old) that stops at `at`: "note" (the archive is written, the note
+    isn't) or "unlink" (both are written, the record stays)."""
+    put(home, NOTE, "\n".join(line(n) for n in range(14)))
+    home.dates.replace({notes.seen_key(NOTE, notes.fact_text(line(0))): OLD.isoformat()})
+    real_write, real_unlink = Home._write_regular, type(home.root).unlink
+
+    def write(self, rel, content):
+        if at == "note" and rel == NOTE:
+            raise KeyboardInterrupt("power cut")
+        real_write(self, rel, content)
+
+    def unlink(self, missing_ok=False):
+        if self.name.endswith(".pending.json"):
+            raise KeyboardInterrupt("power cut")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Home, "_write_regular", write)
+    if at == "unlink":
+        monkeypatch.setattr(type(home.root), "unlink", unlink)
+    with pytest.raises(KeyboardInterrupt):
+        home.memory_write(NOTE, "add", "Planted a lemon tree", today=TODAY, owner_side=True)
+    monkeypatch.setattr(Home, "_write_regular", real_write)
+    monkeypatch.setattr(type(home.root), "unlink", real_unlink)
+
+
+def archived(raw: str) -> str:
+    return f"{raw} [former {TODAY.isoformat()}: {notes.ARCHIVED}]"
+
+
+def test_a_hand_edit_after_the_note_was_written_never_loses_the_moved_line(tmp_path, monkeypatch):
+    home = private_home(tmp_path)
+    interrupted(home, monkeypatch, at="unlink")
+    assert home.read(NOTE).endswith("- Planted a lemon tree") and line(0) not in home.read(NOTE)
+    put(home, NOTE, home.read(NOTE) + "\n- Typed by hand while Dom was down")  # the owner edits the written note
+    home.settle_changes()
+    assert home.read(NOTE).endswith("- Typed by hand while Dom was down")  # his edit stands
+    assert archived(line(0)) in home.read(notes.former_rel(NOTE)).splitlines()  # the moved line's only copy stays
+    assert home.needs_look(NOTE) and home.notes_needing_look() == [NOTE]
+
+
+def test_a_hand_edit_of_the_archive_is_never_overwritten(tmp_path, monkeypatch):
+    home = private_home(tmp_path)
+    interrupted(home, monkeypatch, at="note")
+    before = home.read(NOTE)
+    assert line(0) in before  # the note still holds its old contents
+    edited = home.read(notes.former_rel(NOTE)) + "- A line the owner typed into the archive\n"
+    put(home, notes.former_rel(NOTE), edited)
+    home.settle_changes()
+    archive = home.read(notes.former_rel(NOTE))
+    assert archive.startswith(edited)  # his edit is still there, whole
+    assert home.read(NOTE) == before  # the note is left as it is: line 0 is in both, a duplicate, never lost
+    # The line only the change held is kept too.
+    assert f"- Planted a lemon tree [former {date.today().isoformat()}: {notes.KEPT}]" in archive.splitlines()
+    assert home.needs_look(NOTE)
+
+
+async def test_a_damaged_record_is_kept_and_blocks_archiving_until_the_owner_saves_the_note(make_app, monkeypatch):
+    app = make_app()
+    home = app.home.scoped(allow_private=True)
+    interrupted(home, monkeypatch, at="note")
+    pending = app.home.root / notes.pending_rel(NOTE)
+    pending.write_text('{"note": "memory/places/home.md", "bef')
+    note, archive = home.read(NOTE), home.read(notes.former_rel(NOTE))
+
+    home.settle_changes()
+    assert home.read(NOTE) == note and home.read(notes.former_rel(NOTE)) == archive  # neither file touched
+    (kept,) = home.needs_look(NOTE)
+    assert kept.read_text() == '{"note": "memory/places/home.md", "bef' and not pending.exists()
+    # The next archival write waits: no more lines move, and the damaged record is never replaced.
+    blocked = home.memory_write(NOTE, "add", line(60), today=TODAY, owner_side=True)
+    assert not blocked.ok and blocked.over_limit and "needs a look" in blocked.error
+    assert home.read(NOTE) == note and home.read(notes.former_rel(NOTE)) == archive
+    assert kept.read_text() == '{"note": "memory/places/home.md", "bef'
+    assert (await app.memory_doctor.summary())["needs_look"] == [NOTE]
+
+    # The owner's dashboard save of the note settles it: the record is kept, the note stops waiting.
+    saved = home.save_memory(NOTE, note + "\n" + line(60), home_module.content_version(note), today=TODAY,
+                             reconcile=True)
+    assert saved.ok and saved.moved and home.needs_look(NOTE) == ()
+    assert [path.name for path in kept.parent.glob(f"home{notes.SETTLED}*.json")] == [
+        kept.name.replace(notes.UNSETTLED, notes.SETTLED)]
+    assert (await app.memory_doctor.summary())["needs_look"] == []
+
+
+def test_only_the_owners_own_writes_move_lines_to_an_archive(tmp_path):
+    home = private_home(tmp_path)
+    full = "\n".join(line(n) for n in range(14))
+    put(home, NOTE, full)
+    home.dates.replace({notes.seen_key(NOTE, notes.fact_text(line(n))): OLD.isoformat() for n in range(14)})
+    group = home.memory_write(NOTE, "add", "Has a new shed", source=str(GROUP), today=TODAY)
+    assert not group.ok and group.over_limit and home.read(NOTE) == full
+    assert not (tmp_path / notes.former_rel(NOTE)).exists()
+    owner = home.memory_write(NOTE, "add", "Has a new shed", today=TODAY, owner_side=True)
+    assert owner.ok and owner.moved
+
+
+async def test_a_group_memory_pass_never_moves_the_owners_lines(make_app, tmp_path):
+    from test_memory_pass import add, approve, ops, put as say
+
+    full = "\n".join(line(n) for n in range(14))
+    app = make_app(contents=(ops(add("places/home.md", "Has a new shed")), ops()))
+    put(app.home, NOTE, full)
+    app.home.dates.replace({notes.seen_key(NOTE, notes.fact_text(line(n))): OLD.isoformat() for n in range(14)})
+    await approve(app, GROUP)
+    await say(app, GROUP, 1, "we built a shed")
+    from dom.memory_pass import MemoryPass
+
+    await MemoryPass(app).run(GROUP)
+    assert app.home.read(NOTE) == full and not (tmp_path / notes.former_rel(NOTE)).exists()
+    assert "over limit" in app.script.requests[1]["messages"][-1]["content"]  # refused for size, as before
+
+
+async def test_an_archived_line_expires_like_any_other(make_app):
+    app = make_app()
+    put(app.home, "memory/places/lake.md", "- Still swims there")
+    put(app.home, "memory/places/lake.former.md", "\n".join([
+        "- Lake regatta tickets on sale (until 2026-11-20) [former 2026-11-01: archived]",
+        "- Lake swim club meets Sundays [former 2026-11-01: archived]",
+    ]) + "\n")
+    await app.knowledge.rebuild()
+    assert app.home.scoped(allow_private=True).sweep_expired(TODAY) == 1
+    archive = app.home.read("memory/places/lake.former.md").splitlines()
+    assert archive == [
+        f"- Lake regatta tickets on sale (until 2026-11-20) [former {TODAY.isoformat()}: expired]",
+        "- Lake swim club meets Sundays [former 2026-11-01: archived]",
+    ]
+    await app.knowledge.refresh()
+    found = {hit.text for hit in await app.knowledge.search("lake", requester_chat_id=OWNER, owner=True)}
+    assert found == {"- Lake swim club meets Sundays"}  # the expired line is gone
+
+
+ALLERGY = "Allergic to peanuts, cashews, almonds, walnuts, pecans, hazelnuts and pistachios"
+
+
+async def test_a_tidy_up_that_drops_one_detail_is_never_filed(make_app):
+    app = doctor_app(make_app)
+    text = tight_notes().replace("- Allergic to peanuts and cashews", f"- {ALLERGY}")
+    put(app.home, TIGHT, text)
+    listed = [raw for raw in text.splitlines() if raw.startswith("- ") and "core" not in raw]
+    number = next(n for n, raw in enumerate(listed, 1) if ALLERGY in raw)
+    dropped = "Allergic to peanuts, cashews, almonds, walnuts, hazelnuts, pistachios"  # no pecans
+    app.script.contents = [json.dumps({"edits": [{"lines": [number], "new": dropped}]})]
+    await app.memory_doctor.run()
+    assert await doctor_rows(app) == []
+
+
+def tight_user() -> str:
+    filler: list[str] = []
+    while notes.visible_len("\n".join(filler)) < 1320:
+        n = len(filler)
+        filler.append(f"- Filler {n}: " + " ".join(f"u{n}k{k}" for k in range(14)))
+    return "\n".join(["- Really prefers a window seat on any of the long-haul flights to Europe", *filler])
+
+
+WINDOW = {"lines": [1], "new": "Prefers a window seat on long-haul flights to Europe"}
+
+
+async def test_a_spend_hold_after_one_tidy_up_keeps_its_paid_fixes(make_app, monkeypatch):
+    from dom.usage import ModelCallSkipped
+
+    app = doctor_app(make_app)
+    put(app.home, "private/USER.md", tight_user())
+    put(app.home, TIGHT, tight_notes())
+    asked: list[str] = []
+
+    async def ask(system, user):
+        asked.append(system)
+        if len(asked) > 1:
+            raise ModelCallSkipped  # the spend cap is reached after USER.md's answer
+        return {"edits": [WINDOW]}
+
+    monkeypatch.setattr(app.memory_import, "ask", ask)
+    await app.memory_doctor.run()
+    rows = [body(row) for row in await doctor_rows(app)]
+    tidy = [row["file"] for row in rows if "Tidy-up" in row["reason"]]
+    assert tidy == ["private/USER.md"]  # the paid fix is filed, not thrown away
+    assert "private/USER.md" in asked[0] and "private/NOTES.md" in asked[1]
+
+
+async def test_a_tidy_up_the_days_room_leaves_unfiled_is_filed_later_without_asking_again(make_app, monkeypatch):
+    from dom import memory_doctor
+
+    app = doctor_app(make_app)
+    put(app.home, "private/USER.md", tight_user())
+    asked: list[str] = []
+
+    async def ask(system, user):
+        asked.append(system)
+        return {"edits": [WINDOW]}
+
+    monkeypatch.setattr(app.memory_import, "ask", ask)
+    monkeypatch.setattr(memory_doctor, "MAX_FILED_PER_DAY", 0)
+    await app.memory_doctor.run()
+    await app.memory_doctor.run()
+    assert len(asked) == 1 and await doctor_rows(app) == []
+    monkeypatch.setattr(memory_doctor, "MAX_FILED_PER_DAY", 12)
+    await app.memory_doctor.run()
+    assert len(asked) == 1  # the same version's answer, never paid for again
+    assert [body(row)["file"] for row in await doctor_rows(app)] == ["private/USER.md"]
