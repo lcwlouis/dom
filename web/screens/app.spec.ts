@@ -906,10 +906,9 @@ test.describe("interactions under the CSP", () => {
     const pageY = await page.evaluate(() => scrollY);
     await page.keyboard.press("PageDown");
     await expect.poll(() => pane.evaluate((node) => node.scrollTop)).toBeGreaterThan(300);
-    // End reaches the end (where the next page then starts loading).
-    const end = await pane.evaluate((node) => node.scrollHeight - node.clientHeight);
+    // End reaches the loading threshold. Off-screen rows can change height as they come into view.
     await page.keyboard.press("End");
-    await expect.poll(() => pane.evaluate((node) => node.scrollTop)).toBeGreaterThanOrEqual(end - 2);
+    await expect(workCount(page)).toHaveText("Showing 150 of 400");
     await page.keyboard.press("Home");
     await expect.poll(() => pane.evaluate((node) => node.scrollTop)).toBe(0);
     expect(await page.evaluate(() => scrollY)).toBe(pageY);
@@ -1304,8 +1303,19 @@ test.describe("interactions under the CSP", () => {
     // came with its limits, not the page's older one.
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
+    let showRefreshedTotal = false;
     await page.route("**/api/studio/limits", async (route) => {
-      if (route.request().method() === "GET") await held;
+      if (route.request().method() === "GET") {
+        await held;
+        if (showRefreshedTotal) {
+          showRefreshedTotal = false;
+          const response = await route.fetch();
+          const data = await response.json();
+          // A changed standing identifies the rendered refresh without changing the limit being edited.
+          data.owner.daily_left = 97;
+          return route.fulfill({ response, json: data });
+        }
+      }
       await route.continue();
     });
     await page.goto("/app/system");
@@ -1335,20 +1345,27 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("region", { name: "Event days" }).getByText("None yet.")).toBeVisible();
     const save = limits.getByRole("button", { name: "Save media limits" });
     await expect(save).toBeDisabled();
+    async function saveMediaLimits() {
+      // The previous save's toast can still be visible. Wait for this write before reloading the page.
+      const [response] = await Promise.all([
+        page.waitForResponse((r) => new URL(r.url()).pathname === "/api/studio/limits" && r.request().method() === "POST"),
+        save.click(),
+      ]);
+      expect(response.status()).toBe(200);
+      await expect(page.getByRole("status").filter({ hasText: "Media limits saved." })).toBeVisible();
+    }
 
     // How readily Dom adds media: a segmented control that saves with the limits and applies at once.
     const readiness = limits.getByRole("group", { name: /How readily Dom adds media/ });
     await expect(readiness.getByRole("radio", { name: /^Sometimes/ })).toBeChecked();
     await readiness.getByText("Often", { exact: true }).click();
     await expect(save).toBeEnabled();
-    await save.click();
-    await expect(page.getByRole("status").filter({ hasText: "Media limits saved." })).toBeVisible();
+    await saveMediaLimits();
     await page.reload();
     await page.getByRole("tab", { name: "What Dom may do" }).click();
     await expect(readiness.getByRole("radio", { name: /^Often/ })).toBeChecked();
     await readiness.getByText("Sometimes", { exact: true }).click();
-    await save.click();
-    await expect(page.getByRole("status").filter({ hasText: "Media limits saved." })).toBeVisible();
+    await saveMediaLimits();
     await expect(readiness.getByRole("radio", { name: /^Sometimes/ })).toBeChecked();
 
     const gap = limits.getByRole("spinbutton", { name: "Gap" }).first();
@@ -1358,8 +1375,7 @@ test.describe("interactions under the CSP", () => {
     await gap.fill("0");
     await limits.getByRole("combobox", { name: "Photos · Your DM: per day or per week" }).first().click();
     await page.getByRole("option", { name: "per week" }).click();
-    await save.click();
-    await expect(page.getByRole("status").filter({ hasText: "Media limits saved." })).toBeVisible();
+    await saveMediaLimits();
     await expect(limits.getByText("Media is off in your DM.")).toBeVisible();  // never "can go now" with nothing on
     await page.reload();
     await page.getByRole("tab", { name: "What Dom may do" }).click();
@@ -1370,15 +1386,16 @@ test.describe("interactions under the CSP", () => {
     // (empty) field survives that reload.
     await gap.fill("");
     const groups = page.getByRole("switch", { name: "Private replies in groups" });
+    showRefreshedTotal = true;
     await groups.click();
     await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: on." })).toBeVisible();
+    await expect(global.getByText("97 left today across all chats.")).toBeVisible();
     await expect(gap).toHaveValue("");
     // Back as it was.
     await gap.fill("30");
     await limits.getByRole("combobox", { name: "Photos · Your DM: per day or per week" }).first().click();
     await page.getByRole("option", { name: "per day" }).click();
-    await save.click();
-    await expect(page.getByRole("status").filter({ hasText: "Media limits saved." })).toBeVisible();
+    await saveMediaLimits();
     await groups.click();
     await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: off." })).toBeVisible();
     expect(problems).toEqual([]);
@@ -3983,6 +4000,12 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(health.locator(`time[datetime="${failed_at}"]`)).toBeVisible();
         expect(await health.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
         await page.evaluate(() => document.fonts.ready);
+        // The cards above can put this region at a fractional y position. Align the crop to a whole pixel.
+        await health.evaluate((el) => {
+          const top = el.getBoundingClientRect().top;
+          el.style.position = "relative";
+          el.style.top = `${Math.round(top) - top}px`;
+        });
         await expect(health).toHaveScreenshot(`memory-health-failed-${device}-${scheme}.png`);
         expect(problems).toEqual([]);
       });

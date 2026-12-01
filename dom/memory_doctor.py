@@ -648,11 +648,14 @@ class MemoryDoctor:
         return self._now().astimezone(timezone.utc).isoformat()
 
     async def _state(self) -> dict[str, Any]:
+        return self._decode_state(await self.app.store.kv_get(STATE_KEY))
+
+    @staticmethod
+    def _decode_state(raw: str | None) -> dict[str, Any]:
         """{"notes": {path: version checked}, "seen": {line hash: first day seen}, "warned": [path],
         "tidied": {path: {"version": the version a tidy-up was asked for, "edits": the usable edits it answered}},
         "last_run": iso, "status": "done"|"held"|"unanswered"|"partial", "counts": {...}, "last_asked": iso,
         "failed_at": iso and "failure": reason, while the latest run failed}"""
-        raw = await self.app.store.kv_get(STATE_KEY)
         try:
             state = json.loads(raw) if raw else {}
         except ValueError:
@@ -665,7 +668,25 @@ class MemoryDoctor:
         return state
 
     async def _save_state(self, state: dict[str, Any]) -> None:
-        await self.app.store.kv_set(STATE_KEY, json.dumps(state, sort_keys=True))
+        # A run can span model calls. Keep the question timestamp written since it read its snapshot.
+        def merge(values: dict[str, str | None]) -> dict[str, str]:
+            saved = self._decode_state(values[STATE_KEY])
+            updated = {**state}
+            if "last_asked" in saved:
+                updated["last_asked"] = saved["last_asked"]
+            else:
+                updated.pop("last_asked", None)
+            return {STATE_KEY: json.dumps(updated, sort_keys=True)}
+
+        await self.app.store.kv_update((STATE_KEY,), merge)
+
+    async def _record_question_time(self, at: datetime) -> None:
+        def merge(values: dict[str, str | None]) -> dict[str, str]:
+            state = self._decode_state(values[STATE_KEY])
+            state["last_asked"] = at.isoformat()
+            return {STATE_KEY: json.dumps(state, sort_keys=True)}
+
+        await self.app.store.kv_update((STATE_KEY,), merge)
 
     # -- the schedule ----------------------------------------------------------------------------------------------
 
@@ -1235,9 +1256,7 @@ class MemoryDoctor:
                 ))
                 await store.update_doctor_finding(row["id"], expect=("question",), status="asked",
                                                   message_id=sent.message_id, asked_at=self._stamp())
-                state = await self._state()
-                state["last_asked"] = now.isoformat()
-                await self._save_state(state)
+                await self._record_question_time(now)
             return True
         return False
 
