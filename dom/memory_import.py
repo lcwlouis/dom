@@ -25,7 +25,7 @@ from aiogram.types import Document
 from dom import fact_judge, fact_match, notes
 from dom.agent import unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
-from dom.home import LIMITS, content_version, limit_for
+from dom.home import LIMITS, content_version, has_room, limit_for
 from dom.jev import JevUnavailable
 from dom.notice import send_notice, shorten
 from dom.proposals import MEMORY_FILES
@@ -52,7 +52,7 @@ REPORT_KEY = "import:report"  # what the organizer did since the owner's last "o
 # waiting for the owner's word are re-judged against the line they named, and the held and failed ones get a fresh
 # try. REJUDGE_KEY holds the release whose re-judge ran, so it runs once per upgrade, never in a loop.
 REJUDGE_KEY = "import:rejudged"
-REJUDGE_VERSION = "0.9.1"
+REJUDGE_VERSION = "0.9.5"  # 0.9.5: place, project and goal notes make room, so facts held for one may file now
 # A re-judge cut short (the spend rules held a Jev call back, or Jev gave no answer) keeps what it already settled
 # here: the disputed facts it judged (a "no" is never asked again, a "yes" left the queue) and the counts so far.
 REJUDGE_PROGRESS_KEY = "import:rejudging"
@@ -384,6 +384,7 @@ class _Outcome:
     failed: dict[int, str] = field(default_factory=dict)  # stays queued: retried a few times, with the reason
     deferred: set[int] = field(default_factory=set)  # stays queued: a model call the spend rules held back
     files: set[str] = field(default_factory=set)
+    moved: dict[str, int] = field(default_factory=dict)  # lines moved to a note's archive to make room, by note
     reminders: int = 0
     left_out_lines: list[str] = field(default_factory=list)
     # Each note the organizer wrote: its version before the organizer's first write and after its last, so the facts
@@ -668,12 +669,15 @@ def _entity_context(home, facts: Sequence[str]) -> tuple[dict[str, str], list[st
 
 
 def _room(home, rel: str) -> str:
-    """A note's room as the organizer reads it: its limit and the characters left, or that it is full."""
+    """A note's room as the organizer reads it: its limit and the characters left, or that it is full. A place,
+    project or goal note is never full: its oldest lines move to its archive (`dom.home.make_room`)."""
     limit = limit_for(rel) or 0
     try:
         left = limit - notes.visible_len(home.read(rel))
     except (OSError, ValueError):
         left = limit
+    if has_room(rel):
+        return f"limit {limit} chars, {max(left, 0)} left; never full: its oldest lines move to its archive"
     return f"limit {limit} chars, " + (f"full ({max(left, 0)} left)" if left < FULL_ROOM else f"{left} left")
 
 
@@ -704,6 +708,17 @@ def _held_hint(rel: str, entity_notes: set[str]) -> str:
     if _new_note(rel, entity_notes):
         return f" ({rel} would be a new note past this batch's limit: file it in an existing note)"
     return f" (it did not fit in {rel}, which is full: file it somewhere else)"
+
+
+def _moved_line(moved: dict[str, int]) -> str:
+    """How many older lines moved to their notes' archives to make room, and from which notes: up to three by name
+    (most first), then how many more."""
+    count = sum(moved.values())
+    ranked = sorted(moved, key=lambda rel: (-moved[rel], rel))
+    named = ", ".join(f"{rel.removeprefix('memory/')} ({moved[rel]})" for rel in ranked[:MAX_FULL_NAMED])
+    more = f" and {len(ranked) - MAX_FULL_NAMED} more" if len(ranked) > MAX_FULL_NAMED else ""
+    return (f"Made room by moving {count} older line{_s(count)} to {'the' if len(ranked) == 1 else 'each'} note's "
+            f"archive, still searchable: {named}{more}.")
 
 
 def _full_line(held: int, names: list[str]) -> str:
@@ -1103,6 +1118,8 @@ class MemoryImport:
             report["known"] += len(outcome.known)
             report["reminders"] += outcome.reminders
             report["files"] = sorted(set(report["files"]) | outcome.files)
+            for rel, count in outcome.moved.items():
+                report["moved"][rel] = report["moved"].get(rel, 0) + count
             seen = {_key(line) for line in report["left_out"]}
             report["left_out"] += [
                 line for line in outcome.left_out_lines if _key(line) not in seen and not seen.add(_key(line))
@@ -1127,7 +1144,12 @@ class MemoryImport:
         return self.app.client
 
     async def _ask(self, system: str, user: str) -> dict[str, Any]:
-        """One organizer call (paid, attributed to memory, under the spend rules), answered as a JSON object."""
+        """One organizer call (see `ask`)."""
+        return await self.ask(system, user)
+
+    async def ask(self, system: str, user: str) -> dict[str, Any]:
+        """One memory-model call (paid, attributed to memory, under the spend rules), answered as a JSON object: the
+        organizer's, and the memory doctor's tidy-up of a nearly full USER.md or NOTES.md."""
         app = self.app
         client = self._model_client()
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -1136,7 +1158,7 @@ class MemoryImport:
             reply = await client.complete(messages, [], once=True)
         plan = json.loads(unfence(str(reply.get("content") or "")))
         if not isinstance(plan, dict):
-            raise ValueError("organizer reply must be a JSON object")
+            raise ValueError("the memory model's reply must be a JSON object")
         return plan
 
     async def _confirm(self, facts: _Plan, questions: list[tuple[int, str]]) -> None:
@@ -1192,7 +1214,8 @@ class MemoryImport:
         user_prompt = (
             f"Current local time: {local_now.strftime('%Y-%m-%d %H:%M %Z')} (timezone: {app.config.timezone})\n"
             f"private/USER.md: {_room(home, 'private/USER.md')}; private/NOTES.md: {_room(home, 'private/NOTES.md')}; "
-            f"entity notes: {LIMITS['memory/places/*.md']} chars each (a new one starts empty; start at most "
+            f"entity notes: {LIMITS['memory/places/*.md']} chars each, never full (past that their oldest lines move "
+            f"to an archive Dom still searches; a new one starts empty; start at most "
             f"{MAX_NEW_ENTITY_NOTES} new entity note{_s(MAX_NEW_ENTITY_NOTES)} in this batch).\n\n"
             f"<existing_user_md>\n{escape(user_md)}\n</existing_user_md>\n\n"
             f"<existing_notes_md>\n{escape(notes_md)}\n</existing_notes_md>\n\n"
@@ -1332,6 +1355,8 @@ class MemoryImport:
         if res.ok:
             if new_note:
                 facts.new_notes.add(line.rel)
+            if res.moved:
+                facts.out.moved[line.rel] = facts.out.moved.get(line.rel, 0) + len(res.moved)
             facts.wrote(line, res.content)
         elif res.over_limit:
             facts.fail(line.ids, f"full:{line.rel}")
@@ -1489,6 +1514,9 @@ class MemoryImport:
         for name in ("files", "left_out"):
             value = stored.get(name)
             report[name] = [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+        moved = stored.get("moved")
+        report["moved"] = {rel: n for rel, n in moved.items() if isinstance(rel, str) and type(n) is int} \
+            if isinstance(moved, dict) else {}
         waited = stored.get("waiting")
         report["waiting"] = waited if isinstance(waited, dict) else None
         rejudged = stored.get("rejudged")
@@ -1512,7 +1540,8 @@ class MemoryImport:
             "retrying": waiting["retrying"],
         }
         rejudged = report.get("rejudged")
-        changed = report["filed"] or report["known"] or report["reminders"] or report["left_out"] or rejudged
+        changed = (report["filed"] or report["known"] or report["reminders"] or report["left_out"] or rejudged
+                   or report["moved"])
         if not changed and (
                 wait_state == report["waiting"] or not (waiting["full"] or waiting["stuck"] or waiting["disputed"])):
             return
@@ -1523,6 +1552,8 @@ class MemoryImport:
             parts.append(f"{known} {'was' if known == 1 else 'were'} already in your notes.")
         if files:
             parts.append(f"Updated: {', '.join(files[:6])}" + ("…" if len(files) > 6 else "") + ".")
+        if moved := report["moved"]:
+            parts.append(_moved_line(moved))
         if report["reminders"]:
             parts.append(f"Scheduled {report['reminders']} reminder{_s(report['reminders'])}.")
         if rejudged:

@@ -200,7 +200,8 @@ async def test_a_fact_whose_replan_is_full_too_waits_for_room(make_app):
     app = make_app()
     await downtime(app)
     put(app.home, "private/NOTES.md", "- " + "n" * 2190)
-    put(app.home, "memory/projects/pottery.md", "- " + "p" * 1395)
+    # Full even with room made: a core memory never moves to the archive.
+    put(app.home, "memory/projects/pottery.md", "- " + "p" * 2795 + " {core owner 2026-11-01}")
     await stage_all(app, "Fires pots in a kiln on weekends")
     app.script.contents = [
         json.dumps({"notes_add": [{"text": "Fires pots in a kiln on weekends", "facts": [1]}]}),
