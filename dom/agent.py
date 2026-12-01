@@ -422,6 +422,30 @@ async def run_turn(
         messages.append({"role": "user", "content": required_tool[1]})
         return True
 
+    def put_back_untaken_nudge(actions: Actions, reply: dict | None) -> bool:
+        """At a good moment the note named (`media_nudge`), an answer with no voice note, photo or video note (a sticker
+        is not one) is put back once to send it: the nudge alone left the choice to the model, which kept taking text."""
+        if (not media_nudge or repair_state.media_nudge_withdrawn or repair_state.put_back_used or tools_called
+                or actions.no_response or actions.private or not media_offered
+                or actions.voice or actions.image or actions.video_note):
+            return False
+        fields = [field for field in ("voice", "image", "video_note") if field in media_offered]
+        if not fields:
+            return False
+        repair_state.put_back_used = True
+        trace.append("media nudge")
+        turn_log.step("Media nudge put back")
+        log.info("chat %s: a good moment for media and none sent; put back once", ctx.chat_id)
+        names = " or ".join(f"a {MEDIA_NAMES[field]}" for field in fields)
+        shapes = " or ".join(MEDIA_FIELD_SHAPES[field] for field in fields)
+        messages.append({"role": "assistant", "content": (reply or {}).get("content") or ""})
+        messages.append({"role": "user", "content": (
+            f"This was a good moment for {names}, and your answer has none (a sticker is not one). Send it now: add "
+            f"{shapes} to this answer, keep any text short, and reply with ONLY the JSON object described in the "
+            "instructions, and nothing else."
+        )})
+        return True
+
     def put_back_action_promise(actions: Actions, reply: dict | None) -> bool:
         """Put an unkept promise to act back to the model once, tools on offer, and say whether it was."""
         if not keep_word or not offered or tools_called or repair_state.put_back_used or actions.no_response:
@@ -463,7 +487,8 @@ async def run_turn(
                 messages.append({"role": "user", "content": TOOLS_DONE})
             continue
         if not calls and (actions := parse_actions(reply.get("content"))) is not None:
-            if put_back_required_tool(reply) or put_back_action_promise(actions, reply):
+            if (put_back_required_tool(reply) or put_back_action_promise(actions, reply)
+                    or put_back_untaken_nudge(actions, reply)):
                 continue
             return await settle(actions, reply)
         if not calls and rescue is not None and (saved := await rescue(reply.get("content"))) is not None:
@@ -473,7 +498,8 @@ async def run_turn(
                 "salvaged prose reply in chat %s: %d bubbles, jev confidence %.2f",
                 ctx.chat_id, len(saved.actions.bubbles), saved.confidence,
             )
-            if put_back_required_tool(reply) or put_back_action_promise(saved.actions, reply):
+            if (put_back_required_tool(reply) or put_back_action_promise(saved.actions, reply)
+                    or put_back_untaken_nudge(saved.actions, reply)):
                 continue
             return await settle(saved.actions, reply)
         trace.append("malformed")

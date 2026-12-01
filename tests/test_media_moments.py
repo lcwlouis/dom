@@ -221,15 +221,17 @@ def studio_note(app, n=0):
 
 
 async def test_a_hello_at_often_gets_the_nudge_and_counts_it_once_sent(make_app, studio_server):  # noqa: F811
-    app = make_app(contents=('{"bubbles":["hey"]}', '{"bubbles":["haha"]}'))
+    app = make_app(contents=('{"bubbles":["hey"]}', '{"bubbles":["hey"],"voice":"hey you"}', '{"bubbles":["haha"]}'))
     await connect(app, studio_server)
     often(app)
     await online(app, OWNER)
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey"))
     assert "This is a good moment for a voice note, a photo or a round video note: it's a hello" in studio_note(app)
     assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is not None  # the reply went out: the spacing starts
+    # the first answer took no media, so it was put back once and the second answer carried the voice note
+    assert "a sticker is not one" in app.script.requests[1]["messages"][-1]["content"]
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey again", msg_id=2))
-    assert "This is a good moment" not in studio_note(app, 1)  # within the spacing
+    assert "This is a good moment" not in studio_note(app, 2)  # within the spacing
 
 
 @pytest.mark.parametrize(("requested", "media"), [
@@ -441,3 +443,15 @@ async def test_eval_counts_a_request_only_from_the_trigger_s_sender_and_topic(tm
         assert eval_tone.media_days(conn, 1, now) == [{"asked": 1, "unprompted": 2, "nudges": 0}]
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("first", ['{"bubbles":["hey"]}', '{"bubbles":["hey"],"sticker":"wave"}'])
+async def test_a_good_moment_taken_with_text_or_a_sticker_is_put_back_once_for_media(make_app, studio_server, first):  # noqa: F811
+    """Dominic Dev check (2026-12-01): nudged at a hello, the model sent text and a sticker. Such an answer is put back
+    once to send the voice note or photo; a second answer still without one goes out as it is."""
+    app = make_app(contents=(first, '{"bubbles":["hey"],"voice":"hey you"}'))
+    await connect(app, studio_server)
+    often(app)
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey"))
+    assert len(app.script.requests) == 2 and "Send it now" in app.script.requests[1]["messages"][-1]["content"]
