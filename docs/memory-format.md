@@ -186,6 +186,13 @@ this bot has never seen the chat and Telegram won't say: Dom asks Telegram for t
 with who made it, the day and Dom's reason; deleting one offers to unpin it (the line stays, without its `{core ...}`
 group) or to delete the line, saved like any other edit on the page.
 
+The page opens on **Notes**, the files. What waits for you is on its own **Review** tab (`/app/memory/review`), whose
+badge counts what needs you: each memory edit, import to review, fact Dom thinks is already in your notes, a Try again,
+each note too full for facts held for it and each note past 90% of its cap. Review holds Waiting for you (memory edits
+grouped by note, imports, the "approved facts wait to be organized" card) and the Memory health card. A link to a
+review card (`/app/memory?proposal=<id>`, and the notices about imports, the memory doctor's fixes and a note almost
+full) opens Review at it.
+
 ## Memory imports
 
 An import (`/import`, an attached file, or the Memory page's **Import memories** sheet) turns another assistant's
@@ -360,12 +367,12 @@ or a crash) never makes a second one, and the reminders themselves refuse a seco
 time and source.
 
 When nothing more can be tried, Dom sends you **Imported memories organized**: how many facts were filed, how many
-were already in your notes, how many Dom thinks are but couldn't confirm (check them on the Memory page), the notes
+were already in your notes, how many Dom thinks are but couldn't confirm (check them on the Memory page's Review tab), the notes
 it updated, the reminders it set, how many wait for room and in which full
 notes (up to three by name, then "and N more (see Memory)", and always "Held until you make room there."), how many
 will be tried again shortly, how many failed three times, and the lines left out. The same report goes into Dom's own
 context as an owner event, which quotes at most three left-out lines, each shortened, and counts the rest. It is sent
-again only when something new was filed or what waits changed. The Memory page's "N approved facts wait to be
+again only when something new was filed or what waits changed. The Memory page's Review tab shows an "N approved facts wait to be
 organized" line names the full notes (each opens its note) and the facts that failed, with a **Try again** button
 (`POST /api/memory/organize-retry {}`), and lists the facts Dom thinks are already in your notes with their two
 buttons. `GET /api/memory` reports them as `organizing_full` (`[{"file", "count"}]`), `organizing_stuck` and
@@ -402,7 +409,7 @@ overall and per import source, never a fact's text.
 While Dom is offline or asleep, and once the import organizer has nothing left to try, the memory doctor
 (`dom/memory_doctor.py`) reads every note: `USER.md`, `NOTES.md`, `MEMORY.md`, people, chats, places, projects and
 goals. It never reads a journal, `WORLD.md` or a former file, and it never writes a note. Each fix is a memory edit
-proposal (source `memory-doctor`) with a reason, one per line, grouped by note under Waiting for you on the Memory and
+proposal (source `memory-doctor`) with a reason, one per line, grouped by note under Waiting for you on the Memory page's Review tab and
 Waiting pages, where a note's **Approve all** takes them together. Approving one is the same as approving any memory
 edit, so a removed line lands in the note's former file. It runs only while **Let Dom edit his own memory**
 (`memory_self_edit`) is on, the switch that lets Dom propose note edits at all.
@@ -449,7 +456,7 @@ waits for a later moment: only a line that is really gone, or a fix the proposal
 is recorded once in `doctor_findings` by its kind and its exact line, so a fix you rejected is never proposed again; a
 finding is settled when you decide its fix (or answer its question), and its note text is blanked 30 days later.
 Its fixes waiting for you don't count toward the 10 memory edits Dom may have waiting from his own chat turns, so an
-answer in words still gets its card. **Run now** on the Memory page's health line starts a run at once.
+answer in words still gets its card. **Run now** on the Memory page's health line (Review tab) starts a run at once.
 
 **Spend and failures.** The doctor is background work: like the organizer and its Jev judge, it stops at the monthly
 spend cap and at the memory area's monthly limit even in your DM, where the daily cap doesn't apply unless

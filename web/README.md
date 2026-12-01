@@ -123,12 +123,13 @@ All in `src/app.css`, for both themes; every text pair is checked for WCAG AA by
   table cell (Memory → Activities' levels).
 - **`ScrollRegion`**: a block with a capped height that scrolls on its own (a long diff, an import's facts), as a named
   region, so one long item never pushes a list away. It is in the tab order only while its content overflows.
-- **Review cards** (`components/waiting/`): what waits for the owner, on Waiting for you and Memory's Waiting for you.
+- **Review cards** (`components/waiting/`): what waits for the owner, on Waiting for you and Memory's Review tab.
   `ReviewItem` is one item the Settings card's way (kind and number over its title, the kind's glyph, one action bar at
   the bottom), stacked in one column so every Approve and Reject starts at the same edge. `EditGroup` folds several
   edits and facts to one note into one card, oldest first, with Approve all for that note; `groupByNote` (`review.ts`)
   decides the folding. `ImportReview` is one import's facts to tick, and `ApproveResults` names what Approve all did to
   each item (approved, still pending and why, skipped and why) until dismissed.
+- **`CountBadge`**: how many things on a tab need the owner, beside its label in the tab strip and the phone menu (Memory → Review). A tab's `badge` in `nav.ts` gives the count; `shell.review` holds it, set by the Memory page from its index and refreshed by the other Memory pages.
 - **`PinnedWorkspace`**: a page's working area under its header (Memory's files, Files, Talk). On a wide screen it is
   one screen tall and ends the page: scrolling moves the header away, then its bar pins at the top and the panes fill
   the rest. Panes take `pinScroll`, so they scroll on their own only once pinned and the page always scrolls first;

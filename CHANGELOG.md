@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Memory's review cards move to their own Review tab.** The Memory health card and the Waiting for you cards (memory edits, imports, facts Dom thinks are already in your notes) no longer push the notes down the page: Memory opens on **Notes**, and **Review** sits beside it with a badge counting what needs you (edits, imports and facts waiting, a Try again, notes too full or past 90%). A link to a review card opens Review at it, including the notices about imports, the memory doctor's fixes and a note almost full, and an older `/app/memory?proposal=` link.
+
 ## [0.9.4] - 2026-11-30
 
 - **Set a person's preferred name.** On the Memory page a person's note has a **Preferred name** button that changes the name the People list and the chips on notes show, at once. In your DM you can ask Dom (`set_preferred_name`): he sends you a card naming the person and the exact new name ("Set Robin's preferred name → “Rob”?"), and only your tap on it sets it; a forward, a note, a website or anything else can at most produce a card, and a card is refused after a restart or once it expires. The profile's file and the person's display name stay as they were. In your DM, name the person as you know them (a name or a handle): Dom finds them among the people he knows, and if he doesn't know them, or several match, he asks you instead of guessing.

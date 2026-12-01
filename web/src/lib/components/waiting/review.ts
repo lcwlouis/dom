@@ -1,7 +1,7 @@
-import type { ApproveAllResult } from "$lib/api";
+import type { ApproveAllResult, MemoryIndex } from "$lib/api";
 
 /**
- * What waits for the owner, laid out for review (the Waiting page and Memory's Waiting for you). Several approvable
+ * What waits for the owner, laid out for review (the Waiting page and Memory → Review). Several approvable
  * edits and facts to one note read as one group, oldest first, which is the order Approve all applies them in. Ids are
  * opaque: the order is the one the server lists them in (oldest first), never one made from the ids.
  */
@@ -84,4 +84,21 @@ export function outcomes(result: ApproveAllResult, titles: Map<string, string>):
 /** The ids Approve all left pending, with why: shown on their own items until the results are dismissed. */
 export function problems(result: ApproveAllResult): Record<string, string> {
   return Object.fromEntries(result.failed.map(({ id, message }) => [id, message]));
+}
+
+/**
+ * What Memory → Review holds for the owner, as its tab's badge: each memory edit, each import to review, each fact Dom
+ * thinks is already in the notes, a Try again (facts that couldn't be placed), each note too full for the facts held
+ * for it, and each note past 90% of its cap. A health line that only reports (the last check, its fixes already
+ * counted as edits, a failed attempt Dom retries on his own) adds nothing.
+ */
+export function memoryReviewCount(index: Pick<MemoryIndex, "imports" | "edits" | "organizing_disputed" | "organizing_stuck" | "organizing_full" | "doctor">): number {
+  return (
+    index.imports.length +
+    index.edits.length +
+    index.organizing_disputed.length +
+    (index.organizing_stuck ? 1 : 0) +
+    index.organizing_full.length +
+    index.doctor.full.length
+  );
 }

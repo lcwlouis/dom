@@ -5,6 +5,7 @@
   import X from "@lucide/svelte/icons/x";
   import { buttonVariants } from "$lib/components/ui/button";
   import * as Sheet from "$lib/components/ui/sheet";
+  import CountBadge from "$lib/components/kit/CountBadge.svelte";
   import { destinations, search, visibleTabs, waiting, type Destination } from "$lib/nav";
   import { shell } from "$lib/shell.svelte";
   import { cn } from "$lib/utils";
@@ -92,6 +93,7 @@
                     <a href={tab.href} onclick={go} aria-current={on ? "page" : undefined} class={cn(link, "min-h-10 text-sm", on && active)}>
                       <tab.icon class={cn("size-4", on && "text-signal")} aria-hidden="true" />
                       {tab.label}
+                      {#if tab.badge}<CountBadge count={tab.badge()} class="ml-auto" />{/if}
                     </a>
                   </li>
                 {/each}

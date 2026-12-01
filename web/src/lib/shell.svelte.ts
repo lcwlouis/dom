@@ -1,4 +1,5 @@
-import { getJSON } from "$lib/api";
+import { getJSON, type MemoryIndex } from "$lib/api";
+import { memoryReviewCount } from "$lib/components/waiting/review";
 
 /** What the navigation shows on every page: the count of things waiting for the owner, and Dom's version. */
 class Shell {
@@ -6,6 +7,8 @@ class Shell {
   version = $state("");
   /** Memory → Carried history is in the navigation: activity sharing isn't off, or the record holds a status. */
   carried = $state(false);
+  /** What Memory → Review holds for the owner, shown as its tab's badge on every Memory page. */
+  review = $state(0);
 
   async refresh(): Promise<void> {
     try {
@@ -14,6 +17,15 @@ class Shell {
       this.version = answer.version;
     } catch {
       // the pages say when Dom can't be reached; the dot just keeps its last answer
+    }
+  }
+
+  /** Memory → Review's count, for the Memory pages that don't load the memory index themselves (the Memory page sets it as it loads). */
+  async refreshReview(): Promise<void> {
+    try {
+      this.review = memoryReviewCount(await getJSON<MemoryIndex>("/api/memory"));
+    } catch {
+      // the badge keeps its last count
     }
   }
 
