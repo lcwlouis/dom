@@ -67,8 +67,9 @@ def media_days(
 ) -> list[dict[str, int]] | None:
     """Studio media Dom sent (voice notes, photos, video notes; never stickers or GIFs) in each 24 hours back from
     `now`, newest first: how many were asked for, how many he sent unprompted, and how many turns heard a good-moment
-    nudge. An item is asked for when it answers a message and someone in that chat asked for media (actions.
-    asks_for_media) after Dom last spoke there and in the ASK_LOOKBACK up to it; an item answering nothing (an opener) is unprompted. None when the
+    nudge. An item is asked for when it answers a message and that message's sender asked for media (actions.
+    asks_for_media) in the same chat and forum topic, after Dom last spoke in that topic and in the ASK_LOOKBACK up to
+    it; an item answering nothing (an opener) is unprompted. A word match, so the split is an estimate. None when the
     database has no record of what a message answers."""
     buckets = [{"asked": 0, "unprompted": 0, "nudges": 0} for _ in range(max(1, math.ceil(days)))]
 
@@ -86,7 +87,7 @@ def media_days(
     kinds = ", ".join(f"'{kind}'" for kind in STUDIO_KINDS)
     try:
         rows = conn.execute(
-            "SELECT m.chat_id, m.created_at, t.created_at FROM messages m "
+            "SELECT m.chat_id, m.created_at, t.created_at, t.sender_user_id, t.thread_id FROM messages m "
             "LEFT JOIN messages t ON t.chat_id = m.chat_id AND t.msg_id = m.reply_to_msg_id "
             "AND m.reply_to_msg_id IS NOT NULL "
             "WHERE m.role = 'assistant' AND m.is_deleted = 0 AND m.created_at >= ? AND json_valid(m.media_json) "
@@ -95,7 +96,7 @@ def media_days(
         ).fetchall()
     except sqlite3.Error:  # a stripped-down or very old messages table
         return None
-    for chat, at, trigger_at in rows:
+    for chat, at, trigger_at, sender, topic in rows:
         if (slot := bucket(at)) is None:
             continue
         asked = False
@@ -104,13 +105,15 @@ def media_days(
                 start = (_instant(trigger_at) - ASK_LOOKBACK).isoformat()
             except (TypeError, ValueError):
                 start = trigger_at
-            # What the reply answered: the human messages after Dom last spoke in that chat, within the lookback.
+            # What the reply answered: what the trigger's sender said in its topic since Dom last spoke there, within
+            # the lookback. Another person's request, or one in another topic, is not this item's.
             asked = any(asks_for_media(text or "") for (text,) in conn.execute(
-                "SELECT text FROM messages WHERE chat_id = ? AND role = 'user' AND is_bot = 0 AND is_deleted = 0 "
+                "SELECT text FROM messages WHERE chat_id = ? AND thread_id IS ? AND sender_user_id IS ? "
+                "AND role = 'user' AND is_bot = 0 AND is_deleted = 0 "
                 "AND julianday(created_at) >= julianday(?) AND julianday(created_at) <= julianday(?) "
                 "AND julianday(created_at) > julianday(COALESCE((SELECT max(created_at) FROM messages WHERE chat_id = ? "
-                "AND role = 'assistant' AND julianday(created_at) < julianday(?)), '0001-01-01'))",
-                (chat, start, trigger_at, chat, trigger_at),
+                "AND thread_id IS ? AND role = 'assistant' AND julianday(created_at) < julianday(?)), '0001-01-01'))",
+                (chat, topic, sender, start, trigger_at, chat, topic, trigger_at),
             ))
         slot["asked" if asked else "unprompted"] += 1
     try:
@@ -131,7 +134,9 @@ def _media_block(buckets: list[dict[str, int]] | None) -> list[str]:
     out = ["studio media by Dom per day (voice notes, photos, video notes; stickers excluded)"]
     if buckets is None:
         return [*out, "  not available on this database"]
+    minutes = int(ASK_LOOKBACK.total_seconds() // 60)
     out += [
+        f"  asked vs unprompted is a {minutes}-minute word-match estimate",
         f"  {'24 hours':46} {'asked':>8} {'unprompted':>11} {'nudges':>8}",
     ]
     for n, slot in enumerate(buckets):

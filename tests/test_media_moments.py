@@ -1,5 +1,6 @@
 """v0.9.5: Dom sends voice notes and photos on his own at good moments and in his openers (synthetic chats only)."""
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -77,7 +78,8 @@ def test_dom_texting_first_is_a_good_moment():
 
 @pytest.mark.parametrize("text", [
     "what time does the mrt close?", "can you check the weather", "hey, what's the capital of france?",
-    "explain how mortgages work", "is it raining there",
+    "explain how mortgages work", "is it raining there", "hey, quick question: what is the capital of France",
+    "btw where do you live", "oh and, can you check my flight", "lol ok so is it raining there",
 ])
 def test_a_factual_question_or_a_request_for_detail_is_never_a_good_moment(text):
     assert moment(text) is None
@@ -122,18 +124,33 @@ async def test_the_nudge_is_spaced_per_chat_and_drawn_by_scope(tmp_path):
     store = Store(tmp_path, owner_id=OWNER)
     try:
         gate = NudgeGate(store, Draw(0.3))
-        assert await gate.due(5, "friend_dm", NOW)
-        assert not await gate.due(-5, "group", NOW)  # 0.3 misses a group's lower chance
+        assert await gate.claim(5, "friend_dm", NOW)
+        assert await store.kv_get(f"{NUDGE_KEY}5") == NOW.isoformat()  # the claim itself starts the spacing
+        assert not await gate.claim(-5, "group", NOW)  # 0.3 misses a group's lower chance
+        assert await store.kv_get(f"{NUDGE_KEY}-5") is None  # and a missed draw claims nothing
         assert NUDGE_CHANCE["group"] < NUDGE_CHANCE["friend_dm"]
-        await gate.spent(5, NOW)
-        assert not await gate.due(5, "friend_dm", NOW + NUDGE_SPACING - timedelta(minutes=1))
-        assert await gate.due(6, "friend_dm", NOW)  # another chat is spaced on its own
-        assert await gate.due(5, "friend_dm", NOW + NUDGE_SPACING)
+        assert not await gate.claim(5, "friend_dm", NOW + NUDGE_SPACING - timedelta(minutes=1))
+        assert await gate.claim(6, "friend_dm", NOW)  # another chat is spaced on its own
+        assert await gate.claim(5, "friend_dm", NOW + NUDGE_SPACING)
         gate.rng = Draw(0.99)
-        assert not await gate.due(7, "owner_dm", NOW)  # a good moment still has to pass the draw
+        assert not await gate.claim(7, "owner_dm", NOW)  # a good moment still has to pass the draw
         await store.kv_set(f"{NUDGE_KEY}8", "garbage")
         gate.rng = Draw(0.0)
-        assert await gate.due(8, "owner_dm", NOW)  # an unreadable stamp never blocks nudges for good
+        assert await gate.claim(8, "owner_dm", NOW)  # an unreadable stamp never blocks nudges for good
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("stamp", [None, (NOW - NUDGE_SPACING).isoformat()])
+async def test_two_turns_at_once_never_both_claim_the_nudge(tmp_path, stamp):
+    """An opener and a reply (or a reply composed again after it was superseded) racing for the same window."""
+    store = Store(tmp_path, owner_id=OWNER)
+    try:
+        if stamp is not None:
+            await store.kv_set(f"{NUDGE_KEY}5", stamp)
+        gate = NudgeGate(store, Draw(0.0))
+        claims = await asyncio.gather(*(gate.claim(5, "owner_dm", NOW) for _ in range(4)))
+        assert sorted(claims) == [False, False, False, True]
     finally:
         store.close()
 
@@ -148,6 +165,17 @@ async def test_a_turn_that_used_tools_hears_the_nudge_no_longer_applies(env, nud
     )
     after_tools = script.requests[1]["messages"][-1]["content"]
     assert (NUDGE_WITHDRAWN in after_tools) is nudged
+
+
+async def test_a_media_promise_after_the_nudge_was_withdrawn_is_cut_not_offered(env):  # noqa: F811
+    promise = json.dumps({"bubbles": ["found it, the mrt runs till midnight", "i'll send you a voice note about it"]})
+    script = Script(reply(tool_calls=[call("search", {"query": "mrt hours"})]), reply(promise))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], core_tools(), ctx_for(env),
+        media_offered=frozenset({"voice"}), media_nudge=True,
+    )
+    assert len(script.requests) == 2  # no repair round asking to add the voice note
+    assert [b.text for b in actions.bubbles] == ["found it, the mrt runs till midnight"] and not actions.voice
 
 
 async def test_a_long_voice_note_is_not_a_long_text_reply(env):  # noqa: F811
@@ -182,6 +210,26 @@ async def test_a_hello_at_often_gets_the_nudge_and_counts_it_once_sent(make_app,
     assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is not None  # the reply went out: the spacing starts
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey again", msg_id=2))
     assert "This is a good moment" not in studio_note(app, 1)  # within the spacing
+
+
+async def test_the_nudge_is_claimed_before_the_model_hears_it(make_app, studio_server):  # noqa: F811
+    """The spacing starts with the claim, not with a sent reply: a turn composed at the same time (an opener, or this
+    reply composed again after a newer message superseded it) finds the window taken."""
+    app = make_app(contents=('{"bubbles":["hey"]}', '{"bubbles":["haha"]}'))
+    await connect(app, studio_server)
+    often(app)
+    await online(app, OWNER)
+    seen = []
+
+    def record(request):
+        with app.store._lock:
+            seen.append(app.store._kv_get(f"{NUDGE_KEY}{OWNER}"))
+        return app.script(request)
+
+    app.client.http._transport.handler = record  # what the stamp holds when each model request goes out
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey"))
+    assert "This is a good moment" in studio_note(app)
+    assert seen and seen[0] is not None  # already claimed while the nudged turn was being composed
 
 
 @pytest.mark.parametrize("level", ["rarely", "sometimes"])
@@ -290,3 +338,38 @@ async def test_eval_counts_studio_media_per_day_asked_and_unprompted(tmp_path):
                     {"asked": 0, "unprompted": 0, "nudges": 0}]
     report = eval_tone.tone_report(tmp_path)
     assert "studio media by Dom per day" in report and "selfie" not in report
+    assert "asked vs unprompted is a 15-minute word-match estimate" in report
+
+
+async def test_eval_counts_a_request_only_from_the_trigger_s_sender_and_topic(tmp_path):
+    """In a group, one person asking for a selfie doesn't make the photo Dom sends someone else asked for, nor does a
+    request in another forum topic."""
+    store = Store(tmp_path, owner_id=OWNER)
+    now = datetime.now(timezone.utc)
+
+    def row(n, text, *, minutes, sender=None, topic=None, media=None, reply_to=None):
+        return StoredMessage(
+            chat_id="-9", msg_id=n, reply_to_msg_id=reply_to, text=text, role="user" if sender else "assistant",
+            is_bot=sender is None, sender_user_id=sender, thread_id=topic, visibility_scope="chat:-9",
+            media_json=json.dumps(media) if media else None, created_at=(now - timedelta(minutes=minutes)).isoformat(),
+        )
+
+    try:
+        for message in (
+            row(1, "send me a selfie", minutes=10, sender=111),  # someone else asks
+            row(2, "look at my sunset", minutes=9, sender=222),
+            row(3, "[photo] mine", minutes=8, media={"kind": "photo"}, reply_to=2),  # answers 222: unprompted
+            row(4, "voice note pls", minutes=6, sender=333, topic=7),  # asked in topic 7
+            row(5, "hey", minutes=5, sender=333, topic=8),
+            row(6, "[voice] hi", minutes=4, media={"kind": "voice"}, reply_to=5, topic=8),  # answers topic 8: unprompted
+            row(7, "lemme hear your voice", minutes=3, sender=333, topic=8),
+            row(8, "[voice] hello", minutes=2, media={"kind": "voice"}, reply_to=7, topic=8),  # asked for
+        ):
+            await store.record_new_message(message)
+    finally:
+        store.close()
+    conn = eval_tone.connect(tmp_path)
+    try:
+        assert eval_tone.media_days(conn, 1, now) == [{"asked": 1, "unprompted": 2, "nudges": 0}]
+    finally:
+        conn.close()

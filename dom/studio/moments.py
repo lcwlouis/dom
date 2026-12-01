@@ -28,7 +28,7 @@ NUDGE_SPACING = timedelta(hours=3)  # at most one nudge per chat in this long, w
 NUDGE_CHANCE: dict[Scope, float] = {"owner_dm": 0.5, "friend_dm": 0.5, "group": 0.25}
 RELAXED_GAP = timedelta(hours=3)  # a relaxed chat is a good moment once Dom has sent no studio media here for this long
 RELAXED_MAX_CHARS = 160  # longer messages are someone telling or asking something, not easy back-and-forth
-NUDGE_KEY = "studio:nudge:"  # + chat id: when this chat last heard a nudge that went out with a reply
+NUDGE_KEY = "studio:nudge:"  # + chat id: when a turn in this chat last claimed a nudge
 
 _ONE = r"[\s!.,~]*\?*[\s!.,~]*"  # the punctuation that ends a social phrase, so its "?" doesn't read as a question
 # A hello opening the message: "hey", "morning!", "gm", "yo what's up".
@@ -51,9 +51,16 @@ _DAY = re.compile(
     r"|where\s+(?:are|r)\s+(?:you|u)(?:\s+now)?|wyd|wru|hbu|wbu|what\s+about\s+(?:you|u)|and\s+(?:you|u))\b" + _ONE,
     re.IGNORECASE,
 )
-# A question with no question mark: "can you check…", "what time is it", "do you know…".
+# Conversational lead-ins a question can follow: "quick question:", "btw", "oh and", "ok so".
+_LEAD_IN = (
+    r"(?:(?:quick|random|small|dumb|silly|serious|real|honest)\s+)?(?:question|q)|btw|by\s+the\s+way|fyi|ps|so|ok(?:ay)?"
+    r"|oh+|ah+|hm+|um+|uh+|also|and|but|anyway|anyways|wait|actually|well|lol|lmao|haha+"
+)
+# A question with no question mark: "can you check…", "what time is it", "do you know…", at the start of a clause or
+# after lead-ins ("quick question: what is…", "btw where do you live").
 _QUESTION_START = re.compile(
-    r"(?:^|[.!\n]\s*)(?:what|when|where|which|who|whom|whose|why|how|is|are|was|were|do|does|did|can|could|would|will"
+    rf"(?:^|[.!?:;\n])\s*(?:(?:{_LEAD_IN})\b[\s,:;\u2013\u2014-]*)*"
+    r"(?:what|when|where|which|who|whom|whose|why|how|is|are|was|were|do|does|did|can|could|would|will"
     r"|should|shall|have|has)\b",
     re.IGNORECASE,
 )
@@ -112,20 +119,26 @@ def good_moment(
 
 class NudgeGate:
     """The nudge's own rate limit: one per chat per NUDGE_SPACING (kept in the store, so a restart doesn't reset it),
-    and a draw of NUDGE_CHANCE for the chat's scope. A nudge counts once a turn that heard it has sent something."""
+    and a draw of NUDGE_CHANCE for the chat's scope."""
 
     def __init__(self, store: Store, rng: Random):
         self.store, self.rng = store, rng
 
-    async def due(self, chat_id: int, scope: Scope, now: datetime) -> bool:
-        last = await self.store.kv_get(f"{NUDGE_KEY}{chat_id}")
+    async def claim(self, chat_id: int, scope: Scope, now: datetime) -> bool:
+        """Whether this turn may nudge. A True has already started the chat's spacing in the store, before the nudge
+        reaches any note, so two turns at once (an opener and a reply, or a reply composed again after it was
+        superseded) never both nudge inside one spacing. The window is kept even when the nudged turn ends up sending
+        nothing: a nudge lost now and then is the safe side of that trade."""
+        key = f"{NUDGE_KEY}{chat_id}"
+        last = await self.store.kv_get(key)
         if last is not None:
             try:
                 if now - datetime.fromisoformat(last) < NUDGE_SPACING:
                     return False
             except (TypeError, ValueError):  # an unreadable stamp: treat it as never, rather than never nudge again
                 pass
-        return self.rng.random() < NUDGE_CHANCE[scope]
-
-    async def spent(self, chat_id: int, now: datetime) -> None:
-        await self.store.kv_set(f"{NUDGE_KEY}{chat_id}", now.isoformat())
+        if self.rng.random() >= NUDGE_CHANCE[scope]:
+            return False
+        # Compare and set on the stamp just read: of two turns that read the same one, exactly one wins.
+        stamp = now.isoformat()
+        return await (self.store.kv_claim(key, stamp) if last is None else self.store.kv_swap(key, last, stamp))

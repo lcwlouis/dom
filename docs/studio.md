@@ -74,15 +74,21 @@ his day went, someone sharing a photo, a relaxed chat with no studio media from 
 (Dom texting first, matching his preset and mood of the day). Never: task mode, a skill or a document arriving, a goal
 check-in, a factual question or a request for detail, someone asking for media (he sends it then anyway), a bot's
 message, an owner message in a group (it may be answered privately, and private replies never carry media), or when no
-kind is on offer (switches, limits, gaps, an away studio with no cloud backup). A turn that calls a tool is told, with
-the tool results, that the nudge no longer applies.
+kind is on offer (switches, limits, gaps, an away studio with no cloud backup). A question counts as factual with or
+without a question mark, also after a lead-in ("hey, quick question: what is…", "btw where…"). A turn that calls a tool
+is told, with the tool results, that the nudge no longer applies, and a bubble that still promises media then has the
+promise cut out instead of being asked to add it.
 
-The nudge is rate-limited on its own: at most one per chat every 3 hours (counted once a reply that heard it went out,
-whatever Dom chose), and a good moment must also pass a draw of 50% in a DM or 25% in a group. Everything else stays as
+The nudge is rate-limited on its own: at most one per chat every 3 hours, and a good moment must also pass a draw of 50%
+in a DM or 25% in a group. A turn that wins the draw claims the chat's 3 hours in the store before its note carries the
+nudge, whatever Dom then sends (or doesn't), so an opener and a reply at the same time, or a reply composed again after a
+newer message, never both hear one. Everything else stays as
 it is: the per-chat and daily limits, the gaps, the spend caps, `local_exempt_from_budget`, the privacy screen, and the
 style gates (a voice note is spoken, so its text never counts as a long reply). The constants are in
 `dom/studio/moments.py`. `dom eval tone` prints studio media per day, split asked for and unprompted, with the nudges
-given, so the change can be read after a few days.
+given, so the change can be read after a few days. The split is a 15-minute word-match estimate: an item counts as asked
+for when the sender of the message it answers asked for media in the same chat and forum topic, since Dom last spoke
+there and in the 15 minutes before.
 
 ## Where the studio runs
 

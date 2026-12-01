@@ -183,7 +183,6 @@ class TurnAttempt:
     superseded_by: str | None = None  # who sent the message that cancelled this attempt: owner, person or bot
     pac_turn: PacTurn | None = None  # the activity-sharing view this recipient turn was composed with (PAC §6.6)
     style_put_back: bool = False  # a style put-back already ran in this turn, so a recompose doesn't run a second (P2)
-    media_nudged: bool = False  # the turn note named a good moment for media; it counts once something is sent
 
     def commit(self) -> None:
         self.committed = True
@@ -1501,13 +1500,6 @@ class Dispatcher:
                 self._bots_in_flight.remove(bot_key)
             if not restarting and not migrating:
                 self._finish_notices(chat_id, attempt)
-            if attempt.committed and attempt.media_nudged:
-                # The nudge's spacing starts once a reply that heard it went out, whatever Dom chose to send.
-                nudged = self._spawn(self.media_nudges.spent(chat_id, self.now()), committed=True)
-                try:
-                    await asyncio.shield(nudged)
-                except Exception:
-                    log.exception("could not record the media nudge in chat %s", chat_id)
             if attempt.delivered and attempt.reminder_ids:
                 # Settle the reminder before the next prompt can pick it up again.
                 # Trade-off accepted: `delivered` flips on the first bubble, so a later bubble failing still
@@ -2704,12 +2696,11 @@ class Dispatcher:
                         private_offered=self._ephemeral_recipient(scope, newest) is not None,
                         last_media=max((stamp for _, stamp in delivered), default=None),
                     )
-                    if moment is not None and await self.media_nudges.due(chat_id, scope, self.now()):
+                    # The claim starts the chat's spacing before the note carries the nudge (NudgeGate.claim).
+                    if moment is not None and await self.media_nudges.claim(chat_id, scope, self.now()):
                         nudge = nudge_line(moment, nudgeable)
                         turn_log.step("Media nudge")
                         turn_log.event("media_nudge", moment=moment, kinds=sorted(nudgeable))
-                        if attempt is not None:
-                            attempt.media_nudged = True
                 note += f"\n{studio_turn_note(remaining, outfits(config.studio, preset), event_note, config.studio.spontaneity, nudge) or STUDIO_UNAVAILABLE}"
         if attempt is not None:
             attempt.assistant = preset is not None and preset.name == ASSISTANT
@@ -2842,8 +2833,6 @@ class Dispatcher:
             wardrobe = outfits(app.config.studio, preset)
             outfit = wardrobe[0] if wardrobe else None
             actions = actions.model_copy(update={"outfit": actions.outfit if actions.outfit in wardrobe else outfit})
-        if nudge and attempt is None and not actions.no_response:  # an opener: there is no attempt to count it on
-            await self.media_nudges.spent(chat_id, self.now())
         if casual_ids and not actions.no_response:
             if attempt is None:
                 await self.reminders.consume(casual_ids)
