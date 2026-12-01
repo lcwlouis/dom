@@ -7,6 +7,7 @@ named `vX.Y.Z`.
 ## [Unreleased]
 
 - **Run now preserves the spacing between memory questions.** A memory check finishing in the background keeps the time Dom last asked you a question, so the next one still waits at least three hours.
+- **An unsent video doesn't reserve spend.** When the deadline ends a video before submission, Dom releases its estimate. The deadline, desktop skill and Media limits tests now check the stored cost, skill and refreshed limits at the relevant step.
 
 ## [0.9.6] - 2026-12-01
 

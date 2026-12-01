@@ -641,6 +641,8 @@ async def test_publish_skill_under_a_spend_cap_skips_only_the_drafting_pass(make
     assert draft_requests == []  # no drafting call past the cap ...
     [proposal] = await app.proposals.pending()  # ... but the owner still gets the skill as the desktop wrote it
     assert proposal["title"] == "Skill: skipped-skill"
+    body = json.loads(proposal["body_json"])
+    assert (body["name"], body["description"], body["body"]) == ("skipped-skill", "Desc", "Body")
 
 
 async def test_sandbox_alert_retries_telegram_flood_with_app_sleep(make_app, monkeypatch):

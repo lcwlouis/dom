@@ -21,6 +21,8 @@ npm run test:screens:update   # re-render the PNG baselines in screens/baseline 
 The screens pin the browser to the preview's clock and to UTC, so relative times and date groups hold in every
 baseline. The screens start the preview on port 8765, or reuse a server already there. With another worktree's preview
 running, set `DOM_PREVIEW_PORT` to a free port so the screens test this checkout.
+The Media limits save test waits for the rendered limits refresh after changing
+another permission, so its next save uses the refreshed configuration revision.
 
 `npm run dev` serves the app with hot reload and proxies `/api` to a fictional Dom: start
 `uv run python tests/web_preview.py` from the repo root first. The dev server does not send Dom's CSP, so check

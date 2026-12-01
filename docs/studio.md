@@ -295,7 +295,10 @@ are `heygen/heygen-avatar-6-turbo` and `heygen/heygen-avatar-6`, with 1080p
 as their smallest advertised resolution. In the 2026-11-24 live test, Avatar IV
 rejected inline WAV with an HTTPS-only error, while Avatar 6 Turbo accepted it.
 Replace existing Avatar IV backups in Settings → Models. The cloud job shares
-one deadline from speech through encoding.
+one deadline from speech through encoding. An estimate is reserved before
+submission to protect the spend cap. If the deadline fires during that
+reservation, Dom releases it. An accepted job keeps its estimate until the
+provider reports its final cost.
 Dom downloads the clip through OpenRouter's authenticated content URL and
 maps his own audio into the Telegram video note. If the avatar fails, eligible
 voice-note fallback can reuse that audio. See [provider data handling](privacy.md#separate-media-key)

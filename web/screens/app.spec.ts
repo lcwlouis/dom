@@ -1304,8 +1304,19 @@ test.describe("interactions under the CSP", () => {
     // came with its limits, not the page's older one.
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
+    let showRefreshedTotal = false;
     await page.route("**/api/studio/limits", async (route) => {
-      if (route.request().method() === "GET") await held;
+      if (route.request().method() === "GET") {
+        await held;
+        if (showRefreshedTotal) {
+          showRefreshedTotal = false;
+          const response = await route.fetch();
+          const data = await response.json();
+          // A changed standing identifies the rendered refresh without changing the limit being edited.
+          data.owner.daily_left = 97;
+          return route.fulfill({ response, json: data });
+        }
+      }
       await route.continue();
     });
     await page.goto("/app/system");
@@ -1370,8 +1381,10 @@ test.describe("interactions under the CSP", () => {
     // (empty) field survives that reload.
     await gap.fill("");
     const groups = page.getByRole("switch", { name: "Private replies in groups" });
+    showRefreshedTotal = true;
     await groups.click();
     await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: on." })).toBeVisible();
+    await expect(global.getByText("97 left today across all chats.")).toBeVisible();
     await expect(gap).toHaveValue("");
     // Back as it was.
     await gap.fill("30");
