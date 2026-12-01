@@ -284,6 +284,18 @@ async def test_a_contradiction_is_asked_in_the_dm_with_both_versions(make_app):
     assert await app.memory_doctor.ask_due() is False
 
 
+@pytest.mark.parametrize(("line", "dated"), [
+    ("- dentist on 3 May", True), ("- dentist May 3", True), ("- moving in May", True), ("- trip on 2026-12-05", True),
+    ("- 3 may be 4 cats", False), ("- the cats may be 4 by now", False),
+    ("- likes oat milk (until 2026-12-05)", False), ("- likes oat milk (as of 2026-12-01)", False),
+])
+def test_a_dated_plan_needs_a_date_of_its_own(line, dated):
+    """v0.9.6 review (Fable): an end date or "may" the verb made a line a dated plan."""
+    from dom import notes
+
+    assert notes.dated_plan(line) is dated
+
+
 @pytest.mark.parametrize("choice", ["first", "second", "stale"])
 async def test_memory_pass_queues_a_dated_plan_question_for_the_owner(make_app, choice):
     from dom.memory_pass import MemoryPass
@@ -327,7 +339,8 @@ async def test_memory_pass_queues_a_dated_plan_question_for_the_owner(make_app, 
         assert private(app).read("private/NOTES.md") == plan + "\n"
         assert await app.proposals.settled() == []
     else:
-        assert private(app).read("private/NOTES.md") == f"- {alternative} {{entities project:sample}}\n"
+        # The old line's end date stays, so the plan still leaves the note when it passes.
+        assert private(app).read("private/NOTES.md") == f"- {alternative} (until 2026-12-05) {{entities project:sample}}\n"
         assert (await app.proposals.settled())[0]["status"] == "approved"
 
 
@@ -395,7 +408,7 @@ async def test_dated_plan_answer_keeps_newer_lines_in_same_note(make_app):
     put(app.home, "private/NOTES.md", f"{plan}\n{newer}\n")
     outcome = await app.memory_doctor.answer(finding["id"], "second", app.bot._next_id)
     assert outcome == "Updated the plan in NOTES.md."
-    assert private(app).read("private/NOTES.md") == f"- {alternative}\n{newer}\n"
+    assert private(app).read("private/NOTES.md") == f"- {alternative} (until 2026-12-05)\n{newer}\n"
 
 
 @pytest.mark.parametrize("mid_change", ["edited", "deleted"])

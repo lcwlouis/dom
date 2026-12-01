@@ -238,11 +238,15 @@ def render() -> str:
         "the primary failed gets no style put-back. A second answer's bubbles are sent as they stand, with "
         "everything else (private, voice, a sticker, the "
         "reaction) kept from the first answer. The Turn log shows `Style put back`.",
-        "Required tools, unsupported completion claims, action promises, media promises and style share one "
-        "put-back per turn. If Dom claims he finished something without calling a tool or having a tool result "
-        "from that turn, he gets a chance to correct it. The turn cuts any unsupported completion claim or "
-        "unkept media promise that remains. Malformed answers still use their own recovery path, with style "
-        "rewording skipped on recovery.",
+        "Required tools, unbacked completion claims, action promises, media promises and style share one "
+        "put-back per turn. A completion claim is checked only in the owner's DM, when his message plainly asks "
+        "for something a tool on offer does (a reminder, the calendar, sending a message or file, a booking, "
+        "deleting, a goal or task; never \"remember\" or \"note that\"), and the reply says it is done "
+        "(\"done\", \"added it\", \"sent\") while that tool did not succeed this turn. Another tool, such as a "
+        "search, does not count. After the put-back only the false sentence is cut; if nothing else would remain, "
+        "the answer goes out as it is and the Turn log shows `Unbacked completion kept`. Any unkept media promise "
+        "that remains is cut. Malformed answers still use their own recovery path, with style rewording skipped "
+        "on recovery.",
         "Every turn note gives the local dates and weekdays for today and the following 13 days. These dates "
         "stay in the uncached part of the prompt.",
         "Em, en and figure dashes in every reply the model composes (chat turns, reports, reminders, guest "

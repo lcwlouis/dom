@@ -27,9 +27,9 @@ def add(file, text):
     return {"file": file, "op": "add", "text": text}
 
 
-async def put(app, chat_id, msg_id, text, sender=FRIEND, name="Fran", role="user"):
+async def put(app, chat_id, msg_id, text, sender=FRIEND, name="Fran", role="user", authored=False):
     await app.store.record_new_message(StoredMessage(
-        chat_id=str(chat_id), msg_id=msg_id, sender_user_id=sender if role == "user" else None,
+        chat_id=str(chat_id), msg_id=msg_id, sender_user_id=sender if role == "user" else None, authored=authored,
         sender_name=name if role == "user" else "", role=role, is_bot=role == "assistant",
         visibility_scope=app.store.visibility_for(chat_id), text=text, created_at=LONG_AGO.format(msg_id % 60),
     ))
@@ -77,16 +77,68 @@ async def test_spend_cap_notice_runs_outside_the_chat_lock(make_app, monkeypatch
     assert not app.script.requests and await cursor(app, GROUP) == 0
 
 
-@pytest.mark.parametrize("kind", ["replace", "remove"])
-async def test_the_owner_memory_pass_cannot_directly_change_a_dated_plan(make_app, tmp_path, kind):
-    plan = "- The sample meetup is on 5 Dec (until 2026-12-05)"
+PLAN = "- The sample meetup is on 5 Dec (until 2026-12-05)"
+
+
+def doctor_on(app):
+    app.config = app.config.model_copy(update={"memory_self_edit": True})
+
+
+@pytest.mark.parametrize(("kind", "said"), [
+    ("replace", "nope, that was last Saturday"), ("remove", "nope, that was last Saturday"), ("replace", "that's wrong"),
+])
+async def test_a_dated_plan_the_owner_only_contradicts_waits_for_the_doctors_question(make_app, tmp_path, kind, said):
     app = make_app(contents=(ops({"file": "NOTES.md", "op": kind, "old": "5 Dec", "text": "28 Nov"}),))
-    files(tmp_path, "private/NOTES.md", plan)
-    await put(app, OWNER, 1, "nope, that was last Saturday", sender=OWNER)
+    doctor_on(app)
+    files(tmp_path, "private/NOTES.md", PLAN)
+    await put(app, OWNER, 1, said, sender=OWNER, authored=True)
 
     assert await MemoryPass(app).run(OWNER)
-    assert files(tmp_path, "private/NOTES.md") == plan
+    assert files(tmp_path, "private/NOTES.md") == PLAN
     assert files(tmp_path, "private/NOTES.former.md") is None
+    assert DATED_PLAN_RULE in app.script.requests[0]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("asked", [
+    "move the meetup to 28 Nov", "it's now 28 Nov", "it moved to 28 Nov", "reschedule the meetup to 28 Nov",
+    "change it to 28 Nov",
+])
+async def test_a_change_the_owner_asks_for_updates_the_dated_plan(make_app, tmp_path, asked):
+    """v0.9.6 review (Fable): an explicit change was refused and turned into a doctor question."""
+    app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": "5 Dec", "text": "28 Nov"}),))
+    doctor_on(app)
+    files(tmp_path, "private/NOTES.md", PLAN)
+    await put(app, OWNER, 1, asked, sender=OWNER, authored=True)
+
+    assert await MemoryPass(app).run(OWNER)
+    assert "28 Nov" in files(tmp_path, "private/NOTES.md")
+    assert DATED_PLAN_RULE not in app.script.requests[0]["messages"][0]["content"]
+
+
+async def test_with_the_memory_doctor_off_nothing_is_held(make_app, tmp_path):
+    app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": "5 Dec", "text": "28 Nov"}),))
+    files(tmp_path, "private/NOTES.md", PLAN)
+    await put(app, OWNER, 1, "nope, that was last Saturday", sender=OWNER, authored=True)
+
+    assert await MemoryPass(app).run(OWNER)
+    assert "28 Nov" in files(tmp_path, "private/NOTES.md")
+    system, user = app.script.requests[0]["messages"]
+    assert DATED_PLAN_RULE not in system["content"] and '"op": "question"' not in user["content"]
+
+
+def test_only_a_held_write_refuses_a_dated_plan(make_app, tmp_path):
+    """The hold is the memory pass's choice (memory_doctor.settles_dated_plans), not a rule of every private write."""
+    app = make_app()
+    files(tmp_path, "private/NOTES.md", PLAN)
+    home = app.home.scoped(allow_private=True)
+    held = home.memory_write("private/NOTES.md", "replace", "28 Nov", "5 Dec", source=str(OWNER), owner_side=True,
+                             hold_dated_plans=True)
+    assert not held.ok and "settle a dated plan" in held.error
+    assert home.memory_write("private/NOTES.md", "replace", "28 Nov", "5 Dec", source=str(OWNER), owner_side=True).ok
+    assert not app.memory_doctor.settles_dated_plans("private/NOTES.md")  # the doctor is off
+    doctor_on(app)
+    assert app.memory_doctor.settles_dated_plans("private/NOTES.md")
+    assert not app.memory_doctor.settles_dated_plans("memory/MEMORY.md")
 
 
 @pytest_asyncio.fixture
@@ -790,7 +842,7 @@ async def test_friend_dm_and_owner_dm_passes_get_no_group_rules(make_app):
     await put(app, OWNER, 1, "hello owner", sender=OWNER, name="Owner")
     await MemoryPass(app).run(FRIEND)
     await MemoryPass(app).run(OWNER)
-    for request, system in zip(app.script.requests, (SYSTEM_PROMPT, f"{SYSTEM_PROMPT} {DATED_PLAN_RULE}"), strict=True):
+    for request, system in zip(app.script.requests, (SYSTEM_PROMPT, SYSTEM_PROMPT), strict=True):
         assert request["messages"][0] == {"role": "system", "content": system}
         assert "purpose=" not in request["messages"][1]["content"]
 

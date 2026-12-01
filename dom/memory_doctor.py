@@ -1096,9 +1096,14 @@ class MemoryDoctor:
                 queued += 1
         return queued
 
+    def settles_dated_plans(self, rel: str) -> bool:
+        """Whether a dated plan in `rel` that the owner contradicts is asked about (queue_dated_plan) rather than changed
+        by the memory pass."""
+        return self.enabled and rel in TIDY_NOTES
+
     async def queue_dated_plan(self, rel: str, raw: str, alternative: str) -> None:
         """Queue a private note against a version heard in the owner DM. The second version is not yet in a note."""
-        if not self.enabled or rel not in TIDY_NOTES:
+        if not self.settles_dated_plans(rel):
             return
         alternative = " ".join(notes.fact_text(alternative).split())
         if not alternative or len(alternative) > 200 or states_own_capability(alternative):
@@ -1303,8 +1308,11 @@ class MemoryDoctor:
         if keep[0] is None:
             old = notes.parse_line(drop[1])
             lead = _LEAD.match(old.body)
+            wording = keep[1]
+            if (until := _UNTIL.search(old.body)) and not _UNTIL.search(wording):
+                wording = f"{wording} {until.group(0)}"  # the line's end date still moves it to the former file
             replacement = notes.format_line(notes.Line(
-                (lead.group(0) if lead else "- ") + keep[1], old.source, old.core, old.entities,
+                (lead.group(0) if lead else "- ") + wording, old.source, old.core, old.entities,
             ))
         body["new"] = _edited(text, parts.index(drop[1]), replacement)
         try:

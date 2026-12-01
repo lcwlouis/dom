@@ -149,9 +149,26 @@ STATUS_RULE = (
     "Don't save the owner's availability or what the owner is doing: that is a status, not a fact about anyone."
 )
 DATED_PLAN_RULE = (
-    "If the owner contradicts a dated plan in a note, even in passing, leave that plan in place. "
-    "Do not add the competing version or replace or remove the existing line. "
+    "If the owner contradicts a dated plan in a note without asking to change it, even in passing, leave that plan in "
+    "place. Do not add the competing version or replace or remove the existing line. "
 )
+# The owner asking for a plan to change ("move the dentist to Friday", "it's now Friday", "it moved to the 9th",
+# "reschedule it to May"): the pass updates the note as usual. Only a contradiction he didn't ask to act on ("nope,
+# that was last sat", "that's wrong") is held for a question.
+_CHANGE_REQUEST = re.compile(
+    r"\b(?:move|moved|reschedule|rescheduled|change|changed|push|pushed|shift|shifted|postpone|postponed|bring|brought)"
+    r"\b[^.!?\n]*\b(?:to|for|till|until|forward|back)\b"
+    r"|\b(?:it|that|this|which|they|we|the\s+\w+)(?:'s|'re|\s+is|\s+are)\s+now\b",
+    re.IGNORECASE,
+)
+
+
+def asks_for_a_change(messages: list[StoredMessage], owner_id: int) -> bool:
+    """Whether the owner's own messages in the batch ask for a plan to change."""
+    return any(
+        m.role == "user" and m.sender_user_id == owner_id and m.authored
+        and _CHANGE_REQUEST.search((m.text or "").replace("\u2019", "'")) for m in messages
+    )
 DATED_QUESTION_FORMAT = (
     'For a dated plan the owner contradicts, use {"op": "question", "file": <note name>, '
     '"old": <the complete existing line as shown>, "message": <id of the owner message>, '
@@ -185,15 +202,16 @@ class MemoryPass:
             status = await self._status_guard(scope, messages)
             if status is not None:
                 offered = {name: rel for name, rel in offered.items() if name == f"chats/{chat_id}.md"}
-            owner_dm = scope == "owner_dm"
-            questions_enabled = owner_dm and app.memory_doctor.enabled
+            # A dated plan the owner contradicts without asking to change it is held for the memory doctor's question.
+            # With the doctor off, or when he asks for the change, the pass writes as it always did.
+            held = scope == "owner_dm" and app.memory_doctor.enabled and not asks_for_a_change(messages, chat_id)
             request = [
                 {"role": "system", "content": SYSTEM_PROMPT + (" " + GROUP_RULES if scope == "group" else "")
                  + (" " + STATUS_RULE if status is not None else "")
-                 + (" " + DATED_PLAN_RULE if owner_dm else "")},
+                 + (" " + DATED_PLAN_RULE if held else "")},
                 {"role": "user", "content": "\n\n".join([
                     *self._files(home, offered, scope, chat_id), store.format_chat_window_xml(str(chat_id), batch, ZoneInfo(app.config.timezone)),
-                    FORMAT_NOTE + (" " + DATED_QUESTION_FORMAT if questions_enabled else ""), self._core_note(),
+                    FORMAT_NOTE + (" " + DATED_QUESTION_FORMAT if held else ""), self._core_note(),
                 ])},
             ]
         reply = await self._ask(chat_id, request)
@@ -206,7 +224,7 @@ class MemoryPass:
             log.warning("memory pass in chat %s: the reply was not the JSON object, nothing written", chat_id)
         else:
             ops, summary = parsed
-            applied, refused = await self._apply(home, scope, chat_id, offered, ops, status, messages)
+            applied, refused = await self._apply(home, scope, chat_id, offered, ops, status, messages, held)
         if refused:
             follow_up = [
                 *request, {"role": "assistant", "content": reply},
@@ -219,7 +237,7 @@ class MemoryPass:
             again = _parse(second) if second is not None and await store.is_chat_approved(chat_id) else None
             if again is not None:
                 more, summary_again = again
-                done, _ = await self._apply(home, scope, chat_id, offered, more, status, messages)
+                done, _ = await self._apply(home, scope, chat_id, offered, more, status, messages, held)
                 applied += done
                 summary = summary or summary_again
         await store.advance_memory_cursor(chat_id, max(m.msg_id for m in messages if m.msg_id is not None))
@@ -328,13 +346,14 @@ class MemoryPass:
 
     async def _apply(
         self, home, scope: Scope, chat_id: int, offered: dict[str, str], ops: list,
-        status: frozenset[str] | None, messages: list[StoredMessage],
+        status: frozenset[str] | None, messages: list[StoredMessage], held: bool = False,
     ) -> tuple[int, list[_Refused]]:
-        """Apply each op; returns how many were written and the ones refused for size."""
+        """Apply each op; returns how many were written and the ones refused for size. With `held`, a dated plan is
+        never replaced or removed: a question op asks the owner instead."""
         applied, refused = 0, []
         for op in ops:
             if isinstance(op, dict) and op.get("op") == "question":
-                if scope == "owner_dm":
+                if held:
                     await self._question(home, chat_id, offered, op, messages)
                 continue
             if status is not None and isinstance(op, dict):
@@ -343,7 +362,7 @@ class MemoryPass:
                     turn_log.event("memory_op", op=None, result=op)
                     log.warning("memory op skipped in chat %s: %s", chat_id, op)
                     continue
-            problem = self._write(home, scope, chat_id, offered, op, refused)
+            problem = self._write(home, scope, chat_id, offered, op, refused, held)
             turn_log.event(
                 "memory_op", op=op, result="written" if problem is None else "refused for size" if not problem else problem,
             )
@@ -387,7 +406,10 @@ class MemoryPass:
             op = {**op, "text": text}
         return op
 
-    def _write(self, home, scope: Scope, chat_id: int, offered: dict[str, str], op: Any, refused: list[_Refused]) -> str | None:
+    def _write(
+        self, home, scope: Scope, chat_id: int, offered: dict[str, str], op: Any, refused: list[_Refused],
+        held: bool = False,
+    ) -> str | None:
         """None when written; "" when refused for size (queued in `refused`); otherwise why it was skipped."""
         if not isinstance(op, dict):
             return "not an object"
@@ -421,6 +443,7 @@ class MemoryPass:
                 result = home.memory_write(
                     rel, kind, text, old, source=str(chat_id), entities=entities, today=self._today(),
                     owner_side=scope == "owner_dm",  # only the owner's own pass moves lines to an archive
+                    hold_dated_plans=held and self.app.memory_doctor.settles_dated_plans(rel),
                 )
         except (PermissionError, ValueError) as exc:
             return str(exc)

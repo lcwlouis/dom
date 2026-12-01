@@ -41,6 +41,9 @@ async def test_dated_fact_correction_checks_the_notes_and_asks_in_the_owner_dm(m
     assert "check your notes" in first[0]["content"].lower()
     assert "The sample meetup is on 5 Dec" in first[1]["content"]
     assert "ask whether" in first[1]["content"].split("</chat_window>")[1].lower()
+    tail = first[1]["content"].split("</chat_window>")[1]
+    for machinery in ("notes_changed below", "the tool is available"):  # v0.9.6 review (Fable): no machinery wording
+        assert machinery not in tail
 
 
 async def test_the_two_week_calendar_uses_local_dates_and_leaves_the_cache_prefix_stable(make_app):

@@ -282,40 +282,95 @@ def promised_action(text: str) -> str | None:
     return None
 
 
-_ACK_COMPLETION = re.compile(
-    r"^\s*(?:(?:ok(?:ay)?|yep|yeah|sure|alright)[\s,]+)*got\s+it[\s!.…]*$",
-    re.IGNORECASE,
+# An explicit request from the owner for an action one of Dom's tools does, and how a reply would claim it done. The
+# request is an imperative at the start of a sentence or clause ("set a reminder for 9", "can you add it to my calendar",
+# "pls send it to the group"), never a plan ("i'm going to book it"), reported speech or a question about the owner.
+# "remember" and "note that" are not requests here: the memory pass records what the owner tells Dom.
+_REQUEST_LEAD = (
+    r"(?:^|[.!?;\n]\s*|,\s*)"
+    r"(?:(?:ok(?:ay)?|hey|so|also|oh|and|then|pls|please|plz|dom)[\s,]+)*"
+    r"(?:(?:can|could|would|will)\s+(?:you|u)\s+|(?:i\s+(?:need|want)\s+(?:you|u)\s+to|go\s+ahead\s+and)\s+)?"
+    r"(?:(?:please|pls|plz|also|just|quickly)\s+)*"
 )
-_COMPLETION = re.compile(
-    r"^\s*(?:(?:ok(?:ay)?|yep|yeah|sure|alright)[\s,]+)*"
-    r"(?:(?:all\s+)?(?:done|sorted)(?=[\s!.…]*$|[,;:])|"
-    r"(?:it(?:'s| is)|that(?:'s| is))\s+on\s+(?:the|your|my)\s+(?:list|calendar)\b|"
-    r"i(?:'ve| have)?\s+(?:just\s+|already\s+)?"
-    r"(?:added|booked|scheduled|rescheduled|set up|set|saved|deleted|removed|cancell?ed|updated|filed)\s+"
-    r"(?:it|that|this|(?:the|your|a|an)\s+(?:reminder|event|booking|appointment|task|note|entry|file))\b)",
-    re.IGNORECASE,
+_CLAIM_LEAD = r"^\s*(?:(?:ok(?:ay)?|yep|yup|yeah|sure|alright|cool|great|perfect|nice|right)[\s,!]+)*"
+
+
+@dataclass(frozen=True)
+class RequestedAction:
+    """An action the owner asked for: the tools that do it, and the past-tense verbs a reply claiming it uses."""
+
+    kind: str
+    tools: frozenset[str]
+    request: re.Pattern[str]
+    claim: re.Pattern[str]
+
+
+def _requested(kind: str, tools: set[str], request: str, verbs: str) -> RequestedAction:
+    claim = (
+        _CLAIM_LEAD + r"(?:"
+        # "done", "all done ✅", "done, it's in for 9"; never "done for the day"
+        r"(?:all\s+)?done(?=\W*$|\s*[,;:]|\s+(?:and|now)\b)"
+        r"|(?:you(?:'re|\s+are)\s+)?all\s+set(?=\W*$|\s*[,;:])"
+        # "i've set it", "I just booked the table", "i sent it"
+        rf"|i(?:'ve|\s+have)?\s+(?:just\s+|already\s+|now\s+)?(?:{verbs})\b"
+        # "added it to your calendar", "booked for 7", "sent!"
+        rf"|(?:{verbs})(?:\s+(?:it|that|this|them|the|your|a|an|for|to|on|in|up)\b|\W*$)"
+        # "reminder set for 9", "it's on your calendar", "the message is sent"
+        rf"|(?:(?:the|your)\s+)?(?:it|that|this|reminder|event|message|text|email|booking|goal|task|file)"
+        rf"(?:'s|\s+is|\s+has\s+been|'s\s+been)?\s+(?:now\s+)?(?:{verbs}|on\s+(?:the|your|my)\s+(?:calendar|list))\b"
+        r")"
+    )
+    return RequestedAction(
+        kind, frozenset(tools), re.compile(_REQUEST_LEAD + rf"(?:{request})", re.IGNORECASE), re.compile(claim, re.IGNORECASE),
+    )
+
+
+REQUESTED_ACTIONS = (
+    _requested(
+        "reminder", {"remind"},
+        r"remind\s+(?:me|us)\b|(?:set|add|make|create|schedule|put)\s+(?:up\s+|in\s+)?(?:\S+\s+){0,2}?reminders?\b",
+        r"set|added|scheduled|created|made|put",
+    ),
+    _requested(
+        "calendar", {"calendar"},
+        r"(?:add|put|schedule|block|move|reschedule|create|make)\b[^.!?\n]*\b(?:calendar|cal)\b"
+        r"|(?:add|put|schedule|create|make)\s+(?:an?\s+|the\s+|that\s+)?(?:event|appointment|meeting)\b",
+        r"added|put|booked|scheduled|rescheduled|moved|blocked|created|made",
+    ),
+    _requested("booking", {"booking", "calendar"}, r"book\b", r"booked|set|saved|scheduled"),
+    _requested(
+        "send", {"message_chat", "gmail", "files", "drive"},
+        r"(?:send|forward|relay|email|text|message|dm|draft)\b(?!\s+(?:from|is|was|says|said)\b)",
+        r"sent|messaged|texted|emailed|forwarded|relayed|drafted|passed",
+    ),
+    _requested(
+        "delete", {"calendar", "files", "drive", "goals"},
+        # "cancel that" or "scrap that" alone calls off the request itself
+        r"(?:delete|remove)\b|get\s+rid\s+of\b|(?:cancel|clear|scrap)\b(?!\s+(?:that|this)\s*(?:[,.!;]|$))",
+        r"deleted|removed|cancell?ed|cleared|scrapped|gone",
+    ),
+    _requested(
+        "goal", {"goals", "remind"},
+        r"(?:add|create|make|set|start|track|log)\s+(?:up\s+)?(?:\S+\s+){0,2}?(?:goals?|tasks?|to-?dos?)\b",
+        r"added|created|made|set|saved|logged|started|tracked",
+    ),
 )
-_ACTION_REQUEST = re.compile(
-    r"\b(?:put|add|create|schedule|book|reschedule|remind|note|save|log|record|remember|file|"
-    r"delete|remove|cancel|update|edit|fix|sort|handle|check|search|find|send|relay|draft|open|run|start)\b"
-    r"|\b(?:on|to)\s+(?:the|my|our)\s+(?:list|notes?|calendar)\b"
-    r"|\b(?:reminder|appointment|booking|task|event)\b"
-    r"|\b(?:take\s+care\s+of|do)\s+(?:it|that|this)\b",
-    re.IGNORECASE,
-)
 
 
-def asks_for_action(text: str) -> bool:
-    """Whether the message asks Dom to perform or record an action rather than just chatting."""
-    return bool(_ACTION_REQUEST.search(text))
+def requested_actions(text: str) -> tuple[RequestedAction, ...]:
+    """The tool actions the owner's message plainly asks Dom to do."""
+    text = text.replace("’", "'")
+    return tuple(action for action in REQUESTED_ACTIONS if action.request.search(text))
 
 
-def completion_sentences(text: str, *, include_ack: bool = True) -> Iterator[tuple[int, int]]:
-    """Sentence spans that claim Dom completed an action, leaving questions and quoted words alone."""
-    masked = _QUOTE_CHARS.sub(lambda quoted: " " * len(quoted.group()), text.replace("\u2019", "'"))
+def completion_sentences(text: str, unbacked: tuple[RequestedAction, ...]) -> Iterator[tuple[int, int]]:
+    """Spans of sentences claiming one of `unbacked` done. Questions and quoted words are left alone."""
+    if not unbacked:
+        return
+    masked = _QUOTE_CHARS.sub(lambda quoted: " " * len(quoted.group()), text.replace("’", "'"))
     for sentence in _SENTENCE.finditer(masked):
         words = sentence.group().rstrip()
-        if not words.endswith("?") and (_COMPLETION.match(words) or (include_ack and _ACK_COMPLETION.match(words))):
+        if not words.endswith("?") and any(action.claim.match(words) for action in unbacked):
             yield sentence.span()
 
 
@@ -436,25 +491,24 @@ class Actions(BaseModel):
         """The first sentence in the bubbles that promises an action Dom is about to do (see promised_action)."""
         return next((found for bubble in self.bubbles if (found := promised_action(bubble.text))), None)
 
-    def completion_claim(self, *, include_ack: bool = True) -> str | None:
-        """The first sentence claiming Dom completed an action."""
+    def completion_claim(self, unbacked: tuple[RequestedAction, ...]) -> str | None:
+        """The first sentence claiming one of `unbacked` (requested actions no tool did this turn) done."""
         for bubble in self.bubbles:
-            if span := next(completion_sentences(bubble.text, include_ack=include_ack), None):
+            if span := next(completion_sentences(bubble.text, unbacked), None):
                 return bubble.text[span[0]:span[1]].strip()[:ACTION_QUOTE_MAX]
         return None
 
-    def without_completion_claims(self, *, include_ack: bool = True) -> Actions:
-        """These actions with unsupported completion claims cut out of the bubbles."""
+    def without_completion_claims(self, unbacked: tuple[RequestedAction, ...]) -> Actions | None:
+        """These actions with only the sentences claiming one of `unbacked` done cut out, and a bubble left empty
+        dropped; None when that would leave no bubble at all."""
         bubbles = []
         for bubble in self.bubbles:
             text = bubble.text
-            for start, end in reversed(list(completion_sentences(text, include_ack=include_ack))):
+            for start, end in reversed(list(completion_sentences(text, unbacked))):
                 text = text[:start] + text[end:]
             if text.strip():
                 bubbles.append(bubble.model_copy(update={"text": text.strip()}))
-        if not bubbles:
-            bubbles = [Bubble(text="I haven't done that.")]
-        return self.model_copy(update={"bubbles": bubbles})
+        return self.model_copy(update={"bubbles": bubbles}) if bubbles else None
 
     def without_unkept_media_promises(self) -> Actions:
         """These actions with every sentence that promises media nothing carries cut out of the bubbles, and a bubble

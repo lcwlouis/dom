@@ -448,9 +448,12 @@ changes nothing and closes the question. A pair is asked only when the DM may sh
 group or another chat.
 
 **A date from chat differs from a note.** Dom checks his notes before agreeing and asks whether the date moved. If
-the memory doctor is enabled, the background memory pass can queue the two versions for the same question flow.
-Choosing the saved version keeps the plan as written. Choosing the chat version approves a replacement of the
-dated line and keeps the previous wording in its former file.
+the memory doctor is enabled and the owner only contradicts a dated plan in `USER.md` or `NOTES.md` ("nope, that was
+last Saturday"), the background memory pass leaves the line in place and queues the two versions for the same
+question flow. A change he asks for ("move the dentist to Friday", "it's now Friday") updates the note directly, and
+with the doctor off nothing is held. A line dated only by `(until …)` or `(as of …)` is not a dated plan. Choosing
+the saved version keeps the plan as written. Choosing the chat version approves a replacement of the dated line,
+keeps its `(until …)` end date, and keeps the previous wording in its former file.
 
 **Cost and pace.** A run starts at most every 6 hours. Lines go to Jev (the decisions model triage uses) 20 to a
 decision, at most 10 decisions a run, each recorded as memory usage and under the spend rules; a decision the spend
