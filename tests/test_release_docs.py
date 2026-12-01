@@ -65,6 +65,17 @@ def test_changelog_has_unreleased_then_the_first_release():
     assert all(re.fullmatch(r"## \[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2}", h) for h in headings[1:])
 
 
+def test_memory_guide_and_release_notes_describe_review_and_archiving():
+    guide = (ROOT / "docs/memory-format.md").read_text()
+    changelog = (ROOT / "CHANGELOG.md").read_text()
+    release = changelog.split("## [0.9.5]", 1)[1].split("\n## ", 1)[0]
+    for doc in (guide, release):
+        text = " ".join(doc.split())
+        assert "Almost-full warnings appear only in Memory health." in text
+        assert re.search(r"Notices about imports[^.]+ open (?:the )?Review", text)
+        assert "owner-DM memory pass writes only to `USER.md` and `NOTES.md`." in text
+
+
 def test_pi_guide_explains_cutting_a_release_from_a_tag():
     guide = (ROOT / "docs/deploy-pi.md").read_text()
     for step in ("scripts/changelog.py", "git tag vX.Y.Z", "gh release create vX.Y.Z", "git archive \"$tag\""):

@@ -298,8 +298,8 @@ def tidy_fixes(lines: Sequence[NoteLine], edits: object) -> list[Fix]:
     """The memory model's tidy-up edits (`lines`: ids from 1 into `lines`; `new`: the line that replaces them) that
     hold: at most MAX_TIDY_LINES lines, no line in two edits, never a core memory, every line under one heading with one
     source tag (an edit never changes who may read a line), shorter than the lines it replaces, and keeping every
-    detail of each of them: every content word, name, number and date (`fact_match.keeps_every_detail`), its content
-    words in its order (`fact_match.keeps_order`: a merge never swaps who owes whom). The new line takes the first
+    detail of each of them: every content word, name, number and date (`fact_match.keeps_every_detail`), with each
+    line's words and numbers or dates together and in order (`fact_match.keeps_order`). The new line takes the first
     line's place, bullet and tag, and their entities."""
     fixes: list[Fix] = []
     used: set[int] = set()
