@@ -8,6 +8,7 @@ for the owner's blind check, and only inside the home it reads."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import sqlite3
@@ -16,10 +17,14 @@ from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from dom.actions import asks_for_media
 from dom.store.store import style_lines
 from dom.style import Line, tells, turns
 
 STYLE_STEP = "Style put back"  # the turn-log step run_turn records for a style put-back
+NUDGE_STEP = "Media nudge"  # the turn-log step a turn records when its note named a good moment for media (v0.9.5)
+STUDIO_KINDS = ("voice", "video_note", "photo")  # studio media; stickers and GIFs are not studio items
+ASK_LOOKBACK = timedelta(minutes=15)  # media counts as asked for when someone asked for it this soon before the message it answers
 
 
 def connect(home: Path) -> sqlite3.Connection:
@@ -50,6 +55,89 @@ def put_back_rate(conn: sqlite3.Connection, since: str, chat_id: str | None = No
     except sqlite3.Error:  # an install without the turn log
         return None
     return (restyled or 0) / answered if answered else None
+
+
+def _instant(value: str) -> datetime:
+    instant = datetime.fromisoformat(value)
+    return instant if instant.tzinfo else instant.replace(tzinfo=timezone.utc)
+
+
+def media_days(
+    conn: sqlite3.Connection, days: float, now: datetime, chat_id: str | None = None,
+) -> list[dict[str, int]] | None:
+    """Studio media Dom sent (voice notes, photos, video notes; never stickers or GIFs) in each 24 hours back from
+    `now`, newest first: how many were asked for, how many he sent unprompted, and how many turns heard a good-moment
+    nudge. An item is asked for when it answers a message and someone in that chat asked for media (actions.
+    asks_for_media) after Dom last spoke there and in the ASK_LOOKBACK up to it; an item answering nothing (an opener) is unprompted. None when the
+    database has no record of what a message answers."""
+    buckets = [{"asked": 0, "unprompted": 0, "nudges": 0} for _ in range(max(1, math.ceil(days)))]
+
+    def bucket(at: str) -> dict[str, int] | None:
+        try:
+            index = int((now - _instant(at)) // timedelta(days=1))
+        except (TypeError, ValueError):
+            return None
+        return buckets[index] if 0 <= index < len(buckets) else None
+
+    since = _since(len(buckets), now)
+    where, args = "", [since]
+    if chat_id is not None:
+        where, args = " AND m.chat_id = ?", [since, chat_id]
+    kinds = ", ".join(f"'{kind}'" for kind in STUDIO_KINDS)
+    try:
+        rows = conn.execute(
+            "SELECT m.chat_id, m.created_at, t.created_at FROM messages m "
+            "LEFT JOIN messages t ON t.chat_id = m.chat_id AND t.msg_id = m.reply_to_msg_id "
+            "AND m.reply_to_msg_id IS NOT NULL "
+            "WHERE m.role = 'assistant' AND m.is_deleted = 0 AND m.created_at >= ? AND json_valid(m.media_json) "
+            f"AND json_extract(m.media_json, '$.kind') IN ({kinds}){where}",
+            args,
+        ).fetchall()
+    except sqlite3.Error:  # a stripped-down or very old messages table
+        return None
+    for chat, at, trigger_at in rows:
+        if (slot := bucket(at)) is None:
+            continue
+        asked = False
+        if trigger_at is not None:
+            try:
+                start = (_instant(trigger_at) - ASK_LOOKBACK).isoformat()
+            except (TypeError, ValueError):
+                start = trigger_at
+            # What the reply answered: the human messages after Dom last spoke in that chat, within the lookback.
+            asked = any(asks_for_media(text or "") for (text,) in conn.execute(
+                "SELECT text FROM messages WHERE chat_id = ? AND role = 'user' AND is_bot = 0 AND is_deleted = 0 "
+                "AND julianday(created_at) >= julianday(?) AND julianday(created_at) <= julianday(?) "
+                "AND julianday(created_at) > julianday(COALESCE((SELECT max(created_at) FROM messages WHERE chat_id = ? "
+                "AND role = 'assistant' AND julianday(created_at) < julianday(?)), '0001-01-01'))",
+                (chat, start, trigger_at, chat, trigger_at),
+            ))
+        slot["asked" if asked else "unprompted"] += 1
+    try:
+        nudged = conn.execute(
+            f"SELECT at FROM turns WHERE at >= ? AND trace LIKE '%\"{NUDGE_STEP}\"%'"
+            + (" AND chat_id = ?" if chat_id is not None else ""),
+            args,
+        ).fetchall()
+    except sqlite3.Error:  # an install without the turn log
+        nudged = []
+    for (at,) in nudged:
+        if (slot := bucket(at)) is not None:
+            slot["nudges"] += 1
+    return buckets
+
+
+def _media_block(buckets: list[dict[str, int]] | None) -> list[str]:
+    out = ["studio media by Dom per day (voice notes, photos, video notes; stickers excluded)"]
+    if buckets is None:
+        return [*out, "  not available on this database"]
+    out += [
+        f"  {'24 hours':46} {'asked':>8} {'unprompted':>11} {'nudges':>8}",
+    ]
+    for n, slot in enumerate(buckets):
+        label = "the last 24 hours" if n == 0 else f"{n * 24}-{(n + 1) * 24} hours ago"
+        out.append(f"  {label:46} {slot['asked']:>8} {slot['unprompted']:>11} {slot['nudges']:>8}")
+    return out
 
 
 def _pct(value: float | None) -> str:
@@ -122,10 +210,12 @@ def tone_report(home: Path, *, days: float = 3, chat: str | None = None, now: da
             (n, "group" if key.startswith("-") else "dm", {**tells(said), "put_backs": put_back_rate(conn, since, key)})
             for n, (key, said) in enumerate(ranked, start=1)
         ]
+        media = media_days(conn, days, now, chat)
     finally:
         conn.close()
     out = [f"dom eval tone: the last {days:g} days, {len(by_chat)} chat{'' if len(by_chat) == 1 else 's'}", ""]
     out += _block("overall", overall)
+    out += ["", *_media_block(media)]
     for n, kind, scores in per_chat:
         out += ["", *_block(f"chat {n} ({kind})", scores)]
     return "\n".join(out)

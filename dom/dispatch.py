@@ -46,7 +46,11 @@ from dom.native_media import NativeMedia
 from dom.openers import Openers
 from dom.provider_budget import ProviderBudgetNotices
 from dom.studio.cloud import providers as studio_providers
-from dom.studio.policy import Kind as StudioKind, UNAVAILABLE_NOTE as STUDIO_UNAVAILABLE, enabled as studio_enabled, outfits, turn_note as studio_turn_note
+from dom.studio.moments import NudgeGate, good_moment
+from dom.studio.policy import (
+    Kind as StudioKind, NUDGE_NAMES, UNAVAILABLE_NOTE as STUDIO_UNAVAILABLE, enabled as studio_enabled, nudge_line, outfits,
+    turn_note as studio_turn_note,
+)
 from dom.studio.profile import maintain as maintain_studio
 from dom.presence import Habits, Presence, State, read_habits
 from dom.prompt import PromptCache, build_messages, online_window_note, report_messages
@@ -179,6 +183,7 @@ class TurnAttempt:
     superseded_by: str | None = None  # who sent the message that cancelled this attempt: owner, person or bot
     pac_turn: PacTurn | None = None  # the activity-sharing view this recipient turn was composed with (PAC §6.6)
     style_put_back: bool = False  # a style put-back already ran in this turn, so a recompose doesn't run a second (P2)
+    media_nudged: bool = False  # the turn note named a good moment for media; it counts once something is sent
 
     def commit(self) -> None:
         self.committed = True
@@ -229,6 +234,7 @@ class Dispatcher:
         self.jobs.register("t3-maintenance", lambda local, habits: True, self._maintain_t3)
         self.jobs.register("active-context", lambda local, habits: local.hour >= 4, lambda: app.active_context.daily())
         self.openers = Openers(app, presence.rng)
+        self.media_nudges = NudgeGate(app.store, presence.rng)
         self.escalation = Escalation(app, self._spawn)
         self.reminders = Reminders(app)
         self._heartbeat: asyncio.Task | None = None
@@ -1495,6 +1501,13 @@ class Dispatcher:
                 self._bots_in_flight.remove(bot_key)
             if not restarting and not migrating:
                 self._finish_notices(chat_id, attempt)
+            if attempt.committed and attempt.media_nudged:
+                # The nudge's spacing starts once a reply that heard it went out, whatever Dom chose to send.
+                nudged = self._spawn(self.media_nudges.spent(chat_id, self.now()), committed=True)
+                try:
+                    await asyncio.shield(nudged)
+                except Exception:
+                    log.exception("could not record the media nudge in chat %s", chat_id)
             if attempt.delivered and attempt.reminder_ids:
                 # Settle the reminder before the next prompt can pick it up again.
                 # Trade-off accepted: `delivered` flips on the first bubble, so a later bubble failing still
@@ -2524,11 +2537,12 @@ class Dispatcher:
         self, chat_id: int, scope: Scope, newest: StoredMessage | None, live: IncomingMessage | None,
         window: list[StoredMessage], until: datetime, away_count: int, final_bot_turn: bool, habits: Habits,
         *, extra_note: str = "", attempt: TurnAttempt | None = None, skill: str | None = None,
-        tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None,
+        tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None, opener: bool = False,
     ) -> Actions:
         """`tool_free` offers no tool at all, so nothing can run while the model holds the note's private facts. It is
         also text only: no media, sticker, GIF or place-photo note, no media-promise check, and no prose rescue (which
-        is a Jev call the owner's turn caps do not gate)."""
+        is a Jev call the owner's turn caps do not gate). `opener` is Dom texting first with nothing to follow up (not a
+        goal check-in): a good moment for media (dom.studio.moments)."""
         app = self.app
         now = self.now().astimezone(self.presence.tz)
         minutes = max(0, (until - now).total_seconds() / 60)
@@ -2624,6 +2638,11 @@ class Dispatcher:
         if sender_id is not None:
             participants.append(sender_id)
         sliders, preset = await for_chat(app.home, app.store, chat_id, self.now())
+        answered = ""  # every unread human message this turn answers
+        if not final_bot_turn and newest is not None:
+            unread = await app.store.unread_human_texts(chat_id, newest.msg_id, newest.thread_id)
+            answered = "\n".join(unread) if unread else newest.text or ""
+        nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready
         media_offered: set[str] = set()  # media kinds this turn's note offers
         if not final_bot_turn and not tool_free and (app.studio is not None or app.cloud_studio is not None):
@@ -2674,7 +2693,24 @@ class Dispatcher:
                     event_note = (
                         f"Today is an event day{what}: your media limits are raised, so a few more than usual are fine."
                     )
-                note += f"\n{studio_turn_note(remaining, outfits(config.studio, preset), event_note, config.studio.spontaneity) or STUDIO_UNAVAILABLE}"
+                # At "often", code marks a good moment and the note says so plainly, only for kinds already on offer,
+                # and at most once per chat per spacing (dom.studio.moments).
+                if config.studio.spontaneity == "often" and (nudgeable := media_offered & NUDGE_NAMES.keys()):
+                    _, delivered = await app.store.studio_usage(chat_id, self.now())
+                    moment = good_moment(
+                        newest, answered, window, self.now(), self.presence.tz, opener=opener,
+                        busy=task is not None or skill is not None or bool(pending_files) or bool(
+                            attempt is not None and attempt.late_document),
+                        private_offered=self._ephemeral_recipient(scope, newest) is not None,
+                        last_media=max((stamp for _, stamp in delivered), default=None),
+                    )
+                    if moment is not None and await self.media_nudges.due(chat_id, scope, self.now()):
+                        nudge = nudge_line(moment, nudgeable)
+                        turn_log.step("Media nudge")
+                        turn_log.event("media_nudge", moment=moment, kinds=sorted(nudgeable))
+                        if attempt is not None:
+                            attempt.media_nudged = True
+                note += f"\n{studio_turn_note(remaining, outfits(config.studio, preset), event_note, config.studio.spontaneity, nudge) or STUDIO_UNAVAILABLE}"
         if attempt is not None:
             attempt.assistant = preset is not None and preset.name == ASSISTANT
         if newest is not None and self.now() - datetime.fromisoformat(newest.created_at) > LATE_REPLY:
@@ -2737,8 +2773,6 @@ class Dispatcher:
         # he asks a question the note's own facts (agenda, reminders, goals) may answer at length.
         style = None
         if not final_bot_turn and newest is not None:
-            unread = await app.store.unread_human_texts(chat_id, newest.msg_id, newest.thread_id)
-            answered = "\n".join(unread) if unread else newest.text or ""
             style = tone.TurnStyle(
                 room=room, recent=await app.store.recent_dom_bubbles(tone.RECENT_BUBBLES, private=in_owner_dm),
                 answered=answered, check_length=task is None and not (briefing and tone.asks(answered)),
@@ -2748,14 +2782,14 @@ class Dispatcher:
             if attempt is None:
                 actions = await run_turn(
                     app.client, messages, tools, ctx, rescue=rescue, media_offered=offered_fields, keep_word=keep_word,
-                    style=style,
+                    style=style, media_nudge=bool(nudge),
                 )
             elif (retry := attempt.escalation_retry) is not None:
                 with model_request("escalation", chat_id, partial(self.turn_allowed, chat_id, scope)):
                     try:
                         actions = await run_turn(
                             retry.provider, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool,
-                            media_offered=offered_fields, keep_word=keep_word, style=style,
+                            media_offered=offered_fields, keep_word=keep_word, style=style, media_nudge=bool(nudge),
                         )
                     except MODEL_FAILURES as exc:
                         raise NoFinalAnswer(type(exc).__name__) from exc
@@ -2764,7 +2798,7 @@ class Dispatcher:
                     try:
                         actions = await run_turn(
                             app.client, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool, escalation=escalation,
-                            media_offered=offered_fields, keep_word=keep_word, style=style,
+                            media_offered=offered_fields, keep_word=keep_word, style=style, media_nudge=bool(nudge),
                         )
                     except NoFinalAnswer:
                         if escalation is None or newest is None or not escalation.prepare_retry(
@@ -2808,6 +2842,8 @@ class Dispatcher:
             wardrobe = outfits(app.config.studio, preset)
             outfit = wardrobe[0] if wardrobe else None
             actions = actions.model_copy(update={"outfit": actions.outfit if actions.outfit in wardrobe else outfit})
+        if nudge and attempt is None and not actions.no_response:  # an opener: there is no attempt to count it on
+            await self.media_nudges.spent(chat_id, self.now())
         if casual_ids and not actions.no_response:
             if attempt is None:
                 await self.reminders.consume(casual_ids)

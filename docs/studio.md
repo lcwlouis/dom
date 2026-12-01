@@ -56,7 +56,7 @@ he writes first. Settings → What Dom may do → Media shows it as a small cont
 |---|---|---|---|
 | `rarely` | keep media for the rare moment one truly adds something | halved (rounded down, at least 1) | doubled |
 | `sometimes` (default) | most replies stay text; use these sparingly | as set | as set |
-| `often` | send one when it fits; a voice note or a photo now and then makes you feel real | doubled | halved |
+| `often` | send one when it fits; a voice note or a photo now and then makes you feel real; and at a good moment, that this is one | doubled | halved |
 
 The level multiplies the per-chat limits and gaps of [Limits](#limits) below; it never raises past the global daily
 total, the spend caps or the switches, and a limit set to zero stays off. The level is your own baseline.
@@ -64,6 +64,25 @@ An event day's multiplier applies on top of it, but it can only raise a limit, a
 (`event_day_max_multiplier`) bounds only what the day adds: the two never stack past the ceiling. A configured limit of
 2 with a 2x ceiling is 4 at most at any level. With a 1.5x ceiling, "often" already puts it at 4, above the ceiling of
 3, so that day adds nothing; at "sometimes" the same day raises it to 3.
+
+### Good moments (at `often`)
+
+At `often`, code marks a turn as a good moment for a voice note or a photo and the turn note opens by saying so,
+naming only the kinds on offer right now ("This is a good moment for a voice note or a photo: they asked what you're up
+to…"). A good moment is a hello or Dom's first exchange of the day in that chat, someone asking what he's up to or how
+his day went, someone sharing a photo, a relaxed chat with no studio media from Dom there for 3 hours, or an opener
+(Dom texting first, matching his preset and mood of the day). Never: task mode, a skill or a document arriving, a goal
+check-in, a factual question or a request for detail, someone asking for media (he sends it then anyway), a bot's
+message, an owner message in a group (it may be answered privately, and private replies never carry media), or when no
+kind is on offer (switches, limits, gaps, an away studio with no cloud backup). A turn that calls a tool is told, with
+the tool results, that the nudge no longer applies.
+
+The nudge is rate-limited on its own: at most one per chat every 3 hours (counted once a reply that heard it went out,
+whatever Dom chose), and a good moment must also pass a draw of 50% in a DM or 25% in a group. Everything else stays as
+it is: the per-chat and daily limits, the gaps, the spend caps, `local_exempt_from_budget`, the privacy screen, and the
+style gates (a voice note is spoken, so its text never counts as a long reply). The constants are in
+`dom/studio/moments.py`. `dom eval tone` prints studio media per day, split asked for and unprompted, with the nudges
+given, so the change can be read after a few days.
 
 ## Where the studio runs
 

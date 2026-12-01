@@ -16,6 +16,7 @@ from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, Actions
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
+from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import style as tone
 from dom.tools import Tool, TurnCtx
 from dom.usage import ModelCallSkipped
@@ -240,6 +241,7 @@ async def run_turn(
     media_offered: frozenset[str] | None = None,
     keep_word: bool = False,
     style: tone.TurnStyle | None = None,
+    media_nudge: bool = False,
 ) -> Actions:
     """Run one turn. Dom never sends raw model text: only valid actions leave this function.
 
@@ -260,7 +262,10 @@ async def run_turn(
     A reply that is not valid actions (or a turn that runs out of steps) is asked again once without
     tools, then put to the fallback model; if that fails too, NoFinalAnswer is raised so the caller can
     tell a lost reply from a chosen silence. Before that, plain prose that Jev judges a finished message is
-    sent as it is (`rescue`), which saves the second model call."""
+    sent as it is (`rescue`), which saves the second model call.
+
+    With `media_nudge` (the note named a good moment for media, dom.studio.moments), a turn that calls a tool hears,
+    with the tool results, that the nudge no longer applies: a turn that looked something up is not one."""
     offered = {t.name: t for t in tools if ctx.scope in t.scopes}
     schemas = [t.openai_schema() for t in offered.values()]
     fingerprint = prompt_fingerprint(messages, schemas)
@@ -411,7 +416,12 @@ async def run_turn(
                 result = await run_tool(call, offered, ctx)
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
             # After tool results the model tends to answer in prose, so say the format again here.
-            messages.append({"role": "user", "content": TOOLS_DONE})
+            if media_nudge and tools_called:
+                media_nudge = False  # said once
+                turn_log.step("Media nudge withdrawn")
+                messages.append({"role": "user", "content": f"{TOOLS_DONE} {NUDGE_WITHDRAWN}"})
+            else:
+                messages.append({"role": "user", "content": TOOLS_DONE})
             continue
         if not calls and (actions := parse_actions(reply.get("content"))) is not None:
             if put_back_action_promise(actions, reply):
