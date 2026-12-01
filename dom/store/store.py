@@ -99,6 +99,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (46, "0045_active_context.sql"),
     (47, "0046_memory_doctor.sql"),
     (48, "0047_public_ids.sql"),
+    (49, "0048_import_reminder_proposals.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -4101,15 +4102,70 @@ class Store:
                 ).fetchone() if source else None
                 if same is not None:
                     return same["id"], False
-                row = conn.execute(
-                    "INSERT INTO reminders (chat_id, text, due_at, importance, repeat, created_at, source) "
-                    "SELECT ?, ?, ?, ?, ?, ?, ? WHERE "
-                    "(SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active') < ? RETURNING id",
-                    (str(chat_id), text, due_at, importance, repeat, at, source, str(chat_id), limit),
-                ).fetchone()
-                return (row["id"], True) if row else (None, False)
+                reminder_id = self._insert_reminder(conn, chat_id, text, due_at, importance, repeat, at, limit, source)
+                return reminder_id, reminder_id is not None
 
         return await self._run(insert)
+
+    @staticmethod
+    def _insert_reminder(conn: sqlite3.Connection, chat_id: int, text: str, due_at: str, importance: str, repeat: str, at: str,
+                         limit: int, source: str) -> int | None:
+        row = conn.execute(
+            "INSERT INTO reminders (chat_id, text, due_at, importance, repeat, created_at, source) "
+            "SELECT ?, ?, ?, ?, ?, ?, ? WHERE "
+            "(SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active') < ? RETURNING id",
+            (str(chat_id), text, due_at, importance, repeat, at, source, str(chat_id), limit),
+        ).fetchone()
+        return row["id"] if row else None
+
+    @staticmethod
+    def _matching_reminder(conn: sqlite3.Connection, chat_id: int, repeat: str, matches: Callable[[sqlite3.Row], bool]) -> str:
+        rows = conn.execute(
+            "SELECT text, due_at, status FROM reminders WHERE chat_id = ? AND repeat = ? AND "
+            "(status = 'active' OR (status = 'cancelled' AND cancelled_by_owner IS NOT 0)) "
+            "ORDER BY status DESC",  # cancellation takes precedence over an active duplicate
+            (str(chat_id), repeat),
+        )
+        return next((row["status"] for row in rows if matches(row)), "")
+
+    async def propose_import_reminder(self, chat_id: int, body: dict, source: str, at: str,
+                                      matches: Callable[[sqlite3.Row], bool]) -> str:
+        """File one card, respecting cancellations and surviving a retry after the card was filed."""
+        def insert() -> str:
+            with self._tx() as conn:
+                status = self._matching_reminder(conn, chat_id, body["repeat"], matches)
+                if status == "cancelled":
+                    return status
+                if status == "active" or conn.execute(
+                    "SELECT 1 FROM proposals WHERE kind = 'reminder' AND status = 'pending' "
+                    "AND json_extract(body_json, '$.key') = ?",
+                    (body["key"],),
+                ).fetchone():
+                    return "existing"
+                conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('reminder', ?, ?, ?, ?)",
+                    (body["text"], json.dumps(body), source, at),
+                )
+                return "proposed"
+
+        return await self._run(insert)
+
+    async def approve_import_reminder(self, proposal_id: int, chat_id: int, due_at: str, at: str, limit: int,
+                                       matches: Callable[[sqlite3.Row], bool]) -> bool:
+        """Schedule and settle in the same transaction, even when two approvals arrive together."""
+        def schedule(kind: str, body: dict) -> None:
+            if kind != "reminder" or body["unavailable"]:
+                raise ValueError("This reminder proposal can't be approved.")
+            status = self._matching_reminder(self._conn, chat_id, body["repeat"], matches)
+            if status == "cancelled":
+                raise ValueError("A matching reminder was cancelled. You can reject this proposal.")
+            if status == "active":
+                return
+            if self._insert_reminder(self._conn, chat_id, body["text"], due_at, body["importance"], body["repeat"],
+                                     at, limit, body["source"]) is None:
+                raise ValueError(f"There are already {limit} active reminders.")
+
+        return await self.decide_proposal(proposal_id, "approved", at, schedule)
 
     async def active_reminders(self, chat_id: int) -> list[dict[str, Any]]:
         return await self._run(lambda: [
@@ -4124,7 +4180,7 @@ class Store:
         ).fetchone() is not None)
 
     async def cancel_reminder(
-        self, chat_id: int | None, reminder_id: int, expected_created_at: str | None = None,
+        self, chat_id: int | None, reminder_id: int, expected_created_at: str | None = None, *, by_owner: bool = True,
     ) -> bool:
         """Cancel an active reminder. With `expected_created_at`, only the reminder created then: the check and the
         update share one transaction, so a stale selection never cancels a new reminder that reused the id."""
@@ -4137,8 +4193,9 @@ class Store:
                     if row is None or not stamp_matches(row["created_at"], expected_created_at):
                         return False
                 return conn.execute(
-                    "UPDATE reminders SET status = 'cancelled' WHERE chat_id = ? AND id = ? AND status = 'active'",
-                    (str(chat_id), reminder_id),
+                    "UPDATE reminders SET status = 'cancelled', cancelled_by_owner = ? "
+                    "WHERE chat_id = ? AND id = ? AND status = 'active'",
+                    (int(by_owner), str(chat_id), reminder_id),
                 ).rowcount == 1
 
         return await self._run(cancel)

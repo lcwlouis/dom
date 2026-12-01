@@ -9,6 +9,7 @@ SAME = [
     ("Reads mysteries at night", "Reads mysteries every night before bed, mostly old detective novels"),
     ("Prefers black coffee", "Coffee: black"),
     ("Prefers black coffee", "Prefers black coffee, brewed strong, every morning, no sugar"),
+    ("Prefers strong dark roast coffee", "Coffee: strong, dark, roast"),
     ("Works on GardenShed project", "Main project: GardenShed"),
     ("Allergic to penicillin", "Penicillin allergy"),
     ("Walks the dog at dawn", "Dog walks at dawn"),
@@ -246,11 +247,29 @@ def test_a_rewording_a_missing_detail_or_an_added_person_is_no_contradiction(fac
 
 @pytest.mark.parametrize(("fact", "line"), [
     ("Flight from Porto to Lisbon on 3 May", "- Flight from Lisbon to Porto on 3 May"),
+    ("flight from porto to lisbon on 3 may", "- flight from lisbon to porto on 3 may"),
+    ("flight from porto to lisbon", "- flight to porto from lisbon"),
     ("Sam lends Alex the car", "- Alex lends Sam the car"),
+    ("sam lends alex the car", "- alex lends sam the car"),
+    ("mom owes dad", "- dad owes mom"),
+    ("anna owes ben", "- ben owes anna"),
+    ("mom likes dad", "- dad likes mom"),
+    ("mom lent dad money", "- dad borrowed money from mom"),
+    ("route to the harbour from the airport", "- route to the airport from the harbour"),
+    ("The bank owes me $500", "- I owe the bank $500"),
+    ("I owe the bank $500", "- The bank owes me $500"),
+    ("Mom owes me $50", "- I owe Mom $50"),
+    ("I owe Mom $50", "- Mom owes me $50"),
+    ("Owes Mom $200", "- Mom owes $200"),
+    ("Mom owes $200", "- Owes Mom $200"),
+    ("Lent Mom $200", "- Mom lent $200"),
+    ("Mom lent $200", "- Lent Mom $200"),
+    ("The bank owes us $500", "- We owe the bank $500"),
+    ("We owe the bank $500", "- The bank owes us $500"),
 ])
 def test_the_same_words_with_the_roles_swapped_are_never_carried_by_the_word_check(fact, line):
-    """v0.9.3 (found reviewing #157): word sets alone took a flight's way back, or who lends to whom swapped, for the
-    fact, so the organizer could clear an approved fact (E126). Two names in one clause in another order go to Jev."""
+    """v0.9.3/v0.9.6: word sets alone took a flight's way back, or who lends/owes to whom swapped, for the fact, so
+    the organizer could clear an approved fact (E126). Words swapped across a verb or directional preposition go to Jev."""
     from dom.fact_judge import first_pass
 
     assert not fact_match.carries(fact, line)
@@ -260,3 +279,12 @@ def test_the_same_words_with_the_roles_swapped_are_never_carried_by_the_word_che
 def test_names_in_the_same_order_or_in_swapped_clauses_still_carry():
     assert fact_match.carries("Flight from Porto to Lisbon on 3 May", "- flight porto to lisbon, 3 May")
     assert fact_match.carries("Lives in Berlin and works in Munich", "- Works in Munich and lives in Berlin")
+    assert fact_match.carries("walks the dog and feeds the cat. cycles to work", "- cycles to work. walks the dog and feeds the cat")
+    assert fact_match.carries("bought a gift for mom", "- bought mom a gift")
+    assert fact_match.carries("Prefers black coffee", "- Coffee: black")
+    assert fact_match.carries("Sister is called Mia", "- Mia is my sister")
+    assert fact_match.carries("Walks the dog at dawn", "- Dog walks at dawn")
+    assert fact_match.carries("Allergic to penicillin", "- Penicillin allergy")
+    assert fact_match.carries("Walks my dog at dawn", "- My dog walks at dawn")
+    assert fact_match.carries("My sister Mia lives in Berlin", "- Sister Mia lives in Berlin")
+    assert fact_match.carries("Lives in the US", "- Lives in the US")

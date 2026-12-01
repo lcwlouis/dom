@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Bell from "@lucide/svelte/icons/bell";
   import CalendarCheck from "@lucide/svelte/icons/calendar-check";
   import CheckCheck from "@lucide/svelte/icons/check-check";
   import KeyRound from "@lucide/svelte/icons/key-round";
@@ -31,6 +32,7 @@
   import EditGroup from "$lib/components/waiting/EditGroup.svelte";
   import ImportReview from "$lib/components/waiting/ImportReview.svelte";
   import PendingSend from "$lib/components/waiting/PendingSend.svelte";
+  import ReminderDetail from "$lib/components/waiting/ReminderDetail.svelte";
   import ReviewItem from "$lib/components/waiting/ReviewItem.svelte";
   import { approveAllMessage, approveInBatches, groupByNote, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
   import Confirm from "$lib/components/work/Confirm.svelte";
@@ -55,6 +57,7 @@
     chat_approval: "Chat approval",
     activity_draft: "New activity",
     activity_level: "Let a chat hear more",
+    reminder: "Imported reminder",
   };
   const ICONS: Record<string, Component> = {
     soul_edit: Sparkles,
@@ -66,6 +69,7 @@
     cross_chat: Send,
     activity_draft: Radio,
     activity_level: Lightbulb,
+    reminder: Bell,
   };
   const MEMORY_KINDS = new Set(["memory_edit", "memory_fact"]);
   // What other chats may know (PAC): each is a sentence chats would hear, so each gets its own answer and Approve all
@@ -229,6 +233,8 @@
         </p>
       {:else if card.kind === "activity_level"}
         <p class="text-muted-foreground">You told them yourself on 2 different days. Nothing loosens until you tap Allow; Not now keeps it away for 60 days.</p>
+      {:else if card.kind === "reminder"}
+        <ReminderDetail text={card.text} canApprove={card.can_approve !== false} unavailable={card.unavailable} />
       {:else}
         <p class="break-words">{card.text}</p>
       {/if}
@@ -242,6 +248,8 @@
         {:else if card.kind === "activity_level"}
           <Button disabled={page.busy} onclick={() => decide(card.id, true)}>Allow</Button>
           <Button variant="outline" disabled={page.busy} onclick={() => decide(card.id, false)}>Not now</Button>
+        {:else if card.kind === "reminder" && !card.can_approve}
+          <Button variant="outline" disabled={page.busy} onclick={() => decide(card.id, false)}>Dismiss</Button>
         {:else}
           {@render decideBar(card.id)}
         {/if}
@@ -438,7 +446,7 @@
         <section aria-labelledby="waiting-others" class="mb-8">
           {#snippet othersInfo()}
             <InfoGlyph label="Why these are decided one at a time">
-              Soul edits, skills, plugins, address changes and messages to other chats change how Dom works or act outside
+              Soul edits, skills, plugins, imported reminders, address changes and messages to other chats change how Dom works or act outside
               him, so each gets its own answer.
             </InfoGlyph>
           {/snippet}

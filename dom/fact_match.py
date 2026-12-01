@@ -170,16 +170,39 @@ _STOP = frozenset({
     "during", "each", "etc", "every", "for", "from", "generally", "get", "gets", "go", "goes", "going", "got", "he",
     "her", "here", "hers", "him", "his", "how", "i", "im", "ive", "id", "if", "in", "into", "is", "it", "its", "just",
     "keeps", "may", "me", "might", "mine", "more", "most", "much", "must", "my", "myself", "named", "now", "of",
-    "often", "on", "once", "one", "only", "or", "other", "our", "out", "over", "own", "owner", "really", "s", "shall",
+    "often", "on", "once", "one", "only", "or", "other", "our", "ours", "out", "over", "own", "owner", "really", "s", "shall",
     "she", "should", "so", "some", "sometimes", "still", "such", "that", "the", "their", "them", "then", "there",
-    "these", "they", "this", "those", "to", "too", "typically", "up", "usually", "very", "was", "we", "were", "what",
+    "these", "they", "this", "those", "to", "too", "typically", "up", "usually", "very", "was", "we", "were", "weve", "what",
     "when", "where", "which", "while", "who", "whom", "why", "will", "with", "would", "you", "your", "user",
 })
+# Directional or relational prepositions in _STOP that separate swapped roles ("from Porto to Lisbon", "route to the
+# harbour from the airport", "walk after dinner") without firing on label/modifier rewordings ("Coffee: black").
+_ORDER_PIVOTS = frozenset({"after", "by", "for", "from", "into", "of", "over", "to", "with"})
+_OWNER_TOKEN = "=owner"
+_OWNER_WORDS = frozenset({"i", "im", "ive", "id", "me", "my", "mine", "myself", "we", "weve", "our", "ours", "us"})
 # The words after a capitalised first word that make it the line's subject ("Sam is…", "Mia lives…"): a person.
-_SUBJECT_VERBS = frozenset({
+_SUBJECT_VERBS = (frozenset({
     "is", "was", "are", "were", "has", "had", "have", "does", "did", "will", "can", "isnt", "wasnt", "doesnt", "didnt",
     "cant", "cannot", "never", "always", "also", "still", "used", "quit", "stopped",
-}) | frozenset(_PREDICATES)
+}) | frozenset(_PREDICATES)) - frozenset({"allergic", "allergy", "allergies"})
+# Verbs/auxiliaries/adverbs that open a subject-less clause in owner notes ("Owes Mom $200", "Lent Mom $200",
+# "Likes tea") so an implied owner token is placed at the start of `order`.
+_SUBJECTLESS_VERBS = (
+    frozenset(_PREDICATES) | _PAST | _NEGATIONS | _CHANGES | _WISHES | _SUBJECT_VERBS | frozenset({
+        "do", "go", "goes", "get", "gets", "am", "could", "should", "would", "must", "always", "also", "still",
+        "currently", "often", "usually", "sometimes", "just", "already", "recently",
+        "owe", "owes", "owed", "lend", "lends", "lent", "borrow", "borrows", "borrowed",
+        "give", "gives", "gave", "pay", "pays", "paid", "buy", "buys", "bought",
+        "send", "sends", "sent", "spend", "spends", "spent", "take", "takes", "took",
+        "make", "makes", "made", "keep", "keeps", "kept", "walk", "walks", "walked",
+        "run", "runs", "ran", "drink", "drinks", "drank", "eat", "eats", "ate",
+        "read", "reads", "play", "plays", "speak", "speaks", "spoke", "teach", "teaches", "taught",
+        "write", "writes", "wrote", "drive", "drives", "drove", "ride", "rides", "rode",
+        "build", "builds", "built", "meet", "meets", "met", "wear", "wears", "wore",
+        "know", "knows", "knew", "see", "sees", "saw", "feel", "feels", "felt",
+        "find", "finds", "found", "hold", "holds", "held", "sleep", "sleeps", "slept", "wake", "wakes", "woke",
+    })
+)
 _SUFFIXES = (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""))
 # A lower-case word of six letters or more matches a longer form of itself that adds one of these endings to their
 # common start ("allergy" and "allergic", "photograph" and "photography"), never another word ("intern" and
@@ -200,8 +223,9 @@ class Tokens:
     people: frozenset[str] = frozenset()
     # Each clause's predicates, so a negative predicate in one clause ("…and hates cats") doesn't touch another.
     clauses: frozenset[frozenset[str]] = frozenset()
-    # Each clause's capitalised words in the order they come, so "Porto to Lisbon" isn't carried by "Lisbon
-    # to Porto", while two clauses may swap ("lives in Berlin and works in Munich").
+    # Each clause's content words, predicates (`:p`) and relational prepositions (`>w`) in order, so a swap across a
+    # verb or directional preposition ("mom owes dad" vs "dad owes mom", "Porto to Lisbon" vs "Lisbon to Porto") goes
+    # to Jev while label/modifier rewordings ("Prefers black coffee" vs "Coffee: black") and swapped clauses stay carried.
     order: tuple[tuple[str, ...], ...] = ()
     # Content words, predicates and fixed tokens in text order for the memory doctor's tidy-ups.
     sequence: tuple[str, ...] = ()
@@ -329,7 +353,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
     people: set[str] = set()
     every: list[str] = []
     clause_sets: list[set[str]] = []
-    ordered: list[tuple[str, ...]] = []
+    ordered: list[list[str]] = []
     sequence: list[str] = []
     for starts, clause in _clauses(_scan(text)):
         # Each item's word as compared (lower case, no apostrophes), as written, and whether it was possessive.
@@ -356,12 +380,21 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
         changed = bool(markers - {i for i, low in enumerate(lows) if low in _WISHES}) or past
         clause_predicates: set[str] = set()
         clause_sets.append(clause_predicates)
-        ordered.append(())
+        ordered.append([])
         negated = any(low in _FREQUENCY for low in lows)  # "rarely" denies its whole clause, before or after the verb
         contrasted = False
         predicate = ""  # the clause's last predicate
         after_predicate = False  # a content word came after it
         first_word = next((i for i, (kind, _) in enumerate(clause) if kind == "word"), None)
+        if first_word == 0:
+            first_low = lows[0]
+            second_low = lows[1] if len(lows) > 1 else ""
+            if (0 in markers or first_low in _SUBJECTLESS_VERBS or (
+                first_low not in _STOP and first_low not in _PEOPLE
+                and first_low.endswith(("s", "ed", "ing")) and not first_low.endswith(("ss", "is", "us", "os", "as"))
+                and second_low not in _SUBJECTLESS_VERBS
+            )):
+                ordered[-1].append(_OWNER_TOKEN)
         for i, (kind, value) in enumerate(clause):
             if i in markers:
                 every.append(words[i][0])  # a fact of marker words only ("Retired") is still compared by its words
@@ -393,7 +426,10 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                 predicate, after_predicate = _PREDICATES[low], False
                 predicates.add((predicate, flags))
                 clause_predicates.add(predicate)
+                ordered[-1].append(":" + predicate)
                 sequence.append(":" + predicate)
+            elif low in _OWNER_WORDS and (low != "us" or raw != "US"):
+                ordered[-1].append(_OWNER_TOKEN)
             elif low not in _STOP:
                 after_predicate = True
                 if low in _PEOPLE:
@@ -403,20 +439,21 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                     word = _stem(low)
                     initial = starts and i == first_word
                     subject = initial and following in _SUBJECT_VERBS
-                    if raw[:1].isupper():
-                        ordered[-1] += (word,)  # for order only: a sentence's first word may be a name ("Alex lends…")
                     if raw[:1].isupper() and (not initial or possessive or subject):
                         names.add(word)
                         previous = lows[i - 1] if i > 0 else ""
                         if possessive or subject or previous in _PEOPLE or previous == "with":
                             people.add(word)
                 content.add((word, flags))
+                ordered[-1].append(word)
                 sequence.append(word)
+            elif low in _ORDER_PIVOTS:
+                ordered[-1].append(">" + low)
     if not (content or fixed or predicates):  # a fact of stop words only ("Likes it") is compared by all its words
         stems = [_stem(word) for word in every if word]
         return Tokens(frozenset((stem, "") for stem in stems), sequence=tuple(stems))
     return Tokens(frozenset(content), frozenset(fixed), frozenset(predicates), frozenset(names), frozenset(people),
-                  frozenset(frozenset(c) for c in clause_sets if c), tuple(tuple(dict.fromkeys(c)) for c in ordered if len(c) > 1),
+                  frozenset(frozenset(c) for c in clause_sets if c), tuple(tuple(c) for c in ordered if len(c) > 1),
                   tuple(sequence))
 
 
@@ -483,13 +520,57 @@ def coverage(fact: Tokens | str, line: Tokens | str) -> float:
     return share
 
 
+def _owner_swapped(pos_with: dict[str, int], pos_without: dict[str, int], people: frozenset[str]) -> bool:
+    """Whether an owner token and a person swap across a shared non-preposition token when the other clause omits the
+    owner ("Owes Mom $200" vs "Mom owes $200", "Lent Mom $200" vs "Mom lent $200")."""
+    owner_pos = pos_with[_OWNER_TOKEN]
+    verbs = [tok for tok in pos_with if tok in pos_without and tok != _OWNER_TOKEN and not tok.startswith(">")]
+    persons = [tok for tok in pos_with if tok in pos_without and tok in people]
+    for verb in verbs:
+        vw, vwo = pos_with[verb], pos_without[verb]
+        for person in persons:
+            if person == verb:
+                continue
+            pw, pwo = pos_with[person], pos_without[person]
+            if (owner_pos < vw < pw and pwo < vwo) or (pw < vw < owner_pos and vwo < pwo):
+                return True
+    return False
+
+
 def _reordered(fact: Tokens, line: Tokens) -> bool:
-    """Whether the line names two or more of the fact's names and people in another order: the words match but the
-    roles swap ("Sam lends Alex" and "Alex lends Sam", a flight one way and the other). Only Jev can tell then."""
+    """Whether two shared words swap across a shared verb/preposition pivot within a clause (or two proper names swap,
+    or two people/owner tokens swap across any pivot). Rewordings like "Coffee: black" for "Prefers black coffee" or
+    "Mia is my sister" for "Sister is called Mia" have no shared pivot between them and stay carried; role swaps like
+    "mom owes dad" vs "dad owes mom", "The bank owes me $500" vs "I owe the bank $500", "Owes Mom $200" vs "Mom owes
+    $200", or "from Porto to Lisbon" vs "from Lisbon to Porto" go to Jev."""
+    names = fact.names | line.names
+    people = names | fact.people | line.people
     for own in fact.order:
+        own_pos: dict[str, int] = {}
+        for idx, tok in enumerate(own):
+            own_pos.setdefault(tok, idx)
         for other in line.order:
-            shared = [word for word in own if word in other]
-            if len(shared) >= 2 and shared != [word for word in other if word in shared]:
+            other_pos: dict[str, int] = {}
+            for idx, tok in enumerate(other):
+                other_pos.setdefault(tok, idx)
+            shared = [tok for tok in own_pos if tok in other_pos]
+            for left_i, a in enumerate(shared):
+                i, q = own_pos[a], other_pos[a]
+                for b in shared[left_i + 1 :]:
+                    j, p = own_pos[b], other_pos[b]
+                    if p >= q:
+                        continue
+                    if a in names and b in names:
+                        return True
+                    between_own = set(own[i + 1 : j])
+                    between_other = set(other[p + 1 : q])
+                    if between_own & between_other:
+                        return True
+                    if between_own and between_other and (a in people or a == _OWNER_TOKEN) and (b in people or b == _OWNER_TOKEN):
+                        return True
+            if _OWNER_TOKEN in own_pos and _OWNER_TOKEN not in other_pos and _owner_swapped(own_pos, other_pos, people):
+                return True
+            if _OWNER_TOKEN in other_pos and _OWNER_TOKEN not in own_pos and _owner_swapped(other_pos, own_pos, people):
                 return True
     return False
 

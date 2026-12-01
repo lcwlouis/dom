@@ -88,14 +88,19 @@ _ORGANIZE_SYSTEM = (
     "Keep private/USER.md to core identity only (who the owner is: name, home, work, family, health needs; MUST stay "
     "under 1,375 characters total). "
     "A user_md rewrite must keep every line already in private/USER.md word for word; only add new lines. "
-    "Put detailed background, recurring routines without a specific reminder time, and secondary facts into private/NOTES.md. "
+    "Put detailed background, recurring routines, habits, and secondary facts into private/NOTES.md. "
     "Put project, goal, or place specifics into entity notes (kind: projects, goals, or places; lowercase kebab-case slug). "
     "Each note's room left is given; a note marked full takes no new line. When private/USER.md or private/NOTES.md "
     "is full, file the fact in the entity note it is about (a place it happens at, a project or hobby it belongs to, "
     "a goal it serves), and create a new entity note with a fitting slug when none fits. A fact marked as not fitting "
     "a full note must go somewhere else. "
-    "If a fact clearly describes a future dated reminder or recurring scheduled standup/check-in with a specific time, "
-    "include it in reminders with a future ISO-8601 local timestamp (YYYY-MM-DDTHH:MM) and optional repeat (daily, weekdays, weekly). "
+    "Also put a future dated reminder or an imported scheduled routine in reminders for the owner to review, in addition "
+    "to filing its fact in a note or listing it in known (a reminder proposal never files the fact by itself). "
+    "Use a future ISO-8601 local timestamp (YYYY-MM-DDTHH:MM) and optional repeat (daily, weekdays, weekly) when possible. "
+    "Set assistant_task to true for any scheduled work the previous assistant was meant to do, such as preparing a brief, "
+    "checking a price, monitoring a site or sending alerts based on a check. Keep its instructions and schedule, "
+    "including the original cadence in the text if the schedule cannot be represented by when and repeat. "
+    "Set assistant_task to false only when the task is simply to remind the owner of something with a message. "
     "<existing_entities> holds the project, goal and place notes with their lines (only the names of the rest, when "
     "there are too many). A line counts for a fact only if it keeps the fact's specific words (names, places, things, "
     "numbers): a fact a line only hints at stays queued. "
@@ -106,7 +111,7 @@ _ORGANIZE_SYSTEM = (
     "Return ONLY valid JSON with keys: "
     '{"user_md": {"text": string, "facts": [number]} or null, "notes_add": [{"text": string, "facts": [number]}], '
     '"entities": [{"kind": "projects"|"goals"|"places", "slug": "kebab-case", "lines": [{"text": string, "facts": [number]}]}], '
-    '"reminders": [{"when": "YYYY-MM-DDTHH:MM", "text": string, "repeat": ""|"daily"|"weekdays"|"weekly", "importance": "normal"|"casual", "facts": [number]}], '
+    '"reminders": [{"when": "YYYY-MM-DDTHH:MM" or "", "text": string, "repeat": ""|"daily"|"weekdays"|"weekly", "importance": "normal"|"casual", "assistant_task": boolean, "facts": [number]}], '
     '"known": [{"fact": number, "line": string}]}.'
 )
 _CONDENSE_SYSTEM = (
@@ -197,7 +202,7 @@ def summary(service: str, parsed: ParsedFacts) -> str:
         text += f" Skipped {', '.join(skipped[:-1]) + ' and ' + skipped[-1] if len(skipped) > 1 else skipped[0]}."
     text += " Review them in the dashboard or with /proposals."
     if parsed.facts:
-        text += " Approved facts are queued and organized into your notes and reminders during Dom's downtime."
+        text += " Approved facts are organized during Dom's downtime. Imported reminders need a separate approval."
     return text
 
 
@@ -343,7 +348,7 @@ def _done_keys(raw: str | None) -> set[str]:
 def _staged_items(raw: str | None) -> list[dict[str, Any]]:
     """The staged queue as stored. Beside its text, a fact may carry how often it failed (`attempts`, `retry_at`,
     `reason`), the full note it didn't fit in (`held`, `held_version`, and `replanned` once a try told it so was full
-    too: then it waits for room), the reminder made for it (`reminder`),
+    too: then it waits for room), the reminder proposal or legacy reminder filed for it (`reminder`),
     the line the organizer said already holds it when the content check disagreed (`disputed`, the line, and
     `disputed_file`, its note; either may be empty), and the owner's "Add it" (`add`)."""
     if not raw:
@@ -395,7 +400,7 @@ def _add_staged(items: list[dict[str, Any]], text: str, source: str, at: str) ->
 @dataclass
 class _Outcome:
     """What one organized batch did with each of its facts, by the fact's index in the batch."""
-    placed: set[int] = field(default_factory=set)  # lines tied to it that carry it were written, or a reminder made
+    placed: set[int] = field(default_factory=set)  # note lines tied to it carry it (reminder cards never mark it placed)
     known: set[int] = field(default_factory=set)  # the plan named a line already in a note, and that line carries it
     support: dict[int, tuple[str, str]] = field(default_factory=dict)  # each known fact's line: its note and its words
     # stays queued for the owner: the plan named a line as holding it, and the content check disagreed (its note, line)
@@ -436,13 +441,14 @@ _Claim = tuple[str, "tuple[str, str, fact_match.Tokens, fact_match.Tokens] | Non
 class _Plan:
     """One organizer plan applied to one batch, with two judges for every fact: the organizer model (it ties a line to
     the fact, or names the line that already holds it) and the second judge (`dom.fact_judge`: the word check of
-    `dom.fact_match`, then Jev for a line the word check can't read). A fact counts as placed only when the lines tied
-    to it that were written (with the reminder made for it, if any) carry it together, or the second judge says one of
-    them states it; a line written for another fact never places it. It counts as known only when the plan lists it as
-    known naming a line of the owner's notes, and the second judge says that line states it. When the plan says known
-    and the second judge doesn't agree, the fact is neither dropped nor written: it waits for the owner (disputed). A
-    line is written only when the plan as a whole holds one of its facts, so a retry doesn't pile up lines. Jev's
-    answers are asked for up front (`questions`, then `MemoryImport._confirm`), so the judging itself never waits."""
+    `dom.fact_match`, then Jev for a line the word check can't read). A fact counts as placed only when the note lines
+    tied to it that were written carry it together, or the second judge says one of them states it; a line written for
+    another fact never places it, and a reminder proposal is an extra card on top that never places a fact. It counts
+    as known only when the plan lists it as known naming a line of the owner's notes, and the second judge says that
+    line states it. When the plan says known and the second judge doesn't agree, the fact is neither dropped nor written:
+    it waits for the owner (disputed). A line is written only when the plan as a whole holds one of its facts, so a
+    retry doesn't pile up lines. Jev's answers are asked for up front (`questions`, then `MemoryImport._confirm`), so the
+    judging itself never waits."""
 
     def __init__(self, batch: Sequence[dict[str, Any]], home):
         self.home = home
@@ -453,11 +459,8 @@ class _Plan:
         self.added = {i for i, item in enumerate(batch) if item.get("add")}  # the owner said "Add it"
         self.known: set[int] = set()
         self.disputed: dict[int, tuple[str, str]] = {}
-        # The written lines tied to each fact, starting with a reminder an earlier try made.
-        self.got: dict[int, list[_Line]] = {
-            i: [_Line("", item["reminder"], {i}, fact_match.tokens(item["reminder"]))] if item.get("reminder") else []
-            for i, item in enumerate(batch)
-        }
+        # The written note lines tied to each fact (reminder proposals never count toward placement).
+        self.got: dict[int, list[_Line]] = {i: [] for i in range(len(batch))}
         # Jev's verdicts, by fact and the line's text as `_key` normalises it (only a confident yes is True); the
         # facts whose question the spend rules held back (they wait, deferred); and the decisions asked so far.
         self.judged: dict[tuple[int, str], bool] = {}
@@ -1061,8 +1064,7 @@ class MemoryImport:
             log.info("import organizer: the line holding %s known fact(s) is gone; tried again", gone)
 
     async def _mark_reminded(self, facts: Iterable[str], carrier: str) -> None:
-        """Record on the queued facts that a reminder was made for them, at once (not at the end of the batch), so a
-        retry after a crash or a full note never makes a second one."""
+        """Record the reminder carrier on the queued facts as soon as it exists, so a retry can use it."""
         keys = {_key(fact) for fact in facts}
         async with self._lock:
             items = await self.staged()
@@ -1172,7 +1174,7 @@ class MemoryImport:
 
         # The note lines and reminders the plan offers. A line that states Dom's own abilities is left out here.
         lines: list[_Line] = []
-        reminders: list[tuple[_Line, dict[str, str]]] = []
+        reminders: list[tuple[_Line, dict[str, Any]]] = []
         raw_notes = plan.get("notes_add")
         for entry in raw_notes if isinstance(raw_notes, list) else ():
             bullet = _clean_bullet(_entry_text(entry))
@@ -1201,13 +1203,16 @@ class MemoryImport:
             when = str(item.get("when") or "").strip()
             repeat = str(item.get("repeat") or "").strip().lower()
             importance = str(item.get("importance") or "normal").strip().lower()
+            assistant_task = item.get("assistant_task")
             spec = {
-                "when": when, "text": text, "repeat": repeat if repeat in REPEATS else "",
+                "when": when, "text": text, "repeat": repeat,
                 "importance": importance if importance in ("normal", "casual") else "normal",
+                "assistant_task": assistant_task if isinstance(assistant_task, bool) else None,
             }
-            # A reminder carries its time too: "Dentist" due 2026-12-05T10:00 holds "Dentist on 5 December at 10:00".
-            reminders.append((facts.line("", text, item, also=when), spec))
-        others = lines + [line for line, _ in reminders]
+            # The card carries the reminder's text, time and cadence together.
+            schedule = " ".join(part for part in (when, repeat if repeat in REPEATS else "") if part)
+            reminders.append((facts.line("", text, item, also=schedule), spec))
+        others = lines
         new_user = plan.get("user_md")
         user_text = _entry_text(new_user)
         rewrite = isinstance(user_text, str) and bool(user_text.strip())
@@ -1218,7 +1223,7 @@ class MemoryImport:
         # 0. The second judge's questions for the whole plan in one decision, then the known claims.
         await self._confirm(facts, facts.questions(others + user_lines, claims))
         facts.judge_known(claims)
-        facts.settle(others)
+        facts.settle(others + [line for line, _ in reminders])
 
         # 1. private/USER.md: a rewrite that keeps every line already there, condensed once if over the cap, never cut.
         if rewrite:
@@ -1229,29 +1234,26 @@ class MemoryImport:
         for line in facts.useful(lines, others + facts.user_lines):
             self._write_line(home, facts, line)
 
-        # 3. reminders (dated / recurring schedules -> app.dispatch.reminders, a past one kept as a note instead)
+        # 3. Reminder proposals: an extra card on top that never marks a fact placed (nor writes a note itself).
         for line, spec in reminders:
-            if not facts.useful([line], others + facts.user_lines):
+            if not line.ids:
                 continue
             made = {i for i in line.ids if batch[i].get("reminder")}  # made on an earlier try: never twice
             if not line.ids - made:
                 continue
             source = batch[min(line.ids - made)]["source"]
             try:
-                await self.app.dispatch.reminders.create(
-                    spec["when"], spec["text"], importance=spec["importance"], repeat=spec["repeat"], source=source,
-                )
+                result = await self.app.dispatch.reminders.propose_import(**spec, source=source)
             except ValueError:
-                text = f"{spec['text']} ({spec['when']})" if spec["when"] else spec["text"]
-                self._write_line(home, facts, facts.line("private/NOTES.md", text, ids=line.ids))
                 continue
             except Exception:
-                log.exception("import organizer could not create a reminder")
-                facts.fail(line.ids, "error")
+                log.exception("import organizer could not propose a reminder")
                 continue
-            facts.out.reminders += 1
-            facts.wrote(line)
-            carrier = f"{spec['text']} {spec['when']}"
+            if result in ("cancelled", "invalid"):
+                continue
+            facts.out.reminders += result == "proposed"
+            repeat_label = spec["repeat"] if spec["repeat"] in REPEATS else ""
+            carrier = " ".join(part for part in (spec["text"], spec["when"], repeat_label) if part)
             for i in line.ids:
                 batch[i]["reminder"] = carrier  # a second reminder line for it in this plan doesn't make another
             await self._mark_reminded((facts.facts[i] for i in line.ids), carrier)
@@ -1470,7 +1472,7 @@ class MemoryImport:
         if moved := report["moved"]:
             parts.append(_moved_line(moved))
         if report["reminders"]:
-            parts.append(f"Scheduled {report['reminders']} reminder{_s(report['reminders'])}.")
+            parts.append(f"Proposed {report['reminders']} reminder{_s(report['reminders'])} in Waiting for you.")
         if rejudged:
             said = []
             if count := rejudged["disputed"]:
@@ -1509,7 +1511,8 @@ class MemoryImport:
         try:
             await send_notice(
                 app, owner, "Imported memories organized",
-                notice, path="/app/memory/review", max_lines=len(notice), line_limit=NOTICE_LINE_LIMIT,
+                notice, path="/app/waiting" if report["reminders"] else "/app/memory/review",
+                max_lines=len(notice), line_limit=NOTICE_LINE_LIMIT,
             )
         except Exception:
             log.exception("could not notify owner after downtime memory import")

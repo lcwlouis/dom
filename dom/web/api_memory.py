@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from dom import guard, memory_export, memory_import, preferred_name
 from dom.home import LOCAL, MAX_SOUL_EDIT, ROOM_GROWTH, WORLD, content_version, has_room
 from dom.proposals import APPROVE_ALL_MAX, soul_edit_lines
+from dom.reminders import import_proposal_detail
 from dom.telegram import owner
 from dom.web.model_settings import _input
 from dom.web.shared import (
@@ -62,7 +63,7 @@ JSON_POSTS = {
 }
 MAX_SAVE = 1024 * 1024 + 4096  # a 1 MB file with JSON around it
 MAX_IMPORT = memory_import.MAX_DOCUMENT_BYTES * 4 // 3 + 4096  # the document as base64 with JSON around it
-EDIT_KINDS = ("soul_edit", "memory_edit")  # imports are decided in batches, through /import-review
+EDIT_KINDS = ("soul_edit", "memory_edit", "reminder")  # imports are decided in batches, through /import-review
 
 
 class Strict(BaseModel):
@@ -135,6 +136,7 @@ async def _waiting(app) -> dict:
         for card in cards if "facts" in card
     ]
     edits = []
+    reminders = []
     for card in cards:
         if card.get("kind") == "soul_edit":
             edits.append({"id": card["public_id"], "kind": "soul_edit", "label": card["label"], "title": card["title"],
@@ -142,12 +144,18 @@ async def _waiting(app) -> dict:
         elif card.get("kind") == "memory_edit":
             edits.append({"id": card["public_id"], "kind": "memory_edit", "label": card["label"], "title": card["title"],
                           "file": card["body"]["file"], "diff": card["changes"]})
+        elif card.get("kind") == "reminder":
+            reminders.append({
+                "id": card["public_id"], "kind": "reminder", "label": card["label"], "title": card["title"],
+                "text": import_proposal_detail(card["body"]), "can_approve": not card["body"]["unavailable"],
+                "unavailable": card["body"]["unavailable"],
+            })
     # Approved imported facts wait here until Dom's downtime organizes them into the notes: some for room in a full
     # note (named), some for the owner's Try again after failing too often, and some for the owner's answer when Dom
     # said a note already holds them and the line he named doesn't (listed, with that line).
     queued = await app.memory_import.waiting()
     return {
-        "imports": imports, "edits": edits,
+        "imports": imports, "edits": edits, "reminders": reminders,
         "organizing": queued["count"], "organizing_full": queued["full"], "organizing_stuck": queued["stuck"],
         "organizing_disputed": await app.memory_import.disputed(),
     }

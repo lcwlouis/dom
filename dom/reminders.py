@@ -41,6 +41,9 @@ MODEL_TIMEOUT = 20
 MAX_ACTIVE = 50
 IMPORTANCE = ("critical", "normal", "casual")
 REPEATS = ("", "daily", "weekdays", "weekly")
+IMPORT_TASK_UNAVAILABLE = "Dom can't run this assistant task on a schedule yet."
+IMPORT_TASK_UNVERIFIED = "Dom couldn't confirm whether this is a plain reminder or an assistant task."
+IMPORT_SCHEDULE_UNAVAILABLE = "Dom needs a supported schedule before he can set this reminder."
 MAX_ATTEMPTS = 10
 MAX_BACKOFF_MINUTES = 60
 UNDELIVERABLE_RETRY = timedelta(hours=6)  # a critical reminder is never given up; a gone destination is tried this slowly
@@ -83,6 +86,34 @@ def _parse_when(when: str, tz: ZoneInfo) -> datetime:
     if due is None:
         raise ValueError("when is a local time that does not exist")
     return due
+
+
+def _text_key(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def import_proposal_detail(body: dict) -> str:
+    when = body["when"].replace("T", " ", 1) if body["due_at"] else body["when"]
+    cadence = body["repeat"].capitalize()
+    importance = " (casual)" if body["importance"] == "casual" else ""
+    schedule = f"{cadence}, starting {when}{importance}" if when and body["repeat"] else f"{when}{importance}"
+    return "\n".join(part for part in (schedule, body["unavailable"]) if part)
+
+
+def _matches_import(row: sqlite3.Row, *, text: str, due: datetime | None, repeat: str, tz: ZoneInfo) -> bool:
+    if due is None or _text_key(row["text"]) != _text_key(text):
+        return False
+    try:
+        previous = _parse_when(row["due_at"], tz)
+    except ValueError:
+        return False
+    if previous == due:
+        return True
+    if not repeat:
+        return False
+    # A recurring reminder's stored due date moves every time it fires. Compare its wall-clock schedule.
+    previous, local = previous.astimezone(tz), due.astimezone(tz)
+    return previous.time() == local.time() and (repeat != "weekly" or previous.weekday() == local.weekday())
 
 
 def _next_due(due: datetime, repeat: str, now: datetime, tz: ZoneInfo) -> str | None:
@@ -229,7 +260,7 @@ class Reminders:
         return ZoneInfo(self.app.config.timezone)
 
     async def create(self, when: str, text: str, importance: str = "normal", repeat: str = "", *, source: str = "") -> int:
-        """Schedule a reminder and return its id. With a `source` (the import organizer's "import:<service>"), an
+        """Schedule a reminder and return its id. With a `source`, an
         active reminder with the same text, time and source is not created again: its id is returned instead."""
         app = self.app
         if app.owner_id is None:
@@ -253,6 +284,60 @@ class Reminders:
         await app.store.record_owner_event(
             f"Scheduled {importance} reminder #{await app.store.public_id('r', reminder_id)} for {due.isoformat()}")
         return reminder_id
+
+    async def propose_import(self, when: str, text: str, importance: str, repeat: str, *, source: str,
+                             assistant_task: bool | None) -> str:
+        """Put an imported schedule in Waiting for you. An unverified schedule cannot be approved to run."""
+        if self.app.owner_id is None:
+            raise ValueError("there is no owner")
+        now, tz = self._now(), self._tz
+        valid_repeat = repeat in REPEATS
+        stored_repeat = repeat if valid_repeat else ""
+        try:
+            due = _parse_when(when, tz)
+        except ValueError:
+            due = None
+        if assistant_task is True:
+            unavailable = IMPORT_TASK_UNAVAILABLE
+        elif not valid_repeat or due is None:
+            unavailable = IMPORT_SCHEDULE_UNAVAILABLE
+        elif assistant_task is not False:
+            unavailable = IMPORT_TASK_UNVERIFIED
+        else:
+            unavailable = ""
+        if due is not None and due <= now:
+            if stored_repeat and (next_due := _next_due(due, stored_repeat, now, tz)) is not None:
+                due = datetime.fromisoformat(next_due)
+                when = due.astimezone(tz).strftime("%Y-%m-%dT%H:%M")
+            elif not unavailable:
+                raise ValueError("when must be in the future")
+        due_at = due.isoformat() if due is not None else ""
+        body = {
+            "text": text, "when": when, "due_at": due_at, "repeat": stored_repeat, "importance": importance,
+            "source": source, "unavailable": unavailable,
+            "key": json.dumps((_text_key(text), due_at or when, stored_repeat)),
+        }
+        return await self.app.store.propose_import_reminder(
+            self.app.owner_id, body, source, now.isoformat(),
+            partial(_matches_import, text=text, due=due, repeat=stored_repeat, tz=tz),
+        )
+
+    async def approve_import(self, proposal_id: int, body: dict, now: datetime) -> bool:
+        owner, tz = self.app.owner_id, self._tz
+        if owner is None:
+            raise ValueError("There is no owner to remind.")
+        if body["unavailable"]:
+            raise ValueError(body["unavailable"])
+        due = _parse_when(body["due_at"], tz)
+        repeat = body["repeat"]
+        if due <= now:
+            if not repeat or (next_due := _next_due(due, repeat, now, tz)) is None:
+                raise ValueError("The proposed time has passed. You can reject this proposal and set a new reminder.")
+            due = datetime.fromisoformat(next_due)
+        return await self.app.store.approve_import_reminder(
+            proposal_id, owner, due.isoformat(), now.isoformat(), MAX_ACTIVE,
+            partial(_matches_import, text=body["text"], due=due, repeat=repeat, tz=tz),
+        )
 
     async def active(self) -> list[dict]:
         owner = self.app.owner_id
@@ -560,6 +645,6 @@ class Reminders:
         async with self._delivery_lock:
             self._deliveries.pop(reminder_id, None)
             try:
-                await self.app.store.cancel_reminder(owner, reminder_id)
+                await self.app.store.cancel_reminder(owner, reminder_id, by_owner=False)
             except Exception:
                 log.exception("could not cancel reminder %s", reminder_id)
