@@ -342,15 +342,13 @@ def repeated_bits(text: str, recent: Sequence[str], times: int = REPEAT_TIMES, *
 @dataclass
 class TurnStyle:
     """What run_turn checks a reply's style against: the room, Dom's recent bubbles and the messages answered (every
-    unread human message the turn answers, joined). `put_back` says a style put-back already ran in this turn: the
-    caller sets it on a turn it composes again, and run_turn sets it when it puts a reply back (P2: one per turn)."""
+    unread human message the turn answers, joined)."""
 
     room: RoomStyle
     recent: tuple[str, ...]
     answered: str
     factor: float = LENGTH_FACTOR
     check_length: bool = True  # False in the owner DM while task mode is on
-    put_back: bool = False
 
 
 # --- The tell scorer (dom eval tone) -----------------------------------------------------------------------------

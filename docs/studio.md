@@ -76,8 +76,9 @@ check-in, a factual question or a request for detail, someone asking for media (
 message, an owner message in a group (it may be answered privately, and private replies never carry media), or when no
 kind is on offer (switches, limits, gaps, an away studio with no cloud backup). A question counts as factual with or
 without a question mark, also after a lead-in ("hey, quick question: what is…", "btw where…"). A turn that calls a tool
-is told, with the tool results, that the nudge no longer applies, and a bubble that still promises media then has the
-promise cut out instead of being asked to add it.
+is told, with the tool results, that the nudge has been withdrawn. Dom drops any voice note, photo, round video or
+special video from the final reply and cuts any promises to send them. Media explicitly requested in the message
+being answered follows the usual studio rules.
 
 The nudge is rate-limited on its own: at most one per chat every 3 hours, and a good moment must also pass a draw of 50%
 in a DM or 25% in a group. A turn that wins the draw claims the chat's 3 hours in the store before its note carries the

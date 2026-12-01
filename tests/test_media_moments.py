@@ -7,9 +7,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from dom import eval_tone
+from dom import eval_tone, preferred_name
 from dom.actions import asks_for_media
-from dom.agent import run_turn
+from dom.agent import TurnRepairState, run_turn
 from dom.models import StoredMessage
 from dom.store import Store
 from dom.studio.moments import NUDGE_CHANCE, NUDGE_KEY, NUDGE_SPACING, RELAXED_GAP, NudgeGate, good_moment
@@ -178,6 +178,26 @@ async def test_a_media_promise_after_the_nudge_was_withdrawn_is_cut_not_offered(
     assert [b.text for b in actions.bubbles] == ["found it, the mrt runs till midnight"] and not actions.voice
 
 
+@pytest.mark.parametrize("requested", [False, True])
+async def test_recomposition_carries_the_withdrawal_and_honors_an_explicit_request(env, requested):  # noqa: F811
+    repair_state = TurnRepairState()
+    messages = [{"role": "user", "content": "hey"}]
+    tools = core_tools()
+    voice = '{"bubbles":["found it", "[voice] here it is"]}'
+    script = Script(reply(tool_calls=[call("search", {"query": "train hours"})]), reply(voice))
+    await run_turn(make_client(script), messages, tools, ctx_for(env), media_nudge=True, repair_state=repair_state)
+
+    if requested:
+        messages = [{"role": "user", "content": "send me a voice note"}]
+    actions = await run_turn(
+        make_client(Script(reply(voice))), messages, tools, ctx_for(env), media_requested=requested,
+        media_offered=frozenset({"voice"}), repair_state=repair_state,
+    )
+    assert actions.voice == ("here it is" if requested else None)
+    assert actions.inferred_media == ("voice" if requested else None)
+    assert [bubble.text for bubble in actions.bubbles] == ["found it"]
+
+
 async def test_a_long_voice_note_is_not_a_long_text_reply(env):  # noqa: F811
     from test_agent import turn_style
     answer = json.dumps({"bubbles": [{"text": "hey you"}], "voice": "so today was a whole thing " * 15})
@@ -210,6 +230,54 @@ async def test_a_hello_at_often_gets_the_nudge_and_counts_it_once_sent(make_app,
     assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is not None  # the reply went out: the spacing starts
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey again", msg_id=2))
     assert "This is a good moment" not in studio_note(app, 1)  # within the spacing
+
+
+@pytest.mark.parametrize(("requested", "media"), [
+    (False, {"voice": "Here's what I found"}),
+    (False, {"image": "A park"}),
+    (False, {"video_note": {"text": "Here's what I found"}}),
+    (False, {"video_note": {"text": "Here's what I found", "special": True}}),
+    (True, {"voice": "Here's what I found"}),
+])
+async def test_only_requested_studio_media_reaches_delivery_after_search(make_app, studio_server, requested, media):
+    app = make_app()
+    await connect(app, studio_server)
+    often(app)
+    script = app.script = Script(
+        reply(tool_calls=[call("search", {"query": "train hours"})]),
+        reply(json.dumps({"bubbles": ["found it. i'll send you a voice note"], **media})),
+    )
+    app.client = make_client(script)
+    await online(app, OWNER)
+    text = "hey, send me a voice note" if requested else "hey"
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, text=text))
+
+    assert ("This is a good moment" in studio_note(app)) is not requested
+    assert (NUDGE_WITHDRAWN in script.requests[1]["messages"][-1]["content"]) is not requested
+    assert len(script.requests) == 2
+    assert [entry[0] for entry in app.bot.calls if entry[0] != "action"] == (
+        ["send", "voice"] if requested else ["send"]
+    )
+    if not requested:
+        assert app.bot.of("send", OWNER)[-1][2] == "found it."
+
+
+@pytest.mark.parametrize(("level", "calls_name_tool"), [("often", True), ("often", False), ("sometimes", True)])
+async def test_the_name_tool_gets_the_only_put_back(make_app, studio_server, level, calls_name_tool):
+    app = make_app()
+    await connect(app, studio_server)
+    often(app, level)
+    draft = reply(json.dumps({"bubbles": ["okay. i'll send you a voice note"]}))
+    tool_round = [reply(tool_calls=[call("set_preferred_name", {"name": "Lou"})])] if calls_name_tool else []
+    script = app.script = Script(draft, *tool_round, draft, reply('{"bubbles":["extra repair"]}'))
+    app.client = make_client(script)
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey, call me Lou"))
+
+    assert ("This is a good moment" in studio_note(app)) is (level == "often")
+    assert script.requests[1]["messages"][-1]["content"] == preferred_name.NAME_REQUEST
+    assert len(script.requests) == 2 + len(tool_round)
+    assert app.bot.of("send", OWNER)[-1][2] == "okay."
 
 
 async def test_the_nudge_is_claimed_before_the_model_hears_it(make_app, studio_server):  # noqa: F811

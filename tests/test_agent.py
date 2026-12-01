@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from dom.actions import REACTIONS, Actions, Bubble
-from dom.agent import NoFinalAnswer, parse_actions, run_turn
+from dom.agent import NoFinalAnswer, TurnRepairState, parse_actions, run_turn
 from dom.config import ModelEndpoint
 from dom.home import Home
 from dom.llm import ChatClient, FallbackClient
@@ -990,15 +990,22 @@ async def test_a_style_rewording_that_promises_an_action_is_dropped_for_the_firs
         assert actions.bubbles[0].text == "ok i'll check the calendar for you"
 
 
-async def test_a_second_style_put_back_is_refused_once_the_style_says_one_ran(env):
-    """v0.9.3 A1: a turn composed again carries the style's `put_back` flag, and run_turn sets it on a put-back."""
-    style = turn_style()
+@pytest.mark.parametrize(("second", "expected"), [
+    (LONG, json.loads(LONG)["bubbles"][0]["text"].strip()), (PROMISED, "Can't send that right now."),
+])
+async def test_a_recomposed_turn_cannot_put_back_again_after_a_style_repair(env, second, expected):
+    repair_state = TurnRepairState()
+    messages = [{"role": "user", "content": "hi"}]
     script = Script(reply(LONG), reply(SHORT))
-    await run_turn(make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=style)
-    assert style.put_back and len(script.requests) == 2
-    script = Script(reply(LONG))
-    actions = await run_turn(make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=style)
-    assert len(script.requests) == 1 and actions.bubbles[0].text.startswith("so basically")
+    await run_turn(make_client(script), messages, [], ctx_for(env), style=turn_style(), repair_state=repair_state)
+    assert len(script.requests) == 2
+    script = Script(reply(second), reply(SHORT))
+    actions = await run_turn(
+        make_client(script), messages, [], ctx_for(env), style=turn_style(), media_offered=frozenset({"image"}),
+        repair_state=repair_state,
+    )
+    assert len(script.requests) == 1
+    assert actions.bubbles[0].text == expected
 
 
 async def test_a_spend_cap_on_the_style_rewording_sends_the_first_answer(env):

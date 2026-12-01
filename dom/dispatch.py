@@ -25,11 +25,11 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from dom import guard, news, notice, preferred_name, salvage, turn_log, workspace
 from dom.secrets import redact_secrets
 from dom import window as chat_window
-from dom.actions import SEEN, Actions, Bubble, SendFile
+from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.cross_chat import CrossChat
-from dom.agent import NoFinalAnswer, execute_tool_call, malformed_shape, parse_actions, run_turn
+from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, malformed_shape, parse_actions, run_turn
 from dom.desktop.sandbox import DEFAULT
 from dom.desktop.tools import untrusted
 from dom.escalation import MODEL_FAILURES, Escalation, EscalationTurn, RetryTask
@@ -182,7 +182,7 @@ class TurnAttempt:
     late_document: str | None = None  # this turn answers a message whose document was still arriving; the note says where it is
     superseded_by: str | None = None  # who sent the message that cancelled this attempt: owner, person or bot
     pac_turn: PacTurn | None = None  # the activity-sharing view this recipient turn was composed with (PAC §6.6)
-    style_put_back: bool = False  # a style put-back already ran in this turn, so a recompose doesn't run a second (P2)
+    repair_state: TurnRepairState = field(default_factory=TurnRepairState)
 
     def commit(self) -> None:
         self.committed = True
@@ -2757,6 +2757,8 @@ class Dispatcher:
         # The media fields this turn offers, so a promise of media that isn't set can be put back to the model once.
         offered_fields = None if final_bot_turn or tool_free else frozenset(
             MEDIA_FIELD_OF_KIND[kind] for kind in media_offered if kind in MEDIA_FIELD_OF_KIND)
+        media_requested = newest is not None and not newest.is_bot and asks_for_media(newest.text or "")
+        repair_state = attempt.repair_state if attempt is not None else None
         # A turn that answers someone, with tools on offer, keeps its word: not an opener, a noticing or the bot exit.
         keep_word = not final_bot_turn and not tool_free and newest is not None
         # The owner plainly asking for a name change gets set_preferred_name or one put-back (dom.preferred_name).
@@ -2772,20 +2774,20 @@ class Dispatcher:
             style = tone.TurnStyle(
                 room=room, recent=await app.store.recent_dom_bubbles(tone.RECENT_BUBBLES, private=in_owner_dm),
                 answered=answered, check_length=task is None and not (briefing and tone.asks(answered)),
-                put_back=attempt is not None and attempt.style_put_back,
             )
         try:
             if attempt is None:
                 actions = await run_turn(
-                    app.client, messages, tools, ctx, rescue=rescue, media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
-                    style=style, media_nudge=bool(nudge),
+                    app.client, messages, tools, ctx, rescue=rescue, media_offered=offered_fields, keep_word=keep_word,
+                    required_tool=required_tool, style=style, media_nudge=bool(nudge), media_requested=media_requested,
                 )
             elif (retry := attempt.escalation_retry) is not None:
                 with model_request("escalation", chat_id, partial(self.turn_allowed, chat_id, scope)):
                     try:
                         actions = await run_turn(
                             retry.provider, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool,
-                            media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool, style=style, media_nudge=bool(nudge),
+                            media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
+                            style=style, media_nudge=bool(nudge), media_requested=media_requested, repair_state=repair_state,
                         )
                     except MODEL_FAILURES as exc:
                         raise NoFinalAnswer(type(exc).__name__) from exc
@@ -2794,7 +2796,8 @@ class Dispatcher:
                     try:
                         actions = await run_turn(
                             app.client, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool, escalation=escalation,
-                            media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool, style=style, media_nudge=bool(nudge),
+                            media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
+                            style=style, media_nudge=bool(nudge), media_requested=media_requested, repair_state=repair_state,
                         )
                     except NoFinalAnswer:
                         if escalation is None or newest is None or not escalation.prepare_retry(
@@ -2822,7 +2825,6 @@ class Dispatcher:
         finally:
             if attempt is not None:
                 attempt.notices.extend(ctx.t3_notes)
-                attempt.style_put_back = attempt.style_put_back or (style is not None and style.put_back)
             try:
                 await self._measure_prompt(
                     chat_id, window, usage_mark, thread_id=newest.thread_id if newest is not None else None,
