@@ -758,7 +758,7 @@ async def test_a_fact_already_in_an_entity_note_is_known_and_the_organizer_sees_
     app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Building a garden shed this winter"}]})]
     await app.memory_import.tick()
     prompt = app.script.requests[0]["messages"][1]["content"]
-    assert "memory/projects/shed.md (limit 1400 chars, 1364 left):\n- Building a garden shed this winter" in prompt
+    assert "memory/projects/shed.md (limit 1400 chars, 1364 left; never full: its oldest lines move to its archive):\n- Building a garden shed this winter" in prompt
     assert private(app).read("private/NOTES.md") == ""
     assert await app.memory_import.staged() == []
     assert "1 was already in your notes" in organized_notices(app)[0]
@@ -779,7 +779,7 @@ async def test_past_the_entity_budget_the_notes_the_batch_names_are_shown_and_th
     await app.memory_import.tick()
     prompt = app.script.requests[0]["messages"][1]["content"]
     entities = prompt.split("<existing_entities>")[1].split("</existing_entities>")[0]
-    assert "memory/projects/kiln.md (limit 1400 chars, 1366 left):\n- Firing pots in the backyard kiln" in entities
+    assert "memory/projects/kiln.md (limit 1400 chars, 1366 left; never full: its oldest lines move to its archive):\n- Firing pots in the backyard kiln" in entities
     assert "Other entity notes (too many to show their lines): " in entities and "memory/places/place-0.md" in entities
     assert entities.count("Line 0 about") < count  # not every note's lines
     assert len(entities) < ENTITY_PROMPT_CHARS + 2000
@@ -894,7 +894,8 @@ async def test_the_notice_names_three_full_notes_counts_the_rest_and_keeps_the_h
     await downtime(app)
     names = [f"renovation-of-the-flat-{i}" for i in range(8)]
     for name in names:
-        put(app.home, f"memory/projects/{name}.md", "- " + "n" * 1395)
+        # Full even with room made: a core memory never moves to the archive.
+        put(app.home, f"memory/projects/{name}.md", "- " + "n" * 2797 + " {core owner 2026-11-01}")
     await stage_all(app, *[f"Fact {i} about the flat" for i in range(8)])
     app.script.contents = [json.dumps({"entities": [
         {"kind": "projects", "slug": name, "lines": [{"text": f"Fact {i} about the flat", "facts": [i + 1]}]}

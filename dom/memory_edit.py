@@ -12,11 +12,12 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from datetime import date
 from difflib import SequenceMatcher, unified_diff
 
 from dom import notes
 from dom.config import Config
-from dom.home import UNBOUNDED, Home, PrivateAccessError, content_version, limit_for
+from dom.home import UNBOUNDED, Home, PrivateAccessError, content_version, has_room, limit_for, make_room
 from dom.style import DASHES, scrub_dashes
 from dom.tools import Tool, TurnCtx
 
@@ -182,11 +183,15 @@ def apply_edit_op(rel: str, current: str, op: object, text: object = "", old: ob
 
 
 def check_size_bounds(rel: str, current: str, new: str) -> None:
-    """Respect each note's character bound (shrinking an already over-limit note stays allowed)."""
+    """Respect each note's character bound (shrinking an already over-limit note stays allowed). A place, project or
+    goal note past its limit passes when moving its older lines to its archive makes it fit, as saving it will
+    (`dom.home.make_room`; which lines move depends on their age, whether it fits does not)."""
     limit = limit_for(rel)
     if limit is not None:
         size = notes.visible_len(new)  # tags are free (D18)
         if size > limit and size >= notes.visible_len(current):
+            if has_room(rel) and make_room(rel, current, new, limit, date.today(), lambda *_: None) is not None:
+                return
             raise ValueError(f"over limit: {size} > {limit} characters; merge or remove entries first")
         return
     if len(new) > MAX_JOURNAL_CHARS and len(new) >= len(current):

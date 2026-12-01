@@ -70,7 +70,9 @@ boundary, so a group or friend's DM can retrieve only lines tagged to it and `{a
 retrieve all public lines. Three rules close the gaps a tag cannot: every line of `memory/chats/<id>.md` belongs to that
 chat alone, whatever its tag says; an untagged line in a place, project or goal note is the owner's, for the owner DM
 only (`{any}` shares it), and a group's memory pass neither sees nor changes it; and another chat sees a person's note
-only when that person is in the chat, the same reach as the notes prompt.
+only when that person is in the chat, the same reach as the notes prompt. A chat's memory pass (its size-limit
+follow-up included) rewrites or removes only the lines of a place, project or goal note tagged to that chat: an
+untagged line there is yours, and an `{any}` line may be too, so it never touches either.
 The filter is SQL in code on every mode (keyword, meaning, entity) and on `related`, never prompt text.
 
 SQLite is a rebuildable index, not the source of truth. It records each fact's file, line, source chat, dates, entities
@@ -222,7 +224,8 @@ memory usage. They are background work, so they stop at the monthly spend cap an
 even though they run for your DM, where the daily cap doesn't apply unless `cap_owner_dm` is on. It sees only your own notes: `USER.md` and `NOTES.md` in full and the project, goal and place notes with
 their lines, all of them while they fit in 6,000 characters; past that, the notes the batch's facts name (by the
 note's name, or a line sharing words with a fact) come first, and the rest are listed by name only. Each note comes
-with its limit and the characters left, and one with less than about a line left (80 characters) is marked full. It
+with its limit and the characters left, and one with less than about a line left (80 characters) is marked full; a
+place, project or goal note is shown as never full, since it makes room (see [Notes with room](#notes-with-room)). It
 never sees a person's note (yours included: the organizer never files there), a chat note, `MEMORY.md` or `WORLD.md`.
 The organizer model numbers each line it writes with the facts it holds, and lists the facts it finds already in a
 note with the line that holds them, but neither is taken on its word alone: a **second judge** must agree.
@@ -306,8 +309,9 @@ A fact leaves the queue only when:
 
 Everything else stays queued, with the reason:
 
-- **A full note.** A line that would take `NOTES.md` (2,200 characters), an entity note (1,400) or `USER.md` (1,375)
-  past its cap is not written. The other lines of the plan, in that note and in the others, are still written. The
+- **A full note.** A line that would take `NOTES.md` (2,200 characters) or `USER.md` (1,375) past its cap is not
+  written. A place, project or goal note makes room instead (see [Notes with room](#notes-with-room)), so it is full
+  only when its core memories alone fill twice its limit. The other lines of the plan, in that note and in the others, are still written. The
   fact is planned once more straight away, marked as not fitting in that note, so the organizer files it somewhere
   else (below). Only when that try finds no room either does the fact wait for room (`replanned` on the queue), and
   then it is not tried again until the note it waits for changes (you edit or trim it, or Dom's own memory pass does)
@@ -315,7 +319,7 @@ Everything else stays queued, with the reason:
 - **Where a fact goes when the main notes are full.** `USER.md` keeps only core identity (who you are: name, home,
   work, family, health needs); background and secondary facts go to `NOTES.md`. When either is full, the organizer is
   told to file the fact in the entity note it is about: a place it happens at, a project or hobby it belongs to, or a
-  goal it serves (`memory/places/`, `memory/projects/`, `memory/goals/`, 1,400 characters each), creating a new one
+  goal it serves (`memory/places/`, `memory/projects/`, `memory/goals/`, which make room), creating a new one
   with a fitting slug when none fits. A new note is created by its first line, untagged and so yours alone (see
   [Entity files](#entity-files-and-the-graph-index)). A batch starts **at most 3 new entity notes** (it is told so):
   20 facts rarely bring more new subjects, and every note is a file the organizer reads in later batches and you look
@@ -345,22 +349,20 @@ Everything else stays queued, with the reason:
   otherwise into `NOTES.md` in its own words (a full `NOTES.md` holds it as full, like any line).
   **Try again** leaves these alone.
 
-**After an upgrade.** Once per release that changes how facts are judged or routed (v0.9.1 is the first), the first
-downtime looks at the queue again by itself, before the organizer's batches. A fact waiting for your word ("Dom thinks
-it is already in your notes") whose named line is still in your notes is asked of the second judge again: a yes takes
-it off the queue as known; anything else leaves it for you. Every fact waiting for room or stuck after three failures
-loses its wait, so the organizer tries it afresh. Your own answers stay: a fact you said **It's there** about is already
-done, and one you said **Add it** about keeps its mark. The next **Imported memories organized** notice says what was
-looked at ("After the update, Dom looked at the waiting facts again: of the 12 facts he thought were already in your
-notes, he confirmed 9; 30 held or failed facts got a fresh try."). The release is recorded in `kv` as
-`import:rejudged`, and only once every fact waiting for your word got an answer, so this runs once, never in a loop
-(a fact Jev's replies leave out three times is left for you, so no reply is paid for in a loop).
-When the spend rules hold a Jev decision back, or Jev gives no answer (down, or silent on a fact), the answers already
-paid for are applied (a yes leaves the queue) and kept in `kv` as `import:rejudging` (a no is never asked again), the
-fresh tries wait, and the rest is asked at a downtime at least 5 minutes later, the same backoff as a held organize.
-Meanwhile the organizer's batches still run (they wait too when the spend rules are the reason). With no Jev
-configured, the facts waiting for your word stay yours, as in v0.9.0, and the fresh tries go ahead. Jev answers 20 questions per decision, so a queue of 172 disputed facts costs 9 decisions, and the fresh
-tries cost what any organize does (one model call and at most two Jev decisions per batch of 20).
+**After an upgrade.** Once per release that changes how facts are routed, the first downtime looks at the queue again
+by itself, before the organizer's batches. In v0.9.5 (place, project and goal notes make room) every fact waiting for
+room in a full note loses its wait, so the organizer tries it afresh. Nothing else changes: a fact waiting for your
+word ("Dom thinks it is already in your notes") keeps waiting for you and is never judged again (a fact that reverses
+its line, "anna owes ben" for "ben owes anna", can read to the word check like the line itself, and only you can say),
+and a fact stuck after three failures keeps waiting for **Try again**. No paid call is made. The next **Imported
+memories organized** notice says how many got a fresh try ("After the update, Dom looked at the waiting facts again: 30
+facts held for room got a fresh try."). The release is recorded in `kv` as `import:rejudged`, so this runs once, never
+in a loop. (v0.9.1's look also asked Jev again about the facts waiting for your word; that is gone.)
+
+A fact found already in your notes leaves the queue only while the line holding it is still there: the judging reads
+your notes before its Jev decision, so if you remove the line meanwhile, the fact stays queued and is tried again. The
+check and the queue's rewrite are one step (one store transaction, with note writes held), so a save of the note
+can't slip between them: it waits the moment it takes, and lands after.
 
 A reminder is made once per fact: the queue notes it on the fact as soon as it exists, so a retry (after a full note
 or a crash) never makes a second one, and the reminders themselves refuse a second active reminder with the same text,
@@ -425,7 +427,8 @@ What it looks for:
 | Out-of-date lines | A past date in a line about a plan, "next week" or "tomorrow" in a line at least 21 days old, "pending" or "preparing v2" in one at least 30 days old, confirmed by Jev with today's date and the day each line was first seen. Lines with `(until …)` are left to the code that moves them out | Remove the line |
 | Export dates | When at least five approved facts from one import, and half of them, end with the same `(Sep 2026)`, that is the day the other assistant exported them; a line that uses it as a start date ("since Sep 2026", "from Sep 2026", "started Sep 2026", "taken on Sep 2026"). Any other use stays: "trip to Japan in Sep 2026" may be a real date | The same line without that date |
 | Double bullets | `- - text` | `- text` |
-| Notes almost full | A capped note past 90% of its limit | One notice to you, and the Memory health line; it warns again only after the note drops below 85% |
+| Notes almost full | A capped note past 90% of its limit (never a place, project or goal note: those make room) | One notice to you, and the Memory health line; it warns again only after the note drops below 85% |
+| A tight `USER.md` or `NOTES.md` | Either at 95% of its limit: the memory model proposes merging lines that say the same thing and shortening wordy ones, once per version of the note and not while the doctor's fixes to it wait for you. An edit is kept only when it merges at most 4 lines under one heading with one source tag, is shorter, keeps every detail of each line it replaces (every content word, name, number and date) with each line's content words in that line's order (a merge may drop function words and join lines, never swap who owes whom, whatever the case of the names), and touches no core memory. The model is asked once per version of the note: its answer is kept, so an edit the day's room leaves unfiled is filed on a later run without asking again, and a spend hold after one note's answer keeps that note's edits | One fix per merge or shortening ("Tidy-up: …"); a line it replaces lands in the former file when you approve |
 
 It stays quiet on what the audit of a real home showed to be fine: an entity link with no note file (entities can
 live in the index alone), a group's line that carries its own `{chat <id>}` tag, untagged lines in place, project and
@@ -464,6 +467,61 @@ spend cap and at the memory area's monthly limit even in your DM, where the dail
 once until a run succeeds again, shows on the health line as the last attempt failing, with its time, and is tried
 again at a downtime at least 30 minutes later.
 
+## Notes with room
+
+Place, project and goal notes are not loaded whole into prompts (Dom reaches them through the knowledge index), so
+their 1,400-character limit is soft: it governs how much a note holds at once, not prompt size. When a write would
+take one past its limit, its oldest lines move to the note's **archive** (its former file, below) in the same change,
+instead of the write being refused.
+
+- **Who makes room.** Only your own writes: the owner-DM memory pass, the import organizer, a memory edit or fact you
+  approved, and your own save on the Memory page. A group's or a friend's memory pass never moves your lines out of a
+  note: its write is refused for size as before, and its new line waits until one of your writes or a tidy-up makes
+  room. There is no setting for this.
+
+- **Which lines move.** Only a line the note already held: never the line being written, a core memory or a heading.
+  Oldest first, by the day the memory doctor first saw the line (a line it hasn't seen yet is new, so recent), then by
+  its place in the note (lines are appended, so earlier is older). Lines first seen more than 30 days ago move until
+  the note is within 1,400 characters.
+- **When a note may grow.** When every line left that could move is recent (first seen within 30 days), the note may
+  stay past 1,400 characters, up to twice that (2,800). Past 2,800 its oldest recent lines move too. A note is full,
+  and the write refused, only when its core memories and the new lines alone pass 2,800 characters.
+- **Nothing is lost.** A moved line keeps its source, entity and core tags and is marked `archived`
+  (`- Swims at the lake {any} [former 2026-12-01: archived]`). Search (the knowledge index) reads the archived lines of
+  place, project and goal notes as facts of the note, under the note's own rules: an untagged line is yours alone,
+  `{any}` is shared, a `{chat <id>}` line stays in that chat. Lines that were replaced, removed or ran out of date are
+  not facts any more and stay out of search.
+- **One change.** The note and its former file change together. The change is written down first
+  (`<note>.pending.json` beside the note: the note and its archive by name, the note before and after, the former
+  file before and after), then the
+  former file, then the note, then the record goes. After a crash Dom finishes the change at start-up (or before the
+  note's next write) only when both files are exactly as the change left them at some step.
+- **A record is checked before anything is written from it.** Dom finishes a change only from a record that is one
+  he could have written for that note: exactly its fields, each text; the note and its archive by their own names;
+  an archive after the change that is the archive before it with former lines added; each of those a line the note
+  held before; and every line the change takes out of the note among them. A record that can't be read, or doesn't
+  hold together (a field missing, empty or of the wrong type, another note's path, an archive it would cut, a line it
+  would drop or make up), is set aside as below with both files left exactly as they are.
+- **When recovery can't be sure.** If either file was edited by hand in between (outside Dom, while he was down), Dom
+  keeps every copy: neither file is overwritten or cut, and a line only the change held
+  (one it moved, or one it was adding) that neither file holds any more is added to the former file, a moved line as
+  the change wrote it and an added one marked `kept from an interrupted change`. A duplicate line is acceptable; a lost
+  line never is. Either way the record is kept beside the note as `<note>.unsettled-<time>.json`, and the note waits
+  for your
+  look: no more lines move to its archive (a write that needs room is refused for size) until you save the note on
+  the Memory page. Your save renames the record `<note>.settled-<time>.json`, still kept.
+- **What you see.** The import organizer's "Imported memories organized" notice says how many older lines moved and
+  from which notes ("Made room by moving 2 older lines to the note's archive, still searchable: places/home.md (2)").
+  The Memory health data (`GET /api/memory/doctor`) lists each note with lines in its archive (`archives`: how many
+  and the last day one moved) and each note waiting for your look (`needs_look`); the Memory health line on the
+  Review tab shows both ("Made room: places/home.md (12 lines, last 28 Nov)", linking to the archive, and "Needs a
+  look: places/home.md", linking to the note).
+- **Dated lines.** An archived line whose `(until YYYY-MM-DD)` has passed expires like a line in the note: the daily
+  sweep marks it `expired` instead of `archived`, and search stops finding it.
+
+`USER.md` and `NOTES.md` are read in every owner-DM prompt, so they stay tight instead: at 95% of its limit the memory
+doctor proposes a tidy-up for you to approve (see [The memory doctor](#the-memory-doctor)).
+
 ## Former files
 
 When the memory pass replaces or removes a line, or a line expires, the old line is appended to `<file>.former.md`
@@ -474,8 +532,12 @@ day and the reason:
 - Works at the bakery (as of 2025-06) {any} [former 2026-03-01: replaced]
 ```
 
-Former files are not in any prompt, have no size limit, and are searchable by the owner. They are read-only to the
-memory pass, the owner-DM edit tool and the pin tools; they are the record of what changed.
+A place, project or goal note's former file is also its archive: lines moved out to make room are marked `archived`
+(see [Notes with room](#notes-with-room)).
+
+Former files are not in any prompt and have no size limit. The owner can read every one on the Memory page; Dom's
+search reads only the archived lines of place, project and goal notes. They are read-only to the memory pass, the
+owner-DM edit tool and the pin tools; they are the record of what changed.
 
 ## Journal archive
 

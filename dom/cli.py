@@ -279,6 +279,10 @@ async def run(home: Path) -> bool:
                 logging.getLogger("dom").info("added the %s local pack as memory/LOCAL.md", config.world.country)
             from dom.deletion import recover_deletions
             await recover_deletions(app.home.root, app.store)
+            # A note change a crash cut short (a line moving to the former file) is finished before anything reads it.
+            if settled := await asyncio.to_thread(app.home.scoped(allow_private=True).settle_changes):
+                logging.getLogger("dom").info("finished %d interrupted note change(s)", settled)
+            await app.memory_doctor.share_dates()
             await app.plugins.cleanup_drafts()
             await app.desktop_permissions.expire_pending()
             await app.secret_requests.expire_pending()

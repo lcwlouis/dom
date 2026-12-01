@@ -15,6 +15,8 @@ read and edit. A group anywhere in a line counts as that line's tag, and is alwa
   changes them.
 * `(as of YYYY-MM)` and `(until YYYY-MM-DD)` are plain text in the line. Code moves a line whose `until` date has
   passed into the `<file>.former.md` sibling.
+* A place, project or goal note's former file is also its archive: when the note needs room for a new line, its oldest
+  lines move there whole, tags included, marked `archived` (`dom.home.make_room`), and search still finds them.
 
 Tags are metadata: they never count toward a file's size limit, and the prompt builder strips them before the model
 sees a note. Filtering by source happens here, in code; no prompt text is trusted to keep a fact in its chat.
@@ -22,6 +24,7 @@ sees a note. Filtering by source happens here, in code; no prompt text is truste
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -37,8 +40,11 @@ _ONE_ENTITY_META = re.compile(_ENTITY_META)
 _UNTIL = re.compile(r"\(until (\d{4})-(\d{2})-(\d{2})\)")
 _BULLET = re.compile(r"^[ \t]*[-*][ \t]+")
 _BULLET_MARK = re.compile(r"^[ \t]*[-*](?:[ \t]+|$)")
+_BULLETS = re.compile(r"^[ \t]*(?:[-*][ \t]+)+")
+_FORMER_MARK = re.compile(r"[ \t]*\[former (\d{4}-\d{2}-\d{2}): ([^\]\n]*)\][ \t]*$")
 
 ANY = "any"
+ARCHIVED = "archived"  # the former-file reason of a line moved to a note's archive to make room (not superseded)
 # Place, project and goal notes: an untagged line in one is the owner's, and only `{any}` shares it with other chats.
 ENTITY_NOTE = re.compile(r"memory/(?:places|projects|goals)/[^/]+\.md")
 
@@ -175,8 +181,48 @@ def is_former(rel: str) -> bool:
     return rel.endswith(".former.md")
 
 
+def live_rel(rel: str) -> str:
+    """`memory/places/home.former.md` -> `memory/places/home.md`; any other path as it is."""
+    return rel.removesuffix(".former.md") + ".md" if is_former(rel) else rel
+
+
+def pending_rel(rel: str) -> str:
+    """`memory/places/home.md` -> `memory/places/home.pending.json`: a note change that touches its former file too,
+    written down before either file changes so a crash midway is finished (`dom.home.Home`), never half done."""
+    return rel.removesuffix(".md") + ".pending.json"
+
+
+UNSETTLED = ".unsettled-"  # in a set-aside change record's name: the note needs the owner's look (`dom.home.Home`)
+SETTLED = ".settled-"  # the same record once the owner saved the note on the dashboard: kept, no longer a flag
+KEPT = "kept from an interrupted change"  # the former-file reason of a line recovery kept rather than lose
+
+
+def unsettled_rel(rel: str, stamp: str) -> str:
+    """`memory/places/home.md` -> `memory/places/home.unsettled-<stamp>.json`: a change record recovery could not be
+    sure of, set aside. While one is there the note waits for the owner's look (`dom.home.Home.needs_look`)."""
+    return rel.removesuffix(".md") + f"{UNSETTLED}{stamp}.json"
+
+
 def former_line(raw: str, today: date, reason: str) -> str:
     return f"{raw.rstrip()} [former {today.isoformat()}: {reason}]"
+
+
+def parse_former(raw: str) -> tuple[str, str, str] | None:
+    """A former file's line split into the line as the note held it, the day it left and why; None for any other."""
+    match = _FORMER_MARK.search(raw)
+    if match is None:
+        return None
+    return raw[:match.start()], match.group(1), match.group(2)
+
+
+def fact_text(raw: str) -> str:
+    """A line's words alone: no bullet and no tags."""
+    return _BULLETS.sub("", strip_tags(raw)).strip()
+
+
+def seen_key(rel: str, body: str) -> str:
+    """The key of a line's first-seen day in the memory doctor's record: its note and its words (`fact_text`)."""
+    return hashlib.sha256(f"{rel}\x00{body}".encode()).hexdigest()[:24]
 
 
 def retag(text: str, old_chat: str, new_chat: str) -> str:

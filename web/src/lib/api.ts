@@ -362,7 +362,10 @@ export type MemoryIndex = MemoryWaiting & {
  * "Let Dom edit his own memory"; `jev` is false when no decisions model is set up, so only the simple checks run.
  * `status` is how the last run ended: done, no-jev, partial (its decisions spent), held (the spend rules) or
  * unanswered (Jev down); the rest waits for the next run. `failed_at` and `failure` (a short reason) are set while the
- * latest run failed; it is tried again later. `full` lists the notes past 90% of their cap. */
+ * latest run failed; it is tried again later. `full` lists the notes past 90% of their cap. `archives` lists each place,
+ * project or goal note that moved older lines to its archive (its former file) to make room: how many and the last
+ * day. `needs_look` lists the notes an interrupted move left for the owner's look: no more lines move from one until
+ * he saves it (dom/home.py, `Home.needs_look`). Older servers send neither. */
 export type MemoryHealth = {
   enabled: boolean;
   running: boolean;
@@ -376,6 +379,8 @@ export type MemoryHealth = {
   fix_notes: number;
   questions: number;
   full: { file: string; used: number; limit: number }[];
+  archives?: { file: string; archive: string; count: number; last: string }[];
+  needs_look?: string[];
 };
 /** GET /api/search (dom/web/api_search.py): hits by kind; `full` is false for another chat's one-line preview. */
 export type SearchData = {

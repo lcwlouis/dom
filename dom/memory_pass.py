@@ -381,7 +381,8 @@ class MemoryPass:
                 result = home.unpin_line(rel, old, str(chat_id))
             else:
                 result = home.memory_write(
-                    rel, kind, text, old, source=str(chat_id), entities=entities, today=self._today()
+                    rel, kind, text, old, source=str(chat_id), entities=entities, today=self._today(),
+                    owner_side=scope == "owner_dm",  # only the owner's own pass moves lines to an archive
                 )
         except (PermissionError, ValueError) as exc:
             return str(exc)

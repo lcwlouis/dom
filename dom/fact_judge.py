@@ -9,8 +9,7 @@ goes to Jev, all of a batch's in one decision, and only a confident yes counts: 
 the fact, and one holding only part of it is a no. `confirm` tells a no (Jev answered no, or yes without being sure)
 from no answer (Jev not configured, or silent on a pair), and raises `JevUnavailable` when Jev is down. The
 organizer takes all three as a no: the fact stays
-queued, or waits for the owner, as it did with the word check alone. The one-time re-judge (`MemoryImport._rejudge`)
-asks again later about a pair that got no answer. Jev only judges; it never writes a line.
+queued, or waits for the owner, as it did with the word check alone. Jev only judges; it never writes a line.
 """
 
 from __future__ import annotations

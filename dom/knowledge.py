@@ -18,7 +18,7 @@ import httpx
 from dom import notes
 from dom.config import KnowledgeConfig
 from dom.embedding import EmbeddingProvider, EmbeddingRouter
-from dom.home import Home
+from dom.home import Home, has_room
 from dom.store import Store
 from dom.store.store import recency_weight
 from dom.usage import ModelCallSkipped, model_request
@@ -165,8 +165,12 @@ class KnowledgeIndex:
     # ---- sources and graph -------------------------------------------------
 
     def _note_paths(self) -> list[str]:
+        """Every note the index reads, and the archives of the place, project and goal notes: their older lines move
+        there to make room (`dom.home.make_room`) and stay findable, under the same rules as the note's own lines."""
         people, chats = self.home.list_memory_notes()
-        public = ["memory/MEMORY.md", *people, *chats, *self.home.list_entity_notes()]
+        entities = self.home.list_entity_notes()
+        archives = [rel for rel in self.home.former_files() if has_room(notes.live_rel(rel))]
+        public = ["memory/MEMORY.md", *people, *chats, *entities, *archives]
         private = ["private/USER.md", "private/NOTES.md"]
         return [rel for rel in (*public, *private) if (self.home.root / rel).is_file()]
 
@@ -207,21 +211,31 @@ class KnowledgeIndex:
 
     @staticmethod
     def _facts(rel: str, text: str) -> list[dict[str, Any]]:
+        """A note's facts, one per bullet. In an archive (a former file) only the lines moved there to make room count,
+        read as the note held them, under the note's own rules; a line that was replaced, removed or ran out of date is
+        not a fact any more."""
         found = []
-        chat_note = _CHAT_NOTE.fullmatch(rel)
+        archive = notes.is_former(rel)
+        note = notes.live_rel(rel)
+        chat_note = _CHAT_NOTE.fullmatch(note)
         for number, raw in enumerate(text.splitlines(), 1):
+            if archive:
+                former = notes.parse_former(raw)
+                if former is None or former[2] != notes.ARCHIVED:
+                    continue
+                raw = former[0]
             if not notes.is_bullet(raw) or notes.blank_body(raw):
                 continue
             line = notes.parse_line(raw)
             body = line.body.strip()
             entities = list(line.entities)
-            if inferred := _file_entity(rel):
+            if inferred := _file_entity(note):
                 entities.append(inferred)
             source_chat = None if line.source in (None, notes.ANY) else line.source
             private = int(rel.startswith("private/"))
             if chat_note is not None:
                 source_chat = chat_note.group(1)  # a chat's note belongs to that chat alone, whatever a line's tag says
-            elif line.source is None and _ENTITY_NOTE.fullmatch(rel):
+            elif line.source is None and _ENTITY_NOTE.fullmatch(note):
                 private = 1  # an untagged line in a place, project or goal note is the owner's; {any} shares it
             if source_chat is not None:
                 entities.append(f"chat:{source_chat}")

@@ -1,11 +1,9 @@
 """The import organizer's second judge (word check, then Jev), the routing when a main note is full, and the one-time
 re-judge of the queue after an upgrade."""
 
-import asyncio
 import json
 import re
 import sqlite3
-from datetime import timedelta
 
 import httpx
 import pytest
@@ -13,11 +11,11 @@ import pytest
 from dom import fact_judge, fact_match
 from dom.jev import JevClient, JevUnavailable
 from dom.memory_import import (
-    DONE_KEY, REJUDGE_KEY, REJUDGE_VERSION, RETRY_BACKOFF_SECONDS, STAGED_KEY,
+    DONE_KEY, REJUDGE_KEY, REJUDGE_VERSION, STAGED_KEY,
 )
 from dom.home import content_version
 from dom.usage import UsageRecorder
-from test_memory_import import downtime, downtime_until, organized_notices, private, stage_all
+from test_memory_import import downtime, organized_notices, private, stage_all
 from test_traits import put
 
 _PAIR = re.compile(r'<pair id="(p\d+)">\n<fact>(.*?)</fact>\n<line>(.*?)</line>\n</pair>', re.DOTALL)
@@ -200,7 +198,8 @@ async def test_a_fact_whose_replan_is_full_too_waits_for_room(make_app):
     app = make_app()
     await downtime(app)
     put(app.home, "private/NOTES.md", "- " + "n" * 2190)
-    put(app.home, "memory/projects/pottery.md", "- " + "p" * 1395)
+    # Full even with room made: a core memory never moves to the archive.
+    put(app.home, "memory/projects/pottery.md", "- " + "p" * 2795 + " {core owner 2026-11-01}")
     await stage_all(app, "Fires pots in a kiln on weekends")
     app.script.contents = [
         json.dumps({"notes_add": [{"text": "Fires pots in a kiln on weekends", "facts": [1]}]}),
@@ -219,83 +218,72 @@ async def test_a_fact_whose_replan_is_full_too_waits_for_room(make_app):
     }
 
 
-async def test_the_upgrade_rejudges_the_queue_once_and_keeps_the_owners_answers(make_app):
+async def test_the_upgrade_retries_only_facts_held_for_room_and_never_rejudges_a_disputed_one(make_app):
+    # Review of PR #164: a lower-case reversal reads to the word check like its line, and Jev may say yes. The owner
+    # decides a disputed fact; the upgrade only gives the facts held for room a fresh try.
     app = make_app()
     await downtime(app)
-    notes = f"- {WALKS_REWORDED}\n- {SPICY_OPPOSITE}"
-    put(app.home, "private/NOTES.md", notes)
-    app.dispatch.jev = jev = JudgeJev(yes={WALKS_REWORDED})
+    owes = ("anna owes ben for the bicycle", "ben owes anna for the bicycle")
+    put(app.home, "private/NOTES.md", f"- {owes[1]}\n- {WALKS_REWORDED}")
+    app.dispatch.jev = jev = JudgeJev(yes={owes[1], WALKS_REWORDED})
     queue = [
-        {"text": WALKS, "source": "import:claude", "staged_at": "", "disputed": f"- {WALKS_REWORDED}",
+        {"text": owes[0], "source": "import:claude", "staged_at": "", "disputed": f"- {owes[1]}",
          "disputed_file": "private/NOTES.md"},
-        {"text": SPICY, "source": "import:claude", "staged_at": "", "disputed": SPICY_OPPOSITE,
+        {"text": WALKS, "source": "import:claude", "staged_at": "", "disputed": f"- {WALKS_REWORDED}",
          "disputed_file": "private/NOTES.md"},
         {"text": "Plays chess", "source": "import:claude", "staged_at": "", "attempts": 3,
          "retry_at": "2026-11-28T11:00:00+00:00", "reason": "the organizer did not place it"},
         {"text": "Swims on Fridays", "source": "import:claude", "staged_at": "", "held": "private/NOTES.md",
          "held_version": content_version(private(app).read("private/NOTES.md")), "replanned": "yes",
          "reason": "private/NOTES.md is full"},
-        {"text": "Owns a kettle", "source": "import:claude", "staged_at": "", "add": "owner"},
     ]
     await app.store.kv_set(STAGED_KEY, json.dumps(queue))
-    app.script.contents = [json.dumps({"notes_add": [
-        {"text": "Plays chess", "facts": [1]}, {"text": "Swims on Fridays", "facts": [2]},
-        {"text": "Owns a kettle", "facts": [3]},
-    ]})]
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Swims on Fridays", "facts": [1]}]})]
     await app.memory_import.tick()
 
-    assert jev.calls == [[(WALKS, WALKS_REWORDED), (SPICY, SPICY_OPPOSITE)]]  # the disputed ones, in one decision
+    assert jev.calls == []  # nothing judged again: no paid call
     prompt = app.script.requests[0]["messages"][1]["content"]
-    assert "3. Owns a kettle (the owner says it is not in the notes yet)" in prompt  # "Add it" is kept
-    (left,) = await app.memory_import.staged()
-    assert left["text"] == SPICY and left["disputed"] == SPICY_OPPOSITE  # still the owner's to decide
-    assert WALKS.lower() in json.loads(await app.store.kv_get(DONE_KEY))
+    assert "Swims on Fridays" in prompt and "Plays chess" not in prompt  # the stuck fact keeps waiting for Try again
+    staged = {item["text"]: item for item in await app.memory_import.staged()}
+    assert set(staged) == {owes[0], WALKS, "Plays chess"}
+    assert staged[owes[0]]["disputed"] == f"- {owes[1]}" and "disputed" in staged[WALKS]  # still the owner's
+    assert staged["Plays chess"]["attempts"] == 3
     assert await app.store.kv_get(REJUDGE_KEY) == REJUDGE_VERSION
     (notice,) = organized_notices(app)
-    assert ("After the update, Dom looked at the waiting facts again: of the 2 facts he thought were already in your "
-            "notes, he confirmed 1; 2 held or failed facts got a fresh try.") in notice
+    assert "After the update, Dom looked at the waiting facts again: 1 fact held for room got a fresh try." in notice
 
-    # Once per upgrade: later ticks never re-judge.
-    await app.store.kv_set(STAGED_KEY, json.dumps([*await app.memory_import.staged(), queue[2]]))
-    app.script.contents = [json.dumps({"notes_add": [{"text": "Plays chess", "facts": [1]}]})]
+    # Once per upgrade.
+    items = await app.memory_import.staged()
+    items.append({**queue[3], "held_version": content_version(private(app).read("private/NOTES.md"))})
+    await app.store.kv_set(STAGED_KEY, json.dumps(items))
     await app.memory_import.tick()
-    assert len(jev.calls) == 1 and len(app.script.requests) == 1  # stuck "Plays chess" stays stuck
+    assert len(app.script.requests) == 1
 
 
-async def test_the_rejudge_waits_for_the_spend_rules(make_app):
+async def test_a_known_fact_stays_queued_when_its_line_goes_while_jev_judges(make_app):
+    # Review of PR #164: the judging reads the notes before its Jev call; the owner may remove the line meanwhile.
     app = make_app()
     await downtime(app)
     put(app.home, "private/NOTES.md", f"- {WALKS_REWORDED}")
-    requests: list[dict] = []
-    app.dispatch.jev = jev_client(app, "yes", requests)
+    home = private(app)
 
-    async def blocked(chat_id):
-        return False
+    class RemovesTheLine(JudgeJev):
+        async def decide(self, state, questions):
+            current = home.read("private/NOTES.md")
+            home.save_memory("private/NOTES.md", "", content_version(current), pin=False)
+            return await super().decide(state, questions)
 
-    app.dispatch.model_allowed = blocked
-    queue = [{"text": WALKS, "source": "import:claude", "staged_at": "", "disputed": WALKS_REWORDED,
-              "disputed_file": "private/NOTES.md"}]
-    await app.store.kv_set(STAGED_KEY, json.dumps(queue))
+    app.dispatch.jev = RemovesTheLine(yes={WALKS_REWORDED})
+    await stage_all(app, WALKS)
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": WALKS_REWORDED}]})]
     await app.memory_import.tick()
-    assert requests == [] and await app.store.kv_get(REJUDGE_KEY) is None
-    assert [item["text"] for item in await app.memory_import.staged()] == [WALKS]
+    assert [item["text"] for item in await app.memory_import.staged()] == [WALKS]  # tried again, never dropped
+    assert WALKS.lower() not in json.loads(await app.store.kv_get(DONE_KEY) or "[]")
 
 
 # Review of PR #140.
 
 DOWN = JevUnavailable("down", transport=True)
-
-
-def disputed(fact, line):
-    return {"text": fact, "source": "import:claude", "staged_at": "", "disputed": f"- {line}",
-            "disputed_file": "private/NOTES.md"}
-
-
-async def later(app, now, seconds=RETRY_BACKOFF_SECONDS + 1):
-    now += timedelta(seconds=seconds)
-    app.dispatch.now.at = now
-    await downtime_until(app, now)
-    return now
 
 
 async def test_confirm_tells_no_answer_from_a_no():
@@ -315,71 +303,6 @@ async def test_confirm_tells_no_answer_from_a_no():
     verdicts = await fact_judge.confirm(JudgeJev(), many)
     assert verdicts[:fact_judge.MAX_QUESTIONS] == [False] * fact_judge.MAX_QUESTIONS
     assert verdicts[fact_judge.MAX_QUESTIONS:] == [None, None]  # never asked
-
-
-async def test_a_jev_outage_during_the_rejudge_leaves_it_for_a_later_downtime(make_app):
-    app = make_app()
-    now = await downtime(app)
-    put(app.home, "private/NOTES.md", f"- {WALKS_REWORDED}")
-    app.dispatch.jev = jev = JudgeJev(yes={WALKS_REWORDED}, error=DOWN)
-    stuck = {"text": "Plays chess", "source": "import:claude", "staged_at": "", "attempts": 3,
-             "retry_at": "2026-11-28T11:00:00+00:00", "reason": "the organizer did not place it"}
-    await app.store.kv_set(STAGED_KEY, json.dumps([disputed(WALKS, WALKS_REWORDED), stuck]))
-    await app.memory_import.tick()
-    assert await app.store.kv_get(REJUDGE_KEY) is None  # not used up by the outage
-    staged = {item["text"]: item for item in await app.memory_import.staged()}
-    assert "disputed" in staged[WALKS] and staged["Plays chess"]["attempts"] == 3  # nothing changed yet
-    await app.memory_import.tick()
-    assert len(jev.calls) == 1  # the same backoff as the spend hold: not asked again at once
-
-    jev.error = None
-    await later(app, now)
-    app.script.contents = [json.dumps({"notes_add": [{"text": "Plays chess", "facts": [1]}]})]
-    await app.memory_import.tick()
-    assert len(jev.calls) == 2 and await app.store.kv_get(REJUDGE_KEY) == REJUDGE_VERSION
-    assert await app.memory_import.staged() == []
-    assert ("of the 1 fact he thought was already in your notes, he confirmed 1; 1 held or failed fact got a fresh "
-            "try.") in organized_notices(app)[-1]
-
-
-async def test_a_rejudge_held_back_midway_keeps_the_answers_paid_for(make_app, monkeypatch):
-    monkeypatch.setattr(fact_judge, "MAX_QUESTIONS", 1)
-    app = make_app()
-    now = await downtime(app)
-    cameras = ("Collects vintage film cameras", "Owns a shelf of old film cameras")
-    put(app.home, "private/NOTES.md", f"- {WALKS_REWORDED}\n- {SPICY_OPPOSITE}\n- {cameras[1]}")
-    requests: list[dict] = []
-    app.dispatch.jev = jev_client(app, "yes", requests)
-    blocked = True
-
-    async def allowed(chat_id):  # the first decision goes through, then the spend rules hold the next back
-        return not (blocked and requests)
-
-    app.dispatch.model_allowed = allowed
-    queue = [disputed(WALKS, WALKS_REWORDED), disputed(SPICY, SPICY_OPPOSITE), disputed(*cameras)]
-    await app.store.kv_set(STAGED_KEY, json.dumps(queue))
-    await app.memory_import.tick()
-    assert len(requests) == 1 and await app.store.kv_get(REJUDGE_KEY) is None
-    assert [item["text"] for item in await app.memory_import.staged()] == [SPICY, cameras[0]]  # the paid yes is kept
-
-    blocked = False
-    await later(app, now)
-    await app.memory_import.tick()
-    asked = [re.findall(r"<line>(.*?)</line>", request["state"]) for request in requests]
-    assert asked == [[WALKS_REWORDED], [SPICY_OPPOSITE], [cameras[1]]]  # only the rest, never the paid one again
-    assert await app.store.kv_get(REJUDGE_KEY) == REJUDGE_VERSION
-    assert await app.memory_import.staged() == []  # the fake says yes to all
-    assert "of the 3 facts he thought were already in your notes, he confirmed 3" in organized_notices(app)[-1]
-
-
-async def test_two_ticks_never_rejudge_twice(make_app):
-    app = make_app()
-    await downtime(app)
-    put(app.home, "private/NOTES.md", f"- {SPICY_OPPOSITE}")
-    app.dispatch.jev = jev = JudgeJev()
-    await app.store.kv_set(STAGED_KEY, json.dumps([disputed(SPICY, SPICY_OPPOSITE)]))
-    await asyncio.gather(app.memory_import.tick(), app.memory_import.tick())
-    assert len(jev.calls) == 1
 
 
 async def test_a_contradicted_line_is_refused_without_asking_jev(make_app):
@@ -476,31 +399,6 @@ async def test_a_fact_past_the_new_note_cap_twice_is_retried_not_held(make_app, 
     assert private(app).read("memory/projects/singing.md") == ""
 
 
-async def test_a_pair_jev_keeps_leaving_out_is_left_for_the_owner_after_three_paid_tries(make_app):
-    app = make_app()
-    now = await downtime(app)
-    put(app.home, "private/NOTES.md", f"- {WALKS_REWORDED}\n- {SPICY_OPPOSITE}")
-
-    class LeavesOneOut(JudgeJev):
-        async def decide(self, state, questions):
-            answers = await super().decide(state, questions)
-            lines = {key: line for key, _, line in _PAIR.findall(state)}
-            return {key: (None if lines[key] == SPICY_OPPOSITE else answer) for key, answer in answers.items()}
-
-    app.dispatch.jev = jev = LeavesOneOut(yes={WALKS_REWORDED})
-    await app.store.kv_set(STAGED_KEY, json.dumps([disputed(WALKS, WALKS_REWORDED), disputed(SPICY, SPICY_OPPOSITE)]))
-    await app.memory_import.tick()
-    assert await app.store.kv_get(REJUDGE_KEY) is None
-    assert len(jev.calls[0]) == 2 and [item["text"] for item in await app.memory_import.staged()] == [SPICY]
-    for _ in range(2):
-        now = await later(app, now)
-        await app.memory_import.tick()
-    assert [len(call) for call in jev.calls] == [2, 1, 1]  # only the unanswered pair, then no more
-    assert await app.store.kv_get(REJUDGE_KEY) == REJUDGE_VERSION
-    (left,) = await app.memory_import.staged()
-    assert left["text"] == SPICY and "disputed" in left  # the owner's to decide
-
-
 # Gate round 1: the organizer, its judge and the re-judge are background work. The owner DM's daily-cap exemption
 # (`cap_owner_dm` off) never lets them past the monthly cap or the memory area's monthly limit.
 
@@ -549,15 +447,45 @@ async def test_a_spend_limit_reached_after_the_organizers_call_holds_its_judge_b
     assert "disputed" not in item and "attempts" not in item and item["retry_at"]  # deferred, as `_confirm` says
 
 
-@pytest.mark.parametrize("limit", SPEND_LIMITS)
-async def test_a_spend_limit_holds_the_rejudge_back(make_app, limit):
+
+
+async def test_a_dashboard_save_never_slips_between_the_line_check_and_the_known_facts_settle(make_app):
+    """Second review of PR #164: a dashboard save after the supporting-line check, while settlement read the done set,
+    dropped the fact. The check and the settle are one step: a save that arrives then waits until the queue is written,
+    so the fact is taken off the queue only while its line is there."""
+    import threading
+
     app = make_app()
     await downtime(app)
     put(app.home, "private/NOTES.md", f"- {WALKS_REWORDED}")
-    requests: list[dict] = []
-    app.dispatch.jev = jev_client(app, "yes", requests)
-    await reach(app, limit)
-    await app.store.kv_set(STAGED_KEY, json.dumps([disputed(WALKS, WALKS_REWORDED)]))
+    home = private(app)
+    app.dispatch.jev = JudgeJev(yes={WALKS_REWORDED})
+    await stage_all(app, WALKS)
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": WALKS_REWORDED}]})]
+
+    store = app.store
+    read, write = store._kv_get, store._write_kv
+    saves: list = []
+    at_done: list[bool] = []
+
+    def save() -> None:  # the owner's dashboard save, emptying NOTES.md, from another thread
+        current = home.read("private/NOTES.md")
+        saves.append(home.save_memory("private/NOTES.md", "", content_version(current), pin=False))
+
+    def kv_get(key):
+        if key == DONE_KEY and not saves and not hasattr(kv_get, "thread"):
+            kv_get.thread = threading.Thread(target=save)
+            kv_get.thread.start()
+            kv_get.thread.join(timeout=0.3)  # held while the settle runs; done at once when nothing holds it
+        return read(key)
+
+    def write_kv(conn, values):
+        if DONE_KEY in values and WALKS.lower() in json.loads(values[DONE_KEY]):
+            at_done.append(WALKS_REWORDED in home.read("private/NOTES.md"))
+        return write(conn, values)
+
+    store._kv_get, store._write_kv = kv_get, write_kv
     await app.memory_import.tick()
-    assert requests == [] and await app.store.kv_get(REJUDGE_KEY) is None  # asked again once the limit allows
-    assert [item["text"] for item in await app.memory_import.staged()] == [WALKS]
+    kv_get.thread.join(timeout=5)
+    assert saves and saves[0].ok  # the save went through, after the settle
+    assert at_done == [True]  # taken off the queue as known while its line was there; the owner's removal came after
