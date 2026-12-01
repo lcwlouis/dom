@@ -39,17 +39,32 @@ _ONE_META = re.compile(r"\{(any|chat -?\d+|core (owner|dom) (\d{4}-\d{2}-\d{2})(
 _ONE_ENTITY_META = re.compile(_ENTITY_META)
 _UNTIL = re.compile(r"\(until (\d{4})-(\d{2})-(\d{2})\)")
 _AS_OF = re.compile(r"\(as of [^)]*\)", re.IGNORECASE)
-# "may" is the month only in a date: capitalised, or before a day number or the end of a phrase ("3 may" yes, "3 may be
-# 4 cats" no).
-_MONTH = (
-    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|(?-i:May)|may(?=\s*(?:$|[,.;:)!?]|\d))|jun(?:e)?|jul(?:y)?"
-    r"|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+_OTHER_MONTH = (
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|jun(?:e)?|jul(?:y)?"
+    r"|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+)
+_MONTH = rf"(?:{_OTHER_MONTH}|may)"
+# In "5 may" and "in may", a date can end the phrase or take a year or a modifier. Adverbial phrases
+# such as "may in fact come" use the modal even when they start with the same preposition as a date modifier.
+_MONTH_WITHOUT_FOLLOWING_DAY = (
+    rf"(?:{_OTHER_MONTH}|(?-i:May)|may(?!\s+(?:in\s+(?:fact|practice|principle)|by\s+(?:then|now)|for\s+all)\b)"
+    r"(?=\s*(?:$|[,.;:)!?]|\d|(?:at|by|for|from|in|on|to|until|with)\b)))"
 )
 _DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
-_PLAN_DATE = re.compile(
-    rf"\b(?:\d{{4}}-\d{{2}}-\d{{2}}|{_DAY}\s+(?:of\s+)?{_MONTH}|{_MONTH}\.?\s+{_DAY}"
-    rf"|(?:in|by|until|till|since|before|after|early|mid|late)\s+{_MONTH})\b",
-    re.IGNORECASE,
+CALENDAR_DATE_PATTERN = (
+    rf"\b(?:\d{{4}}-\d{{2}}-\d{{2}}|{_DAY}\s+(?:of\s+)?{_MONTH_WITHOUT_FOLLOWING_DAY}|{_MONTH}\.?\s+{_DAY}"
+    rf"|(?:in|by|until|till|since|before|after|early|mid|late)\s+{_MONTH_WITHOUT_FOLLOWING_DAY})\b"
+)
+_PLAN_DATE = re.compile(CALENDAR_DATE_PATTERN, re.IGNORECASE)
+CALENDAR_DAY_PATTERN = (
+    r"(?:today|tonight|tomorrow|tmr|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs?(?:day)?)?|"
+    r"fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
+)
+CLOCK_HOUR_PATTERN = r"(?:[01]?\d|2[0-3])"
+CLOCK_TIME_PATTERN = rf"(?:{CLOCK_HOUR_PATTERN}:[0-5]\d(?:[ \t]*[ap]\.?m\.?)?|(?:0?[1-9]|1[0-2])[ \t]*[ap]\.?m\.?)"
+RELATIVE_TIME_PATTERN = (
+    r"(?:in[ \t]+(?:(?:[\w-]+[ \t]+){1,4}(?:seconds?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?)|a[ \t]+bit)"
+    r"|(?:this|next)[ \t]+(?:morning|afternoon|evening|weekend|week|month|year))"
 )
 _BULLET = re.compile(r"^[ \t]*[-*][ \t]+")
 _BULLET_MARK = re.compile(r"^[ \t]*[-*](?:[ \t]+|$)")

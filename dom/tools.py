@@ -174,6 +174,14 @@ SEARCH_TOOL = Tool(
 )
 
 
+REMIND_REQUEST = (
+    "The owner asked you to schedule a reminder. If the time and reminder text are clear, call remind now. "
+    "If a time with no date has already passed today, use its next occurrence or ask which date the owner means. "
+    "If a detail is missing, ask the owner for it plainly. Say the reminder is set only after remind succeeds, "
+    "using its returned date, time and text. Answer with ONLY the required JSON."
+)
+
+
 async def _remind(args: dict, ctx: TurnCtx) -> str:
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.reminders is None:
         return "error: reminders are available only in the owner's DM"
@@ -182,14 +190,14 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     if goal_ref is not None:
         if ctx.app is None or (goal_id := await ctx.app.store.resolve("g", goal_ref)) is None or await ctx.app.goals.get(goal_id) is None:
             return f"error: Goal #{goal_ref} not found."
-    reminder_id = await ctx.reminders.create(
-        args.get("when"), args.get("text"), args.get("importance", "normal"), args.get("repeat", ""),
-    )
+    text, repeat = args.get("text"), args.get("repeat", "")
+    reminder_id, due = await ctx.reminders.schedule(args.get("when"), text, args.get("importance", "normal"), repeat)
     reminder_ref = await ctx.app.store.public_id("r", reminder_id) if ctx.app is not None else str(reminder_id)
+    result = {"id": reminder_ref, "when": due.isoformat(), "text": text.strip(), "repeat": repeat}
     if goal_id is not None and ctx.app is not None:
         await ctx.app.goals.link_reminder(goal_id, reminder_id, source="dom")
-        return json.dumps({"id": reminder_ref, "goal_id": await ctx.app.store.public_id("g", goal_id)})
-    return json.dumps({"id": reminder_ref})
+        result["goal_id"] = await ctx.app.store.public_id("g", goal_id)
+    return json.dumps(result)
 
 
 REMIND_TOOL = Tool(
@@ -197,7 +205,8 @@ REMIND_TOOL = Tool(
     description=(
         "Schedule a reminder for the owner, only when they ask for one or agree to your offer of one; never as a "
         "placeholder, a test or a note to yourself. Give an ISO-8601 date and time in the configured timezone or "
-        "with an offset. Pass goal_id to link the reminder to one of the owner's goals."
+        "with an offset. The result gives the scheduled local time, reminder text and repeat setting. "
+        "Pass goal_id to link the reminder to one of the owner's goals."
     ),
     schema={
         "type": "object",

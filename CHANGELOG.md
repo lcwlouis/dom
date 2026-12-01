@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **A reminder request gets a scheduling check.** A task or timing cue in your latest DM gives Dom one more chance to schedule the reminder or ask for details if the tool hasn't succeeded. If scheduling still hasn't happened, Dom records “Reminder not set” in the turn log and keeps his wording about the reminder. Confirmations for other actions still go through the completion check, as do reminder confirmations from earlier requests in the same message batch. A model retry remembers a successful call.
+- **Casual updates and schedule changes read correctly.** Comments such as "email didn't arrive yet" stay ordinary chat. Dated notes can include lowercase May, and an explicit change such as "the sample meetup is now Friday" updates the plan directly.
 - **Fewer imported note labels need a second opinion.** The word check accepts clear labels for activities, places and preferences, and still sends possible role swaps to Jev.
 - **Run now preserves the spacing between memory questions.** A memory check finishing in the background keeps the time Dom last asked you a question, so the next one still waits at least three hours.
 - **An unsent video doesn't reserve spend.** When the deadline ends a video before submission, Dom releases its estimate. The deadline, desktop skill and Media limits tests now check the stored cost, skill and refreshed limits at the relevant step.

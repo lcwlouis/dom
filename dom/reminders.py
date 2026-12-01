@@ -262,6 +262,11 @@ class Reminders:
     async def create(self, when: str, text: str, importance: str = "normal", repeat: str = "", *, source: str = "") -> int:
         """Schedule a reminder and return its id. With a `source`, an
         active reminder with the same text, time and source is not created again: its id is returned instead."""
+        reminder_id, _ = await self.schedule(when, text, importance, repeat, source=source)
+        return reminder_id
+
+    async def schedule(self, when: str, text: str, importance: str, repeat: str, *, source: str = "") -> tuple[int, datetime]:
+        """Schedule a reminder and return its id and first due time in the configured timezone."""
         app = self.app
         if app.owner_id is None:
             raise ValueError("there is no owner")
@@ -269,7 +274,8 @@ class Reminders:
             raise ValueError("text must be non-empty")
         if importance not in IMPORTANCE or repeat not in REPEATS:
             raise ValueError("invalid importance or repeat")
-        due = _parse_when(when, self._tz)
+        tz = self._tz
+        due = _parse_when(when, tz)
         now = self._now()
         if due <= now:
             raise ValueError("when must be in the future")
@@ -280,10 +286,10 @@ class Reminders:
             raise ValueError(f"at most {MAX_ACTIVE} active reminders")
         if not created:
             log.info("reminder #%s already holds this text and time; not created again", reminder_id)
-            return reminder_id
-        await app.store.record_owner_event(
-            f"Scheduled {importance} reminder #{await app.store.public_id('r', reminder_id)} for {due.isoformat()}")
-        return reminder_id
+        else:
+            await app.store.record_owner_event(
+                f"Scheduled {importance} reminder #{await app.store.public_id('r', reminder_id)} for {due.isoformat()}")
+        return reminder_id, due.astimezone(tz)
 
     async def propose_import(self, when: str, text: str, importance: str, repeat: str, *, source: str,
                              assistant_task: bool | None) -> str:

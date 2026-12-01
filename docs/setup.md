@@ -320,8 +320,11 @@ and proposals keep their full cards and buttons.
 Approved skills live under `<home>/skills/<name>/SKILL.md`. On the dashboard's
 Work → Own work page or with `/skills`, the owner can retire a skill (its files stay on
 disk, Dom stops listing or using it, and it stays retired across approved edits
-until explicitly restored) or delete it. Reminders can be cancelled or deleted
-on the dashboard's Reminders page and via `/reminders`. Finished desktop tasks,
+until explicitly restored) or delete it. To schedule a reminder, ask Dom in your DM, for example
+"remind me to stretch at 9pm". A task such as "to stretch" or timing such as "at 9pm" marks it
+as a scheduling request. If the tool hasn't succeeded, Dom gets one more chance to schedule the
+reminder or ask for missing details. Check, cancel or delete reminders on the dashboard's Reminders page or via
+`/reminders`. Finished desktop tasks,
 finished self-directed tasks (with their saved screenshots) and settled
 approval cards can be deleted from their dashboard pages and via `/tasks`,
 `/ownwork` and `/proposals`. Every delete moves the item's files and writes its
