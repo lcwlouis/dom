@@ -903,7 +903,8 @@ class StudioConfig(BaseModel):
         "sometimes", description="How readily Dom adds a voice note, video note or photo on his own, in replies and when "
         "he writes first: rarely (the prompt says to keep them for when they matter, and the per-chat limits are halved "
         "and the gaps doubled), sometimes (the default) or often (the prompt invites them, the per-chat limits double "
-        "and the gaps halve). It never passes the global daily total, the spend caps or the switches above. The level is "
+        "and the gaps halve, and at a good moment, such as a hello, being asked about his day, a shared photo, a relaxed "
+        "chat or an opener, the turn note says plainly that this is one, at most once per chat every 3 hours). It never passes the global daily total, the spend caps or the switches above. The level is "
         "your own baseline: an event day can only raise a limit, and its ceiling (`event_day_max_multiplier`) bounds only "
         "what the day adds, so when the level already puts a limit above the ceiling the day adds nothing.",
     )
