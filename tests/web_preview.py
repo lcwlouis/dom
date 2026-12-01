@@ -175,6 +175,12 @@ async def _memory_health(app, now: datetime) -> None:
         "counts": {"notes": 8, "lines": 22, "checked": 8, "filed": 0, "questions": 1, "decisions": 2},
         "full": [{"file": "private/NOTES.md", "used": 2010, "limit": 2200}],
     }))
+    # The harbour cafe's note made room: two older lines in its archive. The bakery's waits for the owner's look.
+    app.home._write_regular("memory/places/the-harbour-cafe.former.md", "\n".join([
+        "- Serves oat milk flat whites {any} [former 2026-11-20: archived]",
+        "- Closed on Mondays in winter {any} [former 2026-11-28: archived]",
+    ]) + "\n")
+    app.home._write_regular("memory/places/the-bakery.unsettled-20261128T101500000000Z.json", "{}")
 
 
 def _fictional_photo() -> bytes:

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import CircleX from "@lucide/svelte/icons/circle-x";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Stethoscope from "@lucide/svelte/icons/stethoscope";
@@ -9,8 +10,8 @@
   import { cn } from "$lib/utils";
 
   // The Review tab's health line (dom/memory_doctor.py): when Dom last checked his notes, what that left for the
-  // owner (fixes in Waiting for you above it, questions in the DM), a last attempt that failed, the notes almost full,
-  // and Run now.
+  // owner (fixes in Waiting for you above it, questions in the DM), a last attempt that failed, the notes that wait for
+  // the owner's look after an interrupted move, the notes almost full, the older lines moved to archives, and Run now.
   let {
     health,
     busy = false,
@@ -27,6 +28,10 @@
 
   const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
   const short = (file: string) => file.replace(/^(private|memory)\//, "");
+  const day = (iso: string) =>
+    new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+  const archives = $derived(health.archives ?? []);
+  const look = $derived(health.needs_look ?? []);
   const cut = $derived(health.status === "partial" || health.status === "held" || health.status === "unanswered");
   // What the last check left, after "Checked 2 hr. ago": each part after a middle dot.
   const left = $derived(
@@ -74,6 +79,18 @@
         </span>
       </p>
     {/if}
+    {#if look.length}
+      <p class="flex items-start gap-1.5">
+        <CircleAlert class="mt-0.5 size-4 shrink-0 text-status-waiting" aria-hidden="true" />
+        <span>
+          <span class="text-foreground">Needs a look:</span>
+          {#each look as file, i (file)}<!--
+            --><button type="button" class="font-mono text-[0.8125rem] break-all underline decoration-border underline-offset-4 hover:decoration-current" onclick={() => onopen(file)}>{short(file)}</button>{i < look.length - 1 ? ", " : ""}<!--
+          -->{/each}.
+          <span class="text-muted-foreground">A move of older lines into its archive was cut short, and every line was kept, so one may now be in both. Check the note and save it; until then no more lines move out of it.</span>
+        </span>
+      </p>
+    {/if}
     {#if health.full.length}
       <p>
         Almost full:
@@ -82,6 +99,16 @@
           --> <span class="text-muted-foreground">({note.used.toLocaleString("en-US")} of {note.limit.toLocaleString("en-US")})</span>{i < health.full.length - 1 ? ", " : ""}<!--
         -->{/each}.
         <span class="text-muted-foreground">New facts wait for room once a note is full.</span>
+      </p>
+    {/if}
+    {#if archives.length}
+      <p>
+        Made room:
+        {#each archives as note, i (note.file)}<!--
+          --><button type="button" class="font-mono text-[0.8125rem] break-all underline decoration-border underline-offset-4 hover:decoration-current" title="Open the archive of {short(note.file)}" onclick={() => onopen(note.archive)}>{short(note.file)}</button><!--
+          --> <span class="text-muted-foreground">({plural(note.count, "line", "lines")}, last {day(note.last)})</span>{i < archives.length - 1 ? ", " : ""}<!--
+        -->{/each}.
+        <span class="text-muted-foreground">Older lines moved to each note's archive; Dom still finds them.</span>
       </p>
     {/if}
   </div>

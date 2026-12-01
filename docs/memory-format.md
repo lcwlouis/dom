@@ -501,8 +501,9 @@ instead of the write being refused.
 - **What you see.** The import organizer's "Imported memories organized" notice says how many older lines moved and
   from which notes ("Made room by moving 2 older lines to the note's archive, still searchable: places/home.md (2)").
   The Memory health data (`GET /api/memory/doctor`) lists each note with lines in its archive (`archives`: how many
-  and the last day one moved) and each note waiting for your look (`needs_look`). The health line's text for both is
-  a follow-up on the Memory page.
+  and the last day one moved) and each note waiting for your look (`needs_look`); the Memory health line on the
+  Review tab shows both ("Made room: places/home.md (12 lines, last 28 Nov)", linking to the archive, and "Needs a
+  look: places/home.md", linking to the note).
 - **Dated lines.** An archived line whose `(until YYYY-MM-DD)` has passed expires like a line in the note: the daily
   sweep marks it `expired` instead of `archived`, and search stops finding it.
 
