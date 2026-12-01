@@ -42,6 +42,7 @@ MAX_ACTIVE = 50
 IMPORTANCE = ("critical", "normal", "casual")
 REPEATS = ("", "daily", "weekdays", "weekly")
 IMPORT_TASK_UNAVAILABLE = "Dom can't run this assistant task on a schedule yet."
+IMPORT_TASK_UNVERIFIED = "Dom couldn't confirm whether this is a plain reminder or an assistant task."
 IMPORT_SCHEDULE_UNAVAILABLE = "Dom needs a supported schedule before he can set this reminder."
 MAX_ATTEMPTS = 10
 MAX_BACKOFF_MINUTES = 60
@@ -108,7 +109,7 @@ def _matches_import(row: sqlite3.Row, *, text: str, due: datetime | None, repeat
         return False
     if previous == due:
         return True
-    if row["status"] != "cancelled" or not repeat:
+    if not repeat:
         return False
     # A recurring reminder's stored due date moves every time it fires. Compare its wall-clock schedule.
     previous, local = previous.astimezone(tz), due.astimezone(tz)
@@ -290,24 +291,35 @@ class Reminders:
         if self.app.owner_id is None:
             raise ValueError("there is no owner")
         now, tz = self._now(), self._tz
-        unavailable = IMPORT_TASK_UNAVAILABLE if assistant_task is True else ""
-        if assistant_task is not True and assistant_task is not False:
-            unavailable = IMPORT_SCHEDULE_UNAVAILABLE
+        valid_repeat = repeat in REPEATS
+        stored_repeat = repeat if valid_repeat else ""
         try:
             due = _parse_when(when, tz)
         except ValueError:
             due = None
-            unavailable = unavailable or IMPORT_SCHEDULE_UNAVAILABLE
-        if not unavailable and due is not None and due <= now:
-            raise ValueError("when must be in the future")
+        if assistant_task is True:
+            unavailable = IMPORT_TASK_UNAVAILABLE
+        elif not valid_repeat or due is None:
+            unavailable = IMPORT_SCHEDULE_UNAVAILABLE
+        elif assistant_task is not False:
+            unavailable = IMPORT_TASK_UNVERIFIED
+        else:
+            unavailable = ""
+        if due is not None and due <= now:
+            if stored_repeat and (next_due := _next_due(due, stored_repeat, now, tz)) is not None:
+                due = datetime.fromisoformat(next_due)
+                when = due.astimezone(tz).strftime("%Y-%m-%dT%H:%M")
+            elif not unavailable:
+                raise ValueError("when must be in the future")
         due_at = due.isoformat() if due is not None else ""
         body = {
-            "text": text, "when": when, "due_at": due_at, "repeat": repeat, "importance": importance,
+            "text": text, "when": when, "due_at": due_at, "repeat": stored_repeat, "importance": importance,
             "source": source, "unavailable": unavailable,
-            "key": json.dumps((_text_key(text), due_at or when, repeat)),
+            "key": json.dumps((_text_key(text), due_at or when, stored_repeat)),
         }
         return await self.app.store.propose_import_reminder(
-            self.app.owner_id, body, source, now.isoformat(), partial(_matches_import, text=text, due=due, repeat=repeat, tz=tz),
+            self.app.owner_id, body, source, now.isoformat(),
+            partial(_matches_import, text=text, due=due, repeat=stored_repeat, tz=tz),
         )
 
     async def approve_import(self, proposal_id: int, body: dict, now: datetime) -> bool:
@@ -317,11 +329,14 @@ class Reminders:
         if body["unavailable"]:
             raise ValueError(body["unavailable"])
         due = _parse_when(body["due_at"], tz)
+        repeat = body["repeat"]
         if due <= now:
-            raise ValueError("The proposed time has passed. You can reject this proposal and set a new reminder.")
+            if not repeat or (next_due := _next_due(due, repeat, now, tz)) is None:
+                raise ValueError("The proposed time has passed. You can reject this proposal and set a new reminder.")
+            due = datetime.fromisoformat(next_due)
         return await self.app.store.approve_import_reminder(
             proposal_id, owner, due.isoformat(), now.isoformat(), MAX_ACTIVE,
-            partial(_matches_import, text=body["text"], due=due, repeat=body["repeat"], tz=tz),
+            partial(_matches_import, text=body["text"], due=due, repeat=repeat, tz=tz),
         )
 
     async def active(self) -> list[dict]:

@@ -294,15 +294,14 @@ an unusual phrasing keeps the fact queued or brings it to you. On the other side
 same fact: one with no verb of its own ("Thai food upsets him" for "Likes Thai food"), a person named mid-line without
 a cue, a modifier such as "late wife" or "sister-in-law", and some changes written as plain verbs. That is why the
 check is only part of the second judge, and the second judge never the only one.
-When two words swap across a verb or directional preposition within a clause, the word check leaves the meaning to Jev.
-This catches lower-case role swaps such as "mom owes dad" vs "dad owes mom" and "anna owes ben" vs "ben owes anna",
-while plain label or modifier rewordings ("Coffee: black" for "Prefers black coffee") stay carried.
+When two words swap across a verb or directional preposition within a clause—including swaps involving the owner (`I`/`me`/`my`/`we`/`us` and the implied subject of a subject-less clause)—the word check leaves the meaning to Jev.
+This catches role swaps such as "mom owes dad" vs "dad owes mom", "anna owes ben" vs "ben owes anna", "The bank owes me $500" vs "I owe the bank $500", and "Owes Mom $200" vs "Mom owes $200",
+while plain label or modifier rewordings ("Coffee: black" for "Prefers black coffee", "Mia is my sister" for "Sister is called Mia") stay carried.
 
 A fact leaves the queue only when:
 
-- **it was placed**: the lines the plan tied to it that were written (and the reminder proposal filed for it, if any) carry it
-  together, or the second judge says one of them states it. A line written for another fact never places it, even if
-  it happens to carry it. A line tagged with several facts counts only for the ones it holds; a line that holds none
+- **it was placed**: the note lines the plan tied to it that were written carry it together, or the second judge says one of them states it. A line written for another fact never places it, even if
+  it happens to carry it; a reminder proposal is an extra card on top that never marks the fact placed. A line tagged with several facts counts only for the ones it holds; a line that holds none
   of its facts is not written at all; a line already in the note word for word is not written again, and its fact
   counts as placed.
 - **it is already known**: both judges agree. The organizer lists it as known and names a line of your own notes
@@ -368,9 +367,9 @@ your notes before its Jev decision, so if you remove the line meanwhile, the fac
 check and the queue's rewrite are one step (one store transaction, with note writes held), so a save of the note
 can't slip between them: it waits the moment it takes, and lands after.
 
-An imported routine with a schedule goes to **Waiting for you** (and **Memory → Review**) as a reminder proposal.
-Approve a plain reminder to schedule it. A routine that asked another assistant to do work, such as preparing a brief or monitoring a price, says
-Dom can't run it on a schedule yet and can be dismissed. When a cancelled reminder has the same text and schedule,
+An imported routine with a schedule is always filed in your notes through the normal organizer path (room, judge and all), and an extra reminder proposal card goes to **Waiting for you** (and **Memory → Review**).
+Approve a plain reminder to schedule it (a repeating card whose first time has passed moves to its next occurrence; a one-off past its time is refused). A routine that asked another assistant to do work, such as preparing a brief or monitoring a price, says
+Dom can't run it on a schedule yet and can be dismissed without losing the note. Rejecting, dismissing or letting a card expire loses nothing, and only pending cards count as existing duplicates. When a cancelled reminder has the same text and schedule,
 Dom keeps the imported fact in your notes and skips the proposal. Recurring reminders match by their local time and
 cadence, including the weekday for weekly reminders. The queue records the proposal when it is filed so a later retry
 or a restart can finish organizing the fact without duplicating the card.

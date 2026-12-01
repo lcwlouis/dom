@@ -4137,7 +4137,8 @@ class Store:
                 if status == "cancelled":
                     return status
                 if status == "active" or conn.execute(
-                    "SELECT 1 FROM proposals WHERE kind = 'reminder' AND json_extract(body_json, '$.key') = ?",
+                    "SELECT 1 FROM proposals WHERE kind = 'reminder' AND status = 'pending' "
+                    "AND json_extract(body_json, '$.key') = ?",
                     (body["key"],),
                 ).fetchone():
                     return "existing"

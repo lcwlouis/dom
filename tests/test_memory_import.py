@@ -276,7 +276,7 @@ async def test_approved_imports_stage_when_user_md_is_full_and_organize_only_in_
     over = "- " + "a" * 1373 + "\n- Prefers black coffee"
     plan = {
         "user_md": {"text": over, "facts": [3]},
-        "notes_add": [],
+        "notes_add": [{"text": "Dentist appointment on 2026-12-05 at 10:00", "facts": [2]}],
         "entities": [
             {"kind": "projects", "slug": "GardenShed!", "lines": [{"text": "Main project: GardenShed", "facts": [1]}]},
         ],
@@ -479,7 +479,10 @@ async def test_the_queue_drops_only_facts_the_plan_placed_or_that_the_plan_and_t
         app, "Likes tea", "Has a cat named Miso", "Plays chess", "Owns a kettle", "Goes hiking", "Visits Kyoto",
     )
     plan = {
-        "notes_add": [{"text": "Drinks tea every afternoon", "facts": [1]}],
+        "notes_add": [
+            {"text": "Drinks tea every afternoon", "facts": [1]},
+            {"text": "Goes hiking", "facts": [5]},
+        ],
         "known": [
             {"fact": 2, "line": "- Has a cat called Miso"},  # a line of NOTES.md that carries it: known
             {"fact": 3, "line": "Plays chess on weekends"},  # in no note: held for the owner
@@ -735,16 +738,18 @@ async def test_a_capability_fact_the_plan_ignored_is_left_out_and_reported(make_
     assert "Left out 1 line about Dom's own abilities: Dom can browse the web" in organized_notices(app)[0]
 
 
-async def test_a_fact_split_over_a_reminder_and_a_note_line_is_placed_by_both(make_app):
+async def test_a_fact_filed_in_a_note_also_proposes_its_reminder_card(make_app):
     app = make_app()
     await downtime(app)
-    await stage_all(app, "Dentist on 2026-12-05 at 10:00, Dr Tan, bring the x-rays")
+    fact = "Dentist on 2026-12-05 at 10:00, Dr Tan, bring the x-rays"
+    await stage_all(app, fact)
     app.script.contents = [json.dumps({
-        "notes_add": [{"text": "Dentist is Dr Tan; bring the x-rays", "facts": [1]}],
+        "notes_add": [{"text": fact, "facts": [1]}],
         "reminders": [{"when": "2026-12-05T10:00", "text": "Dentist", "assistant_task": False, "facts": [1]}],
     })]
     await app.memory_import.tick()
     assert await app.memory_import.staged() == []
+    assert fact in private(app).read("private/NOTES.md")
     assert await app.dispatch.reminders.active() == []
     (proposal,) = await app.proposals.pending()
     assert proposal["kind"] == "reminder"
@@ -759,12 +764,16 @@ async def test_imported_reminder_waits_for_approval_and_does_not_fire(make_app, 
     await app.memory_import.run("chatgpt", "- Stretching at 20:10 daily")
     (imported,) = await app.proposals.pending()
     assert await app.proposals.decide(imported["id"], True) == "Approved"
-    app.script.contents = [json.dumps({"reminders": [{
-        "text": "Stretching", "when": "2026-11-28T20:10", "repeat": "daily", "assistant_task": False, "facts": [1],
-    }]})]
+    app.script.contents = [json.dumps({
+        "notes_add": [{"text": "Stretching at 20:10 daily", "facts": [1]}],
+        "reminders": [{
+            "text": "Stretching", "when": "2026-11-28T20:10", "repeat": "daily", "assistant_task": False, "facts": [1],
+        }],
+    })]
     await app.memory_import.tick()
     assert await app.dispatch.reminders.active() == []
     assert await app.memory_import.staged() == []
+    assert "Stretching at 20:10 daily" in private(app).read("private/NOTES.md")
     assert "Proposed 1 reminder" in organized_notices(app)[0]
 
     async with browser(app) as client:
@@ -790,9 +799,12 @@ async def test_imported_assistant_task_is_flagged_and_cannot_be_approved(make_ap
     await downtime(app)
     text = "Send a morning brief with market headlines"
     await stage_all(app, f"{text} at 09:00 daily")
-    app.script.contents = [json.dumps({"reminders": [{
-        "text": text, "when": "2026-11-29T09:00", "repeat": "daily", "assistant_task": True, "facts": [1],
-    }]})]
+    app.script.contents = [json.dumps({
+        "notes_add": [{"text": f"{text} at 09:00 daily", "facts": [1]}],
+        "reminders": [{
+            "text": text, "when": "2026-11-29T09:00", "repeat": "daily", "assistant_task": True, "facts": [1],
+        }],
+    })]
     await app.memory_import.tick()
 
     async with browser(app) as client:
@@ -805,6 +817,7 @@ async def test_imported_assistant_task_is_flagged_and_cannot_be_approved(make_ap
 
     assert await app.memory_import.staged() == []
     assert await app.dispatch.reminders.active() == []
+    assert f"{text} at 09:00 daily" in private(app).read("private/NOTES.md")
 
 
 async def test_import_matching_a_cancelled_recurring_reminder_keeps_the_fact_without_a_card(make_app):
@@ -814,9 +827,12 @@ async def test_import_matching_a_cancelled_recurring_reminder_keeps_the_fact_wit
     assert await app.dispatch.reminders.cancel(reminder_id)
     fact = "Water the fern at 09:00 daily"
     await stage_all(app, fact)
-    app.script.contents = [json.dumps({"reminders": [{
-        "text": "Water the fern", "when": "2026-12-01T09:00", "repeat": "daily", "assistant_task": False, "facts": [1],
-    }]})]
+    app.script.contents = [json.dumps({
+        "notes_add": [{"text": fact, "facts": [1]}],
+        "reminders": [{
+            "text": "Water the fern", "when": "2026-12-01T09:00", "repeat": "daily", "assistant_task": False, "facts": [1],
+        }],
+    })]
 
     await app.memory_import.tick()
 
@@ -836,9 +852,10 @@ async def test_replayed_proposal_and_concurrent_approval_create_only_one_reminde
     await stage_all(app, "Dentist on 2026-12-05 at 10:00")
     # Simulate a stop just after filing the proposal, before the organizer recorded it in the queue.
     await reminders.propose_import(when, "Dentist", "normal", "", source="import:claude", assistant_task=False)
-    app.script.contents = [json.dumps({"reminders": [{
-        "text": "Dentist", "when": when, "assistant_task": False, "facts": [1],
-    }]})]
+    app.script.contents = [json.dumps({
+        "notes_add": [{"text": "Dentist on 2026-12-05 at 10:00", "facts": [1]}],
+        "reminders": [{"text": "Dentist", "when": when, "assistant_task": False, "facts": [1]}],
+    })]
     await app.memory_import.tick()
     assert await app.memory_import.staged() == []
     (proposal,) = await app.proposals.pending()
@@ -855,11 +872,17 @@ async def test_memory_review_shows_and_decides_imported_reminders_and_flags_assi
     app = make_app()
     await downtime(app)
     await stage_all(app, "Stretching at 20:10 daily", "Send a morning brief with market headlines at 09:00 daily")
-    app.script.contents = [json.dumps({"reminders": [
-        {"text": "Stretching", "when": "2026-11-28T20:10", "repeat": "daily", "assistant_task": False, "facts": [1]},
-        {"text": "Send a morning brief with market headlines", "when": "2026-11-29T09:00", "repeat": "daily",
-         "assistant_task": True, "facts": [2]},
-    ]})]
+    app.script.contents = [json.dumps({
+        "notes_add": [
+            {"text": "Stretching at 20:10 daily", "facts": [1]},
+            {"text": "Send a morning brief with market headlines at 09:00 daily", "facts": [2]},
+        ],
+        "reminders": [
+            {"text": "Stretching", "when": "2026-11-28T20:10", "repeat": "daily", "assistant_task": False, "facts": [1]},
+            {"text": "Send a morning brief with market headlines", "when": "2026-11-29T09:00", "repeat": "daily",
+             "assistant_task": True, "facts": [2]},
+        ],
+    })]
     await app.memory_import.tick()
     assert await app.dispatch.reminders.active() == []
 
@@ -883,6 +906,7 @@ async def test_memory_review_shows_and_decides_imported_reminders_and_flags_assi
 
     (active,) = await app.dispatch.reminders.active()
     assert (active["text"], active["repeat"]) == ("Stretching", "daily")
+    assert "Send a morning brief with market headlines at 09:00 daily" in private(app).read("private/NOTES.md")
 
 
 async def test_cancelling_a_matching_reminder_after_import_makes_approval_refuse(make_app):
@@ -898,6 +922,144 @@ async def test_cancelling_a_matching_reminder_after_import_makes_approval_refuse
     assert "matching reminder was cancelled" in await app.proposals.decide(proposal["id"], True)
     assert await app.proposals.pending() == [proposal]
     assert await reminders.active() == []
+
+
+async def test_reminder_proposal_never_marks_a_fact_placed_and_notes_keep_it(make_app):
+    from datetime import timedelta
+
+    app = make_app()
+    now = await downtime(app)
+    routine = "Stretch every evening at 20:10"
+    dentist = "Dentist on 2026-12-05 at 10:00, Dr Tan, bring the x-rays"
+    brief = "Send a morning brief with market headlines at 09:00 daily"
+    await stage_all(app, routine, dentist, brief)
+
+    # A reminder card alone (or a partial note relying on the reminder for the date/time) must never mark a fact placed.
+    app.script.contents = [json.dumps({
+        "notes_add": [{"text": "Dentist is Dr Tan; bring the x-rays", "facts": [2]}],
+        "reminders": [
+            {"text": "Stretch", "when": "2026-11-28T20:10", "repeat": "daily", "assistant_task": False, "facts": [1]},
+            {"text": "Dentist", "when": "2026-12-05T10:00", "assistant_task": False, "facts": [2]},
+        ],
+    })]
+    await app.memory_import.tick()
+    assert [item["text"] for item in await app.memory_import.staged()] == [routine, dentist, brief]
+    assert private(app).read("private/NOTES.md") == ""
+
+    # Next try: the organizer files every fact in NOTES.md; rejecting, dismissing, or letting cards expire loses nothing.
+    app.dispatch.now.at = now = now + timedelta(minutes=10)
+    await downtime_until(app, now)
+    app.script.contents = [json.dumps({
+        "notes_add": [
+            {"text": routine, "facts": [1]},
+            {"text": dentist, "facts": [2]},
+            {"text": brief, "facts": [3]},
+        ],
+        "reminders": [
+            {"text": "Stretch", "when": "2026-11-28T20:10", "repeat": "daily", "assistant_task": False, "facts": [1]},
+            {"text": "Dentist", "when": "2026-12-05T10:00", "assistant_task": False, "facts": [2]},
+            {"text": "Send a morning brief with market headlines", "when": "2026-11-29T09:00", "repeat": "daily",
+             "assistant_task": True, "facts": [3]},
+        ],
+    })]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    pending = {row["title"]: row for row in await app.proposals.pending()}
+    assert set(pending) == {"Stretch", "Dentist", "Send a morning brief with market headlines"}
+    assert await app.proposals.decide(pending["Dentist"]["id"], False) == "Rejected"
+    assert await app.proposals.decide(pending["Send a morning brief with market headlines"]["id"], False) == "Rejected"
+    app.dispatch.now.at = now + timedelta(days=15)
+    await app.proposals.expire()
+    assert await app.proposals.pending() == []
+    notes_text = private(app).read("private/NOTES.md")
+    assert routine in notes_text and dentist in notes_text and brief in notes_text
+
+
+async def test_rejected_or_expired_reminder_proposal_does_not_block_reproposing(make_app):
+    from datetime import timedelta
+
+    app = make_app()
+    now = await downtime(app)
+    reminders = app.dispatch.reminders
+    assert await reminders.propose_import(
+        "2026-12-05T10:00", "Dentist", "normal", "", source="import:claude", assistant_task=False,
+    ) == "proposed"
+    (first,) = await app.proposals.pending()
+    assert await reminders.propose_import(
+        "2026-12-05T10:00", "Dentist", "normal", "", source="import:claude", assistant_task=False,
+    ) == "existing"
+    assert await app.proposals.decide(first["id"], False) == "Rejected"
+
+    assert await reminders.propose_import(
+        "2026-12-05T10:00", "Dentist", "normal", "", source="import:claude", assistant_task=False,
+    ) == "proposed"
+    (second,) = await app.proposals.pending()
+    assert second["id"] != first["id"]
+
+    app.dispatch.now.at = now + timedelta(days=15)
+    await app.proposals.expire()
+    assert await app.proposals.pending() == []
+    assert await reminders.propose_import(
+        "2026-12-25T10:00", "Dentist", "normal", "", source="import:claude", assistant_task=False,
+    ) == "proposed"
+    (third,) = await app.proposals.pending()
+    assert third["id"] not in (first["id"], second["id"])
+
+
+async def test_approving_a_past_repeating_reminder_advances_to_next_due_while_one_off_refuses(make_app):
+    from datetime import timedelta
+
+    app = make_app()
+    now = await downtime(app)
+    reminders = app.dispatch.reminders
+    await reminders.propose_import("2026-11-28T20:10", "Stretch", "normal", "daily", source="import:claude",
+                                   assistant_task=False)
+    await reminders.propose_import("2026-11-29T09:00", "Weekly review", "normal", "weekly", source="import:claude",
+                                   assistant_task=False)
+    await reminders.propose_import("2026-11-30T08:00", "Standup", "normal", "weekdays", source="import:claude",
+                                   assistant_task=False)
+    await reminders.propose_import("2026-11-28T15:00", "Dentist", "normal", "", source="import:claude",
+                                   assistant_task=False)
+    pending = {row["title"]: row for row in await app.proposals.pending()}
+
+    # Move past all four initial times (2026-12-01 is Tuesday).
+    app.dispatch.now.at = now.replace(year=2026, month=12, day=1, hour=10, minute=0)
+    assert await app.proposals.decide(pending["Stretch"]["id"], True) == "Approved"
+    assert await app.proposals.decide(pending["Weekly review"]["id"], True) == "Approved"
+    assert await app.proposals.decide(pending["Standup"]["id"], True) == "Approved"
+    assert "proposed time has passed" in await app.proposals.decide(pending["Dentist"]["id"], True)
+
+    active = {row["text"]: row["due_at"] for row in await reminders.active()}
+    assert active == {
+        "Stretch": "2026-12-01T20:10:00+00:00",
+        "Weekly review": "2026-12-06T09:00:00+00:00",
+        "Standup": "2026-12-02T08:00:00+00:00",
+    }
+    assert [row["title"] for row in await app.proposals.pending()] == ["Dentist"]
+
+
+async def test_omitted_assistant_task_does_not_say_unsupported_schedule_for_a_valid_schedule(make_app, browser):
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Stretch at 20:10 daily", "Pay rent monthly on the 1st at 09:00")
+    app.script.contents = [json.dumps({
+        "notes_add": [
+            {"text": "Stretch at 20:10 daily", "facts": [1]},
+            {"text": "Pay rent monthly on the 1st at 09:00", "facts": [2]},
+        ],
+        "reminders": [
+            {"text": "Stretch", "when": "2026-11-28T20:10", "repeat": "daily", "facts": [1]},
+            {"text": "Pay rent", "when": "2026-12-01T09:00", "repeat": "monthly", "assistant_task": False, "facts": [2]},
+        ],
+    })]
+    await app.memory_import.tick()
+    async with browser(app) as client:
+        cards = {card["title"]: card for card in (await client.get("/api/waiting?kind=reminder")).json()["cards"]}
+    assert not cards["Stretch"]["can_approve"]
+    assert "supported schedule" not in cards["Stretch"]["unavailable"]
+    assert "supported schedule" not in cards["Stretch"]["text"]
+    assert not cards["Pay rent"]["can_approve"]
+    assert "supported schedule" in cards["Pay rent"]["unavailable"]
 
 
 # Gate round 2: the organizer sees the entity notes' lines, and "already known" spans every note.
@@ -946,7 +1108,7 @@ async def test_a_reminder_is_proposed_once_while_its_fact_waits_for_room(make_ap
     await downtime(app)
     put(app.home, "private/NOTES.md", "- " + "n" * 2190)
     await stage_all(app, "Dentist on 2026-12-05 at 10:00, Dr Tan, bring the x-rays")
-    plan = {"notes_add": [{"text": "Dentist is Dr Tan; bring the x-rays", "facts": [1]}],
+    plan = {"notes_add": [{"text": "Dentist on 2026-12-05 at 10:00, Dr Tan; bring the x-rays", "facts": [1]}],
             "reminders": [{"when": "2026-12-05T10:00", "text": "Dentist", "assistant_task": False, "facts": [1]}]}
     app.script.contents = [json.dumps(plan)] * 3  # the plan, its re-plan, and the try after the note changes
     await app.memory_import.tick()
@@ -971,7 +1133,10 @@ async def test_an_existing_legacy_reminder_is_not_proposed_again(make_app):
     await downtime(app)
     await stage_all(app, "Dentist on 2026-12-05 at 10:00")
     await app.dispatch.reminders.create("2026-12-05T10:00", "Dentist", source="import:claude")
-    app.script.contents = [json.dumps({"reminders": [{"when": "2026-12-05T10:00", "text": "Dentist", "assistant_task": False, "facts": [1]}]})]
+    app.script.contents = [json.dumps({
+        "notes_add": [{"text": "Dentist on 2026-12-05 at 10:00", "facts": [1]}],
+        "reminders": [{"when": "2026-12-05T10:00", "text": "Dentist", "assistant_task": False, "facts": [1]}],
+    })]
     await app.memory_import.tick()
     assert await app.memory_import.staged() == []
     assert len(await app.dispatch.reminders.active()) == 1

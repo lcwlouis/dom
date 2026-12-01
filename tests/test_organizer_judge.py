@@ -105,6 +105,27 @@ async def test_a_lower_case_role_swap_goes_to_jev_and_leaves_the_approved_fact_q
     assert (item["text"], item["disputed"]) == (fact, f"- {reversed_line}")
 
 
+async def test_an_owner_role_swap_goes_to_jev_and_leaves_the_approved_fact_queued(make_app):
+    app = make_app()
+    await downtime(app)
+    first_fact, first_line = "The bank owes me $500", "I owe the bank $500"
+    second_fact, second_line = "Owes Mom $200", "Mom owes $200"
+    put(app.home, "private/NOTES.md", f"- {first_line}\n- {second_line}")
+    app.dispatch.jev = jev = JudgeJev()
+    await stage_all(app, first_fact, second_fact)
+    app.script.contents = [json.dumps({
+        "known": [{"fact": 1, "line": first_line}, {"fact": 2, "line": second_line}],
+    })]
+
+    await app.memory_import.tick()
+
+    assert jev.calls == [[(first_fact, first_line), (second_fact, second_line)]]
+    assert [(item["text"], item["disputed"]) for item in await app.memory_import.staged()] == [
+        (first_fact, f"- {first_line}"),
+        (second_fact, f"- {second_line}"),
+    ]
+
+
 async def test_a_line_sharing_too_little_of_its_fact_is_refused_without_asking_jev(make_app):
     app = make_app()
     await downtime(app)
