@@ -190,10 +190,11 @@ group) or to delete the line, saved like any other edit on the page.
 
 The page opens on **Notes**, the files. What waits for you is on its own **Review** tab (`/app/memory/review`), whose
 badge counts what needs you: each memory edit, import to review, fact Dom thinks is already in your notes, a Try again,
-each note too full for facts held for it and each note past 90% of its cap. Review holds Waiting for you (memory edits
-grouped by note, imports, the "approved facts wait to be organized" card) and the Memory health card. A link to a
-review card (`/app/memory?proposal=<id>`, and the notices about imports, the memory doctor's fixes and a note almost
-full) opens Review at it.
+each note too full for facts held for it, and each note flagged **Needs a look**. Almost-full warnings appear only in
+Memory health. Review holds Waiting for you (memory edits grouped by note,
+imports, the "approved facts wait to be organized" card) and Memory health. Notices about imports, the memory doctor's
+fixes and almost-full notes open the Review tab. A link that names a proposal (`/app/memory?proposal=<id>`) opens
+Review and focuses that card.
 
 ## Memory imports
 
@@ -428,7 +429,7 @@ What it looks for:
 | Export dates | When at least five approved facts from one import, and half of them, end with the same `(Sep 2026)`, that is the day the other assistant exported them; a line that uses it as a start date ("since Sep 2026", "from Sep 2026", "started Sep 2026", "taken on Sep 2026"). Any other use stays: "trip to Japan in Sep 2026" may be a real date | The same line without that date |
 | Double bullets | `- - text` | `- text` |
 | Notes almost full | A capped note past 90% of its limit (never a place, project or goal note: those make room) | One notice to you, and the Memory health line; it warns again only after the note drops below 85% |
-| A tight `USER.md` or `NOTES.md` | Either at 95% of its limit: the memory model proposes merging lines that say the same thing and shortening wordy ones, once per version of the note and not while the doctor's fixes to it wait for you. An edit is kept only when it merges at most 4 lines under one heading with one source tag, is shorter, keeps every detail of each line it replaces (every content word, name, number and date) with each line's content words in that line's order (a merge may drop function words and join lines, never swap who owes whom, whatever the case of the names), and touches no core memory. The model is asked once per version of the note: its answer is kept, so an edit the day's room leaves unfiled is filed on a later run without asking again, and a spend hold after one note's answer keeps that note's edits | One fix per merge or shortening ("Tidy-up: …"); a line it replaces lands in the former file when you approve |
+| A tight `USER.md` or `NOTES.md` | Either at 95% of its limit: the memory model proposes merging lines that say the same thing and shortening wordy ones, once per version of the note and not while the doctor's fixes to it wait for you. An edit is kept only when it merges at most 4 lines under one heading with one source tag, is shorter, keeps every detail of each line it replaces (every content word, name, number and date) with each line's content words, numbers and dates together and in order (so a merge keeps the right amount with each person), and touches no core memory. The model is asked once per version of the note: its answer is kept, so an edit the day's room leaves unfiled is filed on a later run without asking again, and a spend hold after one note's answer keeps that note's edits | One fix per merge or shortening ("Tidy-up: …"); a line it replaces lands in the former file when you approve |
 
 It stays quiet on what the audit of a real home showed to be fine: an entity link with no note file (entities can
 live in the index alone), a group's line that carries its own `{chat <id>}` tag, untagged lines in place, project and
@@ -474,10 +475,9 @@ their 1,400-character limit is soft: it governs how much a note holds at once, n
 take one past its limit, its oldest lines move to the note's **archive** (its former file, below) in the same change,
 instead of the write being refused.
 
-- **Who makes room.** Only your own writes: the owner-DM memory pass, the import organizer, a memory edit or fact you
-  approved, and your own save on the Memory page. A group's or a friend's memory pass never moves your lines out of a
-  note: its write is refused for size as before, and its new line waits until one of your writes or a tidy-up makes
-  room. There is no setting for this.
+- **Who makes room.** The import organizer, edits or facts you approve, and your saves on the Memory page can make
+  room. The owner-DM memory pass writes only to `USER.md` and `NOTES.md`. A group's or a friend's memory pass
+  never moves lines to an archive. Its write is refused for size, and the new line waits until there is room.
 
 - **Which lines move.** Only a line the note already held: never the line being written, a core memory or a heading.
   Oldest first, by the day the memory doctor first saw the line (a line it hasn't seen yet is new, so recent), then by
@@ -485,7 +485,8 @@ instead of the write being refused.
   the note is within 1,400 characters.
 - **When a note may grow.** When every line left that could move is recent (first seen within 30 days), the note may
   stay past 1,400 characters, up to twice that (2,800). Past 2,800 its oldest recent lines move too. A note is full,
-  and the write refused, only when its core memories and the new lines alone pass 2,800 characters.
+  and the write refused, only when its core memories and the new lines alone pass 2,800 characters. The Memory editor
+  accepts up to 2,800 characters before saving and flags drafts above 1,400 that may move older lines to the archive.
 - **Nothing is lost.** A moved line keeps its source, entity and core tags and is marked `archived`
   (`- Swims at the lake {any} [former 2026-12-01: archived]`). Search (the knowledge index) reads the archived lines of
   place, project and goal notes as facts of the note, under the note's own rules: an untagged line is yours alone,
@@ -509,7 +510,8 @@ instead of the write being refused.
   line never is. Either way the record is kept beside the note as `<note>.unsettled-<time>.json`, and the note waits
   for your
   look: no more lines move to its archive (a write that needs room is refused for size) until you save the note on
-  the Memory page. Your save renames the record `<note>.settled-<time>.json`, still kept.
+  the Memory page. Open Edit and use **Save unchanged** if the text looks right. The save renames the record
+  `<note>.settled-<time>.json`, still kept.
 - **What you see.** The import organizer's "Imported memories organized" notice says how many older lines moved and
   from which notes ("Made room by moving 2 older lines to the note's archive, still searchable: places/home.md (2)").
   The Memory health data (`GET /api/memory/doctor`) lists each note with lines in its archive (`archives`: how many
@@ -524,7 +526,8 @@ doctor proposes a tidy-up for you to approve (see [The memory doctor](#the-memor
 
 ## Former files
 
-When the memory pass replaces or removes a line, or a line expires, the old line is appended to `<file>.former.md`
+When a line is superseded by the memory pass or an approved note edit, or when it expires, the old line is appended
+to `<file>.former.md`
 (`memory/people/7.md` becomes `memory/people/7.former.md`, `private/USER.md` becomes `private/USER.former.md`) with the
 day and the reason:
 

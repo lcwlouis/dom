@@ -7,7 +7,7 @@ import logging
 import re
 import shutil
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from hashlib import sha256
 from tempfile import NamedTemporaryFile
@@ -42,9 +42,9 @@ LIMITS: dict[str, int] = {
 # note's archive (its former file) instead of the write being refused (`make_room`). Entity notes are not loaded whole
 # into prompts (Dom reaches them through the knowledge index), so the limit governs how much a note holds at once.
 ROOM_NOTES = ("memory/places/*.md", "memory/projects/*.md", "memory/goals/*.md")
-# Who may make room. Only the owner's own writes move lines to an archive: the owner-DM memory pass, the import
-# organizer, a memory edit or fact the owner approved, and his dashboard save (`owner_side=True`). A group's or a
-# friend's memory pass never moves the owner's lines out of a note: its write is refused for size as before, and its
+# Who may make room. Only the owner's own writes move lines to an archive: the import organizer, a memory edit or
+# fact the owner approved, and his dashboard save (`owner_side=True`). A group's or a friend's memory pass never
+# moves the owner's lines out of a note: its write is refused for size as before, and its
 # new line waits until an owner-side write or a tidy-up makes room. There is no setting for this.
 ROOM_GROWTH = 2  # a note whose every movable line is recent may grow to this many times its limit
 RECENT = timedelta(days=30)  # a line first seen this recently is recent (the memory doctor's record, `LineDates`)
@@ -274,8 +274,7 @@ class Home:
                 if any(line.strip() and notes.blank_body(line) for line in replaced):
                     return WriteResult(False, current, "replace needs `text`")
                 lines[first:last + 1] = replaced
-                if replaced != touched:
-                    former = [(line, "replaced") for line in touched if line.strip()]
+                former = [(line, "replaced") for line in _missing_lines("\n".join(touched), replaced)]
             else:
                 del lines[first:last + 1]
                 former = [(line, "removed") for line in touched if line.strip()]
@@ -316,9 +315,10 @@ class Home:
             return WriteResult(False, current, "MEMORY.md is read in every chat, so its lines can't be tagged to one chat")
         today = today or date.today()
         moved: list[str] = []
+        acknowledging = bool(reconciles) and new == current
         # Shrinking is always allowed so a file that is already over its limit can be pruned. Tags are free (D18).
         size, before = notes.visible_len(new), notes.visible_len(current)
-        if limit is not None and size > limit and size >= before:
+        if limit is not None and size > limit and size >= before and not acknowledging:
             refused = f"over limit: {size} > {limit} characters; merge or remove entries first"
             room = None
             if has_room(rel) and owner_side:
@@ -334,12 +334,13 @@ class Home:
                 return WriteResult(False, current, refused, over_limit=True)
             new, moved = room
             former = [*former, *((line, notes.ARCHIVED) for line in moved)]
-        self._commit(rel, new, list(former), today)
+        if not acknowledging:
+            self._commit(rel, current, new, list(former), today)
         for record in reconciles:  # kept, under a name that no longer flags the note
             record.replace(record.with_name(record.name.replace(notes.UNSETTLED, notes.SETTLED, 1)))
         return WriteResult(True, new, moved=tuple(moved))
 
-    def _commit(self, rel: str, new: str, former: list[tuple[str, str]], today: date) -> None:
+    def _commit(self, rel: str, current: str, new: str, former: list[tuple[str, str]], today: date) -> None:
         """Write a note, and the lines it gives up (`former`: each line and why) to its `<file>.former.md`, newest last,
         so nothing in a note vanishes silently. Both files change as one: the change is written down first
         (`notes.pending_rel`), then the former file, then the note, then the record goes. A crash midway leaves the
@@ -347,10 +348,14 @@ class Home:
         if not former:
             self._write_regular(rel, new)
             return
+        # A full-file save can replace lines and make room in the same write. Recovery must be able to account
+        # for every line that left the note, including any replacements the caller didn't list.
+        still_held = [*new.split("\n"), *(line for line, _ in former)]
+        former.extend((line, "replaced") for line in _missing_lines(current, still_held))
         former_rel = notes.former_rel(rel)
         before = self._read_regular(former_rel)
         after = _appended(before, [notes.former_line(line, today, reason) for line, reason in former])
-        record = {"note": rel, "archive": former_rel, "before": self._read_regular(rel), "text": new,
+        record = {"note": rel, "archive": former_rel, "before": current, "text": new,
                   "former_before": before, "former": after}
         pending = notes.pending_rel(rel)
         self._write_regular(pending, json.dumps(record))
@@ -484,13 +489,14 @@ class Home:
 
     def save_memory(
         self, rel: str, text: str, expected: str, *, pin: bool = True, today: date | None = None,
-        reconcile: bool = False,
+        reconcile: bool = False, archive_replaced: bool = False,
     ) -> WriteResult:
         """Save an owner's full-file edit if it is based on the current text. With `pin`, a note line the owner
         added or changed becomes a core memory (D18). Every save is the owner's (his dashboard, or an edit he
         approved), so a place, project or goal note makes room. With `reconcile` (his dashboard save, after he has
         looked at the note), a note that waited for his look (`needs_look`) stops waiting; a flag raised by this very
-        save's recovery is not his to settle yet, so only the ones there before it count."""
+        save's recovery is not his to settle yet, so only the ones there before it count. Approved proposals use
+        `archive_replaced` to keep the old lines of edited notes in their former files."""
         with _MEMORY_WRITE_LOCK:
             if rel == "memory/HABITS.md":
                 return WriteResult(False, "", "HABITS.md is read-only.")
@@ -503,9 +509,12 @@ class Home:
                 return WriteResult(False, current, "This file changed since you opened it. Discard to reload it.")
             if rel == "SOUL.md" and len(text) > MAX_SOUL:
                 return WriteResult(False, current, f"over limit: {len(text)} > {MAX_SOUL} characters", over_limit=True)
-            if pin and any(fnmatchcase(rel, pattern) for pattern in _NOTE_FILES):
+            is_note = any(fnmatchcase(rel, pattern) for pattern in _NOTE_FILES)
+            if pin and is_note:
                 text = _pin_hand_edits(current, text, today or date.today())
-            return self._save_memory_text(rel, current, text, limit, owner_side=True, reconciles=looked)
+            former = ([(line, "replaced") for line in _missing_lines(current, text.split("\n"))]
+                      if archive_replaced and is_note else [])
+            return self._save_memory_text(rel, current, text, limit, former, today, owner_side=True, reconciles=looked)
 
     def note_rels(self) -> list[str]:
         """Every note file this Home can read, MEMORY.md first."""
@@ -606,7 +615,7 @@ class Home:
                 if not gone:
                     continue
                 kept = [line for line in lines if line not in gone]
-                self._commit(rel, "\n".join(kept), [(line, "expired") for line in gone], today)
+                self._commit(rel, current, "\n".join(kept), [(line, "expired") for line in gone], today)
                 moved += len(gone)
         return moved
 
@@ -837,6 +846,19 @@ def _join_journal(preamble: str, entries: list[str]) -> str:
 def _appended(former: str, lines: list[str]) -> str:
     """A former file's text with `lines` added at its end (see `Home._commit`)."""
     return "\n".join(filter(None, [former.rstrip("\n"), *lines])) + "\n"
+
+
+def _missing_lines(before: str, kept: Iterable[str]) -> Iterator[str]:
+    """Each line that left the note, in note order. The former file stores lines without trailing whitespace."""
+    remaining = Counter(line.rstrip() for line in kept)
+    for raw in before.split("\n"):
+        line = raw.rstrip()
+        if not line:
+            continue
+        if remaining[line]:
+            remaining[line] -= 1
+        else:
+            yield line
 
 
 _RECORD_FIELDS = frozenset({"note", "archive", "before", "text", "former_before", "former"})
