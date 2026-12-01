@@ -92,10 +92,13 @@ export function problems(result: ApproveAllResult): Record<string, string> {
  * for it, and each note that needs a look after interrupted recovery. Reports such as almost-full warnings
  * and failed checks Dom retries on his own add nothing.
  */
-export function memoryReviewCount(index: Pick<MemoryIndex, "imports" | "edits" | "organizing_disputed" | "organizing_stuck" | "organizing_full" | "doctor">): number {
+export function memoryReviewCount(
+  index: Pick<MemoryIndex, "imports" | "edits" | "reminders" | "organizing_disputed" | "organizing_stuck" | "organizing_full" | "doctor">,
+): number {
   return (
     index.imports.length +
     index.edits.length +
+    (index.reminders?.length ?? 0) +
     index.organizing_disputed.length +
     (index.organizing_stuck ? 1 : 0) +
     index.organizing_full.length +

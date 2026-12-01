@@ -2,6 +2,7 @@
   import CodeEditor from "$lib/components/code/CodeEditor.svelte";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import Archive from "@lucide/svelte/icons/archive";
+  import Bell from "@lucide/svelte/icons/bell";
   import Bot from "@lucide/svelte/icons/bot";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Pin from "@lucide/svelte/icons/pin";
@@ -32,6 +33,7 @@
   import ApproveResults from "$lib/components/waiting/ApproveResults.svelte";
   import EditGroup from "$lib/components/waiting/EditGroup.svelte";
   import ImportReview from "$lib/components/waiting/ImportReview.svelte";
+  import ReminderDetail from "$lib/components/waiting/ReminderDetail.svelte";
   import ReviewItem from "$lib/components/waiting/ReviewItem.svelte";
   import { approveAllMessage, approveInBatches, groupByNote, memoryReviewCount, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
   import { LINKED, linkedId, reveal as revealItem } from "$lib/deep-link";
@@ -132,7 +134,7 @@
   });
   function followLink(named: string, memory: MemoryIndex) {
     const card = memory.imports.find((item) => item.id === named || item.facts.some((fact) => fact.id === named));
-    if (memory.edits.some((edit) => edit.id === named)) {
+    if (memory.edits.some((edit) => edit.id === named) || (memory.reminders ?? []).some((item) => item.id === named)) {
       linkedEdit = named;
       revealItem(`waiting-proposal-${named}`);
     } else if (card) {
@@ -143,8 +145,8 @@
 
   function waiting(result: MemoryWaiting) {
     if (!index) return;
-    const { imports, edits, organizing, organizing_full, organizing_stuck, organizing_disputed } = result;
-    index = { ...index, imports, edits, organizing, organizing_full, organizing_stuck, organizing_disputed };
+    const { imports, edits, reminders = [], organizing, organizing_full, organizing_stuck, organizing_disputed } = result;
+    index = { ...index, imports, edits, reminders, organizing, organizing_full, organizing_stuck, organizing_disputed };
   }
 
   // The open file's pane. On a phone the list hides once a file opens, so the pane is brought to the top of the view
@@ -311,6 +313,7 @@
   // An edit Dom proposed in the conversation is decided there: while it shows, Review doesn't repeat it.
   const inConversation = $derived(new Set(talking && !onReview ? soulTurns.flatMap((turn) => (turn.proposal ? [turn.proposal.id] : [])) : []));
   const edits = $derived(index?.edits.filter((edit) => !inConversation.has(edit.id)) ?? []);
+  const reminders = $derived(index?.reminders ?? []);
 
   // Groups in the file list fold, each remembered on this device; a filter opens every group with a match.
   const FOLDED_KEY = "dom-memory-folded";
@@ -471,7 +474,7 @@
   {@const memory = index}
   {#if onReview}
     <PageTabs {destination} {tab} />
-    {@const waitingCount = memory.imports.length + edits.length + memory.organizing_disputed.length}
+    {@const waitingCount = memory.imports.length + edits.length + reminders.length + memory.organizing_disputed.length}
     <div class="grid max-w-4xl gap-8">
       <section aria-labelledby="review-waiting">
         <SectionHeading id="review-waiting" title="Waiting for you" kicker={waitingCount ? `${String(waitingCount).padStart(2, "0")} to review` : undefined} />
@@ -543,7 +546,7 @@
             {/if}
           </div>
         {/if}
-        {#if memory.imports.length || edits.length}
+        {#if memory.imports.length || edits.length || reminders.length}
           <ul class="grid gap-4" aria-labelledby="review-waiting">
             {#each grouped as entry (entry.group ? `note:${entry.file}` : entry.item.id)}
               <li id={entry.group ? `memory-note-${entry.file}` : `waiting-proposal-${entry.item.id}`} tabindex="-1" class={!entry.group && linkedEdit === entry.item.id ? LINKED : "rounded-xl outline-none"}>
@@ -576,6 +579,22 @@
                 {/if}
               </li>
             {/each}
+            {#each reminders as reminder (reminder.id)}
+              <li id={`waiting-proposal-${reminder.id}`} tabindex="-1" class={linkedEdit === reminder.id ? LINKED : "rounded-xl outline-none"}>
+                <ReviewItem kind="Imported reminder" title={reminder.title} icon={Bell} id={reminder.id} problem={pending[reminder.id]}>
+                  {#if reminder.label !== "Imported reminder"}<p class="text-meta text-muted-foreground">{reminder.label}</p>{/if}
+                  <ReminderDetail text={reminder.text} canApprove={reminder.can_approve} unavailable={reminder.unavailable} />
+                  {#snippet actions()}
+                    {#if !reminder.can_approve}
+                      <Button variant="outline" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "reject" })}>Dismiss</Button>
+                    {:else}
+                      <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "approve" })}>Approve</Button>
+                      <Button variant="destructive" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "reject" })}>Reject</Button>
+                    {/if}
+                  {/snippet}
+                </ReviewItem>
+              </li>
+            {/each}
             {#each memory.imports as card (card.id)}
               <li id={`memory-import-${card.id}`} tabindex="-1" class={revealed === card.id ? LINKED : "rounded-xl outline-none"}>
                 <ImportReview
@@ -587,8 +606,8 @@
             {/each}
           </ul>
         {/if}
-        {#if !memory.imports.length && !edits.length && !memory.organizing && !results}
-          <StatusNote title="Nothing waits for you" detail="Memory edits, imports and facts Dom is unsure about land here for your yes or no." />
+        {#if !memory.imports.length && !edits.length && !reminders.length && !memory.organizing && !results}
+          <StatusNote title="Nothing waits for you" detail="Memory edits, imports, imported reminders and facts Dom is unsure about land here for your yes or no." />
         {/if}
         </div>
       </section>

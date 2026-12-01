@@ -189,6 +189,9 @@ def _proposal_label(kind: str, source: str) -> str:
         return f"Memory imported from {IMPORT_SERVICES.get(service, service)}" if service else "Memory fact"
     if kind == "memory_edit":
         return "Memory edit"
+    if kind == "reminder":
+        service = source.partition("import:")[2]
+        return f"Reminder imported from {IMPORT_SERVICES.get(service, service)}" if service else "Imported reminder"
     if kind == "cross_chat":
         return {
             UNDO_SENT_SOURCE: "Message to another chat, sent by itself with an undo",

@@ -18,6 +18,7 @@ from dom.plugins.manifest import NETWORK_NOTICE
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
 from dom.proposals import APPROVE_ALL_KINDS, APPROVE_ALL_MAX, MEMORY_FILES, soul_edit_lines
 from dom.public_id import GONE
+from dom.reminders import import_proposal_detail
 from dom.telegram import owner
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, PublicRef, _proposals, decide_import_batch, linked_ref, owner_app, ref_key
@@ -30,7 +31,7 @@ JSON_POSTS = {
 ID = Field(gt=0, lt=2**63)  # a pending send's number (not a proposal's: proposals are named by public ids)
 KINDS = (
     "soul_edit", "skill", "plugin", "memory_fact", "memory_edit", "lan_address", "cross_chat", "chat_approval",
-    "activity_draft", "activity_level",
+    "activity_draft", "activity_level", "reminder",
 )
 
 
@@ -109,6 +110,9 @@ def _card(row: dict) -> dict:
     elif kind == "activity_level":
         card |= {"text": f"The owner {body.get('predicate', '')}", "chat_id": body.get("chat_id"),
                  "entry_id": body.get("entry_id")}
+    elif kind == "reminder":
+        card |= {"text": import_proposal_detail(body), "can_approve": not body["unavailable"],
+                 "unavailable": body["unavailable"]}
     else:
         card["text"] = f"{body.get('file', '')}: {body.get('text', '')}"
         if kind == "memory_fact":
