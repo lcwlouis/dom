@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import CountBadge from "$lib/components/kit/CountBadge.svelte";
   import { visibleTabs, type Destination, type Tab } from "$lib/nav";
   import { cn } from "$lib/utils";
 
@@ -60,6 +61,7 @@
           >
             <item.icon class="size-4" aria-hidden="true" />
             {item.label}
+            {#if item.badge}<CountBadge count={item.badge()} />{/if}
           </a>
         </li>
       {/each}

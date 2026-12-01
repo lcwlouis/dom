@@ -54,6 +54,8 @@
   $effect(() => {
     void route.path;
     shell.refresh();
+    // Memory's Review badge: the Notes and Review pages count it from the memory index they load; the others ask.
+    if (where.destination.id === "memory" && where.tab && where.tab.id !== "notes" && where.tab.id !== "review") void shell.refreshReview();
   });
   // Whether Memory → Carried history is in the navigation: asked once, then kept fresh by its own pages.
   onMount(() => void shell.refreshCarried());

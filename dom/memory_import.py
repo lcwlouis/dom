@@ -1563,7 +1563,7 @@ class MemoryImport:
         try:
             await send_notice(
                 app, owner, "Imported memories organized",
-                notice, path="/app/memory", max_lines=len(notice), line_limit=NOTICE_LINE_LIMIT,
+                notice, path="/app/memory/review", max_lines=len(notice), line_limit=NOTICE_LINE_LIMIT,
             )
         except Exception:
             log.exception("could not notify owner after downtime memory import")

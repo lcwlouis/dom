@@ -18,7 +18,7 @@
   import X from "@lucide/svelte/icons/x";
   import Hourglass from "@lucide/svelte/icons/hourglass";
   import NotebookPen from "@lucide/svelte/icons/notebook-pen";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { getJSON, send, ApiError, type ApproveAllResult, type CoreMemories, type CoreMemory, type MemoryFile, type MemoryHealth, type MemoryIndex, type MemoryWaiting } from "$lib/api";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import PinnedWorkspace, { pinScroll } from "$lib/components/kit/PinnedWorkspace.svelte";
@@ -33,11 +33,13 @@
   import EditGroup from "$lib/components/waiting/EditGroup.svelte";
   import ImportReview from "$lib/components/waiting/ImportReview.svelte";
   import ReviewItem from "$lib/components/waiting/ReviewItem.svelte";
-  import { approveAllMessage, approveInBatches, groupByNote, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
-  import { LINKED, reveal as revealItem } from "$lib/deep-link";
+  import { approveAllMessage, approveInBatches, groupByNote, memoryReviewCount, outcomes, problems, type Outcome } from "$lib/components/waiting/review";
+  import { LINKED, linkedId, reveal as revealItem } from "$lib/deep-link";
+  import GoneNote from "$lib/components/kit/GoneNote.svelte";
+  import SectionHeading from "$lib/components/kit/SectionHeading.svelte";
   import { shell } from "$lib/shell.svelte";
   import SoulChat, { type SoulFile, type SoulTurn } from "$lib/components/memory/SoulChat.svelte";
-  import { navigate } from "$lib/router.svelte";
+  import { navigate, route } from "$lib/router.svelte";
   import Markdown from "$lib/components/markdown/Markdown.svelte";
   import * as Tabs from "$lib/components/ui/tabs";
   import PageHeader from "$lib/components/PageHeader.svelte";
@@ -53,6 +55,8 @@
   import { toast } from "$lib/toast.svelte";
 
   let { destination, tab }: { destination: Destination; tab?: Tab } = $props();
+  // Memory's two pages share this component, so a draft, the open file and a soul conversation survive a switch between them.
+  const onReview = $derived(tab?.id === "review");
 
   const SOUL = "SOUL.md";
   const CORE = "core"; // the Core memories view, opened like a file
@@ -105,6 +109,34 @@
   }
 
   onMount(load);
+  // The Review tab's badge, on every Memory page (the others ask for it, in App.svelte).
+  $effect(() => {
+    if (index) shell.review = memoryReviewCount(index);
+  });
+  // A link that names a review card (?proposal=) opens the Review tab at it, from Notes too.
+  $effect(() => {
+    if (!onReview && tab && new URLSearchParams(route.search).has("proposal")) navigate(`/app/memory/review${route.search}`, { replace: true });
+  });
+  // On the Review tab, the card the link names is outlined and focused; one already decided says so.
+  let linkedEdit = $state<string | null>(null);
+  let gone = $state(false);
+  let followed = ""; // the link already followed, so a decision doesn't follow it again
+  $effect(() => {
+    const named = linkedId("proposal", new URLSearchParams(route.search));
+    if (!onReview || !index || named === null || followed === route.search) return;
+    followed = route.search;
+    untrack(() => followLink(named, index!));
+  });
+  function followLink(named: string, memory: MemoryIndex) {
+    const card = memory.imports.find((item) => item.id === named || item.facts.some((fact) => fact.id === named));
+    if (memory.edits.some((edit) => edit.id === named)) {
+      linkedEdit = named;
+      revealItem(`waiting-proposal-${named}`);
+    } else if (card) {
+      revealed = card.id;
+      revealItem(`memory-import-${card.id}`);
+    } else gone = true;
+  }
 
   function waiting(result: MemoryWaiting) {
     if (!index) return;
@@ -258,8 +290,8 @@
 
   // The soul conversation lives here, so closing the panel and coming back keeps it.
   let soulTurns = $state<SoulTurn[]>([]);
-  // An edit Dom proposed in the conversation is decided there: while it shows, Waiting for you doesn't repeat it.
-  const inConversation = $derived(new Set(talking ? soulTurns.flatMap((turn) => (turn.proposal ? [turn.proposal.id] : [])) : []));
+  // An edit Dom proposed in the conversation is decided there: while it shows, Review doesn't repeat it.
+  const inConversation = $derived(new Set(talking && !onReview ? soulTurns.flatMap((turn) => (turn.proposal ? [turn.proposal.id] : [])) : []));
   const edits = $derived(index?.edits.filter((edit) => !inConversation.has(edit.id)) ?? []);
 
   // Groups in the file list fold, each remembered on this device; a filter opens every group with a match.
@@ -357,12 +389,21 @@
     }
   }
 
+  /** Open a note on the Notes tab, from a link in Review (a draft with changes asks first). */
+  function showFile(path: string) {
+    guard(() => {
+      navigate("/app/memory");
+      openFile(path);
+    });
+  }
+
   const grouped = $derived(groupByNote(edits, (edit) => edit.kind === "memory_edit"));
 
-  /** After an import: close the sheet and bring the newest import's review into view. */
+  /** After an import: close the sheet and bring the newest import's review into view, on the Review tab. */
   let revealed = $state<string | null>(null); // the import "Review them" brought into view, outlined
   function reviewImport() {
     importOpen = false;
+    navigate("/app/memory/review");
     const newest = index?.imports.at(-1)?.id; // the list is oldest first
     if (newest) {
       revealed = newest;
@@ -393,7 +434,9 @@
   </div>
 {/snippet}
 
-{#if index === null}
+{#if index === null && onReview}
+  <PageTabs {destination} {tab} />
+{:else if index === null}
   <div class="mb-4 flex flex-wrap items-center gap-2">{@render actions()}</div>
 {/if}
 {#if index === null && failed}
@@ -408,122 +451,132 @@
   </div>
 {:else}
   {@const memory = index}
-  <MemoryHealthLine health={memory.doctor} busy={checking} onrun={runDoctor} onopen={(file) => guard(() => openFile(file))} class="mb-6 max-w-4xl" />
-  {#if memory.imports.length || edits.length || memory.organizing || results}
-    <section aria-labelledby="waiting-title" class="mb-6 grid max-w-4xl gap-4">
-      <h2 id="waiting-title" class="kicker">Waiting for you</h2>
-      {#if results}<ApproveResults outcomes={results} ondismiss={() => ((results = null), (pending = {}))} />{/if}
-      {#if memory.organizing}
-        {@const full = memory.organizing_full}
-        {@const held = full.reduce((sum, note) => sum + note.count, 0)}
-        <div class="flex flex-wrap items-start gap-x-2.5 gap-y-3 rounded-xl border bg-surface px-4 py-3 text-sm">
-          <Hourglass class="mt-0.5 size-4 shrink-0 text-status-waiting" aria-hidden="true" />
-          <div role="status" class="grid min-w-0 flex-1 basis-64 gap-1.5">
-            <p>
-              {count(memory.organizing)} approved {memory.organizing === 1 ? "fact waits" : "facts wait"} to be organized into your notes.
-              <span class="text-muted-foreground">Dom does it while he's offline or asleep.</span>
-            </p>
-            {#if held}
+  {#if onReview}
+    <PageTabs {destination} {tab} />
+    {@const waitingCount = memory.imports.length + edits.length + memory.organizing_disputed.length}
+    <div class="grid max-w-4xl gap-8">
+      <section aria-labelledby="review-waiting">
+        <SectionHeading id="review-waiting" title="Waiting for you" kicker={waitingCount ? `${String(waitingCount).padStart(2, "0")} to review` : undefined} />
+        {#if gone}<GoneNote text="That item is already decided, or it has gone." ondismiss={() => (gone = false)} />{/if}
+        <div class="grid gap-4">
+        {#if results}<ApproveResults outcomes={results} ondismiss={() => ((results = null), (pending = {}))} />{/if}
+        {#if memory.organizing}
+          {@const full = memory.organizing_full}
+          {@const held = full.reduce((sum, note) => sum + note.count, 0)}
+          <div class="flex flex-wrap items-start gap-x-2.5 gap-y-3 rounded-xl border bg-surface px-4 py-3 text-sm">
+            <Hourglass class="mt-0.5 size-4 shrink-0 text-status-waiting" aria-hidden="true" />
+            <div role="status" class="grid min-w-0 flex-1 basis-64 gap-1.5">
               <p>
-                {count(held)} {held === 1 ? "waits" : "wait"} for room:
-                {#each full as note, i (note.file)}<!--
-                  --><button type="button" class="font-mono text-[0.8125rem] break-all underline decoration-border underline-offset-4 hover:decoration-current" onclick={() => openFile(note.file)}>{note.file}</button><!--
-                  -->{i < full.length - 2 ? ", " : i === full.length - 2 ? " and " : ""}<!--
-                -->{/each}
-                {full.length === 1 ? "is" : "are"} full.
-                <span class="text-muted-foreground">Dom tries again once you make room there.</span>
+                {count(memory.organizing)} approved {memory.organizing === 1 ? "fact waits" : "facts wait"} to be organized into your notes.
+                <span class="text-muted-foreground">Dom does it while he's offline or asleep.</span>
               </p>
+              {#if held}
+                <p>
+                  {count(held)} {held === 1 ? "waits" : "wait"} for room:
+                  {#each full as note, i (note.file)}<!--
+                    --><button type="button" class="font-mono text-[0.8125rem] break-all underline decoration-border underline-offset-4 hover:decoration-current" onclick={() => showFile(note.file)}>{note.file}</button><!--
+                    -->{i < full.length - 2 ? ", " : i === full.length - 2 ? " and " : ""}<!--
+                  -->{/each}
+                  {full.length === 1 ? "is" : "are"} full.
+                  <span class="text-muted-foreground">Dom tries again once you make room there.</span>
+                </p>
+              {/if}
+              {#if memory.organizing_stuck}
+                <p>
+                  {count(memory.organizing_stuck)} couldn't be placed after 3 tries.
+                  <span class="text-muted-foreground">They stay queued until you try again.</span>
+                </p>
+              {/if}
+            </div>
+            {#if held || memory.organizing_stuck}
+              <Button variant="outline" size="sm" class="ml-auto" disabled={deciding} onclick={() => decide("/api/memory/organize-retry", {})}>Try again</Button>
             {/if}
-            {#if memory.organizing_stuck}
-              <p>
-                {count(memory.organizing_stuck)} couldn't be placed after 3 tries.
-                <span class="text-muted-foreground">They stay queued until you try again.</span>
-              </p>
+            {#if memory.organizing_disputed.length}
+              {@const disputed = memory.organizing_disputed}
+              <div class="grid basis-full gap-2 border-t pt-3 sm:pl-6.5">
+                <p id="disputed-title">
+                  Dom thinks {count(disputed.length)} {disputed.length === 1 ? "is" : "are"} already in your notes.
+                  <span class="text-muted-foreground">The line he named doesn't say so, so {disputed.length === 1 ? "it waits" : "they wait"} for you.</span>
+                </p>
+                <ul class="grid gap-2" aria-labelledby="disputed-title">
+                  {#each disputed as fact (fact.id)}
+                    <li class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-canvas/40 px-3 py-2.5">
+                      <div class="grid min-w-0 flex-1 basis-56 gap-0.5">
+                        <p class="break-words">{fact.text}</p>
+                        <p class="break-words text-xs text-muted-foreground">
+                          {#if fact.line && fact.file}
+                            Dom pointed at “{fact.line}” in
+                            <button type="button" class="text-left font-mono break-all underline decoration-border underline-offset-4 hover:decoration-current" onclick={() => showFile(fact.file)}>{fact.file}</button>
+                          {:else if fact.line}
+                            Dom pointed at “{fact.line}”, which isn't in your notes.
+                          {:else}
+                            Dom didn't name the line.
+                          {/if}
+                        </p>
+                      </div>
+                      <div class="ml-auto flex shrink-0 gap-2">
+                        <Button variant="outline" size="sm" disabled={deciding} aria-label={`It's there: ${fact.text}`} title="It's in your notes: take it off the queue" onclick={() => decide("/api/memory/organize-disputed", { id: fact.id, decision: "there" })}>It's there</Button>
+                        <Button variant="secondary" size="sm" disabled={deciding} aria-label={`Add it: ${fact.text}`} title="Dom writes it at his next downtime" onclick={() => decide("/api/memory/organize-disputed", { id: fact.id, decision: "add" })}>Add it</Button>
+                      </div>
+                    </li>
+                  {/each}
+                </ul>
+              </div>
             {/if}
           </div>
-          {#if held || memory.organizing_stuck}
-            <Button variant="outline" size="sm" class="ml-auto" disabled={deciding} onclick={() => decide("/api/memory/organize-retry", {})}>Try again</Button>
-          {/if}
-          {#if memory.organizing_disputed.length}
-            {@const disputed = memory.organizing_disputed}
-            <div class="grid basis-full gap-2 border-t pt-3 sm:pl-6.5">
-              <p id="disputed-title">
-                Dom thinks {count(disputed.length)} {disputed.length === 1 ? "is" : "are"} already in your notes.
-                <span class="text-muted-foreground">The line he named doesn't say so, so {disputed.length === 1 ? "it waits" : "they wait"} for you.</span>
-              </p>
-              <ul class="grid gap-2" aria-labelledby="disputed-title">
-                {#each disputed as fact (fact.id)}
-                  <li class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-canvas/40 px-3 py-2.5">
-                    <div class="grid min-w-0 flex-1 basis-56 gap-0.5">
-                      <p class="break-words">{fact.text}</p>
-                      <p class="break-words text-xs text-muted-foreground">
-                        {#if fact.line && fact.file}
-                          Dom pointed at “{fact.line}” in
-                          <button type="button" class="text-left font-mono break-all underline decoration-border underline-offset-4 hover:decoration-current" onclick={() => openFile(fact.file)}>{fact.file}</button>
-                        {:else if fact.line}
-                          Dom pointed at “{fact.line}”, which isn't in your notes.
-                        {:else}
-                          Dom didn't name the line.
-                        {/if}
-                      </p>
-                    </div>
-                    <div class="ml-auto flex shrink-0 gap-2">
-                      <Button variant="outline" size="sm" disabled={deciding} aria-label={`It's there: ${fact.text}`} title="It's in your notes: take it off the queue" onclick={() => decide("/api/memory/organize-disputed", { id: fact.id, decision: "there" })}>It's there</Button>
-                      <Button variant="secondary" size="sm" disabled={deciding} aria-label={`Add it: ${fact.text}`} title="Dom writes it at his next downtime" onclick={() => decide("/api/memory/organize-disputed", { id: fact.id, decision: "add" })}>Add it</Button>
-                    </div>
-                  </li>
-                {/each}
-              </ul>
-            </div>
-          {/if}
-        </div>
-      {/if}
-      {#if memory.imports.length || edits.length}
-        <ul class="grid gap-4" aria-labelledby="waiting-title">
-          {#each grouped as entry (entry.group ? `note:${entry.file}` : entry.item.id)}
-            <li>
-              {#if entry.group}
-                <EditGroup
-                  file={entry.file}
-                  items={entry.items}
+        {/if}
+        {#if memory.imports.length || edits.length}
+          <ul class="grid gap-4" aria-labelledby="review-waiting">
+            {#each grouped as entry (entry.group ? `note:${entry.file}` : entry.item.id)}
+              <li id={entry.group ? `memory-note-${entry.file}` : `waiting-proposal-${entry.item.id}`} tabindex="-1" class={!entry.group && linkedEdit === entry.item.id ? LINKED : "rounded-xl outline-none"}>
+                {#if entry.group}
+                  <EditGroup
+                    file={entry.file}
+                    items={entry.items}
+                    busy={deciding}
+                    problems={pending}
+                    linked={linkedEdit}
+                    ondecide={(id, approve) => decide("/api/memory/proposal", { id, decision: approve ? "approve" : "reject" })}
+                    onapproveall={approveAll}
+                  />
+                {:else}
+                  {@const edit = entry.item}
+                  <ReviewItem
+                    kind={edit.kind === "soul_edit" ? "Soul edit" : "Memory edit"}
+                    title={edit.title}
+                    icon={edit.kind === "soul_edit" ? Sparkles : NotebookPen}
+                    id={edit.id}
+                    problem={pending[edit.id]}
+                  >
+                    {#if edit.label !== "Memory edit" && edit.label !== "Soul edit"}<p class="text-meta text-muted-foreground">{edit.label}</p>{/if}
+                    <ScrollRegion label={`Changes in #${edit.id}`}><DiffLines lines={edit.diff} language="markdown" /></ScrollRegion>
+                    {#snippet actions()}
+                      <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: edit.id, decision: "approve" })}>Approve</Button>
+                      <Button variant="destructive" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: edit.id, decision: "reject" })}>Reject</Button>
+                    {/snippet}
+                  </ReviewItem>
+                {/if}
+              </li>
+            {/each}
+            {#each memory.imports as card (card.id)}
+              <li id={`memory-import-${card.id}`} tabindex="-1" class={revealed === card.id ? LINKED : "rounded-xl outline-none"}>
+                <ImportReview
+                  {card}
                   busy={deciding}
-                  problems={pending}
-                  ondecide={(id, approve) => decide("/api/memory/proposal", { id, decision: approve ? "approve" : "reject" })}
-                  onapproveall={approveAll}
+                  ondecide={(decision, selected) => decide("/api/memory/import-review", { id: card.id, decision, selected })}
                 />
-              {:else}
-                {@const edit = entry.item}
-                <ReviewItem
-                  kind={edit.kind === "soul_edit" ? "Soul edit" : "Memory edit"}
-                  title={edit.title}
-                  icon={edit.kind === "soul_edit" ? Sparkles : NotebookPen}
-                  id={edit.id}
-                  problem={pending[edit.id]}
-                >
-                  {#if edit.label !== "Memory edit" && edit.label !== "Soul edit"}<p class="text-meta text-muted-foreground">{edit.label}</p>{/if}
-                  <ScrollRegion label={`Changes in #${edit.id}`}><DiffLines lines={edit.diff} language="markdown" /></ScrollRegion>
-                  {#snippet actions()}
-                    <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: edit.id, decision: "approve" })}>Approve</Button>
-                    <Button variant="destructive" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: edit.id, decision: "reject" })}>Reject</Button>
-                  {/snippet}
-                </ReviewItem>
-              {/if}
-            </li>
-          {/each}
-          {#each memory.imports as card (card.id)}
-            <li id={`memory-import-${card.id}`} tabindex="-1" class={revealed === card.id ? LINKED : "rounded-xl outline-none"}>
-              <ImportReview
-                {card}
-                busy={deciding}
-                ondecide={(decision, selected) => decide("/api/memory/import-review", { id: card.id, decision, selected })}
-              />
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </section>
-  {/if}
-
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if !memory.imports.length && !edits.length && !memory.organizing && !results}
+          <StatusNote title="Nothing waits for you" detail="Memory edits, imports and facts Dom is unsure about land here for your yes or no." />
+        {/if}
+        </div>
+      </section>
+      <MemoryHealthLine health={memory.doctor} busy={checking} onrun={runDoctor} onopen={showFile} />
+    </div>
+  {:else}
   <!-- The header scrolls away, then the bar pins and the list and the open file fill the screen (PinnedWorkspace). -->
   <PinnedWorkspace bar={actions} active={!talking}>
   {#if talking}
@@ -794,6 +847,7 @@
   </div>
   {/if}
   </PinnedWorkspace>
+  {/if}
 
   <!-- Import: another assistant's answer, checked before it is filed; its facts wait above for review. -->
   <ImportSheet
