@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-01
+
 - **Dom checks before saying an action is done.** When the owner asks in his DM for something one of Dom's tools does (a reminder, the calendar, sending, booking, deleting, a goal) and Dom says it is done without that tool succeeding, he gets one chance to correct the reply. A false claim that remains has only its sentence cut. Ordinary chat ("got it", "done for the day", "remember that …") is never checked, nor is a photo, voice note or video he asks for ("send me a selfie"), which the reply itself sends.
 - **Dom checks his notes when you correct a date.** He says what the note records and asks whether the date changed. With the memory doctor on, a dated plan the owner only contradicts ("nope, that was last Saturday") becomes a question to settle both versions; a change he asks for ("move it to Friday") updates the note as before.
 - **Dom knows the weekdays for the next two weeks.** Each turn note lists the local dates and weekdays from today through 13 days ahead.
