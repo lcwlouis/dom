@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from dom import turn_log
 from dom.adapters import WithheldTools
-from dom.actions import MAX_BUBBLES, Actions, RequestedAction, reminder_question
+from dom.actions import MAX_BUBBLES, Actions, RequestedAction
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
 from dom.studio.policy import NUDGE_WITHDRAWN
@@ -297,7 +297,9 @@ async def run_turn(
     With `requested` (the tool actions the owner's message plainly asks for, dom.actions.requested_actions), a reply
     that claims one done ("added it", "done") while none of its offered tools succeeded this turn uses the same
     put-back, tools on offer. A claim still standing after it has only its sentences cut. If that would leave no
-    bubble, the answer goes out as written and the Turn log says so. A reminder clarification goes out without repair.
+    bubble, the answer goes out as written and the Turn log says so. A required reminder gets its own put-back
+    whenever it hasn't succeeded, including when the answer asks a question. The reminder path logs an unset
+    reminder and leaves the final wording to the model.
 
     With `style` (a turn that answers someone), the reply keeps to D24's bubble limit, and is put back once when it
     runs long against the room and the messages answered, or reuses a phrase Dom has used a lot lately (dom.style).
@@ -318,8 +320,10 @@ async def run_turn(
     check_media_promises = media_offered is not None or media_nudge or repair_state.media_nudge_withdrawn
     offered = {t.name: t for t in tools if ctx.scope in t.scopes}
     repair_state.tools_succeeded |= _succeeded(messages, offered)
+    required_reminder = required_tool is not None and required_tool[0] == "remind" and "remind" in offered
     # only what a tool here does; a photo, voice note or video the owner asked for is sent by the reply itself
-    requested = tuple(
+    # On a required reminder turn the tool put-back owns completion, including the final wording.
+    requested = () if required_reminder else tuple(
         action for action in requested
         if action.tools & offered.keys() and not (media_requested and action.kind == "send")
     )
@@ -332,7 +336,7 @@ async def run_turn(
     )
     messages = list(messages)
     trace: list[str] = []  # one entry per model call, logged once per turn
-    tools_called = False
+    tools_called = required_reminder and "remind" in repair_state.tools_succeeded
     called: set[str] = set()  # every tool the model called this turn
 
     failed_over = False  # an answer came from a fallback after the primary failed (a stalled home lab): no style round
@@ -352,6 +356,9 @@ async def run_turn(
         return reply
 
     def succeed(actions: Actions) -> Actions:
+        if required_reminder and "remind" not in repair_state.tools_succeeded:
+            turn_log.step("Reminder not set")
+            log.info("chat %s: reminder not set", ctx.chat_id)
         trace.append("final")
         turn_log.step("final")
         turn_log.event("actions", actions=actions.model_dump(mode="json", exclude_none=True))
@@ -390,11 +397,6 @@ async def run_turn(
         log.info("an unbacked completion claim in chat %s was the whole answer; sent as it is", ctx.chat_id)
         return actions
 
-    def clarifies_reminder(actions: Actions) -> bool:
-        return (required_tool is not None and required_tool[0] == "remind" and "remind" in offered
-                and "remind" not in repair_state.tools_succeeded
-                and any(reminder_question(bubble.text) for bubble in actions.bubbles))
-
     def completion_put_back(sentence: str, reply: dict | None, *, tools_available: bool) -> list[dict]:
         repair_state.put_back_used = True
         trace.append("completion claim")
@@ -411,9 +413,8 @@ async def run_turn(
     ) -> Actions:
         """Check recovery answers, apply the withdrawal and use any remaining put-back for media or style."""
         turn_history = messages if history is None else history
-        clarification = clarifies_reminder(actions)
         if sentence := completion_claim(actions):
-            if not repair_state.put_back_used and not clarification:
+            if not repair_state.put_back_used:
                 # Malformed-answer recovery already withdrew the tools. Keep them withdrawn for this put-back.
                 nudge = completion_put_back(sentence, reply, tools_available=False)
                 try:
@@ -431,12 +432,12 @@ async def run_turn(
         if nudge_withdrawn:
             actions = actions.without_studio_media()
         unkept = actions.unkept_media_promises() if check_media_promises and not actions.no_response else set()
-        if unkept and (nudge_withdrawn or repair_state.put_back_used or clarification):
+        if unkept and (nudge_withdrawn or repair_state.put_back_used):
             turn_log.step("media promise cut")
             actions, unkept = actions.without_unkept_media_promises(), set()
         if not unkept:
             actions = capped(actions)
-            notes = style_faults(actions) if restyle and not failed_over and not clarification else []
+            notes = style_faults(actions) if restyle and not failed_over else []
             if not notes:
                 return succeed(actions)
             return succeed(await restyled(actions, reply, notes))
@@ -500,15 +501,15 @@ async def run_turn(
         return result
 
     def put_back_required_tool(reply: dict | None) -> bool:
-        """When the message answered plainly asks for what only one tool does (`required_tool`: its name and what to
-        tell the model), a final answer that never called it is put back once, tools on offer."""
+        """Give a required tool one put-back. A reminder needs a successful call, including on a recomposed turn."""
         if (required_tool is None or repair_state.put_back_used or required_tool[0] not in offered
-                or required_tool[0] in called or required_tool[0] in repair_state.tools_succeeded):
+                or required_tool[0] in repair_state.tools_succeeded
+                or (not required_reminder and required_tool[0] in called)):
             return False
         repair_state.put_back_used = True
         trace.append("required tool")
         turn_log.step("Required tool put back")
-        log.info("chat %s: %s was asked for and not called; put back once", ctx.chat_id, required_tool[0])
+        log.info("chat %s: %s was asked for and did not complete, put back once", ctx.chat_id, required_tool[0])
         messages.append({"role": "assistant", "content": (reply or {}).get("content") or ""})
         messages.append({"role": "user", "content": required_tool[1]})
         return True
@@ -557,9 +558,7 @@ async def run_turn(
         return True
 
     def put_back(actions: Actions, reply: dict) -> bool:
-        return not clarifies_reminder(actions) and (
-            put_back_required_tool(reply) or put_back_action(actions, reply) or put_back_untaken_nudge(actions, reply)
-        )
+        return put_back_required_tool(reply) or put_back_action(actions, reply) or put_back_untaken_nudge(actions, reply)
 
     for _ in range(max_steps):
         reply = await complete(messages, schemas)

@@ -25,10 +25,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from dom import guard, news, notice, preferred_name, salvage, turn_log, workspace
 from dom.secrets import redact_secrets
 from dom import window as chat_window
-from dom.actions import (
-    SEEN, Actions, Bubble, RequestedAction, SendFile, asks_for_media, completion_sentences,
-    reminder_question, reminder_time_answer, requested_actions,
-)
+from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media, requested_actions
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.cross_chat import CrossChat
@@ -113,34 +110,6 @@ SPEND_CAP_LINE_KEY = "spend_cap_line:"
 MEDIA_LABELS = {"voice": "voice notes", "video_note": "round videos", "special": "round videos", "photo": "photos"}
 # The final-answer field each studio kind is sent through.
 MEDIA_FIELD_OF_KIND = {"photo": "image", "voice": "voice", "video_note": "video_note", "special": "video_note"}
-_DISMISSES_REMINDER = re.compile(r"^(?:nvm|never\s*mind|forget it|skip it|cancel|no thanks)\b|^no[.!]*$", re.IGNORECASE)
-
-
-def _reminder_followup(window: list[StoredMessage], newest: StoredMessage) -> RequestedAction | None:
-    """Infer one follow-up from the previous owner request and Dom's delivered clarification in this chat."""
-    text = (newest.text or "").strip()
-    if newest.id is None or not text or _DISMISSES_REMINDER.match(text):
-        return None
-    reply = []
-    for message in reversed(window):
-        if message.id is None or message.id >= newest.id or message.role == "event":
-            continue
-        if message.role != "assistant":
-            break
-        reply.append(message)
-    else:
-        return None
-    if not reply or message.role != "user" or not message.authored:
-        return None
-    reminder = next((action for action in requested_actions(message.text or "") if action.kind == "reminder"), None)
-    if reminder is None or any(next(completion_sentences(part.text or "", (reminder,)), None) for part in reply):
-        return None
-    timing_answer = reminder_time_answer(text)
-    if any(reminder_question(part.text or "", about_details=True) and (
-        timing_answer or (newest.reply_to_msg_id is not None and newest.reply_to_msg_id == part.msg_id)
-    ) for part in reply):
-        return reminder
-    return None
 
 
 @dataclass
@@ -2677,12 +2646,9 @@ class Dispatcher:
             participants.append(sender_id)
         sliders, preset = await for_chat(app.home, app.store, chat_id, self.now())
         answered = ""  # every unread human message this turn answers
-        unread = []
         if not final_bot_turn and newest is not None:
-            unread = await app.store.unread_human_turn(chat_id, newest.msg_id, newest.thread_id)
-            if not unread:
-                unread = [(newest.text or "", newest.authored)]
-            answered = "\n".join(text for text, _ in unread)
+            unread = await app.store.unread_human_texts(chat_id, newest.msg_id, newest.thread_id)
+            answered = "\n".join(unread) if unread else newest.text or ""
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready
         media_offered: set[str] = set()  # media kinds this turn's note offers
@@ -2815,19 +2781,10 @@ class Dispatcher:
         # For a reminder or name change in the latest message, even a reply with no completion claim gets one put-back.
         required_tool = None
         if in_owner_dm and keep_word:
-            requested = requested_actions(answered)
-            # A forwarded reminder is chat content, even when it arrived in a burst of the owner's own messages.
-            if any(not authored for _, authored in unread):
-                own_text = "\n".join(text for text, authored in unread if authored)
-                own_actions = requested_actions(own_text)
-                requested = tuple(action for action in requested if action.kind != "reminder" or action in own_actions)
-            latest = requested_actions(newest.text or "") if newest.authored else ()
-            reminder = next((action for action in latest if action.kind == "reminder"), None)
-            if newest.authored and "remind" in offered and not latest:
-                reminder = _reminder_followup(window, newest)
-            if reminder is not None and "remind" in offered:
-                if reminder not in requested:
-                    requested += (reminder,)
+            # Reminders use the required-tool path for the newest owner's own message only.
+            requested = tuple(action for action in requested_actions(answered) if action.kind != "reminder")
+            if (newest.authored and "remind" in offered
+                    and any(action.kind == "reminder" for action in requested_actions(newest.text or ""))):
                 required_tool = ("remind", REMIND_REQUEST)
             elif preferred_name.asks_for_a_name(newest.text or ""):
                 required_tool = ("set_preferred_name", preferred_name.NAME_REQUEST)

@@ -88,6 +88,27 @@ async def test_an_unkept_reminder_gets_one_repair_and_reports_the_result(make_ap
     assert [call[2] for call in app.bot.of("send")] == [final]
 
 
+async def test_a_confirmation_followup_never_reopens_a_saved_reminder(make_app):
+    from test_agent import Script, call, reply, said
+
+    app = make_app()
+    confirmed = "Locked in for 9pm. Is that the right time?"
+    script = Script(
+        reply(tool_calls=[call("remind", {"when": "2026-01-01T21:00+00:00", "text": "Stretch"})]),
+        reply(said(confirmed)), reply(said("👍")), reply(said("👍")),
+    )
+
+    await online(app, OWNER)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        app.client = chat(http, app)
+        await deliver(app, tg(OWNER, OWNER, msg_id=1, text="remind me to stretch at 9pm"))
+        await deliver(app, tg(OWNER, OWNER, msg_id=2, text="yes"))
+
+    assert len([call for call in script.requests if "tools" in call]) == 3
+    assert [call[2] for call in app.bot.of("send")] == [confirmed, "👍"]
+    assert len(await app.dispatch.reminders.active()) == 1
+
+
 async def test_parsing_rejects_past_and_caps_active_reminders_atomically(make_app):
     app = make_app()
     app.config = app.config.model_copy(update={"timezone": "Europe/London"})

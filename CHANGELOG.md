@@ -6,7 +6,7 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
-- **A reminder request gets a scheduling check.** If you ask for a reminder in your DM and Dom skips the tool, he gets one chance to schedule it or ask for details. A clarification goes straight to chat, and your next answer can carry the request forward. Dom confirms the local time the tool returns, and a model retry remembers a successful tool call.
+- **A reminder request gets a scheduling check.** If your latest DM asks for a reminder and the tool hasn't succeeded, Dom gets one more chance to schedule it or ask for details. Dom sends that answer as written and records “Reminder not set” in the turn log when the tool still hasn't succeeded. A model retry remembers a successful call.
 - **Casual updates and schedule changes read correctly.** Comments such as "email didn't arrive yet" stay ordinary chat. Dated notes can include lowercase May, and an explicit change such as "the sample meetup is now Friday" updates the plan directly.
 - **Run now preserves the spacing between memory questions.** A memory check finishing in the background keeps the time Dom last asked you a question, so the next one still waits at least three hours.
 - **An unsent video doesn't reserve spend.** When the deadline ends a video before submission, Dom releases its estimate. The deadline, desktop skill and Media limits tests now check the stored cost, skill and refreshed limits at the relevant step.

@@ -942,7 +942,7 @@ def test_chat_that_is_no_tool_request_requests_nothing(text):
     ("remind me monday", "reminder"), ("remind me friday to pay rent", "reminder"),
     ("remind me tmr to pay", "reminder"), ("remind me daily to stretch", "reminder"),
     ("remind me 9pm to stretch", "reminder"), ("remind me before the meeting", "reminder"),
-    ("remind me at half past 9", "reminder"), ("i need a reminder for 9pm", "reminder"),
+    ("remind me at half past 9", "reminder"), ("i need a reminder for 9pm", "reminder"), ("need a reminder for 9", "reminder"),
     ("give me a reminder at 9", "reminder"), ("remind me tomorrow to ask who called", "reminder"),
     ("add it to my calendar", "calendar"), ("ok cool, book a table for 2 at 7", "booking"),
     ("pls send it to the group", "send"), ("cancel the dentist", "delete"), ("create a goal to run 5k", "goal"),
@@ -983,32 +983,59 @@ def test_acknowledgements_questions_plans_and_reported_speech_claim_nothing(answ
     "Noted, but I can't do 9pm tonight, it's past. Tomorrow?", "noted, what time", "got it, 9 tonight or tomorrow",
     "will do, but when", "Noted, but the time has passed.", "noted, I didn't set it", "noted, it hasn't been set",
 ])
-async def test_reminder_repair_keeps_questions_and_honest_limits(env, answer):
+async def test_reminder_put_back_sends_the_second_answer_as_written(env, answer, caplog):
+    from dom import turn_log
     from dom.tools import REMIND_REQUEST
 
+    owner = "set a reminder for 9. add the meeting to my calendar"
+    second = f"Added the meeting to your calendar. Done! {answer}"
+    script = Script(reply(said("noted")), reply(said(second)))
+    trace = turn_log.TurnTrace()
+    with turn_log.track(trace), caplog.at_level("INFO", logger="dom.agent"):
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": owner}], [a_tool("remind"), a_tool("calendar")],
+            owner_ctx(env), required_tool=("remind", REMIND_REQUEST), **asked(owner),
+        )
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text == second
+    assert trace.steps.count("Required tool put back") == trace.steps.count("Reminder not set") == 1
+    assert "Completion claim put back" not in trace.steps
+    assert "reminder not set" in caplog.text
+
+
+async def test_a_failed_remind_call_still_gets_one_required_tool_put_back(env):
+    from dom.tools import REMIND_REQUEST
+
+    async def fails(args, ctx):
+        return "error: when must be in the future"
+
     owner = "set a reminder for 9"
-    script = Script(reply(said("noted")), reply(said(f"Done! {answer}")))
+    question = "Did you mean tomorrow?"
+    script = Script(reply(tool_calls=[call("remind", {})]), reply(said(question)), reply(said(question)))
+    tool = Tool("remind", "schedule a reminder", {"type": "object", "properties": {}}, fails, {"owner_dm"})
     actions = await run_turn(
-        make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env),
+        make_client(script), [{"role": "user", "content": owner}], [tool], owner_ctx(env),
         required_tool=("remind", REMIND_REQUEST), **asked(owner),
     )
-    assert len(script.requests) == 2
-    assert actions.bubbles[0].text == answer
+    assert len(script.requests) == 3
+    assert "call remind" in script.requests[-1]["messages"][-1]["content"]
+    assert actions.bubbles[0].text == question
 
 
-async def test_a_reminder_already_scheduled_before_retry_needs_no_put_back(env):
+@pytest.mark.parametrize("answer", ["Set for 9.", "I'll set it now."])
+async def test_a_reminder_already_scheduled_before_retry_needs_no_put_back(env, answer):
     from dom.tools import REMIND_REQUEST
 
     owner = "set a reminder for 9"
-    script = Script(reply(said("Set for 9.")), reply(said("Set for 9.")))
+    script = Script(reply(said(answer)), reply(said(answer)))
     state = TurnRepairState(tools_succeeded={"remind"})
     actions = await run_turn(
         make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env),
-        required_tool=("remind", REMIND_REQUEST), repair_state=state, **asked(owner),
+        required_tool=("remind", REMIND_REQUEST), repair_state=state, keep_word=True, **asked(owner),
     )
     assert len(script.requests) == 1
     assert not state.put_back_used
-    assert actions.bubbles[0].text == "Set for 9."
+    assert actions.bubbles[0].text == answer
 
 
 async def test_a_requested_reminder_claimed_done_without_remind_is_put_back(env):

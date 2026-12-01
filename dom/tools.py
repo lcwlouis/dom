@@ -177,8 +177,8 @@ SEARCH_TOOL = Tool(
 REMIND_REQUEST = (
     "The owner asked you to schedule a reminder. If the time and reminder text are clear, call remind now. "
     "If a time with no date has already passed today, use its next occurrence or ask which date the owner means. "
-    "If you need information, ask for it plainly. Confirm a reminder only after the tool succeeds and use its "
-    "returned date, time and text. Answer with ONLY the required JSON."
+    "If a detail is missing, ask the owner for it plainly. Say the reminder is set only after remind succeeds, "
+    "using its returned date, time and text. Answer with ONLY the required JSON."
 )
 
 
