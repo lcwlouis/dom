@@ -382,6 +382,19 @@ def test_fronted_topics_keep_the_fact_only_with_a_cue_to_their_role(fact, line, 
     ("Likes tea but hates coffee", "Tea yes, coffee no; likes tea, hates coffee", True),
     ("Prefers black coffee, brewed strong, every morning, no sugar", "Black coffee every morning, strong, no sugar", True),
     ("Dentist on 2026-12-05 at 10:00, Dr Tan; bring the x-rays", "Dentist 2026-12-05T10:00 with Dr Tan; bring x-rays", True),
+    # Review fixes (S1 & S3): sentence-ending "." after date/time and clause-like parentheticals.
+    ("Dentist on 5 May. Vet on 12 May", "Dentist on 12 May. Vet on 5 May", None),
+    ("Gym at 7am. Work at 9am", "Gym at 9am. Work at 7am", None),
+    ("Mia's birthday is 5 May. Leo's birthday is 12 June", "Mia's birthday is 12 June. Leo's birthday is 5 May", None),
+    ("Dentist on 5 May; vet on 12 May", "Dentist on 12 May. Vet on 5 May", None),
+    ("Dentist on 5 May; vet on 12 May", "Dentist, 5 May. Vet, 12 May", True),
+    ("Gym at 7am; work at 9am", "Mornings: gym, 7am. Work, 9am", True),
+    ("Gym at 7 a.m. Work at 9 a.m.", "Gym at 9 a.m. Work at 7 a.m.", None),
+    ("Gym at 7 a.m. on Monday; work at 9 a.m. on Tuesday", "Gym at 9 a.m. on Monday; work at 7 a.m. on Tuesday", None),
+    ("Lives in Berlin (works in Munich)", "Lives in Munich (works in Berlin)", None),
+    ("Lives in Berlin. (Works in Munich)", "Lives in Munich. (Works in Berlin)", None),
+    ("Kids: Mia (7), Leo (4)", "Kids: Mia (4), Leo (7)", None),
+    ("Kids: Mia 7, Leo 4", "Kids: Mia (7), Leo (4)", True),
 ])
 def test_cross_clause_binding_sends_swaps_to_jev_and_keeps_rewordings_carried(fact, line, expected):
     from dom.fact_judge import first_pass
@@ -389,3 +402,32 @@ def test_cross_clause_binding_sends_swaps_to_jev_and_keeps_rewordings_carried(fa
     assert first_pass(tokens(fact), tokens("- " + line)) is expected
     if expected is None:
         assert not carries(fact, "- " + line)
+
+
+def test_sentence_ending_period_after_date_or_time_splits_units_only():
+    t = tokens("Dentist on 5 May. Vet on 12 May")
+    assert t.units == (
+        frozenset({"dentist", "@m5", "@d05-05"}),
+        frozenset({"vet", "@m5", "@d05-12"}),
+    )
+    assert t.names == frozenset({"vet"})  # non-unit Tokens fields stay identical to main
+    assert tokens("Dentist on 5 Dec. 2026 at 10am").units == tokens("Dentist on 5 Dec 2026 at 10am").units
+    assert len(tokens("Dentist on 5 Dec. 2026 at 10am").units) == 1
+    assert tokens("Gym at 7 a.m. on Monday").units == (
+        frozenset({"gym", "@t07:00", "monday"}),
+    )
+
+
+@pytest.mark.parametrize(("fact", "line"), [
+    ("Dentist on 5 May at 10am", "Dentist 5 May, 10am. Vet 12 May, 3pm"),
+    ("Dentist on 5 May at 10am", "Dentist, 5 May, 10am. Vet, 12 May, 3pm"),
+    ("Flight on 3 Jan 2027 at 8am", "Flight 3 Jan 2027, 8am; return 10 Jan 2027, 6pm"),
+    ("Gym on 5 May at 7am", "Gym 5 May, 7am; swim 12 May, 6pm"),
+    ("Meeting on 2026-12-05 at 10:00", "Meeting 5 Dec 2026, 10:00; review 12 Dec 2026, 14:00"),
+    ("Dinner on 5 May at 7pm", "Dinner 5 May, 7pm; brunch 19 May, 11am"),
+])
+def test_calendar_style_comma_split_with_another_date_goes_to_jev_safely(fact, line):
+    from dom.fact_judge import first_pass
+
+    assert first_pass(tokens(fact), tokens("- " + line)) is None
+    assert not carries(fact, "- " + line)

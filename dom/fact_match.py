@@ -69,6 +69,10 @@ _MONTHS = {
 # Month names that are a month on their own, wherever they stand. "may" (the modal) and the short forms ("mar",
 # "dec") are a month only next to a day or a year, where the date patterns below read them.
 _MONTH_WORDS = {name: number for name, number in _MONTHS.items() if len(name) > 4 or name == "june" or name == "july"}
+_ABBREV_MONTHS = frozenset(_MONTHS) - {
+    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+    "december",
+}
 _MONTH = "(?:" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + ")"
 _SCAN = re.compile(
     rf"(?P<iso>\b(?P<iy>\d{{4}})-(?P<im>\d{{1,2}})-(?P<id>\d{{1,2}})(?:[T ](?P<ih>\d{{1,2}}):(?P<imin>\d{{2}}))?)"
@@ -292,8 +296,12 @@ def _date(month: int, day: str | None, year: str | None) -> list[str]:
 
 
 def _scan(text: str) -> list[tuple[str, object]]:
-    """The text as ("fixed", [tokens]), ("word", (as written, possessive)) and ("end", text) items, in order."""
+    """The text as ("fixed", [tokens]), ("word", (as written, possessive)), ("cut", None) and ("end", text) items."""
     items: list[tuple[str, object]] = []
+
+    def sentence_dot(match: re.Match[str], abbrev: bool) -> bool:
+        return match.group().endswith(".") and not (abbrev and text[match.end():].lstrip()[:1].islower())
+
     for match in _SCAN.finditer(text):
         group = match.lastgroup
         if match["iso"]:
@@ -304,12 +312,16 @@ def _scan(text: str) -> list[tuple[str, object]]:
             items.append(("fixed", fixed))
         elif match["dm"]:
             items.append(("fixed", _date(_MONTHS[match["dmm"].lower()], match["dmd"], match["dmy"])))
+            if sentence_dot(match, match["dmm"].lower() in _ABBREV_MONTHS):
+                items.append(("cut", None))
         elif match["md"]:
             items.append(("fixed", _date(_MONTHS[match["mdm"].lower()], match["mdd"], match["mdy"])))
         elif match["my"]:
             items.append(("fixed", _date(_MONTHS[match["mym"].lower()], None, match["myy"])))
         elif match["clock"]:
             items.append(("fixed", _clock(match["ch"] or match["ch24"], match["cm"] or match["cm24"], match["ap"])))
+            if sentence_dot(match, "." in match.group()[:-1]):
+                items.append(("cut", None))
         elif group == "word":
             raw = match["word"]
             possessive = raw[-2:].lower() in ("'s", "’s")
@@ -327,7 +339,7 @@ def _scan(text: str) -> list[tuple[str, object]]:
 
 def _clauses(items: list[tuple[str, object]]) -> list[tuple[bool, list[tuple[str, object]], tuple[int, ...], bool]]:
     """The items split into clauses, each with whether it starts a sentence (where a capitalised word is no name),
-    the item positions of commas that did not split it, and whether "(" opened it."""
+    the item positions of non-splitting unit cuts, and whether "(" opened it after no sentence stop."""
     clauses: list[tuple[bool, list[tuple[str, object]], list[int], bool]] = [(True, [], [], False)]
 
     def starts_verb(at: int) -> bool:  # the next words open a clause of their own ("…, moved there in 2020")
@@ -337,7 +349,13 @@ def _clauses(items: list[tuple[str, object]]) -> list[tuple[bool, list[tuple[str
 
     for at, (kind, value) in enumerate(items):
         if kind == "end":
-            clauses.append((True, [], [], "(" in str(value)))
+            end = str(value)
+            prev = items[at - 1] if at > 0 else ("", "")
+            after_stop = any(c in ".!;?" for c in end) or prev[0] == "cut" or (
+                prev[0] == "end" and any(c in ".!;?" for c in str(prev[1])))
+            clauses.append((True, [], [], "(" in end and not after_stop))
+        elif kind == "cut":
+            clauses[-1][2].append(len(clauses[-1][1]))
         elif kind == "word" and value[0].casefold() in _BREAKS:
             clauses.append((False, [], [], False))
         elif kind == "comma":
@@ -494,7 +512,9 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                 order.append(">" + low)
         if len(order) > 1:
             ordered.append(ClauseOrder(tuple(order), tuple(lows), label))
-        if aside and units:
+        has_fixed = any(token[:1] in "@#" for token in clause_units[0])
+        has_content = any(token[:1] not in ":@#" for token in clause_units[0])
+        if aside and units and not clause_predicates and not (has_fixed and has_content):
             units[-1] |= clause_units[0]
             clause_units = clause_units[1:]
         units.extend(part for part in clause_units if part)
