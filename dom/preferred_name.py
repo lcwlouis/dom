@@ -58,6 +58,17 @@ def clean_preferred_name(value: object) -> str:
     return " ".join(name.split())
 
 
+async def _person_named(ctx: TurnCtx, who: str) -> int:
+    """The one known person `who` names, or an error that tells Dom to ask the owner instead of guessing."""
+    found = await ctx.app.store.people_called(who)
+    if not found:
+        raise OpError(f"You don't know anyone called {who!r}. Tell the owner, and ask who he means; nothing changed.")
+    if len(found) > 1:
+        options = "; ".join(f"{_shown(label)} (user_id {uid})" for uid, label in found)
+        raise OpError(f"{who!r} could be: {options}. Ask the owner which one, then call again with that user_id.")
+    return found[0][0]
+
+
 def _shown(label: str) -> str:
     """An existing People label as the card shows it: it may be a Telegram display name saved before names were
     checked, so control and direction-formatting characters, which could hide whose name changes, are dropped."""
@@ -166,8 +177,12 @@ WAITING = "That card is already waiting in the owner's DM: {question} Nothing ch
 async def _set_preferred_name(args: dict, ctx: TurnCtx) -> str:
     if ctx.app is None or not ctx.is_owner_dm():
         return "error: only in the owner's DM."
-    user_id = args.get("user_id", ctx.owner_id)
+    user_id = args.get("user_id")
     try:
+        if user_id is None and isinstance(args.get("person"), str) and args["person"].strip():
+            user_id = await _person_named(ctx, args["person"])
+        if user_id is None:
+            user_id = ctx.owner_id
         if not isinstance(user_id, int) or isinstance(user_id, bool):
             raise OpError("user_id must be a Telegram user ID.")
         name = clean_preferred_name(args.get("name"))
@@ -190,13 +205,16 @@ SET_PREFERRED_NAME_TOOL = Tool(
     name="set_preferred_name",
     description=(
         "Owner's DM only. Asks the owner, with a confirm card in his DM, to set the name the People list and the chips "
-        "on notes show for someone (him, or a person's `user_id`). Nothing changes until he taps the card."
+        "on notes show for someone: him, or a person as he named them (`person`: a name or a Telegram handle Dom knows them "
+        "by) or by `user_id`. Nothing changes until he taps the card: until then, never say it is done."
     ),
     schema={
         "type": "object",
         "properties": {
             "name": {"type": "string", "maxLength": MAX_NAME, "description": "The name, as the owner typed it."},
-            "user_id": {"type": "integer", "description": "The person's Telegram user ID; leave out for the owner."},
+            "person": {"type": "string", "maxLength": 80,
+                       "description": "Who, as the owner named them (a name or a handle); leave out for the owner."},
+            "user_id": {"type": "integer", "description": "The person's Telegram user ID, when known; overrides `person`."},
         },
         "required": ["name"],
     },

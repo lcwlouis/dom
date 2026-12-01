@@ -3378,6 +3378,30 @@ class Store:
 
         return await self._run(select)
 
+    async def people_called(self, who: str) -> list[tuple[int, str]]:
+        """The known people `who` names, as (Telegram user ID, label): a name they go by, their display name, one word
+        of either ("Robin" for "Robin Lee"), or a handle they have used, with or without the @, case ignored."""
+        want = " ".join(who.casefold().lstrip("@").split())
+
+        def select() -> list[tuple[int, str]]:
+            found = []
+            for user_id, preferred, display, handle, handles in self._conn.execute(
+                "SELECT telegram_user_id, preferred_name, display_name, current_handle, known_handles_json "
+                "FROM people_identities WHERE telegram_user_id IS NOT NULL",
+            ).fetchall():
+                try:
+                    known = json.loads(handles or "[]")
+                except ValueError:
+                    known = []
+                names = {" ".join(str(n).casefold().split()) for n in (preferred, display) if n}
+                words = {word for name in names for word in name.split()}
+                tags = {str(h).casefold().lstrip("@") for h in (handle, *known) if h}
+                if want and (want in names or want in words or want in tags):
+                    found.append((int(user_id), (preferred or display or (f"@{handle}" if handle else "")).strip()))
+            return found
+
+        return await self._run(select)
+
     async def set_preferred_name(self, user_id: int, name: str) -> str | None:
         """Save the name this person goes by (what the People list and entity chips show) and return it as saved, or
         None when no one has that Telegram user ID. The profile path and display name stay as they are."""
