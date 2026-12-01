@@ -318,7 +318,11 @@ async def run_turn(
     check_media_promises = media_offered is not None or media_nudge or repair_state.media_nudge_withdrawn
     offered = {t.name: t for t in tools if ctx.scope in t.scopes}
     repair_state.tools_succeeded |= _succeeded(messages, offered)
-    requested = tuple(action for action in requested if action.tools & offered.keys())  # only what a tool here does
+    # only what a tool here does; a photo, voice note or video the owner asked for is sent by the reply itself
+    requested = tuple(
+        action for action in requested
+        if action.tools & offered.keys() and not (media_requested and action.kind == "send")
+    )
     schemas = [t.openai_schema() for t in offered.values()]
     fingerprint = prompt_fingerprint(messages, schemas)
     log.info("prompt chat=%s %s", ctx.chat_id, fingerprint)

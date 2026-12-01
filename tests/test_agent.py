@@ -1007,6 +1007,21 @@ async def test_a_failed_or_unoffered_tool_does_not_back_the_claim(env):
         assert actions.bubbles[0].text == "yeah all good"
 
 
+async def test_an_asked_for_selfie_is_not_a_send_the_tools_must_back(env):
+    """"send me a selfie" is answered with the reply's own media, not message_chat or files: "sent!" is not put back."""
+    from dom.actions import asks_for_media
+
+    for owner in ("send me a selfie", "send a pic pls", "can you send me a voice note"):
+        assert asks_for_media(owner)
+        script = Script(reply(json.dumps({"bubbles": [{"text": "sent!"}], "image": "at my desk"})), reply(SHORT))
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": owner}], [a_tool("message_chat"), a_tool("files")],
+            owner_ctx(env), media_requested=True, **asked(owner),
+        )
+        assert len(script.requests) == 1, owner
+        assert actions.bubbles[0].text == "sent!"
+
+
 async def test_the_check_needs_a_request_and_an_offered_tool_for_it(env):
     # No request in the owner's message (or not the owner's DM: dispatch passes none), or no tool here that does it.
     for tools, request in (([a_tool("remind")], {}), ([a_tool("calendar")], asked("set a reminder for 9"))):
