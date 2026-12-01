@@ -100,6 +100,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (47, "0046_memory_doctor.sql"),
     (48, "0047_public_ids.sql"),
     (49, "0048_import_reminder_proposals.sql"),
+    (50, "0049_command_messages.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -123,7 +124,7 @@ _ADD_COLUMN_RE = re.compile(
 _MESSAGE_COLUMNS = (
     "id, chat_id, msg_id, reply_to_msg_id, thread_id, sender_user_id, sender_handle, sender_name, "
     "is_bot, role, visibility_scope, text, media_json, is_edited, original_seen_before_edit, "
-    "previous_seen_text, is_deleted, created_at, updated_at, origin, authored, pac_seen"
+    "previous_seen_text, is_deleted, created_at, updated_at, origin, authored, pac_seen, is_command"
 )
 REMOVED_REPLY = "[an earlier message from Dom, removed]"  # a reply composed under a withdrawn status (PAC §6.5)
 _MESSAGE_COLUMNS_M = ", ".join(f"m.{col.strip()}" for col in _MESSAGE_COLUMNS.split(","))
@@ -577,6 +578,7 @@ def _row_to_message(row: sqlite3.Row) -> StoredMessage:
         origin=row["origin"] if "origin" in keys else None,
         authored=bool(row["authored"]) if "authored" in keys else False,
         pac_seen=pac_seen,
+        is_command=bool(row["is_command"]) if "is_command" in keys else False,
     )
 
 
@@ -1534,8 +1536,8 @@ class Store:
                 chat_id, msg_id, reply_to_msg_id, thread_id, sender_user_id, sender_handle, sender_name,
                 is_bot, role, visibility_scope, text, media_json, is_edited,
                 original_seen_before_edit, previous_seen_text, is_deleted, created_at, updated_at, origin,
-                authored, pac_seen
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+                authored, pac_seen, is_command
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
             """,
             (
                 msg.chat_id, msg.msg_id, msg.reply_to_msg_id, msg.thread_id, msg.sender_user_id,
@@ -1543,6 +1545,7 @@ class Store:
                 msg.visibility_scope, msg.text, msg.media_json, int(msg.is_edited),
                 int(msg.original_seen_before_edit), msg.previous_seen_text,
                 msg.created_at, msg.updated_at, msg.origin, int(msg.authored), self._pac_seen_at_insert(conn, msg),
+                int(msg.is_command),
             ),
         )
         row_id = int(cur.lastrowid)
@@ -2206,7 +2209,7 @@ class Store:
         t_sql, t_args = self._thread_filter(thread_id, filter_thread)
         row = self._conn.execute(
             f"SELECT {_MESSAGE_COLUMNS_M}, COUNT(*) OVER () AS unread_count FROM messages m "
-            f"WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.role = 'user' AND {_UNREAD_SQL}{hide}{t_sql} "
+            f"WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user' AND {_UNREAD_SQL}{hide}{t_sql} "
             "ORDER BY m.msg_id DESC LIMIT 1",
             (chat_id, *t_args),
         ).fetchone()
@@ -2228,7 +2231,7 @@ class Store:
         t_sql, t_args = self._thread_filter(thread_id, True)
         rows = self._conn.execute(
             f"SELECT m.text, m.sender_user_id, m.created_at, m.authored FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
-            f"AND m.role = 'user' AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} "
+            f"AND m.is_command = 0 AND m.role = 'user' AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} "
             f"ORDER BY m.msg_id DESC LIMIT ?",
             (chat_id, through_msg_id, *t_args, ANSWERED_MOST),
         ).fetchall()
@@ -2259,7 +2262,7 @@ class Store:
         rows = self._conn.execute(
             "WITH topics AS ("
             "SELECT m.thread_id, MIN(m.msg_id) AS first_id, MAX(m.msg_id) AS last_id, COUNT(*) AS unread_count "
-            f"FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.role = 'user' AND {_UNREAD_SQL}{hide} "
+            f"FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user' AND {_UNREAD_SQL}{hide} "
             "GROUP BY m.thread_id) "
             f"SELECT {_MESSAGE_COLUMNS_M}, t.unread_count FROM topics t "
             "JOIN messages m ON m.chat_id = ? AND m.msg_id = t.last_id ORDER BY t.first_id ASC",
@@ -2275,7 +2278,7 @@ class Store:
     def _has_unread_human(self, chat_id: str, thread_id: int | None = None, filter_thread: bool = False) -> bool:
         t_sql, t_args = self._thread_filter(thread_id, filter_thread)
         return self._conn.execute(
-            f"SELECT 1 FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.role = 'user' "
+            f"SELECT 1 FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user' "
             f"AND m.is_bot = 0 AND {_UNREAD_SQL}{t_sql} LIMIT 1",
             (chat_id, *t_args),
         ).fetchone() is not None
@@ -2297,7 +2300,7 @@ class Store:
         t_sql, t_args = self._thread_filter(thread_id, filter_thread)
         rows = self._conn.execute(
             "SELECT m.msg_id, m.media_json, m.is_bot FROM messages m "
-            f"WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.role = 'user' AND {_UNREAD_SQL}{hide}{t_sql} "
+            f"WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user' AND {_UNREAD_SQL}{hide}{t_sql} "
             "ORDER BY m.msg_id DESC LIMIT ?",
             (chat_id, *t_args, limit),
         ).fetchall()
@@ -2319,7 +2322,7 @@ class Store:
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         row = self._conn.execute(
             "SELECT msg_id, created_at FROM messages WHERE chat_id = ? AND msg_id IS NOT NULL "
-            f"AND is_deleted = 0 AND role IN ('user', 'assistant'){hide} ORDER BY msg_id DESC LIMIT 1",
+            f"AND is_deleted = 0 AND is_command = 0 AND role IN ('user', 'assistant'){hide} ORDER BY msg_id DESC LIMIT 1",
             (chat_id,),
         ).fetchone()
         return (row["msg_id"], row["created_at"]) if row is not None else None
@@ -2334,7 +2337,7 @@ class Store:
                 "FROM messages m "
                 "JOIN chats c ON c.chat_id = m.chat_id AND c.authorization_status = 'approved' "
                 "WHERE m.id IN (SELECT MAX(id) FROM messages WHERE role = 'assistant' AND is_deleted = 0 "
-                "AND msg_id IS NOT NULL GROUP BY chat_id) ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
+                "AND is_command = 0 AND msg_id IS NOT NULL GROUP BY chat_id) ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
                 (max(1, min(limit, 20)),),
             )
         ])
@@ -2360,7 +2363,7 @@ class Store:
         activity status (PAC §6.5: it stays in the chat that heard it) is never read here."""
         hide = "" if private else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         return await self._run(lambda: tuple(row[0] for row in self._conn.execute(
-            "SELECT text FROM messages WHERE role = 'assistant' AND is_deleted = 0 AND pac_seen = 0 AND text != '' "
+            "SELECT text FROM messages WHERE role = 'assistant' AND is_deleted = 0 AND is_command = 0 AND pac_seen = 0 AND text != '' "
             f"AND NOT (media_json IS NOT NULL AND text LIKE '[%'){hide} ORDER BY id DESC LIMIT ?", (limit,),
         )))
 
@@ -2444,7 +2447,7 @@ class Store:
     ) -> tuple[str, tuple]:
         # Rows labelled private (e.g. from a legacy import) never enter another chat's window.
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
-        where = f"chat_id = ? AND is_deleted = 0{hide} AND (? IS NULL OR role != 'user' OR id <= ?)"
+        where = f"chat_id = ? AND is_deleted = 0 AND is_command = 0{hide} AND (? IS NULL OR role != 'user' OR id <= ?)"
         args: tuple[Any, ...] = (chat_id, through_id, through_id)
         if filter_thread:
             if thread_id is None:
@@ -2511,7 +2514,7 @@ class Store:
         chats, read, spoke = self._conn.execute(
             "SELECT COUNT(DISTINCT m.chat_id), COUNT(*), COALESCE(MAX(m.sender_user_id = ?), 0) "
             "FROM messages m JOIN chats c ON c.chat_id = m.chat_id "
-            "WHERE m.is_deleted = 0 AND julianday(m.created_at) > julianday(?) AND julianday(m.created_at) <= julianday(?) "
+            "WHERE m.is_deleted = 0 AND m.is_command = 0 AND julianday(m.created_at) > julianday(?) AND julianday(m.created_at) <= julianday(?) "
             "AND CAST(m.chat_id AS INTEGER) < 0 AND c.authorization_status = 'approved' AND m.role = 'user' "
             f"AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL} AND NOT ({_UNREAD_SQL})",
             (self.owner_id, start, end),
@@ -2521,7 +2524,7 @@ class Store:
     def _reflection_messages(self, start: str, end: str, private: bool) -> str:
         owner = str(self.owner_id)
         bounds = (  # a reply composed under a status never reaches reflection, in either scope (PAC §6.5)
-            "m.is_deleted = 0 AND m.pac_seen = 0 "
+            "m.is_deleted = 0 AND m.is_command = 0 AND m.pac_seen = 0 "
             "AND julianday(m.created_at) > julianday(?) AND julianday(m.created_at) <= julianday(?)"
         )
         if private:
@@ -2573,7 +2576,7 @@ class Store:
             "SELECT m.created_at, COALESCE(m.sender_user_id, m.chat_id) FROM messages m "
             "JOIN chats c ON c.chat_id = m.chat_id "
             "WHERE c.authorization_status = 'approved' AND m.role = 'user' "
-            "AND m.is_bot = 0 AND m.is_deleted = 0 "
+            "AND m.is_bot = 0 AND m.is_deleted = 0 AND m.is_command = 0 "
             "AND julianday(m.created_at) >= julianday(?) AND julianday(m.created_at) <= julianday(?)",
             (start, end),
         )
@@ -4422,7 +4425,7 @@ class Store:
         """Rows the memory pass may read: messages past its cursor, never a private row in another chat."""
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         return (
-            "chat_id = ? AND is_deleted = 0 AND role != 'event' AND "
+            "chat_id = ? AND is_deleted = 0 AND is_command = 0 AND role != 'event' AND "
             f"msg_id > (SELECT memory_cursor_msg_id FROM chats WHERE chat_id = ?){hide}"
         )
 
@@ -4492,7 +4495,7 @@ class Store:
             "SELECT m.id, m.chat_id, m.msg_id, m.sender_handle, m.sender_name, m.role, "
             "m.visibility_scope, m.text, m.created_at, m.media_json, m.pac_seen "
             "FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid "
-            "WHERE messages_fts MATCH ? AND m.is_deleted = 0"
+            "WHERE messages_fts MATCH ? AND m.is_deleted = 0 AND m.is_command = 0"
         )
         params: list[Any] = [match]
         # PAC §6.5: the filter keys on who asks. A reply composed under a status stays in its own chat's search
@@ -4882,7 +4885,7 @@ class Store:
             owner = str(self.owner_id)
             start_s, end_s = start.isoformat(), end.isoformat()
             bounds = (  # like reflection, never a reply composed under a status (PAC §6.5)
-                "m.is_deleted = 0 AND m.pac_seen = 0 AND julianday(m.created_at) > julianday(?) "
+                "m.is_deleted = 0 AND m.is_command = 0 AND m.pac_seen = 0 AND julianday(m.created_at) > julianday(?) "
                 "AND julianday(m.created_at) <= julianday(?)"
             )
             owner_rows = [

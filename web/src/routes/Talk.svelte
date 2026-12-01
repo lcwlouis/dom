@@ -263,11 +263,12 @@
           : attachment
             ? { text, file: attachment.data, name: attachment.name }
             : { text };
-      await send("/api/talk/send", body);
+      const res = await send<{ msg_id: number; command?: boolean }>("/api/talk/send", body);
       draft = "";
       clearAttachment();
-      typing = true;
+      if (!res.command) typing = true;
       await poll();
+      if (res.command) loadHome();
       await toBottom(true);
     } catch {
       // send() showed the server's reason; the draft stays so nothing is lost

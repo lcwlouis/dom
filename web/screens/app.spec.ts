@@ -3568,6 +3568,49 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("talk: owner commands send cleanly without a toast and show their reply in the log", async ({ page }) => {
+    const problems = await watch(page);
+    const bodies: Record<string, unknown>[] = [];
+    let polled = false;
+    await page.route("**/api/talk/send", async (route) => {
+      bodies.push(route.request().postDataJSON());
+      polled = true;
+      await route.fulfill({ json: { msg_id: 99, command: true } });
+    });
+    await page.route("**/api/talk?after=*", async (route) => {
+      if (!polled) {
+        await route.continue();
+        return;
+      }
+      const res = await route.fetch();
+      const data = await res.json();
+      const base = (data.messages?.at(-1)?.id ?? 100) + 1;
+      await route.fulfill({
+        json: {
+          ...data,
+          typing: false,
+          messages: [
+            ...(data.messages ?? []),
+            { id: base, msg_id: 99, kind: "message", mine: false, who: "You", text: "/wake", at: "2026-12-01T12:00:00Z", origin: "dashboard", edited: false, media: null },
+            { id: base + 1, msg_id: null, kind: "message", mine: true, who: "Dom", text: "Dom is up.", at: "2026-12-01T12:00:01Z", origin: null, edited: false, media: null },
+          ],
+        },
+      });
+    });
+    await page.goto("/app/talk");
+    const draft = page.getByRole("textbox", { name: "Message to Dom" });
+    await draft.fill("/wake");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => bodies.length).toBe(1);
+    expect(bodies[0]).toEqual({ text: "/wake" });
+    await expect(draft).toHaveValue("");
+    await expect(page.getByText("Commands work in Telegram.")).toHaveCount(0);
+    const log = page.getByRole("log", { name: "Conversation with Dom" });
+    await expect(log.getByText("/wake")).toBeVisible();
+    await expect(log.getByText("Dom is up.")).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
   test("w8b: one conversation about soul and world opens from SOUL.md, WORLD.md and the World page", async ({ page }) => {
     const problems = await watch(page);
     await page.goto("/app/memory/world");

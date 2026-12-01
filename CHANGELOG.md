@@ -6,6 +6,7 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Owner commands work on Talk too.** Typing `/wake`, `/sleep`, `/status`, `/assistant`, plugin slash commands and other owner commands on the dashboard's Talk page now runs the same command path as your Telegram DM instead of refusing with "Commands work in Telegram.". Both the command and Dom's reply appear in the Talk transcript and in Telegram without counting as unread or entering the model's chat window, and unknown commands are answered the same way they are in Telegram. Migration `0049_command_messages.sql`.
 - **A reminder request gets a scheduling check.** A task or timing cue in your latest DM gives Dom one more chance to schedule the reminder or ask for details if the tool hasn't succeeded. If scheduling still hasn't happened, Dom records “Reminder not set” in the turn log and keeps his wording about the reminder. Confirmations for other actions still go through the completion check, as do reminder confirmations from earlier requests in the same message batch. A model retry remembers a successful call.
 - **Casual updates and schedule changes read correctly.** Comments such as "email didn't arrive yet" stay ordinary chat. Dated notes can include lowercase May, and an explicit change such as "the sample meetup is now Friday" updates the plan directly.
 - **Fewer imported note labels need a second opinion.** The word check accepts clear labels for activities, places and preferences, and still sends possible role swaps to Jev.

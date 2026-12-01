@@ -7,7 +7,8 @@ import json
 import logging
 from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from errno import ECONNREFUSED
 from random import choice
@@ -60,6 +61,73 @@ ASSISTANT_TYPING_CPS = 16.0
 MAX_FLOOD_RETRIES = 3  # bounded retries on TelegramRetryAfter
 MAX_FLOOD_WAIT_SECONDS = 10.0  # total flood-wait budget per reply so a chat lock is never held for long
 _background: set[asyncio.Task] = set()  # keeps scheduled deletions alive until they run
+
+
+@dataclass
+class _CommandReplyScope:
+    app: Any
+    chat_id: int
+    reply_to_msg_id: int | None = None
+    defer: bool = False
+    pending: list[tuple[str, dict | None, str]] = field(default_factory=list)
+    replied: bool = False
+
+
+_command_reply_scope: ContextVar[_CommandReplyScope | None] = ContextVar("dom_command_reply_scope", default=None)
+
+
+@asynccontextmanager
+async def command_reply_recording(
+    app: Any, chat_id: int, *, reply_to_msg_id: int | None = None, defer: bool = False,
+):
+    """Capture command replies sent to `chat_id` in this task and record them as command assistant rows."""
+    scope = _CommandReplyScope(app=app, chat_id=chat_id, reply_to_msg_id=reply_to_msg_id, defer=defer)
+    token = _command_reply_scope.set(scope)
+    try:
+        yield scope
+    finally:
+        _command_reply_scope.reset(token)
+
+
+@asynccontextmanager
+async def pause_command_reply_recording():
+    """Suspend command reply recording (used when `show_view` records `view.plain` instead of raw markdown)."""
+    token = _command_reply_scope.set(None)
+    try:
+        yield
+    finally:
+        _command_reply_scope.reset(token)
+
+
+async def insert_command_reply(
+    app: Any, chat_id: int, reply_to_msg_id: int | None, text: str, media: dict | None, created_at: str,
+) -> None:
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(chat_id),
+        msg_id=None,
+        reply_to_msg_id=reply_to_msg_id,
+        is_bot=True,
+        role="assistant",
+        visibility_scope=app.store.visibility_for(chat_id),
+        text=text,
+        media_json=json.dumps({"description": None, **media}) if media else None,
+        created_at=created_at,
+        is_command=True,
+    ))
+
+
+async def record_command_reply_if_active(
+    bot: Any, chat_id: int, text: str, *, media: dict | None = None,
+) -> None:
+    scope = _command_reply_scope.get()
+    if scope is None or scope.chat_id != chat_id or bot is not scope.app.bot or not text:
+        return
+    scope.replied = True
+    created_at = scope.app.dispatch.now().isoformat()
+    if scope.defer:
+        scope.pending.append((text, media, created_at))
+        return
+    await insert_command_reply(scope.app, chat_id, scope.reply_to_msg_id, text, media, created_at)
 
 
 async def _note_failure(
@@ -288,6 +356,8 @@ async def send_text(
         if reply_markup is not None and index == len(chunks) - 1:
             options["reply_markup"] = reply_markup
         sent = await send_chunk(bot, chat_id, chunk, sleep=sleep, budget=budget, **options)
+    if sent is not None:
+        await record_command_reply_if_active(bot, chat_id, text)
     return sent
 
 

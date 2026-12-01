@@ -12,6 +12,7 @@ polls.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
@@ -47,12 +48,16 @@ class TalkRefused(ValueError):
     """The message can't be sent as asked; the text says why, for the owner."""
 
 
+@dataclass(frozen=True)
+class SendOutcome:
+    msg_id: int
+    command: bool = False
+
+
 def check(text: str, photo: bytes | None, mime: str | None, document: bytes | None = None) -> str:
     text = text.strip()
     if not text and photo is None and document is None:
         raise TalkRefused("Write something first.")
-    if text.startswith("/"):
-        raise TalkRefused("Commands work in Telegram.")
     if photo is not None and document is not None:
         raise TalkRefused("Send a photo or a file, one at a time.")
     if document is not None:
@@ -77,11 +82,19 @@ def check(text: str, photo: bytes | None, mime: str | None, document: bytes | No
 async def send_from_dashboard(
     app: App, text: str, *, photo: bytes | None = None, mime: str | None = None, document: bytes | None = None,
     name: str | None = None,
-) -> int:
-    """Mirror the message into the owner DM, then record it as the owner's and wake the dispatcher. Returns its
-    Telegram message id. Holds the owner DM's ingest lock throughout, as Telegram ingress does, so a message typed in
-    Telegram at the same moment is recorded strictly before or after this one."""
-    from dom.telegram.handlers import record_incoming
+) -> SendOutcome:
+    """Mirror the message into the owner DM, then handle known commands or record it as the owner's and wake the
+    dispatcher. Returns its Telegram message id and whether it ran as a command. Holds the owner DM's ingest lock
+    throughout the mirror and recording, as Telegram ingress does, so a message typed in Telegram at the same moment is
+    recorded strictly before or after this one."""
+    from dom.telegram.handlers import (
+        _desktop_command,
+        handle_command,
+        is_known_owner_command,
+        record_command_message,
+        record_incoming,
+        stage_desktop_document,
+    )
 
     owner_id = app.owner_id
     if owner_id is None:
@@ -114,10 +127,31 @@ async def send_from_dashboard(
             is_bot=False, text=text, reply_to=None, media=_media(sent) if photo is not None or document is not None else None,
             date=_sent_at(app, sent),
         )
-        if document is not None:
-            # Kept from the bytes in hand, so the dispatcher has nothing to download and the turn reads where it is.
-            if (fields := await workspace.document_fields(app, msg, data=document)) is not None:
-                msg.media = {**msg.media, **fields}
-        await record_incoming(app, msg, origin=ORIGIN)
-    log.info("owner wrote from the dashboard (message %s)", sent.message_id)
-    return sent.message_id
+        is_command = await is_known_owner_command(app, msg.text)
+        if is_command:
+            await record_command_message(app, msg, msg_id=sent.message_id, origin=ORIGIN)
+        else:
+            if document is not None:
+                if app.config.desktop_mode != "off" and _desktop_command(msg.text, app.bot_username):
+                    try:
+                        staged = await stage_desktop_document(app, name, document)
+                        if msg.media is not None:
+                            msg.media = {**msg.media, "desktop_inbox": staged}
+                    except ValueError as error:
+                        log.warning("could not stage a desktop document (%s)", error)
+                # Kept from the bytes in hand, so the dispatcher has nothing to download and the turn reads where it is.
+                if (fields := await workspace.document_fields(app, msg, data=document)) is not None:
+                    msg.media = {**msg.media, **fields}
+            await record_incoming(app, msg, origin=ORIGIN)
+    if is_command:
+        await handle_command(
+            app,
+            msg,
+            owner_dm=True,
+            document=(name or "import.txt", document) if document is not None else None,
+            has_attachment=photo is not None or document is not None,
+            from_talk=True,
+            command_msg_id=sent.message_id,
+        )
+    log.info("owner wrote from the dashboard (message %s, command=%s)", sent.message_id, is_command)
+    return SendOutcome(msg_id=sent.message_id, command=is_command)
