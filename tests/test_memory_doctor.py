@@ -284,6 +284,53 @@ async def test_a_contradiction_is_asked_in_the_dm_with_both_versions(make_app):
     assert await app.memory_doctor.ask_due() is False
 
 
+@pytest.mark.parametrize("choice", ["first", "second", "stale"])
+async def test_memory_pass_queues_a_dated_plan_question_for_the_owner(make_app, choice):
+    from dom.memory_pass import MemoryPass
+
+    plan = "- Sample meetup is planned for 5 Dec (until 2026-12-05) {entities project:sample}"
+    alternative = "Sample meetup happened on 28 Nov 2026"
+    question = {"file": "NOTES.md", "op": "question", "old": plan, "text": alternative}
+    responses = tuple(json.dumps({"ops": [{**question, "message": mid}], "summary": ""}) for mid in (2, 3))
+    app = make_app(contents=responses)
+    app.config = app.config.model_copy(update={"memory_self_edit": True})
+    app.dispatch.now.at = NOW
+    put(app.home, "private/NOTES.md", plan + "\n")
+    await online_and_quiet(app)
+    for message_id in (2, 3):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(OWNER), msg_id=message_id, role="user", sender_user_id=OWNER, authored=True,
+            visibility_scope=app.store.visibility_for(OWNER), text="nope, that was last Saturday",
+            created_at=(NOW - timedelta(hours=1)).isoformat(),
+        ))
+        assert await MemoryPass(app).run(OWNER)
+    await app.store.mark_chat_read(OWNER, 3)
+
+    assert private(app).read("private/NOTES.md") == plan + "\n"
+    assert await doctor_rows(app) == []
+    (finding,) = await app.store.doctor_findings(("question",))
+    assert finding["line"] == plan and finding["other_line"] == alternative
+    assert "dated plan" in app.script.requests[0]["messages"][0]["content"].lower()
+    assert await app.memory_doctor.ask_due() is True
+    (card,) = app.bot.of("send", OWNER)
+    assert "5 Dec" in card[2] and "28 Nov 2026" in card[2]
+    if choice == "stale":
+        changed = plan.replace("5 Dec", "6 Dec").replace("12-05", "12-06") + "\n"
+        put(app.home, "private/NOTES.md", changed)
+        await app.memory_doctor.answer(finding["id"], "second", app.bot._next_id)
+        assert private(app).read("private/NOTES.md") == changed
+        assert await app.proposals.settled() == []
+        return
+    await app.memory_doctor.answer(finding["id"], choice, app.bot._next_id)
+
+    if choice == "first":
+        assert private(app).read("private/NOTES.md") == plan + "\n"
+        assert await app.proposals.settled() == []
+    else:
+        assert private(app).read("private/NOTES.md") == f"- {alternative} {{entities project:sample}}\n"
+        assert (await app.proposals.settled())[0]["status"] == "approved"
+
+
 async def test_a_tap_files_the_edit_and_approves_it_in_one_go(make_app):
     app = await asked_app(make_app)
     (card,) = question_cards(app)

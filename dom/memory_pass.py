@@ -23,7 +23,7 @@ from dom import notes, turn_log
 from dom.agent import unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.home import PrivateAccessError, limit_for
-from dom.models import Scope
+from dom.models import Scope, StoredMessage
 from dom.notice import send_notice
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
@@ -148,6 +148,17 @@ def _parse(reply: str | None) -> tuple[list[Any], str] | None:
 STATUS_RULE = (
     "Don't save the owner's availability or what the owner is doing: that is a status, not a fact about anyone."
 )
+DATED_PLAN_RULE = (
+    "If the owner contradicts a dated plan in a note, even in passing, leave that plan in place. "
+    "Do not add the competing version or replace or remove the existing line. "
+)
+DATED_QUESTION_FORMAT = (
+    'For a dated plan the owner contradicts, use {"op": "question", "file": <note name>, '
+    '"old": <the complete existing line as shown>, "message": <id of the owner message>, '
+    '"text": <the owner\'s alternative as a short, standalone version of the plan>}. '
+    "Include it in ops. Keep the other details and use the owner's message date to ground relative dates. "
+    "If the owner gives no new date, describe only what the owner said, without inventing a date."
+)
 
 
 class MemoryPass:
@@ -174,12 +185,15 @@ class MemoryPass:
             status = await self._status_guard(scope, messages)
             if status is not None:
                 offered = {name: rel for name, rel in offered.items() if name == f"chats/{chat_id}.md"}
+            owner_dm = scope == "owner_dm"
+            questions_enabled = owner_dm and app.memory_doctor.enabled
             request = [
                 {"role": "system", "content": SYSTEM_PROMPT + (" " + GROUP_RULES if scope == "group" else "")
-                 + (" " + STATUS_RULE if status is not None else "")},
+                 + (" " + STATUS_RULE if status is not None else "")
+                 + (" " + DATED_PLAN_RULE if owner_dm else "")},
                 {"role": "user", "content": "\n\n".join([
                     *self._files(home, offered, scope, chat_id), store.format_chat_window_xml(str(chat_id), batch, ZoneInfo(app.config.timezone)),
-                    FORMAT_NOTE, self._core_note(),
+                    FORMAT_NOTE + (" " + DATED_QUESTION_FORMAT if questions_enabled else ""), self._core_note(),
                 ])},
             ]
         reply = await self._ask(chat_id, request)
@@ -192,7 +206,7 @@ class MemoryPass:
             log.warning("memory pass in chat %s: the reply was not the JSON object, nothing written", chat_id)
         else:
             ops, summary = parsed
-            applied, refused = self._apply(home, scope, chat_id, offered, ops, status)
+            applied, refused = await self._apply(home, scope, chat_id, offered, ops, status, messages)
         if refused:
             follow_up = [
                 *request, {"role": "assistant", "content": reply},
@@ -205,7 +219,7 @@ class MemoryPass:
             again = _parse(second) if second is not None and await store.is_chat_approved(chat_id) else None
             if again is not None:
                 more, summary_again = again
-                done, _ = self._apply(home, scope, chat_id, offered, more, status)  # one retry, then stop
+                done, _ = await self._apply(home, scope, chat_id, offered, more, status, messages)
                 applied += done
                 summary = summary or summary_again
         await store.advance_memory_cursor(chat_id, max(m.msg_id for m in messages if m.msg_id is not None))
@@ -312,13 +326,17 @@ class MemoryPass:
             predicates = []
         return frozenset(text.casefold() for text in (*predicates, *COVERS.values(), *TYPED_FIXED_TEXT) if text)
 
-    def _apply(
+    async def _apply(
         self, home, scope: Scope, chat_id: int, offered: dict[str, str], ops: list,
-        status: frozenset[str] | None = None,
+        status: frozenset[str] | None, messages: list[StoredMessage],
     ) -> tuple[int, list[_Refused]]:
         """Apply each op; returns how many were written and the ones refused for size."""
         applied, refused = 0, []
         for op in ops:
+            if isinstance(op, dict) and op.get("op") == "question":
+                if scope == "owner_dm":
+                    await self._question(home, chat_id, offered, op, messages)
+                continue
             if status is not None and isinstance(op, dict):
                 op = self._fence(chat_id, op, status)
                 if isinstance(op, str):
@@ -334,6 +352,26 @@ class MemoryPass:
             elif problem:
                 log.warning("memory op skipped in chat %s: %s", chat_id, problem)
         return applied, refused
+
+    async def _question(
+        self, home, chat_id: int, offered: dict[str, str], op: dict, messages: list[StoredMessage],
+    ) -> None:
+        """Queue only a contradiction grounded in this pass's owner DM and a visible dated note line."""
+        file, old, text, message = (op.get(key) for key in ("file", "old", "text", "message"))
+        if not all(isinstance(value, str) for value in (file, old, text)) or type(message) is not int:
+            return
+        if not any(
+            msg.msg_id == message and msg.role == "user" and msg.sender_user_id == chat_id
+            and msg.authored and msg.text.strip() for msg in messages
+        ):
+            return
+        rel = offered.get(file)
+        if rel is None or not notes.dated_plan(old):
+            return
+        visible = notes.limit_to_chat(self._read(home, rel), chat_id)
+        if visible.split("\n").count(old) != 1:
+            return
+        await self.app.memory_doctor.queue_dated_plan(rel, old, text)
 
     @staticmethod
     def _fence(chat_id: int, op: dict, status: frozenset[str]) -> dict | str:

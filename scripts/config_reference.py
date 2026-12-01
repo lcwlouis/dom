@@ -238,9 +238,13 @@ def render() -> str:
         "the primary failed gets no style put-back. A second answer's bubbles are sent as they stand, with "
         "everything else (private, voice, a sticker, the "
         "reaction) kept from the first answer. The Turn log shows `Style put back`.",
-        "Required tools, action promises, media promises and style share one put-back per turn, in that order. "
-        "If the put-back is spent, Dom cuts any unkept media promise. Malformed answers still use their own "
-        "recovery path, with style rewording skipped on recovery.",
+        "Required tools, unsupported completion claims, action promises, media promises and style share one "
+        "put-back per turn. If Dom claims he finished something without calling a tool or having a tool result "
+        "from that turn, he gets a chance to correct it. The turn cuts any unsupported completion claim or "
+        "unkept media promise that remains. Malformed answers still use their own recovery path, with style "
+        "rewording skipped on recovery.",
+        "Every turn note gives the local dates and weekdays for today and the following 13 days. These dates "
+        "stay in the uncached part of the prompt.",
         "Em, en and figure dashes in every reply the model composes (chat turns, reports, reminders, guest "
         "desktop reports, a message Dom drafts for another chat) are rewritten in code, the way the room types: a hyphen in a range, commas around an aside, a "
         "comma or a full stop between clauses. Code spans and links are left alone, and fixed lines and a verbatim"

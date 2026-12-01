@@ -70,6 +70,7 @@ class TurnRepairState:
 
     put_back_used: bool = False
     media_nudge_withdrawn: bool = False
+    tool_result_seen: bool = False
 
 
 def unfence(text: str | None) -> str:
@@ -238,6 +239,16 @@ def action_promise_request(sentence: str) -> str:
     )
 
 
+def completion_request(sentence: str, *, tools_available: bool) -> str:
+    correction = (
+        f'Your reply claims an action is complete ("{sentence}"), but no tool was called and you have no tool result '
+        "for it. Only report what actually happened. "
+    )
+    if tools_available:
+        correction += "If an available tool can do it and the user asked you to, call it now. "
+    return correction + "If you can't do it, say what is still needed or acknowledge plainly. Answer with ONLY the required JSON."
+
+
 async def run_turn(
     client: ChatClient | FallbackClient,
     messages: list[dict],
@@ -257,7 +268,7 @@ async def run_turn(
 ) -> Actions:
     """Run one turn. Dom never sends raw model text: only valid actions leave this function.
 
-    Required tools, action promises, media promises and style share one put-back in that order. Pass the same
+    Required tools, completion claims, action promises, media promises and style share one put-back. Pass the same
     `repair_state` when composing the same turn again.
 
     With `media_offered` (the media fields this turn's note offers), a bubble that promises media its field does not
@@ -267,12 +278,14 @@ async def run_turn(
     With `keep_word`, final bubbles that say Dom is about to do something ("i'll add it", "let me check") on a turn
     that offered tools and called none are put back once with the tools still on offer: nothing runs after the
     answer, so the promise is either kept by a tool call or reworded. A second answer is sent as it stands.
+    Unsupported claims of completion use the same budget, including when no tools were offered. Any claim still
+    unsupported after the put-back is cut.
 
     With `style` (a turn that answers someone), the reply keeps to D24's bubble limit, and is put back once when it
     runs long against the room and the messages answered, or reuses a phrase Dom has used a lot lately (dom.style).
     A turn that called a tool, or one the caller exempts (`check_length`), is not length-checked. The second answer's
-    bubbles replace the first answer's. A rewording that promises an action (checked as `keep_word` does, with tools
-    withheld in that round) is dropped and the first answer goes out.
+    bubbles replace the first answer's. A rewording with an unsupported completion claim or action promise is
+    dropped and the first answer goes out.
 
     A reply that is not valid actions (or a turn that runs out of steps) is asked again once without
     tools, then put to the fallback model; if that fails too, NoFinalAnswer is raised so the caller can
@@ -284,6 +297,8 @@ async def run_turn(
     promises. Explicitly requested media (`media_requested`) stays on the normal path."""
     if repair_state is None:
         repair_state = TurnRepairState()
+    if any(message.get("role") == "tool" and message.get("content") for message in messages):
+        repair_state.tool_result_seen = True
     check_media_promises = media_offered is not None or media_nudge or repair_state.media_nudge_withdrawn
     offered = {t.name: t for t in tools if ctx.scope in t.scopes}
     schemas = [t.openai_schema() for t in offered.values()]
@@ -338,8 +353,36 @@ async def run_turn(
             notes.append(tone.REPEAT_REQUEST)
         return notes
 
+    def completion_claim(actions: Actions) -> str | None:
+        if not actions.no_response and not tools_called and not repair_state.tool_result_seen:
+            return actions.completion_claim()
+        return None
+
+    def completion_put_back(sentence: str, reply: dict | None, *, tools_available: bool) -> list[dict]:
+        repair_state.put_back_used = True
+        trace.append("completion claim")
+        turn_log.step("Completion claim put back")
+        log.info("action claimed complete in chat %s with no tool result", ctx.chat_id)
+        return [
+            {"role": "assistant", "content": (reply or {}).get("content") or ""},
+            {"role": "user", "content": completion_request(sentence, tools_available=tools_available)},
+        ]
+
     async def settle(actions: Actions, reply: dict | None, *, restyle: bool = True) -> Actions:
-        """Apply the withdrawal and use any remaining put-back for a media promise or a style fault."""
+        """Check recovery answers, apply the withdrawal and use any remaining put-back for media or style."""
+        if sentence := completion_claim(actions):
+            if not repair_state.put_back_used:
+                # Malformed-answer recovery already withdrew the tools. Keep them withdrawn for this put-back.
+                nudge = completion_put_back(sentence, reply, tools_available=False)
+                try:
+                    fixed = _final(await complete([*messages, *nudge], WithheldTools(schemas)))
+                except Exception as exc:
+                    log.warning("completion claim put-back failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
+                    fixed = None
+                if fixed is not None:
+                    actions = fixed
+            if completion_claim(actions):
+                actions = actions.without_completion_claims()
         nudge_withdrawn = repair_state.media_nudge_withdrawn and not media_requested
         if nudge_withdrawn:
             actions = actions.without_studio_media()
@@ -366,7 +409,7 @@ async def run_turn(
         except Exception as exc:  # the promise is a lesser fault than losing the reply
             log.warning("media promise nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
             fixed = None
-        result = capped(actions if fixed is None else fixed)
+        result = capped(actions if fixed is None or completion_claim(fixed) else fixed)
         if result.unkept_media_promises():  # one repair only: a promise still standing is cut out, never sent
             turn_log.step("media promise cut")
             result = result.without_unkept_media_promises()
@@ -394,9 +437,10 @@ async def run_turn(
         except Exception as exc:  # a long reply is a lesser fault than losing it
             log.warning("style nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
             fixed = None
-        if fixed is not None and keep_word and offered and not tools_called and fixed.action_promise() is not None:
-            # The reworded bubbles promise something no tool can now keep (tools are withheld in this round), so the
-            # first answer, which passed the promise check, goes out instead.
+        if fixed is not None and (completion_claim(fixed) or (
+            keep_word and offered and not tools_called and fixed.action_promise() is not None
+        )):
+            # The tools are withheld for rewording, so the first answer goes out.
             turn_log.step("Style rewording dropped: promise")
             log.info("style rewording in chat %s promised an action; the first answer goes out", ctx.chat_id)
             fixed = None
@@ -446,8 +490,11 @@ async def run_turn(
         )})
         return True
 
-    def put_back_action_promise(actions: Actions, reply: dict | None) -> bool:
-        """Put an unkept promise to act back to the model once, tools on offer, and say whether it was."""
+    def put_back_action(actions: Actions, reply: dict | None) -> bool:
+        """Give the model one chance to correct an unsupported completion or an unkept action promise."""
+        if not repair_state.put_back_used and (sentence := completion_claim(actions)):
+            messages.extend(completion_put_back(sentence, reply, tools_available=bool(offered)))
+            return True
         if not keep_word or not offered or tools_called or repair_state.put_back_used or actions.no_response:
             return False
         sentence = actions.action_promise()
@@ -477,6 +524,8 @@ async def run_turn(
             called.update(call["function"]["name"] for call in calls)
             for call in calls:
                 result = await run_tool(call, offered, ctx)
+                if call["function"]["name"] in offered:
+                    repair_state.tool_result_seen = True
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
             # After tool results the model tends to answer in prose, so say the format again here.
             if media_nudge and tools_called and not media_requested and not repair_state.media_nudge_withdrawn:
@@ -487,7 +536,7 @@ async def run_turn(
                 messages.append({"role": "user", "content": TOOLS_DONE})
             continue
         if not calls and (actions := parse_actions(reply.get("content"))) is not None:
-            if (put_back_required_tool(reply) or put_back_action_promise(actions, reply)
+            if (put_back_required_tool(reply) or put_back_action(actions, reply)
                     or put_back_untaken_nudge(actions, reply)):
                 continue
             return await settle(actions, reply)
@@ -498,7 +547,7 @@ async def run_turn(
                 "salvaged prose reply in chat %s: %d bubbles, jev confidence %.2f",
                 ctx.chat_id, len(saved.actions.bubbles), saved.confidence,
             )
-            if (put_back_required_tool(reply) or put_back_action_promise(saved.actions, reply)
+            if (put_back_required_tool(reply) or put_back_action(saved.actions, reply)
                     or put_back_untaken_nudge(saved.actions, reply)):
                 continue
             return await settle(saved.actions, reply)

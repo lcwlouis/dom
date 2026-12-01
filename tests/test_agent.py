@@ -791,7 +791,7 @@ async def test_the_action_promise_check_is_off_without_keep_word_or_tools_and_fo
     ctx = ctx_for(env, scope="owner_dm", chat_id=OWNER)
     for tools, keep_word, content in [
         ([a_tool()], False, PROMISE_ONLY), ([], True, PROMISE_ONLY),
-        ([a_tool()], True, json.dumps({"no_response": True})), ([a_tool()], True, json.dumps({"bubbles": [{"text": "done, i added it"}]})),
+        ([a_tool()], True, json.dumps({"no_response": True})),
     ]:
         script = Script(reply(content))
         await run_turn(make_client(script), [{"role": "user", "content": "hi"}], tools, ctx, keep_word=keep_word)
@@ -895,6 +895,53 @@ async def test_a_tool_calling_turn_and_task_mode_are_exempt_from_the_length_chec
         style=turn_style(check_length=False),
     )
     assert len(script.requests) == 1
+
+
+@pytest.mark.parametrize("claim", ["Got it", "Done", "Sorted", "it's on the list", "I've added the reminder"])
+async def test_unsupported_completion_is_put_back_even_without_tools(env, claim):
+    first = json.dumps({"bubbles": [{"text": claim}]})
+    script = Script(reply(first), reply(SHORT))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "put that on my list"}], [], ctx_for(env),
+    )
+    assert len(script.requests) == 2
+    assert "no tool was called" in script.requests[1]["messages"][-1]["content"]
+    assert actions.bubbles[0].text == "yeah all good"
+
+
+async def test_completion_repair_shares_its_budget_with_recomposition_and_cuts_a_repeated_claim(env):
+    from dom.agent import TurnRepairState
+
+    state = TurnRepairState()
+    repeated = json.dumps({"bubbles": [{"text": "Done! Which day did you mean?"}]})
+    script = Script(reply(repeated), reply(repeated), reply(repeated))
+    for expected_calls in (2, 3):
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": "put that on my list"}], [], ctx_for(env), repair_state=state,
+        )
+        assert len(script.requests) == expected_calls
+        assert actions.bubbles[0].text == "Which day did you mean?"
+
+
+async def test_completion_after_a_tool_result_survives_recomposition(env):
+    from dom.agent import TurnRepairState
+
+    state = TurnRepairState()
+    script = Script(reply(tool_calls=[call("calendar", {})]), reply(PROMISE_DONE), reply(PROMISE_DONE))
+    for expected_calls in (2, 3):
+        actions = await run_turn(
+            make_client(script), [], [a_tool()], ctx_for(env, scope="owner_dm", chat_id=OWNER), repair_state=state,
+        )
+        assert len(script.requests) == expected_calls
+        assert actions.bubbles[0].text == "done, it's in for 3pm"
+
+
+@pytest.mark.parametrize("text", ["Got it, thanks!", "Done with dinner?", 'She said "done".', "Sorted by date.", "I set the table."])
+async def test_completion_check_leaves_conversation_and_reported_speech_alone(env, text):
+    script = Script(reply(json.dumps({"bubbles": [{"text": text}]})))
+    actions = await run_turn(make_client(script), [], [], ctx_for(env))
+    assert len(script.requests) == 1
+    assert actions.bubbles[0].text == text
 
 
 async def test_style_caps_bubbles_and_records_the_put_back(env):

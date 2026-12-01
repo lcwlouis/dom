@@ -264,6 +264,10 @@ class Home:
                 return WriteResult(False, current, "that line is a core memory (pinned); leave it as it is")
             if source is not None and any(_foreign(line, source, rel) for line in touched):
                 return WriteResult(False, current, "that line belongs to another chat's notes")
+            if owner_side and source is not None and rel.startswith("private/") and any(
+                notes.dated_plan(line) for line in touched
+            ):
+                return WriteResult(False, current, "the owner needs to settle a dated plan before it can change")
             if op == "replace":
                 line_start = current.rfind("\n", 0, start) + 1
                 line_end = current.find("\n", end)

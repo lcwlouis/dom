@@ -1096,6 +1096,22 @@ class MemoryDoctor:
                 queued += 1
         return queued
 
+    async def queue_dated_plan(self, rel: str, raw: str, alternative: str) -> None:
+        """Queue a private note against a version heard in the owner DM. The second version is not yet in a note."""
+        if not self.enabled or rel not in TIDY_NOTES:
+            return
+        alternative = " ".join(notes.fact_text(alternative).split())
+        if not alternative or len(alternative) > 200 or states_own_capability(alternative):
+            return
+        if alternative.casefold() == notes.fact_text(raw).casefold():
+            return
+        await self.app.store.add_doctor_finding({
+            "key": _hash("dated plan", rel, raw, alternative.casefold()), "kind": "contradiction",
+            "file": rel, "line": raw, "other_line": alternative,
+            "reason": "A dated plan in a note disagrees with what the owner said.", "status": "question",
+            "created_at": self._stamp(),
+        })
+
     async def _report(self, filed: list[Fix]) -> None:
         app = self.app
         per_note = Counter(_label(fix.line.file) for fix in filed)
@@ -1187,7 +1203,9 @@ class MemoryDoctor:
         if open_now or not waiting or not await self._moment():
             return False
         for row in waiting:
-            present = [self._still_there(row["file"], row["line"]), self._still_there(row["other_file"], row["other_line"])]
+            present = [self._still_there(row["file"], row["line"])]
+            if row["other_file"] is not None:
+                present.append(self._still_there(row["other_file"], row["other_line"]))
             if False in present:
                 await store.update_doctor_finding(row["id"], expect=("question",), status="gone", settled_at=self._stamp())
                 continue
@@ -1234,7 +1252,9 @@ class MemoryDoctor:
         first, second = (row["file"], row["line"]), (row["other_file"], row["other_line"])
         if choice == "both":
             label, outcome = "✅ Both are true", "Noted: both hold."
-            await store.record_owner_event("The owner said two of Dom's note lines that seemed to disagree both hold.")
+            await store.record_owner_event("The owner said both versions in a memory doctor question hold.")
+        elif choice == "first" and second[0] is None:
+            label, outcome = "✅ Kept 1", "Kept the note as it was."
         else:
             keep, drop = (first, second) if choice == "first" else (second, first)
             status, outcome = await self._resolve(keep, drop)
@@ -1247,24 +1267,35 @@ class MemoryDoctor:
         await self._settle_card(message_id, label)
         return outcome
 
-    async def _resolve(self, keep: tuple[str, str], drop: tuple[str, str]) -> tuple[str, str]:
-        """Remove `drop` now that the owner said `keep` is right, both lines still as they were asked. Returns
+    async def _resolve(self, keep: tuple[str | None, str], drop: tuple[str, str]) -> tuple[str, str]:
+        """Resolve a contradiction while the note lines still match. A version from chat replaces the old line.
+        Returns
         ("approved" | "gone" (a line changed since) | "retry" (a note couldn't be read now) | "answered" (refused or
         held, the Waiting page says why), what to tell the owner)."""
         app = self.app
         home = app.home.scoped(allow_private=True)
         try:
             text = await asyncio.to_thread(read_regular_note, home, drop[0])
-            kept_text = text if keep[0] == drop[0] else await asyncio.to_thread(read_regular_note, home, keep[0])
+            kept_text = None
+            if keep[0] is not None:
+                kept_text = text if keep[0] == drop[0] else await asyncio.to_thread(read_regular_note, home, keep[0])
         except (OSError, ValueError) as error:
             log.warning("the memory doctor could not read a note to settle a question (%s)", error)
             return "retry", "That note can't be read now; try again."
         parts = text.split("\n")
-        if parts.count(drop[1]) != 1 or keep[1] not in kept_text.split("\n"):
+        if parts.count(drop[1]) != 1 or (kept_text is not None and keep[1] not in kept_text.split("\n")):
             return "gone", "That line changed since I asked; nothing was changed."
         kept = _short(_BULLET.sub("", notes.strip_tags(keep[1])).strip(), 60)
-        body = {"file": drop[0], "new": _edited(text, parts.index(drop[1]), None),
-                "reason": _short(f"Memory doctor. You said “{kept}” is right.", 200)}
+        body = {"file": drop[0], "reason": _short(f"Memory doctor. You said “{kept}” is right.", 200)}
+        replacement = None
+        if keep[0] is None:
+            old = notes.parse_line(drop[1])
+            lead = _LEAD.match(old.body)
+            replacement = notes.format_line(notes.Line(
+                (lead.group(0) if lead else "- ") + keep[1], old.source, old.core, old.entities,
+            ))
+            body["expected_version"] = content_version(text)
+        body["new"] = _edited(text, parts.index(drop[1]), replacement)
         try:
             proposal_id = await app.proposals.create("memory_edit", "", body, SOURCE, notify=False)
         except (OSError, NoteUnreadable) as error:
@@ -1275,6 +1306,9 @@ class MemoryDoctor:
         outcome = await app.proposals.decide(proposal_id, True)
         if outcome != "Approved":
             return "answered", _short(outcome, 190)  # still pending on the Waiting page, which says why
+        if keep[0] is None:
+            await app.store.record_owner_event(f"The owner settled a dated plan in {_label(drop[0])}.")
+            return "approved", f"Updated the plan in {_label(drop[0])}."
         await app.store.record_owner_event(
             f"The owner settled two disagreeing note lines; Dom removed the wrong one from {_label(drop[0])}.")
         return "approved", f"Removed it from {_label(drop[0])}."
@@ -1319,6 +1353,13 @@ def question_text(row: dict) -> str:
     def side(rel: str, raw: str) -> str:
         return f"{_short(_BULLET.sub('', notes.strip_tags(raw)).strip(), 200)} ({_label(rel)})"
 
+    if row["other_file"] is None:
+        return (
+            "A dated plan in my notes differs from what you said.\n\n"
+            f"1. {side(row['file'], row['line'])}\n"
+            f"2. {row['other_line']} (our chat)\n\n"
+            "Which one is right? Tap below, or just tell me."
+        )
     return (
         "Two of my notes disagree, and I'd rather ask than guess:\n\n"
         f"1. {side(row['file'], row['line'])}\n"

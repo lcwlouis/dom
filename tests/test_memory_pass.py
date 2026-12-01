@@ -10,7 +10,7 @@ import pytest_asyncio
 from tghelpers import FINAL, FRIEND, GROUP, OWNER, drain_dispatch
 
 import dom.dispatch as dispatch_module
-from dom.memory_pass import GROUP_RULES, SYSTEM_PROMPT, MemoryPass
+from dom.memory_pass import DATED_PLAN_RULE, GROUP_RULES, SYSTEM_PROMPT, MemoryPass
 from dom.models import StoredMessage
 from dom.prompt import build_messages
 from dom.presence import parse_habits
@@ -75,6 +75,18 @@ async def test_spend_cap_notice_runs_outside_the_chat_lock(make_app, monkeypatch
     assert not await MemoryPass(app).run(GROUP)
     assert lock_states == [False]
     assert not app.script.requests and await cursor(app, GROUP) == 0
+
+
+@pytest.mark.parametrize("kind", ["replace", "remove"])
+async def test_the_owner_memory_pass_cannot_directly_change_a_dated_plan(make_app, tmp_path, kind):
+    plan = "- The sample meetup is on 5 Dec (until 2026-12-05)"
+    app = make_app(contents=(ops({"file": "NOTES.md", "op": kind, "old": "5 Dec", "text": "28 Nov"}),))
+    files(tmp_path, "private/NOTES.md", plan)
+    await put(app, OWNER, 1, "nope, that was last Saturday", sender=OWNER)
+
+    assert await MemoryPass(app).run(OWNER)
+    assert files(tmp_path, "private/NOTES.md") == plan
+    assert files(tmp_path, "private/NOTES.former.md") is None
 
 
 @pytest_asyncio.fixture
@@ -778,8 +790,8 @@ async def test_friend_dm_and_owner_dm_passes_get_no_group_rules(make_app):
     await put(app, OWNER, 1, "hello owner", sender=OWNER, name="Owner")
     await MemoryPass(app).run(FRIEND)
     await MemoryPass(app).run(OWNER)
-    for request in app.script.requests:
-        assert request["messages"][0] == {"role": "system", "content": SYSTEM_PROMPT}
+    for request, system in zip(app.script.requests, (SYSTEM_PROMPT, f"{SYSTEM_PROMPT} {DATED_PLAN_RULE}"), strict=True):
+        assert request["messages"][0] == {"role": "system", "content": system}
         assert "purpose=" not in request["messages"][1]["content"]
 
 

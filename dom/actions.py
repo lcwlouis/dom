@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -281,6 +282,26 @@ def promised_action(text: str) -> str | None:
     return None
 
 
+_COMPLETION = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|yep|yeah|sure|alright)[\s,]+)*"
+    r"(?:(?:all\s+)?(?:done|sorted)(?=[\s!.…]*$|[,;:])|got\s+it[\s!.…]*$|"
+    r"(?:it(?:'s| is)|that(?:'s| is))\s+on\s+(?:the|your|my)\s+(?:list|calendar)\b|"
+    r"i(?:'ve| have)?\s+(?:just\s+|already\s+)?"
+    r"(?:added|booked|scheduled|rescheduled|set up|set|saved|deleted|removed|cancell?ed|updated|filed)\s+"
+    r"(?:it|that|this|(?:the|your|a|an)\s+(?:reminder|event|booking|appointment|task|note|entry|file))\b)",
+    re.IGNORECASE,
+)
+
+
+def completion_sentences(text: str) -> Iterator[tuple[int, int]]:
+    """Sentence spans that claim Dom completed an action, leaving questions and quoted words alone."""
+    masked = _QUOTE_CHARS.sub(lambda quoted: " " * len(quoted.group()), text.replace("\u2019", "'"))
+    for sentence in _SENTENCE.finditer(masked):
+        words = sentence.group().rstrip()
+        if not words.endswith("?") and _COMPLETION.match(words):
+            yield sentence.span()
+
+
 def fold_bubbles(value: object, limit: int) -> object:
     """Bubbles as the model wrote them, read for Actions: a bubble written as a bare string is read as its text, a
     bubble imitating media is dropped, and extra bubbles beyond `limit` join the last allowed bubble. The joined bubble
@@ -397,6 +418,25 @@ class Actions(BaseModel):
     def action_promise(self) -> str | None:
         """The first sentence in the bubbles that promises an action Dom is about to do (see promised_action)."""
         return next((found for bubble in self.bubbles if (found := promised_action(bubble.text))), None)
+
+    def completion_claim(self) -> str | None:
+        """The first sentence claiming Dom completed an action."""
+        for bubble in self.bubbles:
+            if span := next(completion_sentences(bubble.text), None):
+                return bubble.text[span[0]:span[1]].strip()[:ACTION_QUOTE_MAX]
+        return None
+
+    def without_completion_claims(self) -> Actions:
+        bubbles = []
+        for bubble in self.bubbles:
+            text = bubble.text
+            for start, end in reversed(list(completion_sentences(text))):
+                text = text[:start] + text[end:]
+            if text.strip():
+                bubbles.append(bubble.model_copy(update={"text": text.strip()}))
+        if not bubbles:
+            bubbles = [Bubble(text="I haven't done that.")]
+        return self.model_copy(update={"bubbles": bubbles})
 
     def without_unkept_media_promises(self) -> Actions:
         """These actions with every sentence that promises media nothing carries cut out of the bubbles, and a bubble

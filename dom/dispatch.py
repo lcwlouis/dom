@@ -206,6 +206,8 @@ class TurnAttempt:
             if self.trace.superseded:
                 # Finish an already-started tool once, then let the new generation reuse its result.
                 self.tool_results[key] = await task
+                if name in offered:
+                    self.repair_state.tool_result_seen = True
             else:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -2547,11 +2549,20 @@ class Dispatcher:
         tools = [] if tool_free else offered_tools
         await self.native.accepted()  # so the capability sheet below knows what his chat model takes as it is
         sheet = await capability_sheet(app, scope, offered_tools)  # what the scope offers even on a tool-free turn, so the cached prefix holds
+        days = [now.date() + timedelta(days=offset) for offset in range(14)]
+        weekdays = ", ".join(f"{day:%a} {day.day} {day:%b}" for day in days)
         note = (
             f"It is {now:%A %Y-%m-%d %H:%M} ({app.config.timezone}). You are in {where} ({scope}).\n"
+            f"Weekdays from today: {weekdays}. Use these dates for weekday answers.\n"
             f"state: online\n"
             f"messages that arrived while away: {away_count}"
         )
+        if scope == "owner_dm":
+            note += (
+                "\nIf the owner corrects a date, check the notes and any notes_changed below. "
+                "Use search if you need the original message and the tool is available. "
+                "If the notes disagree with him, say what they say and ask whether the date moved."
+            )
         if grants := await live_capabilities(app, scope, chat_id, tools=offered_tools, tool_free=tool_free):
             note += f"\n{grants}"
         if world := app.world.block(app.home, scope, chat_id, window, now):  # files and a cached forecast: no waiting
