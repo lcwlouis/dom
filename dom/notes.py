@@ -39,15 +39,19 @@ _ONE_META = re.compile(r"\{(any|chat -?\d+|core (owner|dom) (\d{4}-\d{2}-\d{2})(
 _ONE_ENTITY_META = re.compile(_ENTITY_META)
 _UNTIL = re.compile(r"\(until (\d{4})-(\d{2})-(\d{2})\)")
 _AS_OF = re.compile(r"\(as of [^)]*\)", re.IGNORECASE)
-# "may" is the month only in a date: capitalised, or before a day number or the end of a phrase ("3 may" yes, "3 may be
-# 4 cats" no).
-_MONTH = (
-    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|(?-i:May)|may(?=\s*(?:$|[,.;:)!?]|\d))|jun(?:e)?|jul(?:y)?"
-    r"|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+_OTHER_MONTH = (
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|jun(?:e)?|jul(?:y)?"
+    r"|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+)
+_MONTH = rf"(?:{_OTHER_MONTH}|may)"
+# After a day number, lowercase "may" can still be a verb. Accept a date at the end of a phrase, before a year,
+# or before a phrase that qualifies the date ("5 may with friends", "5 may at noon").
+_DAY_FIRST_MONTH = (
+    rf"(?:{_OTHER_MONTH}|(?-i:May)|may(?=\s*(?:$|[,.;:)!?]|\d|(?:at|by|for|from|in|on|to|until|with)\b)))"
 )
 _DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
 _PLAN_DATE = re.compile(
-    rf"\b(?:\d{{4}}-\d{{2}}-\d{{2}}|{_DAY}\s+(?:of\s+)?{_MONTH}|{_MONTH}\.?\s+{_DAY}"
+    rf"\b(?:\d{{4}}-\d{{2}}-\d{{2}}|{_DAY}\s+(?:of\s+)?{_DAY_FIRST_MONTH}|{_MONTH}\.?\s+{_DAY}"
     rf"|(?:in|by|until|till|since|before|after|early|mid|late)\s+{_MONTH})\b",
     re.IGNORECASE,
 )

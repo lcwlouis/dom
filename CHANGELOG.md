@@ -7,6 +7,7 @@ named `vX.Y.Z`.
 ## [Unreleased]
 
 - **A reminder request gets a scheduling check.** If the latest message you wrote in your DM asks for a reminder and Dom skips the tool, he gets one chance to schedule it or ask for the details he needs. He confirms the local time returned by the tool and drops unsupported confirmations.
+- **Casual updates and schedule changes read correctly.** Comments such as "email didn't arrive yet" stay ordinary chat. Dated notes can include lowercase May, and an explicit change such as "the sample meetup is now Friday" updates the plan directly.
 
 ## [0.9.6] - 2026-12-01
 

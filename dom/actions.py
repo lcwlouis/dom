@@ -292,6 +292,12 @@ _REQUEST_LEAD = (
     r"(?:(?:can|could|would|will)\s+(?:you|u)\s+|(?:i\s+(?:need|want)\s+(?:you|u)\s+to|go\s+ahead\s+and)\s+)?"
     r"(?:(?:please|pls|plz|also|just|quickly)\s+)*"
 )
+# A word like "book" or "email" can be the subject of a statement ("book was great", "email didn't arrive").
+_NOT_NOUN_SUBJECT = (
+    r"(?!\s+(?:(?:already|never|just|still)\s+)?(?:"
+    r"(?:is|are|was|were|has|have|had|do|does|did)(?:n't)?"
+    r"|from|says?|said|arrive[ds]?|comes?|came|look(?:s|ed)?|seem(?:s|ed)?|costs?)\b)"
+)
 _CLAIM_LEAD = r"^\s*(?:(?:ok(?:ay)?|yep|yup|yeah|sure|alright|cool|great|perfect|nice|right)[\s,!]+)*"
 
 
@@ -353,16 +359,17 @@ REQUESTED_ACTIONS = (
         r"|(?:add|put|schedule|create|make)\s+(?:an?\s+|the\s+|that\s+)?(?:event|appointment|meeting)\b",
         r"added|put|booked|scheduled|rescheduled|moved|blocked|created|made",
     ),
-    _requested("booking", {"booking", "calendar"}, r"book\b", r"booked|set|saved|scheduled"),
+    _requested("booking", {"booking", "calendar"}, rf"book\b{_NOT_NOUN_SUBJECT}", r"booked|set|saved|scheduled"),
     _requested(
         "send", {"message_chat", "gmail", "files", "drive"},
-        r"(?:send|forward|relay|email|text|message|dm|draft)\b(?!\s+(?:from|is|was|says|said)\b)",
+        rf"(?:send|forward|relay|email|text|message|dm|draft)\b{_NOT_NOUN_SUBJECT}",
         r"sent|messaged|texted|emailed|forwarded|relayed|drafted|passed",
     ),
     _requested(
         "delete", {"calendar", "files", "drive", "goals"},
         # "cancel that" or "scrap that" alone calls off the request itself
-        r"(?:delete|remove)\b|get\s+rid\s+of\b|(?:cancel|clear|scrap)\b(?!\s+(?:that|this)\s*(?:[,.!;]|$))",
+        r"(?:delete|remove)\b|get\s+rid\s+of\b"
+        rf"|(?:cancel|clear(?!\s+skies\b)|scrap)\b{_NOT_NOUN_SUBJECT}(?!\s+(?:that|this)\s*(?:[,.!;]|$))",
         r"deleted|removed|cancell?ed|cleared|scrapped|gone",
     ),
     _requested(

@@ -102,6 +102,7 @@ async def test_a_dated_plan_the_owner_only_contradicts_waits_for_the_doctors_que
 @pytest.mark.parametrize("asked", [
     "move the meetup to 28 Nov", "it's now 28 Nov", "it moved to 28 Nov", "reschedule the meetup to 28 Nov",
     "change it to 28 Nov",
+    "the sample meetup is now Friday", "my dentist is now Friday", "dinner with a friend moved to Sunday",
 ])
 async def test_a_change_the_owner_asks_for_updates_the_dated_plan(make_app, tmp_path, asked):
     """v0.9.6 review (Fable): an explicit change was refused and turned into a doctor question."""

@@ -918,6 +918,8 @@ def said(text):
     "remind me what their number is", "remind me who that was", "remind me again how it works?",
     "remind me when we met", "remind me in a few words how it works?", "you reminded me yesterday",
     "i set a reminder myself", "do i have any reminders?",
+    "book was great, are you done?", "email didn't arrive yet", "clear skies today",
+    "book arrived yesterday", "email hasn't come yet", "message came through",
 ])
 def test_chat_that_is_no_tool_request_requests_nothing(text):
     from dom.actions import requested_actions
@@ -931,6 +933,7 @@ def test_chat_that_is_no_tool_request_requests_nothing(text):
     ("can you remind me in 20 min", "reminder"), ("pls add a reminder to pay the bill", "reminder"),
     ("add it to my calendar", "calendar"), ("ok cool, book a table for 2 at 7", "booking"),
     ("pls send it to the group", "send"), ("cancel the dentist", "delete"), ("create a goal to run 5k", "goal"),
+    ("email the receipt", "send"), ("book it for 7", "booking"), ("clear old files", "delete"),
 ])
 def test_an_explicit_request_maps_to_its_tools(text, kind):
     from dom.actions import requested_actions

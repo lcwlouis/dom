@@ -287,6 +287,8 @@ async def test_a_contradiction_is_asked_in_the_dm_with_both_versions(make_app):
 @pytest.mark.parametrize(("line", "dated"), [
     ("- dentist on 3 May", True), ("- dentist May 3", True), ("- moving in May", True), ("- trip on 2026-12-05", True),
     ("- 3 may be 4 cats", False), ("- the cats may be 4 by now", False),
+    ("- dentist on 5 may with my dentist", True), ("- trip in may with friends", True),
+    ("- may be going", False), ("- 3 may leave early", False),
     ("- likes oat milk (until 2026-12-05)", False), ("- likes oat milk (as of 2026-12-01)", False),
 ])
 def test_a_dated_plan_needs_a_date_of_its_own(line, dated):
