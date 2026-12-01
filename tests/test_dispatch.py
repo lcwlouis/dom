@@ -1723,6 +1723,68 @@ async def test_a_false_done_for_a_requested_reminder_is_put_back_in_the_owners_d
     assert [call[2] for call in app.bot.of("send")] == (["9am or 9pm?"] if put_back else ["done"])
 
 
+@pytest.mark.parametrize("answer", ["noted", "got it, 9pm", "9pm stretch, noted", "will do", "okay 👍"])
+async def test_an_explicit_reminder_requires_its_tool_after_a_final_reply(setup_dispatch, answer):
+    from test_agent import said
+
+    app, _, _ = await online_with(setup_dispatch, said(answer), said("Today or tomorrow?"), chat_id=OWNER)
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
+
+    first, second = turn_requests(app)
+    assert "remind" in {tool["function"]["name"] for tool in first["tools"]}
+    assert second["tools"] == first["tools"]
+    assert "call remind" in second["messages"][-1]["content"]
+    assert [call[2] for call in app.bot.of("send")] == ["Today or tomorrow?"]
+    assert await app.dispatch.reminders.active() == []
+
+
+@pytest.mark.parametrize("answer", ["noted", "got it, 9pm", "9pm stretch, noted", "will do"])
+async def test_a_reminder_cannot_be_confirmed_if_the_put_back_still_skips_the_tool(setup_dispatch, answer):
+    from test_agent import said
+
+    app, _, _ = await online_with(setup_dispatch, said(answer), said(answer), chat_id=OWNER)
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
+
+    assert len(turn_requests(app)) == 2
+    assert [call[2] for call in app.bot.of("send")] == ["I didn't set that reminder."]
+    assert await app.dispatch.reminders.active() == []
+
+
+@pytest.mark.parametrize(("chat", "message", "relayed"), [
+    (OWNER, "remind me what their number is", False),
+    (OWNER, "remind me again how it works?", False),
+    (OWNER, "remind me to stretch at 9pm", True),
+    (FRIEND, "remind me to stretch at 9pm", False),
+    (GROUP, "remind me to stretch at 9pm", False),
+])
+async def test_the_reminder_put_back_needs_own_words_in_the_owner_dm(setup_dispatch, chat, message, relayed):
+    from aiogram.types import MessageOriginHiddenUser
+    from test_agent import said
+    from tghelpers import NOW
+
+    app, _, _ = await online_with(setup_dispatch, said("noted"), chat_id=chat)
+    kwargs = {"forward_origin": MessageOriginHiddenUser(date=NOW, sender_user_name="A friend")} if relayed else {}
+    await deliver(app, 5, chat_id=chat, sender=FRIEND if chat == FRIEND else OWNER, text=message, **kwargs)
+
+    assert len(turn_requests(app)) == 1
+    assert [call[2] for call in app.bot.of("send")] == ["noted"]
+
+
+async def test_only_the_latest_message_can_require_the_reminder_tool(setup_dispatch):
+    from tghelpers import NOW
+
+    app, _, _ = await online_with(setup_dispatch, '{"bubbles":[{"text":"hey"}]}', chat_id=OWNER)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=4, sender_user_id=OWNER, authored=True,
+        visibility_scope=app.store.visibility_for(OWNER), text="set a reminder for 9", created_at=NOW.isoformat(),
+    ))
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="actually, never mind")
+
+    assert len(turn_requests(app)) == 1
+    assert [call[2] for call in app.bot.of("send")] == ["hey"]
+    assert await app.dispatch.reminders.active() == []
+
+
 async def test_a_restarted_turn_keeps_its_withdrawn_nudge_and_used_put_back(setup_dispatch, monkeypatch):
     """v0.9.5 re-check (Sol): a newer message restarting the turn made a fresh attempt that forgot a nudge the first
     attempt withdrew and the put-back it used (P2: one per turn), so a voice note or a second put-back could follow."""

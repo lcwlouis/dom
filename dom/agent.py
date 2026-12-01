@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from dom import turn_log
 from dom.adapters import WithheldTools
-from dom.actions import MAX_BUBBLES, Actions, RequestedAction
+from dom.actions import MAX_BUBBLES, Actions, Bubble, RequestedAction
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
 from dom.studio.policy import NUDGE_WITHDRAWN
@@ -296,8 +296,8 @@ async def run_turn(
     answer, so the promise is either kept by a tool call or reworded. A second answer is sent as it stands.
     With `requested` (the tool actions the owner's message plainly asks for, dom.actions.requested_actions), a reply
     that claims one done ("added it", "done") while none of its offered tools succeeded this turn uses the same
-    put-back, tools on offer. A claim still standing after it has only its sentences cut; if that would leave no
-    bubble, the answer goes out as it is and the Turn log says so.
+    put-back, tools on offer. A claim still standing after it has only its sentences cut. If that would leave no
+    bubble, an explicitly requested reminder is reported as unset; other answers go out as they are with a log step.
 
     With `style` (a turn that answers someone), the reply keeps to D24's bubble limit, and is put back once when it
     runs long against the room and the messages answered, or reuses a phrase Dom has used a lot lately (dom.style).
@@ -382,10 +382,14 @@ async def run_turn(
         return None if actions.no_response else actions.completion_claim(unbacked())
 
     def without_claims(actions: Actions) -> Actions:
-        """The answer with its unbacked completion sentences cut, or as it is when nothing else would remain."""
-        if (cut := actions.without_completion_claims(unbacked())) is not None:
+        """The answer with its unbacked completion sentences cut."""
+        unsupported = unbacked()
+        if (cut := actions.without_completion_claims(unsupported)) is not None:
             turn_log.step("Unbacked completion cut")
             return cut
+        if required_tool is not None and required_tool[0] == "remind" and any(a.kind == "reminder" for a in unsupported):
+            turn_log.step("Unbacked completion cut")
+            return actions.model_copy(update={"bubbles": [Bubble(text="I didn't set that reminder.")]})
         turn_log.step("Unbacked completion kept")
         log.info("an unbacked completion claim in chat %s was the whole answer; sent as it is", ctx.chat_id)
         return actions

@@ -915,6 +915,9 @@ def said(text):
     "remember my sister's birthday is 3 May", "note that i'm off on friday", "i'm going for a run, back at 6",
     "are you done with work?", "how was the weekend plan", "i'm going to book the flight", "she said she'd book it",
     "cancel that, nvm", "Text from mom says hi", "done for the day",
+    "remind me what their number is", "remind me who that was", "remind me again how it works?",
+    "remind me when we met", "remind me in a few words how it works?", "you reminded me yesterday",
+    "i set a reminder myself", "do i have any reminders?",
 ])
 def test_chat_that_is_no_tool_request_requests_nothing(text):
     from dom.actions import requested_actions
@@ -924,6 +927,8 @@ def test_chat_that_is_no_tool_request_requests_nothing(text):
 
 @pytest.mark.parametrize(("text", "kind"), [
     ("set a reminder for 9", "reminder"), ("can you remind me to call mum at 5", "reminder"),
+    ("remind me at 6 to call mum", "reminder"), ("remind me tomorrow about the bill", "reminder"),
+    ("can you remind me in 20 min", "reminder"), ("pls add a reminder to pay the bill", "reminder"),
     ("add it to my calendar", "calendar"), ("ok cool, book a table for 2 at 7", "booking"),
     ("pls send it to the group", "send"), ("cancel the dentist", "delete"), ("create a goal to run 5k", "goal"),
 ])

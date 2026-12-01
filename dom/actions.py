@@ -305,7 +305,7 @@ class RequestedAction:
     claim: re.Pattern[str]
 
 
-def _requested(kind: str, tools: set[str], request: str, verbs: str) -> RequestedAction:
+def _requested(kind: str, tools: set[str], request: str, verbs: str, *, other_claims: str = "") -> RequestedAction:
     claim = (
         _CLAIM_LEAD + r"(?:"
         # "done", "all done ✅", "done, it's in for 9"; never "done for the day"
@@ -318,18 +318,34 @@ def _requested(kind: str, tools: set[str], request: str, verbs: str) -> Requeste
         # "reminder set for 9", "it's on your calendar", "the message is sent"
         rf"|(?:(?:the|your)\s+)?(?:it|that|this|reminder|event|message|text|email|booking|goal|task|file)"
         rf"(?:'s|\s+is|\s+has\s+been|'s\s+been)?\s+(?:now\s+)?(?:{verbs}|on\s+(?:the|your|my)\s+(?:calendar|list))\b"
-        r")"
+        rf"{other_claims})"
     )
     return RequestedAction(
         kind, frozenset(tools), re.compile(_REQUEST_LEAD + rf"(?:{request})", re.IGNORECASE), re.compile(claim, re.IGNORECASE),
     )
 
 
+# A reminder is an action to remember or a future prompt, not a request to recall a fact ("remind me who that was").
+_WEEKDAY = r"(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs?(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
+_REMINDER_REQUEST = (
+    r"remind\s+(?:me|us)\s+(?:(?:please|pls|again)\s+)*(?:to\s+\w+|today\b|tomorrow\b|tonight\b|later\b"
+    rf"|(?:this|next)\s+(?:morning|afternoon|evening|week|weekend|month|year|{_WEEKDAY})\b"
+    r"|(?:at|around|by)\s+(?:\d|noon\b|midnight\b|lunchtime\b)"
+    r"|in\s+(?:\d|an?\s+(?:hour|minute|day|week)\b|the\s+(?:morning|afternoon|evening)\b)"
+    rf"|on\s+(?:\d|{_WEEKDAY}\b)"
+    r"|every\s+\w+)"
+    r"|(?:set|add|make|create|schedule|put)\s+(?:up\s+|in\s+)?(?:\S+\s+){0,2}?reminders?\b"
+)
+_REMINDER_CLAIMS = (
+    r"|(?:noted|will\s+do)(?=\W*$|\s*[,;:])"
+    r"|got\s+it,\s*\d"
+    r"|[^.!?\n]+,\s*noted\b\W*$"
+)
+
+
 REQUESTED_ACTIONS = (
     _requested(
-        "reminder", {"remind"},
-        r"remind\s+(?:me|us)\b|(?:set|add|make|create|schedule|put)\s+(?:up\s+|in\s+)?(?:\S+\s+){0,2}?reminders?\b",
-        r"set|added|scheduled|created|made|put",
+        "reminder", {"remind"}, _REMINDER_REQUEST, r"set|added|scheduled|created|made|put", other_claims=_REMINDER_CLAIMS,
     ),
     _requested(
         "calendar", {"calendar"},

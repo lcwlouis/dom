@@ -47,6 +47,47 @@ async def test_remind_tool_offered_and_runs_only_in_owner_dm(make_app, chat_id, 
         assert await app.dispatch.reminders.active() == []
 
 
+@pytest.mark.parametrize("when", ["2026-01-01T21:00", "2026-01-02T13:00+00:00"])
+async def test_an_unkept_reminder_gets_one_repair_and_reports_the_result(make_app, when):
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)
+    past = when.startswith("2026-01-01")
+    final = "Did you mean tomorrow at 9pm?" if past else "Set for tomorrow at 9pm."
+
+    async def model(request):
+        data = json.loads(request.content)
+        app.script.requests.append(data)
+        content = {"bubbles": [{"text": "9pm stretch, noted" if len(app.script.requests) == 1 else final}]}
+        reply = {"content": json.dumps(content)}
+        if len(app.script.requests) == 2:
+            reply = {"tool_calls": [{"id": "call-a", "type": "function", "function": {
+                "name": "remind", "arguments": json.dumps({"when": when, "text": " Stretch ", "repeat": "daily"}),
+            }}]}
+        return httpx.Response(200, json={"choices": [{"message": reply}]})
+
+    await online(app, OWNER)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(model)) as http:
+        app.client = chat(http, app)
+        await deliver(app, tg(OWNER, OWNER, text="remind me to stretch at 9pm"))
+
+    _, repair, result = turn_requests(app)
+    assert "call remind" in repair["messages"][-1]["content"]
+    output = result["messages"][-2]["content"]
+    rows = await app.dispatch.reminders.active()
+    if past:
+        assert output == "error: when must be in the future"
+        assert rows == []
+    else:
+        row, = rows
+        assert row["due_at"] == "2026-01-02T13:00:00+00:00"
+        assert json.loads(output) == {
+            "id": await app.store.public_id("r", row["id"]), "when": "2026-01-02T21:00:00+08:00",
+            "text": "Stretch", "repeat": "daily",
+        }
+    assert [call[2] for call in app.bot.of("send")] == [final]
+
+
 async def test_parsing_rejects_past_and_caps_active_reminders_atomically(make_app):
     app = make_app()
     app.config = app.config.model_copy(update={"timezone": "Europe/London"})
