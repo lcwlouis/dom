@@ -309,6 +309,29 @@ def fact_id(text: str) -> str:
     return hashlib.sha256(_key(text).encode()).hexdigest()[:16]
 
 
+def _parse_report(raw: str | None) -> dict[str, Any]:
+    """The stored report (see `MemoryImport._report`), every field checked."""
+    try:
+        stored = json.loads(raw) if raw else {}
+    except ValueError:
+        stored = {}
+    stored = stored if isinstance(stored, dict) else {}
+    report: dict[str, Any] = {name: stored.get(name) if type(stored.get(name)) is int else 0
+                              for name in ("filed", "known", "reminders")}
+    for name in ("files", "left_out"):
+        value = stored.get(name)
+        report[name] = [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+    moved = stored.get("moved")
+    report["moved"] = {rel: n for rel, n in moved.items() if isinstance(rel, str) and type(n) is int} \
+        if isinstance(moved, dict) else {}
+    waited = stored.get("waiting")
+    report["waiting"] = waited if isinstance(waited, dict) else None
+    rejudged = stored.get("rejudged")
+    if isinstance(rejudged, dict) and all(type(rejudged.get(name)) is int for name in _REJUDGED):
+        report["rejudged"] = {name: rejudged[name] for name in _REJUDGED}
+    return report
+
+
 def _done_keys(raw: str | None) -> set[str]:
     try:
         keys = json.loads(raw) if raw else []
@@ -956,18 +979,14 @@ class MemoryImport:
     async def _settle(self, batch: list[dict[str, Any]], outcome: _Outcome) -> None:
         """Drop the batch's placed, known and left-out facts from the queue (and record them as done, for the requeue),
         keep the rest with why, and add the batch to the stored report. A fact that already waited for room in a note
-        this batch wrote keeps waiting: its `held_version` follows the organizer's write."""
+        this batch wrote keeps waiting: its `held_version` follows the organizer's write.
+
+        A fact leaves the queue as known only while the line that holds it is still there: the judging read the notes
+        before its Jev call, and the owner may have removed the line meanwhile (gone, it is tried again). That check and
+        the queue's rewrite are one step: they run in one store transaction with every note write held
+        (`Home.writes_held`), so no save of a note slips between them."""
         home = self.app.home.scoped(allow_private=True)
         now = self.app.dispatch.now()
-        known = outcome.known
-        if known:
-            # A fact leaves the queue as known only while the line that holds it is still there: the judging read the
-            # notes before its Jev call, and the owner may have removed the line meanwhile. Gone, it is tried again.
-            lines = set(_owner_lines(home))
-            known = {i for i in known if outcome.support.get(i) in lines}
-            if gone := len(outcome.known) - len(known):
-                log.info("import organizer: the line holding %s known fact(s) is gone; tried again", gone)
-        done = {_key(batch[i]["text"]) for i in outcome.placed | known | outcome.left_out}
         replanned = {_key(item["text"]) for item in batch if item.get("held")}  # told on this try their note was full
         disputed = {_key(batch[i]["text"]): line for i, line in outcome.disputed.items()}
         kept: dict[str, tuple[str, str]] = {}  # fact key -> (what happened, detail)
@@ -984,9 +1003,15 @@ class MemoryImport:
             kept[_key(batch[i]["text"])] = ("failed", reason)
         for i in outcome.deferred:
             kept[_key(batch[i]["text"])] = ("deferred", "")
-        async with self._lock:
+        known: set[int] = set()
+
+        def change(stored: dict[str, str | None]) -> dict[str, str]:
+            # In the store's transaction, with note writes held: no await, network or model call in here.
+            lines = set(_owner_lines(home)) if outcome.known else set()
+            known.update(i for i in outcome.known if outcome.support.get(i) in lines)
+            done = {_key(batch[i]["text"]) for i in outcome.placed | known | outcome.left_out}
             items = []
-            for item in await self.staged():
+            for item in _staged_items(stored[STAGED_KEY]):
                 key = _key(item["text"])
                 if key in done:
                     continue
@@ -1016,9 +1041,7 @@ class MemoryImport:
                 elif (versions := outcome.versions.get(item.get("held", ""))) and item.get("held_version") == versions[0]:
                     item["held_version"] = versions[1]
                 items.append(item)
-            finished = _done_keys(await self.app.store.kv_get(DONE_KEY)) | done
-            await self.app.store.kv_set_many({STAGED_KEY: _dump_staged(items), DONE_KEY: json.dumps(sorted(finished))})
-            report = await self._report()
+            report = _parse_report(stored[REPORT_KEY])
             report["filed"] += len(outcome.placed)
             report["known"] += len(known)
             report["reminders"] += outcome.reminders
@@ -1029,7 +1052,13 @@ class MemoryImport:
             report["left_out"] += [
                 line for line in outcome.left_out_lines if _key(line) not in seen and not seen.add(_key(line))
             ]
-            await self.app.store.kv_set(REPORT_KEY, json.dumps(report))
+            return {STAGED_KEY: _dump_staged(items), DONE_KEY: json.dumps(sorted(_done_keys(stored[DONE_KEY]) | done)),
+                    REPORT_KEY: json.dumps(report)}
+
+        async with self._lock:
+            await self.app.store.kv_update((STAGED_KEY, DONE_KEY, REPORT_KEY), change, under=home.writes_held())
+        if gone := len(outcome.known) - len(known):
+            log.info("import organizer: the line holding %s known fact(s) is gone; tried again", gone)
 
     async def _mark_reminded(self, facts: Iterable[str], carrier: str) -> None:
         """Record on the queued facts that a reminder was made for them, at once (not at the end of the batch), so a
@@ -1408,26 +1437,7 @@ class MemoryImport:
     async def _report(self) -> dict[str, Any]:
         """What the organizer did since the owner was last told, kept until the "organized" notice reports it: batches
         can span several downtimes and a restart, so it is stored, not held in memory."""
-        raw = await self.app.store.kv_get(REPORT_KEY)
-        try:
-            stored = json.loads(raw) if raw else {}
-        except ValueError:
-            stored = {}
-        stored = stored if isinstance(stored, dict) else {}
-        report: dict[str, Any] = {name: stored.get(name) if type(stored.get(name)) is int else 0
-                                  for name in ("filed", "known", "reminders")}
-        for name in ("files", "left_out"):
-            value = stored.get(name)
-            report[name] = [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
-        moved = stored.get("moved")
-        report["moved"] = {rel: n for rel, n in moved.items() if isinstance(rel, str) and type(n) is int} \
-            if isinstance(moved, dict) else {}
-        waited = stored.get("waiting")
-        report["waiting"] = waited if isinstance(waited, dict) else None
-        rejudged = stored.get("rejudged")
-        if isinstance(rejudged, dict) and all(type(rejudged.get(name)) is int for name in _REJUDGED):
-            report["rejudged"] = {name: rejudged[name] for name in _REJUDGED}
-        return report
+        return _parse_report(await self.app.store.kv_get(REPORT_KEY))
 
     async def _notify_done(self) -> None:
         """Tell the owner, and Dom through an owner event, what the organizer did since the last report: how many

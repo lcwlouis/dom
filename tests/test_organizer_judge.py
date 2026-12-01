@@ -447,3 +447,45 @@ async def test_a_spend_limit_reached_after_the_organizers_call_holds_its_judge_b
     assert "disputed" not in item and "attempts" not in item and item["retry_at"]  # deferred, as `_confirm` says
 
 
+
+
+async def test_a_dashboard_save_never_slips_between_the_line_check_and_the_known_facts_settle(make_app):
+    """Second review of PR #164: a dashboard save after the supporting-line check, while settlement read the done set,
+    dropped the fact. The check and the settle are one step: a save that arrives then waits until the queue is written,
+    so the fact is taken off the queue only while its line is there."""
+    import threading
+
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", f"- {WALKS_REWORDED}")
+    home = private(app)
+    app.dispatch.jev = JudgeJev(yes={WALKS_REWORDED})
+    await stage_all(app, WALKS)
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": WALKS_REWORDED}]})]
+
+    store = app.store
+    read, write = store._kv_get, store._write_kv
+    saves: list = []
+    at_done: list[bool] = []
+
+    def save() -> None:  # the owner's dashboard save, emptying NOTES.md, from another thread
+        current = home.read("private/NOTES.md")
+        saves.append(home.save_memory("private/NOTES.md", "", content_version(current), pin=False))
+
+    def kv_get(key):
+        if key == DONE_KEY and not saves and not hasattr(kv_get, "thread"):
+            kv_get.thread = threading.Thread(target=save)
+            kv_get.thread.start()
+            kv_get.thread.join(timeout=0.3)  # held while the settle runs; done at once when nothing holds it
+        return read(key)
+
+    def write_kv(conn, values):
+        if DONE_KEY in values and WALKS.lower() in json.loads(values[DONE_KEY]):
+            at_done.append(WALKS_REWORDED in home.read("private/NOTES.md"))
+        return write(conn, values)
+
+    store._kv_get, store._write_kv = kv_get, write_kv
+    await app.memory_import.tick()
+    kv_get.thread.join(timeout=5)
+    assert saves and saves[0].ok  # the save went through, after the settle
+    assert at_done == [True]  # taken off the queue as known while its line was there; the owner's removal came after

@@ -7,7 +7,8 @@ import logging
 import re
 import shutil
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from hashlib import sha256
 from tempfile import NamedTemporaryFile
 from threading import Lock
@@ -212,6 +213,14 @@ class Home:
         with _MEMORY_WRITE_LOCK:
             return self._memory_write(rel, op, text, old, source, entities, today or date.today(), owner_side)
 
+    @contextmanager
+    def writes_held(self) -> Iterator[None]:
+        """Hold every note write (the memory lock) while the block runs, so what it reads of the notes stays true until
+        it ends: the import organizer's check that a known fact's line is still there, through the transaction that
+        takes the fact off its queue. Short and synchronous only: never across an await, a network or a model call."""
+        with _MEMORY_WRITE_LOCK:
+            yield
+
     def _memory_write(
         self,
         rel: str,
@@ -340,9 +349,9 @@ class Home:
             return
         former_rel = notes.former_rel(rel)
         before = self._read_regular(former_rel)
-        added = [notes.former_line(line, today, reason) for line, reason in former]
-        after = "\n".join(filter(None, [before.rstrip("\n"), *added])) + "\n"
-        record = {"note": rel, "before": self._read_regular(rel), "text": new, "former_before": before, "former": after}
+        after = _appended(before, [notes.former_line(line, today, reason) for line, reason in former])
+        record = {"note": rel, "archive": former_rel, "before": self._read_regular(rel), "text": new,
+                  "former_before": before, "former": after}
         pending = notes.pending_rel(rel)
         self._write_regular(pending, json.dumps(record))
         self._write_regular(former_rel, after)
@@ -352,22 +361,24 @@ class Home:
     def _settle(self, rel: str) -> None:
         """Finish a note change a crash cut short (see `_commit`), or keep every copy when that can't be done safely.
 
-        A change is finished only when both files are exactly in a state the change passes through: the former file as
-        it found it and the note as it found it (nothing written yet), or the former file as it left it and the note
-        as it found or left it. Anything else means a hand edit since (outside Dom, while he was down), or a record that
-        can't be read: then neither file is overwritten or cut, and every line only the change held is kept
-        (`_keep_every_line`; a duplicate is acceptable, a lost line never is). The record is set aside
+        Nothing is written from a record that isn't one `_commit` could have written for this note (`_record_problem`):
+        one that can't be read, or one that can but doesn't hold together, is set aside with both files left exactly as
+        they are. A record that holds together finishes the change only when both files are exactly in a state the
+        change passes through: the former file as it found it and the note as it found it (nothing written yet), or
+        the former file as it left it and the note as it found or left it. Anything else means a hand edit since
+        (outside Dom, while he was down): then neither file is overwritten or cut, and every line only the change held
+        is kept (`_keep_every_line`; a duplicate is acceptable, a lost line never is). A set-aside record is kept
         (`notes.unsettled_rel`), and the note waits for the owner's look (`needs_look`). Called under the memory lock."""
         pending = self._regular_path(notes.pending_rel(rel))
         if not pending.is_file():
             return
         try:
             record = json.loads(pending.read_text())
-            fields = (record["before"], record["text"], record["former_before"], record["former"])
-            if record.get("note") != rel or not all(isinstance(field, str) for field in fields):
-                raise ValueError("malformed")
-        except (ValueError, KeyError, TypeError, AttributeError) as error:  # unreadable: both files stay as they are
+        except ValueError as error:  # unreadable: both files stay as they are
             self._set_aside(rel, pending, f"its record could not be read ({type(error).__name__})")
+            return
+        if problem := _record_problem(rel, record):  # read, but not a change of this note: both files stay as they are
+            self._set_aside(rel, pending, f"its record doesn't hold together ({problem})")
             return
         former_rel = notes.former_rel(rel)
         text, former = self._read_regular(rel), self._read_regular(former_rel)
@@ -406,7 +417,7 @@ class Home:
             if line.strip() and line not in had and line not in in_note and line not in held_raw:
                 missing.append(notes.former_line(line, today, notes.KEPT))
         if missing:
-            self._write_regular(notes.former_rel(rel), "\n".join(filter(None, [former.rstrip("\n"), *missing])) + "\n")
+            self._write_regular(notes.former_rel(rel), _appended(former, missing))
             log.warning("kept %d line(s) of an interrupted change of %s in %s", len(missing), rel, notes.former_rel(rel))
 
     def _set_aside(self, rel: str, pending: Path, why: str) -> None:
@@ -823,13 +834,48 @@ def _join_journal(preamble: str, entries: list[str]) -> str:
     return "\n\n".join(filter(None, [preamble, *entries])) + "\n"
 
 
+def _appended(former: str, lines: list[str]) -> str:
+    """A former file's text with `lines` added at its end (see `Home._commit`)."""
+    return "\n".join(filter(None, [former.rstrip("\n"), *lines])) + "\n"
+
+
+_RECORD_FIELDS = frozenset({"note", "archive", "before", "text", "former_before", "former"})
+
+
+def _record_problem(rel: str, record: object) -> str | None:
+    """Why a change record (see `Home._commit`) isn't one `_commit` could have written for the note `rel`; None when
+    it is. It must have exactly the record's fields, each text; name this note and its archive; and add to the archive
+    it found (`former_before`) only former lines (`notes.parse_former`), each a line the note held before (`before`),
+    while every line the change takes out of the note (in `before`, not in `text`) is among them. So finishing it can
+    only move the note's own lines into its archive: never cut the archive, never drop a line, never make one up."""
+    if not isinstance(record, dict) or set(record) != _RECORD_FIELDS:
+        return "not the fields of a change record"
+    if not all(isinstance(record[name], str) for name in _RECORD_FIELDS):
+        return "a field that isn't text"
+    if record["note"] != rel or record["archive"] != notes.former_rel(rel):
+        return "it names another note or archive"
+    head, after = record["former_before"].rstrip("\n"), record["former"]
+    added = after.removeprefix(f"{head}\n" if head else "").removesuffix("\n").split("\n")
+    if _appended(head, added) != after or any(notes.parse_former(line) is None for line in added):
+        return "its archive isn't the archive it found with former lines added"
+    archived = Counter(notes.parse_former(line)[0] for line in added)
+    held = Counter(line.rstrip() for line in record["before"].split("\n") if line.strip())
+    if archived - held:
+        return "it archives a line the note didn't hold"
+    if held - Counter(line.rstrip() for line in record["text"].split("\n") if line.strip()) - archived:
+        return "it takes a line out of the note without archiving it"
+    return None
+
+
 def _foreign(line: str, source: str, rel: str) -> bool:
-    """A line tagged to a chat other than the one writing, or an untagged line of a place, project or goal note,
-    which is the owner's."""
+    """A line the writing chat (`source`) didn't write, so it may not rewrite or remove it: one tagged to another chat,
+    and in a place, project or goal note every line not tagged to this chat. An untagged line there is the owner's,
+    and an `{any}` line may be his too (he shares his lines with every chat that way), so a chat's memory pass, its
+    size-limit follow-up included, never touches either."""
     tag = notes.parse_line(line).source
-    if tag is None:
-        return notes.is_bullet(line) and notes.ENTITY_NOTE.fullmatch(rel) is not None
-    return tag not in (notes.ANY, source)
+    if notes.ENTITY_NOTE.fullmatch(rel) is not None:
+        return notes.is_bullet(line) and tag != source
+    return tag not in (None, notes.ANY, source)
 
 
 def _pin_hand_edits(current: str, text: str, today: date) -> str:

@@ -295,7 +295,7 @@ def tight_notes() -> str:
     while notes.visible_len("\n".join(filler)) < 1900:  # lines that share no word, so no two look alike
         n = len(filler)
         filler.append(f"- Filler {n}: " + " ".join(f"w{n}k{k}" for k in range(14)))
-    lines = ["# Food", "- Likes oat milk in coffee", "- Takes coffee with oat milk most mornings",
+    lines = ["# Food", "- Likes oat milk in coffee", "- Takes oat milk in coffee most mornings",
              "- Allergic to peanuts and cashews", "- Really prefers a window seat on any of the long-haul flights to Europe",
              "- Pinned {core owner 2026-01-01}", *filler]
     return "\n".join(lines)
@@ -309,9 +309,9 @@ async def test_a_nearly_full_notes_md_gets_tidy_up_proposals_once_per_version(ma
     listed = [raw for raw in text.splitlines() if raw.startswith("- ") and "core" not in raw]
     ids = {notes.fact_text(raw): n for n, raw in enumerate(listed, 1)}
     edits = [
-        # a merge that keeps both lines' facts
-        {"lines": [ids["Likes oat milk in coffee"], ids["Takes coffee with oat milk most mornings"]],
-         "new": "Takes coffee with oat milk most mornings"},
+        # a merge that keeps both lines' facts, each in its own order
+        {"lines": [ids["Likes oat milk in coffee"], ids["Takes oat milk in coffee most mornings"]],
+         "new": "Takes oat milk in coffee most mornings"},
         # loses "cashews": refused
         {"lines": [ids["Allergic to peanuts and cashews"]], "new": "Allergic to peanuts"},
         # shorter, same facts
@@ -328,7 +328,7 @@ async def test_a_nearly_full_notes_md_gets_tidy_up_proposals_once_per_version(ma
     assert len(rows) == 2 and all(row["file"] == TIGHT for row in rows)
     merged = next(row for row in rows if "oat milk" in row["diff"])
     assert "- Likes oat milk in coffee" not in merged["new"]
-    assert merged["new"].count("- Takes coffee with oat milk most mornings") == 1
+    assert merged["new"].count("- Takes oat milk in coffee most mornings") == 1
     assert merged["reason"].startswith("Memory doctor. Tidy-up")
     # Asked once per version of the note, and not while its fixes wait.
     await app.memory_doctor.run()
@@ -346,14 +346,14 @@ async def test_a_notes_md_under_95_percent_is_not_tidied(make_app):
 
 
 def interrupted(home, monkeypatch, *, at: str) -> None:
-    """An archival write to NOTE (14 lines, line 0 old) that stops at `at`: "note" (the archive is written, the note
-    isn't) or "unlink" (both are written, the record stays)."""
+    """An archival write to NOTE (14 lines, line 0 old) that stops at `at`: "former" (only the record is written),
+    "note" (the archive is written, the note isn't) or "unlink" (both are written, the record stays)."""
     put(home, NOTE, "\n".join(line(n) for n in range(14)))
     home.dates.replace({notes.seen_key(NOTE, notes.fact_text(line(0))): OLD.isoformat()})
     real_write, real_unlink = Home._write_regular, type(home.root).unlink
 
     def write(self, rel, content):
-        if at == "note" and rel == NOTE:
+        if (at, rel) in (("note", NOTE), ("former", notes.former_rel(NOTE))):
             raise KeyboardInterrupt("power cut")
         real_write(self, rel, content)
 
@@ -545,3 +545,135 @@ async def test_a_tidy_up_the_days_room_leaves_unfiled_is_filed_later_without_ask
     await app.memory_doctor.run()
     assert len(asked) == 1  # the same version's answer, never paid for again
     assert [body(row)["file"] for row in await doctor_rows(app)] == ["private/USER.md"]
+
+
+# ---- review of PR #164, second round ---------------------------------------------------------------------------------
+
+ARCHIVE = notes.former_rel(NOTE)
+EARLIER = f"- Swept the chimney [former 2026-10-01: {notes.ARCHIVED}]\n"  # in the archive before the change
+FIELDS = ("note", "archive", "before", "text", "former_before", "former")
+
+
+def _without(name):
+    return lambda record: {key: value for key, value in record.items() if key != name}
+
+
+def _with(name, value):
+    return lambda record: {**record, name: value}
+
+
+def _record_cases():
+    cases = {f"{name} missing": _without(name) for name in FIELDS}
+    for name in FIELDS:
+        for label, bad in (("empty", ""), ("a number", 7), ("null", None), ("a list", [""])):
+            cases[f"{name} {label}"] = _with(name, bad)
+    cases.update({
+        "another note": _with("note", "memory/places/office.md"),
+        "another archive": _with("archive", "memory/places/office.former.md"),
+        "the note as its archive": _with("archive", NOTE),
+        "a path outside the home": _with("archive", "../home.former.md"),
+        "not an object": lambda record: [record],
+        "a bare string": lambda record: "memory/places/home.md",
+        "an extra field": lambda record: {**record, "also": "memory/places/office.md"},
+        "archives a line the note never held": lambda record: {
+            **record, "former": record["former"] + f"- Invented [former {TODAY.isoformat()}: {notes.ARCHIVED}]\n"},
+        "archives a plain line": lambda record: {**record, "former": record["former"] + "- Not a former line\n"},
+        "drops a line it doesn't archive": lambda record: {
+            **record, "text": record["text"].replace(line(5) + "\n", "")},
+        "cuts the archive it found": lambda record: {
+            **record, "former_before": record["former_before"], "former": record["former"].replace(EARLIER, "")},
+        "a note it never held": lambda record: {**record, "before": record["before"].replace(line(0), line(40))},
+    })
+    return cases
+
+
+RECORD_CASES = _record_cases()
+
+
+@pytest.mark.parametrize("at", ["former", "note"])
+@pytest.mark.parametrize("case", sorted(RECORD_CASES))
+def test_a_record_that_does_not_hold_together_is_set_aside_and_never_written_from(tmp_path, monkeypatch, at, case):
+    """Second review of PR #164: valid JSON that isn't a change of this note (an empty `former` erased the archive and
+    the moved line). Every field is checked against the files before recovery writes anything."""
+    home = private_home(tmp_path)
+    put(home, ARCHIVE, EARLIER)
+    interrupted(home, monkeypatch, at=at)
+    pending = tmp_path / notes.pending_rel(NOTE)
+    damaged = json.dumps(RECORD_CASES[case](json.loads(pending.read_text())))
+    pending.write_text(damaged)
+    note, archive = home.read(NOTE), home.read(ARCHIVE)
+
+    assert home.settle_changes() == 1
+    assert home.read(NOTE) == note and home.read(ARCHIVE) == archive  # neither file touched
+    (kept,) = home.needs_look(NOTE)
+    assert kept.read_text() == damaged and not pending.exists()  # kept as it was, and the note is flagged
+    blocked = home.memory_write(NOTE, "add", line(60), today=TODAY, owner_side=True)
+    assert not blocked.ok and "needs a look" in blocked.error  # no more lines move until the owner looks
+
+
+@pytest.mark.parametrize("at", ["former", "note", "unlink"])
+def test_a_record_that_holds_together_still_finishes_the_change(tmp_path, monkeypatch, at):
+    home = private_home(tmp_path)
+    put(home, ARCHIVE, EARLIER)
+    interrupted(home, monkeypatch, at=at)
+    assert home.settle_changes() == 1 and home.needs_look(NOTE) == ()
+    assert line(0) not in home.read(NOTE) and home.read(NOTE).endswith("- Planted a lemon tree")
+    assert home.read(ARCHIVE) == EARLIER + archived(line(0)) + "\n"
+
+
+@pytest.mark.parametrize("at", ["former", "note"])
+def test_a_stale_record_that_holds_together_keeps_every_line_and_cuts_nothing(tmp_path, monkeypatch, at):
+    """A record of a change made before the archive's last line: whole in itself, but not of these files any more."""
+    home = private_home(tmp_path)
+    put(home, ARCHIVE, EARLIER)
+    interrupted(home, monkeypatch, at=at)
+    pending = tmp_path / notes.pending_rel(NOTE)
+    record = json.loads(pending.read_text())
+    pending.write_text(json.dumps({**record, "former_before": "", "former": record["former"].replace(EARLIER, "")}))
+    note, archive = home.read(NOTE), home.read(ARCHIVE)
+
+    home.settle_changes()
+    assert home.read(NOTE) == note and home.read(ARCHIVE).startswith(archive)  # nothing overwritten or cut
+    every = set(home.read(NOTE).splitlines()) | {notes.parse_former(raw)[0] for raw in home.read(ARCHIVE).splitlines()}
+    assert {line(0), "- Planted a lemon tree", "- Swept the chimney"} <= every
+    assert len(home.needs_look(NOTE)) == 1 and not pending.exists()
+
+
+async def test_a_groups_size_limit_follow_up_never_removes_or_rewrites_the_owners_shared_lines(make_app, tmp_path):
+    """Second review of PR #164: a group's consolidation follow-up removed an owner-written `{any}` line from a full
+    entity note. A chat's pass rewrites or removes only lines tagged to that chat."""
+    from test_memory_pass import add, approve, ops, put as say
+
+    shared = [line(n, tag=" {any}") for n in range(14)]  # the owner's lines, shared with every chat
+    full = "\n".join(shared)
+    remove = {"file": "places/home.md", "op": "remove", "old": shared[3]}
+    merge = {"file": "places/home.md", "op": "replace", "old": shared[4], "text": "Line 04 and the new shed"}
+    app = make_app(contents=(ops(add("places/home.md", "Has a new shed")), ops(remove, merge, add("places/home.md", "Has a new shed"))))
+    put(app.home, NOTE, full)
+    await approve(app, GROUP)
+    await say(app, GROUP, 1, "we built a shed")
+    from dom.memory_pass import MemoryPass
+
+    await MemoryPass(app).run(GROUP)
+    assert len(app.script.requests) == 2  # the follow-up was asked
+    assert app.home.read(NOTE) == full and not (tmp_path / notes.former_rel(NOTE)).exists()
+
+
+OWES = "ben owes anna 40 for the concert tickets"
+
+
+@pytest.mark.parametrize(("new", "filed"), [
+    ("anna owes ben 40 for concert tickets", False),  # the roles swap: every word kept, never filed
+    ("ben owes anna 40 for concert tickets", True),  # only a function word dropped
+])
+async def test_a_tidy_up_that_swaps_lower_case_roles_is_never_filed(make_app, new, filed):
+    """Second review of PR #164: both names lower case, so the capitalised-name order check never saw the swap."""
+    app = doctor_app(make_app)
+    text = tight_notes().replace("- Allergic to peanuts and cashews", f"- {OWES}")
+    put(app.home, TIGHT, text)
+    listed = [raw for raw in text.splitlines() if raw.startswith("- ") and "core" not in raw]
+    number = next(n for n, raw in enumerate(listed, 1) if OWES in raw)
+    app.script.contents = [json.dumps({"edits": [{"lines": [number], "new": new}]})]
+    await app.memory_doctor.run()
+    rows = [body(row) for row in await doctor_rows(app)]
+    assert [f"- {new}" in row["new"].splitlines() for row in rows if "Tidy-up" in row["reason"]] == ([True] if filed else [])

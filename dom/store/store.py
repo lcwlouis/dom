@@ -16,7 +16,7 @@ import secrets
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -2716,6 +2716,19 @@ class Store:
     def _kv_set_many(self, values: dict[str, str]) -> None:
         with self._tx() as conn:
             self._write_kv(conn, values)
+
+    async def kv_update(
+        self, keys: Iterable[str], change: Callable[[dict[str, str | None]], dict[str, str]],
+        *, under: AbstractContextManager[Any] | None = None,
+    ) -> None:
+        """Rewrite kv rows in one transaction: `change` gets the current value of each of `keys` (None when missing) and
+        returns the values to write. `under` (a lock, say) is held from before the read until after the commit, so what
+        `change` checks under it stays true until the rows it decides are written."""
+        def update() -> None:
+            with under or nullcontext(), self._tx() as conn:
+                self._write_kv(conn, change({key: self._kv_get(key) for key in keys}))
+
+        await self._run(update)
 
     def _write_kv(self, conn: sqlite3.Connection, values: dict[str, str]) -> None:
         now = _now()

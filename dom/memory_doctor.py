@@ -298,7 +298,9 @@ def tidy_fixes(lines: Sequence[NoteLine], edits: object) -> list[Fix]:
     """The memory model's tidy-up edits (`lines`: ids from 1 into `lines`; `new`: the line that replaces them) that
     hold: at most MAX_TIDY_LINES lines, no line in two edits, never a core memory, every line under one heading with one
     source tag (an edit never changes who may read a line), shorter than the lines it replaces, and keeping every
-    detail of each of them: every content word, name, number and date (`fact_match.keeps_every_detail`). The new line takes the first line's place, bullet and tag, and their entities."""
+    detail of each of them: every content word, name, number and date (`fact_match.keeps_every_detail`), its content
+    words in its order (`fact_match.keeps_order`: a merge never swaps who owes whom). The new line takes the first
+    line's place, bullet and tag, and their entities."""
     fixes: list[Fix] = []
     used: set[int] = set()
     for edit in edits if isinstance(edits, list) else []:
@@ -313,7 +315,8 @@ def tidy_fixes(lines: Sequence[NoteLine], edits: object) -> list[Fix]:
                 or len({line.source for line in old}) != 1 or len(text) >= sum(len(line.body) for line in old)):
             continue
         said = fact_match.tokens(text)
-        if not all(fact_match.keeps_every_detail(line.tokens, said) for line in old):
+        if not all(fact_match.keeps_every_detail(line.tokens, said) and fact_match.keeps_order(line.tokens, said)
+                   for line in old):
             continue
         lead = match.group(0) if (match := _LEAD.match(old[0].raw)) else "- "
         entities = notes.normalize_entities([ref for line in old for ref in line.entities])

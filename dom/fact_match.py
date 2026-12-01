@@ -203,6 +203,9 @@ class Tokens:
     # Each clause's capitalised words in the order they come, so "Porto to Lisbon" isn't carried by "Lisbon
     # to Porto", while two clauses may swap ("lives in Berlin and works in Munich").
     order: tuple[tuple[str, ...], ...] = ()
+    # Every content word in the order the text has them, so a rewording that swaps lower-case roles ("ben owes anna"
+    # for "anna owes ben") is told from one that keeps them (`keeps_order`).
+    sequence: tuple[str, ...] = ()
 
     @property
     def words(self) -> frozenset[str]:
@@ -328,6 +331,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
     every: list[str] = []
     clause_sets: list[set[str]] = []
     ordered: list[tuple[str, ...]] = []
+    sequence: list[str] = []
     for starts, clause in _clauses(_scan(text)):
         # Each item's word as compared (lower case, no apostrophes), as written, and whether it was possessive.
         words = [(_APOSTROPHES.sub("", value[0].casefold()), *value) if kind == "word" else ("", "", False)
@@ -403,10 +407,13 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                         if possessive or subject or previous in _PEOPLE or previous == "with":
                             people.add(word)
                 content.add((word, flags))
+                sequence.append(word)
     if not (content or fixed or predicates):  # a fact of stop words only ("Likes it") is compared by all its words
-        return Tokens(frozenset((_stem(word), "") for word in every if word))
+        stems = [_stem(word) for word in every if word]
+        return Tokens(frozenset((stem, "") for stem in stems), sequence=tuple(stems))
     return Tokens(frozenset(content), frozenset(fixed), frozenset(predicates), frozenset(names), frozenset(people),
-                  frozenset(frozenset(c) for c in clause_sets if c), tuple(tuple(dict.fromkeys(c)) for c in ordered if len(c) > 1))
+                  frozenset(frozenset(c) for c in clause_sets if c), tuple(tuple(dict.fromkeys(c)) for c in ordered if len(c) > 1),
+                  tuple(sequence))
 
 
 def _as_tokens(value: Tokens | str) -> Tokens:
@@ -521,6 +528,13 @@ def keeps_every_detail(fact: Tokens | str, line: Tokens | str) -> bool:
     """Whether the line holds every content word, name, person, number and date of the fact, with the same flags and
     nothing contradicting it: what a rewording may never lose (the memory doctor's tidy-ups)."""
     return coverage(fact, line) >= 1.0
+
+
+def keeps_order(fact: Tokens | str, line: Tokens | str) -> bool:
+    """Whether the line has the fact's content words in the fact's order (others may come between): a merge may drop
+    function words and join lines, never swap who does what to whom, whatever the case of the names."""
+    rest = iter(_as_tokens(line).sequence)
+    return all(any(_same(word, other) for other in rest) for word in _as_tokens(fact).sequence)
 
 
 def shortest(fact: Tokens | str) -> int:

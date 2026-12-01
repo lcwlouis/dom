@@ -70,7 +70,9 @@ boundary, so a group or friend's DM can retrieve only lines tagged to it and `{a
 retrieve all public lines. Three rules close the gaps a tag cannot: every line of `memory/chats/<id>.md` belongs to that
 chat alone, whatever its tag says; an untagged line in a place, project or goal note is the owner's, for the owner DM
 only (`{any}` shares it), and a group's memory pass neither sees nor changes it; and another chat sees a person's note
-only when that person is in the chat, the same reach as the notes prompt.
+only when that person is in the chat, the same reach as the notes prompt. A chat's memory pass (its size-limit
+follow-up included) rewrites or removes only the lines of a place, project or goal note tagged to that chat: an
+untagged line there is yours, and an `{any}` line may be too, so it never touches either.
 The filter is SQL in code on every mode (keyword, meaning, entity) and on `related`, never prompt text.
 
 SQLite is a rebuildable index, not the source of truth. It records each fact's file, line, source chat, dates, entities
@@ -358,7 +360,9 @@ facts held for room got a fresh try."). The release is recorded in `kv` as `impo
 in a loop. (v0.9.1's look also asked Jev again about the facts waiting for your word; that is gone.)
 
 A fact found already in your notes leaves the queue only while the line holding it is still there: the judging reads
-your notes before its Jev decision, so if you remove the line meanwhile, the fact stays queued and is tried again.
+your notes before its Jev decision, so if you remove the line meanwhile, the fact stays queued and is tried again. The
+check and the queue's rewrite are one step (one store transaction, with note writes held), so a save of the note
+can't slip between them: it waits the moment it takes, and lands after.
 
 A reminder is made once per fact: the queue notes it on the fact as soon as it exists, so a retry (after a full note
 or a crash) never makes a second one, and the reminders themselves refuse a second active reminder with the same text,
@@ -424,7 +428,7 @@ What it looks for:
 | Export dates | When at least five approved facts from one import, and half of them, end with the same `(Sep 2026)`, that is the day the other assistant exported them; a line that uses it as a start date ("since Sep 2026", "from Sep 2026", "started Sep 2026", "taken on Sep 2026"). Any other use stays: "trip to Japan in Sep 2026" may be a real date | The same line without that date |
 | Double bullets | `- - text` | `- text` |
 | Notes almost full | A capped note past 90% of its limit (never a place, project or goal note: those make room) | One notice to you, and the Memory health line; it warns again only after the note drops below 85% |
-| A tight `USER.md` or `NOTES.md` | Either at 95% of its limit: the memory model proposes merging lines that say the same thing and shortening wordy ones, once per version of the note and not while the doctor's fixes to it wait for you. An edit is kept only when it merges at most 4 lines under one heading with one source tag, is shorter, keeps every detail of each line it replaces (every content word, name, number and date), and touches no core memory. The model is asked once per version of the note: its answer is kept, so an edit the day's room leaves unfiled is filed on a later run without asking again, and a spend hold after one note's answer keeps that note's edits | One fix per merge or shortening ("Tidy-up: …"); a line it replaces lands in the former file when you approve |
+| A tight `USER.md` or `NOTES.md` | Either at 95% of its limit: the memory model proposes merging lines that say the same thing and shortening wordy ones, once per version of the note and not while the doctor's fixes to it wait for you. An edit is kept only when it merges at most 4 lines under one heading with one source tag, is shorter, keeps every detail of each line it replaces (every content word, name, number and date) with each line's content words in that line's order (a merge may drop function words and join lines, never swap who owes whom, whatever the case of the names), and touches no core memory. The model is asked once per version of the note: its answer is kept, so an edit the day's room leaves unfiled is filed on a later run without asking again, and a spend hold after one note's answer keeps that note's edits | One fix per merge or shortening ("Tidy-up: …"); a line it replaces lands in the former file when you approve |
 
 It stays quiet on what the audit of a real home showed to be fine: an entity link with no note file (entities can
 live in the index alone), a group's line that carries its own `{chat <id>}` tag, untagged lines in place, project and
@@ -488,14 +492,22 @@ instead of the write being refused.
   `{any}` is shared, a `{chat <id>}` line stays in that chat. Lines that were replaced, removed or ran out of date are
   not facts any more and stay out of search.
 - **One change.** The note and its former file change together. The change is written down first
-  (`<note>.pending.json` beside the note: the note before and after, the former file before and after), then the
+  (`<note>.pending.json` beside the note: the note and its archive by name, the note before and after, the former
+  file before and after), then the
   former file, then the note, then the record goes. After a crash Dom finishes the change at start-up (or before the
   note's next write) only when both files are exactly as the change left them at some step.
-- **When recovery can't be sure.** If either file was edited by hand in between (outside Dom, while he was down), or
-  the record can't be read, Dom keeps every copy: neither file is overwritten or cut, and a line only the change held
+- **A record is checked before anything is written from it.** Dom finishes a change only from a record that is one
+  he could have written for that note: exactly its fields, each text; the note and its archive by their own names;
+  an archive after the change that is the archive before it with former lines added; each of those a line the note
+  held before; and every line the change takes out of the note among them. A record that can't be read, or doesn't
+  hold together (a field missing, empty or of the wrong type, another note's path, an archive it would cut, a line it
+  would drop or make up), is set aside as below with both files left exactly as they are.
+- **When recovery can't be sure.** If either file was edited by hand in between (outside Dom, while he was down), Dom
+  keeps every copy: neither file is overwritten or cut, and a line only the change held
   (one it moved, or one it was adding) that neither file holds any more is added to the former file, a moved line as
   the change wrote it and an added one marked `kept from an interrupted change`. A duplicate line is acceptable; a lost
-  line never is. The record is kept beside the note as `<note>.unsettled-<time>.json`, and the note waits for your
+  line never is. Either way the record is kept beside the note as `<note>.unsettled-<time>.json`, and the note waits
+  for your
   look: no more lines move to its archive (a write that needs room is refused for size) until you save the note on
   the Memory page. Your save renames the record `<note>.settled-<time>.json`, still kept.
 - **What you see.** The import organizer's "Imported memories organized" notice says how many older lines moved and
