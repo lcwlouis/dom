@@ -7,6 +7,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from tghelpers import FINAL, FRIEND, GROUP, OWNER, drain_dispatch, tg, turn_requests
@@ -25,6 +26,46 @@ OWNER_ONLY_NAMES = {
     "find_devices", "task_mode", "start_desktop_task",
     "coding_overview", "coding_thread", "coding_search", "coding_send",
 }
+
+
+async def test_dated_fact_correction_checks_the_notes_and_asks_in_the_owner_dm(make_app):
+    app = make_app(contents=(FINAL,))
+    _write(app, "private/NOTES.md", "- The sample meetup is on 5 Dec (until 2026-12-05)")
+    owner = _msg(1, text="nope, that was last Saturday")
+    await app.dispatch._compose_turn(
+        OWNER, "owner_dm", owner, None, [owner], app.dispatch.now() + timedelta(minutes=5),
+        0, False, parse_habits(""),
+    )
+
+    first = turn_requests(app)[0]["messages"]
+    assert "check your notes" in first[0]["content"].lower()
+    assert "The sample meetup is on 5 Dec" in first[1]["content"]
+    assert "ask whether" in first[1]["content"].split("</chat_window>")[1].lower()
+    tail = first[1]["content"].split("</chat_window>")[1]
+    for machinery in ("notes_changed below", "the tool is available"):  # v0.9.6 review (Fable): no machinery wording
+        assert machinery not in tail
+
+
+async def test_the_two_week_calendar_uses_local_dates_and_leaves_the_cache_prefix_stable(make_app):
+    app = make_app(contents=(FINAL, FINAL))
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.presence.tz = ZoneInfo(app.config.timezone)
+    owner = _msg(1, text="what day is the 5th?")
+    for instant in (datetime(2026, 11, 30, 23, tzinfo=timezone.utc), datetime(2026, 12, 1, 23, tzinfo=timezone.utc)):
+        app.dispatch.now.at = instant
+        await app.dispatch._compose_turn(
+            OWNER, "owner_dm", owner, None, [owner], app.dispatch.now() + timedelta(minutes=5),
+            0, False, parse_habits(""),
+        )
+
+    first, second = [request["messages"] for request in turn_requests(app)]
+    assert first[0] == second[0]
+    tail = first[1]["content"].split("</chat_window>")[1]
+    assert (
+        "Tue 1 Dec, Wed 2 Dec, Thu 3 Dec, Fri 4 Dec, Sat 5 Dec, Sun 6 Dec, Mon 7 Dec, "
+        "Tue 8 Dec, Wed 9 Dec, Thu 10 Dec, Fri 11 Dec, Sat 12 Dec, Sun 13 Dec, Mon 14 Dec"
+    ) in tail
+    assert "Tue 15 Dec" in second[1]["content"].split("</chat_window>")[1]
 
 
 def _ctx(app, scope="owner_dm", chat_id=OWNER, sender_id=OWNER, participant_ids=()):

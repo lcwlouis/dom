@@ -427,6 +427,7 @@ What it looks for:
 | Check | How | The fix |
 | --- | --- | --- |
 | Two lines that disagree | Lines about one subject (the note's person, place or project, a linked entity, or two rare words in common) with a conflict the word check sees (another date, month, name or number, an open status against a done one, a negation), confirmed by Jev | A question to you in your DM (below) |
+| A dated plan you contradict in your DM | The background memory pass finds an alternative in your own message and keeps the existing dated plan in place | A question to you in your DM with the saved plan and the version from chat |
 | Lines about what Dom can do | A line under a heading about Dom, or naming Dom or an assistant with words like can, sees, connected, access, is read by Jev with its heading. Your own rules about Dom ("never call me X") stay | Remove the line: Dom's capability sheet says what he can do |
 | A previous assistant's residue | To-do wording ("unanswered", "reminder delivered", "item completed", "offered to"), ids from another system (`goal_2a79f`), an assistant's name as the one acting, judged by Jev | Remove the line |
 | Duplicates | The same text twice, or two lines sharing at least two rare words that Jev says repeat each other | Remove the copy, only when the line kept is read everywhere the copy is (a `MEMORY.md` line is read in every chat, a private note only in your DM, a person's note, by id or by handle, wherever that person is), and never a core memory |
@@ -450,6 +451,14 @@ and it has been quiet for 15 minutes. A question unanswered for 2 days stops wai
 buttons still work). A tap checks that both lines are still as they were asked; if either changed, Dom says so,
 changes nothing and closes the question. A pair is asked only when the DM may show both lines: never a line tagged to a
 group or another chat.
+
+**A date from chat differs from a note.** Dom checks his notes before agreeing and asks whether the date moved. If
+the memory doctor is enabled and the owner only contradicts a dated plan in `USER.md` or `NOTES.md` ("nope, that was
+last Saturday"), the background memory pass leaves the line in place and queues the two versions for the same
+question flow. A change he asks for ("move the dentist to Friday", "it's now Friday") updates the note directly, and
+with the doctor off nothing is held. A line dated only by `(until …)` or `(as of …)` is not a dated plan. Choosing
+the saved version keeps the plan as written. Choosing the chat version approves a replacement of the dated line,
+keeps its `(until …)` end date, and keeps the previous wording in its former file.
 
 **Cost and pace.** A run starts at most every 6 hours. Lines go to Jev (the decisions model triage uses) 20 to a
 decision, at most 10 decisions a run, each recorded as memory usage and under the spend rules; a decision the spend

@@ -205,13 +205,18 @@ class Home:
         entities: tuple[str, ...] = (),
         today: date | None = None,
         owner_side: bool = False,
+        hold_dated_plans: bool = False,
     ) -> WriteResult:
         """`source` marks a write that came from the memory pass: the chat the facts came from. Such a write cannot
         pin a line (core marks in its text are dropped) and its lines get that chat's source tag unless it says `{any}`.
-        `owner_side` marks the owner's own write, the only kind that may move lines to an archive (see ROOM_GROWTH)."""
+        `owner_side` marks the owner's own write, the only kind that may move lines to an archive (see ROOM_GROWTH).
+        `hold_dated_plans` refuses a replace or remove that touches a dated plan (notes.dated_plan): the memory pass
+        asks the owner about it instead (dom.memory_doctor.queue_dated_plan)."""
         # Proposal decisions run in the store worker. Serialize their edits with memory passes.
         with _MEMORY_WRITE_LOCK:
-            return self._memory_write(rel, op, text, old, source, entities, today or date.today(), owner_side)
+            return self._memory_write(
+                rel, op, text, old, source, entities, today or date.today(), owner_side, hold_dated_plans,
+            )
 
     @contextmanager
     def writes_held(self) -> Iterator[None]:
@@ -231,6 +236,7 @@ class Home:
         entities: tuple[str, ...],
         today: date,
         owner_side: bool,
+        hold_dated_plans: bool = False,
     ) -> WriteResult:
         try:
             path = self._resolve(rel)
@@ -264,6 +270,8 @@ class Home:
                 return WriteResult(False, current, "that line is a core memory (pinned); leave it as it is")
             if source is not None and any(_foreign(line, source, rel) for line in touched):
                 return WriteResult(False, current, "that line belongs to another chat's notes")
+            if hold_dated_plans and any(notes.dated_plan(line) for line in touched):
+                return WriteResult(False, current, "the owner needs to settle a dated plan before it can change")
             if op == "replace":
                 line_start = current.rfind("\n", 0, start) + 1
                 line_end = current.find("\n", end)

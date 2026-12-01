@@ -284,6 +284,176 @@ async def test_a_contradiction_is_asked_in_the_dm_with_both_versions(make_app):
     assert await app.memory_doctor.ask_due() is False
 
 
+@pytest.mark.parametrize(("line", "dated"), [
+    ("- dentist on 3 May", True), ("- dentist May 3", True), ("- moving in May", True), ("- trip on 2026-12-05", True),
+    ("- 3 may be 4 cats", False), ("- the cats may be 4 by now", False),
+    ("- likes oat milk (until 2026-12-05)", False), ("- likes oat milk (as of 2026-12-01)", False),
+])
+def test_a_dated_plan_needs_a_date_of_its_own(line, dated):
+    """v0.9.6 review (Fable): an end date or "may" the verb made a line a dated plan."""
+    from dom import notes
+
+    assert notes.dated_plan(line) is dated
+
+
+@pytest.mark.parametrize("choice", ["first", "second", "stale"])
+async def test_memory_pass_queues_a_dated_plan_question_for_the_owner(make_app, choice):
+    from dom.memory_pass import MemoryPass
+
+    plan = "- Sample meetup is planned for 5 Dec (until 2026-12-05) {entities project:sample}"
+    alternative = "Sample meetup happened on 28 Nov 2026"
+    question = {"file": "NOTES.md", "op": "question", "old": plan, "text": alternative}
+    responses = tuple(json.dumps({"ops": [{**question, "message": mid}], "summary": ""}) for mid in (2, 3))
+    app = make_app(contents=responses)
+    app.config = app.config.model_copy(update={"memory_self_edit": True})
+    app.dispatch.now.at = NOW
+    put(app.home, "private/NOTES.md", plan + "\n")
+    await online_and_quiet(app)
+    for message_id in (2, 3):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(OWNER), msg_id=message_id, role="user", sender_user_id=OWNER, authored=True,
+            visibility_scope=app.store.visibility_for(OWNER), text="nope, that was last Saturday",
+            created_at=(NOW - timedelta(hours=1)).isoformat(),
+        ))
+        assert await MemoryPass(app).run(OWNER)
+    await app.store.mark_chat_read(OWNER, 3)
+
+    assert private(app).read("private/NOTES.md") == plan + "\n"
+    assert await doctor_rows(app) == []
+    (finding,) = await app.store.doctor_findings(("question",))
+    assert finding["line"] == plan and finding["other_line"] == alternative
+    assert "dated plan" in app.script.requests[0]["messages"][0]["content"].lower()
+    assert await app.memory_doctor.ask_due() is True
+    (card,) = app.bot.of("send", OWNER)
+    assert "5 Dec" in card[2] and "28 Nov 2026" in card[2]
+    if choice == "stale":
+        changed = plan.replace("5 Dec", "6 Dec").replace("12-05", "12-06") + "\n"
+        put(app.home, "private/NOTES.md", changed)
+        await app.memory_doctor.answer(finding["id"], "second", app.bot._next_id)
+        assert private(app).read("private/NOTES.md") == changed
+        assert await app.proposals.settled() == []
+        return
+    await app.memory_doctor.answer(finding["id"], choice, app.bot._next_id)
+
+    if choice == "first":
+        assert private(app).read("private/NOTES.md") == plan + "\n"
+        assert await app.proposals.settled() == []
+    else:
+        # The old line's end date stays, so the plan still leaves the note when it passes.
+        assert private(app).read("private/NOTES.md") == f"- {alternative} (until 2026-12-05) {{entities project:sample}}\n"
+        assert (await app.proposals.settled())[0]["status"] == "approved"
+
+
+@pytest.mark.parametrize("mode", ["deleted_file_first", "deleted_file_second", "deleted_line_second"])
+async def test_dated_plan_answer_never_resurrects_a_deleted_note_or_line(make_app, mode):
+    from dom.memory_pass import MemoryPass
+
+    plan = "- Sample meetup is planned for 5 Dec (until 2026-12-05)"
+    alternative = "Sample meetup happened on 28 Nov 2026"
+    response = json.dumps({"ops": [{"file": "NOTES.md", "op": "question", "old": plan, "text": alternative, "message": 2}], "summary": ""})
+    app = make_app(contents=(response,))
+    app.config = app.config.model_copy(update={"memory_self_edit": True})
+    app.dispatch.now.at = NOW
+    put(app.home, "private/NOTES.md", plan + "\n")
+    await online_and_quiet(app)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=2, role="user", sender_user_id=OWNER, authored=True,
+        visibility_scope=app.store.visibility_for(OWNER), text="nope, that was last Saturday",
+        created_at=(NOW - timedelta(hours=1)).isoformat(),
+    ))
+    assert await MemoryPass(app).run(OWNER)
+    await app.store.mark_chat_read(OWNER, 2)
+    assert await app.memory_doctor.ask_due() is True
+    (finding,) = await app.store.doctor_findings(("asked",))
+
+    choice = "first" if mode == "deleted_file_first" else "second"
+    if mode == "deleted_line_second":
+        newer = "- Dentist booked for 9 Dec (until 2026-12-09)\n"
+        put(app.home, "private/NOTES.md", newer)
+        outcome = await app.memory_doctor.answer(finding["id"], choice, app.bot._next_id)
+        assert outcome == "That line changed since I asked; nothing was changed."
+        assert private(app).read("private/NOTES.md") == newer
+    else:
+        (app.home.root / "private/NOTES.md").unlink()
+        outcome = await app.memory_doctor.answer(finding["id"], choice, app.bot._next_id)
+        assert outcome == "That line changed since I asked; nothing was changed."
+        assert not (app.home.root / "private/NOTES.md").exists()
+    assert (await app.store.doctor_finding(finding["id"]))["status"] == "gone"
+    assert await app.proposals.pending() == [] and await app.proposals.settled() == []
+
+
+async def test_dated_plan_answer_keeps_newer_lines_in_same_note(make_app):
+    from dom.memory_pass import MemoryPass
+
+    plan = "- Sample meetup is planned for 5 Dec (until 2026-12-05)"
+    alternative = "Sample meetup happened on 28 Nov 2026"
+    response = json.dumps({"ops": [{"file": "NOTES.md", "op": "question", "old": plan, "text": alternative, "message": 2}], "summary": ""})
+    app = make_app(contents=(response,))
+    app.config = app.config.model_copy(update={"memory_self_edit": True})
+    app.dispatch.now.at = NOW
+    put(app.home, "private/NOTES.md", plan + "\n")
+    await online_and_quiet(app)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=2, role="user", sender_user_id=OWNER, authored=True,
+        visibility_scope=app.store.visibility_for(OWNER), text="nope, that was last Saturday",
+        created_at=(NOW - timedelta(hours=1)).isoformat(),
+    ))
+    assert await MemoryPass(app).run(OWNER)
+    await app.store.mark_chat_read(OWNER, 2)
+    assert await app.memory_doctor.ask_due() is True
+    (finding,) = await app.store.doctor_findings(("asked",))
+
+    # Another line is added to NOTES.md before the owner answers "2 is right": newer text stays intact.
+    newer = "- Dentist booked for 9 Dec (until 2026-12-09)"
+    put(app.home, "private/NOTES.md", f"{plan}\n{newer}\n")
+    outcome = await app.memory_doctor.answer(finding["id"], "second", app.bot._next_id)
+    assert outcome == "Updated the plan in NOTES.md."
+    assert private(app).read("private/NOTES.md") == f"- {alternative} (until 2026-12-05)\n{newer}\n"
+
+
+@pytest.mark.parametrize("mid_change", ["edited", "deleted"])
+async def test_dated_plan_answer_mid_answer_change_never_overwrites_or_resurrects(make_app, monkeypatch, mid_change):
+    from dom.memory_pass import MemoryPass
+
+    plan = "- Sample meetup is planned for 5 Dec (until 2026-12-05)"
+    alternative = "Sample meetup happened on 28 Nov 2026"
+    response = json.dumps({"ops": [{"file": "NOTES.md", "op": "question", "old": plan, "text": alternative, "message": 2}], "summary": ""})
+    app = make_app(contents=(response,))
+    app.config = app.config.model_copy(update={"memory_self_edit": True})
+    app.dispatch.now.at = NOW
+    put(app.home, "private/NOTES.md", plan + "\n")
+    await online_and_quiet(app)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=2, role="user", sender_user_id=OWNER, authored=True,
+        visibility_scope=app.store.visibility_for(OWNER), text="nope, that was last Saturday",
+        created_at=(NOW - timedelta(hours=1)).isoformat(),
+    ))
+    assert await MemoryPass(app).run(OWNER)
+    await app.store.mark_chat_read(OWNER, 2)
+    assert await app.memory_doctor.ask_due() is True
+    (finding,) = await app.store.doctor_findings(("asked",))
+
+    real_decide = app.proposals.decide
+    replaced_text = "- Sample meetup moved to 12 Dec (until 2026-12-12)\n"
+
+    async def change_before_decide(proposal_id, approve):
+        if mid_change == "deleted":
+            (app.home.root / "private/NOTES.md").unlink()
+        else:
+            put(app.home, "private/NOTES.md", replaced_text)
+        return await real_decide(proposal_id, approve)
+
+    monkeypatch.setattr(app.proposals, "decide", change_before_decide)
+    outcome = await app.memory_doctor.answer(finding["id"], "second", app.bot._next_id)
+    assert outcome == "That line changed since I asked; nothing was changed."
+    if mid_change == "deleted":
+        assert not (app.home.root / "private/NOTES.md").exists()
+    else:
+        assert private(app).read("private/NOTES.md") == replaced_text
+    assert (await app.store.doctor_finding(finding["id"]))["status"] == "gone"
+    assert await app.proposals.pending() == []
+
+
 async def test_a_tap_files_the_edit_and_approves_it_in_one_go(make_app):
     app = await asked_app(make_app)
     (card,) = question_cards(app)

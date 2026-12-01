@@ -38,6 +38,19 @@ _ANY_META = re.compile(rf"[ \t]*{_META}")
 _ONE_META = re.compile(r"\{(any|chat -?\d+|core (owner|dom) (\d{4}-\d{2}-\d{2})(?::([^{}\n]*))?)\}")
 _ONE_ENTITY_META = re.compile(_ENTITY_META)
 _UNTIL = re.compile(r"\(until (\d{4})-(\d{2})-(\d{2})\)")
+_AS_OF = re.compile(r"\(as of [^)]*\)", re.IGNORECASE)
+# "may" is the month only in a date: capitalised, or before a day number or the end of a phrase ("3 may" yes, "3 may be
+# 4 cats" no).
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|(?-i:May)|may(?=\s*(?:$|[,.;:)!?]|\d))|jun(?:e)?|jul(?:y)?"
+    r"|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+_PLAN_DATE = re.compile(
+    rf"\b(?:\d{{4}}-\d{{2}}-\d{{2}}|{_DAY}\s+(?:of\s+)?{_MONTH}|{_MONTH}\.?\s+{_DAY}"
+    rf"|(?:in|by|until|till|since|before|after|early|mid|late)\s+{_MONTH})\b",
+    re.IGNORECASE,
+)
 _BULLET = re.compile(r"^[ \t]*[-*][ \t]+")
 _BULLET_MARK = re.compile(r"^[ \t]*[-*](?:[ \t]+|$)")
 _BULLETS = re.compile(r"^[ \t]*(?:[-*][ \t]+)+")
@@ -170,6 +183,12 @@ def expired_until(line: str, today: date) -> bool:
         return date(*map(int, match.groups())) < today
     except ValueError:
         return False
+
+
+def dated_plan(raw: str) -> bool:
+    """Whether a bullet records a date. A freshness stamp ("(as of …)") or an end date ("(until …)") alone does not
+    date a plan."""
+    return is_bullet(raw) and bool(_PLAN_DATE.search(_UNTIL.sub("", _AS_OF.sub("", parse_line(raw).body))))
 
 
 def former_rel(rel: str) -> str:

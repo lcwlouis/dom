@@ -238,9 +238,17 @@ def render() -> str:
         "the primary failed gets no style put-back. A second answer's bubbles are sent as they stand, with "
         "everything else (private, voice, a sticker, the "
         "reaction) kept from the first answer. The Turn log shows `Style put back`.",
-        "Required tools, action promises, media promises and style share one put-back per turn, in that order. "
-        "If the put-back is spent, Dom cuts any unkept media promise. Malformed answers still use their own "
-        "recovery path, with style rewording skipped on recovery.",
+        "Required tools, unbacked completion claims, action promises, media promises and style share one "
+        "put-back per turn. A completion claim is checked only in the owner's DM, when his message plainly asks "
+        "for something a tool on offer does (a reminder, the calendar, sending a message or file, a booking, "
+        "deleting, a goal or task; never \"remember\" or \"note that\"), and the reply says it is done "
+        "(\"done\", \"added it\", \"sent\") while that tool did not succeed this turn. Another tool, such as a "
+        "search, does not count. After the put-back only the false sentence is cut; if nothing else would remain, "
+        "the answer goes out as it is and the Turn log shows `Unbacked completion kept`. Any unkept media promise "
+        "that remains is cut. Malformed answers still use their own recovery path, with style rewording skipped "
+        "on recovery.",
+        "Every turn note gives the local dates and weekdays for today and the following 13 days. These dates "
+        "stay in the uncached part of the prompt.",
         "Em, en and figure dashes in every reply the model composes (chat turns, reports, reminders, guest "
         "desktop reports, a message Dom drafts for another chat) are rewritten in code, the way the room types: a hyphen in a range, commas around an aside, a "
         "comma or a full stop between clauses. Code spans and links are left alone, and fixed lines and a verbatim"

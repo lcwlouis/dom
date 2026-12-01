@@ -897,6 +897,250 @@ async def test_a_tool_calling_turn_and_task_mode_are_exempt_from_the_length_chec
     assert len(script.requests) == 1
 
 
+def owner_ctx(env):
+    return ctx_for(env, scope="owner_dm", chat_id=OWNER, sender=OWNER)
+
+
+def asked(text):
+    from dom.actions import requested_actions
+
+    return {"requested": requested_actions(text)}
+
+
+def said(text):
+    return json.dumps({"bubbles": [{"text": text}]})
+
+
+@pytest.mark.parametrize("text", [
+    "remember my sister's birthday is 3 May", "note that i'm off on friday", "i'm going for a run, back at 6",
+    "are you done with work?", "how was the weekend plan", "i'm going to book the flight", "she said she'd book it",
+    "cancel that, nvm", "Text from mom says hi", "done for the day",
+])
+def test_chat_that_is_no_tool_request_requests_nothing(text):
+    from dom.actions import requested_actions
+
+    assert requested_actions(text) == ()
+
+
+@pytest.mark.parametrize(("text", "kind"), [
+    ("set a reminder for 9", "reminder"), ("can you remind me to call mum at 5", "reminder"),
+    ("add it to my calendar", "calendar"), ("ok cool, book a table for 2 at 7", "booking"),
+    ("pls send it to the group", "send"), ("cancel the dentist", "delete"), ("create a goal to run 5k", "goal"),
+])
+def test_an_explicit_request_maps_to_its_tools(text, kind):
+    from dom.actions import requested_actions
+
+    assert kind in [action.kind for action in requested_actions(text)]
+
+
+@pytest.mark.parametrize(("owner", "answer"), [
+    ("remember my sister's birthday is 3 May", "got it"), ("i'm going for a run, back at 6", "got it"),
+    ("are you done with work?", "yep, done."), ("how was the weekend plan", "sorted, going hiking sat"),
+])
+async def test_ordinary_chat_is_never_put_back_as_a_false_done(env, owner, answer):
+    """v0.9.6 review (Fable): these four were put back and then replaced with "I haven't done that."."""
+    script = Script(reply(said(answer)))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": owner}],
+        [a_tool("remind"), a_tool("calendar"), a_tool("goals"), a_tool("message_chat")], owner_ctx(env), **asked(owner),
+    )
+    assert len(script.requests) == 1
+    assert actions.bubbles[0].text == answer
+
+
+@pytest.mark.parametrize("answer", [
+    "got it", "Done with dinner?", 'She said "done".', "I'll set it now", "she said she set it", "done for the day",
+])
+def test_acknowledgements_questions_plans_and_reported_speech_claim_nothing(answer):
+    from dom.actions import Actions, requested_actions
+
+    assert Actions(bubbles=[{"text": answer}]).completion_claim(requested_actions("set a reminder for 9")) is None
+
+
+async def test_a_requested_reminder_claimed_done_without_remind_is_put_back(env):
+    script = Script(reply(said("done")), reply(SHORT))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "set a reminder for 9"}], [a_tool("remind")], owner_ctx(env),
+        **asked("set a reminder for 9"),
+    )
+    assert len(script.requests) == 2
+    assert "was not called successfully" in script.requests[1]["messages"][-1]["content"]
+    assert script.requests[1].get("tools")  # the put-back keeps the tools on offer, so remind can still run
+    assert actions.bubbles[0].text == "yeah all good"
+
+
+async def test_a_different_tools_result_does_not_back_the_claim(env):
+    """A search is not the calendar: "added it" after a search only is put back."""
+    owner = "add it to my calendar"
+    script = Script(reply(tool_calls=[call("search", {})]), reply(said("added it")), reply(SHORT))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": owner}], [a_tool("calendar"), a_tool("search")],
+        owner_ctx(env), **asked(owner),
+    )
+    assert len(script.requests) == 3
+    assert "was not called successfully" in script.requests[2]["messages"][-1]["content"]
+    assert actions.bubbles[0].text == "yeah all good"
+
+
+async def test_the_requested_tools_result_backs_the_claim(env):
+    owner = "add it to my calendar"
+    script = Script(reply(tool_calls=[call("calendar", {})]), reply(said("added it")))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": owner}], [a_tool("calendar")], owner_ctx(env), **asked(owner),
+    )
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text == "added it"
+
+
+async def test_a_failed_or_unoffered_tool_does_not_back_the_claim(env):
+    async def fails(args, ctx):
+        return "error: calendar refused"
+
+    owner = "add it to my calendar"
+    bad = Tool("calendar", "the calendar", {"type": "object", "properties": {}}, fails, {"owner_dm"})
+    for tools, first in ([bad], call("calendar", {})), ([a_tool("calendar")], call("missing_tool", {})):
+        script = Script(reply(tool_calls=[first]), reply(said("Done, I've added it")), reply(SHORT))
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": owner}], tools, owner_ctx(env), **asked(owner),
+        )
+        assert len(script.requests) == 3
+        assert actions.bubbles[0].text == "yeah all good"
+
+
+async def test_an_asked_for_selfie_is_not_a_send_the_tools_must_back(env):
+    """"send me a selfie" is answered with the reply's own media, not message_chat or files: "sent!" is not put back."""
+    from dom.actions import asks_for_media
+
+    for owner in ("send me a selfie", "send a pic pls", "can you send me a voice note"):
+        assert asks_for_media(owner)
+        script = Script(reply(json.dumps({"bubbles": [{"text": "sent!"}], "image": "at my desk"})), reply(SHORT))
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": owner}], [a_tool("message_chat"), a_tool("files")],
+            owner_ctx(env), media_requested=True, **asked(owner),
+        )
+        assert len(script.requests) == 1, owner
+        assert actions.bubbles[0].text == "sent!"
+
+
+async def test_the_check_needs_a_request_and_an_offered_tool_for_it(env):
+    # No request in the owner's message (or not the owner's DM: dispatch passes none), or no tool here that does it.
+    for tools, request in (([a_tool("remind")], {}), ([a_tool("calendar")], asked("set a reminder for 9"))):
+        script = Script(reply(said("done, i added it")))
+        actions = await run_turn(make_client(script), [{"role": "user", "content": "x"}], tools, owner_ctx(env), **request)
+        assert len(script.requests) == 1
+        assert actions.bubbles[0].text == "done, i added it"
+
+
+async def test_a_repeated_claim_has_only_its_sentence_cut(env):
+    from dom import turn_log
+
+    owner = "set a reminder for 9"
+    repeated = said("Done! Which day did you mean?")
+    script = Script(reply(repeated), reply(repeated))
+    trace = turn_log.TurnTrace()
+    with turn_log.track(trace):
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env), **asked(owner),
+        )
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text == "Which day did you mean?"
+    assert "Unbacked completion cut" in trace.steps
+
+
+async def test_a_repeated_claim_that_is_the_whole_answer_goes_out_as_it_is(env):
+    """Never a fixed stand-in line: the second answer is sent and the Turn log records it."""
+    from dom import turn_log
+
+    owner = "set a reminder for 9"
+    script = Script(reply(said("done")), reply(said("done")))
+    trace = turn_log.TurnTrace()
+    with turn_log.track(trace):
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env), **asked(owner),
+        )
+    assert len(script.requests) == 2
+    assert [bubble.text for bubble in actions.bubbles] == ["done"]
+    assert "Unbacked completion kept" in trace.steps
+
+
+async def test_completion_repair_shares_its_budget_with_recomposition(env):
+    from dom.agent import TurnRepairState
+
+    owner = "set a reminder for 9"
+    state = TurnRepairState()
+    repeated = said("Done! Which day did you mean?")
+    script = Script(reply(repeated), reply(repeated), reply(repeated))
+    for expected_calls in (2, 3):
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env),
+            repair_state=state, **asked(owner),
+        )
+        assert len(script.requests) == expected_calls
+        assert actions.bubbles[0].text == "Which day did you mean?"
+
+
+async def test_completion_after_a_tool_result_survives_recomposition(env):
+    from dom.agent import TurnRepairState
+
+    owner = "add it to my calendar"
+    state = TurnRepairState()
+    script = Script(reply(tool_calls=[call("calendar", {})]), reply(PROMISE_DONE), reply(PROMISE_DONE))
+    for expected_calls in (2, 3):
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": owner}], [a_tool()], owner_ctx(env),
+            repair_state=state, **asked(owner),
+        )
+        assert len(script.requests) == expected_calls
+        assert actions.bubbles[0].text == "done, it's in for 3pm"
+
+
+async def test_completion_put_back_shares_budget_with_other_put_backs(env):
+    owner = "set a reminder for 9"
+    remind = [a_tool("remind")]
+    # The completion put-back spends the turn's one put-back, so a long reply with a media promise gets no second one.
+    long_media = json.dumps({"bubbles": [{"text": "sending you a pic. " + "and a long story " * 10}]})
+    script = Script(reply(said("Done")), reply(long_media))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": owner}], remind, owner_ctx(env),
+        media_offered=frozenset({"image"}), style=turn_style(answered=owner), **asked(owner),
+    )
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text.startswith("and a long story")
+
+    # Another put-back spent the budget first (media promise, media nudge, style, required tool): no second put-back,
+    # and the false sentence is cut.
+    done_reply = said("Done! Which day did you mean?")
+    for first, kwargs in (
+        (PROMISED, {"media_offered": frozenset({"image"})}),
+        (SHORT, {"media_offered": frozenset({"image"}), "media_nudge": True}),
+    ):
+        script = Script(reply(first), reply(done_reply))
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": owner}], remind, owner_ctx(env), **kwargs, **asked(owner),
+        )
+        assert len(script.requests) == 2
+        assert actions.bubbles[0].text == "Which day did you mean?"
+
+    script = Script(reply(LONG), reply(done_reply))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": owner}], remind, owner_ctx(env),
+        style=turn_style(answered=owner), **asked(owner),
+    )
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text.startswith("so basically")  # a style rewording with a false done is dropped
+
+    from dom.preferred_name import NAME_REQUEST
+    tool = Tool("set_preferred_name", "x", {"type": "object", "properties": {}}, lambda args, ctx: None, {"owner_dm"})
+    owner = "call me louie. also set a reminder for 9"
+    script = Script(reply(said("louie it is")), reply(done_reply))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": owner}], [tool, *remind], owner_ctx(env),
+        required_tool=("set_preferred_name", NAME_REQUEST), **asked(owner),
+    )
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text == "Which day did you mean?"
+
+
 async def test_style_caps_bubbles_and_records_the_put_back(env):
     from dom import turn_log
 

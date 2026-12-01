@@ -25,7 +25,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from dom import guard, news, notice, preferred_name, salvage, turn_log, workspace
 from dom.secrets import redact_secrets
 from dom import window as chat_window
-from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media
+from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media, requested_actions
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.cross_chat import CrossChat
@@ -205,7 +205,9 @@ class TurnAttempt:
         except asyncio.CancelledError:
             if self.trace.superseded:
                 # Finish an already-started tool once, then let the new generation reuse its result.
-                self.tool_results[key] = await task
+                result = self.tool_results[key] = await task
+                if name in offered and not result.startswith("error:"):
+                    self.repair_state.tools_succeeded.add(name)
             else:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -2547,11 +2549,21 @@ class Dispatcher:
         tools = [] if tool_free else offered_tools
         await self.native.accepted()  # so the capability sheet below knows what his chat model takes as it is
         sheet = await capability_sheet(app, scope, offered_tools)  # what the scope offers even on a tool-free turn, so the cached prefix holds
+        days = [now.date() + timedelta(days=offset) for offset in range(14)]
+        weekdays = ", ".join(f"{day:%a} {day.day} {day:%b}" for day in days)
         note = (
             f"It is {now:%A %Y-%m-%d %H:%M} ({app.config.timezone}). You are in {where} ({scope}).\n"
+            f"Weekdays from today: {weekdays}. Use these dates for weekday answers.\n"
             f"state: online\n"
             f"messages that arrived while away: {away_count}"
         )
+        if scope == "owner_dm":
+            note += (
+                "\nIf the owner corrects a date, check your notes first. If they say something else, tell him what they "
+                "say and ask whether the date moved."
+            )
+            if any(tool.name == "search" for tool in tools):
+                note += " Search the chat if you need what he said before."
         if grants := await live_capabilities(app, scope, chat_id, tools=offered_tools, tool_free=tool_free):
             note += f"\n{grants}"
         if world := app.world.block(app.home, scope, chat_id, window, now):  # files and a cached forecast: no waiting
@@ -2769,6 +2781,8 @@ class Dispatcher:
             ("set_preferred_name", preferred_name.NAME_REQUEST)
             if in_owner_dm and keep_word and preferred_name.asks_for_a_name(newest.text or "") else None
         )
+        # What the owner plainly asks Dom to do with a tool, so a reply can't claim it done without that tool (P1).
+        requested = requested_actions(answered) if in_owner_dm and keep_word else ()
         # A turn that answers someone is held to the room's style (D24 b): its bubbles, its length and worn bits, against
         # every unread human message it answers. The owner DM is exempt from the length check in task mode, and when
         # he asks a question the note's own facts (agenda, reminders, goals) may answer at length.
@@ -2783,6 +2797,7 @@ class Dispatcher:
                 actions = await run_turn(
                     app.client, messages, tools, ctx, rescue=rescue, media_offered=offered_fields, keep_word=keep_word,
                     required_tool=required_tool, style=style, media_nudge=bool(nudge), media_requested=media_requested,
+                    requested=requested,
                 )
             elif (retry := attempt.escalation_retry) is not None:
                 with model_request("escalation", chat_id, partial(self.turn_allowed, chat_id, scope)):
@@ -2791,6 +2806,7 @@ class Dispatcher:
                             retry.provider, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool,
                             media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
                             style=style, media_nudge=bool(nudge), media_requested=media_requested, repair_state=repair_state,
+                            requested=requested,
                         )
                     except MODEL_FAILURES as exc:
                         raise NoFinalAnswer(type(exc).__name__) from exc
@@ -2801,6 +2817,7 @@ class Dispatcher:
                             app.client, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool, escalation=escalation,
                             media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
                             style=style, media_nudge=bool(nudge), media_requested=media_requested, repair_state=repair_state,
+                            requested=requested,
                         )
                     except NoFinalAnswer:
                         if escalation is None or newest is None or not escalation.prepare_retry(

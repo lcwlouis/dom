@@ -1704,6 +1704,25 @@ async def test_a_name_change_in_the_owners_dm_requires_its_tool(setup_dispatch, 
     assert seen and (seen[0] is not None and seen[0][0] == "set_preferred_name") == asked
 
 
+@pytest.mark.parametrize(("text", "answer"), [
+    ("remember my sister's birthday is 3 May", "got it"), ("i'm going for a run, back at 6", "got it"),
+    ("are you done with work?", "yep, done."), ("how was the weekend plan", "sorted, going hiking sat"),
+])
+async def test_ordinary_owner_chat_is_never_answered_with_a_false_done_check(setup_dispatch, text, answer):
+    """v0.9.6 review (Fable): each of these was put back and then replaced with "I haven't done that."."""
+    app, _, _ = await online_with(setup_dispatch, json.dumps({"bubbles": [{"text": answer}]}), chat_id=OWNER)
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text=text)
+    assert [call[2] for call in app.bot.of("send")] == [answer]
+
+
+@pytest.mark.parametrize(("chat", "put_back"), [(OWNER, True), (FRIEND, False)])
+async def test_a_false_done_for_a_requested_reminder_is_put_back_in_the_owners_dm_only(setup_dispatch, chat, put_back):
+    done, asks = json.dumps({"bubbles": [{"text": "done"}]}), json.dumps({"bubbles": [{"text": "9am or 9pm?"}]})
+    app, _, _ = await online_with(setup_dispatch, done, asks, chat_id=chat)
+    await deliver(app, 5, chat_id=chat, sender=chat, text="set a reminder for 9")
+    assert [call[2] for call in app.bot.of("send")] == (["9am or 9pm?"] if put_back else ["done"])
+
+
 async def test_a_restarted_turn_keeps_its_withdrawn_nudge_and_used_put_back(setup_dispatch, monkeypatch):
     """v0.9.5 re-check (Sol): a newer message restarting the turn made a fresh attempt that forgot a nudge the first
     attempt withdrew and the put-back it used (P2: one per turn), so a voice note or a second put-back could follow."""

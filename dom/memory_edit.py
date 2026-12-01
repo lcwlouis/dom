@@ -290,6 +290,9 @@ def prepare_proposal(config: Config, home: Home, body: dict) -> tuple[str, dict]
     reason = clean_reason(body.get("reason"))
     existing = _read_note(home, rel)
     current = existing or ""
+    version = content_version(current)
+    if body.get("expected_version", version) != version:
+        raise ValueError(f"{rel} changed before the edit could be filed.")
     if "op" in body:
         new = apply_edit_op(rel, current, body.get("op"), body.get("text", ""), body.get("old"))
     elif isinstance(body.get("new"), str):
@@ -314,7 +317,7 @@ def prepare_proposal(config: Config, home: Home, body: dict) -> tuple[str, dict]
         "reason": reason,
         "old": current,
         "new": new,
-        "version": content_version(current),
+        "version": version,
         "existed": existing is not None,  # a note deleted since is not brought back by a stale edit
         "diff": diff,
     }
