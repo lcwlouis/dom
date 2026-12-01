@@ -148,6 +148,9 @@ class FixedRandom:
     def uniform(self, lo, hi):
         return (lo + hi) / 2
 
+    def random(self):
+        return 0.99  # a draw that misses every chance below 0.99 (the media nudge's, say), unless a test sets its own
+
 
 async def drain_dispatch(dispatch):
     while dispatch._tasks:

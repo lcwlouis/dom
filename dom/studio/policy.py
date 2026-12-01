@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -119,12 +119,44 @@ def outfits(config: StudioConfig, preset: Preset | None) -> tuple[str, ...]:
     return (config.default_outfit,) if config.default_outfit else ()
 
 
+# The good-moment nudge (v0.9.5, dom.studio.moments): what it names, and why now, by moment. It leads the studio note;
+# the rules above still follow it.
+NUDGE_NAMES: dict[Kind, str] = {"voice": "a voice note", "photo": "a photo", "video_note": "a round video note"}
+NUDGE_WHY = {
+    "greeting": "it's a hello, or the first time you're talking here today",
+    "day": "they asked what you're up to, so you can show or tell them",
+    "photo": "they shared a photo, so you can share one back",
+    "relaxed": "the chat is easy-going and you haven't sent one here in a while",
+    "opener": "you're texting first, so you can open with one of what you're up to right now, as you are today",
+}
+NUDGE_WITHDRAWN = (
+    "This turn looked something up, so the good-moment note about media no longer applies: answer in text."
+)
+
+
+def nudge_line(moment: str, offered: Iterable[str]) -> str:
+    """The nudge for a good moment, naming the kinds on offer (special notes are for milestones, never nudged); empty
+    when none is."""
+    names = [name for kind, name in NUDGE_NAMES.items() if kind in offered]
+    if not names:
+        return ""
+    what = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+    return (
+        f"This is a good moment for {what}: {NUDGE_WHY[moment]}. Send one with this message unless it would feel off. "
+        "A voice note is spoken, so it doesn't count as a long text: any bubbles with it can stay short, or be left out."
+    )
+
+
 def turn_note(
     remaining: dict[Kind, int], wardrobe: tuple[str, ...], event: str = "", spontaneity: Spontaneity = "sometimes",
+    nudge: str = "",
 ) -> str:
+    """The studio part of the turn note. A good-moment `nudge` (nudge_line) leads it, before the level's lead and the
+    rules."""
     if not remaining:
         return ""
-    lines = [f"{STUDIO_LEADS[spontaneity]} {STUDIO_RULES}", "At most one of these per reply."]
+    lines = [nudge] if nudge else []
+    lines += [f"{STUDIO_LEADS[spontaneity]} {STUDIO_RULES}", "At most one of these per reply."]
     if event:
         lines.append(event)
     for kind, count in remaining.items():
