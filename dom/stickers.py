@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
 import re
@@ -17,9 +18,10 @@ from typing import TYPE_CHECKING, Any, AsyncContextManager
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
+from PIL import Image
 
 from dom.home import Home
-from dom.media import MAX_BYTES, PermanentMediaSkip
+from dom.media import MAX_BYTES, PermanentMediaSkip, download
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
@@ -33,6 +35,11 @@ MAX_DESCRIPTIONS_PER_PASS = 40  # media-model calls in one background pass; the 
 MAX_DESCRIPTION_CHARS = 80
 MAX_CONSECUTIVE_DESC_FAILURES = 3
 DESCRIPTIONS_FILE = "sticker_descriptions.json"
+PREVIEW_DIR = "sticker_previews"
+PREVIEW_COUNT = 3
+PREVIEW_SIDE = 96
+PREVIEW_SOURCE_BYTES = 256 * 1024
+PREVIEW_CACHE_BYTES = 64 * 1024  # at most one strip per listed set, up to 640 KiB total
 PERMANENT_SKIP = ""  # cached sentinel for stickers that cannot be described (oversize or no preview)
 RETRY_AFTER = timedelta(hours=1)  # before a set or transient description failure is tried again
 SET_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
@@ -107,6 +114,42 @@ def _sticker_item(sticker: object) -> StickerItem:
     )
 
 
+def _preview_source(sticker: object) -> dict | None:
+    thumbnail = getattr(sticker, "thumbnail", None)
+    if thumbnail is not None:
+        return {"kind": "photo", "file_id": thumbnail.file_id, "file_size": getattr(thumbnail, "file_size", None)}
+    if getattr(sticker, "is_animated", False) or getattr(sticker, "is_video", False):
+        return None
+    return {"kind": "sticker", "file_id": sticker.file_id, "file_size": getattr(sticker, "file_size", None)}
+
+
+def _preview_image(data: bytes) -> Image.Image:
+    with Image.open(io.BytesIO(data), formats=("WEBP", "JPEG", "PNG")) as image:
+        if max(image.size) > 512:  # Telegram stickers and their thumbnails are at most 512 px
+            raise ValueError("sticker preview dimensions exceed limit")
+        thumbnail = image.convert("RGBA")
+    thumbnail.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.Resampling.LANCZOS)
+    return thumbnail
+
+
+def _preview_strip(images: list[Image.Image]) -> bytes:
+    strip = Image.new("RGBA", (PREVIEW_SIDE * len(images), PREVIEW_SIDE))
+    for index, image in enumerate(images):
+        x = PREVIEW_SIDE * index + (PREVIEW_SIDE - image.width) // 2
+        y = (PREVIEW_SIDE - image.height) // 2
+        strip.paste(image, (x, y))
+    out = io.BytesIO()
+    strip.save(out, "WEBP", quality=80)
+    return out.getvalue()
+
+
+@dataclass(frozen=True)
+class LoadedSet:
+    stickers: list[StickerItem]
+    thumbnail: dict | None
+    previews: list[dict]
+
+
 class Stickers:
     def __init__(
         self,
@@ -125,11 +168,13 @@ class Stickers:
         self._desc_retry_at: dict[str, datetime] = {}
         self._describer_retry_at: datetime | None = None
         self.by_emoji: dict[str, list[str]] = {}
-        self._loaded: dict[str, list[StickerItem]] = {}
+        self._loaded: dict[str, LoadedSet] = {}
         self._variants: dict[str, list[StickerItem]] = {}  # every loaded sticker under its emoji
         self._descriptions: dict[str, str] = {}  # key -> description, or "" for permanent skip
         self._descriptions_loaded = False
         self._describe_task: asyncio.Task | None = None
+        self._preview_task: asyncio.Task | None = None
+        self._preview_retry_at: dict[str, datetime] = {}
         self._lock = asyncio.Lock()
 
     def names(self) -> list[str]:
@@ -173,19 +218,30 @@ class Stickers:
 
     def _rebuild_index(self) -> None:
         variants: dict[str, list[StickerItem]] = {}
-        for items in self._loaded.values():
-            for item in items:
+        for loaded in self._loaded.values():
+            for item in loaded.stickers:
                 variants.setdefault(item.emoji, []).append(item)
         self.by_emoji = {emoji: [item.file_id for item in items] for emoji, items in variants.items()}
         self._variants = variants
 
-    async def _fetch(self, name: str) -> list[StickerItem] | None:
+    async def _fetch(self, name: str) -> LoadedSet | None:
         try:
             result = await self.bot.get_sticker_set(name)
         except TelegramAPIError as error:
             log.warning("could not load sticker set %s (%s)", name, type(error).__name__)
             return None
-        return [_sticker_item(sticker) for sticker in result.stickers[:MAX_STICKERS] if sticker.emoji]
+        stickers = result.stickers[:MAX_STICKERS]
+        thumbnail = getattr(result, "thumbnail", None)
+        cover = {"kind": "photo", "file_id": thumbnail.file_id,
+                 "file_size": getattr(thumbnail, "file_size", None)} if thumbnail else None
+        previews = []
+        for sticker in stickers:
+            source = _preview_source(sticker)
+            if source is not None and source not in previews:
+                previews.append(source)
+                if len(previews) == PREVIEW_COUNT:
+                    break
+        return LoadedSet([_sticker_item(sticker) for sticker in stickers if sticker.emoji], cover, previews)
 
     async def _refresh(self, names: list[str]) -> None:
         names = names[:MAX_SETS]
@@ -194,8 +250,12 @@ class Stickers:
             missing = [name for name in names if name not in self._loaded and self._retry_at.get(name, now) <= now]
         fetched = await asyncio.gather(*(self._fetch(name) for name in missing)) if missing else []
         async with self._lock:
+            # The owner can add or remove a set while Telegram is answering.
+            names = self._names()[:MAX_SETS]
             now = self._now()
             for name, items in zip(missing, fetched):
+                if name not in names or name in self._loaded:
+                    continue
                 if items is not None:
                     self._retry_at.pop(name, None)
                     self._loaded[name] = items
@@ -203,8 +263,89 @@ class Stickers:
                     self._retry_at[name] = now + RETRY_AFTER
             self._loaded = {name: self._loaded[name] for name in names if name in self._loaded}
             self._rebuild_index()
+            self._prune_previews(names)
             if not self._descriptions_loaded:
                 self._load_descriptions()
+
+    def _preview_rel(self, name: str) -> str:
+        return f"{PREVIEW_DIR}/{name}.webp"
+
+    def _prune_previews(self, names: list[str]) -> None:
+        self._preview_retry_at = {name: retry for name, retry in self._preview_retry_at.items() if name in names}
+        try:
+            folder = self.home._regular_path(PREVIEW_DIR)
+            keep = {f"{name}.webp" for name in names}
+            for path in folder.glob("*.webp"):
+                if path.name not in keep:
+                    path.unlink(missing_ok=True)
+        except (OSError, ValueError) as error:
+            log.warning("could not prune sticker previews (%s)", type(error).__name__)
+
+    def _preview_exists(self, name: str) -> bool:
+        try:
+            path = self.home._regular_path(self._preview_rel(name))
+            return path.is_file() and 0 < path.stat().st_size <= PREVIEW_CACHE_BYTES
+        except (OSError, ValueError):
+            return False
+
+    def preview(self, name: str) -> bytes | None:
+        """Read an existing preview of a listed set. Never contacts Telegram."""
+        if name not in self.names()[:MAX_SETS]:
+            return None
+        try:
+            path = self.home._regular_path(self._preview_rel(name))
+            if path.is_file():
+                with path.open("rb") as cached:
+                    data = cached.read(PREVIEW_CACHE_BYTES + 1)
+                if 0 < len(data) <= PREVIEW_CACHE_BYTES:
+                    return data
+        except (OSError, ValueError) as error:
+            log.warning("could not read sticker preview for %s (%s)", name, type(error).__name__)
+        return None
+
+    def dashboard_previews(self) -> tuple[list[str], bool]:
+        """Return cached sets and schedule missing images when the owner opens Chats."""
+        names = self.names()[:MAX_SETS]
+        available = [name for name in names if self._preview_exists(name)]
+        now = self._now()
+        missing = [name for name in names if name not in available and name in self._loaded
+                   and self._preview_retry_at.get(name, now) <= now]
+        if self._preview_task is None or self._preview_task.done():
+            if not missing:
+                return available, False
+            self._preview_task = self._spawn(self._build_previews(missing))
+        return available, True
+
+    async def _download_preview(self, name: str, source: dict) -> Image.Image | None:
+        try:
+            _, data = await download(self.bot, source, limit=PREVIEW_SOURCE_BYTES)
+            return await asyncio.to_thread(_preview_image, data)
+        except Exception as error:
+            log.warning("could not fetch sticker preview for %s (%s)", name, type(error).__name__)
+            return None
+
+    async def _build_previews(self, names: list[str]) -> None:
+        for name in names:
+            loaded = self._loaded.get(name)
+            if loaded is None:
+                continue
+            cover = await self._download_preview(name, loaded.thumbnail) if loaded.thumbnail else None
+            images = [cover] if cover is not None else []
+            if not images:
+                for source in loaded.previews:
+                    if (image := await self._download_preview(name, source)) is not None:
+                        images.append(image)
+            # Check again after the downloads. The set might have been removed or replaced meanwhile.
+            if self._loaded.get(name) is not loaded or name not in self.names()[:MAX_SETS]:
+                continue
+            self._preview_retry_at[name] = self._now() + RETRY_AFTER
+            if images:
+                try:
+                    data = _preview_strip(images)
+                    if len(data) <= PREVIEW_CACHE_BYTES:
+                        self.home.write_file(self._preview_rel(name), data)
+                except (OSError, ValueError) as error:
+                    log.warning("could not save sticker preview for %s (%s)", name, type(error).__name__)
 
     def _described_candidates(self) -> list[StickerItem]:
         """The stickers of the emoji the turn note offers, each emoji's first sticker before any second one, so a
@@ -388,6 +529,7 @@ class Stickers:
             self.home.write_sticker_sets(names)
             self._loaded = {set_id: self._loaded[set_id] for set_id in names[:MAX_SETS] if set_id in self._loaded}
             self._rebuild_index()
+            self._prune_previews(names[:MAX_SETS])
             return f"Removed sticker set {name}"
 
     def sendable(self) -> dict[str, list[str]]:  # see resolve_sticker for how a pick is looked up
