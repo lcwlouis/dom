@@ -296,8 +296,10 @@ async def run_turn(
     answer, so the promise is either kept by a tool call or reworded. A second answer is sent as it stands.
     With `requested` (the tool actions the owner's message plainly asks for, dom.actions.requested_actions), a reply
     that claims one done ("added it", "done") while none of its offered tools succeeded this turn uses the same
-    put-back, tools on offer. A claim still standing after it has only its sentences cut; if that would leave no
-    bubble, the answer goes out as it is and the Turn log says so.
+    put-back, tools on offer. A claim still standing after it has only its sentences cut. If that would leave no
+    bubble, the answer goes out as written and the Turn log says so. A required reminder gets its own put-back
+    whenever it hasn't succeeded, including when the answer asks a question. The reminder path logs an unset
+    reminder. It leaves the reminder wording to the model and checks completion claims for other requested actions.
 
     With `style` (a turn that answers someone), the reply keeps to D24's bubble limit, and is put back once when it
     runs long against the room and the messages answered, or reuses a phrase Dom has used a lot lately (dom.style).
@@ -318,10 +320,13 @@ async def run_turn(
     check_media_promises = media_offered is not None or media_nudge or repair_state.media_nudge_withdrawn
     offered = {t.name: t for t in tools if ctx.scope in t.scopes}
     repair_state.tools_succeeded |= _succeeded(messages, offered)
+    required_reminder = required_tool is not None and required_tool[0] == "remind" and "remind" in offered
     # only what a tool here does; a photo, voice note or video the owner asked for is sent by the reply itself
+    # The required-tool path owns the reminder itself. Other requested actions still need their own results.
     requested = tuple(
         action for action in requested
-        if action.tools & offered.keys() and not (media_requested and action.kind == "send")
+        if (action.tools & offered.keys() and not (media_requested and action.kind == "send")
+            and not (required_reminder and action.kind == "reminder"))
     )
     schemas = [t.openai_schema() for t in offered.values()]
     fingerprint = prompt_fingerprint(messages, schemas)
@@ -332,7 +337,7 @@ async def run_turn(
     )
     messages = list(messages)
     trace: list[str] = []  # one entry per model call, logged once per turn
-    tools_called = False
+    tools_called = required_reminder and "remind" in repair_state.tools_succeeded
     called: set[str] = set()  # every tool the model called this turn
 
     failed_over = False  # an answer came from a fallback after the primary failed (a stalled home lab): no style round
@@ -352,6 +357,9 @@ async def run_turn(
         return reply
 
     def succeed(actions: Actions) -> Actions:
+        if required_reminder and "remind" not in repair_state.tools_succeeded:
+            turn_log.step("Reminder not set")
+            log.info("chat %s: reminder not set", ctx.chat_id)
         trace.append("final")
         turn_log.step("final")
         turn_log.event("actions", actions=actions.model_dump(mode="json", exclude_none=True))
@@ -494,14 +502,15 @@ async def run_turn(
         return result
 
     def put_back_required_tool(reply: dict | None) -> bool:
-        """When the message answered plainly asks for what only one tool does (`required_tool`: its name and what to
-        tell the model), a final answer that never called it is put back once, tools on offer."""
-        if required_tool is None or repair_state.put_back_used or required_tool[0] not in offered or required_tool[0] in called:
+        """Give a required tool one put-back. A reminder needs a successful call, including on a recomposed turn."""
+        if (required_tool is None or repair_state.put_back_used or required_tool[0] not in offered
+                or required_tool[0] in repair_state.tools_succeeded
+                or (not required_reminder and required_tool[0] in called)):
             return False
         repair_state.put_back_used = True
         trace.append("required tool")
         turn_log.step("Required tool put back")
-        log.info("chat %s: %s was asked for and not called; put back once", ctx.chat_id, required_tool[0])
+        log.info("chat %s: %s was asked for and did not complete, put back once", ctx.chat_id, required_tool[0])
         messages.append({"role": "assistant", "content": (reply or {}).get("content") or ""})
         messages.append({"role": "user", "content": required_tool[1]})
         return True
@@ -549,6 +558,9 @@ async def run_turn(
         messages.append({"role": "user", "content": action_promise_request(sentence)})
         return True
 
+    def put_back(actions: Actions, reply: dict) -> bool:
+        return put_back_required_tool(reply) or put_back_action(actions, reply) or put_back_untaken_nudge(actions, reply)
+
     for _ in range(max_steps):
         reply = await complete(messages, schemas)
         calls = reply.get("tool_calls")
@@ -576,8 +588,7 @@ async def run_turn(
                 messages.append({"role": "user", "content": TOOLS_DONE})
             continue
         if not calls and (actions := parse_actions(reply.get("content"))) is not None:
-            if (put_back_required_tool(reply) or put_back_action(actions, reply)
-                    or put_back_untaken_nudge(actions, reply)):
+            if put_back(actions, reply):
                 continue
             return await settle(actions, reply)
         if not calls and rescue is not None and (saved := await rescue(reply.get("content"))) is not None:
@@ -587,8 +598,7 @@ async def run_turn(
                 "salvaged prose reply in chat %s: %d bubbles, jev confidence %.2f",
                 ctx.chat_id, len(saved.actions.bubbles), saved.confidence,
             )
-            if (put_back_required_tool(reply) or put_back_action(saved.actions, reply)
-                    or put_back_untaken_nudge(saved.actions, reply)):
+            if put_back(saved.actions, reply):
                 continue
             return await settle(saved.actions, reply)
         trace.append("malformed")

@@ -461,8 +461,9 @@ group or another chat.
 **A date from chat differs from a note.** Dom checks his notes before agreeing and asks whether the date moved. If
 the memory doctor is enabled and the owner only contradicts a dated plan in `USER.md` or `NOTES.md` ("nope, that was
 last Saturday"), the background memory pass leaves the line in place and queues the two versions for the same
-question flow. A change he asks for ("move the dentist to Friday", "it's now Friday") updates the note directly, and
-with the doctor off nothing is held. A line dated only by `(until …)` or `(as of …)` is not a dated plan. Choosing
+question flow. An explicit change ("move the dentist to Friday", "the sample meetup is now Friday") updates the note
+directly. The hold applies while the memory doctor is on. Dates such as `5 may with friends` count even in lowercase.
+The plan needs its own date in addition to any `(as of …)` or `(until …)` tags. Choosing
 the saved version keeps the plan as written. Choosing the chat version approves a replacement of the dated line,
 keeps its `(until …)` end date, and keeps the previous wording in its former file.
 

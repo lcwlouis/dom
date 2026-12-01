@@ -60,7 +60,7 @@ from dom.reminders import Reminders
 from dom.stickers import resolve_sticker
 from dom.skills import skill_view, skills_list
 from dom.telegram import executor, gate
-from dom.tools import Tool, TurnCtx, enabled_tools
+from dom.tools import REMIND_REQUEST, Tool, TurnCtx, enabled_tools
 from dom.traits import ASSISTANT, for_chat, keep_task_mode, switch_blocker, task_mode
 from dom.triage import Triage, chat_state, persona_card, triage_offline, triage_online, triage_stay, triage_urgency
 from dom.usage import ModelCallSkipped, Usage, check_model_allowed, local_hosts, model_request, request_kind
@@ -2646,9 +2646,12 @@ class Dispatcher:
             participants.append(sender_id)
         sliders, preset = await for_chat(app.home, app.store, chat_id, self.now())
         answered = ""  # every unread human message this turn answers
+        unread = []
         if not final_bot_turn and newest is not None:
-            unread = await app.store.unread_human_texts(chat_id, newest.msg_id, newest.thread_id)
-            answered = "\n".join(unread) if unread else newest.text or ""
+            unread = await app.store.unread_human_turn(chat_id, newest.msg_id, newest.thread_id)
+            if not unread:
+                unread = [(newest.text or "", newest.authored)]
+            answered = "\n".join(text for text, _ in unread)
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready
         media_offered: set[str] = set()  # media kinds this turn's note offers
@@ -2776,13 +2779,21 @@ class Dispatcher:
         repair_state = attempt.repair_state if attempt is not None else None
         # A turn that answers someone, with tools on offer, keeps its word: not an opener, a noticing or the bot exit.
         keep_word = not final_bot_turn and not tool_free and newest is not None
-        # The owner plainly asking for a name change gets set_preferred_name or one put-back (dom.preferred_name).
-        required_tool = (
-            ("set_preferred_name", preferred_name.NAME_REQUEST)
-            if in_owner_dm and keep_word and preferred_name.asks_for_a_name(newest.text or "") else None
-        )
         # What the owner plainly asks Dom to do with a tool, so a reply can't claim it done without that tool (P1).
-        requested = requested_actions(answered) if in_owner_dm and keep_word else ()
+        requested = ()
+        # For a reminder or name change in the latest message, even a reply with no completion claim gets one put-back.
+        required_tool = None
+        if in_owner_dm and keep_word:
+            requested = requested_actions(answered)
+            # A forwarded reminder is chat content, even within a burst of the owner's own messages.
+            if any(not authored for _, authored in unread):
+                own_actions = requested_actions("\n".join(text for text, authored in unread if authored))
+                requested = tuple(action for action in requested if action.kind != "reminder" or action in own_actions)
+            if (newest.authored and "remind" in offered
+                    and any(action.kind == "reminder" for action in requested_actions(newest.text or ""))):
+                required_tool = ("remind", REMIND_REQUEST)
+            elif preferred_name.asks_for_a_name(newest.text or ""):
+                required_tool = ("set_preferred_name", preferred_name.NAME_REQUEST)
         # A turn that answers someone is held to the room's style (D24 b): its bubbles, its length and worn bits, against
         # every unread human message it answers. The owner DM is exempt from the length check in task mode, and when
         # he asks a question the note's own facts (agenda, reminders, goals) may answer at length.

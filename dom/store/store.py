@@ -2213,24 +2213,28 @@ class Store:
         return (row["unread_count"], _row_to_message(row)) if row is not None else (0, None)
 
     async def unread_human_texts(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[str]:
+        return [text for text, _ in await self.unread_human_turn(chat_id, through_msg_id, thread_id)]
+
+    async def unread_human_turn(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[tuple[str, bool]]:
         """What a turn answers, oldest first: the newest unread human message in one topic (None for General or a chat
         without topics) up to `through_msg_id`, with the unread ones its sender sent just before it (no one else's in
         between, none more than TURN_GAP apart, at most ANSWERED_MOST). A catch-up turn after Dom was away answers the
-        latest burst, never the whole backlog. A chat other than the owner's DM never sees his private scopes here."""
-        return await self._run(self._unread_human_texts, str(chat_id), through_msg_id, thread_id)
+        latest burst, never the whole backlog. Each text carries whether it is the owner's own words. A chat other than
+        the owner's DM never sees his private scopes here."""
+        return await self._run(self._unread_human_turn, str(chat_id), through_msg_id, thread_id)
 
-    def _unread_human_texts(self, chat_id: str, through_msg_id: int, thread_id: int | None) -> list[str]:
+    def _unread_human_turn(self, chat_id: str, through_msg_id: int, thread_id: int | None) -> list[tuple[str, bool]]:
         hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         t_sql, t_args = self._thread_filter(thread_id, True)
         rows = self._conn.execute(
-            f"SELECT m.text, m.sender_user_id, m.created_at FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
+            f"SELECT m.text, m.sender_user_id, m.created_at, m.authored FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
             f"AND m.role = 'user' AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} "
             f"ORDER BY m.msg_id DESC LIMIT ?",
             (chat_id, through_msg_id, *t_args, ANSWERED_MOST),
         ).fetchall()
-        run: list[str] = []
+        run: list[tuple[str, bool]] = []
         sender, later = None, None
-        for text, who, at in rows:
+        for text, who, at, authored in rows:
             try:
                 when = datetime.fromisoformat(at)
             except (TypeError, ValueError):
@@ -2241,7 +2245,7 @@ class Store:
                 break
             sender, later = who, when
             if text:
-                run.append(text)
+                run.append((text, bool(authored)))
         run.reverse()
         return run
 

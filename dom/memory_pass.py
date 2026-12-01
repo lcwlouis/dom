@@ -152,13 +152,21 @@ DATED_PLAN_RULE = (
     "If the owner contradicts a dated plan in a note without asking to change it, even in passing, leave that plan in "
     "place. Do not add the competing version or replace or remove the existing line. "
 )
-# The owner asking for a plan to change ("move the dentist to Friday", "it's now Friday", "it moved to the 9th",
-# "reschedule it to May"): the pass updates the note as usual. Only a contradiction he didn't ask to act on ("nope,
-# that was last sat", "that's wrong") is held for a question.
+# The owner asking for a plan to change ("move the dentist to Friday", "the next check-in is now Friday",
+# "dinner with a friend moved to Sunday"): the pass updates the note as usual. A contradiction such as
+# "nope, that was last sat" is held for a question.
+_SCHEDULE_TARGET = (
+    rf"[ \t]+(?:(?:for|on|this|next)[ \t]+)*(?:{notes.CALENDAR_DATE_PATTERN}|{notes.CALENDAR_DAY_PATTERN}|"
+    rf"(?:at[ \t]+)?{notes.CLOCK_TIME_PATTERN}|at[ \t]+{notes.CLOCK_HOUR_PATTERN}|{notes.RELATIVE_TIME_PATTERN}|noon|midnight)\b"
+)
 _CHANGE_REQUEST = re.compile(
-    r"\b(?:move|moved|reschedule|rescheduled|change|changed|push|pushed|shift|shifted|postpone|postponed|bring|brought)"
+    r"\b(?:move|reschedule|rescheduled|change|changed|push|pushed|shift|shifted|postpone|postponed|bring|brought)"
     r"\b[^.!?\n]*\b(?:to|for|till|until|forward|back)\b"
-    r"|\b(?:it|that|this|which|they|we|the\s+\w+)(?:'s|'re|\s+is|\s+are)\s+now\b",
+    r"|\bmoved\b(?:(?!\bto\b)[^.!?\n])*\b(?:for|till|until|forward|back)\b"
+    r"|\b(?:i|we|it|that|this|they)\s+moved\b[^.!?\n]*\bto\b"
+    rf"|\bmoved[ \t]+to{_SCHEDULE_TARGET}"
+    r"|\b(?:it|that|this|which|they|we)(?:'s|'re|\s+is|\s+are)\s+now\b"
+    rf"|\b(?:the|my|our|your|that|this)(?:[ \t]+[\w'-]+){{1,6}}(?:'s|'re|\s+is|\s+are)\s+now{_SCHEDULE_TARGET}",
     re.IGNORECASE,
 )
 
