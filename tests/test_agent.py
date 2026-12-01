@@ -1019,3 +1019,32 @@ async def test_a_spend_cap_on_the_style_rewording_sends_the_first_answer(env):
 
         actions = await run_turn(Capped(), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=turn_style())
         assert Capped.calls == 2 and actions.bubbles[0].text == long_text.strip()
+
+
+async def test_a_plainly_requested_tool_never_called_is_put_back_once(env):
+    """Dominic Dev check (2026-12-01): asked "call me louie instead", the model answered "louie it is" with
+    set_preferred_name on offer. A turn told which tool the message plainly asks for is put back once to call it."""
+    from dom.preferred_name import NAME_REQUEST
+
+    ran = []
+
+    async def handler(args, ctx):
+        ran.append(args)
+        return '{"card": "sent"}'
+
+    tool = Tool("set_preferred_name", "x", {"type": "object", "properties": {}}, handler, {"owner_dm"})
+    script = Script(
+        reply(content=json.dumps({"bubbles": [{"text": "louie it is"}]})),
+        reply(tool_calls=[call("set_preferred_name", {"name": "Louie"})]),
+        reply(content=json.dumps({"bubbles": [{"text": "sent you the card"}]})),
+    )
+    actions = await run_turn(make_client(script), ASKED, [tool], ctx_for(env, scope="owner_dm", chat_id=OWNER, sender=OWNER),
+                             required_tool=("set_preferred_name", NAME_REQUEST))
+    assert ran == [{"name": "Louie"}] and actions.bubbles[0].text == "sent you the card"
+    assert script.requests[1]["messages"][-1]["content"] == NAME_REQUEST
+    # once only: a model that still won't call it is answered as it stands
+    stubborn = Script(reply(content=json.dumps({"bubbles": [{"text": "louie it is"}]})),
+                      reply(content=json.dumps({"bubbles": [{"text": "louie it is"}]})))
+    actions = await run_turn(make_client(stubborn), ASKED, [tool], ctx_for(env, scope="owner_dm", chat_id=OWNER, sender=OWNER),
+                             required_tool=("set_preferred_name", NAME_REQUEST))
+    assert len(stubborn.requests) == 2 and actions.bubbles[0].text == "louie it is"

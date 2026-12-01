@@ -1680,3 +1680,25 @@ async def test_a_turn_recomposed_after_an_activity_change_gets_no_second_style_p
     put_back = [r for r in app.script.requests if "yours is" in r["messages"][-1]["content"]]
     assert len(app.script.requests) == 3 and len(put_back) == 1  # compose, its put-back, the recompose as it stands
     assert [c[2] for c in app.bot.of("send", FRIEND)][0].startswith("so the thing")
+
+
+@pytest.mark.parametrize(("chat", "text", "asked"), [
+    (OWNER, "call me Louie", True), (OWNER, "call me later", False), (GROUP, "call me Louie", False),
+])
+async def test_a_name_change_in_the_owners_dm_requires_its_tool(setup_dispatch, monkeypatch, chat, text, asked):
+    """Dominic Dev check (2026-12-01): the owner's plain name change makes the turn require set_preferred_name."""
+    import dom.dispatch as dispatch_module
+
+    seen = []
+    real = dispatch_module.run_turn
+
+    async def spy(*args, **kwargs):
+        seen.append(kwargs.get("required_tool"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(dispatch_module, "run_turn", spy)
+    from tghelpers import FINAL
+
+    app, _, _ = await online_with(setup_dispatch, FINAL, FINAL, FINAL, chat_id=chat)
+    await deliver(app, 5, chat_id=chat, sender=OWNER, text=text)
+    assert seen and (seen[0] is not None and seen[0][0] == "set_preferred_name") == asked

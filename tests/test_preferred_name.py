@@ -325,3 +325,19 @@ async def test_the_owners_capability_sheet_says_how_a_name_changes(make_app):
     group = await capabilities.sheet(app, "group", await enabled_tools(app, "group"))
     assert "set_preferred_name" not in group
     assert "call me Lou" in SET_PREFERRED_NAME_TOOL.description
+
+
+@pytest.mark.parametrize("text", [
+    "call me Lou", "call me louie instead", "ok call me Louie", "call Robin Rob from now on",
+    "No I mean call Robin as Rob moving forward lol", "my name is Sam now", "please call me Boss",
+])
+def test_a_plain_name_change_request_is_recognised(text):
+    assert preferred_name.asks_for_a_name(text)
+
+
+@pytest.mark.parametrize("text", [
+    "call me later", "call me when you're free", "call me back", "can you call me tomorrow", "call mom",
+    "i'll call you", "call it a day", "what should I call my dog",
+])
+def test_ordinary_talk_of_calling_is_not_a_name_change(text):
+    assert not preferred_name.asks_for_a_name(text)

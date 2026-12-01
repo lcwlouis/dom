@@ -239,6 +239,7 @@ async def run_turn(
     escalation: EscalationTurn | None = None,
     media_offered: frozenset[str] | None = None,
     keep_word: bool = False,
+    required_tool: tuple[str, str] | None = None,
     style: tone.TurnStyle | None = None,
 ) -> Actions:
     """Run one turn. Dom never sends raw model text: only valid actions leave this function.
@@ -273,6 +274,7 @@ async def run_turn(
     trace: list[str] = []  # one entry per model call, logged once per turn
     tools_called = False
     put_back = False  # the action promise is put back once per turn
+    called: set[str] = set()  # every tool the model called this turn
 
     failed_over = False  # an answer came from a fallback after the primary failed (a stalled home lab): no style round
 
@@ -380,6 +382,20 @@ async def run_turn(
             result = result.without_unkept_media_promises()
         return result
 
+    def put_back_required_tool(reply: dict | None) -> bool:
+        """When the message answered plainly asks for what only one tool does (`required_tool`: its name and what to
+        tell the model), a final answer that never called it is put back once, tools on offer."""
+        nonlocal put_back
+        if required_tool is None or put_back or required_tool[0] not in offered or required_tool[0] in called:
+            return False
+        put_back = True
+        trace.append("required tool")
+        turn_log.step("Required tool put back")
+        log.info("chat %s: %s was asked for and not called; put back once", ctx.chat_id, required_tool[0])
+        messages.append({"role": "assistant", "content": (reply or {}).get("content") or ""})
+        messages.append({"role": "user", "content": required_tool[1]})
+        return True
+
     def put_back_action_promise(actions: Actions, reply: dict | None) -> bool:
         """Put an unkept promise to act back to the model once, tools on offer, and say whether it was."""
         nonlocal put_back
@@ -407,6 +423,7 @@ async def run_turn(
                 turn_log.step("unavailable tool")
             messages.append(reply)
             tools_called = tools_called or any(call["function"]["name"] in offered for call in calls)
+            called.update(call["function"]["name"] for call in calls)
             for call in calls:
                 result = await run_tool(call, offered, ctx)
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
@@ -414,7 +431,7 @@ async def run_turn(
             messages.append({"role": "user", "content": TOOLS_DONE})
             continue
         if not calls and (actions := parse_actions(reply.get("content"))) is not None:
-            if put_back_action_promise(actions, reply):
+            if put_back_required_tool(reply) or put_back_action_promise(actions, reply):
                 continue
             return await settle(actions, reply)
         if not calls and rescue is not None and (saved := await rescue(reply.get("content"))) is not None:
@@ -424,7 +441,7 @@ async def run_turn(
                 "salvaged prose reply in chat %s: %d bubbles, jev confidence %.2f",
                 ctx.chat_id, len(saved.actions.bubbles), saved.confidence,
             )
-            if put_back_action_promise(saved.actions, reply):
+            if put_back_required_tool(reply) or put_back_action_promise(saved.actions, reply):
                 continue
             return await settle(saved.actions, reply)
         trace.append("malformed")
