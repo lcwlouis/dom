@@ -1,6 +1,6 @@
 [project]
 name = "dom"
-version = "0.9.6"
+version = "0.9.7"
 description = "Dom: a Telegram bot account that acts like a friend, and a personal assistant to its owner."
 readme = "README.md"
 requires-python = ">=3.12"
