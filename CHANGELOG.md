@@ -6,6 +6,7 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **The model-switch card shows a price for Claude models.** The escalation card for a model on Anthropic's own API said "Estimated cost unavailable from the provider's price list": it only read OpenRouter's public list. It now prices Anthropic models from the same table the spend caps use, counting the whole prompt as uncached input, so the estimate errs high.
 - **Imported routines ask first.** Review imported reminders in Waiting for you or Memory → Review before they can go live. Dom flags scheduled work such as briefs or monitoring as not schedulable yet and skips proposals for matching cancelled reminders, keeping the imported facts in your notes.
 - **Lower-case role swaps go to Jev.** When two words in one clause swap across a verb or directional preposition (such as "mom owes dad" vs "dad owes mom" or "anna owes ben" vs "ben owes anna"), Jev checks what the line says before the organizer can clear the approved fact, while plain rewordings ("Coffee: black" for "Prefers black coffee") stay carried.
 
