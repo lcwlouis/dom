@@ -978,7 +978,7 @@ class MemoryDoctor:
         await app.store.record_owner_event(
             f"Dom's memory doctor proposed {count} note fix{'es' if count != 1 else ''} ({', '.join(per_note)}).")
         try:
-            await send_notice(app, app.owner_id, lead, details, path="/app/memory", disable_notification=True)
+            await send_notice(app, app.owner_id, lead, details, path="/app/memory/review", disable_notification=True)
         except Exception:
             log.exception("could not tell the owner about the memory doctor's fixes")
 
@@ -1012,7 +1012,7 @@ class MemoryDoctor:
         await app.store.record_owner_event(
             f"{lead}: {', '.join(_label(item['file']) for item in items)} (past 90% of the cap).")
         try:
-            await send_notice(app, app.owner_id, lead, details, path="/app/memory", disable_notification=True)
+            await send_notice(app, app.owner_id, lead, details, path="/app/memory/review", disable_notification=True)
         except Exception:
             log.exception("could not warn the owner about a full note")
 

@@ -1,5 +1,6 @@
 import type { Component } from "svelte";
 import Bell from "@lucide/svelte/icons/bell";
+import ClipboardCheck from "@lucide/svelte/icons/clipboard-check";
 import Brain from "@lucide/svelte/icons/brain";
 import FileText from "@lucide/svelte/icons/file-text";
 import FolderOpen from "@lucide/svelte/icons/folder-open";
@@ -23,8 +24,8 @@ import Sparkles from "@lucide/svelte/icons/sparkles";
 import { shell } from "$lib/shell.svelte";
 
 /** A page inside a destination. `shown` hides it from the tab strips and the menu while it says no; its address
- * still works. */
-export type Tab = { id: string; label: string; href: string; icon: Component; blurb: string; shown?: () => boolean };
+ * still works. `badge` is how many things on it need the owner: shown beside its label while above zero. */
+export type Tab = { id: string; label: string; href: string; icon: Component; blurb: string; shown?: () => boolean; badge?: () => number };
 
 export type Destination = {
   id: string;
@@ -51,6 +52,7 @@ export const destinations: Destination[] = [
     blurb: "What Dom remembers, his soul file and memory imports.",
     tabs: [
       { id: "notes", label: "Notes", href: "/app/memory", icon: NotebookText, blurb: "What Dom remembers, his soul file and memory imports." },
+      { id: "review", label: "Review", href: "/app/memory/review", icon: ClipboardCheck, blurb: "What waits for your yes or no in Dom's memory: edits, imports and facts he's unsure of, and the health of his notes.", badge: () => shell.review },
       { id: "world", label: "World", href: "/app/memory/world", icon: Globe, blurb: "Dom's own life: where he lives and works, his routine and the places he goes." },
       { id: "activities", label: "Activities", href: "/app/memory/activities", icon: Radio, blurb: "What chats you've turned on hear about you: your approved activities, what each chat hears now, and what Dom has noticed." },
       // Shown while activity sharing isn't off or the record holds a status (PAC §12.1).

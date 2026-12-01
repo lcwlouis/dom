@@ -8,8 +8,8 @@
   import { Button } from "$lib/components/ui/button";
   import { cn } from "$lib/utils";
 
-  // The Memory page's health line (dom/memory_doctor.py): when Dom last checked his notes, what that left for the
-  // owner (fixes in Waiting for you above, questions in the DM), a last attempt that failed, the notes almost full,
+  // The Review tab's health line (dom/memory_doctor.py): when Dom last checked his notes, what that left for the
+  // owner (fixes in Waiting for you above it, questions in the DM), a last attempt that failed, the notes almost full,
   // and Run now.
   let {
     health,
@@ -50,7 +50,7 @@
       <h2 id="memory-health-title" class="font-medium">Memory health</h2>
       <InfoGlyph label="About memory health">
         While he's offline or asleep, Dom reads his notes for lines that disagree, repeat, have run out of date, claim
-        what he can do, or were left by another assistant. Each fix waits for you in Waiting for you, grouped by note;
+        what he can do, or were left by another assistant. Each fix waits for you above, in Waiting for you, grouped by note;
         nothing changes until you approve. When two lines disagree he asks you in your DM instead.
       </InfoGlyph>
     </div>

@@ -16,6 +16,7 @@ from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, Actions
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
+from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import style as tone
 from dom.tools import Tool, TurnCtx
 from dom.usage import ModelCallSkipped
@@ -241,6 +242,7 @@ async def run_turn(
     keep_word: bool = False,
     required_tool: tuple[str, str] | None = None,
     style: tone.TurnStyle | None = None,
+    media_nudge: bool = False,
 ) -> Actions:
     """Run one turn. Dom never sends raw model text: only valid actions leave this function.
 
@@ -261,7 +263,11 @@ async def run_turn(
     A reply that is not valid actions (or a turn that runs out of steps) is asked again once without
     tools, then put to the fallback model; if that fails too, NoFinalAnswer is raised so the caller can
     tell a lost reply from a chosen silence. Before that, plain prose that Jev judges a finished message is
-    sent as it is (`rescue`), which saves the second model call."""
+    sent as it is (`rescue`), which saves the second model call.
+
+    With `media_nudge` (the note named a good moment for media, dom.studio.moments), a turn that calls a tool hears,
+    with the tool results, that the nudge no longer applies: a turn that looked something up is not one. A bubble that
+    then still promises media has the promise cut out, rather than being asked to add the media."""
     offered = {t.name: t for t in tools if ctx.scope in t.scopes}
     schemas = [t.openai_schema() for t in offered.values()]
     fingerprint = prompt_fingerprint(messages, schemas)
@@ -275,6 +281,7 @@ async def run_turn(
     tools_called = False
     put_back = False  # the action promise is put back once per turn
     called: set[str] = set()  # every tool the model called this turn
+    nudge_withdrawn = False  # the media nudge was withdrawn after tool results: a media promise is cut, never repaired
 
     failed_over = False  # an answer came from a fallback after the primary failed (a stalled home lab): no style round
 
@@ -320,6 +327,10 @@ async def run_turn(
         """The actions, after one nudge when a bubble promises media that was never set, or else one when the style
         runs long or repeats (`restyle` is False for an answer that already took a repair round)."""
         unkept = actions.unkept_media_promises() if media_offered is not None and not actions.no_response else set()
+        if unkept and nudge_withdrawn:
+            # The turn was told to answer in text, so a promise of media is cut out, not offered back as a field.
+            turn_log.step("media promise cut")
+            actions, unkept = actions.without_unkept_media_promises(), set()
         if not unkept:
             actions = capped(actions)
             notes = style_faults(actions) if restyle and not failed_over else []
@@ -428,7 +439,12 @@ async def run_turn(
                 result = await run_tool(call, offered, ctx)
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
             # After tool results the model tends to answer in prose, so say the format again here.
-            messages.append({"role": "user", "content": TOOLS_DONE})
+            if media_nudge and tools_called:
+                media_nudge, nudge_withdrawn = False, True  # said once
+                turn_log.step("Media nudge withdrawn")
+                messages.append({"role": "user", "content": f"{TOOLS_DONE} {NUDGE_WITHDRAWN}"})
+            else:
+                messages.append({"role": "user", "content": TOOLS_DONE})
             continue
         if not calls and (actions := parse_actions(reply.get("content"))) is not None:
             if put_back_required_tool(reply) or put_back_action_promise(actions, reply):

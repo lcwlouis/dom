@@ -231,8 +231,11 @@ class Openers:
                 return
             if not owner_dm and await store.latest_chat_message(chat_id) != latest:
                 return
+            # A plain opener is a good moment for a voice note or a photo of what he's up to (dom.studio.moments); a
+            # goal check-in is about the owner's goal, not Dom's day.
             actions = await dispatch._compose_turn(
                 chat_id, scope, None, None, window, until, 0, False, habits, extra_note=opener_note,
+                opener=goal_checkin is None,
             )
         # Media goes through the same screen as a reply's: kind switches, private text, the leak check.
         actions = await dispatch._screen_studio(chat_id, scope, actions, "")
