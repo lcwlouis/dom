@@ -1665,7 +1665,8 @@ async def test_w5_a_401_a_fresh_token_does_not_cure_is_reported_as_it_is_and_log
     assert len([r for r in fake.requests if r.url.path.endswith("calendarList/primary")]) == 4  # two tries each
     lines = [r for r in caplog.records if "even with a fresh token" in r.getMessage()]
     assert len(lines) == 1 and lines[0].levelno == logging.INFO and "calendarList/primary" in lines[0].getMessage()
-    app.google.clock = lambda: now + 3600
+    # a second past the hour: exactly 3600 can land a float rounding short of it (the test flaked on CI)
+    app.google.clock = lambda: now + 3601
     with pytest.raises(GoogleError):
         await app.google.call("GET", url)
     assert len([r for r in caplog.records if "even with a fresh token" in r.getMessage()]) == 2
