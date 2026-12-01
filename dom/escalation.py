@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import httpx
@@ -135,6 +135,7 @@ class RetryTask:
     tool_results: dict[tuple[str, str, int], str]
     away_count: int
     skill: str | None
+    repair_state: Any = None  # dom.agent.TurnRepairState of the turn that failed: the retry composes the same turn
 
 
 class Escalation:
@@ -266,7 +267,7 @@ class EscalationTurn:
 
     def prepare_retry(
         self, newest: StoredMessage, tool_results: dict[tuple[str, str, int], str],
-        away_count: int, skill: str | None,
+        away_count: int, skill: str | None, repair_state: Any = None,
     ) -> bool:
         if (
             (self.failures < OFFER_AFTER_FAILURES and not self.permanent) or self.choice is not None
@@ -274,7 +275,7 @@ class EscalationTurn:
         ):
             return False
         self.retry_task = RetryTask(
-            self.pinned, self.chat_id, newest.msg_id, newest.id, dict(tool_results), away_count, skill,
+            self.pinned, self.chat_id, newest.msg_id, newest.id, dict(tool_results), away_count, skill, repair_state,
         )
         return True
 

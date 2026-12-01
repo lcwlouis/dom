@@ -1371,9 +1371,12 @@ class Dispatcher:
         if escalation_retry is not None:
             attempt.escalation_retry = escalation_retry
             attempt.tool_results = dict(escalation_retry.tool_results)
+            if escalation_retry.repair_state is not None:  # a withdrawn nudge and a used put-back stay so (P2)
+                attempt.repair_state = escalation_retry.repair_state
         prior = self._interrupted_in(chat_id, topic_thread_id)
         if escalation_retry is None and prior:
             attempt.tool_results = prior[-1].tool_results
+            attempt.repair_state = prior[-1].repair_state  # the same turn composed again: its repairs carry (P2)
             attempt.notices, prior[-1].notices = prior[-1].notices, []
             attempt.credit = prior[-1].credit + prior[-1].shown
             resumed = prior[-1].answering
@@ -2801,7 +2804,7 @@ class Dispatcher:
                         )
                     except NoFinalAnswer:
                         if escalation is None or newest is None or not escalation.prepare_retry(
-                            newest, attempt.tool_results, away_count, skill,
+                            newest, attempt.tool_results, away_count, skill, attempt.repair_state,
                         ):
                             raise
                         attempt.retry_offer = escalation
