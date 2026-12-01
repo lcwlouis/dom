@@ -294,10 +294,12 @@ an unusual phrasing keeps the fact queued or brings it to you. On the other side
 same fact: one with no verb of its own ("Thai food upsets him" for "Likes Thai food"), a person named mid-line without
 a cue, a modifier such as "late wife" or "sister-in-law", and some changes written as plain verbs. That is why the
 check is only part of the second judge, and the second judge never the only one.
+When two content words swap order within a clause, the word check leaves the meaning to Jev. This catches
+lower-case role swaps such as "mom owes dad" and "dad owes mom".
 
 A fact leaves the queue only when:
 
-- **it was placed**: the lines the plan tied to it that were written (and the reminder made for it, if any) carry it
+- **it was placed**: the lines the plan tied to it that were written (and the reminder proposal filed for it, if any) carry it
   together, or the second judge says one of them states it. A line written for another fact never places it, even if
   it happens to carry it. A line tagged with several facts counts only for the ones it holds; a line that holds none
   of its facts is not written at all; a line already in the note word for word is not written again, and its fact
@@ -365,13 +367,16 @@ your notes before its Jev decision, so if you remove the line meanwhile, the fac
 check and the queue's rewrite are one step (one store transaction, with note writes held), so a save of the note
 can't slip between them: it waits the moment it takes, and lands after.
 
-A reminder is made once per fact: the queue notes it on the fact as soon as it exists, so a retry (after a full note
-or a crash) never makes a second one, and the reminders themselves refuse a second active reminder with the same text,
-time and source.
+An imported routine with a schedule goes to **Waiting for you** as a reminder proposal. Approve a plain reminder to
+schedule it. A routine that asked another assistant to do work, such as preparing a brief or monitoring a price, says
+Dom can't run it on a schedule yet and can be dismissed. When a cancelled reminder has the same text and schedule,
+Dom keeps the imported fact in your notes and skips the proposal. Recurring reminders match by their local time and
+cadence, including the weekday for weekly reminders. The queue records the proposal when it is filed so a later retry
+or a restart can finish organizing the fact without duplicating the card.
 
 When nothing more can be tried, Dom sends you **Imported memories organized**: how many facts were filed, how many
 were already in your notes, how many Dom thinks are but couldn't confirm (check them on the Memory page's Review tab), the notes
-it updated, the reminders it set, how many wait for room and in which full
+it updated, the reminders it proposed, how many wait for room and in which full
 notes (up to three by name, then "and N more (see Memory)", and always "Held until you make room there."), how many
 will be tried again shortly, how many failed three times, and the lines left out. The same report goes into Dom's own
 context as an owner event, which quotes at most three left-out lines, each shortened, and counts the rest. It is sent

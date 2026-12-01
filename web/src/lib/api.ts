@@ -580,6 +580,7 @@ export type WaitingCard =
       macs?: string[];
       reason?: string;
       leak_score?: number | null;
+      can_approve?: boolean;
       /** Activity sharing's cards (activity_draft, activity_level): the entry, its family and rev, the chat. */
       family?: string;
       entry_id?: number;

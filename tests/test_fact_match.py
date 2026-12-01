@@ -7,12 +7,8 @@ from dom.fact_match import CARRIES, PARTLY, carries, coverage, shortest, tokens
 SAME = [
     ("Has a cat named Miso", "Has a cat called Miso"),
     ("Reads mysteries at night", "Reads mysteries every night before bed, mostly old detective novels"),
-    ("Prefers black coffee", "Coffee: black"),
     ("Prefers black coffee", "Prefers black coffee, brewed strong, every morning, no sugar"),
-    ("Works on GardenShed project", "Main project: GardenShed"),
     ("Allergic to penicillin", "Penicillin allergy"),
-    ("Walks the dog at dawn", "Dog walks at dawn"),
-    ("Sister is called Mia", "Mia is my sister"),
     ("Building a garden shed this winter", "Is building a garden shed over the winter"),
     ("Likes tea", "Drinks tea every afternoon"),
     ("Likes tea", "Likes tea but not coffee"),
@@ -44,7 +40,6 @@ SAME = [
     ("Prefers mornings, hates late nights", "Prefers mornings, hates late nights"),
     ("Has a cat, likes jazz", "Has a cat, likes jazz"),
     ("Lives in Berlin and works in Munich", "Works in Munich and lives in Berlin"),
-    ("Works at Google as an engineer", "Engineer at Google"),
     ("Mum's birthday is on 12 March", "Mother's birthday: March 12th"),
     ("Wakes at 7am", "Wakes up at 07:00 on weekdays"),
     ("Flight on 3 January 2027", "Flight 2027-01-03T08:15"),
@@ -53,8 +48,6 @@ SAME = [
     ("Has two kids", "Two children"),
     ("Smokes", "Smokes about a pack a day"),
     ("Is vegetarian", "Vegetarian"),
-    ("Best friend is Julian", "Julian is a best friend from school"),
-    ("Enjoys running in the morning", "Enjoys a morning run"),
 ]
 # An unrelated line, a heading, a different thing of the same kind, the opposite statement, or a line that keeps only
 # part of the fact: not carried.
@@ -247,6 +240,8 @@ def test_a_rewording_a_missing_detail_or_an_added_person_is_no_contradiction(fac
 @pytest.mark.parametrize(("fact", "line"), [
     ("Flight from Porto to Lisbon on 3 May", "- Flight from Lisbon to Porto on 3 May"),
     ("Sam lends Alex the car", "- Alex lends Sam the car"),
+    ("mom owes dad", "- dad owes mom"),
+    ("route to the harbour from the airport", "- route to the airport from the harbour"),
 ])
 def test_the_same_words_with_the_roles_swapped_are_never_carried_by_the_word_check(fact, line):
     """v0.9.3 (found reviewing #157): word sets alone took a flight's way back, or who lends to whom swapped, for the
@@ -260,3 +255,19 @@ def test_the_same_words_with_the_roles_swapped_are_never_carried_by_the_word_che
 def test_names_in_the_same_order_or_in_swapped_clauses_still_carry():
     assert fact_match.carries("Flight from Porto to Lisbon on 3 May", "- flight porto to lisbon, 3 May")
     assert fact_match.carries("Lives in Berlin and works in Munich", "- Works in Munich and lives in Berlin")
+    assert fact_match.carries("walks the dog and feeds the cat. cycles to work", "- cycles to work. walks the dog and feeds the cat")
+
+
+@pytest.mark.parametrize(("fact", "line"), [
+    ("Prefers black coffee", "Coffee: black"),
+    ("Works on GardenShed project", "Main project: GardenShed"),
+    ("Walks the dog at dawn", "Dog walks at dawn"),
+    ("Sister is called Mia", "Mia is my sister"),
+    ("Works at Google as an engineer", "Engineer at Google"),
+    ("Best friend is Julian", "Julian is a best friend from school"),
+    ("Enjoys running in the morning", "Enjoys a morning run"),
+])
+def test_a_rewording_that_changes_content_word_order_also_goes_to_jev(fact, line):
+    from dom.fact_judge import first_pass
+
+    assert first_pass(tokens(fact), tokens(line)) is None

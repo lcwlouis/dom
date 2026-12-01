@@ -222,6 +222,31 @@ for (const scheme of ["dark", "light"] as const) {
     test.describe(`${device} ${scheme}`, () => {
       test.use({ viewport, colorScheme: scheme });
 
+      test("waiting: an imported reminder can be approved and assistant work can be dismissed", async ({ page }, info) => {
+        const problems = await watch(page);
+        await page.route(/\/api\/waiting\?kind=reminder/, async (route) => {
+          const response = await route.fetch();
+          const data = await response.json();
+          const common = { type: "proposal", kind: "reminder", label: "Reminder imported from ChatGPT" };
+          await route.fulfill({ response, json: { ...data, count: 2, cards: [
+            { ...common, id: "p000000000000001", title: "Stretching", text: "Daily, starting 2026-12-01 20:10", can_approve: true },
+            { ...common, id: "p000000000000002", title: "Send a morning market brief", text: "Dom can't run this assistant task on a schedule yet.", can_approve: false },
+          ] } });
+        });
+        await page.goto("/app/waiting");
+        await page.getByRole("combobox", { name: "Kind" }).selectOption("reminder");
+        const reminder = page.getByRole("group", { name: /Stretching/ });
+        const task = page.getByRole("group", { name: /Send a morning market brief/ });
+        await expect(reminder.getByRole("button", { name: "Approve" })).toBeVisible();
+        await expect(reminder.getByText("Daily, starting 2026-12-01 20:10")).toBeVisible();
+        await expect(task.getByText("Dom can't run this assistant task on a schedule yet.")).toBeVisible();
+        await expect(task.getByRole("button", { name: "Approve" })).toHaveCount(0);
+        await expect(task.getByRole("button", { name: "Dismiss" })).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+        await page.screenshot({ path: info.outputPath("imported-reminders.png"), fullPage: true });
+        expect(problems).toEqual([]);
+      });
+
       test("waiting: a message waiting out its undo window can be cancelled", async ({ page }) => {
         const problems = await watch(page);
         const cancelled: number[] = [];

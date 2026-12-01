@@ -55,6 +55,7 @@
     chat_approval: "Chat approval",
     activity_draft: "New activity",
     activity_level: "Let a chat hear more",
+    reminder: "Imported reminder",
   };
   const ICONS: Record<string, Component> = {
     soul_edit: Sparkles,
@@ -230,7 +231,7 @@
       {:else if card.kind === "activity_level"}
         <p class="text-muted-foreground">You told them yourself on 2 different days. Nothing loosens until you tap Allow; Not now keeps it away for 60 days.</p>
       {:else}
-        <p class="break-words">{card.text}</p>
+        <p class:whitespace-pre-line={card.kind === "reminder"} class="break-words">{card.text}</p>
       {/if}
       {#snippet actions()}
         {#if card.kind === "plugin"}
@@ -242,6 +243,8 @@
         {:else if card.kind === "activity_level"}
           <Button disabled={page.busy} onclick={() => decide(card.id, true)}>Allow</Button>
           <Button variant="outline" disabled={page.busy} onclick={() => decide(card.id, false)}>Not now</Button>
+        {:else if card.kind === "reminder" && !card.can_approve}
+          <Button variant="outline" disabled={page.busy} onclick={() => decide(card.id, false)}>Dismiss</Button>
         {:else}
           {@render decideBar(card.id)}
         {/if}

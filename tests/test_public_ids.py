@@ -79,6 +79,29 @@ def test_a_migrated_copy_keeps_every_row_and_a_second_run_changes_nothing(tmp_pa
     assert counts() == before and sqlite3.connect(db).execute("SELECT public_id FROM proposals ORDER BY id").fetchall() == first
 
 
+def test_reminder_proposal_upgrade_preserves_proposal_public_ids_and_cross_chat_links(tmp_path):
+    db = tmp_path / "state.db"
+    v091_database(db)
+    with sqlite3.connect(db) as conn:
+        conn.executescript((MIGRATIONS_DIR / "0047_public_ids.sql").read_text())
+        public_id = conn.execute("SELECT public_id FROM proposals WHERE id = 1").fetchone()[0]
+        conn.execute("DELETE FROM proposals WHERE id = 3")
+        conn.execute(
+            "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, status, proposal_id, created_at, updated_at) "
+            "VALUES ('message', 1, 2, 'Hello', 'awaiting_approval', 1, 't', 't')",
+        )
+    assert migrate_database(db) == TARGET_VERSION
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert conn.execute("SELECT proposal_id FROM cross_chat").fetchone() == (1,)
+        assert conn.execute("SELECT public_id FROM proposals WHERE id = 1").fetchone() == (public_id,)
+        proposal = conn.execute(
+            "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('reminder', 'Reminder', '{}', 'import:other', 't')",
+        ).lastrowid
+        assert proposal == 4
+        assert FORMAT.fullmatch(conn.execute("SELECT public_id FROM proposals WHERE id = 4").fetchone()[0])
+
+
 def test_an_empty_table_gets_a_zero_cutover(tmp_path):
     db = tmp_path / "state.db"
     v091_database(db, per_table=0)

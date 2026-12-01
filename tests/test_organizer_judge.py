@@ -89,6 +89,22 @@ async def test_jev_refuses_an_opposite_line_and_an_unsure_yes_is_no(make_app):
     assert len(jev.calls) == 1
 
 
+async def test_a_lower_case_role_swap_goes_to_jev_and_leaves_the_approved_fact_queued(make_app):
+    app = make_app()
+    await downtime(app)
+    fact, reversed_line = "mom owes dad for the bicycle", "dad owes mom for the bicycle"
+    put(app.home, "private/NOTES.md", f"- {reversed_line}")
+    app.dispatch.jev = jev = JudgeJev()
+    await stage_all(app, fact)
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": reversed_line}]})]
+
+    await app.memory_import.tick()
+
+    assert jev.calls == [[(fact, reversed_line)]]
+    (item,) = await app.memory_import.staged()
+    assert (item["text"], item["disputed"]) == (fact, f"- {reversed_line}")
+
+
 async def test_a_line_sharing_too_little_of_its_fact_is_refused_without_asking_jev(make_app):
     app = make_app()
     await downtime(app)

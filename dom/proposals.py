@@ -26,6 +26,7 @@ from dom import notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
 from dom.llm import ChatBudgetExhausted
 from dom.notice import REVIEW_LABEL, link_button, send_notice
+from dom.reminders import import_proposal_detail
 from dom.store.store import CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.skills import BODY_LIMIT, Skill, skill_diff, skill_text, write_skill
 
@@ -169,6 +170,7 @@ PROPOSAL_KINDS = {
     "memory_fact": "Something to remember", "memory_edit": "An edit to my notes", "lan_address": "A change of LAN address",
     "cross_chat": "A message for another chat · expires in 2 h",
     "activity_draft": "A new activity sentence", "activity_level": "Let a chat hear more",
+    "reminder": "Imported reminder",
 }
 # Activity sharing's cards: each is a sentence chats would hear, so neither is ever in Approve all, and each is
 # decided by its own commit-path transaction (dom.active_context), not by `_apply`.
@@ -242,6 +244,8 @@ def summary(row: dict) -> str:
         return f"{heading}\n{body['file']}: {body['text']}"
     if row["kind"] == "memory_edit":
         return memory_edit_summary(heading, body)
+    if row["kind"] == "reminder":
+        return f"{heading}\n\n{import_proposal_detail(body)}".strip()
     if row["kind"] in ACTIVITY_KINDS:
         return heading
     if row["kind"] == "cross_chat":
@@ -433,6 +437,8 @@ class Proposals:
         if kind in ("cross_chat", "memory_edit"):
             options = {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
         keyboard = [buttons(row["public_id"])]
+        if kind == "reminder" and json.loads(row["body_json"])["unavailable"]:
+            keyboard = [[InlineKeyboardButton(text="Dismiss", callback_data=f"prop:no:{row['public_id']}")]]
         if review is not None:
             keyboard.insert(0, [review])
         sent = await send_text(
@@ -656,10 +662,15 @@ class Proposals:
         try:
             if row["kind"] == "plugin":
                 return await app.plugins.decide(body["name"], body["hash"], "approve" if approve else "reject")
-            if row["kind"] == "cross_chat" and now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME:
+            if row["kind"] == "reminder" and approve:
+                try:
+                    changed = await app.dispatch.reminders.approve_import(proposal_id, body, now)
+                except ValueError as error:
+                    raise Refused(str(error)) from None
+            elif row["kind"] == "cross_chat" and now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME:
                 await app.store.change_cross_chat(body["item_id"], "awaiting_approval", "dropped", at, reason="expired")
                 return "Expired"
-            if row["kind"] == "memory_fact" and approve and body.get("import_batch"):
+            elif row["kind"] == "memory_fact" and approve and body.get("import_batch"):
                 # Approved and staged in one transaction: a crash between the two can't leave an approved fact that
                 # never reaches the organizer's queue.
                 async with app.memory_import.staging(body["text"], row["source"]) as kv:

@@ -200,7 +200,7 @@ class Tokens:
     people: frozenset[str] = frozenset()
     # Each clause's predicates, so a negative predicate in one clause ("…and hates cats") doesn't touch another.
     clauses: frozenset[frozenset[str]] = frozenset()
-    # Each clause's capitalised words in the order they come, so "Porto to Lisbon" isn't carried by "Lisbon
+    # Each clause's content words in the order they come, so "Porto to Lisbon" isn't carried by "Lisbon
     # to Porto", while two clauses may swap ("lives in Berlin and works in Munich").
     order: tuple[tuple[str, ...], ...] = ()
     # Content words, predicates and fixed tokens in text order for the memory doctor's tidy-ups.
@@ -329,7 +329,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
     people: set[str] = set()
     every: list[str] = []
     clause_sets: list[set[str]] = []
-    ordered: list[tuple[str, ...]] = []
+    ordered: list[list[str]] = []
     sequence: list[str] = []
     for starts, clause in _clauses(_scan(text)):
         # Each item's word as compared (lower case, no apostrophes), as written, and whether it was possessive.
@@ -356,7 +356,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
         changed = bool(markers - {i for i, low in enumerate(lows) if low in _WISHES}) or past
         clause_predicates: set[str] = set()
         clause_sets.append(clause_predicates)
-        ordered.append(())
+        ordered.append([])
         negated = any(low in _FREQUENCY for low in lows)  # "rarely" denies its whole clause, before or after the verb
         contrasted = False
         predicate = ""  # the clause's last predicate
@@ -403,14 +403,13 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                     word = _stem(low)
                     initial = starts and i == first_word
                     subject = initial and following in _SUBJECT_VERBS
-                    if raw[:1].isupper():
-                        ordered[-1] += (word,)  # for order only: a sentence's first word may be a name ("Alex lends…")
                     if raw[:1].isupper() and (not initial or possessive or subject):
                         names.add(word)
                         previous = lows[i - 1] if i > 0 else ""
                         if possessive or subject or previous in _PEOPLE or previous == "with":
                             people.add(word)
                 content.add((word, flags))
+                ordered[-1].append(word)
                 sequence.append(word)
     if not (content or fixed or predicates):  # a fact of stop words only ("Likes it") is compared by all its words
         stems = [_stem(word) for word in every if word]
@@ -484,8 +483,8 @@ def coverage(fact: Tokens | str, line: Tokens | str) -> float:
 
 
 def _reordered(fact: Tokens, line: Tokens) -> bool:
-    """Whether the line names two or more of the fact's names and people in another order: the words match but the
-    roles swap ("Sam lends Alex" and "Alex lends Sam", a flight one way and the other). Only Jev can tell then."""
+    """Whether two shared content words change order within a clause. The words can match even when their roles
+    swap ("mom owes dad" and "dad owes mom"). Jev decides whether the meaning changed."""
     for own in fact.order:
         for other in line.order:
             shared = [word for word in own if word in other]
