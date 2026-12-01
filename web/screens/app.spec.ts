@@ -1747,7 +1747,7 @@ test.describe("interactions under the CSP", () => {
     const index = await (await page.request.get("/api/memory")).json();
     const needs =
       index.imports.length + index.edits.length + index.organizing_disputed.length + (index.organizing_stuck ? 1 : 0) +
-      index.organizing_full.length + index.doctor.full.length;
+      index.organizing_full.length; // an almost-full note asks nothing of the owner: it isn't counted
     expect(needs).toBeGreaterThan(1);
     const review = page.getByRole("link", { name: `Review ${needs} need you` });
 
