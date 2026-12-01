@@ -10,6 +10,9 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
+from dom.notes import (
+    CALENDAR_DATE_PATTERN, CALENDAR_DAY_PATTERN, CLOCK_HOUR_PATTERN, CLOCK_TIME_PATTERN, RELATIVE_TIME_PATTERN,
+)
 from dom.style import scrub_dashes
 
 if TYPE_CHECKING:
@@ -296,7 +299,7 @@ _REQUEST_LEAD = (
 _NOT_NOUN_SUBJECT = (
     r"(?!\s+(?:(?:already|never|just|still)\s+)?(?:"
     r"(?:is|are|was|were|has|have|had|do|does|did)(?:n't)?"
-    r"|from|says?|said|arrive[ds]?|comes?|came|look(?:s|ed)?|seem(?:s|ed)?|costs?|works?|received"
+    r"|not|from|says?|said|arrive[ds]?|comes?|came|look(?:s|ed)?|seem(?:s|ed)?|costs?|works?|received"
     r"|will\s+(?:be|follow|have))\b)"
 )
 _CLAIM_LEAD = r"^\s*(?:(?:ok(?:ay)?|yep|yup|yeah|sure|alright|cool|great|perfect|nice|right)[\s,!]+)*"
@@ -332,23 +335,41 @@ def _requested(kind: str, tools: set[str], request: str, verbs: str) -> Requeste
     )
 
 
-# A recall can follow a modifier ("remind me later what that was"). Stop at the start of requested content:
-# "remind me tomorrow to ask who called" and "remind me about the bill" both ask for a reminder.
-_WH = r"(?:what|who(?:m|se)?|how|why|where|which|when|if|whether)"
-_BEFORE_REMINDER_CONTENT = rf"(?!(?:to|about|of|that|{_WH})\b)[\w:'-]+[ \t,]+"
-_REMINDER_REQUEST = (
-    rf"remind\s+(?:me|us)\b(?![ \t,]+(?:{_BEFORE_REMINDER_CONTENT})*(?:(?:about|of)\s+)?{_WH}\b)"
-    r"|(?:set|add|make|create|schedule|put)\s+(?:up\s+|in\s+)?(?:\S+\s+){0,2}?reminders?\b"
-    r"|(?:(?:i\s+)?need|give\s+(?:me|us))\s+(?:an?\s+)?reminder\b"
+# After an explicit reminder, a coordinated calendar command can request a second action in the same sentence.
+_CALENDAR_REQUEST = (
+    r"(?:add|put|schedule|block|move|reschedule|create|make)\b[^.!?\n]*\b(?:calendar|cal)\b"
+    r"|(?:add|put|schedule|create|make)\s+(?:an?\s+|the\s+|that\s+)?(?:event|appointment|meeting)\b"
 )
+_CALENDAR_JOIN = rf"\band[ \t]+(?=(?:(?:then|also|please|pls)[ \t]+)*(?:{_CALENDAR_REQUEST}))"
+# A task directly after the request head counts. An embedded infinitive ("remind me how to use it") doesn't.
+_REMINDER_TASK = (
+    r"[ \t,:]+(?:(?:please|pls|again)[ \t,]+)*(?:that[ \t]+\w|"
+    r"to[ \t]+(?!(?:a|an|the|my|your|our|their|him|her|them|me|us|it)\b)[a-z])"
+)
+# Look for timing within the reminder clause. The dots in a.m./p.m. are part of the time, not sentence breaks.
+_REMINDER_TIMING = (
+    rf"(?:(?!{_CALENDAR_JOIN})(?:[ap]\.m\.?|[^.!?;\n]))*?\b(?:{CLOCK_TIME_PATTERN}|{CALENDAR_DAY_PATTERN}|"
+    rf"{CALENDAR_DATE_PATTERN}|(?:at|around|by|for|before|after|when[ \t]+it's)[ \t]+{CLOCK_HOUR_PATTERN}|"
+    r"(?:at|around)[ \t]+(?:half[ \t]+past|quarter[ \t]+(?:to|past))[ \t]+\w+|"
+    r"noon|midnight|daily|weekly|monthly|every[ \t]+\w+|"
+    rf"{RELATIVE_TIME_PATTERN}|"
+    r"(?:before|after)[ \t]+[a-z]\w*|"
+    r"when[ \t]+(?:i|we|you|they)[ \t]+(?:get|wake|leave|arrive|land|finish|reach|return)\b)\b"
+)
+_REMINDER_REQUEST = (
+    r"(?:remind[ \t]+(?:me|us)"
+    r"|(?:set|add|make|create|schedule|put)[ \t]+(?:up[ \t]+|in[ \t]+)?(?:\S+[ \t]+){0,2}?reminders?"
+    r"|(?:(?:i[ \t]+)?need|give[ \t]+(?:me|us))[ \t]+(?:an?[ \t]+)?reminder)\b"
+    rf"(?={_REMINDER_TASK}|{_REMINDER_TIMING})"
+)
+_CALENDAR_CONTINUATION = re.compile(_CALENDAR_JOIN, re.IGNORECASE)
 
 
 REQUESTED_ACTIONS = (
     _requested("reminder", {"remind"}, _REMINDER_REQUEST, r"set|added|scheduled|created|made|put"),
     _requested(
         "calendar", {"calendar"},
-        r"(?:add|put|schedule|block|move|reschedule|create|make)\b[^.!?\n]*\b(?:calendar|cal)\b"
-        r"|(?:add|put|schedule|create|make)\s+(?:an?\s+|the\s+|that\s+)?(?:event|appointment|meeting)\b",
+        _CALENDAR_REQUEST,
         r"added|put|booked|scheduled|rescheduled|moved|blocked|created|made",
     ),
     _requested("booking", {"booking", "calendar"}, rf"book\b(?!\s+club\s+(?:is|was)\b){_NOT_NOUN_SUBJECT}",
@@ -377,7 +398,12 @@ REQUESTED_ACTIONS = (
 def requested_actions(text: str) -> tuple[RequestedAction, ...]:
     """The tool actions the owner's message plainly asks Dom to do."""
     text = text.replace("’", "'")
-    return tuple(action for action in REQUESTED_ACTIONS if action.request.search(text))
+    requested = tuple(action for action in REQUESTED_ACTIONS if action.request.search(text))
+    if any(action.kind == "reminder" for action in requested) and not any(action.kind == "calendar" for action in requested):
+        calendar = next(action for action in REQUESTED_ACTIONS if action.kind == "calendar")
+        if any(calendar.request.match(text[join.end():]) for join in _CALENDAR_CONTINUATION.finditer(text)):
+            requested += (calendar,)
+    return requested
 
 
 def completion_sentences(text: str, unbacked: tuple[RequestedAction, ...]) -> Iterator[tuple[int, int]]:

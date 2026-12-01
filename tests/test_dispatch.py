@@ -1795,18 +1795,26 @@ async def test_the_reminder_put_back_needs_own_words_in_the_owner_dm(setup_dispa
     assert [call[2] for call in app.bot.of("send")] == ["noted"]
 
 
-async def test_only_the_latest_message_can_require_the_reminder_tool(setup_dispatch):
+@pytest.mark.parametrize("authored", [True, False])
+async def test_only_the_latest_message_can_require_the_reminder_tool(setup_dispatch, authored):
+    from test_agent import said
     from tghelpers import NOW
 
-    app, _, _ = await online_with(setup_dispatch, '{"bubbles":[{"text":"done"}]}', chat_id=OWNER)
+    confirmation = "set for 9pm 👍"
+    app, _, _ = await online_with(setup_dispatch, said(confirmation), said("I haven't set a reminder yet."), chat_id=OWNER)
     await app.store.record_new_message(StoredMessage(
-        chat_id=str(OWNER), msg_id=4, sender_user_id=OWNER, authored=True,
-        visibility_scope=app.store.visibility_for(OWNER), text="set a reminder for 9", created_at=NOW.isoformat(),
+        chat_id=str(OWNER), msg_id=4, sender_user_id=OWNER, authored=authored,
+        visibility_scope=app.store.visibility_for(OWNER), text="remind me to stretch at 9pm", created_at=NOW.isoformat(),
     ))
-    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="actually, never mind")
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="thanks!")
 
-    assert len(turn_requests(app)) == 1
-    assert [call[2] for call in app.bot.of("send")] == ["done"]
+    requests = turn_requests(app)
+    if authored:
+        assert len(requests) == 2
+        assert "was not called successfully" in requests[-1]["messages"][-1]["content"]
+    else:
+        assert len(requests) == 1
+    assert [call[2] for call in app.bot.of("send")] == (["I haven't set a reminder yet."] if authored else [confirmation])
     assert await app.dispatch.reminders.active() == []
 
 

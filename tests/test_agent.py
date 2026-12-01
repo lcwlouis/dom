@@ -920,10 +920,13 @@ def said(text):
     "i set a reminder myself", "do i have any reminders?",
     "book was great, are you done?", "email didn't arrive yet", "clear skies today",
     "book arrived yesterday", "email hasn't come yet", "message came through",
-    "remind me later what that was", "remind me today what day it is", "remind me at 9:30 which one was yours",
-    "remind me about how the system works", "remind me whether we ordered it", "remind me tomorrow when we met",
+    "remind me later what that was", "remind me how to use it", "remind me about how the system works",
+    "remind me whether we ordered it", "remind me his name", "remind me the address",
+    "can you remind me the wifi password?", "remind me of his name?", "Remind me: what's their number",
+    "I need a reminder app recommendation", "i need a reminder, i keep forgetting stuff",
+    "remind me the address. I'll pick you up at 9pm.",
     "book club is at 7", "email works for me", "message received", "text will follow", "clear enough",
-    "cancel culture is wild",
+    "cancel culture is wild", "email not here", "email still not here",
 ])
 def test_chat_that_is_no_tool_request_requests_nothing(text):
     from dom.actions import requested_actions
@@ -944,6 +947,12 @@ def test_chat_that_is_no_tool_request_requests_nothing(text):
     ("remind me 9pm to stretch", "reminder"), ("remind me before the meeting", "reminder"),
     ("remind me at half past 9", "reminder"), ("i need a reminder for 9pm", "reminder"), ("need a reminder for 9", "reminder"),
     ("give me a reminder at 9", "reminder"), ("remind me tomorrow to ask who called", "reminder"),
+    ("remind me when I get home to call mum", "reminder"), ("remind me when it's 9pm", "reminder"),
+    ("remind me when I wake up", "reminder"), ("remind me at 9 what I need to buy", "reminder"),
+    ("remind me whether I took my meds at 9pm", "reminder"), ("remind me how to do it at 9pm tomorrow", "reminder"),
+    ("remind me today what day it is", "reminder"), ("remind me at 9:30 which one was yours", "reminder"),
+    ("remind me tomorrow when we met", "reminder"), ("remind me 9 a.m.", "reminder"),
+    ("remind me about breakfast and make coffee at 9", "reminder"),
     ("add it to my calendar", "calendar"), ("ok cool, book a table for 2 at 7", "booking"),
     ("pls send it to the group", "send"), ("cancel the dentist", "delete"), ("create a goal to run 5k", "goal"),
     ("email the receipt", "send"), ("book it for 7", "booking"), ("clear old files", "delete"),
@@ -953,6 +962,13 @@ def test_an_explicit_request_maps_to_its_tools(text, kind):
     from dom.actions import requested_actions
 
     assert kind in [action.kind for action in requested_actions(text)]
+
+
+def test_a_coordinated_calendar_request_does_not_supply_reminder_timing():
+    from dom.actions import requested_actions
+
+    actions = requested_actions("remind me the wifi password and add dinner fri to my calendar")
+    assert all(action.kind != "reminder" for action in actions)
 
 
 @pytest.mark.parametrize(("owner", "answer"), [
@@ -987,13 +1003,13 @@ async def test_reminder_put_back_sends_the_second_answer_as_written(env, answer,
     from dom import turn_log
     from dom.tools import REMIND_REQUEST
 
-    owner = "set a reminder for 9. add the meeting to my calendar"
-    second = f"Added the meeting to your calendar. Done! {answer}"
+    owner = "set a reminder for 9"
+    second = f"Done! {answer}"
     script = Script(reply(said("noted")), reply(said(second)))
     trace = turn_log.TurnTrace()
     with turn_log.track(trace), caplog.at_level("INFO", logger="dom.agent"):
         actions = await run_turn(
-            make_client(script), [{"role": "user", "content": owner}], [a_tool("remind"), a_tool("calendar")],
+            make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")],
             owner_ctx(env), required_tool=("remind", REMIND_REQUEST), **asked(owner),
         )
     assert len(script.requests) == 2
@@ -1001,6 +1017,25 @@ async def test_reminder_put_back_sends_the_second_answer_as_written(env, answer,
     assert trace.steps.count("Required tool put back") == trace.steps.count("Reminder not set") == 1
     assert "Completion claim put back" not in trace.steps
     assert "reminder not set" in caplog.text
+
+
+async def test_calendar_claim_is_cut_after_the_shared_reminder_put_back(env):
+    from dom import turn_log
+    from dom.tools import REMIND_REQUEST
+
+    owner = "set a reminder for 9 and add dinner fri to my calendar"
+    script = Script(reply(said("Set for 9.")), reply(said("Reminder set for 9. I added dinner to your calendar.")))
+    trace = turn_log.TurnTrace()
+    with turn_log.track(trace):
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": owner}], [a_tool("remind"), a_tool("calendar")],
+            owner_ctx(env), required_tool=("remind", REMIND_REQUEST), **asked(owner),
+        )
+
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text == "Reminder set for 9."
+    assert trace.steps.count("Required tool put back") == trace.steps.count("Unbacked completion cut") == 1
+    assert "Completion claim put back" not in trace.steps
 
 
 async def test_a_failed_remind_call_still_gets_one_required_tool_put_back(env):

@@ -86,6 +86,8 @@ def doctor_on(app):
 
 @pytest.mark.parametrize(("kind", "said"), [
     ("replace", "nope, that was last Saturday"), ("remove", "nope, that was last Saturday"), ("replace", "that's wrong"),
+    ("replace", "my phone is now broken"), ("replace", "our plan is now ruined lol"),
+    ("replace", "dinner with a friend moved to the back room for more space"),
 ])
 async def test_a_dated_plan_the_owner_only_contradicts_waits_for_the_doctors_question(make_app, tmp_path, kind, said):
     app = make_app(contents=(ops({"file": "NOTES.md", "op": kind, "old": "5 Dec", "text": "28 Nov"}),))
@@ -103,6 +105,8 @@ async def test_a_dated_plan_the_owner_only_contradicts_waits_for_the_doctors_que
     "move the meetup to 28 Nov", "it's now 28 Nov", "it moved to 28 Nov", "reschedule the meetup to 28 Nov",
     "change it to 28 Nov",
     "the sample meetup is now Friday", "my dentist is now Friday", "dinner with a friend moved to Sunday",
+    "the next check-in is now at 9", "dinner with a friend moved to 2026-12-09", "our check-in is now tomorrow",
+    "our check-in is now in two weeks", "dinner with a friend moved to next week",
 ])
 async def test_a_change_the_owner_asks_for_updates_the_dated_plan(make_app, tmp_path, asked):
     """v0.9.6 review (Fable): an explicit change was refused and turned into a doctor question."""

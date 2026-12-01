@@ -2646,9 +2646,12 @@ class Dispatcher:
             participants.append(sender_id)
         sliders, preset = await for_chat(app.home, app.store, chat_id, self.now())
         answered = ""  # every unread human message this turn answers
+        unread = []
         if not final_bot_turn and newest is not None:
-            unread = await app.store.unread_human_texts(chat_id, newest.msg_id, newest.thread_id)
-            answered = "\n".join(unread) if unread else newest.text or ""
+            unread = await app.store.unread_human_turn(chat_id, newest.msg_id, newest.thread_id)
+            if not unread:
+                unread = [(newest.text or "", newest.authored)]
+            answered = "\n".join(text for text, _ in unread)
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready
         media_offered: set[str] = set()  # media kinds this turn's note offers
@@ -2781,8 +2784,11 @@ class Dispatcher:
         # For a reminder or name change in the latest message, even a reply with no completion claim gets one put-back.
         required_tool = None
         if in_owner_dm and keep_word:
-            # Reminders use the required-tool path for the newest owner's own message only.
-            requested = tuple(action for action in requested_actions(answered) if action.kind != "reminder")
+            requested = requested_actions(answered)
+            # A forwarded reminder is chat content, even within a burst of the owner's own messages.
+            if any(not authored for _, authored in unread):
+                own_actions = requested_actions("\n".join(text for text, authored in unread if authored))
+                requested = tuple(action for action in requested if action.kind != "reminder" or action in own_actions)
             if (newest.authored and "remind" in offered
                     and any(action.kind == "reminder" for action in requested_actions(newest.text or ""))):
                 required_tool = ("remind", REMIND_REQUEST)

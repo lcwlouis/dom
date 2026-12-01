@@ -51,10 +51,20 @@ _MONTH_WITHOUT_FOLLOWING_DAY = (
     r"(?=\s*(?:$|[,.;:)!?]|\d|(?:at|by|for|from|in|on|to|until|with)\b)))"
 )
 _DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
-_PLAN_DATE = re.compile(
+CALENDAR_DATE_PATTERN = (
     rf"\b(?:\d{{4}}-\d{{2}}-\d{{2}}|{_DAY}\s+(?:of\s+)?{_MONTH_WITHOUT_FOLLOWING_DAY}|{_MONTH}\.?\s+{_DAY}"
-    rf"|(?:in|by|until|till|since|before|after|early|mid|late)\s+{_MONTH_WITHOUT_FOLLOWING_DAY})\b",
-    re.IGNORECASE,
+    rf"|(?:in|by|until|till|since|before|after|early|mid|late)\s+{_MONTH_WITHOUT_FOLLOWING_DAY})\b"
+)
+_PLAN_DATE = re.compile(CALENDAR_DATE_PATTERN, re.IGNORECASE)
+CALENDAR_DAY_PATTERN = (
+    r"(?:today|tonight|tomorrow|tmr|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs?(?:day)?)?|"
+    r"fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
+)
+CLOCK_HOUR_PATTERN = r"(?:[01]?\d|2[0-3])"
+CLOCK_TIME_PATTERN = rf"(?:{CLOCK_HOUR_PATTERN}:[0-5]\d(?:[ \t]*[ap]\.?m\.?)?|(?:0?[1-9]|1[0-2])[ \t]*[ap]\.?m\.?)"
+RELATIVE_TIME_PATTERN = (
+    r"(?:in[ \t]+(?:(?:[\w-]+[ \t]+){1,4}(?:seconds?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?)|a[ \t]+bit)"
+    r"|(?:this|next)[ \t]+(?:morning|afternoon|evening|weekend|week|month|year))"
 )
 _BULLET = re.compile(r"^[ \t]*[-*][ \t]+")
 _BULLET_MARK = re.compile(r"^[ \t]*[-*](?:[ \t]+|$)")

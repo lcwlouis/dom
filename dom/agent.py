@@ -299,7 +299,7 @@ async def run_turn(
     put-back, tools on offer. A claim still standing after it has only its sentences cut. If that would leave no
     bubble, the answer goes out as written and the Turn log says so. A required reminder gets its own put-back
     whenever it hasn't succeeded, including when the answer asks a question. The reminder path logs an unset
-    reminder and leaves the final wording to the model.
+    reminder. It leaves the reminder wording to the model and checks completion claims for other requested actions.
 
     With `style` (a turn that answers someone), the reply keeps to D24's bubble limit, and is put back once when it
     runs long against the room and the messages answered, or reuses a phrase Dom has used a lot lately (dom.style).
@@ -322,10 +322,11 @@ async def run_turn(
     repair_state.tools_succeeded |= _succeeded(messages, offered)
     required_reminder = required_tool is not None and required_tool[0] == "remind" and "remind" in offered
     # only what a tool here does; a photo, voice note or video the owner asked for is sent by the reply itself
-    # On a required reminder turn the tool put-back owns completion, including the final wording.
-    requested = () if required_reminder else tuple(
+    # The required-tool path owns the reminder itself. Other requested actions still need their own results.
+    requested = tuple(
         action for action in requested
-        if action.tools & offered.keys() and not (media_requested and action.kind == "send")
+        if (action.tools & offered.keys() and not (media_requested and action.kind == "send")
+            and not (required_reminder and action.kind == "reminder"))
     )
     schemas = [t.openai_schema() for t in offered.values()]
     fingerprint = prompt_fingerprint(messages, schemas)
@@ -389,7 +390,7 @@ async def run_turn(
         return None if actions.no_response else actions.completion_claim(unbacked())
 
     def without_claims(actions: Actions) -> Actions:
-        """The answer with its unbacked completion sentences cut."""
+        """The answer with its unbacked completion sentences cut, or as it is when nothing else would remain."""
         if (cut := actions.without_completion_claims(unbacked())) is not None:
             turn_log.step("Unbacked completion cut")
             return cut
