@@ -186,16 +186,29 @@ async def test_worker_prompt_uses_only_brief_and_capped_untrusted_results(make_a
 
 
 @pytest.mark.parametrize("time_over", [False, True])
-async def test_step_and_time_limits_with_partial_result(make_app, time_over):
+async def test_step_and_time_limits_with_partial_result(make_app, time_over, monkeypatch):
+    deadlines = []
+    timeout_at = asyncio.timeout_at
+
+    def record_timeout(at):
+        deadline = timeout_at(at)
+        if asyncio.current_task() is worker._job:
+            deadlines.append(deadline)
+        return deadline
+
     async def blocked():
+        # Expire the worker's real timeout only after the second model call has started.
+        deadlines[-1].reschedule(asyncio.get_running_loop().time())
         await asyncio.Future()
 
     app = make_app()
     worker = await worker_for(
         app, {"role": "assistant", "content": "Some progress"},
         blocked if time_over else call("read_page"), {"content": "invalid"},
-        max_steps=30 if time_over else 2, handoff_seconds=0.01, work_seconds=0.03 if time_over else 600,
+        max_steps=30 if time_over else 2, handoff_seconds=0.01,
     )
+    if time_over:
+        monkeypatch.setattr(asyncio, "timeout_at", record_timeout)
     task_id = await worker.enqueue(OWNER, "Example")
     await wait_task(worker)
     row = await task_row(app, task_id)
