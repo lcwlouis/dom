@@ -44,15 +44,16 @@ _OTHER_MONTH = (
     r"|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
 )
 _MONTH = rf"(?:{_OTHER_MONTH}|may)"
-# After a day number, lowercase "may" can still be a verb. Accept a date at the end of a phrase, before a year,
-# or before a phrase that qualifies the date ("5 may with friends", "5 may at noon").
-_DAY_FIRST_MONTH = (
-    rf"(?:{_OTHER_MONTH}|(?-i:May)|may(?=\s*(?:$|[,.;:)!?]|\d|(?:at|by|for|from|in|on|to|until|with)\b)))"
+# In "5 may" and "in may", a date can end the phrase or take a year or a modifier. Adverbial phrases
+# such as "may in fact come" use the modal even when they start with the same preposition as a date modifier.
+_MONTH_WITHOUT_FOLLOWING_DAY = (
+    rf"(?:{_OTHER_MONTH}|(?-i:May)|may(?!\s+(?:in\s+(?:fact|practice|principle)|by\s+(?:then|now)|for\s+all)\b)"
+    r"(?=\s*(?:$|[,.;:)!?]|\d|(?:at|by|for|from|in|on|to|until|with)\b)))"
 )
 _DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
 _PLAN_DATE = re.compile(
-    rf"\b(?:\d{{4}}-\d{{2}}-\d{{2}}|{_DAY}\s+(?:of\s+)?{_DAY_FIRST_MONTH}|{_MONTH}\.?\s+{_DAY}"
-    rf"|(?:in|by|until|till|since|before|after|early|mid|late)\s+{_MONTH})\b",
+    rf"\b(?:\d{{4}}-\d{{2}}-\d{{2}}|{_DAY}\s+(?:of\s+)?{_MONTH_WITHOUT_FOLLOWING_DAY}|{_MONTH}\.?\s+{_DAY}"
+    rf"|(?:in|by|until|till|since|before|after|early|mid|late)\s+{_MONTH_WITHOUT_FOLLOWING_DAY})\b",
     re.IGNORECASE,
 )
 _BULLET = re.compile(r"^[ \t]*[-*][ \t]+")

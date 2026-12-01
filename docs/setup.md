@@ -322,8 +322,9 @@ Work → Own work page or with `/skills`, the owner can retire a skill (its file
 disk, Dom stops listing or using it, and it stays retired across approved edits
 until explicitly restored) or delete it. To schedule a reminder, ask Dom in your DM, for example
 "remind me to stretch at 9pm". Dom confirms the scheduled date and time after saving it, or asks
-for the details he needs. Check, cancel or delete reminders on the dashboard's Reminders page
-or via `/reminders`. Finished desktop tasks,
+for the details he needs. You can answer a timing question with just the time, such as "9pm".
+For other details, reply directly to the clarification in Telegram. Check, cancel or delete
+reminders on the dashboard's Reminders page or via `/reminders`. Finished desktop tasks,
 finished self-directed tasks (with their saved screenshots) and settled
 approval cards can be deleted from their dashboard pages and via `/tasks`,
 `/ownwork` and `/proposals`. Every delete moves the item's files and writes its

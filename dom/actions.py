@@ -296,7 +296,8 @@ _REQUEST_LEAD = (
 _NOT_NOUN_SUBJECT = (
     r"(?!\s+(?:(?:already|never|just|still)\s+)?(?:"
     r"(?:is|are|was|were|has|have|had|do|does|did)(?:n't)?"
-    r"|from|says?|said|arrive[ds]?|comes?|came|look(?:s|ed)?|seem(?:s|ed)?|costs?)\b)"
+    r"|from|says?|said|arrive[ds]?|comes?|came|look(?:s|ed)?|seem(?:s|ed)?|costs?|works?|received"
+    r"|will\s+(?:be|follow|have))\b)"
 )
 _CLAIM_LEAD = r"^\s*(?:(?:ok(?:ay)?|yep|yup|yeah|sure|alright|cool|great|perfect|nice|right)[\s,!]+)*"
 
@@ -331,22 +332,58 @@ def _requested(kind: str, tools: set[str], request: str, verbs: str, *, other_cl
     )
 
 
-# A reminder is an action to remember or a future prompt, not a request to recall a fact ("remind me who that was").
-_WEEKDAY = r"(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs?(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
+# A recall can follow a modifier ("remind me later what that was"). Stop at the start of requested content:
+# "remind me tomorrow to ask who called" and "remind me about the bill" both ask for a reminder.
+_WH = r"(?:what|who(?:m|se)?|how|why|where|which|when|if|whether)"
+_BEFORE_REMINDER_CONTENT = rf"(?!(?:to|about|of|that|{_WH})\b)[\w:'-]+[ \t,]+"
 _REMINDER_REQUEST = (
-    r"remind\s+(?:me|us)\s+(?:(?:please|pls|again)\s+)*(?:to\s+\w+|today\b|tomorrow\b|tonight\b|later\b"
-    rf"|(?:this|next)\s+(?:morning|afternoon|evening|week|weekend|month|year|{_WEEKDAY})\b"
-    r"|(?:at|around|by)\s+(?:\d|noon\b|midnight\b|lunchtime\b)"
-    r"|in\s+(?:\d|an?\s+(?:hour|minute|day|week)\b|the\s+(?:morning|afternoon|evening)\b)"
-    rf"|on\s+(?:\d|{_WEEKDAY}\b)"
-    r"|every\s+\w+)"
+    rf"remind\s+(?:me|us)\b(?![ \t,]+(?:{_BEFORE_REMINDER_CONTENT})*(?:(?:about|of)\s+)?{_WH}\b)"
     r"|(?:set|add|make|create|schedule|put)\s+(?:up\s+|in\s+)?(?:\S+\s+){0,2}?reminders?\b"
+    r"|(?:i\s+need|give\s+(?:me|us))\s+(?:an?\s+)?reminder\b"
 )
 _REMINDER_CLAIMS = (
     r"|(?:noted|will\s+do)(?=\W*$|\s*[,;:])"
     r"|got\s+it,\s*\d"
     r"|[^.!?\n]+,\s*noted\b\W*$"
 )
+# Timing forms here recognize short answers and alternatives in a question. Requests themselves can name any time.
+_WEEKDAY = r"(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs?(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
+_REMINDER_TIME = (
+    rf"(?:\d{{1,4}}(?::\d{{2}})?(?:\s*[ap]\.?m\.?)?|{_WEEKDAY}|today|tomorrow|tmr|tonight|"
+    r"noon|midnight|morning|afternoon|evening|(?:half|quarter)\s+(?:past|to)\s+(?:\d{1,2}|[a-z]+)|"
+    r"(?:[\w-]+\s+){0,3}(?:minutes?|hours?|days?|weeks?))\b"
+)
+_REMINDER_QUESTION = re.compile(
+    rf"(?:^|[,;:]|\bbut)\s*(?:{_WH}|(?:can|could|would|should|do|did|is|are)\s+(?:you|i|it|that|this))\b"
+    rf"|\b(?:what\s+time|which\s+day|or\s+(?:on\s+|at\s+)?{_REMINDER_TIME})\b",
+    re.IGNORECASE,
+)
+_REMINDER_LIMIT = re.compile(
+    r"\b(?:cannot|(?:can|could|did|has|have|will|is|was)\s+not|(?:ca|could|did|has|have|wo|is|was)n't|"
+    r"passed|too\s+late|(?:is|'s)\s+(?:already\s+)?(?:in\s+the\s+)?past)\b",
+    re.IGNORECASE,
+)
+_REMINDER_TIME_ANSWER = re.compile(
+    rf"(?:(?:yes|yeah|yep)(?:\s+please)?|(?:(?:at|around|by|for|in|on|next|this)\s+)?{_REMINDER_TIME}"
+    rf"(?:[ ,]+(?:(?:at|on|next|this)\s+)?{_REMINDER_TIME})*(?:\s+(?:please|pls))?)[.!]*",
+    re.IGNORECASE,
+)
+_REMINDER_TOPIC = re.compile(rf"\b(?:remind(?:er)?|when|time|date|day|{_REMINDER_TIME})\b", re.IGNORECASE)
+
+
+def _reminder_question(sentence: str) -> bool:
+    return sentence.endswith("?") or bool(_REMINDER_QUESTION.search(sentence))
+
+
+def reminder_question(text: str, *, about_details: bool = False) -> bool:
+    """A question in a reminder reply, including terse wording without a question mark."""
+    masked = _QUOTE_CHARS.sub(" ", text)
+    return any(_reminder_question(words) and (not about_details or _REMINDER_TOPIC.search(words))
+               for sentence in _SENTENCE.finditer(masked) if (words := sentence.group().rstrip()))
+
+
+def reminder_time_answer(text: str) -> bool:
+    return bool(_REMINDER_TIME_ANSWER.fullmatch(text.strip()))
 
 
 REQUESTED_ACTIONS = (
@@ -359,7 +396,8 @@ REQUESTED_ACTIONS = (
         r"|(?:add|put|schedule|create|make)\s+(?:an?\s+|the\s+|that\s+)?(?:event|appointment|meeting)\b",
         r"added|put|booked|scheduled|rescheduled|moved|blocked|created|made",
     ),
-    _requested("booking", {"booking", "calendar"}, rf"book\b{_NOT_NOUN_SUBJECT}", r"booked|set|saved|scheduled"),
+    _requested("booking", {"booking", "calendar"}, rf"book\b(?!\s+club\s+(?:is|was)\b){_NOT_NOUN_SUBJECT}",
+               r"booked|set|saved|scheduled"),
     _requested(
         "send", {"message_chat", "gmail", "files", "drive"},
         rf"(?:send|forward|relay|email|text|message|dm|draft)\b{_NOT_NOUN_SUBJECT}",
@@ -369,7 +407,8 @@ REQUESTED_ACTIONS = (
         "delete", {"calendar", "files", "drive", "goals"},
         # "cancel that" or "scrap that" alone calls off the request itself
         r"(?:delete|remove)\b|get\s+rid\s+of\b"
-        rf"|(?:cancel|clear(?!\s+skies\b)|scrap)\b{_NOT_NOUN_SUBJECT}(?!\s+(?:that|this)\s*(?:[,.!;]|$))",
+        rf"|(?:cancel(?!\s+culture\s+(?:is|was)\b)|clear(?!\s+(?:skies|enough)\b)|scrap)\b"
+        rf"{_NOT_NOUN_SUBJECT}(?!\s+(?:that|this)\s*(?:[,.!;]|$))",
         r"deleted|removed|cancell?ed|cleared|scrapped|gone",
     ),
     _requested(
@@ -391,9 +430,12 @@ def completion_sentences(text: str, unbacked: tuple[RequestedAction, ...]) -> It
     if not unbacked:
         return
     masked = _QUOTE_CHARS.sub(lambda quoted: " " * len(quoted.group()), text.replace("’", "'"))
+    reminder = any(action.kind == "reminder" for action in unbacked)
     for sentence in _SENTENCE.finditer(masked):
         words = sentence.group().rstrip()
-        if not words.endswith("?") and any(action.claim.match(words) for action in unbacked):
+        if words.endswith("?") or (reminder and (_reminder_question(words) or _REMINDER_LIMIT.search(words))):
+            continue
+        if any(action.claim.match(words) for action in unbacked):
             yield sentence.span()
 
 

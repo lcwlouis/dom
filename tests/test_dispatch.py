@@ -1739,15 +1739,66 @@ async def test_an_explicit_reminder_requires_its_tool_after_a_final_reply(setup_
 
 
 @pytest.mark.parametrize("answer", ["noted", "got it, 9pm", "9pm stretch, noted", "will do"])
-async def test_a_reminder_cannot_be_confirmed_if_the_put_back_still_skips_the_tool(setup_dispatch, answer):
+async def test_a_reminder_claim_is_kept_if_cutting_it_would_leave_no_answer(setup_dispatch, answer, caplog):
     from test_agent import said
 
     app, _, _ = await online_with(setup_dispatch, said(answer), said(answer), chat_id=OWNER)
-    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
+    with caplog.at_level("INFO", logger="dom.agent"):
+        await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
 
     assert len(turn_requests(app)) == 2
-    assert [call[2] for call in app.bot.of("send")] == ["I didn't set that reminder."]
+    assert [call[2] for call in app.bot.of("send")] == [answer]
+    assert "unbacked completion claim" in caplog.text and "sent as it is" in caplog.text
     assert await app.dispatch.reminders.active() == []
+
+
+@pytest.mark.parametrize("question", ["What time?", "noted, what time", "will do, but when", "9am or 9pm"])
+async def test_a_reminder_clarification_is_delivered_and_repaired_on_the_answer_turn(setup_dispatch, question):
+    from test_agent import said
+
+    app, _, _ = await online_with(setup_dispatch, said(question), said("noted"), said("Which day?"), chat_id=OWNER)
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch")
+    assert len(turn_requests(app)) == 1
+    assert [call[2] for call in app.bot.of("send")] == [question]
+
+    await deliver(app, 6, chat_id=OWNER, sender=OWNER, text="9pm")
+    requests = turn_requests(app)
+    assert len(requests) == 3
+    assert "call remind" in requests[-1]["messages"][-1]["content"]
+    assert [call[2] for call in app.bot.of("send")] == [question, "Which day?"]
+
+    app.script.contents.append(said("okay"))
+    await deliver(app, 7, chat_id=OWNER, sender=OWNER, text="tomorrow")
+    assert len(turn_requests(app)) == 4  # the original request is carried for one follow-up only
+
+
+async def test_a_direct_reply_can_supply_the_reminder_text(setup_dispatch):
+    from test_agent import said
+    from tghelpers import BOT_USER
+
+    question = "What should I remind you about?"
+    app, _, _ = await online_with(setup_dispatch, said(question), said("noted"), said("Which day?"), chat_id=OWNER)
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="give me a reminder at 9")
+    sent = next(m for m in await app.store.get_recent_chat_window(OWNER, 10) if m.role == "assistant")
+    replying_to = tg(chat_id=OWNER, msg_id=sent.msg_id, text=question).model_copy(update={"from_user": BOT_USER})
+    await deliver(app, 6, chat_id=OWNER, sender=OWNER, text="stretch", reply_to=replying_to)
+
+    requests = turn_requests(app)
+    assert len(requests) == 3
+    assert "call remind" in requests[-1]["messages"][-1]["content"]
+    assert [call[2] for call in app.bot.of("send")] == [question, "Which day?"]
+
+
+@pytest.mark.parametrize("answer", ["never mind", "hello", "remind me what their number is"])
+async def test_unrelated_chat_after_a_reminder_question_needs_no_tool(setup_dispatch, answer):
+    from test_agent import said
+
+    app, _, _ = await online_with(setup_dispatch, said("What time?"), chat_id=OWNER)
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch")
+    app.script.contents.append(said("noted"))
+    await deliver(app, 6, chat_id=OWNER, sender=OWNER, text=answer)
+    assert len(turn_requests(app)) == 2
+    assert [call[2] for call in app.bot.of("send")] == ["What time?", "noted"]
 
 
 @pytest.mark.parametrize(("chat", "message", "relayed"), [

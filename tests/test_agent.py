@@ -920,6 +920,10 @@ def said(text):
     "i set a reminder myself", "do i have any reminders?",
     "book was great, are you done?", "email didn't arrive yet", "clear skies today",
     "book arrived yesterday", "email hasn't come yet", "message came through",
+    "remind me later what that was", "remind me today what day it is", "remind me at 9:30 which one was yours",
+    "remind me about how the system works", "remind me whether we ordered it", "remind me tomorrow when we met",
+    "book club is at 7", "email works for me", "message received", "text will follow", "clear enough",
+    "cancel culture is wild",
 ])
 def test_chat_that_is_no_tool_request_requests_nothing(text):
     from dom.actions import requested_actions
@@ -931,9 +935,19 @@ def test_chat_that_is_no_tool_request_requests_nothing(text):
     ("set a reminder for 9", "reminder"), ("can you remind me to call mum at 5", "reminder"),
     ("remind me at 6 to call mum", "reminder"), ("remind me tomorrow about the bill", "reminder"),
     ("can you remind me in 20 min", "reminder"), ("pls add a reminder to pay the bill", "reminder"),
+    ("remind me in two hours", "reminder"), ("remind me in ten minutes", "reminder"),
+    ("remind me in half an hour", "reminder"), ("remind me in a bit", "reminder"),
+    ("remind me about the bill tomorrow", "reminder"), ("remind me about the bill at 9", "reminder"),
+    ("remind me of the dentist tomorrow", "reminder"), ("remind me that i need to call mum at 5", "reminder"),
+    ("remind me monday", "reminder"), ("remind me friday to pay rent", "reminder"),
+    ("remind me tmr to pay", "reminder"), ("remind me daily to stretch", "reminder"),
+    ("remind me 9pm to stretch", "reminder"), ("remind me before the meeting", "reminder"),
+    ("remind me at half past 9", "reminder"), ("i need a reminder for 9pm", "reminder"),
+    ("give me a reminder at 9", "reminder"), ("remind me tomorrow to ask who called", "reminder"),
     ("add it to my calendar", "calendar"), ("ok cool, book a table for 2 at 7", "booking"),
     ("pls send it to the group", "send"), ("cancel the dentist", "delete"), ("create a goal to run 5k", "goal"),
     ("email the receipt", "send"), ("book it for 7", "booking"), ("clear old files", "delete"),
+    ("text mom", "send"), ("text Will", "send"),
 ])
 def test_an_explicit_request_maps_to_its_tools(text, kind):
     from dom.actions import requested_actions
@@ -963,6 +977,38 @@ def test_acknowledgements_questions_plans_and_reported_speech_claim_nothing(answ
     from dom.actions import Actions, requested_actions
 
     assert Actions(bubbles=[{"text": answer}]).completion_claim(requested_actions("set a reminder for 9")) is None
+
+
+@pytest.mark.parametrize("answer", [
+    "Noted, but I can't do 9pm tonight, it's past. Tomorrow?", "noted, what time", "got it, 9 tonight or tomorrow",
+    "will do, but when", "Noted, but the time has passed.", "noted, I didn't set it", "noted, it hasn't been set",
+])
+async def test_reminder_repair_keeps_questions_and_honest_limits(env, answer):
+    from dom.tools import REMIND_REQUEST
+
+    owner = "set a reminder for 9"
+    script = Script(reply(said("noted")), reply(said(f"Done! {answer}")))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env),
+        required_tool=("remind", REMIND_REQUEST), **asked(owner),
+    )
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text == answer
+
+
+async def test_a_reminder_already_scheduled_before_retry_needs_no_put_back(env):
+    from dom.tools import REMIND_REQUEST
+
+    owner = "set a reminder for 9"
+    script = Script(reply(said("Set for 9.")), reply(said("Set for 9.")))
+    state = TurnRepairState(tools_succeeded={"remind"})
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env),
+        required_tool=("remind", REMIND_REQUEST), repair_state=state, **asked(owner),
+    )
+    assert len(script.requests) == 1
+    assert not state.put_back_used
+    assert actions.bubbles[0].text == "Set for 9."
 
 
 async def test_a_requested_reminder_claimed_done_without_remind_is_put_back(env):
