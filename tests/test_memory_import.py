@@ -237,9 +237,6 @@ async def test_approved_imports_stage_when_user_md_is_full_and_organize_only_in_
     from datetime import datetime, timedelta, timezone
 
     app = make_app()
-    from test_organizer_judge import JudgeJev
-
-    app.dispatch.jev = JudgeJev(yes={"Main project: GardenShed"})
     now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
     app.dispatch.now.at = now
     # Fill private/USER.md to its exact 1,375-character cap.
@@ -695,9 +692,6 @@ async def test_a_line_in_the_notes_is_not_known_without_the_plans_word(make_app)
 
 async def test_after_a_condense_only_the_facts_the_saved_file_carries_count_as_placed(make_app):
     app = make_app()
-    from test_organizer_judge import JudgeJev
-
-    app.dispatch.jev = JudgeJev(yes={"Coffee: black"})
     await downtime(app)
     put(app.home, "private/USER.md", "- " + "b" * 1300)
     await stage_all(app, "Prefers black coffee", "Allergic to penicillin", "Sister is called Mia")
@@ -851,7 +845,44 @@ async def test_replayed_proposal_and_concurrent_approval_create_only_one_reminde
 
     results = await asyncio.gather(*(app.proposals.decide(proposal["id"], True) for _ in range(2)))
     assert sorted(results) == ["Approved", "already handled"]
+    assert await app.proposals.decide(proposal["id"], True) == "already handled"
     assert len(await reminders.active()) == 1
+
+
+async def test_memory_review_shows_and_decides_imported_reminders_and_flags_assistant_tasks(make_app, browser):
+    from test_web_auth import POST_HEADERS
+
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Stretching at 20:10 daily", "Send a morning brief with market headlines at 09:00 daily")
+    app.script.contents = [json.dumps({"reminders": [
+        {"text": "Stretching", "when": "2026-11-28T20:10", "repeat": "daily", "assistant_task": False, "facts": [1]},
+        {"text": "Send a morning brief with market headlines", "when": "2026-11-29T09:00", "repeat": "daily",
+         "assistant_task": True, "facts": [2]},
+    ]})]
+    await app.memory_import.tick()
+    assert await app.dispatch.reminders.active() == []
+
+    async with browser(app) as client:
+        page = (await client.get("/api/memory")).json()
+        plain, task = page["reminders"]
+        assert plain["title"] == "Stretching" and plain["can_approve"] is True and "Daily" in plain["text"]
+        assert task["title"] == "Send a morning brief with market headlines" and task["can_approve"] is False
+        assert "can't run this assistant task on a schedule yet" in task["text"]
+        assert "can't run this assistant task on a schedule yet" in task["unavailable"]
+
+        refused = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": task["id"], "decision": "approve"})
+        assert refused.status_code == 409
+        dismissed = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": task["id"], "decision": "reject"})
+        assert dismissed.status_code == 200 and [item["id"] for item in dismissed.json()["reminders"]] == [plain["id"]]
+
+        approved = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": plain["id"], "decision": "approve"})
+        assert approved.status_code == 200 and approved.json()["reminders"] == []
+        again = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": plain["id"], "decision": "approve"})
+        assert again.status_code == 404
+
+    (active,) = await app.dispatch.reminders.active()
+    assert (active["text"], active["repeat"]) == ("Stretching", "daily")
 
 
 async def test_cancelling_a_matching_reminder_after_import_makes_approval_refuse(make_app):
@@ -1356,9 +1387,6 @@ async def test_a_fact_the_condense_dropped_with_room_left_is_placed_on_its_retry
     from datetime import timedelta
 
     app = make_app()
-    from test_organizer_judge import JudgeJev
-
-    app.dispatch.jev = JudgeJev(yes={"Coffee: black"})
     await downtime(app)
     existing = "- " + "b" * 1300
     put(app.home, "private/USER.md", existing)

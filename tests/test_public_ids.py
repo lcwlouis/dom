@@ -80,8 +80,11 @@ def test_a_migrated_copy_keeps_every_row_and_a_second_run_changes_nothing(tmp_pa
 
 
 def test_reminder_proposal_upgrade_preserves_proposal_public_ids_and_cross_chat_links(tmp_path):
+    from dom.memory_import import STAGED_KEY
+
     db = tmp_path / "state.db"
     v091_database(db)
+    queued = json.dumps([{"text": "Stretching at 20:10 daily", "source": "import:chatgpt", "at": "2026-11-30T00:00:00+00:00"}])
     with sqlite3.connect(db) as conn:
         conn.executescript((MIGRATIONS_DIR / "0047_public_ids.sql").read_text())
         public_id = conn.execute("SELECT public_id FROM proposals WHERE id = 1").fetchone()[0]
@@ -90,11 +93,22 @@ def test_reminder_proposal_upgrade_preserves_proposal_public_ids_and_cross_chat_
             "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, status, proposal_id, created_at, updated_at) "
             "VALUES ('message', 1, 2, 'Hello', 'awaiting_approval', 1, 't', 't')",
         )
+        conn.execute("UPDATE reminders SET text = 'Water the fern', repeat = 'daily', status = 'cancelled' WHERE id = 2")
+        conn.execute("INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, 't')", (STAGED_KEY, queued))
+        reminders_before = conn.execute(
+            "SELECT id, chat_id, text, due_at, importance, repeat, status, public_id FROM reminders ORDER BY id",
+        ).fetchall()
     assert migrate_database(db) == TARGET_VERSION
     with sqlite3.connect(db) as conn:
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         assert conn.execute("SELECT proposal_id FROM cross_chat").fetchone() == (1,)
         assert conn.execute("SELECT public_id FROM proposals WHERE id = 1").fetchone() == (public_id,)
+        reminders_after = conn.execute(
+            "SELECT id, chat_id, text, due_at, importance, repeat, status, public_id FROM reminders ORDER BY id",
+        ).fetchall()
+        assert reminders_after == reminders_before
+        assert conn.execute("SELECT cancelled_by_owner FROM reminders WHERE id = 2").fetchone() == (None,)
+        assert conn.execute("SELECT value FROM kv WHERE key = ?", (STAGED_KEY,)).fetchone() == (queued,)
         proposal = conn.execute(
             "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('reminder', 'Reminder', '{}', 'import:other', 't')",
         ).lastrowid

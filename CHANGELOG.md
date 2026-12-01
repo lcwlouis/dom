@@ -6,8 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
-- **Imported routines ask first.** Review reminders in Waiting for you before they can go live. Dom flags scheduled work such as briefs or monitoring and skips proposals for matching cancelled reminders, keeping the imported facts in your notes.
-- **Lower-case role swaps go to Jev.** When two content words in one clause appear in the opposite order, Jev checks what the line says before the organizer can clear the approved fact.
+- **Imported routines ask first.** Review imported reminders in Waiting for you or Memory → Review before they can go live. Dom flags scheduled work such as briefs or monitoring as not schedulable yet and skips proposals for matching cancelled reminders, keeping the imported facts in your notes.
+- **Lower-case role swaps go to Jev.** When two words in one clause swap across a verb or directional preposition (such as "mom owes dad" vs "dad owes mom" or "anna owes ben" vs "ben owes anna"), Jev checks what the line says before the organizer can clear the approved fact, while plain rewordings ("Coffee: black" for "Prefers black coffee") stay carried.
 
 ## [0.9.5] - 2026-12-01
 

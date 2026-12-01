@@ -294,8 +294,9 @@ an unusual phrasing keeps the fact queued or brings it to you. On the other side
 same fact: one with no verb of its own ("Thai food upsets him" for "Likes Thai food"), a person named mid-line without
 a cue, a modifier such as "late wife" or "sister-in-law", and some changes written as plain verbs. That is why the
 check is only part of the second judge, and the second judge never the only one.
-When two content words swap order within a clause, the word check leaves the meaning to Jev. This catches
-lower-case role swaps such as "mom owes dad" and "dad owes mom".
+When two words swap across a verb or directional preposition within a clause, the word check leaves the meaning to Jev.
+This catches lower-case role swaps such as "mom owes dad" vs "dad owes mom" and "anna owes ben" vs "ben owes anna",
+while plain label or modifier rewordings ("Coffee: black" for "Prefers black coffee") stay carried.
 
 A fact leaves the queue only when:
 
@@ -367,8 +368,8 @@ your notes before its Jev decision, so if you remove the line meanwhile, the fac
 check and the queue's rewrite are one step (one store transaction, with note writes held), so a save of the note
 can't slip between them: it waits the moment it takes, and lands after.
 
-An imported routine with a schedule goes to **Waiting for you** as a reminder proposal. Approve a plain reminder to
-schedule it. A routine that asked another assistant to do work, such as preparing a brief or monitoring a price, says
+An imported routine with a schedule goes to **Waiting for you** (and **Memory → Review**) as a reminder proposal.
+Approve a plain reminder to schedule it. A routine that asked another assistant to do work, such as preparing a brief or monitoring a price, says
 Dom can't run it on a schedule yet and can be dismissed. When a cancelled reminder has the same text and schedule,
 Dom keeps the imported fact in your notes and skips the proposal. Recurring reminders match by their local time and
 cadence, including the weekday for weekly reminders. The queue records the proposal when it is filed so a later retry

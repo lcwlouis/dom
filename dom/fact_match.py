@@ -175,6 +175,9 @@ _STOP = frozenset({
     "these", "they", "this", "those", "to", "too", "typically", "up", "usually", "very", "was", "we", "were", "what",
     "when", "where", "which", "while", "who", "whom", "why", "will", "with", "would", "you", "your", "user",
 })
+# Directional or relational prepositions in _STOP that separate swapped roles ("from Porto to Lisbon", "route to the
+# harbour from the airport", "walk after dinner") without firing on label/modifier rewordings ("Coffee: black").
+_ORDER_PIVOTS = frozenset({"after", "by", "for", "from", "into", "of", "over", "to", "with"})
 # The words after a capitalised first word that make it the line's subject ("Sam is…", "Mia lives…"): a person.
 _SUBJECT_VERBS = frozenset({
     "is", "was", "are", "were", "has", "had", "have", "does", "did", "will", "can", "isnt", "wasnt", "doesnt", "didnt",
@@ -200,8 +203,9 @@ class Tokens:
     people: frozenset[str] = frozenset()
     # Each clause's predicates, so a negative predicate in one clause ("…and hates cats") doesn't touch another.
     clauses: frozenset[frozenset[str]] = frozenset()
-    # Each clause's content words in the order they come, so "Porto to Lisbon" isn't carried by "Lisbon
-    # to Porto", while two clauses may swap ("lives in Berlin and works in Munich").
+    # Each clause's content words, predicates (`:p`) and relational prepositions (`>w`) in order, so a swap across a
+    # verb or directional preposition ("mom owes dad" vs "dad owes mom", "Porto to Lisbon" vs "Lisbon to Porto") goes
+    # to Jev while label/modifier rewordings ("Prefers black coffee" vs "Coffee: black") and swapped clauses stay carried.
     order: tuple[tuple[str, ...], ...] = ()
     # Content words, predicates and fixed tokens in text order for the memory doctor's tidy-ups.
     sequence: tuple[str, ...] = ()
@@ -393,6 +397,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                 predicate, after_predicate = _PREDICATES[low], False
                 predicates.add((predicate, flags))
                 clause_predicates.add(predicate)
+                ordered[-1].append(":" + predicate)
                 sequence.append(":" + predicate)
             elif low not in _STOP:
                 after_predicate = True
@@ -411,11 +416,13 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                 content.add((word, flags))
                 ordered[-1].append(word)
                 sequence.append(word)
+            elif low in _ORDER_PIVOTS:
+                ordered[-1].append(">" + low)
     if not (content or fixed or predicates):  # a fact of stop words only ("Likes it") is compared by all its words
         stems = [_stem(word) for word in every if word]
         return Tokens(frozenset((stem, "") for stem in stems), sequence=tuple(stems))
     return Tokens(frozenset(content), frozenset(fixed), frozenset(predicates), frozenset(names), frozenset(people),
-                  frozenset(frozenset(c) for c in clause_sets if c), tuple(tuple(dict.fromkeys(c)) for c in ordered if len(c) > 1),
+                  frozenset(frozenset(c) for c in clause_sets if c), tuple(tuple(c) for c in ordered if len(c) > 1),
                   tuple(sequence))
 
 
@@ -483,13 +490,36 @@ def coverage(fact: Tokens | str, line: Tokens | str) -> float:
 
 
 def _reordered(fact: Tokens, line: Tokens) -> bool:
-    """Whether two shared content words change order within a clause. The words can match even when their roles
-    swap ("mom owes dad" and "dad owes mom"). Jev decides whether the meaning changed."""
+    """Whether two shared words swap across a shared verb/preposition pivot within a clause (or two proper names swap,
+    or two people swap across any pivot). Rewordings like "Coffee: black" for "Prefers black coffee" or "Mia is my
+    sister" for "Sister is called Mia" have no shared pivot between them and stay carried; role swaps like "mom owes
+    dad" vs "dad owes mom", "anna owes ben" vs "ben owes anna", or "from Porto to Lisbon" vs "from Lisbon to Porto"
+    go to Jev."""
+    names = fact.names | line.names
+    people = names | fact.people | line.people
     for own in fact.order:
+        own_pos: dict[str, int] = {}
+        for idx, tok in enumerate(own):
+            own_pos.setdefault(tok, idx)
         for other in line.order:
-            shared = [word for word in own if word in other]
-            if len(shared) >= 2 and shared != [word for word in other if word in shared]:
-                return True
+            other_pos: dict[str, int] = {}
+            for idx, tok in enumerate(other):
+                other_pos.setdefault(tok, idx)
+            shared = [tok for tok in own_pos if tok in other_pos]
+            for left_i, a in enumerate(shared):
+                i, q = own_pos[a], other_pos[a]
+                for b in shared[left_i + 1 :]:
+                    j, p = own_pos[b], other_pos[b]
+                    if p >= q:
+                        continue
+                    if a in names and b in names:
+                        return True
+                    between_own = set(own[i + 1 : j])
+                    between_other = set(other[p + 1 : q])
+                    if between_own & between_other:
+                        return True
+                    if between_own and between_other and a in people and b in people:
+                        return True
     return False
 
 

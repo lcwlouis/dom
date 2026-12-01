@@ -111,7 +111,8 @@ def _card(row: dict) -> dict:
         card |= {"text": f"The owner {body.get('predicate', '')}", "chat_id": body.get("chat_id"),
                  "entry_id": body.get("entry_id")}
     elif kind == "reminder":
-        card |= {"text": import_proposal_detail(body), "can_approve": not body["unavailable"]}
+        card |= {"text": import_proposal_detail(body), "can_approve": not body["unavailable"],
+                 "unavailable": body["unavailable"]}
     else:
         card["text"] = f"{body.get('file', '')}: {body.get('text', '')}"
         if kind == "memory_fact":
