@@ -50,6 +50,29 @@ class OpError(Exception):
         self.status = status
 
 
+# The owner plainly asking for a name change, in his DM: "call me Lou", "call Robin Rob from now on", "my name is Sam
+# now". Narrow on purpose (a turn that matches must call set_preferred_name or is put back once): "call me later",
+# "call me when you're free" and "call me back" are not names.
+_NOT_A_NAME = r"(?:later|back|tomorrow|tonight|soon|now|when|if|after|before|at|on|in|maybe|again|sometime|anytime)\b"
+_ASKS_FOR_A_NAME = re.compile(
+    r"^\W*(?:(?:ok|okay|so|hey|pls|please|actually|no|i\s+mean|just)\W+)*(?:"
+    r"call\s+me\s+(?!" + _NOT_A_NAME + r")[\w'’.-]+"
+    r"|call\s+(?!me\b|you\b|him\b|her\b|them\b|it\b)[\w'’.-]+(?:\s+[\w'’.-]+)?\s+(?:as\s+)?[\w'’.-]+\s+(?:from\s+now\s+on|going\s+forward|moving\s+forward|instead)"
+    r"|my\s+name\s+is\s+[\w'’.-]+\s+now"
+    r")",
+    re.IGNORECASE,
+)
+NAME_REQUEST = (
+    "The owner asked to change a name. Only set_preferred_name changes it: call it now (leave `person` out for the "
+    "owner), then answer with ONLY the JSON object described in the instructions, saying you've sent him the card."
+)
+
+
+def asks_for_a_name(text: str) -> bool:
+    """Whether the owner's message plainly asks to change his or someone's name (see _ASKS_FOR_A_NAME)."""
+    return bool(_ASKS_FOR_A_NAME.search(text or ""))
+
+
 def clean_preferred_name(value: object) -> str:
     """One printable line the People list can show: no braces (tag syntax) or angle brackets (markup)."""
     name = unicodedata.normalize("NFC", value).strip() if isinstance(value, str) else ""

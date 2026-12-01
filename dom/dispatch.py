@@ -22,7 +22,7 @@ import httpx
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from dom import guard, news, notice, salvage, turn_log, workspace
+from dom import guard, news, notice, preferred_name, salvage, turn_log, workspace
 from dom.secrets import redact_secrets
 from dom import window as chat_window
 from dom.actions import SEEN, Actions, Bubble, SendFile
@@ -2759,6 +2759,11 @@ class Dispatcher:
             MEDIA_FIELD_OF_KIND[kind] for kind in media_offered if kind in MEDIA_FIELD_OF_KIND)
         # A turn that answers someone, with tools on offer, keeps its word: not an opener, a noticing or the bot exit.
         keep_word = not final_bot_turn and not tool_free and newest is not None
+        # The owner plainly asking for a name change gets set_preferred_name or one put-back (dom.preferred_name).
+        required_tool = (
+            ("set_preferred_name", preferred_name.NAME_REQUEST)
+            if in_owner_dm and keep_word and preferred_name.asks_for_a_name(newest.text or "") else None
+        )
         # A turn that answers someone is held to the room's style (D24 b): its bubbles, its length and worn bits, against
         # every unread human message it answers. The owner DM is exempt from the length check in task mode, and when
         # he asks a question the note's own facts (agenda, reminders, goals) may answer at length.
@@ -2772,7 +2777,7 @@ class Dispatcher:
         try:
             if attempt is None:
                 actions = await run_turn(
-                    app.client, messages, tools, ctx, rescue=rescue, media_offered=offered_fields, keep_word=keep_word,
+                    app.client, messages, tools, ctx, rescue=rescue, media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
                     style=style, media_nudge=bool(nudge),
                 )
             elif (retry := attempt.escalation_retry) is not None:
@@ -2780,7 +2785,7 @@ class Dispatcher:
                     try:
                         actions = await run_turn(
                             retry.provider, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool,
-                            media_offered=offered_fields, keep_word=keep_word, style=style, media_nudge=bool(nudge),
+                            media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool, style=style, media_nudge=bool(nudge),
                         )
                     except MODEL_FAILURES as exc:
                         raise NoFinalAnswer(type(exc).__name__) from exc
@@ -2789,7 +2794,7 @@ class Dispatcher:
                     try:
                         actions = await run_turn(
                             app.client, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool, escalation=escalation,
-                            media_offered=offered_fields, keep_word=keep_word, style=style, media_nudge=bool(nudge),
+                            media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool, style=style, media_nudge=bool(nudge),
                         )
                     except NoFinalAnswer:
                         if escalation is None or newest is None or not escalation.prepare_retry(

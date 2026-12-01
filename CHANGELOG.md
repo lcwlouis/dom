@@ -15,7 +15,7 @@ named `vX.Y.Z`.
 
 ## [0.9.4] - 2026-11-30
 
-- **Set a person's preferred name.** On the Memory page a person's note has a **Preferred name** button that changes the name the People list and the chips on notes show, at once. In your DM you can ask Dom (`set_preferred_name`): he sends you a card naming the person and the exact new name ("Set Robin's preferred name → “Rob”?"), and only your tap on it sets it; a forward, a note, a website or anything else can at most produce a card, and a card is refused after a restart or once it expires. The profile's file and the person's display name stay as they were. In your DM, name the person as you know them (a name or a handle): Dom finds them among the people he knows, and if he doesn't know them, or several match, he asks you instead of guessing.
+- **Set a person's preferred name.** On the Memory page a person's note has a **Preferred name** button that changes the name the People list and the chips on notes show, at once. In your DM you can ask Dom (`set_preferred_name`): he sends you a card naming the person and the exact new name ("Set Robin's preferred name → “Rob”?"), and only your tap on it sets it; a forward, a note, a website or anything else can at most produce a card, and a card is refused after a restart or once it expires. The profile's file and the person's display name stay as they were. In your DM, name the person as you know them (a name or a handle): Dom finds them among the people he knows, and if he doesn't know them, or several match, he asks you instead of guessing. If the model answers a plain request ("call me Lou", "call Robin Rob from now on") without the card, the reply is put back once to file it.
 
 ## [0.9.3] - 2026-11-30
 
