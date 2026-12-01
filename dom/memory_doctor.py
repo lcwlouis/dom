@@ -1254,7 +1254,15 @@ class MemoryDoctor:
             label, outcome = "✅ Both are true", "Noted: both hold."
             await store.record_owner_event("The owner said both versions in a memory doctor question hold.")
         elif choice == "first" and second[0] is None:
-            label, outcome = "✅ Kept 1", "Kept the note as it was."
+            still = self._still_there(first[0], first[1])
+            if still is None:
+                await store.update_doctor_finding(finding_id, expect=("answered",), status=row["status"], settled_at=None)
+                return "That note can't be read now; try again."
+            if not still:
+                await store.update_doctor_finding(finding_id, expect=("answered",), status="gone")
+                label, outcome = "Not changed", "That line changed since I asked; nothing was changed."
+            else:
+                label, outcome = "✅ Kept 1", "Kept the note as it was."
         else:
             keep, drop = (first, second) if choice == "first" else (second, first)
             status, outcome = await self._resolve(keep, drop)
@@ -1286,7 +1294,11 @@ class MemoryDoctor:
         if parts.count(drop[1]) != 1 or (kept_text is not None and keep[1] not in kept_text.split("\n")):
             return "gone", "That line changed since I asked; nothing was changed."
         kept = _short(_BULLET.sub("", notes.strip_tags(keep[1])).strip(), 60)
-        body = {"file": drop[0], "reason": _short(f"Memory doctor. You said “{kept}” is right.", 200)}
+        body = {
+            "file": drop[0],
+            "reason": _short(f"Memory doctor. You said “{kept}” is right.", 200),
+            "expected_version": content_version(text),
+        }
         replacement = None
         if keep[0] is None:
             old = notes.parse_line(drop[1])
@@ -1294,7 +1306,6 @@ class MemoryDoctor:
             replacement = notes.format_line(notes.Line(
                 (lead.group(0) if lead else "- ") + keep[1], old.source, old.core, old.entities,
             ))
-            body["expected_version"] = content_version(text)
         body["new"] = _edited(text, parts.index(drop[1]), replacement)
         try:
             proposal_id = await app.proposals.create("memory_edit", "", body, SOURCE, notify=False)
@@ -1302,9 +1313,18 @@ class MemoryDoctor:
             log.warning("the memory doctor could not file the owner's answer now (%s)", error)
             return "retry", "That note can't be read now; try again."
         except ValueError as error:
+            if (self._still_there(drop[0], drop[1]) is False
+                    or (keep[0] is not None and self._still_there(keep[0], keep[1]) is False)):
+                return "gone", "That line changed since I asked; nothing was changed."
+            if "changed before the edit could be filed" in str(error):
+                return "retry", "That note changed just now; try again."
             return "answered", _short(f"Couldn't change it: {error}", 190)  # a callback toast holds 200 characters
         outcome = await app.proposals.decide(proposal_id, True)
         if outcome != "Approved":
+            if (self._still_there(drop[0], drop[1]) is False
+                    or (keep[0] is not None and self._still_there(keep[0], keep[1]) is False)):
+                await app.store.decide_proposal(proposal_id, "rejected", self._stamp(), lambda *_: None)
+                return "gone", "That line changed since I asked; nothing was changed."
             return "answered", _short(outcome, 190)  # still pending on the Waiting page, which says why
         if keep[0] is None:
             await app.store.record_owner_event(f"The owner settled a dated plan in {_label(drop[0])}.")

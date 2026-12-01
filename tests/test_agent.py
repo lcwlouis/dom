@@ -943,6 +943,98 @@ async def test_completion_check_leaves_conversation_and_reported_speech_alone(en
     assert len(script.requests) == 1
     assert actions.bubbles[0].text == text
 
+    # Bare "Got it" is casual acknowledgment unless the message asked Dom to do or record something.
+    casual = Script(reply(json.dumps({"bubbles": [{"text": "got it"}]})))
+    actions = await run_turn(make_client(casual), [{"role": "user", "content": "running 5 mins late"}], [], ctx_for(env))
+    assert len(casual.requests) == 1
+    assert actions.bubbles[0].text == "got it"
+
+
+async def test_completion_put_back_shares_budget_with_other_put_backs(env):
+    # Completion put-back spends the single turn put-back, so a long reply with a media promise gets no second put-back.
+    long_media = json.dumps({"bubbles": [{"text": "sending you a pic. " + "and a long story " * 10}]})
+    script = Script(reply(json.dumps({"bubbles": [{"text": "Done"}]})), reply(long_media))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env),
+        media_offered=frozenset({"image"}), style=turn_style(),
+    )
+    assert len(script.requests) == 2
+    assert "sending you a pic" not in actions.bubbles[0].text
+    assert actions.bubbles[0].text.startswith("and a long story")
+
+    # When another put-back already spent the budget (media promise, media nudge, style, or required tool), no second
+    # put-back fires and no completion claim escapes.
+    done_reply = json.dumps({"bubbles": [{"text": "Done! Which day did you mean?"}]})
+    script = Script(reply(PROMISED), reply(done_reply))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env),
+        media_offered=frozenset({"image"}),
+    )
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text == "Can't send that right now."
+
+    script = Script(reply(SHORT), reply(done_reply))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env),
+        media_offered=frozenset({"image"}), media_nudge=True,
+    )
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text == "Which day did you mean?"
+
+    script = Script(reply(LONG), reply(done_reply))
+    actions = await run_turn(make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=turn_style())
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text.startswith("so basically")  # style put-back drops a completion claim for the first answer
+
+    from dom.preferred_name import NAME_REQUEST
+    tool = Tool("set_preferred_name", "x", {"type": "object", "properties": {}}, lambda args, ctx: None, {"owner_dm"})
+    script = Script(reply(json.dumps({"bubbles": [{"text": "louie it is"}]})), reply(done_reply))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "call me louie"}], [tool],
+        ctx_for(env, scope="owner_dm", chat_id=OWNER, sender=OWNER),
+        required_tool=("set_preferred_name", NAME_REQUEST),
+    )
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text == "Which day did you mean?"
+
+
+async def test_completion_check_respects_successful_tools_and_catches_failed_or_unoffered_tools(env):
+    async def fails(args, ctx):
+        return "error: calendar refused"
+
+    # A tool that succeeded suppresses the false-done put-back.
+    for claim in ("Done", "Got it", "I've added the reminder"):
+        script = Script(reply(tool_calls=[call("calendar", {})]), reply(json.dumps({"bubbles": [{"text": claim}]})))
+        actions = await run_turn(
+            make_client(script), [], [a_tool()], ctx_for(env, scope="owner_dm", chat_id=OWNER),
+        )
+        assert len(script.requests) == 2
+        assert actions.bubbles[0].text == claim
+
+    # A tool that returned an error did not do the thing, so a false completion claim is still caught.
+    bad_tool = Tool("calendar", "the calendar", {"type": "object", "properties": {}}, fails, {"owner_dm"})
+    script = Script(
+        reply(tool_calls=[call("calendar", {})]),
+        reply(json.dumps({"bubbles": [{"text": "Done, I've booked it"}]})),
+        reply(SHORT),
+    )
+    actions = await run_turn(
+        make_client(script), [], [bad_tool], ctx_for(env, scope="owner_dm", chat_id=OWNER),
+    )
+    assert len(script.requests) == 3
+    assert "no tool was called" in script.requests[2]["messages"][-1]["content"]
+    assert actions.bubbles[0].text == "yeah all good"
+
+    # Calling a tool that is not offered does not count either.
+    script = Script(
+        reply(tool_calls=[call("missing_tool", {})]),
+        reply(json.dumps({"bubbles": [{"text": "Done"}]})),
+        reply(SHORT),
+    )
+    actions = await run_turn(make_client(script), [], [a_tool()], ctx_for(env, scope="owner_dm", chat_id=OWNER))
+    assert len(script.requests) == 3
+    assert actions.bubbles[0].text == "yeah all good"
+
 
 async def test_style_caps_bubbles_and_records_the_put_back(env):
     from dom import turn_log

@@ -205,8 +205,8 @@ class TurnAttempt:
         except asyncio.CancelledError:
             if self.trace.superseded:
                 # Finish an already-started tool once, then let the new generation reuse its result.
-                self.tool_results[key] = await task
-                if name in offered:
+                result = self.tool_results[key] = await task
+                if name in offered and not result.startswith("error:"):
                     self.repair_state.tool_result_seen = True
             else:
                 task.cancel()

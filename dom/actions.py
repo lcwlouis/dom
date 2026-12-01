@@ -282,23 +282,40 @@ def promised_action(text: str) -> str | None:
     return None
 
 
+_ACK_COMPLETION = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|yep|yeah|sure|alright)[\s,]+)*got\s+it[\s!.…]*$",
+    re.IGNORECASE,
+)
 _COMPLETION = re.compile(
     r"^\s*(?:(?:ok(?:ay)?|yep|yeah|sure|alright)[\s,]+)*"
-    r"(?:(?:all\s+)?(?:done|sorted)(?=[\s!.…]*$|[,;:])|got\s+it[\s!.…]*$|"
+    r"(?:(?:all\s+)?(?:done|sorted)(?=[\s!.…]*$|[,;:])|"
     r"(?:it(?:'s| is)|that(?:'s| is))\s+on\s+(?:the|your|my)\s+(?:list|calendar)\b|"
     r"i(?:'ve| have)?\s+(?:just\s+|already\s+)?"
     r"(?:added|booked|scheduled|rescheduled|set up|set|saved|deleted|removed|cancell?ed|updated|filed)\s+"
     r"(?:it|that|this|(?:the|your|a|an)\s+(?:reminder|event|booking|appointment|task|note|entry|file))\b)",
     re.IGNORECASE,
 )
+_ACTION_REQUEST = re.compile(
+    r"\b(?:put|add|create|schedule|book|reschedule|remind|note|save|log|record|remember|file|"
+    r"delete|remove|cancel|update|edit|fix|sort|handle|check|search|find|send|relay|draft|open|run|start)\b"
+    r"|\b(?:on|to)\s+(?:the|my|our)\s+(?:list|notes?|calendar)\b"
+    r"|\b(?:reminder|appointment|booking|task|event)\b"
+    r"|\b(?:take\s+care\s+of|do)\s+(?:it|that|this)\b",
+    re.IGNORECASE,
+)
 
 
-def completion_sentences(text: str) -> Iterator[tuple[int, int]]:
+def asks_for_action(text: str) -> bool:
+    """Whether the message asks Dom to perform or record an action rather than just chatting."""
+    return bool(_ACTION_REQUEST.search(text))
+
+
+def completion_sentences(text: str, *, include_ack: bool = True) -> Iterator[tuple[int, int]]:
     """Sentence spans that claim Dom completed an action, leaving questions and quoted words alone."""
     masked = _QUOTE_CHARS.sub(lambda quoted: " " * len(quoted.group()), text.replace("\u2019", "'"))
     for sentence in _SENTENCE.finditer(masked):
         words = sentence.group().rstrip()
-        if not words.endswith("?") and _COMPLETION.match(words):
+        if not words.endswith("?") and (_COMPLETION.match(words) or (include_ack and _ACK_COMPLETION.match(words))):
             yield sentence.span()
 
 
@@ -419,18 +436,19 @@ class Actions(BaseModel):
         """The first sentence in the bubbles that promises an action Dom is about to do (see promised_action)."""
         return next((found for bubble in self.bubbles if (found := promised_action(bubble.text))), None)
 
-    def completion_claim(self) -> str | None:
+    def completion_claim(self, *, include_ack: bool = True) -> str | None:
         """The first sentence claiming Dom completed an action."""
         for bubble in self.bubbles:
-            if span := next(completion_sentences(bubble.text), None):
+            if span := next(completion_sentences(bubble.text, include_ack=include_ack), None):
                 return bubble.text[span[0]:span[1]].strip()[:ACTION_QUOTE_MAX]
         return None
 
-    def without_completion_claims(self) -> Actions:
+    def without_completion_claims(self, *, include_ack: bool = True) -> Actions:
+        """These actions with unsupported completion claims cut out of the bubbles."""
         bubbles = []
         for bubble in self.bubbles:
             text = bubble.text
-            for start, end in reversed(list(completion_sentences(text))):
+            for start, end in reversed(list(completion_sentences(text, include_ack=include_ack))):
                 text = text[:start] + text[end:]
             if text.strip():
                 bubbles.append(bubble.model_copy(update={"text": text.strip()}))
