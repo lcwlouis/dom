@@ -211,6 +211,8 @@ async def sheet(app: App, scope: Scope, tools: list[Tool]) -> str:
     ]
     if scope == "owner_dm":
         lines.append(f"T3 bridge: {'off' if app.t3 is None else 'on'}")
+        lines.append("names: when the owner asks to be called, or to call someone, by another name, set_preferred_name "
+                     "is the only way the name changes (he confirms with a tap); a reply or a note alone changes nothing")
         # Only while sharing is on with a chat turned on: it flips rarely, so the cached prefix stays stable (PAC §6.3).
         if (active := getattr(app, "active_context", None)) is not None and (line := active.capability_line()):
             lines.append(line)

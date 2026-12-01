@@ -311,3 +311,17 @@ async def test_the_owner_names_the_person_and_dom_finds_them_or_asks(make_app):
     both = await SET_PREFERRED_NAME_TOOL.handler({"name": "Ex", "person": "Example"}, ctx(app))
     assert both.startswith("error:") and "user_id 7" in both and "user_id 8" in both and "Ask the owner which" in both
     assert await shown(app) == "Robin Example"  # nothing changed in any of them
+
+
+async def test_the_owners_capability_sheet_says_how_a_name_changes(make_app):
+    """Dev check, 2026-12-01: asked "call me Lou", Dom answered "Lou it is" with the tool on offer: nothing said that a
+    reply alone changes no name. The owner DM's sheet says so; other chats' sheets don't carry it."""
+    from dom import capabilities
+    from dom.tools import enabled_tools
+
+    app = make_app()
+    owner = await capabilities.sheet(app, "owner_dm", await enabled_tools(app, "owner_dm"))
+    assert "set_preferred_name is the only way the name changes" in owner
+    group = await capabilities.sheet(app, "group", await enabled_tools(app, "group"))
+    assert "set_preferred_name" not in group
+    assert "call me Lou" in SET_PREFERRED_NAME_TOOL.description

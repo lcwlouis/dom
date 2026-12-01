@@ -49,6 +49,8 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "chats", path: "/app/chats", heading: "Chats" },
   { name: "chats-personality", path: "/app/chats", heading: "Chats", click: "Personality" },
   { name: "memory", path: "/app/memory", heading: "Memory" },
+  // Review: what waits for the owner (memory edits, imports, facts Dom is unsure of) and the health of his notes.
+  { name: "memory-review", path: "/app/memory/review", heading: "Memory" },
   // A person's notes by name, previewed: source tags and pins as chips, not text.
   { name: "memory-person", path: "/app/memory?file=memory/people/4002.md", heading: "Memory" },
   // A person's Preferred name button, and the form it opens (the name, what it changes, Save).
@@ -175,6 +177,10 @@ async function cannedSoulReply(page: Page) {
         proposal: { id: edit.id, diff: edit.diff },
         imports: memory.imports,
         edits: memory.edits,
+        organizing: memory.organizing,
+        organizing_full: memory.organizing_full,
+        organizing_stuck: memory.organizing_stuck,
+        organizing_disputed: memory.organizing_disputed,
       },
     });
   });
@@ -1725,11 +1731,51 @@ test.describe("interactions under the CSP", () => {
     await save.click();
     await expect(page.getByRole("status").filter({ hasText: "Saved MEMORY.md." })).toBeVisible();
 
-    // The private files are listed apart, and Reject on an import waits for its confirm dialog.
+    // The private files are listed apart.
     await expect(page.getByRole("heading", { name: "Only in your DM" })).toBeVisible();
+    // Reject on an import, in Review, waits for its confirm dialog.
+    await page.getByRole("link", { name: /^Review/ }).click();
+    await expect(page.getByRole("heading", { name: "Waiting for you" })).toBeVisible();
     await page.getByRole("button", { name: "Reject all" }).click();
     await dialog.getByRole("button", { name: "Keep them" }).click();
     await expect(dialog).toBeHidden();
+    expect(problems).toEqual([]);
+  });
+
+  test("memory: Notes holds the notes, the Review tab holds what waits for you and counts it, and a link to a card opens it there", async ({ page }) => {
+    const problems = await watch(page);
+    const index = await (await page.request.get("/api/memory")).json();
+    const needs =
+      index.imports.length + index.edits.length + index.organizing_disputed.length + (index.organizing_stuck ? 1 : 0) +
+      index.organizing_full.length; // an almost-full note asks nothing of the owner: it isn't counted
+    expect(needs).toBeGreaterThan(1);
+    const review = page.getByRole("link", { name: `Review ${needs} need you` });
+
+    // The page opens on Notes: no review cards, no health card, and the Review tab says how many need you.
+    await page.goto("/app/memory");
+    await expect(page.getByRole("link", { name: "Notes" })).toHaveAttribute("aria-current", "page");
+    await expect(review).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Waiting for you" })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Memory health" })).toHaveCount(0);
+    await expect(page.getByRole("navigation", { name: "Memory files" })).toBeVisible();
+
+    // Review holds them, and the badge is on the other Memory pages too.
+    await review.click();
+    await expect(page).toHaveURL(/\/app\/memory\/review$/);
+    await expect(page.getByRole("heading", { name: "Waiting for you" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Memory health" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Memory files" })).toHaveCount(0);
+    await page.goto("/app/memory/world");
+    await expect(review).toBeVisible();
+
+    // A link to a review card from before the tab existed (?proposal= on the Memory address) lands on Review at that card.
+    const edit = index.edits[0];
+    await page.goto(`/app/memory?proposal=${edit.id}`);
+    await expect(page).toHaveURL(new RegExp(`/app/memory/review\\?proposal=${edit.id}$`));
+    await expect(page.locator(`#waiting-proposal-${edit.id}`)).toBeFocused();
+    // One already decided says so, quietly.
+    await page.goto("/app/memory/review?proposal=e000000000000000");
+    await expect(page.getByRole("status").filter({ hasText: "already decided" })).toBeVisible();
     expect(problems).toEqual([]);
   });
 
@@ -3521,13 +3567,15 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("textbox", { name: "Message to Dom" }).fill("Would you mention board games?");
     await page.keyboard.press("Enter");
     await expect(page.getByText("Proposed change to SOUL.md")).toBeVisible();
-    // The edit is decided in the conversation; the Waiting list above doesn't repeat it.
+    // The edit is decided in the conversation; Review doesn't repeat it there.
     await expect(page.getByRole("group", { name: "Proposed changes" }).filter({ hasText: "quiet evenings and board games" })).toHaveCount(1);
     await tabs.getByRole("tab", { name: "WORLD.md" }).click();
     await expect(tabs.getByRole("tab", { name: "WORLD.md" })).toHaveAttribute("aria-selected", "true");
-    // Back on the files, the waiting edit is listed again.
+    // Back on the files it is not in the notes, and Review lists the waiting edit again.
     await page.getByRole("button", { name: "Files", exact: true }).click();
-    await expect(page.getByRole("group", { name: "Proposed changes" }).filter({ hasText: "quiet evenings and board games" })).toHaveCount(1);
+    await expect(page.getByRole("group", { name: "Proposed changes" })).toHaveCount(0);
+    await page.getByRole("link", { name: /^Review/ }).click();
+    await expect(page.getByRole("group", { name: "Mention that Dom enjoys board games" })).toBeVisible();
     // A file's own preview hides the frontmatter too; its source keeps it.
     await page.goto("/app/memory?file=SOUL.md");
     await expect(page.getByRole("tabpanel")).toContainText("Dom likes quiet evenings");
@@ -3777,7 +3825,7 @@ for (const scheme of ["dark", "light"] as const) {
             },
           });
         });
-        await page.goto("/app/memory");
+        await page.goto("/app/memory/review");
         const status = page.getByRole("status").filter({ hasText: "wait to be organized" });
         await expect(status).toContainText("7 approved facts wait to be organized into your notes.");
         await expect(status).toContainText("5 wait for room: private/NOTES.md and private/USER.md are full.");
@@ -3801,7 +3849,7 @@ for (const scheme of ["dark", "light"] as const) {
         const failed_at = new Date(PREVIEW_NOW.getTime() - 40 * 60_000).toISOString();
         const doctor = { ...index.doctor, failed_at, failure: "the notes folder is not readable" };
         await page.route("**/api/memory", (route) => route.fulfill({ json: { ...index, doctor } }));
-        await page.goto("/app/memory");
+        await page.goto("/app/memory/review");
         const health = page.getByRole("region", { name: "Memory health" });
         await expect(health).toContainText("Last attempt failed 40 min. ago: the notes folder is not readable. He tries again at his next downtime.");
         await expect(health.locator(`time[datetime="${failed_at}"]`)).toBeVisible();
@@ -3839,7 +3887,7 @@ for (const scheme of ["dark", "light"] as const) {
             json: answer(left, body.decision === "there" ? "Taken off the queue." : "Dom will add it at his next downtime."),
           });
         });
-        await page.goto("/app/memory");
+        await page.goto("/app/memory/review");
         const list = page.getByRole("list", { name: /already in your notes/ });
         await expect(page.getByText("Dom thinks 4 are already in your notes.")).toBeVisible();
         await expect(list.getByRole("listitem")).toHaveCount(4);
