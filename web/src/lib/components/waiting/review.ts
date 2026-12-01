@@ -89,15 +89,16 @@ export function problems(result: ApproveAllResult): Record<string, string> {
 /**
  * What Memory → Review holds for the owner, as its tab's badge: each memory edit, each import to review, each fact Dom
  * thinks is already in the notes, a Try again (facts that couldn't be placed), each note too full for the facts held
- * for it, and each note past 90% of its cap. A health line that only reports (the last check, its fixes already
- * counted as edits, a failed attempt Dom retries on his own) adds nothing.
+ * for it, and each note that needs a look after interrupted recovery. Reports such as almost-full warnings
+ * and failed checks Dom retries on his own add nothing.
  */
-export function memoryReviewCount(index: Pick<MemoryIndex, "imports" | "edits" | "organizing_disputed" | "organizing_stuck" | "organizing_full">): number {
+export function memoryReviewCount(index: Pick<MemoryIndex, "imports" | "edits" | "organizing_disputed" | "organizing_stuck" | "organizing_full" | "doctor">): number {
   return (
     index.imports.length +
     index.edits.length +
     index.organizing_disputed.length +
     (index.organizing_stuck ? 1 : 0) +
-    index.organizing_full.length
-  ); // a note that is only almost full asks nothing of the owner, so it shows on the health card, not in the count
+    index.organizing_full.length +
+    (index.doctor?.needs_look?.length ?? 0)
+  );
 }

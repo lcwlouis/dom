@@ -1702,3 +1702,37 @@ async def test_a_name_change_in_the_owners_dm_requires_its_tool(setup_dispatch, 
     app, _, _ = await online_with(setup_dispatch, FINAL, FINAL, FINAL, chat_id=chat)
     await deliver(app, 5, chat_id=chat, sender=OWNER, text=text)
     assert seen and (seen[0] is not None and seen[0][0] == "set_preferred_name") == asked
+
+
+async def test_a_restarted_turn_keeps_its_withdrawn_nudge_and_used_put_back(setup_dispatch, monkeypatch):
+    """v0.9.5 re-check (Sol): a newer message restarting the turn made a fresh attempt that forgot a nudge the first
+    attempt withdrew and the put-back it used (P2: one per turn), so a voice note or a second put-back could follow."""
+    app, dispatch, _ = await setup_dispatch(chat_id=OWNER)
+    await dispatch.presence.go_online(OWNER, parse_habits(""))
+    entered, seen = asyncio.Event(), []
+
+    async def compose(client, messages, tools, ctx, **kwargs):
+        state = kwargs["repair_state"]
+        seen.append((state.put_back_used, state.media_nudge_withdrawn))
+        if not entered.is_set():
+            state.put_back_used = state.media_nudge_withdrawn = True
+            entered.set()
+            await asyncio.Future()  # cancelled by the newer message
+        return Actions(bubbles=[Bubble(text="hey")])
+
+    monkeypatch.setattr("dom.dispatch.run_turn", compose)
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER, msg_id=2))
+    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+    assert seen == [(False, False), (True, True)]
+
+
+def test_a_model_retry_composes_with_the_failed_turns_repairs():
+    """v0.9.5 re-check (Sol): the model Retry made a fresh attempt that forgot the failed turn's repairs."""
+    from dom.agent import TurnRepairState
+    from dom.escalation import RetryTask
+
+    state = TurnRepairState(put_back_used=True, media_nudge_withdrawn=True)
+    task = RetryTask(None, 1, 2, 3, {}, 0, None, state)
+    assert task.repair_state is state

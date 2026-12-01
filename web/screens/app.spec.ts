@@ -1747,7 +1747,7 @@ test.describe("interactions under the CSP", () => {
     const index = await (await page.request.get("/api/memory")).json();
     const needs =
       index.imports.length + index.edits.length + index.organizing_disputed.length + (index.organizing_stuck ? 1 : 0) +
-      index.organizing_full.length; // an almost-full note asks nothing of the owner: it isn't counted
+      index.organizing_full.length + (index.doctor.needs_look?.length ?? 0);
     expect(needs).toBeGreaterThan(1);
     const review = page.getByRole("link", { name: `Review ${needs} need you` });
 
@@ -3803,6 +3803,69 @@ for (const scheme of ["dark", "light"] as const) {
   for (const [device, viewport] of Object.entries(viewports)) {
     test.describe(`memory organizing ${device} ${scheme}`, () => {
       test.use({ viewport, colorScheme: scheme });
+
+      test(`memory: an entity note can grow past its soft limit (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        await page.goto("/app/memory?file=memory/places/the-harbour-cafe.md");
+        const edit = page.getByRole("tab", { name: "Edit", exact: true });
+        await edit.click();
+        const text = page.locator("#memory-text");
+        const save = page.getByRole("button", { name: "Save changes" });
+        const details = [
+          "- The cafe has blue chairs and looks out over the harbour.",
+          "- The counter opens early on weekdays and serves oat milk.",
+          "- The sheltered benches are a good place to wait for the ferry.",
+        ].join("\n") + "\n";
+        await text.fill(details.repeat(9));
+        await expect(save).toBeEnabled();
+        const counter = page.locator("#memory-count");
+        await expect(counter).toContainText("2,800 characters");
+        await expect(counter).toContainText("older lines");
+        await save.scrollIntoViewIfNeeded();
+        await expect(counter).toBeInViewport();
+        await expect(save).toBeInViewport();
+        await text.evaluate((editor: HTMLTextAreaElement) => {
+          editor.blur();
+          editor.scrollTop = 0;
+        });
+        await page.evaluate(() => document.fonts.ready);
+        await expect(page).toHaveScreenshot(`memory-room-edit-${device}-${scheme}.png`);
+        await text.fill(details.repeat(16));
+        await expect(save).toBeDisabled();
+        await expect(problems).toEqual([]);
+      });
+
+      test(`memory: a recovery flag alone counts and can be settled without editing (${device} ${scheme})`, async ({ page }) => {
+        const index = await (await page.request.get("/api/memory")).json();
+        const file = "memory/places/the-bakery.md";
+        const note = await (await page.request.get(`/api/memory/file?file=${file}`)).json();
+        const doctor = { ...index.doctor, needs_look: [file] };
+        await page.route("**/api/memory", (route) => route.fulfill({ json: {
+          ...index, doctor, imports: [], edits: [], organizing_disputed: [], organizing_stuck: 0, organizing_full: [],
+        } }));
+        let saved = false;
+        await page.route("**/api/memory/save", (route) => {
+          expect(route.request().postDataJSON()).toEqual({ file, version: note.version, content: note.content });
+          saved = true;
+          return route.fulfill({ json: { ...note, message: "Saved the note." } });
+        });
+        await page.route("**/api/memory/doctor", (route) =>
+          route.fulfill({ json: { ...doctor, needs_look: saved ? [] : [file] } }),
+        );
+        await page.goto("/app/memory/review");
+        const memoryNav = page.getByRole("navigation", { name: "Memory pages" });
+        const review = memoryNav.getByRole("link", { name: "Review 1 need you", exact: true });
+        await expect(review).toBeVisible();
+        const health = page.getByRole("region", { name: "Memory health" });
+        await health.getByRole("button", { name: "places/the-bakery.md" }).click();
+        await page.getByRole("tab", { name: "Edit", exact: true }).click();
+        await page.getByRole("button", { name: "Save unchanged" }).click();
+        await expect(page.getByText("Saved the note.")).toBeVisible();
+        await memoryNav.getByRole("link", { name: "Review", exact: true }).click();
+        await expect(health).not.toContainText("Needs a look");
+        await expect(health).toContainText("Almost full");
+        expect(saved).toBe(true);
+      });
 
       test(`memory: facts waiting for room in full notes, and Try again (${device} ${scheme})`, async ({ page }) => {
         const problems = await watch(page);

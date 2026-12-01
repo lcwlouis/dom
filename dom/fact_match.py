@@ -203,8 +203,7 @@ class Tokens:
     # Each clause's capitalised words in the order they come, so "Porto to Lisbon" isn't carried by "Lisbon
     # to Porto", while two clauses may swap ("lives in Berlin and works in Munich").
     order: tuple[tuple[str, ...], ...] = ()
-    # Every content word in the order the text has them, so a rewording that swaps lower-case roles ("ben owes anna"
-    # for "anna owes ben") is told from one that keeps them (`keeps_order`).
+    # Content words, predicates and fixed tokens in text order for the memory doctor's tidy-ups.
     sequence: tuple[str, ...] = ()
 
     @property
@@ -370,6 +369,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
             flags = ("n" if negated else "") + ("c" if changed else "") + ("x" if contrasted else "") + ("w" if wished else "")
             if kind == "fixed":
                 fixed.update((token, flags) for token in value)
+                sequence.extend(value)
                 continue
             low, raw, possessive = words[i]
             every.append(low)
@@ -382,14 +382,18 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
             elif low == "may":
                 if raw[:1].isupper() and not (starts and i == first_word):
                     fixed.add(("@m5", flags))  # "in May"; a sentence's first "May" is the modal
+                    sequence.append("@m5")
             elif low in _MONTH_WORDS:
-                fixed.add((f"@m{_MONTH_WORDS[low]}", flags))
+                month = f"@m{_MONTH_WORDS[low]}"
+                fixed.add((month, flags))
+                sequence.append(month)
             elif low in _PREDICATES:
                 if _PREDICATES[low] == "have" and (following in _PREDICATES or following in _AUXILIARY_AFTER):
                     continue
                 predicate, after_predicate = _PREDICATES[low], False
                 predicates.add((predicate, flags))
                 clause_predicates.add(predicate)
+                sequence.append(":" + predicate)
             elif low not in _STOP:
                 after_predicate = True
                 if low in _PEOPLE:
@@ -531,10 +535,23 @@ def keeps_every_detail(fact: Tokens | str, line: Tokens | str) -> bool:
 
 
 def keeps_order(fact: Tokens | str, line: Tokens | str) -> bool:
-    """Whether the line has the fact's content words in the fact's order (others may come between): a merge may drop
-    function words and join lines, never swap who does what to whom, whatever the case of the names."""
-    rest = iter(_as_tokens(line).sequence)
-    return all(any(_same(word, other) for other in rest) for word in _as_tokens(fact).sequence)
+    """Whether the line keeps the fact's content words and fixed tokens together and in order.
+
+    A tidy-up can join two facts or drop function words. It can't match a fact by taking its amount or date from
+    one part of the proposed line and its subject from another."""
+    fact, line = _as_tokens(fact), _as_tokens(line)
+    wanted, offered = fact.sequence, line.sequence
+    if not fact.fixed:
+        # The detail check already decides whether a predicate can be omitted when there is no value to attach to it.
+        wanted = tuple(word for word in wanted if not word.startswith(":"))
+        offered = tuple(word for word in offered if not word.startswith(":"))
+    exact = fact.names | fact.people
+    size = len(wanted)
+    return any(
+        all(word == other if word in exact or word.startswith(":") else _same(word, other)
+            for word, other in zip(wanted, offered[start : start + size]))
+        for start in range(len(offered) - size + 1)
+    )
 
 
 def shortest(fact: Tokens | str) -> int:

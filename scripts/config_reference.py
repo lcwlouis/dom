@@ -235,10 +235,12 @@ def render() -> str:
         "tool, a question of 40 characters or more, a request for detail (\"tell me everything\", \"walk me "
         "through it\"), the owner's questions when his turn note carries his own reminders, goals or agenda, and "
         "the owner's DM in task mode are exempt from the length check. An answer that came from a fallback after "
-        "the primary failed gets no style put-back. That is the only style put-back of a turn, and "
-        "none runs after a media or action promise was put back or after a malformed answer was asked for again. A"
-        " second answer's bubbles are sent as they stand, with everything else (private, voice, a sticker, the "
+        "the primary failed gets no style put-back. A second answer's bubbles are sent as they stand, with "
+        "everything else (private, voice, a sticker, the "
         "reaction) kept from the first answer. The Turn log shows `Style put back`.",
+        "Required tools, action promises, media promises and style share one put-back per turn, in that order. "
+        "If the put-back is spent, Dom cuts any unkept media promise. Malformed answers still use their own "
+        "recovery path, with style rewording skipped on recovery.",
         "Em, en and figure dashes in every reply the model composes (chat turns, reports, reminders, guest "
         "desktop reports, a message Dom drafts for another chat) are rewritten in code, the way the room types: a hyphen in a range, commas around an aside, a "
         "comma or a full stop between clauses. Code spans and links are left alone, and fixed lines and a verbatim"
@@ -253,8 +255,8 @@ def render() -> str:
         "chat, names and times left out) for the owner to pick which is the person; the page holds real messages, "
         "so it is written only inside the home.",
         "Nothing runs after a turn's final answer, so a bubble that says Dom is about to do something (\"i'll add it\", "
-        "\"let me check\", \"on it\") on a turn that called no tool is put back to the model once, with the tools still on "
-        "offer, to call the tool or reword. A second answer is sent as it stands. The Turn log shows `Action promise put "
+        "\"let me check\", \"on it\") on a turn that called no tool can use the turn's put-back, with the tools still on "
+        "offer, to call the tool or reword. The Turn log shows `Action promise put "
         "back`. An offer that waits for you (\"say the word and i'll add it\") or for something else to finish (\"the moment "
         "it's done, i'll add it\") is not a promise to act now and is not put back. Openers, noticings, tool-free turns and "
         "the bot exit are not checked.",

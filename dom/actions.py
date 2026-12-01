@@ -421,6 +421,14 @@ class Actions(BaseModel):
             return self
         return self.model_copy(update={self._inferred: None})
 
+    def without_studio_media(self) -> Actions:
+        """Drop Studio actions, including special video notes, and their rendering hints."""
+        actions = self.model_copy(update={
+            "voice": None, "image": None, "video_note": None, "image_place": None, "outfit": None,
+        })
+        actions._inferred = None
+        return actions
+
     @field_validator("bubbles", mode="before")
     @classmethod
     def _fold_extra_bubbles(cls, value: object) -> object:

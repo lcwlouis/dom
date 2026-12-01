@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING
 
@@ -61,6 +62,14 @@ log = logging.getLogger("dom.agent")
 
 class NoFinalAnswer(Exception):
     """No model produced a usable final answer, so the turn has no actions (not even a deliberate silence)."""
+
+
+@dataclass
+class TurnRepairState:
+    """Repair decisions shared by every composition of one turn."""
+
+    put_back_used: bool = False
+    media_nudge_withdrawn: bool = False
 
 
 def unfence(text: str | None) -> str:
@@ -243,11 +252,17 @@ async def run_turn(
     required_tool: tuple[str, str] | None = None,
     style: tone.TurnStyle | None = None,
     media_nudge: bool = False,
+    media_requested: bool = False,
+    repair_state: TurnRepairState | None = None,
 ) -> Actions:
     """Run one turn. Dom never sends raw model text: only valid actions leave this function.
 
-    With `media_offered` (the media fields this turn's note offers; None skips the check), a bubble that promises
-    media its field does not carry is put back to the model once, to set the field or drop the promise.
+    Required tools, action promises, media promises and style share one put-back in that order. Pass the same
+    `repair_state` when composing the same turn again.
+
+    With `media_offered` (the media fields this turn's note offers), a bubble that promises media its field does not
+    carry can be put back to the model, to set the field or drop the promise. Any unkept media promise remaining
+    after that chance is cut.
 
     With `keep_word`, final bubbles that say Dom is about to do something ("i'll add it", "let me check") on a turn
     that offered tools and called none are put back once with the tools still on offer: nothing runs after the
@@ -255,10 +270,9 @@ async def run_turn(
 
     With `style` (a turn that answers someone), the reply keeps to D24's bubble limit, and is put back once when it
     runs long against the room and the messages answered, or reuses a phrase Dom has used a lot lately (dom.style).
-    That is the turn's only style put-back, and only when no media or action promise was put back (P2); a turn that
-    called a tool, or one the caller exempts (`check_length`), is not length-checked. The second answer's bubbles are
-    sent as they stand, in place of the first answer's; nothing else of it is taken. A rewording that promises an action
-    (checked as `keep_word` does, tools being withheld in that round) is dropped and the first answer goes out.
+    A turn that called a tool, or one the caller exempts (`check_length`), is not length-checked. The second answer's
+    bubbles replace the first answer's. A rewording that promises an action (checked as `keep_word` does, with tools
+    withheld in that round) is dropped and the first answer goes out.
 
     A reply that is not valid actions (or a turn that runs out of steps) is asked again once without
     tools, then put to the fallback model; if that fails too, NoFinalAnswer is raised so the caller can
@@ -266,8 +280,11 @@ async def run_turn(
     sent as it is (`rescue`), which saves the second model call.
 
     With `media_nudge` (the note named a good moment for media, dom.studio.moments), a turn that calls a tool hears,
-    with the tool results, that the nudge no longer applies: a turn that looked something up is not one. A bubble that
-    then still promises media has the promise cut out, rather than being asked to add the media."""
+    with the tool results, that the nudge no longer applies. The reply drops all studio fields and cuts any media
+    promises. Explicitly requested media (`media_requested`) stays on the normal path."""
+    if repair_state is None:
+        repair_state = TurnRepairState()
+    check_media_promises = media_offered is not None or media_nudge or repair_state.media_nudge_withdrawn
     offered = {t.name: t for t in tools if ctx.scope in t.scopes}
     schemas = [t.openai_schema() for t in offered.values()]
     fingerprint = prompt_fingerprint(messages, schemas)
@@ -279,9 +296,7 @@ async def run_turn(
     messages = list(messages)
     trace: list[str] = []  # one entry per model call, logged once per turn
     tools_called = False
-    put_back = False  # the action promise is put back once per turn
     called: set[str] = set()  # every tool the model called this turn
-    nudge_withdrawn = False  # the media nudge was withdrawn after tool results: a media promise is cut, never repaired
 
     failed_over = False  # an answer came from a fallback after the primary failed (a stalled home lab): no style round
 
@@ -313,7 +328,7 @@ async def run_turn(
 
     def style_faults(actions: Actions) -> list[str]:
         """Why the reply's style is put back, as notes for the model; empty when it isn't (or can't be: P2)."""
-        if style is None or put_back or style.put_back or actions.no_response or not actions.bubbles:
+        if style is None or repair_state.put_back_used or actions.no_response or not actions.bubbles:
             return []
         texts = [bubble.text for bubble in actions.bubbles]
         notes = []
@@ -324,11 +339,12 @@ async def run_turn(
         return notes
 
     async def settle(actions: Actions, reply: dict | None, *, restyle: bool = True) -> Actions:
-        """The actions, after one nudge when a bubble promises media that was never set, or else one when the style
-        runs long or repeats (`restyle` is False for an answer that already took a repair round)."""
-        unkept = actions.unkept_media_promises() if media_offered is not None and not actions.no_response else set()
-        if unkept and nudge_withdrawn:
-            # The turn was told to answer in text, so a promise of media is cut out, not offered back as a field.
+        """Apply the withdrawal and use any remaining put-back for a media promise or a style fault."""
+        nudge_withdrawn = repair_state.media_nudge_withdrawn and not media_requested
+        if nudge_withdrawn:
+            actions = actions.without_studio_media()
+        unkept = actions.unkept_media_promises() if check_media_promises and not actions.no_response else set()
+        if unkept and (nudge_withdrawn or repair_state.put_back_used):
             turn_log.step("media promise cut")
             actions, unkept = actions.without_unkept_media_promises(), set()
         if not unkept:
@@ -337,6 +353,7 @@ async def run_turn(
             if not notes:
                 return succeed(actions)
             return succeed(await restyled(actions, reply, notes))
+        repair_state.put_back_used = True
         trace.append("media promise")
         turn_log.step("media promise")
         log.info("media promised in chat %s without its field: %s", ctx.chat_id, ", ".join(sorted(unkept)))
@@ -359,8 +376,7 @@ async def run_turn(
         """The first answer with the bubbles of the answer to one style put-back, sent as they stand (capped, and with
         no unkept media promise). Only the wording is put back: everything else (private, voice, image, sticker, the
         reaction) stays as the first answer had it, and a second answer with no bubbles leaves the first as it was."""
-        if style is not None:
-            style.put_back = True  # a turn composed again after this one doesn't put back a second time (P2)
+        repair_state.put_back_used = True
         repeat = tone.REPEAT_REQUEST in notes
         long = any(note != tone.REPEAT_REQUEST for note in notes)
         trace.append("style")
@@ -388,7 +404,7 @@ async def run_turn(
             result = actions
         else:
             result = actions.model_copy(update={"bubbles": capped(fixed).bubbles})
-        if media_offered is not None and result.unkept_media_promises():
+        if check_media_promises and result.unkept_media_promises():
             turn_log.step("media promise cut")
             result = result.without_unkept_media_promises()
         return result
@@ -396,10 +412,9 @@ async def run_turn(
     def put_back_required_tool(reply: dict | None) -> bool:
         """When the message answered plainly asks for what only one tool does (`required_tool`: its name and what to
         tell the model), a final answer that never called it is put back once, tools on offer."""
-        nonlocal put_back
-        if required_tool is None or put_back or required_tool[0] not in offered or required_tool[0] in called:
+        if required_tool is None or repair_state.put_back_used or required_tool[0] not in offered or required_tool[0] in called:
             return False
-        put_back = True
+        repair_state.put_back_used = True
         trace.append("required tool")
         turn_log.step("Required tool put back")
         log.info("chat %s: %s was asked for and not called; put back once", ctx.chat_id, required_tool[0])
@@ -407,13 +422,38 @@ async def run_turn(
         messages.append({"role": "user", "content": required_tool[1]})
         return True
 
+    def put_back_untaken_nudge(actions: Actions, reply: dict | None) -> bool:
+        """At a good moment the note named (`media_nudge`), an answer with no voice note, photo or video note (a sticker
+        is not one) is put back once to send it: the nudge alone left the choice to the model, which kept taking text."""
+        if (not media_nudge or repair_state.media_nudge_withdrawn or repair_state.put_back_used or tools_called
+                or actions.no_response or actions.private or not media_offered
+                or actions.voice or actions.image or actions.video_note):
+            return False
+        fields = [field for field in ("voice", "image", "video_note") if field in media_offered]
+        if not fields:
+            return False
+        repair_state.put_back_used = True
+        trace.append("media nudge")
+        turn_log.step("Media nudge put back")
+        log.info("chat %s: a good moment for media and none sent; put back once", ctx.chat_id)
+        names = " or ".join(f"a {MEDIA_NAMES[field]}" for field in fields)
+        shapes = " or ".join(MEDIA_FIELD_SHAPES[field] for field in fields)
+        messages.append({"role": "assistant", "content": (reply or {}).get("content") or ""})
+        messages.append({"role": "user", "content": (
+            f"This was a good moment for {names}, and your answer has none (a sticker is not one). Send it now: add "
+            f"{shapes} to this answer, keep any text short, and reply with ONLY the JSON object described in the "
+            "instructions, and nothing else."
+        )})
+        return True
+
     def put_back_action_promise(actions: Actions, reply: dict | None) -> bool:
         """Put an unkept promise to act back to the model once, tools on offer, and say whether it was."""
-        nonlocal put_back
-        sentence = actions.action_promise() if keep_word and offered and not tools_called and not put_back else None
-        if sentence is None or actions.no_response:
+        if not keep_word or not offered or tools_called or repair_state.put_back_used or actions.no_response:
             return False
-        put_back = True
+        sentence = actions.action_promise()
+        if sentence is None:
+            return False
+        repair_state.put_back_used = True
         trace.append("action promise")
         turn_log.step("Action promise put back")
         turn_log.event("action_promise", sentence=sentence)
@@ -439,15 +479,16 @@ async def run_turn(
                 result = await run_tool(call, offered, ctx)
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
             # After tool results the model tends to answer in prose, so say the format again here.
-            if media_nudge and tools_called:
-                media_nudge, nudge_withdrawn = False, True  # said once
+            if media_nudge and tools_called and not media_requested and not repair_state.media_nudge_withdrawn:
+                repair_state.media_nudge_withdrawn = True
                 turn_log.step("Media nudge withdrawn")
                 messages.append({"role": "user", "content": f"{TOOLS_DONE} {NUDGE_WITHDRAWN}"})
             else:
                 messages.append({"role": "user", "content": TOOLS_DONE})
             continue
         if not calls and (actions := parse_actions(reply.get("content"))) is not None:
-            if put_back_required_tool(reply) or put_back_action_promise(actions, reply):
+            if (put_back_required_tool(reply) or put_back_action_promise(actions, reply)
+                    or put_back_untaken_nudge(actions, reply)):
                 continue
             return await settle(actions, reply)
         if not calls and rescue is not None and (saved := await rescue(reply.get("content"))) is not None:
@@ -457,7 +498,8 @@ async def run_turn(
                 "salvaged prose reply in chat %s: %d bubbles, jev confidence %.2f",
                 ctx.chat_id, len(saved.actions.bubbles), saved.confidence,
             )
-            if put_back_required_tool(reply) or put_back_action_promise(saved.actions, reply):
+            if (put_back_required_tool(reply) or put_back_action_promise(saved.actions, reply)
+                    or put_back_untaken_nudge(saved.actions, reply)):
                 continue
             return await settle(saved.actions, reply)
         trace.append("malformed")

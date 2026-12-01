@@ -21,7 +21,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from dom import guard, memory_export, memory_import, preferred_name
-from dom.home import LOCAL, MAX_SOUL_EDIT, WORLD, content_version
+from dom.home import LOCAL, MAX_SOUL_EDIT, ROOM_GROWTH, WORLD, content_version, has_room
 from dom.proposals import APPROVE_ALL_MAX, soul_edit_lines
 from dom.telegram import owner
 from dom.web.model_settings import _input
@@ -228,7 +228,10 @@ async def index_cancel(request: Request) -> dict:
 @router.get(PREFIX + "/file")
 async def read_file(request: Request, file: str) -> dict:
     file_ = await _memory_file(owner_app(request), file)
-    return {key: file_[key] for key in ("file", "label", "readonly", "limit", "content", "version", "entities")}
+    result = {key: file_[key] for key in ("file", "label", "readonly", "limit", "content", "version", "entities")}
+    if has_room(file) and (limit := result["limit"]) is not None:
+        result.update(soft_limit=limit, limit=limit * ROOM_GROWTH)
+    return result
 
 
 @router.post(PREFIX + "/save")

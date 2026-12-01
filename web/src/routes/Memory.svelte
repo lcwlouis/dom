@@ -23,7 +23,7 @@
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import PinnedWorkspace, { pinScroll } from "$lib/components/kit/PinnedWorkspace.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
-  import { setMemoryTags, stripTags } from "$lib/memory-tags";
+  import { setMemoryTags, stripTags, visibleLength } from "$lib/memory-tags";
   import DiffLines from "$lib/components/memory/DiffLines.svelte";
   import ImportSheet from "$lib/components/memory/ImportSheet.svelte";
   import NameChange from "$lib/components/memory/NameChange.svelte";
@@ -93,8 +93,11 @@
   let leaving = $state<(() => void) | null>(null); // a switch waiting on the discard-changes dialog
 
   const dirty = $derived(file !== null && draft !== file.content);
-  const used = $derived(draft.length);
+  const used = $derived(file?.soft_limit != null ? visibleLength(draft) : draft.length);
   const over = $derived(file?.limit != null && used > file.limit);
+  const makesRoom = $derived(file?.soft_limit != null && used > file.soft_limit && !over);
+  const needsLook = $derived(!!file && (index?.doctor.needs_look?.includes(file.file) ?? false));
+  const canSave = $derived(dirty ? !over : needsLook);
 
   async function load() {
     try {
@@ -240,6 +243,7 @@
       else lines.splice(at, 1);
       await send("/api/memory/save", { file: item.file, version: current.version, content: lines.join("\n") });
       toast.show("ok", mode === "unpin" ? "Unpinned. The line stays in its file." : "Deleted the core memory.");
+      await refreshHealth();
       core = await getJSON<CoreMemories>("/api/memory/core");
     } catch {
       // send() toasts the reason; a failed read shows on the next try
@@ -269,22 +273,36 @@
   }
 
   async function save() {
-    if (!file || saving) return;
+    if (!file || !canSave || saving) return;
+    const opened = file;
+    const content = draft;
     saving = true;
     saveError = "";
     try {
       const result = await send<{ message: string; content: string; version: string; entities?: Record<string, string> }>(
         "/api/memory/save",
-        { file: file.file, version: file.version, content: draft },
+        { file: opened.file, version: opened.version, content },
         { quiet: true },
       );
-      file = { ...file, content: result.content, version: result.version, entities: result.entities ?? file.entities };
-      draft = result.content;
+      if (file === opened) {
+        file = { ...opened, content: result.content, version: result.version, entities: result.entities ?? opened.entities };
+        if (draft === content) draft = result.content;
+      }
       toast.show("ok", result.message);
+      await refreshHealth();
     } catch (error) {
-      saveError = error instanceof ApiError ? error.message : "Couldn't save this file.";
+      if (file === opened) saveError = error instanceof ApiError ? error.message : "Couldn't save this file.";
     } finally {
       saving = false;
+    }
+  }
+
+  async function refreshHealth() {
+    try {
+      const doctor = await getJSON<MemoryHealth>("/api/memory/doctor");
+      if (index) index = { ...index, doctor };
+    } catch {
+      // The note was saved. The next visit to Memory loads health again.
     }
   }
 
@@ -818,7 +836,7 @@
                 />
                 <p id="memory-count" class={cn("text-sm text-muted-foreground", over && "text-coral")}>
                   {count(used)}
-                  {#if file.limit != null}of {count(file.limit)} characters{:else}characters, no limit{/if}{over ? ". Over the limit: shorten it to save." : ""}
+                  {#if file.limit != null}of {count(file.limit)} characters{:else}characters, no limit{/if}{over ? ". Over the limit: shorten it to save." : makesRoom ? ". Saving may move older lines to the archive." : ""}
                 </p>
               </Tabs.Content>
             </Tabs.Root>
@@ -834,7 +852,7 @@
           {#if !locked && (view === "edit" || dirty)}
             <!-- Sticky on a phone, so Save stays in reach however long the file is. -->
             <Card.Footer class="sticky bottom-0 z-10 flex flex-wrap gap-2 border-t bg-card py-3 lg:static">
-              <Button disabled={!dirty || over || saving} onclick={save}>{saving ? "Saving…" : "Save changes"}</Button>
+              <Button disabled={!canSave || saving} onclick={save}>{saving ? "Saving…" : !dirty && needsLook ? "Save unchanged" : "Save changes"}</Button>
               <Button variant="outline" disabled={!dirty || saving} onclick={() => ((draft = file?.content ?? ""), (saveError = ""))}>Discard</Button>
             </Card.Footer>
           {/if}
