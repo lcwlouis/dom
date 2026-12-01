@@ -234,8 +234,7 @@ async def _sticker_previews(app) -> None:
     async def download(file_id):
         return io.BytesIO(files[file_id])
 
-    app.bot.get_sticker_set = get_set
-    app.bot.download = download
+    app.stickers.bot = SimpleNamespace(get_sticker_set=get_set, download=download)
     app.home.write_sticker_sets(list(packs))
     await app.stickers.refresh()
     app.stickers.dashboard_previews()
