@@ -493,6 +493,43 @@ async def test_a_question_waits_for_a_sensible_moment_and_the_day_cap(make_app):
     assert await app.memory_doctor.ask_due() is True
 
 
+async def test_run_now_preserves_question_spacing_when_it_saves_an_older_snapshot(make_app, monkeypatch):
+    app = doctor_app(make_app)
+    rel = "private/USER.md"
+    put(app.home, rel, "- Meetup on 14 Dec\n- Train on 16 Dec\n")
+    doctor = app.memory_doctor
+    await doctor.queue_dated_plan(rel, "- Meetup on 14 Dec", "Meetup on 15 Dec")
+    await doctor.queue_dated_plan(rel, "- Train on 16 Dec", "Train on 17 Dec")
+    await online_and_quiet(app)
+
+    read_snapshot = asyncio.Event()
+    finish_run = asyncio.Event()
+    tidy = doctor._tidy
+
+    async def hold_after_read(*args):
+        read_snapshot.set()
+        await finish_run.wait()
+        return await tidy(*args)
+
+    monkeypatch.setattr(doctor, "_tidy", hold_after_read)
+    assert doctor.run_now()
+    (run,) = app.dispatch._tasks
+    try:
+        await asyncio.wait_for(read_snapshot.wait(), 5)
+        assert await doctor.ask_due()
+    finally:
+        finish_run.set()
+        await run
+
+    (finding,) = await app.store.doctor_findings(("asked",))
+    assert await doctor.answer(finding["id"], "both", finding["message_id"]) == "Noted: both hold."
+    app.dispatch.now.at = NOW + memory_doctor.QUESTION_QUIET + timedelta(minutes=1)
+    assert not await doctor.ask_due()  # quiet again, but the first question was too recent
+    assert len(await app.store.doctor_findings(("question",))) == 1
+    state = await doctor._state()
+    assert state["last_asked"] == state["last_run"] == NOW.isoformat()
+
+
 async def test_the_owner_can_only_answer_in_the_owner_dm(make_app):
     app = await asked_app(make_app)
     (card,) = question_cards(app)
