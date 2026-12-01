@@ -430,3 +430,16 @@ async def test_a_retry_the_cap_blocks_says_so(make_app, monkeypatch):
         monkeypatch.setattr(app.dispatch, "turn_allowed", allowed)
         await drain_dispatch(app.dispatch)
     assert app.bot.of("send", OWNER)[-1][2] == "The retry did not run\nModel calls are paused right now."
+
+
+async def test_an_anthropic_escalation_card_shows_a_price_from_the_anthropic_table():
+    """The real Dom (1 Dec 2026): the card for claude-sonnet-5-5 on Anthropic's API said "Estimated cost unavailable"
+    because only OpenRouter's public list was read. Anthropic models are priced from dom.usage's table."""
+    async with httpx.AsyncClient() as http:
+        sonnet = ChatClient(ModelEndpoint(base_url="https://api.anthropic.com/v1", model="claude-sonnet-5-5"), "k", http)
+        unknown = ChatClient(ModelEndpoint(base_url="https://api.anthropic.com/v1", model="claude-not-a-model"), "k", http)
+        prices = escalation.Prices(lambda coro: asyncio.ensure_future(coro), lambda: 0.0)
+        messages = [{"role": "user", "content": "x" * 4000}]
+        estimate = await prices.estimate(sonnet, messages, [])
+        assert estimate.startswith("Estimated $") and "input and 1,000 output tokens" in estimate
+        assert await prices.estimate(unknown, messages, []) == "Estimated cost unavailable from the provider's price list."

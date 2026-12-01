@@ -9,6 +9,7 @@ named `vX.Y.Z`.
 - **Dom checks before saying an action is done.** If he claims completion without calling a tool or having a result from the turn, he gets one chance to correct the reply. Any unsupported completion claim that remains is cut.
 - **Dom checks his notes when you correct a date.** He says what the note records and asks whether the date changed. The memory doctor can ask you to settle both versions before the dated plan changes.
 - **Dom knows the weekdays for the next two weeks.** Each turn note lists the local dates and weekdays from today through 13 days ahead.
+- **The model-switch card shows a price for Claude models.** The escalation card for a model on Anthropic's own API said "Estimated cost unavailable from the provider's price list": it only read OpenRouter's public list. It now prices Anthropic models from the same table the spend caps use, counting the whole prompt as uncached input, so the estimate errs high.
 
 ## [0.9.5] - 2026-12-01
 

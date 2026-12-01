@@ -22,7 +22,8 @@ from dom.llm import ChatClient, FallbackClient, MissingProviderKey, _retryable, 
 from dom.models import Scope, StoredMessage
 from dom.notice import send_notice
 from dom.telegram.executor import edit_text, send_text
-from dom.usage import model_request, on_own_network
+from dom.anthropic_api import anthropic_host
+from dom.usage import _anthropic_prices, anthropic_cost, model_request, on_own_network
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -98,6 +99,19 @@ class Prices:
                     )
             except (KeyError, InvalidOperation):
                 pass
+        elif anthropic_host(client.host) and _anthropic_prices(client.endpoint.model) is not None:
+            # Anthropic's own API: priced from dom.usage's table (the public list above is OpenRouter's), counting the
+            # whole prompt as uncached input, so the estimate errs high.
+            size = len(json.dumps((messages, tools), ensure_ascii=False).encode())
+            input_tokens = (size + 3) // 4
+            cost, _ = anthropic_cost(
+                client.endpoint.model, {"input_tokens": input_tokens, "output_tokens": ESTIMATED_OUTPUT_TOKENS},
+            )
+            amount = "<$0.0001" if 0 < cost < 0.0001 else f"${cost:.4f}"
+            return (
+                f"Estimated {amount} for the next round "
+                f"(~{input_tokens:,} input and {ESTIMATED_OUTPUT_TOKENS:,} output tokens)."
+            )
         return "Estimated cost unavailable from the provider's price list."
 
 
