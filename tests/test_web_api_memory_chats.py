@@ -715,9 +715,11 @@ async def test_sticker_previews_use_background_thumbnails_and_stay_owner_only(ma
         assert restarted.dashboard_previews() == ([SET, other], False)
         assert restarted.preview(SET) == kept.content
 
+        cache = app.home.root / PREVIEW_DIR
+        assert len(list(cache.iterdir())) == 2
         await client.post("/api/stickers", headers=JSON, json={"action": "remove", "name": SET})
         assert (await client.get(path)).status_code == 404
-        assert not (app.home.root / PREVIEW_DIR / f"{SET}.webp").exists()
+        assert len(list(cache.iterdir())) == 1
 
 
 async def test_sticker_preview_download_cannot_recreate_a_removed_set(make_app):
@@ -741,7 +743,7 @@ async def test_sticker_preview_download_cannot_recreate_a_removed_set(make_app):
     release.set()
     await app.stickers._preview_task
     assert app.stickers.dashboard_previews() == ([], False)
-    assert not (app.home.root / PREVIEW_DIR / f"{SET}.webp").exists()
+    assert not (app.home.root / PREVIEW_DIR).exists()
 
 
 async def test_every_chats_and_memory_write_is_in_json_posts(make_app, browser):

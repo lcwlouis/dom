@@ -13,6 +13,7 @@ from contextlib import nullcontext
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from hashlib import sha256
 from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, AsyncContextManager
 
@@ -40,6 +41,7 @@ PREVIEW_COUNT = 3
 PREVIEW_SIDE = 96
 PREVIEW_SOURCE_BYTES = 256 * 1024
 PREVIEW_CACHE_BYTES = 64 * 1024  # at most one strip per listed set, up to 640 KiB total
+PREVIEW_TIMEOUT = 8
 PERMANENT_SKIP = ""  # cached sentinel for stickers that cannot be described (oversize or no preview)
 RETRY_AFTER = timedelta(hours=1)  # before a set or transient description failure is tried again
 SET_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
@@ -141,6 +143,11 @@ def _preview_strip(images: list[Image.Image]) -> bytes:
     out = io.BytesIO()
     strip.save(out, "WEBP", quality=80)
     return out.getvalue()
+
+
+def _preview_filename(name: str) -> str:
+    # Different spellings must stay distinct on case-insensitive volumes too.
+    return f"{sha256(name.encode()).hexdigest()}.webp"
 
 
 @dataclass(frozen=True)
@@ -268,13 +275,13 @@ class Stickers:
                 self._load_descriptions()
 
     def _preview_rel(self, name: str) -> str:
-        return f"{PREVIEW_DIR}/{name}.webp"
+        return f"{PREVIEW_DIR}/{_preview_filename(name)}"
 
     def _prune_previews(self, names: list[str]) -> None:
         self._preview_retry_at = {name: retry for name, retry in self._preview_retry_at.items() if name in names}
         try:
             folder = self.home._regular_path(PREVIEW_DIR)
-            keep = {f"{name}.webp" for name in names}
+            keep = {_preview_filename(name) for name in names}
             for path in folder.glob("*.webp"):
                 if path.name not in keep:
                     path.unlink(missing_ok=True)
@@ -318,7 +325,8 @@ class Stickers:
 
     async def _download_preview(self, name: str, source: dict) -> Image.Image | None:
         try:
-            _, data = await download(self.bot, source, limit=PREVIEW_SOURCE_BYTES)
+            async with asyncio.timeout(PREVIEW_TIMEOUT):
+                _, data = await download(self.bot, source, limit=PREVIEW_SOURCE_BYTES)
             return await asyncio.to_thread(_preview_image, data)
         except Exception as error:
             log.warning("could not fetch sticker preview for %s (%s)", name, type(error).__name__)

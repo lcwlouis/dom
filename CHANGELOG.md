@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **See your sticker sets in Chats.** Each set shows a small Telegram preview when available and has its own remove button with a named confirmation. Today's vibe keeps the Classic moods hint behind an info icon beside Add the moods.
+
 ## [0.9.6] - 2026-12-01
 
 - **Dom checks before saying an action is done.** When the owner asks in his DM for something one of Dom's tools does (a reminder, the calendar, sending, booking, deleting, a goal) and Dom says it is done without that tool succeeding, he gets one chance to correct the reply. A false claim that remains has only its sentence cut. Ordinary chat ("got it", "done for the day", "remember that …") is never checked, nor is a photo, voice note or video he asks for ("send me a selfie"), which the reply itself sends.
