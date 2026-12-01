@@ -447,7 +447,8 @@ the removal of the other line as a memory edit and approves it in the same tap, 
 approval; **Both are true** leaves the notes alone and that pair is never asked again. You can also answer in words:
 the question is in the DM's history, so Dom reads your answer in his next turn and proposes the edit with the usual
 approval card. He asks at most 3 questions a day, one at a time, at least 3 hours apart, when he is online in your DM
-and it has been quiet for 15 minutes. A question unanswered for 2 days stops waiting so the next can come (its
+and it has been quiet for 15 minutes. Running a memory check with **Run now** preserves the time he last asked.
+A question unanswered for 2 days stops waiting so the next can come (its
 buttons still work). A tap checks that both lines are still as they were asked; if either changed, Dom says so,
 changes nothing and closes the question. A pair is asked only when the DM may show both lines: never a line tagged to a
 group or another chat.

@@ -626,9 +626,17 @@ class CloudStudio:
             # then release the lock before the network call.
             async with self._video_reserve_lock:
                 await check_model_allowed()
-                row = await self.usage.record(
+                reservation = asyncio.create_task(self.usage.record(
                     "studio_video", provider.model, host, {"cost": estimate}, chat_id, fallback=True,
-                )
+                ))
+                try:
+                    row = await asyncio.shield(reservation)
+                except asyncio.CancelledError:
+                    # The store may have committed before the deadline interrupted the await. No job was submitted.
+                    if (row := await reservation) is not None:
+                        await asyncio.shield(self.usage.store.delete_usage(row))
+                        provenance.discard(row)
+                    raise
             job_id: str | None = None
             settled = False
             try:

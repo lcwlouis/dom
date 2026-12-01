@@ -336,26 +336,76 @@ async def until(condition):
 
 @needs_ffmpeg
 async def test_a_job_past_the_deadline_is_reconciled_in_the_background(make_app, cloud_server, clip, monkeypatch):
-    monkeypatch.setattr(cloud, "RECONCILE_POLL_SECONDS", 0.01)
     app = make_app()
     portrait(app)
-    state = serve_video(cloud_server, clip, polls=10**6)
+    serve_video(cloud_server, clip)
+    first_poll = asyncio.Event()
+    reconciler_polled = asyncio.Event()
+    job_finished = asyncio.Event()
+
+    async def poll(request):
+        if first_poll.is_set():
+            reconciler_polled.set()
+        first_poll.set()
+        await job_finished.wait()
+        return await _finished(request)
+
+    cloud_server[2]["/api/v1/videos/job-1"] = poll
     timeouts, deadlines = long_video_deadline(monkeypatch, app)
     configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(VIDEO,), timeouts=timeouts)
-    attempt = asyncio.ensure_future(render(app, "video_note", "Hi", "casual"))
-    await until(lambda: state["polls"])  # the first poll of the accepted job, where the deadline would end the render
-    assert len(deadlines) == 1  # the render runs under the configured video deadline
-    deadlines[0].reschedule(asyncio.get_running_loop().time())
-    assert await asyncio.wait_for(attempt, 30) is None
-    assert [row[6] for row in usage_rows(app) if row[0] == "studio_video"] == [ESTIMATE]
-    cloud_server[2]["/api/v1/videos/job-1"] = _finished
-    await asyncio.wait_for(asyncio.gather(*app.cloud_studio._reconciling), 5)
+    attempt = asyncio.create_task(render(app, "video_note", "Hi", "casual"))
+    try:
+        async with asyncio.timeout(30):
+            await first_poll.wait()
+            assert len(deadlines) == 1
+            deadlines[0].reschedule(asyncio.get_running_loop().time())
+            assert await attempt is None
+            await reconciler_polled.wait()
+            assert await app.store.kv_get(cloud.VIDEO_JOB + "job-1")
+            assert [row[6] for row in usage_rows(app) if row[0] == "studio_video"] == [ESTIMATE]
+            job_finished.set()
+            await asyncio.gather(*app.cloud_studio._reconciling)
+    finally:
+        job_finished.set()
+        if not attempt.done():
+            attempt.cancel()
+            await asyncio.gather(attempt, return_exceptions=True)
+        await app.cloud_studio.aclose()
     assert [row[6] for row in usage_rows(app) if row[0] == "studio_video"] == [0.21]
     assert not await app.store.kv_get(cloud.VIDEO_JOB + "job-1")
 
 
 async def _finished(request):
     return web.json_response({"id": "job-1", "status": "completed", "usage": {"cost": 0.21}})
+
+
+@needs_ffmpeg
+async def test_the_deadline_during_video_reservation_leaves_no_estimate(make_app, cloud_server, clip, monkeypatch):
+    app = make_app()
+    portrait(app)
+    serve_video(cloud_server, clip)
+    timeouts, deadlines = long_video_deadline(monkeypatch, app)
+    configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(VIDEO,), timeouts=timeouts)
+    reservation_written = asyncio.Event()
+    return_reservation = asyncio.Event()
+    record = app.dispatch.usage.record
+
+    async def hold_record(kind, *args, **kwargs):
+        row = await record(kind, *args, **kwargs)
+        if kind == "studio_video":
+            reservation_written.set()
+            await return_reservation.wait()
+        return row
+
+    monkeypatch.setattr(app.dispatch.usage, "record", hold_record)
+    attempt = asyncio.create_task(render(app, "video_note", "Hi", "casual"))
+    await asyncio.wait_for(reservation_written.wait(), 30)
+    loop = asyncio.get_running_loop()
+    deadlines[0].reschedule(loop.time())
+    loop.call_soon(return_reservation.set)  # SQLite committed, but the deadline fires before the caller gets the row ID
+    assert await asyncio.wait_for(attempt, 30) is None
+    assert not created(cloud_server)
+    assert [row for row in usage_rows(app) if row[0] == "studio_video"] == []
 
 
 async def test_unresolved_estimates_count_toward_the_spend_cap(make_app, cloud_server, clip):
