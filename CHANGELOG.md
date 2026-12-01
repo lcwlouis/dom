@@ -6,6 +6,7 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Fewer imported note labels need a second opinion.** The word check accepts clear labels for activities, places and preferences, and still sends possible role swaps to Jev.
 - **Run now preserves the spacing between memory questions.** A memory check finishing in the background keeps the time Dom last asked you a question, so the next one still waits at least three hours.
 - **An unsent video doesn't reserve spend.** When the deadline ends a video before submission, Dom releases its estimate. The deadline, desktop skill and Media limits tests now check the stored cost, skill and refreshed limits at the relevant step.
 
