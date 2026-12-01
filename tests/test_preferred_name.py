@@ -295,3 +295,19 @@ async def test_a_bad_preferred_name_is_refused(make_app, browser, name):
 async def test_an_unknown_person_has_no_preferred_name_to_set(make_app, browser):
     async with browser(make_app()) as client:
         assert (await client.post("/api/memory/preferred-name", json={"person": 99, "name": "Rob"}, headers=JSON)).status_code == 404
+
+
+async def test_the_owner_names_the_person_and_dom_finds_them_or_asks(make_app):
+    """Dev check, 2026-12-01: in the owner's DM Dom doesn't see other people's user IDs, so the tool takes the person
+    as the owner named them. One match files the card; none or several come back as an error telling Dom to ask."""
+    app = make_app()
+    await person(app)  # 7, robin_x, "Robin Example"
+    await person(app, 8, "sam_y", "Sam Example")
+    for who in ("Robin", "robin example", "\u0040robin_x", "ROBIN_X"):
+        filed = json.loads(await SET_PREFERRED_NAME_TOOL.handler({"name": "Rob", "person": who}, ctx(app)))
+        assert "Set Robin Example's preferred name → “Rob”?\n(person 7)" in filed["card"], who
+    unknown = await SET_PREFERRED_NAME_TOOL.handler({"name": "Rob", "person": "Robyn"}, ctx(app))
+    assert unknown.startswith("error:") and "don't know anyone called 'Robyn'" in unknown and "ask" in unknown
+    both = await SET_PREFERRED_NAME_TOOL.handler({"name": "Ex", "person": "Example"}, ctx(app))
+    assert both.startswith("error:") and "user_id 7" in both and "user_id 8" in both and "Ask the owner which" in both
+    assert await shown(app) == "Robin Example"  # nothing changed in any of them
