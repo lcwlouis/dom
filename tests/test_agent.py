@@ -964,6 +964,22 @@ def test_an_explicit_request_maps_to_its_tools(text, kind):
     assert kind in [action.kind for action in requested_actions(text)]
 
 
+@pytest.mark.parametrize("text", [
+    "send me a reminder to wake the dog at 8am",  # Dominic Dev, 2 Dec: read as a send, so remind was never required
+    "send us a reminder at 9 to pay rent", "drop me a reminder tomorrow to call mum", "i want a reminder at 6 to stretch",
+])
+def test_asking_to_be_sent_a_reminder_is_a_reminder_request_not_a_send(text):
+    from dom.actions import requested_actions
+
+    assert [action.kind for action in requested_actions(text)] == ["reminder"]
+
+
+def test_sending_someone_else_a_reminder_is_still_a_send():
+    from dom.actions import requested_actions
+
+    assert [action.kind for action in requested_actions("send mum a reminder to call me")] == ["send"]
+
+
 def test_a_coordinated_calendar_request_does_not_supply_reminder_timing():
     from dom.actions import requested_actions
 
