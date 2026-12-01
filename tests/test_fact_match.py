@@ -288,3 +288,43 @@ def test_names_in_the_same_order_or_in_swapped_clauses_still_carry():
     assert fact_match.carries("Walks my dog at dawn", "- My dog walks at dawn")
     assert fact_match.carries("My sister Mia lives in Berlin", "- Sister Mia lives in Berlin")
     assert fact_match.carries("Lives in the US", "- Lives in the US")
+
+
+@pytest.mark.parametrize(("fact", "line", "expected"), [
+    ("Calls Mom every Sunday", "Sunday call with Mom", True),
+    ("Calls Mia every Sunday", "Sunday call with Mia", True),
+    ("Swims at the YMCA", "YMCA swim", True),
+    ("Drives to Porto on Fridays", "Porto drive on Fridays", True),
+    ("Hates cilantro", "Cilantro: hates", True),
+    ("Texts Mia daily", "Mia: texts daily", None),  # Mia may be doing the texting.
+    ("Works at Google", "Google: works there", True),
+    ("Drives Ben to work", "Ben drives to work", None),
+    ("Teaches Mia piano", "Mia teaches piano", None),
+    ("Calls Mom every Sunday", "Mom calls every Sunday", None),
+    ("Calls Mom every Sunday", "Sunday call from Mom", None),
+    ("Writes to Ben weekly", "Ben writes weekly", None),
+    ("The bank owes me $500", "I owe the bank $500", None),
+    ("Mom owes me $50", "I owe Mom $50", None),
+    ("Owes Mom $200", "Mom owes $200", None),
+    ("Lent Mom $200", "Mom lent $200", None),
+    ("Lives in the us", "Lives in the US", True),
+    ("Lives in the us", "Lives abroad", False),
+    ("Travels from the us", "Travels from Canada", False),
+    ("Studies at the library on Thursdays", "Library study on Thursdays", True),
+    ("Cycles to Kyoto on Mondays", "Kyoto cycle on Mondays", True),
+    ("Works at Google", "Google works there", None),
+    ("Works at Google", "Google: works elsewhere", None),
+    ("Works at Google", "Google work", None),
+    ("Lives in Singapore", "Singapore live", None),
+    ("Hates cilantro", "Cilantro: hates parsley", None),
+    ("Hates Mia", "Mia: hates", None),
+    ("Writes to Ben weekly", "Ben: writes weekly", None),
+    ("Drives to Porto on Fridays", "Porto drives on Fridays", None),
+    ("Drives from Porto", "Porto drive", None),
+    ("Drives to Porto", "Porto drive to Lisbon", None),
+    ("Swims at the YMCA", "YMCA swim at the beach", None),
+])
+def test_fronted_topics_keep_the_fact_only_with_a_cue_to_their_role(fact, line, expected):
+    from dom.fact_judge import first_pass
+
+    assert first_pass(tokens(fact), tokens("- " + line)) is expected

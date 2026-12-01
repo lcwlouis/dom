@@ -78,7 +78,8 @@ _SCAN = re.compile(
     r"|(?P<word>[^\W\d_]+(?:['’][^\W\d_]+)?)"
     r"|(?P<num>\d+)"
     r"|(?P<end>[.;!?()]+)"
-    r"|(?P<comma>,)",
+    r"|(?P<comma>,)"
+    r"|(?P<colon>:)",
     re.IGNORECASE,
 )
 _APOSTROPHES = re.compile(r"['’]")
@@ -180,6 +181,11 @@ _STOP = frozenset({
 _ORDER_PIVOTS = frozenset({"after", "by", "for", "from", "into", "of", "over", "to", "with"})
 _OWNER_TOKEN = "=owner"
 _OWNER_WORDS = frozenset({"i", "im", "ive", "id", "me", "my", "mine", "myself", "we", "weve", "our", "ours", "us"})
+_WEEKDAYS = frozenset({"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"})
+_MOTION_VERBS = frozenset({"cycle", "drive", "fly", "jog", "move", "ride", "run", "sail", "swim", "travel", "walk"})
+_PLACE_ACTIVITIES = _MOTION_VERBS | frozenset({"camp", "exercise", "play", "sleep", "stay", "study"})
+_LOCATIVE_VERBS = _PLACE_ACTIVITIES | frozenset({"live", "work"})
+_WITH_NOMINALS = frozenset({"call", "meet"})
 # The words after a capitalised first word that make it the line's subject ("Sam is…", "Mia lives…"): a person.
 _SUBJECT_VERBS = (frozenset({
     "is", "was", "are", "were", "has", "had", "have", "does", "did", "will", "can", "isnt", "wasnt", "doesnt", "didnt",
@@ -212,6 +218,14 @@ PREFIX_LETTERS = 6
 
 
 @dataclass(frozen=True)
+class ClauseOrder:
+    """Role-bearing tokens and unstemmed word forms, including the stop words that can show a topic's role."""
+    tokens: tuple[str, ...]
+    surface: tuple[str, ...]
+    label: bool
+
+
+@dataclass(frozen=True)
 class Tokens:
     """A text's tokens (see the module doc). Each of `content`, `fixed` and `predicates` holds (token, flags) pairs,
     where flags is "" or some of "n" (negated), "c" (changed, or a simple past), "x" (contrasted) and "w" (a wish).
@@ -226,7 +240,7 @@ class Tokens:
     # Each clause's content words, predicates (`:p`) and relational prepositions (`>w`) in order, so a swap across a
     # verb or directional preposition ("mom owes dad" vs "dad owes mom", "Porto to Lisbon" vs "Lisbon to Porto") goes
     # to Jev while label/modifier rewordings ("Prefers black coffee" vs "Coffee: black") and swapped clauses stay carried.
-    order: tuple[tuple[str, ...], ...] = ()
+    order: tuple[ClauseOrder, ...] = ()
     # Content words, predicates and fixed tokens in text order for the memory doctor's tidy-ups.
     sequence: tuple[str, ...] = ()
 
@@ -301,6 +315,8 @@ def _scan(text: str) -> list[tuple[str, object]]:
             items.append(("fixed", [_number(match["num"])]))
         elif group == "comma":
             items.append(("comma", None))
+        elif group == "colon":
+            items.append(("colon", None))
         else:
             items.append(("end", None))
     return items
@@ -323,6 +339,9 @@ def _clauses(items: list[tuple[str, object]]) -> list[tuple[bool, list[tuple[str
         elif kind == "comma":
             if starts_verb(at):
                 clauses.append((False, []))
+        elif kind == "colon":
+            if len(clauses[-1][1]) == 1 and clauses[-1][1][0][0] == "word":
+                clauses[-1][1].append((kind, value))
         elif kind == "word" and value[0].casefold() == "and" and starts_verb(at) and clauses[-1][1]:
             clauses.append((False, []))
         else:
@@ -353,9 +372,12 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
     people: set[str] = set()
     every: list[str] = []
     clause_sets: list[set[str]] = []
-    ordered: list[list[str]] = []
+    ordered: list[ClauseOrder] = []
     sequence: list[str] = []
     for starts, clause in _clauses(_scan(text)):
+        label = len(clause) > 1 and clause[1][0] == "colon"
+        if label:
+            clause = clause[:1] + clause[2:]
         # Each item's word as compared (lower case, no apostrophes), as written, and whether it was possessive.
         words = [(_APOSTROPHES.sub("", value[0].casefold()), *value) if kind == "word" else ("", "", False)
                  for kind, value in clause]
@@ -380,7 +402,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
         changed = bool(markers - {i for i, low in enumerate(lows) if low in _WISHES}) or past
         clause_predicates: set[str] = set()
         clause_sets.append(clause_predicates)
-        ordered.append([])
+        order: list[str] = []
         negated = any(low in _FREQUENCY for low in lows)  # "rarely" denies its whole clause, before or after the verb
         contrasted = False
         predicate = ""  # the clause's last predicate
@@ -394,7 +416,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                 and first_low.endswith(("s", "ed", "ing")) and not first_low.endswith(("ss", "is", "us", "os", "as"))
                 and second_low not in _SUBJECTLESS_VERBS
             )):
-                ordered[-1].append(_OWNER_TOKEN)
+                order.append(_OWNER_TOKEN)
         for i, (kind, value) in enumerate(clause):
             if i in markers:
                 every.append(words[i][0])  # a fact of marker words only ("Retired") is still compared by its words
@@ -407,6 +429,8 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
             low, raw, possessive = words[i]
             every.append(low)
             following = lows[i + 1] if i + 1 < len(lows) else ""
+            previous = lows[i - 1] if i > 0 else ""
+            country = low == "us" and (raw == "US" or previous == "the")
             if low in _NEGATIONS:
                 negated = True
             elif low in _CONTRASTS or (low == "over" and predicate in _PREFERENCES) or (
@@ -426,10 +450,10 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                 predicate, after_predicate = _PREDICATES[low], False
                 predicates.add((predicate, flags))
                 clause_predicates.add(predicate)
-                ordered[-1].append(":" + predicate)
+                order.append(":" + predicate)
                 sequence.append(":" + predicate)
-            elif low in _OWNER_WORDS and (low != "us" or raw != "US"):
-                ordered[-1].append(_OWNER_TOKEN)
+            elif low in _OWNER_WORDS and not country:
+                order.append(_OWNER_TOKEN)
             elif low not in _STOP:
                 after_predicate = True
                 if low in _PEOPLE:
@@ -439,21 +463,24 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                     word = _stem(low)
                     initial = starts and i == first_word
                     subject = initial and following in _SUBJECT_VERBS
-                    if raw[:1].isupper() and (not initial or possessive or subject):
+                    if country:
                         names.add(word)
-                        previous = lows[i - 1] if i > 0 else ""
+                    elif raw[:1].isupper() and (not initial or possessive or subject):
+                        names.add(word)
                         if possessive or subject or previous in _PEOPLE or previous == "with":
                             people.add(word)
                 content.add((word, flags))
-                ordered[-1].append(word)
+                order.append(word)
                 sequence.append(word)
             elif low in _ORDER_PIVOTS:
-                ordered[-1].append(">" + low)
+                order.append(">" + low)
+        if len(order) > 1:
+            ordered.append(ClauseOrder(tuple(order), tuple(lows), label))
     if not (content or fixed or predicates):  # a fact of stop words only ("Likes it") is compared by all its words
         stems = [_stem(word) for word in every if word]
         return Tokens(frozenset((stem, "") for stem in stems), sequence=tuple(stems))
     return Tokens(frozenset(content), frozenset(fixed), frozenset(predicates), frozenset(names), frozenset(people),
-                  frozenset(frozenset(c) for c in clause_sets if c), tuple(tuple(c) for c in ordered if len(c) > 1),
+                  frozenset(frozenset(c) for c in clause_sets if c), tuple(ordered),
                   tuple(sequence))
 
 
@@ -520,6 +547,53 @@ def coverage(fact: Tokens | str, line: Tokens | str) -> float:
     return share
 
 
+def _after_place(verb: str, complement: tuple[str, ...], topic: str) -> tuple[str, ...] | None:
+    """The words after an initial place complement, or None if the topic does not fill that role."""
+    if not complement or verb not in _LOCATIVE_VERBS:
+        return None
+    prep, *place = complement
+    # A nominal like "Porto drive" can name the destination. It does not encode an origin or entry.
+    if prep not in ("at", "in") and not (prep == "to" and verb in _MOTION_VERBS):
+        return None
+    if place and place[0] in ("a", "an", "the"):
+        place = place[1:]
+    return tuple(place[1:]) if place and place[0] == topic else None
+
+
+def _fronted_topic(source: ClauseOrder, line: ClauseOrder, fact: Tokens) -> str:
+    """The leading word of a label that still has the implied owner's action, if its wording shows that role."""
+    if len(line.surface) < 2 or source.label or source.tokens[0] != _OWNER_TOKEN:
+        return ""
+    topic, action = line.surface[:2]
+    rest = line.surface[2:]
+    word = line.tokens[0]
+    if word != _stem(topic) or word in fact.people:
+        return ""
+    verb, complement = source.surface[0], source.surface[1:]
+    if line.label:
+        if action != verb:
+            return ""
+        # "Google: works there" points back to the place. "Cilantro: hates" supplies the missing object.
+        if rest == ("there",) and _after_place(_PREDICATES.get(verb, ""), complement, topic) == ():
+            return word
+        if not rest and complement == (topic,) and word not in fact.names and _PREDICATES.get(verb) in _NEGATIVE:
+            return word
+        return ""
+    # An activity noun ("Sunday call", "YMCA swim", "Porto drive") has a bare form where the source has a finite verb.
+    # A finite verb after a fronted name could make the name its subject, as in "Ben drives to work".
+    finite = action[:-1] + "ies" if action.endswith("y") else action + "s"
+    if verb != finite and verb != action + "es":
+        return ""
+    if word in _WEEKDAYS:
+        for i, (prep, day) in enumerate(zip(complement, complement[1:])):
+            if prep in ("on", "every", "each") and _stem(day) == word:
+                remaining = complement[:i] + complement[i + 2:]
+                if remaining == rest or (action in _WITH_NOMINALS and i == 1 and rest == ("with",) + remaining):
+                    return word
+    # "Google work" can be work involving Google, and "Singapore live" can be a broadcast.
+    return word if action in _PLACE_ACTIVITIES and _after_place(action, complement, topic) == rest else ""
+
+
 def _owner_swapped(pos_with: dict[str, int], pos_without: dict[str, int], people: frozenset[str]) -> bool:
     """Whether an owner token and a person swap across a shared non-preposition token when the other clause omits the
     owner ("Owes Mom $200" vs "Mom owes $200", "Lent Mom $200" vs "Mom lent $200")."""
@@ -547,13 +621,19 @@ def _reordered(fact: Tokens, line: Tokens) -> bool:
     people = names | fact.people | line.people
     for own in fact.order:
         own_pos: dict[str, int] = {}
-        for idx, tok in enumerate(own):
+        for idx, tok in enumerate(own.tokens):
             own_pos.setdefault(tok, idx)
         for other in line.order:
             other_pos: dict[str, int] = {}
-            for idx, tok in enumerate(other):
+            for idx, tok in enumerate(other.tokens):
                 other_pos.setdefault(tok, idx)
-            shared = [tok for tok in own_pos if tok in other_pos]
+            own_owner, other_owner = _OWNER_TOKEN in own_pos, _OWNER_TOKEN in other_pos
+            topic = ""
+            if own_owner and not other_owner:
+                topic = _fronted_topic(own, other, fact)
+            elif other_owner and not own_owner:
+                topic = _fronted_topic(other, own, line)
+            shared = [tok for tok in own_pos if tok in other_pos and tok != topic]
             for left_i, a in enumerate(shared):
                 i, q = own_pos[a], other_pos[a]
                 for b in shared[left_i + 1 :]:
@@ -562,15 +642,15 @@ def _reordered(fact: Tokens, line: Tokens) -> bool:
                         continue
                     if a in names and b in names:
                         return True
-                    between_own = set(own[i + 1 : j])
-                    between_other = set(other[p + 1 : q])
+                    between_own = set(own.tokens[i + 1 : j])
+                    between_other = set(other.tokens[p + 1 : q])
                     if between_own & between_other:
                         return True
                     if between_own and between_other and (a in people or a == _OWNER_TOKEN) and (b in people or b == _OWNER_TOKEN):
                         return True
-            if _OWNER_TOKEN in own_pos and _OWNER_TOKEN not in other_pos and _owner_swapped(own_pos, other_pos, people):
+            if own_owner and not other_owner and _owner_swapped(own_pos, other_pos, people - {topic}):
                 return True
-            if _OWNER_TOKEN in other_pos and _OWNER_TOKEN not in own_pos and _owner_swapped(other_pos, own_pos, people):
+            if other_owner and not own_owner and _owner_swapped(other_pos, own_pos, people - {topic}):
                 return True
     return False
 

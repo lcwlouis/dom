@@ -297,6 +297,10 @@ check is only part of the second judge, and the second judge never the only one.
 When two words swap across a verb or directional preposition within a clause—including swaps involving the owner (`I`/`me`/`my`/`we`/`us` and the implied subject of a subject-less clause)—the word check leaves the meaning to Jev.
 This catches role swaps such as "mom owes dad" vs "dad owes mom", "anna owes ben" vs "ben owes anna", "The bank owes me $500" vs "I owe the bank $500", and "Owes Mom $200" vs "Mom owes $200",
 while plain label or modifier rewordings ("Coffee: black" for "Prefers black coffee", "Mia is my sister" for "Sister is called Mia") stay carried.
+A fronted time or place can label an activity ("Sunday call with Mom", "YMCA swim"). The word check also recognizes
+single-word labels when the clause supplies a clear cue, such as "Google: works there" or "Cilantro: hates". It asks
+Jev about ambiguous labels such as "Mia: texts daily", where Mia could be doing the texting. After "the", lower-case
+"us" reads as the country.
 
 A fact leaves the queue only when:
 
