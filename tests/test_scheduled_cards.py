@@ -392,3 +392,207 @@ async def test_unverified_reminder_card_gains_make_it_a_job_when_jobs_on(make_ap
         assert card["unavailable"] == IMPORT_TASK_UNVERIFIED
         assert card["can_approve"] is False
         assert card["can_make_job"] is True
+
+
+async def test_approve_job_reads_committed_body_across_concurrent_edit_and_revalidates(make_app):
+    app = jobs_app(make_app, BRIEF)
+    now = datetime(2026, 1, 5, 7, 50, tzinfo=timezone.utc)
+    app.dispatch.now.at = now
+    pid = await app.proposals.create(
+        "job", "Old",
+        {"title": "Old", "instruction": "Old brief.", "queries": [], "days": 31, "at": "08:00"},
+        "dm",
+    )
+
+    real_get = app.store.get_proposal
+    edited = False
+
+    async def edit_after_read(proposal_id):
+        nonlocal edited
+        row = await real_get(proposal_id)
+        if not edited and proposal_id == pid:
+            edited = True
+            await app.proposals.edit_job(pid, {
+                "title": "New", "instruction": "New brief.", "queries": ["new query"], "days": 1, "at": "09:00",
+            })
+        return row
+
+    app.store.get_proposal = edit_after_read
+    try:
+        assert await app.proposals.decide(pid, True) == "Approved"
+    finally:
+        app.store.get_proposal = real_get
+
+    (job,) = await app.store.list_jobs()
+    assert job["title"] == "New"
+    assert job["instruction"] == "New brief."
+    assert job["queries"] == ["new query"]
+    assert job["days"] == 1
+    assert job["at"] == "09:00"
+    events = [r["text"] for r in app.store._conn.execute("SELECT text FROM messages WHERE role = 'event'")]
+    assert any("New (Mon 09:00)" in text for text in events)
+
+    # An edit clearing days before commit causes approval to refuse and stay pending.
+    pid2 = await app.proposals.create(
+        "job", "Second",
+        {"title": "Second", "instruction": "Check.", "queries": [], "days": 31, "at": "08:00"},
+        "dm",
+    )
+    edited2 = False
+
+    async def clear_days_after_read(proposal_id):
+        nonlocal edited2
+        row = await real_get(proposal_id)
+        if not edited2 and proposal_id == pid2:
+            edited2 = True
+            await app.proposals.edit_job(pid2, {
+                "title": "Second", "instruction": "Check.", "queries": [], "days": 0, "at": "08:00",
+            })
+        return row
+
+    app.store.get_proposal = clear_days_after_read
+    try:
+        assert await app.proposals.decide(pid2, True) == "Pick at least one day before approving."
+    finally:
+        app.store.get_proposal = real_get
+    assert (await app.store.get_proposal(pid2))["status"] == "pending"
+    assert len(await app.store.list_jobs()) == 1
+
+
+async def test_edit_job_refreshes_telegram_card_or_settles_and_resends_when_uneditable(make_app):
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import EditMessageText
+
+    app = jobs_app(make_app, BRIEF)
+    pid = await app.proposals.create(
+        "job", "Old card",
+        {"title": "Old card", "instruction": "Old check.", "queries": [], "days": 31, "at": "08:00"},
+        "dm",
+    )
+    prop_ref = await app.store.public_id("p", pid)
+    card_ids = json.loads(await app.store.kv_get(proposals.CARDS_KEY) or "{}")[str(pid)]
+    assert len(card_ids) == 1
+
+    await app.proposals.edit_job(pid, {
+        "title": "New card", "instruction": "New check.", "queries": ["fx {today}"], "days": 1, "at": "09:00",
+    })
+    edits = app.bot.of("edit")
+    assert len(edits) == 1 and edits[0][2] == card_ids[0]
+    assert "New card" in edits[0][3]
+    assert "Mon 09:00" in edits[0][3]
+    assert "New check." in edits[0][3]
+    assert "fx {today}" in edits[0][3]
+    assert [b.callback_data for b in app.bot.edit_markups[-1].inline_keyboard[0]] == [
+        f"prop:yes:{prop_ref}", f"prop:no:{prop_ref}", f"prop:preview:{prop_ref}",
+    ]
+
+    # When editing fails in Telegram, settle old card as stale and send a fresh one.
+    async def fail_edit(text, chat_id=None, message_id=None, **kw):
+        raise TelegramBadRequest(method=EditMessageText(text=text), message="Bad Request: message to edit not found")
+
+    app.bot.edit_message_text = fail_edit
+    sends_before = len(app.bot.of("send", OWNER))
+    await app.proposals.edit_job(pid, {
+        "title": "Fresh card", "instruction": "Fresh check.", "queries": [], "days": 0, "at": "10:00",
+    })
+    markups = app.bot.of("markup")
+    assert any(
+        call[2] == card_ids[0] and call[3].inline_keyboard[0][0].text == "Edited on the dashboard"
+        for call in markups
+    )
+    new_sends = app.bot.of("send", OWNER)[sends_before:]
+    assert len(new_sends) == 1 and "Fresh card" in new_sends[0][2] and "Pick days · 10:00" in new_sends[0][2]
+    assert [b.callback_data for b in new_sends[0][3]["reply_markup"].inline_keyboard[0]] == [
+        f"prop:no:{prop_ref}", f"prop:preview:{prop_ref}",
+    ]
+    new_card_ids = json.loads(await app.store.kv_get(proposals.CARDS_KEY) or "{}")[str(pid)]
+    assert new_card_ids != card_ids and len(new_card_ids) == 1
+
+
+async def test_reimporting_task_with_active_approved_or_converted_job_skips_duplicate_card(make_app):
+    # Path A: imported with jobs=True -> approved -> re-import skips second card.
+    app = jobs_app(make_app, enabled=True)
+    app.dispatch.now.at = datetime(2026, 1, 5, 7, 50, tzinfo=timezone.utc)
+    app.script.contents = [json.dumps({
+        "title": "Morning tech brief", "instruction": "Send top tech news.", "queries": ["tech news {today}"],
+    })]
+    assert await app.dispatch.reminders.propose_import(
+        "2026-12-01T08:00", "Morning tech brief", "normal", "weekdays",
+        source="import:chatgpt", assistant_task=True,
+    ) == "proposed"
+    (prop_a,) = await app.proposals.pending()
+    assert await app.proposals.decide(prop_a["id"], True) == "Approved"
+    assert len(await app.store.list_jobs()) == 1
+
+    assert await app.dispatch.reminders.propose_import(
+        "2026-12-01T08:00", "Morning tech brief", "normal", "weekdays",
+        source="import:chatgpt", assistant_task=True,
+    ) == "existing"
+    assert await app.proposals.pending() == []
+
+    # Path B: imported while jobs=False -> converted via Make it a job -> key preserved -> approved -> re-import skips.
+    app2 = jobs_app(make_app, enabled=False)
+    app2.dispatch.now.at = datetime(2026, 1, 5, 7, 50, tzinfo=timezone.utc)
+    assert await app2.dispatch.reminders.propose_import(
+        "2026-12-01T09:00", "FX check", "normal", "weekdays",
+        source="import:claude", assistant_task=True,
+    ) == "proposed"
+    (rem_prop,) = await app2.proposals.pending()
+    rem_key = json.loads(rem_prop["body_json"])["key"]
+
+    app2.config = app2.config.model_copy(update={"jobs": JobsConfig(enabled=True)})
+    app2.script.contents = [json.dumps({
+        "title": "FX check", "instruction": "Check SGD/USD.", "queries": ["SGD USD {today}"],
+    })]
+    job_ref, _ = await app2.proposals.convert_reminder_to_job(rem_prop["id"])
+    job_pid = await app2.store.resolve("p", job_ref)
+    job_prop = await app2.store.get_proposal(job_pid)
+    assert json.loads(job_prop["body_json"]).get("key") == rem_key
+
+    # Re-importing before approval or after approval skips creating a second job card.
+    assert await app2.dispatch.reminders.propose_import(
+        "2026-12-01T09:00", "FX check", "normal", "weekdays",
+        source="import:claude", assistant_task=True,
+    ) == "existing"
+    assert await app2.proposals.decide(job_pid, True) == "Approved"
+    assert await app2.dispatch.reminders.propose_import(
+        "2026-12-01T09:00", "FX check", "normal", "weekdays",
+        source="import:claude", assistant_task=True,
+    ) == "existing"
+    assert await app2.proposals.pending() == []
+
+
+async def test_failed_job_approve_shows_short_human_message_without_pydantic_noise(make_app):
+    app = jobs_app(make_app, BRIEF)
+    pid = await app.proposals.create(
+        "job", "Bad time",
+        {"title": "Bad time", "instruction": "Check.", "queries": [], "days": 31, "at": "08:00"},
+        "dm",
+    )
+    bad = {"title": "Bad time", "instruction": "Check.", "queries": [], "days": 31, "at": "99:99"}
+    app.store._conn.execute("UPDATE proposals SET body_json = ? WHERE id = ?", (json.dumps(bad), pid))
+
+    outcome = await app.proposals.decide(pid, True)
+    assert outcome == "Use a local time such as 08:00."
+    assert "validation error" not in outcome.lower()
+    assert "pydantic" not in outcome.lower()
+    assert "Value error," not in outcome
+    assert (await app.store.get_proposal(pid))["status"] == "pending"
+    assert await app.store.list_jobs() == []
+
+
+async def test_propose_job_called_twice_in_one_turn_with_same_fields_files_one_card(make_app):
+    app = jobs_app(make_app, enabled=True)
+    args = {
+        "title": "FX check", "instruction": "Watch SGD/USD.",
+        "queries": ["SGD USD {today}"], "days": 31, "at": "09:00",
+    }
+    res1, res2 = await asyncio.gather(
+        PROPOSE_JOB_TOOL.handler(args, _ctx(app)),
+        PROPOSE_JOB_TOOL.handler(args, _ctx(app)),
+    )
+    res3 = await PROPOSE_JOB_TOOL.handler(args, _ctx(app))
+    p1, p2, p3 = json.loads(res1), json.loads(res2), json.loads(res3)
+    assert p1["id"] == p2["id"] == p3["id"]
+    assert len(await app.proposals.pending()) == 1
+    assert len(app.bot.of("send", OWNER)) == 1

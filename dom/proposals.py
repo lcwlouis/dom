@@ -13,8 +13,9 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 import httpx
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
+from pydantic import ValidationError
 
 from dom.agent import unfence
 from dom.config import replace_host
@@ -28,8 +29,8 @@ from dom import notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
 from dom.llm import ChatBudgetExhausted
 from dom.notice import REVIEW_LABEL, link_button, send_notice, shorten
-from dom.reminders import _text_key, import_proposal_detail
-from dom.scheduled import JobSpec, parse_job_schedule, schedule_label, validate_job_fields
+from dom.reminders import REPEATS, _next_due, _parse_when, _text_key, import_proposal_detail
+from dom.scheduled import JobSpec, job_validation_message, parse_job_schedule, schedule_label, validate_job_fields
 from dom.store.store import CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.skills import BODY_LIMIT, Skill, skill_diff, skill_text, write_skill
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -307,6 +308,21 @@ def summary(row: dict) -> str:
     return heading
 
 
+def _import_job_keys(text: str, when: str, repeat: str, now: datetime, tz: ZoneInfo) -> list[str]:
+    """Candidate import dedup keys spanning raw `(text, when, repeat)` and normalized reminder `due_at` keys."""
+    text_key = _text_key(text)
+    keys = [json.dumps((text_key, when, repeat))]
+    stored_repeat = repeat if repeat in REPEATS else ""
+    try:
+        due = _parse_when(when, tz)
+    except ValueError:
+        return keys
+    keys.append(json.dumps((text_key, due.isoformat(), stored_repeat)))
+    if due <= now and stored_repeat and (nxt := _next_due(due, stored_repeat, now, tz)) is not None:
+        keys.append(json.dumps((text_key, nxt, stored_repeat)))
+    return list(dict.fromkeys(keys))
+
+
 class Proposals:
     def __init__(self, app: App):
         self.app = app
@@ -376,6 +392,11 @@ class Proposals:
         else:
             raise ValueError("unknown proposal kind")
         at = self.app.dispatch.now().astimezone(timezone.utc).isoformat()
+        if kind == "job":
+            proposal_id, created = await self.app.store.create_job_proposal(title, body, source, at)
+            if created and notify:
+                await self._notify(proposal_id, kind, title, body)
+            return proposal_id
         proposal_id = await self.app.store.create_proposal(kind, title, body, source, at)
         assert proposal_id is not None
         if notify:
@@ -489,8 +510,9 @@ class Proposals:
         now = self.app.dispatch.now().astimezone(timezone.utc)
         tz = ZoneInfo(self.app.config.timezone)
         days, at = parse_job_schedule(when, repeat, tz)
-        import_key = json.dumps((_text_key(text), when, repeat))
-        if await self.app.store.has_pending_import_job(import_key):
+        keys = _import_job_keys(text, when, repeat, now, tz)
+        import_key = keys[0]
+        if await self.app.store.has_pending_import_job(keys):
             return "existing"
         task_text = f"{text} ({repeat})" if days == 0 and repeat and repeat.lower() not in text.casefold() else text
         drafted = await self._draft_job(task_text, when=when, repeat=repeat)
@@ -498,14 +520,72 @@ class Proposals:
             suffix = f" ({repeat})"
             drafted["instruction"] = (drafted["instruction"][: 1000 - len(suffix)] + suffix).strip()
         body = {**drafted, "days": days, "at": at, "source": source, "key": import_key}
-        return await self.app.store.propose_import_job(drafted["title"], body, source, now.isoformat())
+        return await self.app.store.propose_import_job(drafted["title"], body, source, now.isoformat(), keys=keys)
 
     async def edit_job(self, proposal_id: int, fields: dict) -> dict:
         """Validate and save edited fields on a pending `job` proposal, clearing any stale preview."""
         validated = validate_job_fields(fields, allow_empty_days=True)
         if not await self.app.store.update_job_proposal(proposal_id, validated["title"], validated):
             raise LookupError("Already handled.")
+        await self._refresh_job_cards(proposal_id)
         return validated
+
+    def _job_keyboard(self, row: dict, body: dict) -> InlineKeyboardMarkup:
+        approvable = bool(body.get("days")) and self.app.config.jobs.enabled
+        row_buttons = (
+            buttons(row["public_id"])
+            if approvable
+            else [InlineKeyboardButton(text="Reject", callback_data=f"prop:no:{row['public_id']}")]
+        )
+        row_buttons.append(InlineKeyboardButton(text="Preview", callback_data=f"prop:preview:{row['public_id']}"))
+        keyboard = [row_buttons]
+        if review_link := link_button(self.app.config, f"/app/waiting?proposal={row['public_id']}", REVIEW_LABEL):
+            keyboard.append([review_link])
+        return InlineKeyboardMarkup(inline_keyboard=keyboard)
+
+    async def _refresh_job_cards(self, proposal_id: int) -> None:
+        """Refresh existing Telegram card messages after a dashboard edit, settling uneditable cards as stale."""
+        app = self.app
+        if app.owner_id is None:
+            return
+        message_ids = (await self._cards()).get(str(proposal_id), [])
+        if not message_ids:
+            return
+        row = await app.store.get_proposal(proposal_id)
+        if row is None or row["kind"] != "job" or row["status"] != "pending":
+            return
+        from dom.telegram.executor import edit_text, retry_telegram
+
+        body = json.loads(row["body_json"])
+        text = summary(row)
+        markup = self._job_keyboard(row, body)
+        uneditable: list[int] = []
+        for message_id in message_ids:
+            if not isinstance(message_id, int) or message_id <= 0:
+                uneditable.append(message_id)
+                continue
+            try:
+                await edit_text(app.bot, app.owner_id, message_id, text, sleep=app.sleep, reply_markup=markup)
+            except TelegramBadRequest as exc:
+                if "not modified" not in str(exc).lower():
+                    uneditable.append(message_id)
+            except TelegramAPIError:
+                uneditable.append(message_id)
+        if uneditable:
+            stale = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Edited on the dashboard", callback_data="noop")]])
+            for message_id in uneditable:
+                try:
+                    await retry_telegram(
+                        lambda mid=message_id: app.bot.edit_message_reply_markup(
+                            chat_id=app.owner_id, message_id=mid, reply_markup=stale,
+                        ),
+                        sleep=app.sleep,
+                    )
+                except TelegramAPIError:
+                    log.info("could not settle stale card for edited job proposal %s", proposal_id)
+            await app.store.update_proposal_cards(CARDS_KEY, {str(proposal_id): uneditable}, remove=True)
+            if len(uneditable) == len(message_ids):
+                await self.send(row, full=True)
 
     async def preview_job(self, proposal_id: int) -> dict:
         """Run a non-delivering preview of a pending `job` proposal and store its output/cost on the card."""
@@ -552,7 +632,14 @@ class Proposals:
         if days == 0 and repeat and repeat.lower() not in drafted["instruction"].casefold():
             suffix = f" ({repeat})"
             drafted["instruction"] = (drafted["instruction"][: 1000 - len(suffix)] + suffix).strip()
-        job_body = {**drafted, "days": days, "at": at, "source": str(body.get("source") or row["source"])}
+        import_key = str(body.get("key") or json.dumps((_text_key(text), when, repeat)))
+        job_body = {
+            **drafted,
+            "days": days,
+            "at": at,
+            "source": str(body.get("source") or row["source"]),
+            "key": import_key,
+        }
         now = self.app.dispatch.now().astimezone(timezone.utc)
         job_ref = await self.app.store.convert_reminder_to_job(
             proposal_id, drafted["title"], job_body, row["source"], now.isoformat(),
@@ -622,17 +709,7 @@ class Proposals:
         if kind == "reminder" and json.loads(row["body_json"])["unavailable"]:
             keyboard = [[InlineKeyboardButton(text="Dismiss", callback_data=f"prop:no:{row['public_id']}")]]
         elif kind == "job":
-            body = json.loads(row["body_json"])
-            approvable = bool(body.get("days")) and app.config.jobs.enabled
-            row_buttons = (
-                buttons(row["public_id"])
-                if approvable
-                else [InlineKeyboardButton(text="Reject", callback_data=f"prop:no:{row['public_id']}")]
-            )
-            row_buttons.append(InlineKeyboardButton(text="Preview", callback_data=f"prop:preview:{row['public_id']}"))
-            keyboard = [row_buttons]
-            if review_link := link_button(app.config, path, REVIEW_LABEL):
-                keyboard.append([review_link])
+            keyboard = self._job_keyboard(row, json.loads(row["body_json"])).inline_keyboard
         if review is not None:
             keyboard.insert(0, [review])
         sent = await send_text(
@@ -863,7 +940,9 @@ class Proposals:
                     raise Refused(str(error)) from None
             elif row["kind"] == "job" and approve:
                 try:
-                    changed = (await app.scheduled.approve_proposal(proposal_id, body, now)) is not None
+                    changed = (await app.scheduled.approve_proposal(proposal_id, now)) is not None
+                except ValidationError as error:
+                    raise Refused(job_validation_message(error)) from None
                 except ValueError as error:
                     raise Refused(str(error)) from None
             elif row["kind"] == "cross_chat" and now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME:

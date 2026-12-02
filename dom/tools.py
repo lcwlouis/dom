@@ -24,7 +24,7 @@ from dom.guard import check_local_private_text
 from dom.home import Home
 from dom.models import Scope
 from dom.presence import Habits, Presence
-from dom.scheduled import JobSpec, schedule_label
+from dom.scheduled import JobSpec, job_validation_message, schedule_label
 from dom.search import SearchClient, SearchRouter
 from dom.skills import BODY_LIMIT, NAME_LIMIT, skills_list, view_text
 from dom.store import Store
@@ -241,8 +241,7 @@ async def _propose_job(args: dict, ctx: TurnCtx) -> str:
             "at": args.get("at"),
         })
     except ValidationError as exc:
-        detail = "; ".join(err["msg"] for err in exc.errors()[:3])
-        return f"error: {detail}"
+        return f"error: {job_validation_message(exc)}"
     try:
         proposal_id = await ctx.app.proposals.create("job", spec.title, spec.model_dump(), "dm")
     except ValueError as exc:

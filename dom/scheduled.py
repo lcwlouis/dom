@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from dom import turn_log, webread
 from dom.actions import Actions
@@ -160,6 +160,19 @@ def validate_job_fields(data: dict, *, allow_empty_days: bool = False) -> dict:
     return JobSpec.model_validate(data).model_dump()
 
 
+def job_validation_message(exc: ValidationError) -> str:
+    """Turn Pydantic validation errors into a short human-readable sentence."""
+    parts = []
+    for err in exc.errors()[:3]:
+        msg = err.get("msg", "Invalid job field.").removeprefix("Value error, ").strip()
+        loc = ".".join(str(part) for part in err.get("loc", ()))
+        if loc and err.get("type") != "value_error" and loc not in msg.lower():
+            parts.append(f"{loc}: {msg}")
+        elif msg:
+            parts.append(msg)
+    return "; ".join(parts) or "The scheduled job details are invalid."
+
+
 def _day_bounds(now: datetime, tz: ZoneInfo) -> tuple[str, str, str]:
     day = now.astimezone(tz).date()
     return day.isoformat(), scheduled(day, "00:00", tz).isoformat(), scheduled(day + timedelta(days=1), "00:00", tz).isoformat()
@@ -296,23 +309,29 @@ class ScheduledJobs:
             spec.model_dump(), source, self._now().isoformat(), self.app.config.jobs.active_limit, proposal_id=proposal_id,
         )
 
-    async def approve_proposal(self, proposal_id: int, body: dict, at: datetime) -> dict | None:
+    async def approve_proposal(self, proposal_id: int, at: datetime) -> dict | None:
         if self._owner() is None or not self.app.config.jobs.enabled:
             raise ValueError("Turn on scheduled jobs in Settings first.")
-        if not int(body.get("days") or 0):
-            raise ValueError("Pick at least one day before approving.")
-        spec = JobSpec.model_validate({
-            "title": body.get("title"),
-            "instruction": body.get("instruction"),
-            "queries": body.get("queries", []),
-            "days": body.get("days"),
-            "at": body.get("at"),
-        })
-        if issue := self.setup_issue(spec.queries):
-            raise ValueError(issue)
+
+        def prepare(body: dict) -> tuple[dict, str]:
+            if not int(body.get("days") or 0):
+                raise ValueError("Pick at least one day before approving.")
+            try:
+                spec = JobSpec.model_validate({
+                    "title": body.get("title"),
+                    "instruction": body.get("instruction"),
+                    "queries": body.get("queries", []),
+                    "days": body.get("days"),
+                    "at": body.get("at"),
+                })
+            except ValidationError as exc:
+                raise ValueError(job_validation_message(exc)) from None
+            if issue := self.setup_issue(spec.queries):
+                raise ValueError(issue)
+            return spec.model_dump(), schedule_label(spec.days, spec.at)
+
         return await self.app.store.approve_job_proposal(
-            proposal_id, spec.model_dump(), schedule_label(spec.days, spec.at),
-            at.astimezone(timezone.utc).isoformat(), self.app.config.jobs.active_limit,
+            proposal_id, at.astimezone(timezone.utc).isoformat(), self.app.config.jobs.active_limit, prepare,
         )
 
     async def update(self, key: str, expected: str, spec: JobSpec) -> bool:

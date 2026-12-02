@@ -4326,20 +4326,25 @@ class Store:
         return await self._run(insert)
 
     async def approve_job_proposal(
-        self, proposal_id: int, fields: dict[str, Any], label: str, at: str, active_limit: int | str,
+        self,
+        proposal_id: int,
+        at: str,
+        active_limit: int | str,
+        prepare: Callable[[dict[str, Any]], tuple[dict[str, Any], str]],
     ) -> dict[str, Any] | None:
-        """Atomically approve a pending job proposal, create its scheduled job, and log the owner event."""
+        """Atomically approve a pending job proposal from its committed body, create the job, and log the event."""
         def approve() -> tuple[dict[str, Any] | None, str]:
             with self._tx() as conn:
                 row = conn.execute(
                     "UPDATE proposals SET status = 'approved', decided_at = ? WHERE id = ? AND status = 'pending' "
-                    "RETURNING kind, source",
+                    "RETURNING kind, source, body_json",
                     (at, proposal_id),
                 ).fetchone()
                 if row is None:
                     return None, ""
                 if row["kind"] != "job":
                     raise ValueError("This proposal is not a scheduled job.")
+                fields, label = prepare(json.loads(row["body_json"]))
                 self._check_job_count(conn, active_limit)
                 job = self._insert_job(conn, fields, row["source"], at, proposal_id=proposal_id)
                 event = f"Approved job #{job['public_id']}: {fields['title']} ({label})"
@@ -4352,20 +4357,53 @@ class Store:
             self._append_owner_event_transcript(event, at)
         return job
 
-    async def has_pending_import_job(self, import_key: str) -> bool:
-        return await self._run(lambda: self._conn.execute(
-            "SELECT 1 FROM proposals WHERE kind = 'job' AND status = 'pending' AND json_extract(body_json, '$.key') = ?",
-            (import_key,),
-        ).fetchone() is not None)
+    async def create_job_proposal(
+        self, title: str, fields: dict[str, Any], source: str, at: str,
+    ) -> tuple[int, bool]:
+        """File a pending job proposal, returning the existing id and False if one with the same fields is pending."""
+        core = {k: fields.get(k) for k in ("title", "instruction", "queries", "days", "at")}
 
-    async def propose_import_job(self, title: str, body: dict[str, Any], source: str, at: str) -> str:
+        def insert() -> tuple[int, bool]:
+            with self._tx() as conn:
+                for row in conn.execute("SELECT id, body_json FROM proposals WHERE kind = 'job' AND status = 'pending' ORDER BY id"):
+                    existing = json.loads(row["body_json"])
+                    if {k: existing.get(k) for k in core} == core:
+                        return row["id"], False
+                row_id = conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('job', ?, ?, ?, ?)",
+                    (title, json.dumps(fields), source, at),
+                ).lastrowid
+                assert row_id is not None
+                return row_id, True
+
+        return await self._run(insert)
+
+    @staticmethod
+    def _import_job_exists(conn: sqlite3.Connection, keys: Iterable[str]) -> bool:
+        key_list = [key for key in dict.fromkeys(keys) if key]
+        if not key_list:
+            return False
+        placeholders = ",".join("?" for _ in key_list)
+        return conn.execute(
+            f"SELECT 1 FROM proposals WHERE kind = 'job' AND status = 'pending' AND json_extract(body_json, '$.key') IN ({placeholders}) "
+            "UNION ALL "
+            f"SELECT 1 FROM jobs j JOIN proposals p ON p.id = j.proposal_id WHERE j.status = 'active' AND p.kind = 'job' AND json_extract(p.body_json, '$.key') IN ({placeholders}) "
+            "LIMIT 1",
+            (*key_list, *key_list),
+        ).fetchone() is not None
+
+    async def has_pending_import_job(self, import_key: str | Iterable[str]) -> bool:
+        keys = [import_key] if isinstance(import_key, str) else list(import_key)
+        return await self._run(lambda: self._import_job_exists(self._conn, keys))
+
+    async def propose_import_job(
+        self, title: str, body: dict[str, Any], source: str, at: str, *, keys: Iterable[str] | None = None,
+    ) -> str:
+        check_keys = list(keys) if keys is not None else [body["key"]]
+
         def insert() -> str:
             with self._tx() as conn:
-                if conn.execute(
-                    "SELECT 1 FROM proposals WHERE kind = 'job' AND status = 'pending' "
-                    "AND json_extract(body_json, '$.key') = ?",
-                    (body["key"],),
-                ).fetchone():
+                if self._import_job_exists(conn, check_keys):
                     return "existing"
                 conn.execute(
                     "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('job', ?, ?, ?, ?)",
