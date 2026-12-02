@@ -35,6 +35,8 @@ class FakeJev:
             return {"action": {"type": "choice", "choice": "reply", "confidence": 0.99}}
         if "leak" in questions:
             return {"leak": {"type": "score", "score": getattr(self, "leak", 0)}}
+        if "reminder" in questions:  # the owner-DM intent check: unsure, so the regex decides
+            return {key: None for key in questions}
         self.calls.append((state, questions))
         if self.error:
             raise self.error

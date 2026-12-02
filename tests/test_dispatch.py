@@ -23,10 +23,10 @@ from tghelpers import FRIEND, GROUP, OWNER, Clock, FixedRandom, drain_dispatch, 
 
 
 class FakeJev:
-    def __init__(self, action="reply", confidence=1, kapoh=0, failure=None, urgency=None, done=None, long=False):
+    def __init__(self, action="reply", confidence=1, kapoh=0, failure=None, urgency=None, done=None, long=False, intent=None):
         self.action, self.confidence, self.kapoh = action, confidence, kapoh
         self.failure, self.urgency = failure, urgency
-        self.done, self.long = done, long
+        self.done, self.long, self.intent = done, long, intent
         self.calls = []
 
     async def decide(self, state, questions):
@@ -37,6 +37,8 @@ class FakeJev:
             return {"urgency": {"type": "score", "score": self.urgency} if self.urgency is not None else None}
         if "kapoh" in questions:
             return {"kapoh": {"type": "score", "score": self.kapoh}}
+        if "reminder" in questions:
+            return dict(self.intent) if self.intent is not None else dict.fromkeys(questions)
         return {
             "action": {"type": "choice", "choice": self.action, "confidence": self.confidence},
             "emoji": {"type": "choice", "choice": "👍"},
@@ -234,7 +236,7 @@ async def test_owner_urgency_wakes_only_above_the_state_threshold(setup_dispatch
     clock.at = clock.at.replace(hour=hour)
     await deliver(app, chat_id=OWNER, sender=OWNER, text="Please check this.")
 
-    (state, questions), = jev.calls
+    (state, questions), = [c for c in jev.calls if "reminder" not in c[1]]
     assert "Please check this." in state
     assert list(questions) == ["urgency"]
     assert questions["urgency"]["type"] == "score"
@@ -250,7 +252,7 @@ async def test_owner_urgency_wakes_only_above_the_state_threshold(setup_dispatch
         assert until == clock() + timedelta(minutes=15)
     if hour == 2 and not wakes:
         await dispatch.tick()
-        assert len(jev.calls) == 1
+        assert len([c for c in jev.calls if "reminder" not in c[1]]) == 1
 
 
 async def test_owner_urgency_is_not_asked_when_the_message_count_already_wakes_dom(setup_dispatch):
@@ -258,7 +260,7 @@ async def test_owner_urgency_is_not_asked_when_the_message_count_already_wakes_d
     app, _, _ = await setup_dispatch(jev, chat_id=OWNER)
     for msg_id in range(1, 6):
         await deliver(app, msg_id, chat_id=OWNER, sender=OWNER)
-    assert len(jev.calls) == 4
+    assert len([c for c in jev.calls if "reminder" not in c[1]]) == 4
     assert len(turn_requests(app)) == 1
 
 
@@ -267,11 +269,11 @@ async def test_jev_down_does_not_wake_owner_early_but_count_rule_still_works(set
     app, dispatch, _ = await setup_dispatch(jev, chat_id=OWNER)
     for msg_id in range(1, 5):
         await deliver(app, msg_id, chat_id=OWNER, sender=OWNER)
-    assert len(jev.calls) == 4 and not turn_requests(app)
+    assert len([c for c in jev.calls if "reminder" not in c[1]]) == 4 and not turn_requests(app)
     assert (await dispatch.presence.state(OWNER, parse_habits("")))[0] == "offline"
 
     await deliver(app, 5, chat_id=OWNER, sender=OWNER)
-    assert len(jev.calls) == 4  # the count rule already wakes Dom: no urgency call
+    assert len([c for c in jev.calls if "reminder" not in c[1]]) == 4  # the count rule already wakes Dom: no urgency call
     assert len(turn_requests(app)) == 1
     assert (await app.store.get_unread(OWNER))[0] == 0
 
@@ -1796,7 +1798,9 @@ async def test_the_reminder_put_back_needs_own_words_in_the_owner_dm(setup_dispa
 
 
 @pytest.mark.parametrize("authored", [True, False])
-async def test_only_the_latest_message_can_require_the_reminder_tool(setup_dispatch, authored):
+async def test_an_earlier_own_reminder_request_in_the_turn_requires_the_tool(setup_dispatch, authored):
+    """Owner decision (2 Dec): a reminder asked for in any of the owner's own messages this turn counts, also in the
+    regex fallback (no Jev here); a forwarded one never does."""
     from test_agent import said
     from tghelpers import NOW
 
@@ -1811,7 +1815,7 @@ async def test_only_the_latest_message_can_require_the_reminder_tool(setup_dispa
     requests = turn_requests(app)
     if authored:
         assert len(requests) == 2
-        assert "was not called successfully" in requests[-1]["messages"][-1]["content"]
+        assert "The owner asked you to schedule a reminder" in requests[-1]["messages"][-1]["content"]
     else:
         assert len(requests) == 1
     assert [call[2] for call in app.bot.of("send")] == (["I haven't set a reminder yet."] if authored else [confirmation])
@@ -1850,3 +1854,414 @@ def test_a_model_retry_composes_with_the_failed_turns_repairs():
     state = TurnRepairState(put_back_used=True, media_nudge_withdrawn=True)
     task = RetryTask(None, 1, 2, 3, {}, 0, None, state)
     assert task.repair_state is state
+
+
+# ---- Jev owner-DM intent judgement (Tests 6-17) ----------------------------------------------
+
+
+def _intent_answers(**overrides):
+    answers = {
+        kind: {"type": "choice", "choice": "no", "confidence": 0.95, "probabilities": {"yes": 0.05, "no": 0.95}}
+        for kind in ("calendar", "booking", "send", "delete", "goal")
+    }
+    answers["reminder"] = {
+        "type": "choice", "choice": "no", "confidence": 0.95, "probabilities": {"no": 0.95, "one": 0.03, "several": 0.02},
+    }
+    for kind, value in overrides.items():
+        if value is None:
+            answers[kind] = None
+        elif kind == "reminder":
+            probs = (
+                {"no": 0.03, "one": 0.92, "several": 0.05}
+                if value == "one"
+                else {"no": 0.02, "one": 0.08, "several": 0.90}
+                if value == "several"
+                else {"no": 0.95, "one": 0.03, "several": 0.02}
+            )
+            answers["reminder"] = {"type": "choice", "choice": value, "confidence": 0.95, "probabilities": probs}
+        else:
+            probs = {"yes": 0.95, "no": 0.05} if value == "yes" else {"yes": 0.05, "no": 0.95}
+            answers[kind] = {"type": "choice", "choice": value, "confidence": 0.95, "probabilities": probs}
+    return answers
+
+
+def _intent_calls(jev):
+    from dom import intent
+
+    return [call for call in jev.calls if set(call[1]) == set(intent.QUESTIONS)]
+
+
+async def test_6_dev_1_explicit_reminder_with_jev_requires_put_back(setup_dispatch):
+    from test_agent import said
+
+    jev = FakeJev(intent=_intent_answers(reminder="one"))
+    app, _, _ = await online_with(setup_dispatch, said("noted"), said("Today or tomorrow?"), chat_id=OWNER, jev=jev)
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
+
+    requests = turn_requests(app)
+    assert len(requests) == 2
+    assert "call remind" in requests[1]["messages"][-1]["content"]
+    assert [call[2] for call in app.bot.of("send")] == ["Today or tomorrow?"]
+    assert len(_intent_calls(jev)) == 1
+
+
+async def test_7_dev_2_send_me_a_reminder_and_control_regex_miss(setup_dispatch):
+    from test_agent import said
+
+    # Exact Dev 2 transcript: Jev marks reminder=one and send=no; a "sent" claim is not flagged as an unbacked send.
+    jev = FakeJev(intent=_intent_answers(reminder="one", send="no"))
+    app, _, _ = await online_with(
+        setup_dispatch, said("noted"), said("I sent you the note, what day did you mean?"), chat_id=OWNER, jev=jev,
+    )
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="send me a reminder to wake the dog at 8am")
+    requests = turn_requests(app)
+    assert len(requests) == 2
+    assert "call remind" in requests[1]["messages"][-1]["content"]
+    assert [call[2] for call in app.bot.of("send")] == ["I sent you the note, what day did you mean?"]
+
+    # Control run on a wording regex reads as send only ("send a quick reminder ..."):
+    # without Jev, remind is not required and "I sent it" is treated as an unbacked send;
+    # with Jev (reminder=one, send=no), remind IS required and "I sent it" is not flagged as send.
+    control_app, _, _ = await online_with(
+        setup_dispatch, said("I sent it."), said("I haven't done that."), chat_id=OWNER, jev=None,
+    )
+    await deliver(control_app, 6, chat_id=OWNER, sender=OWNER, text="send a quick reminder to wake the dog at 8am")
+    control_reqs = turn_requests(control_app)
+    assert len(control_reqs) == 2
+    assert "was not called successfully" in control_reqs[1]["messages"][-1]["content"]
+    assert "call remind" not in control_reqs[1]["messages"][-1]["content"]
+
+    fixed_app, _, _ = await online_with(
+        setup_dispatch, said("I sent it."), said("What day?"), chat_id=OWNER,
+        jev=FakeJev(intent=_intent_answers(reminder="one", send="no")),
+    )
+    await deliver(fixed_app, 7, chat_id=OWNER, sender=OWNER, text="send a quick reminder to wake the dog at 8am")
+    fixed_reqs = turn_requests(fixed_app)
+    assert len(fixed_reqs) == 2
+    assert "call remind" in fixed_reqs[1]["messages"][-1]["content"]
+    assert [call[2] for call in fixed_app.bot.of("send")] == ["What day?"]
+
+
+async def test_8_dev_3_wake_catchup_burst_with_earlier_dom_reply_and_several_reminders(setup_dispatch):
+    from dom.tools import REMIND_SEVERAL
+    from test_agent import said
+    from tghelpers import NOW
+
+    jev = FakeJev(urgency=0, intent=_intent_answers(reminder="several"))
+    app, _, _ = await setup_dispatch(jev, chat_id=OWNER)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=1, role="assistant", sender_user_id=None,
+        visibility_scope=app.store.visibility_for(OWNER), text="set, 8:15 walk the dog ⏰", created_at=NOW.isoformat(),
+    ))
+    await app.store.mark_chat_read(OWNER, 1)
+
+    await deliver(app, 2, chat_id=OWNER, sender=OWNER, text="send me another reminder for 845 to walk the dog")
+    await deliver(app, 3, chat_id=OWNER, sender=OWNER, text="send another at 9")
+    assert turn_requests(app) == []  # stayed offline
+    jev.calls.clear()
+
+    app.script.contents[:] = [said("9am dog walk, noted"), said("What days for both reminders?")]
+    await deliver(app, 4, chat_id=OWNER, sender=OWNER, text="/wake")
+
+    intent_calls = _intent_calls(jev)
+    assert len(intent_calls) == 1
+    assert [c for c in jev.calls if "action" in c[1]] == []  # triage did not run on catch-up
+    state = intent_calls[0][0]
+    assert '<earlier>\n<msg from="dom">set, 8:15 walk the dog ⏰</msg>\n</earlier>' in state
+    assert '<msg from="owner">send me another reminder for 845 to walk the dog</msg>' in state
+    assert '<msg from="owner">send another at 9</msg>' in state
+
+    requests = turn_requests(app)
+    assert len(requests) == 2
+    assert REMIND_SEVERAL in requests[1]["messages"][-1]["content"]
+    assert "What days for both reminders?" in [call[2] for call in app.bot.of("send", OWNER)]
+
+
+async def test_9_recall_questions_are_not_put_back(setup_dispatch):
+    from test_agent import said
+
+    jev = FakeJev(intent=_intent_answers(reminder="no"))
+    app, _, _ = await online_with(setup_dispatch, said("His name is Sam."), chat_id=OWNER, jev=jev)
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me his name")
+    assert len(turn_requests(app)) == 1
+    assert [call[2] for call in app.bot.of("send")] == ["His name is Sam."]
+
+    regex_app, _, _ = await online_with(setup_dispatch, said("555-0100."), chat_id=OWNER, jev=None)
+    await deliver(regex_app, 6, chat_id=OWNER, sender=OWNER, text="remind me what their number is")
+    assert len(turn_requests(regex_app)) == 1
+    assert [call[2] for call in regex_app.bot.of("send")] == ["555-0100."]
+
+
+async def test_10_reported_speech_and_plans_go_out_without_put_back(setup_dispatch):
+    from test_agent import said
+
+    jev = FakeJev(intent=_intent_answers())
+    for msg_id, text in enumerate(("my sister told me to book the restaurant", "i'll send it tonight"), start=5):
+        app, _, _ = await online_with(setup_dispatch, said("nice, booked for when?"), chat_id=OWNER, jev=jev)
+        await deliver(app, msg_id, chat_id=OWNER, sender=OWNER, text=text)
+        assert len(turn_requests(app)) == 1
+        assert [call[2] for call in app.bot.of("send")] == ["nice, booked for when?"]
+
+
+@pytest.mark.parametrize(("chat_id", "thread_id"), [(GROUP, None), (GROUP, 77), (FRIEND, None)])
+async def test_11_non_owner_chats_and_group_topics_never_call_jev_for_intent(setup_dispatch, chat_id, thread_id):
+    from test_agent import said
+
+    jev = FakeJev(intent=_intent_answers(reminder="one"))
+    app, _, _ = await online_with(setup_dispatch, said("noted"), chat_id=chat_id, jev=jev)
+    await deliver(
+        app, 5, chat_id=chat_id, sender=FRIEND, text="remind me to stretch at 9pm", thread_id=thread_id,
+    )
+    assert _intent_calls(jev) == []
+    assert len(turn_requests(app)) == 1
+    assert [call[2] for call in app.bot.of("send", chat_id)] == ["noted"]
+
+
+@pytest.mark.parametrize("mode", ["unavailable", "skipped", "empty", "refusal"])
+async def test_12_jev_failures_fall_back_to_regex(setup_dispatch, mode):
+    from test_agent import said
+
+    class FailingIntentJev(FakeJev):
+        async def decide(self, state, questions):
+            if "reminder" in questions:
+                self.calls.append((state, questions))
+                if mode == "unavailable":
+                    raise JevUnavailable("down")
+                if mode == "skipped":
+                    raise ModelCallSkipped("cap")
+                if mode == "empty":
+                    return {}
+                return dict.fromkeys(questions)
+            return await super().decide(state, questions)
+
+    for msg_id, text in enumerate(("remind me to stretch at 9pm", "set a reminder for 9"), start=5):
+        app, _, _ = await online_with(
+            setup_dispatch, said("noted"), said("What day?"), chat_id=OWNER, jev=FailingIntentJev(),
+        )
+        await deliver(app, msg_id, chat_id=OWNER, sender=OWNER, text=text)
+        requests = turn_requests(app)
+        assert len(requests) == 2
+        assert "call remind" in requests[1]["messages"][-1]["content"]
+        assert [call[2] for call in app.bot.of("send")] == ["What day?"]
+
+
+async def test_13_intent_timeout_cancels_jev_and_logs_regex_source(setup_dispatch, monkeypatch):
+    from dom import intent
+    from test_agent import said
+
+    monkeypatch.setattr(intent, "INTENT_WAIT", 0.05)
+    never = asyncio.Event()
+    cancelled = False
+    events = []
+    real_event = turn_log.event
+
+    def capture_event(kind, /, **fields):
+        events.append((kind, fields))
+        return real_event(kind, **fields)
+
+    monkeypatch.setattr(turn_log, "event", capture_event)
+
+    class HangingIntentJev(FakeJev):
+        async def decide(self, state, questions):
+            nonlocal cancelled
+            if "reminder" in questions:
+                self.calls.append((state, questions))
+                try:
+                    await never.wait()
+                except asyncio.CancelledError:
+                    cancelled = True
+                    raise
+            return await super().decide(state, questions)
+
+    app, _, _ = await online_with(
+        setup_dispatch, said("noted"), said("Today or tomorrow?"), chat_id=OWNER, jev=HangingIntentJev(),
+    )
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
+
+    assert cancelled
+    assert len(turn_requests(app)) == 2
+    intent_events = [fields for kind, fields in events if kind == "intent"]
+    assert len(intent_events) == 1 and intent_events[0]["source"] == "regex"
+
+
+async def test_14_intent_runs_concurrently_and_tool_rounds_never_wait(setup_dispatch, monkeypatch):
+    from test_agent import call as tool_call, said
+
+    release = asyncio.Event()
+
+    class GatedIntentJev(FakeJev):
+        async def decide(self, state, questions):
+            if "reminder" in questions:
+                self.calls.append((state, questions))
+                await release.wait()
+                return _intent_answers(reminder="one")
+            return await super().decide(state, questions)
+
+    # 1. Jev finishes after the chat model's first reply returns -> verdict still used (put-back fires).
+    app, _, _ = await online_with(
+        setup_dispatch, said("noted"), said("What time?"), chat_id=OWNER, jev=GatedIntentJev(),
+    )
+    real_complete = app.client.complete
+
+    async def release_after_first(*args, **kwargs):
+        result = await real_complete(*args, **kwargs)
+        release.set()
+        return result
+
+    monkeypatch.setattr(app.client, "complete", release_after_first)
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="ping me to stretch")
+    assert len(turn_requests(app)) == 2
+    assert "call remind" in turn_requests(app)[1]["messages"][-1]["content"]
+
+    # 2. Tool round never waits for Jev; final answer does.
+    release.clear()
+    tool_round_saw_released = []
+    app2, _, _ = await online_with(
+        setup_dispatch,
+        json.dumps({"tool_calls": [tool_call("search", {"query": "x"})]}),
+        said("noted"),
+        said("What time?"),
+        chat_id=OWNER,
+        jev=GatedIntentJev(),
+    )
+    app2.script.contents[:] = [said("noted"), said("What time?")]
+    complete2 = app2.client.complete
+    step = 0
+
+    async def scripted_with_tool(*args, **kwargs):
+        nonlocal step
+        step += 1
+        if step == 1:
+            return {"role": "assistant", "content": None, "tool_calls": [tool_call("search", {"query": "x"})]}
+        if step == 2:
+            tool_round_saw_released.append(release.is_set())
+            release.set()
+        return await complete2(*args, **kwargs)
+
+    monkeypatch.setattr(app2.client, "complete", scripted_with_tool)
+    await deliver(app2, 6, chat_id=OWNER, sender=OWNER, text="ping me to stretch")
+    assert tool_round_saw_released == [False]  # tool round ran before Jev finished
+    assert step == 3
+    assert "call remind" in turn_requests(app2)[-1]["messages"][-1]["content"]
+    assert [call[2] for call in app2.bot.of("send")] == ["What time?"]
+
+
+async def test_15_supersede_cancels_first_jev_and_asks_again(setup_dispatch, monkeypatch):
+    from test_agent import said
+
+    first_entered, first_jev_cancelled = asyncio.Event(), asyncio.Event()
+    jev_blocked = asyncio.Event()
+
+    class SupersedeJev(FakeJev):
+        def __init__(self):
+            super().__init__(done=1)
+            self.intent_call_n = 0
+
+        async def decide(self, state, questions):
+            if "reminder" in questions:
+                self.calls.append((state, questions))
+                self.intent_call_n += 1
+                if self.intent_call_n == 1:
+                    try:
+                        await jev_blocked.wait()
+                    except asyncio.CancelledError:
+                        first_jev_cancelled.set()
+                        raise
+                return _intent_answers(reminder="one")
+            return await super().decide(state, questions)
+
+    jev = SupersedeJev()
+    app, dispatch, _ = await online_with(setup_dispatch, said("hey"), said("hey"), chat_id=OWNER, jev=jev)
+    real_complete = app.client.complete
+
+    async def slow_first(*args, **kwargs):
+        if not first_entered.is_set():
+            first_entered.set()
+            await asyncio.Future()
+        return await real_complete(*args, **kwargs)
+
+    monkeypatch.setattr(app.client, "complete", slow_first)
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER, msg_id=1, text="first line"))
+    await asyncio.wait_for(first_entered.wait(), timeout=2)
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER, msg_id=2, text="and remind me at 9"))
+    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+
+    assert first_jev_cancelled.is_set()
+    intent_calls = _intent_calls(jev)
+    assert len(intent_calls) == 2
+    assert "first line" in intent_calls[1][0] and "and remind me at 9" in intent_calls[1][0]
+
+
+async def test_15b_model_retry_reuses_settled_verdict(make_app):
+    from dom.telegram.handlers import handle_callback
+    from test_agent import said
+    from test_escalation import answer as escalation_answer, price_list, tap_for, wire
+
+    retry_app = make_app()
+    retry_jev = FakeJev(done=1, intent=_intent_answers(reminder="one"))
+    retry_app.dispatch = Dispatcher(retry_app, retry_app.dispatch.presence, retry_jev, no_sleep, retry_app.dispatch.now)
+    await retry_app.store.set_chat_auth_status(OWNER, "approved")
+    await retry_app.dispatch.presence.go_online(OWNER, parse_habits(""))
+    cloud_calls = []
+
+    async def respond(request):
+        if request.method == "GET":
+            return price_list(request)
+        body = json.loads(request.content)
+        if body["model"] == "local":
+            return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "not json"}}]})
+        cloud_calls.append(body)
+        if len(cloud_calls) == 1:
+            return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": said("noted")}}]})
+        return escalation_answer()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        wire(retry_app, http, explicit=True)
+        await handle_message(retry_app, tg(chat_id=OWNER, sender=OWNER, msg_id=1, text="ping me to stretch"))
+        await drain_dispatch(retry_app.dispatch)
+        assert len(_intent_calls(retry_jev)) == 1
+
+        [(kind, chat_id, text, options)] = [
+            call for call in retry_app.bot.of("send", OWNER) if "Retry on cloud?" in call[2]
+        ]
+        card_id = retry_app.bot._next_id
+        button = options["reply_markup"].inline_keyboard[0][0]
+        await handle_callback(retry_app, tap_for(button, msg_id=card_id))
+        await drain_dispatch(retry_app.dispatch)
+
+    assert len(_intent_calls(retry_jev)) == 1  # reused, not asked again
+    assert len(cloud_calls) == 2
+    assert "call remind" in cloud_calls[1]["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize("authored", [True, False])
+async def test_17_owner_decision_2_earlier_authored_message_with_jev_requires_remind(setup_dispatch, authored):
+    from test_agent import said
+    from tghelpers import NOW
+
+    class StateCheckingJev(FakeJev):
+        async def decide(self, state, questions):
+            if "reminder" in questions:
+                self.calls.append((state, questions))
+                asked = "remind me to stretch at 9pm" in state
+                return _intent_answers(reminder="one" if asked else "no")
+            return await super().decide(state, questions)
+
+    jev = StateCheckingJev(done=1)
+    app, _, _ = await online_with(
+        setup_dispatch, said("9pm stretch, noted"), said("What day?"), chat_id=OWNER, jev=jev,
+    )
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=4, sender_user_id=OWNER, authored=authored,
+        visibility_scope=app.store.visibility_for(OWNER), text="remind me to stretch at 9pm", created_at=NOW.isoformat(),
+    ))
+    await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="thanks!")
+
+    requests = turn_requests(app)
+    if authored:
+        assert len(requests) == 2
+        assert "call remind" in requests[1]["messages"][-1]["content"]
+    else:
+        assert len(requests) == 1
+    assert [call[2] for call in app.bot.of("send")] == (["What day?"] if authored else ["9pm stretch, noted"])
+
