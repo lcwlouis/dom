@@ -34,15 +34,18 @@ const panel = (page: Page) => page.getByRole("region", { name: "Worth a look", e
 const selected = (page: Page) => panel(page).getByRole("tab", { selected: true });
 
 async function homeFixture(page: Page, items: () => PresenceItem[], calendar: Upcoming[] = [], warnings = false) {
+  // Read the real fixture once. Every browser poll must be independent of the upstream request and page teardown.
+  const response = await page.request.get("/api/home");
+  expect(response.ok()).toBeTruthy();
+  const data = await response.json();
+  await response.dispose();
   await page.route("**/api/home", async (route) => {
-    const response = await route.fetch();
-    const data = await response.json();
     const media = data.surfacing.find((item: PresenceItem) => item.id === "media");
     const photo = media?.tiles.find((tile: { kind: string; src: string | null }) => tile.kind === "photo" && tile.src);
     const surfacing = items().map((item) => item.id === "media" && photo
       ? { ...item, tiles: [{ ...item.tiles[0], src: photo.src }, ...item.tiles.slice(1)] }
       : item);
-    await route.fulfill({ response, json: {
+    await route.fulfill({ json: {
       ...data, surfacing, memory_failed: warnings, daily_cap_reached: warnings, provider_budget: warnings ? "Try again after midnight." : null,
       today: { ...data.today, next_reminder: { when: "21:45", text: "Take the laundry out" } },
     } });
@@ -90,7 +93,10 @@ for (const [device, viewport] of Object.entries(viewports)) {
 
 test("Presence rotates after 10 seconds of visible, unheld time and preserves selection across Home refreshes", async ({ page }) => {
   await page.setViewportSize(viewports.desktop);
-  await page.clock.install({ time: now });
+  // An installed clock still advances between runFor calls. Freeze it before Home mounts so Playwright
+  // input, network and assertion latency never count towards the carousel's visible dwell time.
+  await page.clock.install({ time: new Date(now.getTime() - 60_000) });
+  await page.clock.pauseAt(now);
   let items = fixtures;
   await homeFixture(page, () => items);
   await page.goto("/app");
@@ -98,17 +104,21 @@ test("Presence rotates after 10 seconds of visible, unheld time and preserves se
   await expect(panel(page).locator("[aria-live]")).toHaveAttribute("aria-live", "off");
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await page.clock.runFor(11000);
   await expect(selected(page)).toHaveAccessibleName("Right now");
   await page.evaluate(() => {
     Reflect.deleteProperty(document, "hidden");
+    Reflect.deleteProperty(document, "visibilityState");
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await page.clock.runFor(4000);
   await panel(page).hover();
-  await page.clock.runFor(12000);
+  items = fixtures.map((item) => item.id === "now" ? { ...item, detail: "Refreshed while hovered" } : item);
+  await page.clock.runFor(15010);
+  await expect(panel(page).getByRole("tabpanel")).toContainText("Refreshed while hovered");
   await expect(selected(page)).toHaveAccessibleName("Right now");
   await page.mouse.move(0, 0);
   await page.clock.runFor(5900);
@@ -131,12 +141,12 @@ test("Presence rotates after 10 seconds of visible, unheld time and preserves se
   await selected(page).press("Home");
   await selected(page).press("ArrowLeft");
   await expect(selected(page)).toHaveAccessibleName("Spend");
+  items = fixtures.map((item) => item.id === "spend" ? { ...item, top: "Updated spend" } : item);
   await page.clock.runFor(15010);
+  await expect(panel(page).getByRole("tabpanel")).toContainText("Updated spend");
   await expect(selected(page)).toHaveAccessibleName("Spend");
   items = fixtures.slice(0, -1);
-  const refresh = page.waitForResponse("**/api/home");
   await page.clock.runFor(15010);
-  await refresh;
   await expect(selected(page)).toHaveAccessibleName("Right now");
   await expect(panel(page).getByRole("button", { name: "Play rotation" })).toBeVisible();
 });
