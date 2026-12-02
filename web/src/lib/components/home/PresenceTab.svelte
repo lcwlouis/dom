@@ -12,6 +12,7 @@
   let open = $state(false);
   let pinned = $state(false);
   let trigger = $state<HTMLElement | null>(null);
+  let touched = false;
 
   function unpin() {
     pinned = false;
@@ -20,10 +21,12 @@
 
   function choose(event: MouseEvent) {
     onselect();
-    if (event instanceof PointerEvent && event.pointerType === "touch") {
+    // A tap's click can arrive as a mouse event on iOS. The preceding pointerdown reports the device.
+    if (touched && event.detail > 0) {
       if (pinned) unpin();
       else pinned = open = true;
     }
+    touched = false;
   }
 </script>
 
@@ -31,7 +34,13 @@
   <Tooltip.Trigger bind:ref={trigger}>
     {#snippet child({ props })}
       <button
-        {...mergeProps(props, { onclick: choose, onkeydown: onkeys, onblur: unpin })}
+        {...mergeProps(props, {
+          onpointerdown: (event: PointerEvent) => (touched = event.pointerType === "touch"),
+          onpointercancel: () => (touched = false),
+          onclick: choose,
+          onkeydown: onkeys,
+          onblur: unpin,
+        })}
         {id}
         type="button"
         role="tab"

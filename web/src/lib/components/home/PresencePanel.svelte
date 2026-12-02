@@ -108,7 +108,9 @@
     class="presence-panel"
     aria-label="Worth a look"
     aria-roledescription="carousel"
-    onpointerenter={(event) => { if (event.pointerType === "mouse") hovered = true; }}
+    onpointerenter={(event) => {
+      if (event.pointerType === "mouse" && window.matchMedia("(any-hover: hover)").matches) hovered = true;
+    }}
     onpointerleave={(event) => { if (event.pointerType === "mouse") hovered = false; }}
     onfocusin={() => (focused = true)}
     onfocusout={(event) => (focused = event.relatedTarget instanceof Node && (root?.contains(event.relatedTarget) ?? false))}

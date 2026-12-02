@@ -177,6 +177,14 @@ test.describe("touch Presence", () => {
     await expect(tooltip).toContainText("Reminders, calendar events and check-ins");
     await page.keyboard.press("Escape");
     await expect(tooltip).toBeHidden();
+    // Safari can report a touch click as a MouseEvent, even though pointerdown reported touch.
+    await comingUp.evaluate((element) => {
+      element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+      element.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    });
+    await expect(tooltip).toContainText("Reminders, calendar events and check-ins");
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toBeHidden();
     await expect(panel(page).getByRole("link", { name: /Take the laundry out/ })).toBeVisible();
     const current = panel(page).getByRole("tabpanel");
     await current.evaluate((element) => {
