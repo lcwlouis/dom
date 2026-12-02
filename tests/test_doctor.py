@@ -360,7 +360,7 @@ def test_doctor_stops_after_one_line_when_home_is_missing(tmp_path, capsys):
     missing = tmp_path / "missing"
     assert main(["doctor", str(missing), "--online"]) == 1
     assert capsys.readouterr().out.splitlines() == [
-        "fail home: Instance home does not exist or is not a directory.",
+        "fail home: Instance home does not exist or is not a directory. → docs/guides/troubleshooting.md#home",
     ]
     assert not missing.exists()
 
@@ -501,3 +501,16 @@ def test_doctor_lists_chats_that_may_have_switched_bots(home, capsys):
     assert main(["doctor", str(home)]) == 0  # a warning, not a failure
     out = capsys.readouterr().out
     assert "warn bot change: Chat 222 may have switched Telegram bots" in out
+
+
+def test_collect_exposes_stable_ids_and_limits_modules(tmp_path):
+    from dom import doctor
+    from dom.home import init_home
+
+    home = tmp_path / "home"
+    init_home(home)
+    checks = doctor.collect(home)
+    assert len({check.id for check in checks}) == len(checks)
+    assert [(check.id, check.module) for check in doctor.collect(home, modules={"owner", "basics"})] == [
+        ("owner", "owner"), ("timezone", "basics"),
+    ]
