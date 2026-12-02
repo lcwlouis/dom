@@ -71,7 +71,7 @@ from dom.guest_desktop import GuestDesktop
 from dom.selfwork import SelfWork
 from dom.telegram import gate, owner
 from dom.telegram.convert import to_incoming
-from dom.telegram.executor import edit_text, retry_telegram, send_text
+from dom.telegram.executor import command_reply_recording, edit_text, insert_command_reply, retry_telegram, send_text
 
 CHAT_TYPES = ("private", "group", "supergroup")
 
@@ -136,6 +136,7 @@ class App:
     plugin_command_times: dict[int, float] = field(default_factory=dict)  # per-chat cooldown outside the owner DM
     menu_dirty: bool = False  # True if set_my_commands failed and must be retried on the next background tick
     traces: TraceWriter | None = None  # the debug tracer (dom.tracer), opened by `dom run`
+    talk_commands_running: int = 0  # active background dashboard commands (shown as typing in Talk)
 
     def __post_init__(self) -> None:
         def now() -> datetime:
@@ -433,6 +434,13 @@ def _desktop_command(text: str, bot_username: str | None) -> bool:
 DOCUMENT_TIMEOUT = 60  # seconds a /desktop document may take to download while the owner DM's ingest waits
 
 
+async def stage_desktop_document(app: App, file_name: str | None, data: bytes) -> str:
+    """Stage `data` in the desktop inbox and record the owner event."""
+    name = await asyncio.to_thread(desktop_files.stage_inbox, app.home.root, file_name, data)
+    await owner.record_event(app, f"file received: inbox/{name}")
+    return name
+
+
 async def _receive_desktop_document(app: App, message: Message, msg: IncomingMessage) -> IncomingMessage:
     document = message.document
     if document is None or msg.media is None:
@@ -446,7 +454,7 @@ async def _receive_desktop_document(app: App, message: Message, msg: IncomingMes
             if downloaded is None:
                 raise OSError("no document returned")
             data = content.getvalue()
-            name = desktop_files.stage_inbox(app.home.root, document.file_name, data)
+            name = await stage_desktop_document(app, document.file_name, data)
     except ValueError as error:
         await _send(app, msg.chat_id, str(error))
         return msg
@@ -454,8 +462,6 @@ async def _receive_desktop_document(app: App, message: Message, msg: IncomingMes
         log.warning("could not stage a desktop document (%s)", type(error).__name__)
         await _send(app, msg.chat_id, "Couldn't save the document for the desktop.")
         return msg
-    received = f"file received: inbox/{name}"
-    await owner.record_event(app, received)
     # The same bytes also land in the workspace, so Dom can read the document and the desktop sees it in /workspace.
     fields: dict = {}
     try:
@@ -469,15 +475,261 @@ async def _receive_desktop_document(app: App, message: Message, msg: IncomingMes
     return msg.model_copy(update={"media": {**msg.media, "desktop_inbox": name, **fields}})
 
 
-async def _relay(app: App, message: Message, msg: IncomingMessage) -> str:
+async def _relay(
+    app: App, message: Message | None, msg: IncomingMessage, *, has_attachment: bool = False,
+) -> str:
     """The owner's `/relay <chat> <text>`. Only text he typed himself counts: a forward, a reply or quote, text from an
     inline bot, or an edit could carry words he did not write, and an edit never reaches this handler at all."""
-    if (
-        message.text is None or message.via_bot is not None or message.forward_origin is not None
-        or message.reply_to_message is not None or message.external_reply is not None or message.quote is not None
-    ):
+    if message is not None:
+        if (
+            message.text is None or message.via_bot is not None or message.forward_origin is not None
+            or message.reply_to_message is not None or message.external_reply is not None or message.quote is not None
+        ):
+            return "Type /relay yourself: forwarded, quoted, replied-to and inline-bot text never counts."
+    elif has_attachment:
         return "Type /relay yourself: forwarded, quoted, replied-to and inline-bot text never counts."
     return await app.dispatch.cross_chat.relay(app.owner_id, "".join(msg.text.split(None, 1)[1:]))
+
+
+_SILENT_NON_OWNER_COMMANDS = frozenset({
+    "/plugins", "/studio", "/skills", "/assistant", "/ownwork",
+    "/t3", "/tasks", "/relay", "/export", "/import",
+})
+_OWNER_ONLY_COMMANDS = _SILENT_NON_OWNER_COMMANDS | frozenset({
+    "/pending", "/status", "/chats", "/stickers", "/reminders",
+    "/proposals", "/preset", "/fresh", "/update", "/wake", "/sleep",
+})
+
+
+async def is_known_owner_command(app: App, text: str) -> bool:
+    """True when `text` names a core owner command or an approved owner-DM plugin command."""
+    command = _command_name(text, app.bot_username)
+    if command is None:
+        return False
+    if command in _OWNER_ONLY_COMMANDS:
+        return True
+    name = command.removeprefix("/")
+    return any(c.name == name for _, c in await app.plugins.command_entries("owner_dm"))
+
+
+async def record_command_message(
+    app: App, msg: IncomingMessage, *, msg_id: int | None = None, origin: str | None = None,
+) -> int:
+    """Record an owner slash command in the transcript without marking it unread or sending it to the model."""
+    await app.store.resolve_person(msg.sender_id, msg.sender_handle, msg.sender_name)
+    return await app.store.record_new_message(StoredMessage(
+        chat_id=str(msg.chat_id),
+        msg_id=msg_id,
+        reply_to_msg_id=msg.reply_to,
+        thread_id=msg.thread_id,
+        sender_user_id=msg.sender_id,
+        sender_handle=msg.sender_handle or "",
+        sender_name=msg.sender_name,
+        is_bot=False,
+        role="user",
+        visibility_scope=app.store.visibility_for(msg.chat_id),
+        text=msg.text,
+        media_json=json.dumps({"description": None, **msg.media}) if msg.media else None,
+        created_at=msg.date.isoformat(),
+        origin=origin,
+        authored=False,
+        is_command=True,
+    ))
+
+
+async def _execute_core_owner_command(
+    app: App,
+    msg: IncomingMessage,
+    command: str,
+    *,
+    message: Message | None = None,
+    document: tuple[str, bytes] | None = None,
+    has_attachment: bool = False,
+) -> None:
+    who = _person(msg.sender_name)
+    if command == "/plugins":
+        args = msg.text.split()[1:]
+        if len(args) == 2 and args[0].lower() == "delete":
+            if error := await _confirm_delete_plugin(app, args[1]):
+                await _send(app, msg.chat_id, error)
+        else:
+            await owner.show_plugins(app)
+            await owner.record_event(app, f"{who} ran /plugins")
+        return
+    if command == "/studio":
+        from dom.studio.profile import status_text
+
+        await _send(app, msg.chat_id, await status_text(app))
+        return
+    if command == "/skills":
+        args = msg.text.split()[1:]
+        if len(args) == 2 and args[0].lower() == "retire":
+            _, reply = await owner.retire_skill(app, args[1])
+            await _send(app, msg.chat_id, reply)
+        elif len(args) == 2 and args[0].lower() == "restore":
+            _, reply = await owner.restore_skill(app, args[1])
+            await _send(app, msg.chat_id, reply)
+        elif len(args) == 2 and args[0].lower() == "delete":
+            if error := await _confirm_delete_skill(app, args[1]):
+                await _send(app, msg.chat_id, error)
+        else:
+            await owner.show_skills(app)
+            await owner.record_event(app, f"{who} ran /skills")
+        return
+    if command == "/assistant":
+        await _send(app, msg.chat_id, await owner.assistant_command(app, msg.text.split()[1:]))
+        return
+    if command == "/ownwork":
+        args = msg.text.split()[1:]
+        if len(args) == 2 and args[0].lower() == "delete" and (task_id := await app.store.resolve("s", args[1])) is not None:
+            if error := await _confirm_delete_own_task(app, task_id):
+                await _send(app, msg.chat_id, error)
+        else:
+            await owner.show_own_work(app)
+            await owner.record_event(app, f"{who} ran /ownwork")
+        return
+    if command == "/t3":
+        await owner.show_t3(app)
+        return
+    if command == "/tasks":
+        args = msg.text.split()[1:]
+        if len(args) == 2 and args[0].lower() == "delete" and (task_id := await app.store.resolve("d", args[1])) is not None:
+            if error := await _confirm_delete_desktop_task(app, task_id):
+                await _send(app, msg.chat_id, error)
+        else:
+            await owner.show_tasks(app)
+            await owner.record_event(app, f"{who} ran /tasks")
+        return
+    if command == "/relay":
+        await _send(app, msg.chat_id, await _relay(app, message, msg, has_attachment=has_attachment))
+        return
+    if command == "/export":
+        if error := await owner.export_memory(app):
+            await _send(app, msg.chat_id, error)
+        return
+    if command == "/import":
+        response, event, code = await owner.import_memory(app, message, msg.text, document=document)
+        await owner.record_event(app, event)
+        await _send(app, msg.chat_id, response)
+        if code:  # its own message as one code block: one tap copies it with its line breaks
+            await _send(app, msg.chat_id, code, pre=True)
+        return
+    if command == "/pending":
+        waiting, sent_count = await gate.resend_pending(app.bot, app.store, app.owner_id, sleep=app.sleep)
+        await owner.record_event(app, f"{who} ran /pending: {await owner.pending_summary(app)}")
+        if not waiting:
+            await _send(app, msg.chat_id, "No chats waiting for approval.")
+        elif not sent_count:
+            await _send(app, msg.chat_id, "Couldn't resend the pending approval prompts in Telegram.")
+        return
+    if command == "/status":
+        await owner.show_view(app, msg.chat_id, await owner.render_status(app))
+        await owner.record_event(app, f"{who} ran /status")  # no summary copied into the event log (PAC §9.2)
+        return
+    if command == "/chats":
+        await owner.show_view(app, msg.chat_id, await owner.render_chats(app))
+        await owner.record_event(app, f"{who} ran /chats: {await owner.chats_summary(app)}")
+        return
+    if command == "/stickers":
+        await owner.edit_stickers(app, msg.text.split()[1:])
+        return
+    if command == "/reminders":
+        args = msg.text.split()[1:]
+        if len(args) == 2 and args[0].lower() == "delete" and (item_id := await app.store.resolve("r", args[1])) is not None:
+            if error := await _confirm_delete_reminder(app, item_id):
+                await _send(app, msg.chat_id, error)
+        elif len(args) == 1 and args[0].lower() == "all":
+            await owner.show_reminders(app, include_settled=True)
+            await owner.record_event(app, f"{who} ran /reminders all")
+        else:
+            await owner.show_reminders(app)
+            await owner.record_event(app, f"{who} ran /reminders")
+        return
+    if command == "/proposals":
+        args = msg.text.split()[1:]
+        if len(args) == 2 and args[0].lower() == "delete" and (item_id := await app.store.resolve("p", args[1])) is not None:
+            if error := await _confirm_delete_proposal(app, item_id):
+                await _send(app, msg.chat_id, error)
+        elif len(args) == 1 and args[0].lower() == "settled":
+            await owner.show_settled_proposals(app)
+            await owner.record_event(app, f"{who} ran /proposals settled")
+        else:
+            await owner.show_proposals(app)
+            await owner.record_event(app, f"{who} ran /proposals")
+        return
+    if command == "/preset":
+        await owner.show_presets(app)
+        return
+    if command == "/fresh":
+        undo = msg.text.split()[1:2] == ["undo"]
+        reply = await owner.fresh_start(app, msg.chat_id, who, undo=undo)
+        await _send(app, msg.chat_id, reply or "unknown chat")
+        return
+    if command == "/update":
+        await owner.offer_update(app)
+        await owner.record_event(app, f"{who} ran /update")
+        return
+    if command in ("/wake", "/sleep"):
+        parts = msg.text.split()
+        try:
+            target = msg.chat_id if len(parts) == 1 else int(parts[1])
+        except ValueError:
+            await _send(app, msg.chat_id, f"Use {command} or {command} <chat_id>.")
+            return
+        if len(parts) <= 2:
+            result = await owner.override_chat(app, target, command, who)
+            if result is None:
+                await _send(app, msg.chat_id, "unknown chat")
+            elif result.spend_paused:
+                await _send(app, msg.chat_id, result.message)
+            elif len(parts) == 1:
+                await _send(app, msg.chat_id, "Dom is up." if command == "/wake" else "Dom is asleep.")
+        else:
+            await _send(app, msg.chat_id, f"Use {command} or {command} <chat_id>.")
+        return
+
+
+async def handle_command(
+    app: App,
+    msg: IncomingMessage,
+    *,
+    owner_dm: bool,
+    message: Message | None = None,
+    document: tuple[str, bytes] | None = None,
+    has_attachment: bool = False,
+    from_talk: bool = False,
+    command_msg_id: int | None = None,
+) -> bool:
+    """Handle a core owner command or approved plugin slash command. True when consumed."""
+    command = _command_name(msg.text, app.bot_username)
+    if command is None:
+        return False
+    if command in _SILENT_NON_OWNER_COMMANDS and not owner_dm:
+        return True
+    if owner_dm and command in _OWNER_ONLY_COMMANDS:
+        if not from_talk:
+            await record_command_message(app, msg, msg_id=msg.msg_id)
+        async with command_reply_recording(
+            app, msg.chat_id, reply_to_msg_id=command_msg_id if from_talk else msg.msg_id, defer=not from_talk,
+        ) as scope:
+            await _execute_core_owner_command(
+                app, msg, command, message=message, document=document, has_attachment=has_attachment,
+            )
+        if not from_talk:
+            for text, media, created_at in scope.pending:
+                await insert_command_reply(app, msg.chat_id, msg.msg_id, text, media, created_at)
+        return True
+
+    async def on_accept() -> None:
+        if owner_dm and not from_talk:
+            await record_command_message(app, msg, msg_id=msg.msg_id)
+
+    if owner_dm:
+        async with command_reply_recording(
+            app, msg.chat_id, reply_to_msg_id=command_msg_id if from_talk else msg.msg_id,
+        ):
+            return await surfaces.handle_command(app, message, msg, command, on_accept=on_accept)
+    return await surfaces.handle_command(app, message, msg, command)
 
 
 async def _handle_migration(app: App, old_chat_id: int, new_chat_id: int, title: str) -> None:
@@ -509,157 +761,11 @@ async def handle_message(app: App, message: Message) -> None:
         if code is not None:
             await _handle_claim(app, msg, code)
             return
-    command = _command_name(msg.text, app.bot_username)
     owner_dm = (
         message.from_user is not None and not msg.is_bot and message.sender_chat is None
         and msg.chat_type == "private" and msg.chat_id == msg.sender_id == app.owner_id
     )
-    if command == "/plugins":
-        if owner_dm:
-            args = msg.text.split()[1:]
-            if len(args) == 2 and args[0].lower() == "delete":
-                if error := await _confirm_delete_plugin(app, args[1]):
-                    await _send(app, msg.chat_id, error)
-            else:
-                await owner.show_plugins(app)
-                await owner.record_event(app, f"{_person(msg.sender_name)} ran /plugins")
-        return
-    if command == "/studio":
-        if owner_dm:
-            from dom.studio.profile import status_text
-
-            await _send(app, msg.chat_id, await status_text(app))
-        return
-    if command == "/skills":
-        if owner_dm:
-            args = msg.text.split()[1:]
-            if len(args) == 2 and args[0].lower() == "retire":
-                _, reply = await owner.retire_skill(app, args[1])
-                await _send(app, msg.chat_id, reply)
-            elif len(args) == 2 and args[0].lower() == "restore":
-                _, reply = await owner.restore_skill(app, args[1])
-                await _send(app, msg.chat_id, reply)
-            elif len(args) == 2 and args[0].lower() == "delete":
-                if error := await _confirm_delete_skill(app, args[1]):
-                    await _send(app, msg.chat_id, error)
-            else:
-                await owner.show_skills(app)
-                await owner.record_event(app, f"{_person(msg.sender_name)} ran /skills")
-        return
-    if command == "/assistant":
-        if owner_dm:
-            await _send(app, msg.chat_id, await owner.assistant_command(app, msg.text.split()[1:]))
-        return
-    if command == "/ownwork":
-        if owner_dm:
-            args = msg.text.split()[1:]
-            if len(args) == 2 and args[0].lower() == "delete" and (task_id := await app.store.resolve("s", args[1])) is not None:
-                if error := await _confirm_delete_own_task(app, task_id):
-                    await _send(app, msg.chat_id, error)
-            else:
-                await owner.show_own_work(app)
-                await owner.record_event(app, f"{_person(msg.sender_name)} ran /ownwork")
-        return
-    if command == "/t3":
-        if owner_dm:
-            await owner.show_t3(app)
-        return
-    if command == "/tasks":
-        if owner_dm:
-            args = msg.text.split()[1:]
-            if len(args) == 2 and args[0].lower() == "delete" and (task_id := await app.store.resolve("d", args[1])) is not None:
-                if error := await _confirm_delete_desktop_task(app, task_id):
-                    await _send(app, msg.chat_id, error)
-            else:
-                await owner.show_tasks(app)
-                await owner.record_event(app, f"{_person(msg.sender_name)} ran /tasks")
-        return
-    if command == "/relay":
-        if owner_dm:
-            await _send(app, msg.chat_id, await _relay(app, message, msg))
-        return
-    if command == "/export":
-        if owner_dm and (error := await owner.export_memory(app)):
-            await _send(app, msg.chat_id, error)
-        return
-    if command == "/import":
-        if owner_dm:
-            response, event, code = await owner.import_memory(app, message, msg.text)
-            await owner.record_event(app, event)
-            await _send(app, msg.chat_id, response)
-            if code:  # its own message as one code block: one tap copies it with its line breaks
-                await _send(app, msg.chat_id, code, pre=True)
-        return
-    if owner_dm:
-        who = _person(msg.sender_name)
-        if command == "/pending":
-            await gate.resend_pending(app.bot, app.store, app.owner_id, sleep=app.sleep)
-            await owner.record_event(app, f"{who} ran /pending: {await owner.pending_summary(app)}")
-            return
-        if command == "/status":
-            await owner.show_view(app, msg.chat_id, await owner.render_status(app))
-            await owner.record_event(app, f"{who} ran /status")  # no summary copied into the event log (PAC §9.2)
-            return
-        if command == "/chats":
-            await owner.show_view(app, msg.chat_id, await owner.render_chats(app))
-            await owner.record_event(app, f"{who} ran /chats: {await owner.chats_summary(app)}")
-            return
-        if command == "/stickers":
-            await owner.edit_stickers(app, msg.text.split()[1:])
-            return
-        if command == "/reminders":
-            args = msg.text.split()[1:]
-            if len(args) == 2 and args[0].lower() == "delete" and (item_id := await app.store.resolve("r", args[1])) is not None:
-                if error := await _confirm_delete_reminder(app, item_id):
-                    await _send(app, msg.chat_id, error)
-            elif len(args) == 1 and args[0].lower() == "all":
-                await owner.show_reminders(app, include_settled=True)
-                await owner.record_event(app, f"{who} ran /reminders all")
-            else:
-                await owner.show_reminders(app)
-                await owner.record_event(app, f"{who} ran /reminders")
-            return
-        if command == "/proposals":
-            args = msg.text.split()[1:]
-            if len(args) == 2 and args[0].lower() == "delete" and (item_id := await app.store.resolve("p", args[1])) is not None:
-                if error := await _confirm_delete_proposal(app, item_id):
-                    await _send(app, msg.chat_id, error)
-            elif len(args) == 1 and args[0].lower() == "settled":
-                await owner.show_settled_proposals(app)
-                await owner.record_event(app, f"{who} ran /proposals settled")
-            else:
-                await owner.show_proposals(app)
-                await owner.record_event(app, f"{who} ran /proposals")
-            return
-        if command == "/preset":
-            await owner.show_presets(app)
-            return
-        if command == "/fresh":
-            undo = msg.text.split()[1:2] == ["undo"]
-            reply = await owner.fresh_start(app, msg.chat_id, who, undo=undo)
-            await _send(app, msg.chat_id, reply or "unknown chat")
-            return
-        if command == "/update":
-            await owner.offer_update(app)
-            await owner.record_event(app, f"{who} ran /update")
-            return
-        if command in ("/wake", "/sleep"):
-            parts = msg.text.split()
-            try:
-                target = msg.chat_id if len(parts) == 1 else int(parts[1])
-            except ValueError:
-                return
-            if len(parts) <= 2:
-                result = await owner.override_chat(app, target, command, who)
-                if result is None:
-                    await _send(app, msg.chat_id, "unknown chat")
-                elif result.spend_paused:
-                    await _send(app, msg.chat_id, result.message)
-                elif len(parts) == 1:
-                    await _send(app, msg.chat_id, "Dom is up." if command == "/wake" else "Dom is asleep.")
-            return
-    # Core commands are handled above, so an approved plugin can never shadow one.
-    if command is not None and await surfaces.handle_command(app, message, msg, command):
+    if await handle_command(app, msg, owner_dm=owner_dm, message=message):
         return
     async with app.ingest_locks[msg.chat_id]:
         decision = await gate.decide(app.store, msg, app.owner_id)
