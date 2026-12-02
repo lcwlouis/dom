@@ -425,6 +425,9 @@ async def test_real_jev_path_and_search_costs_link_to_the_run_and_turn(make_app)
     assert all(row["turn_id"] == run["turn_id"] and row["job_run_id"] == run["id"] for row in usage)
     assert run["cost_usd"] == pytest.approx(sum(row["cost_usd"] for row in usage))
     assert run["cost_usd"] >= 0.05
+    turn = app.store._conn.execute("SELECT model, model_calls FROM turns WHERE id = ?", (run["turn_id"],)).fetchone()
+    assert turn["model"] == "m"
+    assert [call["model"] for call in json.loads(turn["model_calls"])] == ["mock-triage", "m", "mock-triage"]
 
 
 @pytest.mark.parametrize("kind", ["day", "run"])
