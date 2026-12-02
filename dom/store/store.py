@@ -20,7 +20,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, TypeVar
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, TypeVar
 from xml.sax.saxutils import escape, quoteattr
 
 from dom.active_context import control
@@ -642,6 +642,14 @@ def style_lines(
         lines.append(Line(who=who, sender=sender, text=text or "", at=when, chat=str(chat)))
     lines.reverse()
     return lines
+
+
+class UnreadText(NamedTuple):
+    """One unread human message in a turn's burst: its text, whether it is the sender's own words, and its msg_id."""
+
+    text: str
+    authored: bool
+    msg_id: int | None = None
 
 
 class Store:
@@ -2214,28 +2222,28 @@ class Store:
         return (row["unread_count"], _row_to_message(row)) if row is not None else (0, None)
 
     async def unread_human_texts(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[str]:
-        return [text for text, _ in await self.unread_human_turn(chat_id, through_msg_id, thread_id)]
+        return [item.text for item in await self.unread_human_turn(chat_id, through_msg_id, thread_id)]
 
-    async def unread_human_turn(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[tuple[str, bool]]:
+    async def unread_human_turn(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[UnreadText]:
         """What a turn answers, oldest first: the newest unread human message in one topic (None for General or a chat
         without topics) up to `through_msg_id`, with the unread ones its sender sent just before it (no one else's in
         between, none more than TURN_GAP apart, at most ANSWERED_MOST). A catch-up turn after Dom was away answers the
-        latest burst, never the whole backlog. Each text carries whether it is the owner's own words. A chat other than
-        the owner's DM never sees his private scopes here."""
+        latest burst, never the whole backlog. Each item carries whether it is the owner's own words and its msg_id. A
+        chat other than the owner's DM never sees his private scopes here."""
         return await self._run(self._unread_human_turn, str(chat_id), through_msg_id, thread_id)
 
-    def _unread_human_turn(self, chat_id: str, through_msg_id: int, thread_id: int | None) -> list[tuple[str, bool]]:
+    def _unread_human_turn(self, chat_id: str, through_msg_id: int, thread_id: int | None) -> list[UnreadText]:
         hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         t_sql, t_args = self._thread_filter(thread_id, True)
         rows = self._conn.execute(
-            f"SELECT m.text, m.sender_user_id, m.created_at, m.authored FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
+            f"SELECT m.text, m.sender_user_id, m.created_at, m.authored, m.msg_id FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
             f"AND m.role = 'user' AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} "
             f"ORDER BY m.msg_id DESC LIMIT ?",
             (chat_id, through_msg_id, *t_args, ANSWERED_MOST),
         ).fetchall()
-        run: list[tuple[str, bool]] = []
+        run: list[UnreadText] = []
         sender, later = None, None
-        for text, who, at, authored in rows:
+        for text, who, at, authored, msg_id in rows:
             try:
                 when = datetime.fromisoformat(at)
             except (TypeError, ValueError):
@@ -2246,7 +2254,7 @@ class Store:
                 break
             sender, later = who, when
             if text:
-                run.append((text, bool(authored)))
+                run.append(UnreadText(text, bool(authored), msg_id))
         run.reverse()
         return run
 

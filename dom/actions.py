@@ -359,7 +359,7 @@ _REMINDER_TIMING = (
 _REMINDER_REQUEST = (
     r"(?:remind[ \t]+(?:me|us)"
     r"|(?:set|add|make|create|schedule|put)[ \t]+(?:up[ \t]+|in[ \t]+)?(?:\S+[ \t]+){0,2}?reminders?"
-    r"|(?:(?:i[ \t]+)?need|give[ \t]+(?:me|us))[ \t]+(?:an?[ \t]+)?reminder)\b"
+    r"|(?:(?:i[ \t]+)?(?:need|want)|(?:give|send|drop|get)[ \t]+(?:me|us))[ \t]+(?:an?[ \t]+)?reminder)\b"
     rf"(?={_REMINDER_TASK}|{_REMINDER_TIMING})"
 )
 _CALENDAR_CONTINUATION = re.compile(_CALENDAR_JOIN, re.IGNORECASE)
@@ -376,7 +376,9 @@ REQUESTED_ACTIONS = (
                r"booked|set|saved|scheduled"),
     _requested(
         "send", {"message_chat", "gmail", "files", "drive"},
-        rf"(?:send|forward|relay|email|text|message|dm|draft)\b{_NOT_NOUN_SUBJECT}",
+        # "send me a reminder" asks for a reminder, not a message.
+        rf"(?:send|forward|relay|email|text|message|dm|draft)\b(?![ \t]+(?:me|us)[ \t]+(?:an?[ \t]+)?reminders?\b)"
+        rf"{_NOT_NOUN_SUBJECT}",
         r"sent|messaged|texted|emailed|forwarded|relayed|drafted|passed",
     ),
     _requested(

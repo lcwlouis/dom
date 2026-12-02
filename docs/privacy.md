@@ -386,6 +386,12 @@ Cloudflare. Keep local bearer-token testing on loopback.
   `leak_check = false` does not turn it off. With no Jev API key (the one `models.triage.api_key_env` names) Dom
   makes no Jev calls at all and asks the model again as before.
 
+  In your DM, Jev also reads your own new messages and the four messages before them on every turn that answers you,
+  to tell which of Dom's tool actions you asked for (a reminder, a calendar entry, a booking, sending, deleting, a
+  goal), so Dom can't claim one done without doing it. Forwarded text is never sent, only a marker that something was
+  forwarded. Other chats never go to this check. With no Jev key, or when Jev can't answer in time, Dom uses its
+  built-in word patterns instead.
+
   Triage also gets the name and one-line description of each approved skill (public text) and picks the one that
   fits, so Dom does not need a separate model call to read it. When an online session is within ten minutes of
   ending and could still be extended, Jev is asked once more after Dom's reply, with the same recent messages
