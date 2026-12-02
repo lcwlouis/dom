@@ -2,13 +2,13 @@
 
 Use **System → Spend** to see usage and set daily, monthly and per-area limits. Saves apply to new work without a restart.
 
-`daily_spend_cap_usd` (default `1.0`) is the normal daily pace and
-`monthly_spend_cap_usd` (off by default; set it, for example to `30`) a hard ceiling for the
-calendar month in `timezone`. Both cover every paid call: chat, media, search, desktop tasks, embeddings,
-summaries and studio cloud backups. Zero turns a cap off. When either is reached,
-friends' chats and background work pause, and you get one message per day or month.
-Your own DM is never paused by a cap unless `cap_owner_dm = true`; either way, what it
-spends counts toward the totals.
+- **Daily.** `daily_spend_cap_usd` defaults to USD 1. At the limit, groups and friends' chats pause until
+  midnight in `timezone`.
+- **Monthly.** `monthly_spend_cap_usd` is off by default. At the limit, groups, friends' chats and background
+  work pause until the first of the month. Background work for your DM uses the monthly and area limits.
+
+Set a cap to zero to turn it off. Your DM counts toward the totals and is exempt from pauses unless
+`cap_owner_dm = true`. Dom checks limits before requests. Calls already in flight can finish after a cap is reached.
 
 `[area_spend_caps_usd]` sets an optional monthly limit per area: `chat` (replies, triage,
 the leak check, escalation), `media` (reading attachments, studio voice, photos and

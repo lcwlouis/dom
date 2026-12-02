@@ -11,7 +11,7 @@ chats, then send another DM and see how it reads.
 
 Use `/preset` in your DM to change the preset for a chat or across chats. Auto chooses a daily preset for chats
 that use the global setting. If you set `[world] country = "SG"` in `config.toml`, Dom copies the Singapore
-local knowledge pack into `memory/LOCAL.md` at startup when the file is absent. See
+local knowledge pack into `memory/LOCAL.md` once at startup, if the file is absent. See
 [Persona and presets](../guides/persona-and-presets.md).
 
 ## Invite Dom to a group

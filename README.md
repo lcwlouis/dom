@@ -21,30 +21,31 @@
 
 ## What Dom is
 
-Dom is a Telegram bot account that acts like one of your friends. You write who Dom is in a personality file in plain English. Add Dom to the groups you choose, and Dom reads the room,
-goes quiet at night and remembers what people share. If you enable conversation starters, Dom sometimes writes first.
-In your DM, Dom can help with reminders, calendar and mail, web search and a sandboxed browser.
+Dom is a Telegram bot account that acts like one of your friends. Add Dom to the groups you choose. Dom reads the
+room, goes quiet at night and remembers what people share. In your DM, Dom can help with reminders, calendar and
+mail, web search and a sandboxed browser.
 
-Dom runs on your machine and keeps notes in Markdown files you can open and edit. You decide which services to connect,
-what actions require approval and which spending limits apply.
+Dom runs on your machine and keeps notes in Markdown files you can open and edit. You decide which services to
+connect, what actions require approval and which spending limits apply.
 
 ## Features
 
-**A personality you write.** Describe Dom in plain English and use presets to shape a daily vibe.
-The optional Singapore local knowledge pack adds local flavour. Presence per
-chat, so it goes offline and sleeps on a schedule. It decides *whether* to reply, not only what to say, and texts the
-way the room does: short messages, reactions, your sticker sets and GIFs. Optional conversation starters, and optional
-voice notes, round video notes and photos from a media studio you run.
+**A personality you write.** Describe Dom in plain English and use presets to shape a daily vibe. The optional
+Singapore local knowledge pack adds local flavour. Dom can go offline and sleep on a schedule. When a reply fits
+the conversation, Dom can send short messages, reactions, stickers or GIFs. Enable conversation starters to let
+Dom write first. A media studio you run can add voice notes, round video notes and photos.
 
-**A memory you can read.** Notes are Markdown files, split by who may see them: each chat sees only the notes it is allowed
-to read. The memory doctor proposes fixes in Dom's downtime. Import what another assistant knows about you, export Dom’s notes, and search your chats by words or by meaning when you configure an embedding model.
+**A memory you can read.** Each chat can read only the notes it has permission to see. The memory doctor can
+propose fixes during quiet hours. Import notes from another assistant, export Dom's notes and search your chats.
+Configure an embedding model to search by meaning.
 
-**Your assistant, in your DM only.** Reminders and goals with an optional morning plan and evening wrap-up; Google
-Calendar, Gmail, Drive and Contacts behind per-scope switches; web search; tasks in a sandboxed browser with home network isolation; and plugins Dom can draft for you, which run in a sandbox once you approve the exact code.
+**Your assistant in your DM.** Set reminders and goals, with an optional morning plan and evening wrap-up. Connect
+Google Calendar, Gmail, Drive and Contacts with separate permissions. Dom can search the web, run tasks in a
+sandboxed browser and draft plugins for you to review and approve.
 
-**You stay in charge.** New groups and strangers wait for your approval. Sensitive actions, such as sending a
-calendar invitation, ask for approval. Set daily, monthly and per-area spend caps. An optional privacy check can hold replies that appear to reveal private information from another chat. A
-dashboard for presence, chats, memory, work and spend works on your phone too.
+**You stay in charge.** New groups and strangers wait for your approval. Sensitive actions can ask for approval
+and an optional privacy check can hold replies that appear to reveal material from another chat. Set daily,
+monthly and per-area spend caps. Use the dashboard on desktop or phone to manage presence, memory, work and spend.
 
 **Runs at home.** Python 3.12 on Linux, including a Raspberry Pi, or macOS for a trial. Use an OpenAI-compatible model
 with tool calling, hosted locally or in the cloud. On the Raspberry Pi service layout, `/update` installs a release,

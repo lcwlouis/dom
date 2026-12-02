@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import string
 import sys
 import unicodedata
 from functools import cache
@@ -47,8 +46,7 @@ def heading_slug(text: str) -> str:
     return "".join(
         "-" if char == " " else char
         for char in text.lower()
-        if char in KEEP_PUNCTUATION or char == " "
-        or (char not in string.punctuation and unicodedata.category(char)[0] in "LMN")
+        if char in KEEP_PUNCTUATION or char == " " or unicodedata.category(char)[0] in "LMN"
     )
 
 
@@ -83,7 +81,10 @@ def parse_page(path: Path) -> tuple[list[tuple[int, str]], set[str]]:
 
 
 def link_problem(root: Path, source: Path, link: str) -> str | None:
-    url = urlsplit(link)
+    try:
+        url = urlsplit(link)
+    except ValueError:
+        return "invalid link"
     if url.scheme or url.netloc:
         return None
     destination = (

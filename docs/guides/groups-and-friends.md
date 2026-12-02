@@ -22,7 +22,7 @@ approved chats. See [Presence and openers in the configuration reference](../ref
 ## Relays
 
 Send `/relay <chat> <text>` in your DM using the approved group's exact title. With `cross_chat_auto_send` on and
-the privacy check passed, your typed message goes out at once. A draft Dom writes while answering you can go to
+the privacy check passed, Dom queues your exact text to send without an approval card. A draft Dom writes while answering you can go to
 an approved group or friend's DM after an undo window. Cancel it from your DM or **Waiting for you**. Drafts
 outside a reply and drafts that fail the check ask for approval. See [Privacy](../concepts/privacy.md#between-chats).
 
