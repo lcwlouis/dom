@@ -122,7 +122,7 @@ async def test_picked_skill_body_reaches_the_turn_note_and_saves_a_call(setup_di
 
     arrival_call = jev.calls[0]
     assert list(arrival_call[1]["skill"]["criteria"]) == ["report", NO_SKILL]
-    assert len(jev.calls) == 1  # the pick rode the triage call: no second Jev call on the reply path
+    assert len([c for c in jev.calls if "reminder" not in c[1]]) == 1  # the pick rode the triage call: no second triage Jev call on the reply path
     assert len(turn_requests(app)) == 1  # and the model never needed skill_view
     text = note(app)
     assert '<skill name="report">' in text and BODY in text

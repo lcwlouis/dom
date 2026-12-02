@@ -1431,3 +1431,111 @@ async def test_a_plainly_requested_tool_never_called_is_put_back_once(env):
     actions = await run_turn(make_client(stubborn), ASKED, [tool], ctx_for(env, scope="owner_dm", chat_id=OWNER, sender=OWNER),
                              required_tool=("set_preferred_name", NAME_REQUEST))
     assert len(stubborn.requests) == 2 and actions.bubbles[0].text == "louie it is"
+
+
+async def test_lazy_intent_is_awaited_once_only_at_final_answer_not_during_tool_rounds(env):
+    from dom.actions import REQUESTED_ACTIONS
+    from dom.intent import TurnIntent
+    from dom.tools import REMIND_REQUEST, REMIND_SEVERAL
+
+    reminder_action = next(a for a in REQUESTED_ACTIONS if a.kind == "reminder")
+    intent_calls = 0
+    tool_round_seen = []
+
+    async def search_handler(args, ctx):
+        tool_round_seen.append(intent_calls)
+        return "found nothing"
+
+    search_tool = Tool("search", "s", {"type": "object", "properties": {}}, search_handler, {"owner_dm"})
+    remind_tool = a_tool("remind")
+
+    async def lazy_intent():
+        nonlocal intent_calls
+        intent_calls += 1
+        return TurnIntent(requested=(reminder_action,), reminders=2, source="jev")
+
+    script = Script(
+        reply(tool_calls=[call("search", {})]),
+        reply(content=said("noted")),
+        reply(content=said("What times for both reminders?")),
+    )
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "ping me at 8 and 9"}],
+        [search_tool, remind_tool], owner_ctx(env), intent=lazy_intent,
+    )
+    assert tool_round_seen == [0]  # tool round never waited for Jev
+    assert intent_calls == 1       # awaited once at first final answer, not again after put-back
+    assert len(script.requests) == 3
+    assert script.requests[2]["messages"][-1]["content"] == f"{REMIND_REQUEST} {REMIND_SEVERAL}"
+    assert actions.bubbles[0].text == "What times for both reminders?"
+
+
+async def test_lazy_intent_reminder_drops_reminder_from_requested_and_keeps_other_actions(env):
+    from dom import turn_log
+    from dom.actions import REQUESTED_ACTIONS
+    from dom.intent import TurnIntent
+
+    reminder_action = next(a for a in REQUESTED_ACTIONS if a.kind == "reminder")
+    calendar_action = next(a for a in REQUESTED_ACTIONS if a.kind == "calendar")
+
+    async def lazy_intent():
+        return TurnIntent(requested=(reminder_action, calendar_action), reminders=1, source="jev")
+
+    script = Script(reply(said("Set for 9.")), reply(said("Reminder set for 9. I added dinner to your calendar.")))
+    trace = turn_log.TurnTrace()
+    with turn_log.track(trace):
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": "remind me at 9 and add dinner"}],
+            [a_tool("remind"), a_tool("calendar")], owner_ctx(env), intent=lazy_intent,
+        )
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text == "Reminder set for 9."
+    assert trace.steps.count("Required tool put back") == 1
+    assert trace.steps.count("Unbacked completion cut") == 1
+    assert "Completion claim put back" not in trace.steps
+
+
+async def test_lazy_intent_reminder_beats_name_change_and_resolves_before_post_loop_retry(env):
+    from dom.actions import REQUESTED_ACTIONS
+    from dom.intent import TurnIntent
+    from dom.preferred_name import NAME_REQUEST
+    from dom.tools import REMIND_REQUEST
+
+    reminder_action = next(a for a in REQUESTED_ACTIONS if a.kind == "reminder")
+    calendar_action = next(a for a in REQUESTED_ACTIONS if a.kind == "calendar")
+    calls = 0
+
+    async def lazy_intent():
+        nonlocal calls
+        calls += 1
+        return TurnIntent(requested=(reminder_action,), reminders=1, source="jev")
+
+    script = Script(reply(said("noted")), reply(said("When?")))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "call me Lou and remind me at 9"}],
+        [a_tool("remind"), a_tool("set_preferred_name")], owner_ctx(env),
+        required_tool=("set_preferred_name", NAME_REQUEST), intent=lazy_intent,
+    )
+    assert calls == 1
+    assert script.requests[1]["messages"][-1]["content"] == REMIND_REQUEST
+    assert actions.bubbles[0].text == "When?"
+
+    # Malformed tool call breaks out of the loop -> post-loop retry resolves intent once before settle().
+    retry_calls = 0
+
+    async def retry_intent():
+        nonlocal retry_calls
+        retry_calls += 1
+        return TurnIntent(requested=(calendar_action,), reminders=0, source="jev")
+
+    bad_tool_reply = {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function", "function": {}}]}
+    retry_script = Script(
+        httpx.Response(200, json={"choices": [{"message": bad_tool_reply}]}),
+        reply(said("I added dinner to your calendar. What else?")),
+    )
+    actions = await run_turn(
+        make_client(retry_script), [{"role": "user", "content": "add dinner"}],
+        [a_tool("calendar")], owner_ctx(env), intent=retry_intent,
+    )
+    assert retry_calls == 1
+    assert actions.bubbles[0].text == "What else?"

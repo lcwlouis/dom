@@ -142,6 +142,15 @@ def state(unread: Sequence[UnreadText], window: Sequence[StoredMessage]) -> str:
     ])
 
 
+def partial(unread: Sequence[UnreadText]) -> bool:
+    """Whether `state` leaves out any of the owner's own words (a message cut at NEW_MSG_CHARS, or earlier messages of
+    the burst dropped to fit NEW_BLOCK_CHARS). Jev's "no" on a partial state can't overrule a regex hit on the full text."""
+    if any(item.authored and len(item.text) > NEW_MSG_CHARS for item in unread):
+        return True
+    lines = [f'<msg from="owner">{escape(item.text[:NEW_MSG_CHARS]) if item.authored else "<forwarded/>"}</msg>' for item in unread]
+    return len(lines) > 1 and len("\n".join(("<new>", *lines, "</new>"))) > NEW_BLOCK_CHARS
+
+
 def p_asked(answer: object, criteria: Collection[str] | None = None) -> float | None:
     """Probability that the owner asked for the action, or None for a missing, refused or malformed answer."""
     if not isinstance(answer, dict) or answer.get("type") != "choice":
@@ -164,14 +173,16 @@ def regex_intent(unread: Sequence[UnreadText], newest: StoredMessage | None, rem
     if any(not item.authored for item in unread):
         own_actions = requested_actions("\n".join(item.text for item in unread if item.authored))
         requested = tuple(action for action in requested if action.kind != "reminder" or action in own_actions)
-    reminders = 1 if (
-        newest is not None and newest.authored and remind_offered
-        and any(action.kind == "reminder" for action in requested_actions(newest.text or ""))
+    # Owner decision (2 Dec): a reminder asked for in any of his own messages this turn counts, not only the newest.
+    reminders = 1 if remind_offered and any(
+        item.authored and any(action.kind == "reminder" for action in requested_actions(item.text)) for item in unread
     ) else 0
     return TurnIntent(requested=requested, reminders=reminders, source="regex")
 
 
-def _merge_with_unsure(jev_answers: Mapping[str, object] | None, fallback: TurnIntent) -> tuple[TurnIntent, list[str]]:
+def _merge_with_unsure(
+    jev_answers: Mapping[str, object] | None, fallback: TurnIntent, partial: bool = False,
+) -> tuple[TurnIntent, list[str]]:
     if not jev_answers:
         return (
             TurnIntent(requested=fallback.requested, reminders=fallback.reminders, source="regex"),
@@ -191,7 +202,7 @@ def _merge_with_unsure(jev_answers: Mapping[str, object] | None, fallback: TurnI
             requested.append(action)
             if kind == "reminder":
                 reminders = 2 if isinstance(answer, dict) and answer.get("choice") == "several" else 1
-        elif prob is not None and prob <= DECLINED_MAX:
+        elif prob is not None and prob <= DECLINED_MAX and not (partial and kind in fallback_kinds):
             jev_decided += 1
             if kind == "reminder":
                 reminders = 0
@@ -208,9 +219,9 @@ def _merge_with_unsure(jev_answers: Mapping[str, object] | None, fallback: TurnI
     return TurnIntent(requested=tuple(requested), reminders=reminders, source=source), unsure
 
 
-def merge(jev_answers: Mapping[str, object] | None, fallback: TurnIntent) -> TurnIntent:
+def merge(jev_answers: Mapping[str, object] | None, fallback: TurnIntent, partial: bool = False) -> TurnIntent:
     """Combine Jev's per-kind verdicts with the regex fallback."""
-    verdict, _ = _merge_with_unsure(jev_answers, fallback)
+    verdict, _ = _merge_with_unsure(jev_answers, fallback, partial)
     return verdict
 
 
@@ -224,8 +235,10 @@ class PendingIntent:
         started: float | None = None,
         *,
         verdict: TurnIntent | None = None,
+        partial: bool = False,
     ):
         self._fallback = fallback
+        self._partial = partial
         self._task = task
         self._started = monotonic() if started is None else started
         self._verdict = verdict
@@ -256,7 +269,7 @@ class PendingIntent:
                     log.exception("intent task failed")
                     answers = None
                 waited_ms = round((monotonic() - wait_start) * 1000)
-            self._verdict, unsure = _merge_with_unsure(answers, self._fallback)
+            self._verdict, unsure = _merge_with_unsure(answers, self._fallback, self._partial)
             turn_log.event(
                 "intent",
                 source=self._verdict.source,
