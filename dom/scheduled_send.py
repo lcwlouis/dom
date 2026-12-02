@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
@@ -49,6 +49,7 @@ async def compose_and_deliver(
     still_wanted: Allowed, vet: Callable[[Actions], Awaitable[str | None]] | None = None,
     begin_delivery: Allowed | None = None, preview: bool = False,
     delivered: Callable[[int, str, list[str]], Awaitable[None]] | None = None,
+    saved_bubbles: Sequence[str] | None = None,
 ) -> str:
     """Share the turn slot and delivery checks. A vet also enables the stricter scheduled-job path."""
     dispatch, store = app.dispatch, app.store
@@ -75,7 +76,7 @@ async def compose_and_deliver(
                 return "off"
             latest = await store.latest_chat_message(owner)
             async with app.locks[owner]:
-                window = await dispatch._window(owner)
+                window = None if saved_bubbles is not None else await dispatch._window(owner)
                 state, until = dispatch.presence.peek(await store.get_presence(owner), habits)
             if is_job and not preview and state == "asleep":
                 return "asleep"
@@ -83,37 +84,38 @@ async def compose_and_deliver(
             if state != "online" or until is None:
                 minutes = dispatch.presence.session_minutes(habits)
                 until = dispatch.now() + timedelta(minutes=minutes)
-            with model_request(kind, owner, allowed):
-                await check_model_allowed()
-                actions = await dispatch._compose_turn(
-                    owner, "owner_dm", None, None, window, until, 0, False, habits, extra_note=note, tool_free=True,
-                )
-            if is_job:
-                # The model may only supply text, with no reply target, deletion timer or other action.
-                actions = Actions(no_response=actions.no_response, bubbles=[Bubble(text=b.text) for b in actions.bubbles])
+            if saved_bubbles is not None:
+                actions = Actions(bubbles=[Bubble(text=text) for text in saved_bubbles])
             else:
-                actions = actions.model_copy(update={
-                    "react": None, "sticker": None, "gif": None, "voice": None, "video_note": None, "image": None,
-                    "image_place": None, "outfit": None, "elsewhere": None, "private": False,
-                })
-            if is_job and not await still_wanted():
-                return "off"
-            if actions.no_response or not actions.bubbles:
-                turn_log.outcome(f"Nothing to say in the {label}")
-                return "nothing"
-            if not preview and (reason := await interruption(latest)):
-                return reason
-            if vet is not None:
-                reason = await vet(actions)
+                with model_request(kind, owner, allowed):
+                    await check_model_allowed()
+                    actions = await dispatch._compose_turn(
+                        owner, "owner_dm", None, None, window, until, 0, False, habits, extra_note=note, tool_free=True,
+                    )
+                if is_job:
+                    # The model may only supply text, with no reply target, deletion timer or other action.
+                    actions = Actions(no_response=actions.no_response, bubbles=[Bubble(text=b.text) for b in actions.bubbles])
+                else:
+                    actions = actions.model_copy(update={
+                        "react": None, "sticker": None, "gif": None, "voice": None, "video_note": None, "image": None,
+                        "image_place": None, "outfit": None, "elsewhere": None, "private": False,
+                    })
                 if is_job and not await still_wanted():
                     return "off"
-                if reason:
-                    turn_log.outcome(f"Held the {label}: {reason}")
-                    return "held"
-            if preview:
-                return "preview" if await still_wanted() else "off"
-            if is_job and (reason := await interruption(latest)):
-                return reason
+                if actions.no_response or not actions.bubbles:
+                    turn_log.outcome(f"Nothing to say in the {label}")
+                    return "nothing"
+                if vet is not None:
+                    reason = await vet(actions)
+                    if is_job and not await still_wanted():
+                        return "off"
+                    if reason:
+                        turn_log.outcome(f"Held the {label}: {reason}")
+                        return "held"
+                if preview:
+                    return "preview" if await still_wanted() else "off"
+                if reason := await interruption(latest):
+                    return reason
             if minutes is not None:
                 await dispatch.presence.go_online(owner, habits, minutes)
 

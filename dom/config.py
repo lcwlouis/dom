@@ -244,9 +244,18 @@ class JobsConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     enabled: bool = Field(False, description="Run owner-approved scheduled jobs in the owner's DM.")
-    day_usd: JobSpendLimit = Field(0.30, description='Daily USD cap for all jobs and previews. "unlimited" removes this cap.')
+    day_usd: JobSpendLimit = Field(
+        0.30, description='Daily USD cap for all jobs and previews. 0 blocks every run; "unlimited" removes this cap.',
+    )
     run_usd: JobSpendLimit = Field(0.10, description='USD cap for one scheduled slot or preview. "unlimited" removes this cap.')
     active_limit: JobCountLimit = Field(10, description='Maximum active jobs. "unlimited" removes the count cap.')
+
+    @field_validator("day_usd", "run_usd", "active_limit", mode="before")
+    @classmethod
+    def _unlimited(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip().lower() == "unlimited":
+            return "unlimited"
+        return value
 
 
 class WorkspaceConfig(BaseModel):

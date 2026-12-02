@@ -22,7 +22,7 @@ Allowed = Callable[[], Awaitable[bool]]
 HEADLINE_MAX = 120
 _HTTP_URL = re.compile(r"https?://[^\s<>()\[\]\"']+", re.IGNORECASE)
 _WRAPPED_ANSWER = re.compile(r'<search_results\b[^>]*>(.*)</search_results>', re.DOTALL)
-_DOMAIN = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$")
+_DOMAIN = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9]{1,59})$")
 # A headline that reads as an instruction or as role text is dropped, never rewritten. Conservative on purpose: a
 # benign headline lost now and then costs nothing, a planted instruction that reaches a prompt costs a lot.
 _INSTRUCTION = re.compile(
@@ -63,8 +63,11 @@ def _norm(text: str) -> str:
 
 def _domain(url: str) -> str:
     try:
-        host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
-    except ValueError:
+        host = (urlsplit(url).hostname or "").lower()
+        if not host.isascii():
+            host = host.encode("idna").decode("ascii").lower()
+        host = host.removeprefix("www.")
+    except (ValueError, UnicodeError):
         return ""
     return host if _DOMAIN.match(host) else ""
 

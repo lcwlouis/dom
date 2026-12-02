@@ -290,7 +290,7 @@ A plan is sent at most once a day each, and late only within three hours of its 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `jobs.enabled` | `false` | Run owner-approved scheduled jobs in the owner's DM. |
-| `jobs.day_usd` | `0.3` | Daily USD cap for all jobs and previews. "unlimited" removes this cap. |
+| `jobs.day_usd` | `0.3` | Daily USD cap for all jobs and previews. 0 blocks every run; "unlimited" removes this cap. |
 | `jobs.run_usd` | `0.1` | USD cap for one scheduled slot or preview. "unlimited" removes this cap. |
 | `jobs.active_limit` | `10` | Maximum active jobs. "unlimited" removes the count cap. |
 

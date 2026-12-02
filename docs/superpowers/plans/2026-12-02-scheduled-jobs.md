@@ -132,13 +132,13 @@ Events go through `record_owner_event`, the owner-DM history line that Dom reads
 **Imported cards** (decision 11). With jobs on, `propose_import(assistant_task=True)` makes a `job` card, not a `reminder` card. One drafting call (kind `job`) turns the imported text into `title`, `instruction` and `queries`. The cadence comes from `repeat`/`when`; when the cadence isn't supported, `days` is empty and the card can't be approved until days are picked. The "unverified" cards (`assistant_task=None`) keep Approve-as-reminder and gain "Make it a job". `ReminderDetail.svelte`'s flag gets a "Make it a job" button when jobs are on, and the new wording when they're off. Converting a card rejects the reminder proposal with the settled label "Became a job card" and opens the job card. The fact stays filed, as it is today.
 
 **Jobs tab** (`/app/work/jobs`, after Reminders).
-- A row per job: title, schedule, a search glyph, a status chip (active / paused, with the reason in the tooltip), the next run, and the last run (state label, time, cost).
+- A row per job: title, schedule, a search glyph, a status chip (active / paused, with the reason in the tooltip), the next run, and the last run (state label, time, cost). Each job has at most one slot per local date (`YYYY-MM-DD`); if today's slot already exists when edited to a later time today, the Jobs page should show the next scheduled day (e.g. tomorrow) and note that today's slot already ran.
 - Row actions: Pause/Resume, Edit (the same form as the card, applied straight away), Preview, and Delete (archived with `stage_deletion`, then deleted with a stale-stamp check, like reminders).
 - Expanding a row shows the last 10 runs, with sent or held text behind a reveal.
 - The header shows "$0.07 of $0.30 today" and a "New job" button (the owner types the queries).
 - `?id=` deep links work as they do on Reminders.
 
-**Settings → What Dom may do.** The Jobs switch and the two budgets live here. The `[jobs]` config section is `enabled = false`, `day_usd = 0.30` and `run_usd = 0.10`, written to config.toml like assistant mode's settings.
+**Settings → What Dom may do.** The Jobs switch and the two budgets live here. The `[jobs]` config section is `enabled = false`, `day_usd = 0.30` and `run_usd = 0.10`, written to config.toml like assistant mode's settings (`0` blocks every run; `"unlimited"` removes the job-specific limit).
 
 ## Data model: migration `0049_scheduled_jobs.sql` → `user_version = 50`
 

@@ -10,6 +10,7 @@ import pytest
 from dom.config import JobsConfig, starter_config
 from dom.doctor import _scheduled_jobs
 from dom.jev import JevClient, JevUnavailable
+from dom.models import StoredMessage
 from dom.scheduled import JobSpec, ScheduledJobs, _known_links
 from dom.scheduled_send import latest_slot, scheduled
 from dom.search import SearchOutcome
@@ -96,7 +97,8 @@ async def owner_events(app, fragment):
 
 def test_default_configuration_and_no_limit_forms():
     assert starter_config()["jobs"] == {"enabled": False, "day_usd": 0.30, "run_usd": 0.10, "active_limit": 10}
-    assert JobsConfig(day_usd="unlimited", run_usd="unlimited", active_limit="unlimited").day_usd == "unlimited"
+    unlimited = JobsConfig(day_usd="Unlimited", run_usd="UNLIMITED", active_limit="unlimited")
+    assert (unlimited.day_usd, unlimited.run_usd, unlimited.active_limit) == ("unlimited", "unlimited", "unlimited")
     for fields in [{"day_usd": -1}, {"run_usd": float("inf")}, {"active_limit": True}]:
         with pytest.raises(ValueError):
             JobsConfig(**fields)
@@ -286,13 +288,28 @@ async def test_input_screen_fails_closed(make_app, choice, expected):
     "See https://source.test.evil.test", "Visit https://source.test:bad/thing",
     "Read https://evil.test\\source.test", "See source.test。evil.test", "Open https://127.0.0.1/",
     "Open tg://resolve?domain=source.test", "Try…evil.test", "Try ...evil.test", "Try example.xn--p1ai",
+    "http://203.0.113.5/login", "See 203.0.113.5", "localhost:8080", "http://localhost:8080",
+    "evil.xn--p1ai", "https://evil.xn--p1ai", "evil.рф", "[::1]", "http://[::1]/",
+    "https://source.test:8443/x", "source.test:8443", "https://source.test:80/x", "https://source.test:/x",
+    "Ping \x40someone", "Check \x40user_name",
 ])
 def test_links_must_match_a_screened_domain(text):
     assert not _known_links(text, {"source.test"})
+    assert not _known_links(text, {""})
 
 
-def test_links_to_a_screened_domain_are_allowed():
-    assert _known_links("See source.test and [the article](https://www.source.test/news.html).", {"source.test"})
+@pytest.mark.parametrize("text", [
+    "See source.test and [the article](https://www.source.test/news.html).",
+    "Read https://source.test:443/story and http://source.test:80/story.",
+    "SGD/USD is 0.7421, up 1.2% since yesterday",
+    "USD/SGD at 1.34 this morning",
+    "Brent closed at $82.5",
+    "3 headlines: 1. Apple and 2. Tesla",
+    "v2.0 shipped (version 1.2.3)",
+    "Write press\x40source.test or read https://source.test/\x40author",
+])
+def test_links_to_a_screened_domain_are_allowed(text):
+    assert _known_links(text, {"source.test"})
 
 
 @pytest.mark.parametrize("content,decision,detail", [
@@ -449,8 +466,10 @@ async def test_cap_stops_next_paid_call_and_never_sends_partial_pipeline(make_ap
         assert (await latest(app, job))["state"] == "blocked"
     assert not app.jev.calls and not app.script.requests
     assert len(app.search_client.calls) == (1 if kind == "day" else 2)
-    assert len(sends(app)) == (1 if kind == "day" else 0)
-    assert len(await owner_events(app, "daily budget reached")) == (1 if kind == "day" else 0)
+    assert len(sends(app)) == (1 if kind == "day" else 2)
+    assert len(await owner_events(app, "daily budget reached" if kind == "day" else "job run budget reached")) == (
+        1 if kind == "day" else 2
+    )
 
 
 @pytest.mark.parametrize("settings,queries", [
@@ -548,7 +567,8 @@ async def test_interrupted_cost_is_counted_before_the_next_paid_attempt(make_app
     await tick(app)
     run = await latest(app, job)
     assert (run["state"], run["attempts"], run["cost_usd"]) == ("blocked", 2, 0.02)
-    assert not app.script.requests and not sends(app)
+    assert not app.script.requests and len(sends(app)) == 1
+    assert "job run budget reached" in sends(app)[0][2]
 
 
 async def test_later_slot_is_not_run_for_a_job_created_after_its_time(make_app):
@@ -559,3 +579,209 @@ async def test_later_slot_is_not_run_for_a_job_created_after_its_time(make_app):
     assert not app.script.requests and await app.store.job_runs(job["id"]) == []
     await tick(app, days=1)
     assert (await latest(app, job))["state"] == "sent"
+
+
+@pytest.mark.parametrize("bad_output", [
+    "http://203.0.113.5/login", "localhost:8080", "evil.xn--p1ai", "[::1]", "https://bbc.com:8443/x",
+])
+async def test_uncited_prose_never_allows_unparsed_or_foreign_links(make_app, bad_output):
+    app = await ready(make_app, json.dumps({"bubbles": [{"text": bad_output}]}))
+
+    async def uncited(query):
+        return SearchOutcome("Uncited answer.", "openrouter", "Test", "search.test")
+
+    app.search_client.search_with_meta = uncited
+    job = await create(app, queries=["fx"])
+    await tick(app)
+    assert (await latest(app, job))["state"] == "held"
+    assert len(sends(app)) == 1 and bad_output not in sends(app)[0][2]
+
+
+async def test_uncited_prose_allows_decimals_and_versions(make_app):
+    app = await ready(make_app, json.dumps({"bubbles": [{"text": "SGD/USD is 0.7421, up 1.2% since yesterday; v2.0 shipped."}]}))
+
+    async def uncited(query):
+        return SearchOutcome("Uncited answer.", "openrouter", "Test", "search.test")
+
+    app.search_client.search_with_meta = uncited
+    job = await create(app, queries=["fx"])
+    await tick(app)
+    assert (await latest(app, job))["state"] == "sent"
+
+
+async def test_resume_skips_earlier_slot_without_recording_missed(make_app):
+    app = await ready(make_app, BRIEF, BRIEF)
+    job = await create(app, at="09:00")
+    app.dispatch.now.at = NOW  # 08:00
+    assert await app.scheduled.pause(job["public_id"])
+    app.dispatch.now.at = NOW + timedelta(minutes=150)  # 10:30
+    assert await app.scheduled.resume(job["public_id"])
+    await app.scheduled.tick(app.dispatch.now())
+    assert await app.store.job_runs(job["id"]) == [] and not app.script.requests
+    await tick(app, days=1, minutes=60)  # tomorrow 09:00
+    assert (await latest(app, job))["state"] == "sent"
+
+
+async def test_edit_to_earlier_time_today_waits_for_tomorrow(make_app):
+    app = await ready(make_app, BRIEF)
+    job = await create(app, at="18:00")
+    app.dispatch.now.at = NOW + timedelta(hours=3)  # 11:00
+    assert await app.scheduled.update(job["public_id"], job["updated_at"], spec(at="09:00"))
+    await app.scheduled.tick(app.dispatch.now())
+    assert await app.store.job_runs(job["id"]) == [] and not app.script.requests
+    await tick(app, days=1, minutes=60)  # tomorrow 09:00
+    assert (await latest(app, job))["state"] == "sent"
+
+
+async def test_reenable_jobs_skips_slot_from_before_reenable(make_app):
+    app = await ready(make_app, BRIEF)
+    job = await create(app, at="09:00")
+    app.config = app.config.model_copy(update={"jobs": JobsConfig(enabled=False)})
+    await tick(app, minutes=-10)  # 07:50 while off
+    app.config = app.config.model_copy(update={"jobs": JobsConfig(enabled=True)})
+    await tick(app, minutes=150)  # 10:30 back on
+    assert await app.store.job_runs(job["id"]) == [] and not app.script.requests
+    await tick(app, days=1, minutes=60)  # tomorrow 09:00
+    assert (await latest(app, job))["state"] == "sent"
+
+
+async def test_moving_already_run_job_later_today_waits_for_tomorrow_while_unrun_runs_today(make_app):
+    app = await ready(make_app, BRIEF, BRIEF)
+    ran = await create(app, at="08:00")
+    unrun = await create(app, at="18:00")
+    await tick(app)  # 08:00: `ran` runs
+    assert (await latest(app, ran))["state"] == "sent"
+    app.dispatch.now.at = NOW + timedelta(hours=2)  # 10:00
+    ran_fresh = await app.store.get_job(ran["id"])
+    assert await app.scheduled.update(ran["public_id"], ran_fresh["updated_at"], spec(at="14:00"))
+    assert await app.scheduled.update(unrun["public_id"], unrun["updated_at"], spec(at="14:00"))
+    await tick(app, minutes=360)  # 14:00 today
+    assert len(await app.store.job_runs(ran["id"])) == 1
+    assert (await latest(app, unrun))["state"] == "sent"
+    await tick(app, days=1, minutes=360)  # 14:00 tomorrow
+    assert len(await app.store.job_runs(ran["id"])) == 2 and (await latest(app, ran))["state"] == "sent"
+
+
+async def test_run_budget_block_counts_as_failure_notifies_once_and_auto_pauses(make_app):
+    app = await ready(make_app, *([BRIEF] * 4), day_usd="unlimited", run_usd=0.01)
+    search = app.search_client.search_with_meta
+
+    async def paid_search(query):
+        result = await search(query)
+        await app.dispatch.usage.record("search", "search", "search.test", {"cost": 0.01}, OWNER)
+        return result
+
+    app.search_client.search_with_meta = paid_search
+    job = await create(app, queries=["news"])
+    for days in range(4):
+        await tick(app, days=days)
+    saved = await app.store.get_job(job["id"])
+    assert saved["status"] == "paused" and saved["paused_reason"] == "failures"
+    assert len(await app.store.job_runs(job["id"])) == 3
+    assert len(await owner_events(app, "job run budget reached")) == 3
+    assert len(sends(app)) == 2  # first failure notice + pause notice
+
+
+async def test_busy_and_asleep_deferrals_keep_retry_attempts_and_reuse_vetted_draft(make_app, monkeypatch):
+    two_bubbles = json.dumps({"bubbles": [{"text": "First bubble."}, {"text": "Second bubble."}]})
+    app = await ready(make_app, two_bubbles)
+    job = await create(app, queries=["news"])
+    compose = app.dispatch._compose_turn
+    compose_calls = 0
+
+    async def interrupt_first_compose(*args, **kwargs):
+        nonlocal compose_calls
+        compose_calls += 1
+        actions = await compose(*args, **kwargs)
+        if compose_calls == 1:
+            await app.store.record_new_message(StoredMessage(
+                chat_id=str(OWNER), msg_id=9001, sender_user_id=OWNER, role="user",
+                visibility_scope="owner_private", text="wait one sec", created_at=app.dispatch.now().isoformat(),
+            ))
+        return actions
+
+    monkeypatch.setattr(app.dispatch, "_compose_turn", interrupt_first_compose)
+    await tick(app)  # composes + vets, then owner writes -> deferred with draft
+    run = await latest(app, job)
+    assert (run["state"], run["detail"], run["attempts"], run["deferrals"]) == ("deferred", "busy", 0, 1)
+    assert run["output"] is None and json.loads(run["draft_json"]) == ["First bubble.", "Second bubble."]
+    first_turn_id = run["turn_id"]
+
+    # Mark the owner's message read, then flip presence to asleep right as compose_and_deliver checks it:
+    # the claimed attempt defers without re-composing, keeps draft_json, and keeps attempts at 0.
+    await app.store.mark_chat_read(OWNER, 9001)
+    peek_calls = 0
+    real_peek = app.dispatch.presence.peek
+
+    def asleep_inside_deliver(*args, **kwargs):
+        nonlocal peek_calls
+        peek_calls += 1
+        return ("asleep", None) if peek_calls == 2 else real_peek(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.dispatch.presence, "peek", asleep_inside_deliver)
+        await tick(app, minutes=5)
+    run = await latest(app, job)
+    assert (run["state"], run["detail"], run["attempts"], run["deferrals"]) == ("deferred", "asleep", 0, 2)
+    assert json.loads(run["draft_json"]) == ["First bubble.", "Second bubble."]
+
+    await tick(app, minutes=10)
+    run = await latest(app, job)
+    assert (run["state"], run["attempts"], run["deferrals"]) == ("sent", 1, 2)
+    assert run["draft_json"] is None and run["output"] == "First bubble.\n\nSecond bubble."
+    assert run["turn_id"] == first_turn_id
+    assert compose_calls == 1 and len(app.search_client.calls) == 1 and len(app.jev.calls) == 2
+    assert [m[2] for m in sends(app)] == ["First bubble.", "Second bubble."]
+
+
+async def test_busy_deferrals_do_not_consume_failure_retry_budget(make_app, monkeypatch):
+    app = await ready(make_app, BRIEF)
+    fail_search = True
+    base_search = app.search_client.search_with_meta
+
+    async def flaky_search(query):
+        if fail_search:
+            raise TimeoutError
+        return await base_search(query)
+
+    app.search_client.search_with_meta = flaky_search
+    job = await create(app, queries=["news"])
+    no_query = await create(app)
+    for minute in (0, 2, 4):
+        async with app.locks[OWNER]:
+            await tick(app, minutes=minute)
+    # Also exercise a post-claim, pre-compose busy deferral inside compose_and_deliver.
+    unread_calls = 0
+    real_unread = app.store.get_unread
+
+    async def flip_unread(chat_id, *args, **kwargs):
+        nonlocal unread_calls
+        unread_calls += 1
+        found = await real_unread(chat_id, *args, **kwargs)
+        return (1, *found[1:]) if unread_calls == 3 else found
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.store, "get_unread", flip_unread)
+        await tick(app, minutes=6)
+    no_query_run = await latest(app, no_query)
+    assert (no_query_run["state"], no_query_run["detail"], no_query_run["attempts"], no_query_run["deferrals"]) == (
+        "deferred", "busy", 0, 4,
+    )
+    assert await app.scheduled.pause(no_query["public_id"])
+    assert (await latest(app, no_query))["state"] == "off"
+
+    # `job` had 3 deferrals before its first real attempt at minute 6, then gets both +20 and +60 retries.
+    assert (await latest(app, job))["deferrals"] == 3 and (await latest(app, job))["attempts"] == 1
+    await tick(app, minutes=26)
+    assert (await latest(app, job))["attempts"] == 2 and (await latest(app, job))["state"] == "deferred"
+    await tick(app, minutes=66)
+    assert (await latest(app, job))["attempts"] == 3 and (await latest(app, job))["state"] == "failed"
+
+
+async def test_zero_day_budget_blocks_every_run(make_app):
+    app = await ready(make_app, BRIEF, day_usd=0)
+    job = await create(app)
+    await tick(app)
+    run = await latest(app, job)
+    assert run["state"] == "blocked" and "$0.00" in run["detail"]
+    assert not app.script.requests and len(sends(app)) == 1

@@ -68,6 +68,7 @@ CREATE TABLE jobs (
     notified_at TEXT,                       -- the current run of failures was told to the owner
     source TEXT NOT NULL,                   -- 'dm' | 'dashboard' | 'import:<source>'
     proposal_id INTEGER REFERENCES proposals(id) ON DELETE SET NULL,
+    active_since TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -81,9 +82,12 @@ CREATE TABLE job_runs (
     state TEXT NOT NULL CHECK(state IN ('generating', 'deferred', 'delivering', 'sent', 'nothing', 'held',
                                         'failed', 'blocked', 'missed', 'off', 'preview')),
     attempts INTEGER NOT NULL DEFAULT 0,
+    deferrals INTEGER NOT NULL DEFAULT 0,
+    claim_seq INTEGER NOT NULL DEFAULT 0,
     retry_at TEXT,
     detail TEXT NOT NULL DEFAULT '',        -- one line: why
     output TEXT,                            -- sent, held or preview text
+    draft_json TEXT,                        -- vetted bubble texts waiting for deferred delivery
     turn_id INTEGER,
     cost_usd REAL NOT NULL DEFAULT 0,
     started_at TEXT NOT NULL,

@@ -70,7 +70,7 @@ evening = "21:30"  # local time of the evening wrap-up; empty turns it off
 
 [jobs]
 enabled = false
-day_usd = 0.30  # all jobs and previews per day, or "unlimited"
+day_usd = 0.30  # all jobs and previews per day (0 blocks every run, or "unlimited")
 run_usd = 0.10  # one scheduled slot or preview, or "unlimited"
 active_limit = 10  # active jobs, or "unlimited"
 

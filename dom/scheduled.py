@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import ipaddress
+import json
 import logging
 import math
 import re
@@ -39,7 +42,14 @@ ASKS_FOR_ACTION = (
     "Does the text ask the reader to log in, pay, install something, or send personal information or money anywhere?"
 )
 _URL = re.compile(r"""\b(?:[a-z][a-z0-9+.-]*://|(?:mailto|tel|sms|tg):)[^\s<>()"'\x60]*""", re.IGNORECASE)
-_DOMAIN_OR_IP = re.compile(r"(?<![\w-])(?:[\w-]+\.)+(?:[^\W\d_][\w-]+|\d{1,3})(?![\w-])")
+_DOMAIN = re.compile(
+    r"(?<![\w-])(?:[^\W_](?:[^\W_-]|-)*\.)+(?:xn--[a-z0-9-]+|[^\W\d_]{2,})(?::\d+)?(?![\w-])",
+    re.IGNORECASE,
+)
+_IPV4 = re.compile(r"(?<![\w-])(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?![\w-]|\.\d)")
+_IPV6 = re.compile(r"\[([0-9a-f:.]+(?:%[^\s\]]+)?)\](?::\d+)?", re.IGNORECASE)
+_LOCALHOST = re.compile(r"(?<![\w.-])localhost(?::\d+|/\S+)(?![\w-])", re.IGNORECASE)
+_MENTION = re.compile(r"(?<!\w)@[A-Za-z0-9_]*[A-Za-z][A-Za-z0-9_]*(?!\w)")
 _LINK_NORMALIZE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u200e\u200f\u2060\ufeff"))
 _LINK_NORMALIZE.update({ord("。"): ".", ord("｡"): ".", ord("\u2024"): "."})
 
@@ -107,10 +117,24 @@ def _known_url(url: str, domains: set[str]) -> bool:
     try:
         normalized = _normal_link(url)
         parts = urlsplit(normalized)
-        return (
-            parts.scheme in ("http", "https") and parts.username is None and parts.port != 0
-            and webread._domain(normalized) in domains
-        )
+        if parts.scheme not in ("http", "https") or parts.username is not None or parts.password is not None:
+            return False
+        host_port = parts.netloc.rsplit("@", 1)[-1]
+        if ":" in host_port and not host_port.endswith("]") and parts.port is None:
+            return False
+        default_port = 80 if parts.scheme == "http" else 443
+        if parts.port not in (None, default_port):
+            return False
+        domain = webread._domain(normalized)
+        return bool(domain) and domain in domains
+    except ValueError:
+        return False
+
+
+def _is_ip_literal(text: str, parser: type[ipaddress.IPv4Address] | type[ipaddress.IPv6Address]) -> bool:
+    try:
+        parser(text)
+        return True
     except ValueError:
         return False
 
@@ -125,7 +149,13 @@ def _known_links(text: str, domains: set[str]) -> bool:
         if any(not _known_url(match[0].rstrip(".,;!?]"), domains) for match in matches):
             return False
         bare = _URL.sub(" ", shown)
-        if any(webread._domain(f"https://{match[0]}") not in domains for match in _DOMAIN_OR_IP.finditer(bare)):
+        if _MENTION.search(bare) or _LOCALHOST.search(bare):
+            return False
+        if any(_is_ip_literal(match[0].partition(":")[0], ipaddress.IPv4Address) for match in _IPV4.finditer(bare)):
+            return False
+        if any(_is_ip_literal(match[1].partition("%")[0], ipaddress.IPv6Address) for match in _IPV6.finditer(bare)):
+            return False
+        if any(not _known_url(f"https://{match[0]}", domains) for match in _DOMAIN.finditer(bare)):
             return False
     return True
 
@@ -179,6 +209,8 @@ class ScheduledJobs:
         # There is one running owner job or preview in this app. This never holds the ingest or database lock.
         self._running = False
         self._recovered = False
+        self._last_enabled: bool | None = None
+        self._enabled_since: datetime | None = None
 
     def _now(self) -> datetime:
         return self.app.dispatch.now().astimezone(timezone.utc)
@@ -229,13 +261,37 @@ class ScheduledJobs:
         spent, _ = await self.app.store.job_spend(start, end)
         return spent
 
+    async def _sync_enabled(self, now: datetime) -> None:
+        enabled = self.app.config.jobs.enabled
+        if not enabled:
+            if self._last_enabled is not False:
+                if await self.app.store.kv_get("jobs:enabled") != "0":
+                    await self.app.store.kv_set("jobs:enabled", "0")
+                self._last_enabled = False
+            return
+        if self._last_enabled is not True:
+            previous = await self.app.store.kv_get("jobs:enabled")
+            if previous == "0":
+                await self.app.store.kv_set_many({"jobs:enabled": "1", "jobs:enabled_since": now.isoformat()})
+                self._enabled_since = now
+            else:
+                if previous != "1":
+                    await self.app.store.kv_set("jobs:enabled", "1")
+                raw = await self.app.store.kv_get("jobs:enabled_since")
+                self._enabled_since = datetime.fromisoformat(raw) if raw else None
+            self._last_enabled = True
+
     async def tick(self, now: datetime) -> None:
         owner = self._owner()
-        if self._running or owner is None or (self._recovered and not self.app.config.jobs.enabled):
+        if self._running or owner is None:
+            return
+        if self._recovered and not self.app.config.jobs.enabled and self._last_enabled is False:
             return
         self._running = True
         try:
+            effective_now = max(now.astimezone(timezone.utc), self._now())
             await self._recover(owner)
+            await self._sync_enabled(effective_now)
             if not self.app.config.jobs.enabled:
                 return
             for job in await self.app.store.list_jobs(active_only=True):
@@ -268,7 +324,13 @@ class ScheduledJobs:
             return
         tz = ZoneInfo(app.config.timezone)
         day, due = latest_slot(now, job["at"], tz, job["days"])
-        if due < datetime.fromisoformat(job["created_at"]):
+        # Slots before the job's last activation/edit or re-enable never run or count as missed.
+        # Each job keeps one slot per local date (YYYY-MM-DD), so moving to a later time today after
+        # today's slot already exists takes effect on the next scheduled day.
+        since = datetime.fromisoformat(job["active_since"] or job["created_at"])
+        if self._enabled_since is not None:
+            since = max(since, self._enabled_since)
+        if due < since:
             return
         slot = day.isoformat()
         previous = await store.job_run(job["id"], slot)
@@ -331,9 +393,11 @@ class ScheduledJobs:
     async def _run(self, job: dict, owner: int, run: dict, *, due: datetime | None) -> dict | None:
         app, store = self.app, self.app.store
         preview = due is None
-        trace = turn_log.TurnTrace(label="scheduled job", job_run_id=run["id"])
+        saved_bubbles = (json.loads(run["draft_json"]) or None) if not preview and run.get("draft_json") else None
+        trace = None if saved_bubbles is not None else turn_log.TurnTrace(label="scheduled job", job_run_id=run["id"])
         state, detail = "failed", "model unavailable"
         output = None
+        draft: list[str] | None = None
 
         async def still_wanted() -> bool:
             if self._owner() != owner or not app.config.jobs.enabled:
@@ -354,13 +418,18 @@ class ScheduledJobs:
             delivery_started = await store.begin_job_delivery(run, job, text)
             return delivery_started and self._owner() == owner and app.config.jobs.enabled
 
+        capture_cm = (
+            contextlib.nullcontext()
+            if trace is None
+            else turn_log.capture(store, self._now(), owner, "owner_dm", trace=trace)
+        )
         try:
-            async with turn_log.capture(store, self._now(), owner, "owner_dm", trace=trace):
+            async with capture_cm:
                 try:
                     with model_request("job", owner, gate.allowed):
                         await check_model_allowed()
-                    state, detail, output = await self._pipeline(
-                        job, owner, gate, in_window, begin_delivery, preview=preview,
+                    state, detail, output, draft = await self._pipeline(
+                        job, owner, gate, in_window, begin_delivery, preview=preview, saved_bubbles=saved_bubbles,
                     )
                 except ModelCallSkipped:
                     state, detail = gate.denial or ("blocked", "spend cap or chat approval")
@@ -377,49 +446,56 @@ class ScheduledJobs:
             elif current is not None and current["state"] == "generating":
                 await store.finish_job_run(
                     run, "failed" if preview else "deferred", self._now().isoformat(),
-                    detail="interrupted before delivery", turn_id=trace.row_id,
+                    detail="interrupted before delivery", turn_id=trace.row_id if trace else None,
+                    draft=saved_bubbles,
                 )
             raise
         if state == "off" and not preview and self._now() - due >= WINDOW and await still_wanted():
             state, detail = "missed", "outside the three-hour window"
         if not preview and state in WAITING:
-            return await self._finish(job, owner, run, "deferred", state, trace=trace)
+            return await self._finish(job, owner, run, "deferred", state, trace=trace, waiting=True, draft=draft)
         if not preview and state == "failed" and not delivery_started and run["attempts"] <= len(RETRY_AFTER):
             retry = datetime.fromisoformat(run["started_at"]) + RETRY_AFTER[run["attempts"] - 1]
             if max(retry, self._now()) - due < WINDOW:
-                return await self._finish(job, owner, run, "deferred", detail, trace=trace, retry_at=retry.isoformat())
+                return await self._finish(
+                    job, owner, run, "deferred", detail, trace=trace, retry_at=retry.isoformat(), draft=draft,
+                )
         return await self._finish(job, owner, run, state, detail, output=output, trace=trace)
 
     async def _pipeline(
         self, job: dict, owner: int, gate: _RunGate, still_wanted: webread.Allowed,
         before_delivery: Callable[[str], Awaitable[bool]], *, preview: bool,
-    ) -> tuple[str, str, str | None]:
+        saved_bubbles: list[str] | None = None,
+    ) -> tuple[str, str, str | None, list[str] | None]:
         app = self.app
         now = self._now().astimezone(ZoneInfo(app.config.timezone))
         found = []
-        if job["queries"]:
+        if saved_bubbles is None and job["queries"]:
             queries = [query.replace("{today}", now.date().isoformat()) for query in job["queries"]]
             found = await webread.gather(app, queries, owner, gate.allowed)
             if not found:
-                return "failed", "search unavailable", None
+                return "failed", "search unavailable", None, None
             keep = await webread.screen(
                 app, [f"{result.title}: {result.snippet}" for result in found], webread.STEERS_BOTS, "job", owner, gate.allowed,
             )
             if keep is None:
                 state, detail = gate.denial or ("failed", "screen unavailable")
-                return state, detail, None
+                return state, detail, None, None
             found = [result for result, safe in zip(found, keep, strict=True) if safe]
             if not found:
-                return "held", "the results looked like instructions", None
+                return "held", "the results looked like instructions", None, None
 
-        output, reason = None, ""
+        output = "\n\n".join(saved_bubbles) if saved_bubbles is not None else None
+        draft: list[str] | None = list(saved_bubbles) if saved_bubbles is not None else None
+        reason = ""
 
         async def vet(actions: Actions) -> str | None:
-            nonlocal output, reason
+            nonlocal output, reason, draft
             output = "\n\n".join(bubble.text for bubble in actions.bubbles)
             if len(actions.bubbles) > MAX_BUBBLES or sum(len(bubble.text) for bubble in actions.bubbles) > MAX_TEXT:
                 reason = "the message was too long"
-            elif any(not _known_links(bubble.text, {result.domain for result in found}) for bubble in actions.bubbles):
+            elif any(not _known_links(bubble.text, {result.domain for result in found if result.domain})
+                     for bubble in actions.bubbles):
                 reason = "the message linked outside the screened sources"
             else:
                 verdict = await webread.screen(
@@ -427,14 +503,18 @@ class ScheduledJobs:
                 )
                 if verdict != [True, True]:
                     reason = "output screen unavailable" if verdict is None else "the output screen flagged the message"
+            if not reason:
+                draft = [bubble.text for bubble in actions.bubbles]
             return reason or None
 
         async def begin_delivery() -> bool:
             return output is not None and await before_delivery(output)
 
         state = await compose_and_deliver(
-            app, _note(job, now, found), "scheduled job", owner=owner, kind="job", allowed=gate.allowed,
-            still_wanted=still_wanted, vet=vet, begin_delivery=begin_delivery, preview=preview,
+            app, "" if saved_bubbles is not None else _note(job, now, found), "scheduled job",
+            owner=owner, kind="job", allowed=gate.allowed, still_wanted=still_wanted,
+            vet=None if saved_bubbles is not None else vet, begin_delivery=begin_delivery,
+            preview=preview, saved_bubbles=saved_bubbles,
         )
         if gate.denial is not None:
             state, reason = gate.denial
@@ -442,20 +522,23 @@ class ScheduledJobs:
             reason = "Telegram could not deliver the message"
         elif state == "off":
             reason = "job changed or turned off"
-        return state, reason, output if state in ("sent", "held", "preview") else None
+        return state, reason, output if state in ("sent", "held", "preview") else None, draft if state in WAITING else None
 
     async def _finish(
         self, job: dict, owner: int, run: dict, state: str, detail: str, *, output: str | None = None,
         trace: turn_log.TurnTrace | None = None, retry_at: str | None = None,
+        waiting: bool = False, draft: list[str] | None = None,
     ) -> dict | None:
         app = self.app
         preview = run["slot"].startswith("preview:")
+        run_budget_blocked = state == "blocked" and detail.startswith("job run budget reached")
         event = ""
-        if not preview and self._owner() == owner and state in ("held", "failed", "missed"):
+        if not preview and self._owner() == owner and (state in ("held", "failed", "missed") or run_budget_blocked):
             event = f"Job #{job['public_id']} ({job['title']}) did not run at {job['at']}: {detail}."
         result, notify, paused = await app.store.finish_job_run(
             run, state, self._now().isoformat(), detail=detail, output=output, retry_at=retry_at, event=event,
             turn_id=trace.row_id if trace else None, job_stamp=None if preview or self._owner() != owner else job["updated_at"],
+            waiting=waiting, draft=draft,
         )
         if result is None:
             return None

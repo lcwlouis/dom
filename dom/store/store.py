@@ -4301,10 +4301,11 @@ class Store:
             with self._tx() as conn:
                 self._check_job_count(conn, active_limit)
                 row_id = conn.execute(
-                    "INSERT INTO jobs (title, instruction, queries_json, days, at, source, proposal_id, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO jobs (title, instruction, queries_json, days, at, source, proposal_id, "
+                    "active_since, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (fields["title"], fields["instruction"], json.dumps(fields["queries"]), fields["days"], fields["at"],
-                     source, proposal_id, at, at),
+                     source, proposal_id, at, at, at),
                 ).lastrowid
                 return self._job_row(conn.execute("SELECT * FROM jobs WHERE id = ?", (row_id,)).fetchone())
 
@@ -4323,14 +4324,24 @@ class Store:
         ])
 
     async def update_job(self, job_id: int, expected: str, fields: dict[str, Any], at: str) -> bool:
-        cursor = await self._run(
-            self._conn.execute,
-            "UPDATE jobs SET title = ?, instruction = ?, queries_json = ?, days = ?, at = ?, updated_at = ? "
-            "WHERE id = ? AND updated_at = ?",
-            (fields["title"], fields["instruction"], json.dumps(fields["queries"]), fields["days"], fields["at"],
-             self._job_stamp(at, expected), job_id, expected),
-        )
-        return cursor.rowcount == 1
+        def update() -> bool:
+            with self._tx() as conn:
+                cursor = conn.execute(
+                    "UPDATE jobs SET title = ?, instruction = ?, queries_json = ?, days = ?, at = ?, "
+                    "active_since = ?, updated_at = ? WHERE id = ? AND updated_at = ?",
+                    (fields["title"], fields["instruction"], json.dumps(fields["queries"]), fields["days"], fields["at"],
+                     at, self._job_stamp(at, expected), job_id, expected),
+                )
+                if cursor.rowcount != 1:
+                    return False
+                conn.execute(
+                    "UPDATE job_runs SET state = 'off', detail = 'job edited', draft_json = NULL, "
+                    "retry_at = NULL, finished_at = ? WHERE job_id = ? AND state = 'deferred'",
+                    (at, job_id),
+                )
+                return True
+
+        return await self._run(update)
 
     async def set_job_status(
         self, job_id: int, expected: str, status: str, reason: str, at: str, *,
@@ -4345,12 +4356,19 @@ class Store:
                     self._check_job_count(conn, active_limit)
                 cursor = conn.execute(
                     "UPDATE jobs SET status = ?, paused_reason = ?, updated_at = ?, "
+                    "active_since = CASE WHEN status = 'paused' AND ? = 'active' THEN ? ELSE active_since END, "
                     "failures = CASE WHEN status = 'paused' AND ? = 'active' THEN 0 ELSE failures END, "
                     "notified_at = CASE WHEN status = 'paused' AND ? = 'active' THEN NULL ELSE notified_at END "
                     "WHERE id = ? AND updated_at = ?",
-                    (status, reason, self._job_stamp(at, expected), status, status, job_id, expected),
+                    (status, reason, self._job_stamp(at, expected), status, at, status, status, job_id, expected),
                 )
                 changed = cursor.rowcount == 1
+                if changed and status == "paused":
+                    conn.execute(
+                        "UPDATE job_runs SET state = 'off', detail = ?, draft_json = NULL, retry_at = NULL, finished_at = ? "
+                        "WHERE job_id = ? AND state = 'deferred'",
+                        (f"paused ({reason})" if reason else "job paused", at, job_id),
+                    )
                 if changed and event:
                     self._insert_owner_event(conn, event, at)
             if changed and event:
@@ -4391,7 +4409,7 @@ class Store:
         return await self._run(select)
 
     async def claim_job_run(self, job: dict, slot: str, at: str) -> dict[str, Any] | None:
-        """Claim a fresh slot or take a ready deferred claim. The attempt counter fences old workers."""
+        """Claim a fresh slot or take a ready deferred claim. The claim counter fences old workers."""
         def claim() -> dict[str, Any] | None:
             with self._tx() as conn:
                 if conn.execute(
@@ -4400,8 +4418,10 @@ class Store:
                 ).fetchone() is None:
                     return None
                 row = conn.execute(
-                    "INSERT INTO job_runs (job_id, slot, state, attempts, started_at) VALUES (?, ?, 'generating', 1, ?) "
-                    "ON CONFLICT(job_id, slot) DO UPDATE SET state = 'generating', attempts = attempts + 1, retry_at = NULL, "
+                    "INSERT INTO job_runs (job_id, slot, state, attempts, claim_seq, started_at) "
+                    "VALUES (?, ?, 'generating', 1, 1, ?) "
+                    "ON CONFLICT(job_id, slot) DO UPDATE SET state = 'generating', attempts = attempts + 1, "
+                    "claim_seq = claim_seq + 1, retry_at = NULL, "
                     "started_at = CASE WHEN attempts = 0 THEN excluded.started_at ELSE started_at END "
                     "WHERE state = 'deferred' AND (retry_at IS NULL OR retry_at <= ?) RETURNING *",
                     (job["id"], slot, at, at),
@@ -4413,9 +4433,9 @@ class Store:
     async def defer_job_slot(self, job: dict, slot: str, at: str, reason: str) -> None:
         await self._run(
             self._conn.execute,
-            "INSERT INTO job_runs (job_id, slot, state, started_at, detail) "
-            "SELECT id, ?, 'deferred', ?, ? FROM jobs WHERE id = ? AND updated_at = ? AND status = 'active' "
-            "ON CONFLICT(job_id, slot) DO UPDATE SET detail = excluded.detail "
+            "INSERT INTO job_runs (job_id, slot, state, deferrals, started_at, detail) "
+            "SELECT id, ?, 'deferred', 1, ?, ? FROM jobs WHERE id = ? AND updated_at = ? AND status = 'active' "
+            "ON CONFLICT(job_id, slot) DO UPDATE SET detail = excluded.detail, deferrals = deferrals + 1 "
             "WHERE job_runs.state = 'deferred' AND job_runs.retry_at IS NULL",
             (slot, at, reason, job["id"], job["updated_at"]),
         )
@@ -4439,8 +4459,8 @@ class Store:
                     stamp = (datetime.fromisoformat(stamp) + timedelta(microseconds=1)).isoformat()
                     slot = f"preview:{stamp}"
                 row = conn.execute(
-                    "INSERT INTO job_runs (job_id, slot, state, attempts, started_at) "
-                    "VALUES (?, ?, 'generating', 1, ?) RETURNING *", (job_id, slot, now.isoformat()),
+                    "INSERT INTO job_runs (job_id, slot, state, attempts, claim_seq, started_at) "
+                    "VALUES (?, ?, 'generating', 1, 1, ?) RETURNING *", (job_id, slot, now.isoformat()),
                 ).fetchone()
                 return dict(row)
 
@@ -4450,26 +4470,42 @@ class Store:
         """Cross the irreversible send boundary only for the same claim and unchanged active job."""
         cursor = await self._run(
             self._conn.execute,
-            "UPDATE job_runs SET state = 'delivering', output = ? WHERE id = ? AND attempts = ? AND state = 'generating' "
+            "UPDATE job_runs SET state = 'delivering', output = ?, draft_json = NULL "
+            "WHERE id = ? AND claim_seq = ? AND state = 'generating' "
             "AND EXISTS (SELECT 1 FROM jobs WHERE id = job_runs.job_id AND updated_at = ? AND status = 'active')",
-            (text, run["id"], run["attempts"], job["updated_at"]),
+            (text, run["id"], run["claim_seq"], job["updated_at"]),
         )
         return cursor.rowcount == 1
 
     async def finish_job_run(
         self, run: dict, state: str, at: str, *, detail: str = "", output: str | None = None,
         turn_id: int | None = None, retry_at: str | None = None, job_stamp: str | None = None, event: str = "",
+        waiting: bool = False, draft: list[str] | None = None,
     ) -> tuple[dict[str, Any] | None, bool, bool]:
         """Settle only the claimed attempt. Return the saved run and whether to notify or announce an auto-pause."""
         def finish() -> tuple[dict[str, Any] | None, bool, bool]:
             notify = paused = False
+            draft_json = json.dumps(draft) if state == "deferred" and draft is not None else None
             with self._tx() as conn:
-                row = conn.execute(
-                    "UPDATE job_runs SET state = ?, detail = ?, output = ?, turn_id = COALESCE(?, turn_id), retry_at = ?, "
-                    "cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = job_runs.id), finished_at = ? "
-                    "WHERE id = ? AND attempts = ? AND state IN ('generating', 'delivering') RETURNING *",
-                    (state, detail, output, turn_id, retry_at, None if state == "deferred" else at, run["id"], run["attempts"]),
-                ).fetchone()
+                if waiting and state == "deferred":
+                    row = conn.execute(
+                        "UPDATE job_runs SET state = 'deferred', detail = ?, output = NULL, "
+                        "draft_json = COALESCE(?, draft_json), attempts = MAX(0, attempts - 1), "
+                        "deferrals = deferrals + 1, turn_id = COALESCE(?, turn_id), retry_at = NULL, "
+                        "cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = job_runs.id), "
+                        "finished_at = NULL WHERE id = ? AND claim_seq = ? AND state = 'generating' RETURNING *",
+                        (detail, draft_json, turn_id, run["id"], run["claim_seq"]),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        "UPDATE job_runs SET state = ?, detail = ?, output = ?, "
+                        "draft_json = CASE WHEN ? = 'deferred' THEN COALESCE(?, draft_json) ELSE NULL END, "
+                        "turn_id = COALESCE(?, turn_id), retry_at = ?, "
+                        "cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = job_runs.id), "
+                        "finished_at = ? WHERE id = ? AND claim_seq = ? AND state IN ('generating', 'delivering') RETURNING *",
+                        (state, detail, output, state, draft_json, turn_id, retry_at,
+                         None if state == "deferred" else at, run["id"], run["claim_seq"]),
+                    ).fetchone()
                 if row is None:
                     return None, False, False
                 job = conn.execute(
@@ -4478,7 +4514,10 @@ class Store:
                 ).fetchone()
                 if job is not None and state in ("sent", "nothing"):
                     conn.execute("UPDATE jobs SET failures = 0, notified_at = NULL WHERE id = ?", (job["id"],))
-                if job is not None and state in ("failed", "held"):
+                counts_as_failure = state in ("failed", "held") or (
+                    state == "blocked" and detail.startswith("job run budget reached")
+                )
+                if job is not None and counts_as_failure:
                     failures = job["failures"] + 1
                     notify, paused = job["notified_at"] is None, failures >= 3
                     conn.execute(
