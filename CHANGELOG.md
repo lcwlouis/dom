@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **New README and reorganised documentation.** Start at the [docs home](docs/README.md) to find guides, concepts and reference pages at their new paths.
+
 ## [0.9.9] - 2026-12-02
 
 - **See your sticker sets in Chats.** Each set shows a small Telegram preview when available and has its own remove button with a named confirmation. Today's vibe keeps the Classic moods hint behind an info icon beside Add the moods.

@@ -67,7 +67,7 @@ t3 pair --scope orchestration:read --scope orchestration:operate --ttl 10m --lab
 Run the link command on the Pi as the service user, using the other machine's
 T3 Connect address. Approve the request on that machine in T3 Code under
 **Settings → Sharing & access**. Use `approval-required` (Supervised) so Dom can
-pass on messages you confirm, or `read-only` if you only want him to read.
+pass on messages you confirm, or `read-only` if you only want Dom to read.
 
 ```sh
 t3_dom environment link --base-dir "$HOME/.t3-dom" --access approval-required --pairing-code '<code>' '<environment-url>'

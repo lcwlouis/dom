@@ -1,6 +1,6 @@
 import { getContext, setContext } from "svelte";
 
-// Note lines carry metadata groups (docs/memory-format.md): `{any}`, `{chat <id>}`, `{core owner DATE}`,
+// Note lines carry metadata groups (docs/reference/memory-files.md): `{any}`, `{chat <id>}`, `{core owner DATE}`,
 // `{core dom DATE: why}` and `{entities person:ID|place:slug|…}`. The Memory page's preview hides them in the text and
 // shows each as a small chip, naming the chat a fact came from and what it is about. Other markdown (briefs, plugin
 // panels) never sets the context, so it shows text as is.

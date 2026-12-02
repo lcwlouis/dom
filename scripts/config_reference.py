@@ -59,7 +59,7 @@ def render() -> str:
         "Dom reads `config.toml` from the instance home. Put secret values in `.env` "
         "or the process environment. Dom checks `.env` first.",
         "Regenerate this file from the checkout after changing an option.",
-        "```sh\nuv run python scripts/config_reference.py > docs/configuration.md\n```",
+        "```sh\nuv run python scripts/config_reference.py > docs/reference/configuration.md\n```",
         "## Top-level keys",
         table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "stt", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"})),
         "## Models",
@@ -67,7 +67,7 @@ def render() -> str:
         "Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud providers. "
         "A local OpenAI-compatible provider can use an HTTP URL such as `http://localhost:8000/v1`.",
         table(fields(ProviderEndpoint, "models.<name>.")),
-        "Chat, media, drafting, search, escalation, embedding and triage can also list additional providers. Escalation is the exception to failing over: the card pins the first provider whose key is set and calls only that one. A subscription agent is the one case that goes on: if the pinned agent fails (refused, not installed, signed out, timed out), the task goes once to the next provider and Dom tells you in your DM (see [Subscription agents](acp-agents.md)).",
+        "Chat, media, drafting, search, escalation, embedding and triage can also list additional providers. Escalation is the exception to failing over: the card pins the first provider whose key is set and calls only that one. A subscription agent is the one case that goes on: if the pinned agent fails (refused, not installed, signed out, timed out), the task goes once to the next provider and Dom tells you in your DM (see [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot)).",
         table(fields(ModelEndpoint, "models.<name>.", exclude=ProviderEndpoint.model_fields.keys())),
         "Add a `[[models.<role>.fallbacks]]` table for each additional provider. It takes the same provider keys. "
         "Triage's fallbacks are other Decisions endpoints, asked when the one before is down, times out or refuses its key "
@@ -113,13 +113,13 @@ def render() -> str:
             for key, value in settings.items()
         ),
         "## Optional secrets",
-        "`KLIPY_API_KEY` turns on GIF sending. Without it Dom does not offer the `gif` action. See [GIFs](gifs.md).",
+        "`KLIPY_API_KEY` turns on GIF sending. Without it Dom does not offer the `gif` action. See [GIFs](../guides/stickers-and-gifs.md).",
         "`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` hold the Google OAuth client for Calendar, Gmail, Drive and Contacts. They are read "
         "from `.env` only; the dashboard shows each as set or not set. Connecting also needs `web.public_url`, because "
         "the redirect URI is `<web.public_url>/api/integrations/google/callback`. "
         "`GOOGLE_PICKER_API_KEY` and `GOOGLE_PROJECT_NUMBER` let the owner hand Dom a Drive file with Google's file picker; "
         "they appear only on that one dashboard page. "
-        "See [Google](google.md).",
+        "See [Google](../guides/google.md).",
         "## Desktop",
         table([
             ("desktop.mode", literal(Config.model_fields["desktop_mode"].default),
@@ -136,7 +136,7 @@ def render() -> str:
         "card in your DM (there is no Allow always, and Never in System → Access turns it off). Each one runs in a "
         "fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. "
         "A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. "
-        "See [Desktop](desktop.md#desktop-tasks-for-groups-and-friends).",
+        "See [Desktop](../guides/desktop.md#desktop-tasks-for-groups-and-friends).",
         table(fields(GuestDesktopConfig, "desktop.guest.")),
         "## Studio",
         table(fields(StudioConfig, "studio.", exclude={"limits", "timeouts"})),
@@ -161,39 +161,39 @@ def render() -> str:
         ]),
         "### Studio timeouts",
         table(fields(StudioTimeouts, "studio.timeouts.")),
-        "See [Studio](studio.md) for outfit setup and model licences.",
+        "See [Studio](../guides/studio.md) for outfit setup and model licences.",
         "## Openers",
         table(fields(OpenersConfig, "openers.")),
         "## Assistant mode",
         table(fields(AssistantConfig, "assistant.")),
-        "A plan is sent at most once a day each, and late only within three hours of its time. See [Assistant mode](setup.md#assistant-mode).",
+        "A plan is sent at most once a day each, and late only within three hours of its time. See [Assistant mode](../guides/reminders-and-assistant.md#assistant-mode).",
         "## Meaning search",
         table(fields(KnowledgeConfig, "knowledge.")),
         "Results are sorted strictly by score. Each meaning hit carries its score and a coarse label: `strong` (0.5 and up, "
         "which takes a keyword match and a close meaning match together), `good` (0.3 and up) or `weak`. Dom's `search` "
-        "tool shows the label, for example \"strong match\", so he can judge how far to trust a hit, and "
+        "tool shows the label, for example \"strong match\", so Dom can judge how far to trust a hit, and "
         "`GET /api/search?mode=meaning` returns `score` and `match` for the dashboard. Changes apply at the next start.",
         "## World now",
         table(fields(WorldConfig, "world.")),
         "Set place, latitude and longitude all together or not at all. With a place, every turn note carries one short line after the chat window, such as "
         "`Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. Today 25-33°C, 70% chance of rain.` "
         "It comes from [Open-Meteo](https://open-meteo.com/) (no key), fetched in the background about every 45 minutes "
-        "and cached, so no reply waits on it. Only the coordinates leave the host (see [Privacy](privacy.md)). When the "
+        "and cached, so no reply waits on it. Only the coordinates leave the host (see [Privacy](../concepts/privacy.md)). When the "
         "weather can't be fetched, or the cached line is over three hours old, the line is left out. The turn note also "
         "always gives the local date, the day of the week and the time in `timezone`. Changes apply at the next start.",
         "With a `country`, another line gives today's public holiday and the next one within 14 days, such as "
         "`Today is a public holiday in SG: Christmas Day. Next public holiday in SG: New Year's Day, Friday 2027-01-01 (in 7 days).` "
         "It comes from [Nager.Date](https://date.nager.at/) (no key), fetched in the background about once a day and "
-        "cached, so no reply waits on it. Only the country code and the year leave the host (see [Privacy](privacy.md)). "
+        "cached, so no reply waits on it. Only the country code and the year leave the host (see [Privacy](../concepts/privacy.md)). "
         "Today's date is read in `timezone`. Holidays that apply to some regions only are left out. When the list can't be fetched, the line is left out once "
         "the cached list is a week old. The country works without a place.",
         "The same block carries Dom's life sheet (`memory/WORLD.md`: home, work, routine, regular spots), the routine slot "
         "for the current weekday and part of the day, what the notes a chat may read say about that slot's places, and a "
-        "variety hint when Dom has just said one of his usual options in this chat. The sheet works without `[world]`; "
-        "only the weather line needs the place. See [Memory formats](memory-format.md) for the format and who can change "
+        "variety hint when Dom has just said a usual option in this chat. The sheet works without `[world]`; "
+        "only the weather line needs the place. See [Memory formats](memory-files.md) for the format and who can change "
         "it, and the dashboard's Memory → World page to edit it.",
         "With `news` on (the default), a place or a country, and a web search route, Dom does a little reading each evening, "
-        "before he sleeps, in the same window as the reflection: a few searches for the top news and the events in the next "
+        "before Dom's sleep window, in the same window as the reflection: a few searches for the top news and the events in the next "
         "few days where the owner is, and one model call that picks and dates at most eight of the results. It runs in that "
         "window when the last news is over 12 hours old, and a missed evening is made up by the next background tick once "
         "the last news is over 26 hours old, never on a reply; a failed attempt is not repeated for 6 hours. The model writes "
@@ -207,7 +207,7 @@ def render() -> str:
         "only the headline. The note is public news: no chat text or private note goes into the searches or the call, and "
         "the reply path only reads the file. It needs the triage model and a provider that returns result lists (SearXNG, DeepSeek or Tavily); "
         "OpenRouter's web answers are prose with no titles to quote, so they are skipped. The searches count toward the "
-        "search spending limit and the call is attributed as `news` (see [Spend limits](setup.md#spend-limits)); background "
+        "search spending limit and the call is attributed as `news` (see [Spend limits](../guides/spend-limits.md)); background "
         "work obeys the monthly cap and the area limits. A failed night leaves the file as it was, and a note older than "
         "36 hours is not shown. With no search route, nothing runs. Changes apply at the next start.",
         "## Dispatch",
@@ -218,7 +218,7 @@ def render() -> str:
         "the Turn log, which shows each turn's lane and queue wait. Changes apply at the next start.",
         "### How a reply is shaped",
         "Nothing here is configurable. One bubble is Dom's normal reply, two when there are two thoughts, and four is the "
-        "most in one answer (any extra bubbles join the fourth). The prompt asks him to match the energy of the moment: "
+        "most in one answer (any extra bubbles join the fourth). The prompt asks Dom to match the energy of the moment: "
         "a short or flat message gets a short reply.",
         "Every turn note carries one line that describes how the chat texts, measured from its people's last 50 "
         "messages (never one sender's, and never Dom's or other bots'): for example `this room: short messages "
@@ -233,13 +233,13 @@ def render() -> str:
         "5-word phrase with at least two words that aren't common ones, which two or more of Dom's last 100 "
         "bubbles already use and the messages answered don't, without naming the phrase. A turn that called a "
         "tool, a question of 40 characters or more, a request for detail (\"tell me everything\", \"walk me "
-        "through it\"), the owner's questions when his turn note carries his own reminders, goals or agenda, and "
+        "through it\"), the owner's questions when the prompt carries the owner's reminders, goals or agenda, and "
         "the owner's DM in task mode are exempt from the length check. An answer that came from a fallback after "
         "the primary failed gets no style put-back. A second answer's bubbles are sent as they stand, with "
         "everything else (private, voice, a sticker, the "
         "reaction) kept from the first answer. The Turn log shows `Style put back`.",
         "Required tools, unbacked completion claims, action promises, media promises and style share one "
-        "put-back per turn. A completion claim is checked only in the owner's DM, when his message plainly asks "
+        "put-back per turn. A completion claim is checked only in the owner's DM, when the owner's message plainly asks "
         "for something a tool on offer does (a reminder, the calendar, sending a message or file, a booking, "
         "deleting, a goal or task; never \"remember\" or \"note that\"), and the reply says it is done "
         "(\"done\", \"added it\", \"sent\") while that tool did not succeed this turn. Another tool, such as a "
@@ -257,7 +257,7 @@ def render() -> str:
         "length against the message answered, casing, laughter, particles, everyday local references, recycled phrases, style put-backs), Dom"
         " against the room, overall and per chat, then Dom's studio media (voice notes, photos, video notes; never"
         " stickers) per 24 hours, split asked for and unprompted (a 15-minute word-match estimate), with the good-moment nudges given (see"
-        " [Good moments](studio.md#good-moments-and-proactive-media)). It opens `state.db` read-only, needs no running bot and no "
+        " [Good moments](../guides/studio.md#good-moments-and-proactive-media)). It opens `state.db` read-only, needs no running bot and no "
         "settings, and prints only numbers, with chats numbered instead of named. `dom eval pairs --home <home> "
         "--out <file inside the home>` writes a page of 40 blind pairs (a person's reply and Dom's, from the same "
         "chat, names and times left out) for the owner to pick which is the person; the page holds real messages, "
@@ -272,42 +272,42 @@ def render() -> str:
         "Awake is per chat. Each chat has its own state (online, offline or asleep) and its own session: Dom woken in a "
         "group by a mention, by the owner's `/wake <chat>` or by the Wake button is awake in that group and nowhere else, "
         "and an urgent DM at night wakes the DM alone. Only the sleep hours are shared, since they are the same clock for "
-        "every chat. The dashboard's Home page shows Dom across all of his chats; Talk shows the owner's DM alone.",
+        "every chat. The dashboard's Home page shows Dom across all chats; Talk shows the owner's DM alone.",
         table(fields(PresenceConfig, "presence.")),
         "## Speech-to-text",
         table(fields(SttConfig, "stt.")),
         "Editable and testable in **Settings → Providers → Speech-to-text**. The server must be on your own network (a Tailscale address counts).",
         "## Workspace",
         table(fields(WorkspaceConfig, "workspace.")),
-        "See [The shared workspace](desktop.md#the-shared-workspace) for what the folder is and who reaches it.",
+        "See [The shared workspace](../guides/desktop.md#the-shared-workspace) for what the folder is and who reaches it.",
         "## Self-directed work",
         table(fields(SelfWorkConfig, "self_work.")),
-        "See [Self-directed work](desktop.md#self-directed-work) for the network guard it needs and what it may do.",
+        "See [Self-directed work](../guides/desktop.md#self-directed-work) for the network guard it needs and what it may do.",
         "## Web",
         table(fields(WebConfig, "web.")),
         "## Debug tracer",
         table(fields(TracerConfig, "tracer.")),
         "Every turn in every chat is traced in full, secrets redacted, for the dashboard's Trace view. See "
-        "[Privacy](privacy.md#debug-traces).",
+        "[Privacy](../concepts/privacy.md#debug-traces).",
         "## Subscription agents (pilot)",
         "Codex, Claude and Antigravity on your own subscriptions, through the Agent Client Protocol: tables "
         "`[acp.codex]`, `[acp.claude]` and `[acp.antigravity]`, each with the keys below (shown for `acp.<name>`). "
         "Every agent is off until you switch it on, serves only escalation and drafting, and only in your DM. Only "
         "Claude can be switched on in v0.8.6: Codex and Antigravity are refused until Dom can turn their tools off.",
         table(fields(AcpAgent, "acp.<name>.")),
-        "See [Subscription agents](acp-agents.md) for setup, sign-in and the risks.",
+        "See [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot) for setup, sign-in and the risks.",
         "## T3 Code",
         table(fields(T3Config, "t3.")),
-        "See the [T3 Code bridge guide](t3-bridge.md) for service setup and CLI compatibility.",
+        "See the [T3 Code bridge guide](../guides/t3-code.md) for service setup and CLI compatibility.",
         "## Update",
         table(fields(UpdateConfig, "update.")),
         "## Activity sharing",
         "What chats you've turned on may know about what you're doing: one short sentence you approved, never your "
-        "words (see [Activity sharing](activity-sharing.md)). System → Settings → What other chats may know edits these; "
+        "words (see [Activity sharing](../guides/activity-sharing.md)). System → Settings → What other chats may know edits these; "
         "`on` needs the leak guard.",
         table(fields(ActiveContextConfig, "active_context.")),
-        "See [Deploy on a Raspberry Pi](deploy-pi.md) for how `/update` and `dom deploy` switch releases.",
-        "See the [setup guide](setup.md) for examples and [Privacy](privacy.md) for how Dom uses the configured services.",
+        "See [Update and roll back](../guides/update-and-roll-back.md) for how `/update` and `dom deploy` switch releases.",
+        "See the [quick start](../getting-started/quick-start.md) for examples and [Privacy](../concepts/privacy.md) for how Dom uses the configured services.",
     ]
     return "\n\n".join(sections) + "\n"
 
