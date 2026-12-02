@@ -1332,9 +1332,10 @@ test.describe("interactions under the CSP", () => {
     // The preview sent a photo 14 minutes ago, inside the owner DM's 30-minute gap. Every studio switch is off there,
     // so the strip says so instead of when the gap ends.
     await expect(limits.getByRole("region", { name: "Left now in your DM" }).getByRole("listitem").filter({ hasText: "Photos" })).toHaveText(/Photos\s*1 used · \d+ left \(off\)/);
-    // Global limits sit with Your DM: the daily total, what is left of it, and cloud media spend against its limit.
+    // Global limits sit as one control per row: the daily limit, the local-studio switch, and one quiet status line.
     const global = limits.getByRole("group", { name: "Global limits" });
-    await expect(global.getByRole("spinbutton", { name: "All chats" })).toBeVisible();
+    await expect(global.getByRole("spinbutton", { name: "Global limit" })).toBeVisible();
+    await expect(global.getByRole("switch", { name: "Local studio doesn't count toward it" })).not.toBeChecked();
     await expect(global.getByText(/Cloud media this month: \$\d+\.\d\d of \$5\.00/)).toBeVisible();
     await expect(limits.getByText("Media is off in your DM.")).toBeVisible();
     // Special videos are for the owner's DM only.
@@ -1368,6 +1369,25 @@ test.describe("interactions under the CSP", () => {
     await saveMediaLimits();
     await expect(readiness.getByRole("radio", { name: /^Sometimes/ })).toBeChecked();
 
+    // Proactive media (on by default) and Local studio exemption (off by default): dashboard Switches that save at once.
+    const proactiveSwitch = limits.getByRole("switch", { name: "Proactive media" });
+    const localExemptSwitch = global.getByRole("switch", { name: "Local studio doesn't count toward it" });
+    await expect(proactiveSwitch).toBeChecked();
+    await expect(localExemptSwitch).not.toBeChecked();
+    await proactiveSwitch.click();
+    await localExemptSwitch.click();
+    await expect(save).toBeEnabled();
+    await saveMediaLimits();
+    await page.reload();
+    await page.getByRole("tab", { name: "What Dom may do" }).click();
+    await expect(proactiveSwitch).not.toBeChecked();
+    await expect(localExemptSwitch).toBeChecked();
+    await proactiveSwitch.click();
+    await localExemptSwitch.click();
+    await saveMediaLimits();
+    await expect(proactiveSwitch).toBeChecked();
+    await expect(localExemptSwitch).not.toBeChecked();
+
     const gap = limits.getByRole("spinbutton", { name: "Gap" }).first();
     await gap.fill("10081");
     await expect(limits.getByText("The gap is at most 10080 minutes", { exact: false })).toBeVisible();
@@ -1389,7 +1409,7 @@ test.describe("interactions under the CSP", () => {
     showRefreshedTotal = true;
     await groups.click();
     await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: on." })).toBeVisible();
-    await expect(global.getByText("97 left today across all chats.")).toBeVisible();
+    await expect(global.getByText(/97 left today across all chats/)).toBeVisible();
     await expect(gap).toHaveValue("");
     // Back as it was.
     await gap.fill("30");
@@ -1416,7 +1436,7 @@ test.describe("interactions under the CSP", () => {
     await page.goto("/app/system");
     await page.getByRole("tab", { name: "What Dom may do" }).click();
     const limits = page.getByRole("region", { name: "Media limits" });
-    const daily = limits.getByRole("spinbutton", { name: "All chats" });
+    const daily = limits.getByRole("spinbutton", { name: "Global limit" });
     await expect(daily).not.toHaveValue("99");
     await limits.getByRole("radiogroup", { name: "Limits for" }).getByText("Groups").click();
     await expect(limits.locator('[data-row="voice"] td[data-scope="group"]')).toBeVisible();

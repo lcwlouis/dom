@@ -12,8 +12,8 @@ from dom.actions import asks_for_media
 from dom.agent import TurnRepairState, run_turn
 from dom.models import StoredMessage
 from dom.store import Store
-from dom.studio.moments import NUDGE_CHANCE, NUDGE_KEY, NUDGE_SPACING, RELAXED_GAP, NudgeGate, good_moment
-from dom.studio.policy import NUDGE_WITHDRAWN, nudge_line, turn_note
+from dom.studio.moments import NUDGE_KEY, RELAXED_GAP, NudgeGate, good_moment
+from dom.studio.policy import NUDGE_PACE, NUDGE_WITHDRAWN, nudge_line, turn_note
 from dom.tools import core_tools
 from test_agent import Script, call, ctx_for, env, make_client, reply  # noqa: F401  (env is a fixture)
 from test_openers import Draw, always_try
@@ -120,28 +120,44 @@ def test_the_nudge_names_only_the_kinds_on_offer_and_leads_the_note():
     assert turn_note({"photo": 3}, (), spontaneity="often").startswith("Send one when it fits")
 
 
-async def test_the_nudge_is_spaced_per_chat_and_drawn_by_scope(tmp_path):
+def test_nudge_pace_table_scales_monotonically_from_rarely_to_often():
+    rarely, sometimes, often_pace = NUDGE_PACE["rarely"], NUDGE_PACE["sometimes"], NUDGE_PACE["often"]
+    assert (often_pace.dm_chance, often_pace.group_chance, often_pace.spacing) == (0.50, 0.25, timedelta(hours=3))
+    assert (sometimes.dm_chance, sometimes.group_chance, sometimes.spacing) == (0.35, 0.15, timedelta(hours=4))
+    assert (rarely.dm_chance, rarely.group_chance, rarely.spacing) == (0.20, 0.10, timedelta(hours=6))
+    assert rarely.dm_chance < sometimes.dm_chance < often_pace.dm_chance
+    assert rarely.group_chance < sometimes.group_chance < often_pace.group_chance
+    assert rarely.spacing > sometimes.spacing > often_pace.spacing
+    for pace in NUDGE_PACE.values():
+        assert pace.chance("group") < pace.chance("friend_dm") == pace.chance("owner_dm")
+
+
+@pytest.mark.parametrize("level", ["rarely", "sometimes", "often"])
+async def test_the_nudge_is_spaced_per_chat_and_drawn_by_scope_and_pace(tmp_path, level):
+    pace = NUDGE_PACE[level]
     store = Store(tmp_path, owner_id=OWNER)
     try:
-        gate = NudgeGate(store, Draw(0.3))
-        assert await gate.claim(5, "friend_dm", NOW)
+        gate = NudgeGate(store, Draw(pace.dm_chance - 0.01))
+        assert await gate.claim(5, "friend_dm", NOW, level)
         assert await store.kv_get(f"{NUDGE_KEY}5") == NOW.isoformat()  # the claim itself starts the spacing
-        assert not await gate.claim(-5, "group", NOW)  # 0.3 misses a group's lower chance
+        assert not await gate.claim(-5, "group", NOW, level)  # misses a group's lower chance
         assert await store.kv_get(f"{NUDGE_KEY}-5") is None  # and a missed draw claims nothing
-        assert NUDGE_CHANCE["group"] < NUDGE_CHANCE["friend_dm"]
-        assert not await gate.claim(5, "friend_dm", NOW + NUDGE_SPACING - timedelta(minutes=1))
-        assert await gate.claim(6, "friend_dm", NOW)  # another chat is spaced on its own
-        assert await gate.claim(5, "friend_dm", NOW + NUDGE_SPACING)
-        gate.rng = Draw(0.99)
-        assert not await gate.claim(7, "owner_dm", NOW)  # a good moment still has to pass the draw
+        gate.rng = Draw(pace.group_chance - 0.01)
+        assert await gate.claim(-5, "group", NOW, level)  # passes the group's draw
+        gate.rng = Draw(pace.dm_chance - 0.01)
+        assert not await gate.claim(5, "friend_dm", NOW + pace.spacing - timedelta(minutes=1), level)
+        assert await gate.claim(6, "friend_dm", NOW, level)  # another chat is spaced on its own
+        assert await gate.claim(5, "friend_dm", NOW + pace.spacing, level)
+        gate.rng = Draw(pace.dm_chance)
+        assert not await gate.claim(7, "owner_dm", NOW, level)  # draw >= chance misses
         await store.kv_set(f"{NUDGE_KEY}8", "garbage")
         gate.rng = Draw(0.0)
-        assert await gate.claim(8, "owner_dm", NOW)  # an unreadable stamp never blocks nudges for good
+        assert await gate.claim(8, "owner_dm", NOW, level)  # an unreadable stamp never blocks nudges for good
     finally:
         store.close()
 
 
-@pytest.mark.parametrize("stamp", [None, (NOW - NUDGE_SPACING).isoformat()])
+@pytest.mark.parametrize("stamp", [None, (NOW - NUDGE_PACE["often"].spacing).isoformat()])
 async def test_two_turns_at_once_never_both_claim_the_nudge(tmp_path, stamp):
     """An opener and a reply (or a reply composed again after it was superseded) racing for the same window."""
     store = Store(tmp_path, owner_id=OWNER)
@@ -149,7 +165,7 @@ async def test_two_turns_at_once_never_both_claim_the_nudge(tmp_path, stamp):
         if stamp is not None:
             await store.kv_set(f"{NUDGE_KEY}5", stamp)
         gate = NudgeGate(store, Draw(0.0))
-        claims = await asyncio.gather(*(gate.claim(5, "owner_dm", NOW) for _ in range(4)))
+        claims = await asyncio.gather(*(gate.claim(5, "owner_dm", NOW, "often") for _ in range(4)))
         assert sorted(claims) == [False, False, False, True]
     finally:
         store.close()
@@ -211,9 +227,11 @@ async def test_a_long_voice_note_is_not_a_long_text_reply(env):  # noqa: F811
 
 # --- the dispatch: replies --------------------------------------------------------------------------------------
 
-def often(app, level="often"):
-    app.config = app.config.model_copy(update={"studio": app.config.studio.model_copy(update={"spontaneity": level})})
-    app.dispatch.media_nudges.rng = Draw(0.0)
+def often(app, level="often", *, proactive=True, draw=0.0):
+    app.config = app.config.model_copy(update={
+        "studio": app.config.studio.model_copy(update={"spontaneity": level, "proactive": proactive}),
+    })
+    app.dispatch.media_nudges.rng = Draw(draw)
 
 
 def studio_note(app, n=0):
@@ -264,11 +282,13 @@ async def test_only_requested_studio_media_reaches_delivery_after_search(make_ap
         assert app.bot.of("send", OWNER)[-1][2] == "found it."
 
 
-@pytest.mark.parametrize(("level", "calls_name_tool"), [("often", True), ("often", False), ("sometimes", True)])
-async def test_the_name_tool_gets_the_only_put_back(make_app, studio_server, level, calls_name_tool):
+@pytest.mark.parametrize(("level", "calls_name_tool", "proactive"), [
+    ("often", True, True), ("often", False, True), ("sometimes", True, True), ("often", True, False),
+])
+async def test_the_name_tool_gets_the_only_put_back(make_app, studio_server, level, calls_name_tool, proactive):
     app = make_app()
     await connect(app, studio_server)
-    often(app, level)
+    often(app, level, proactive=proactive)
     draft = reply(json.dumps({"bubbles": ["okay. i'll send you a voice note"]}))
     tool_round = [reply(tool_calls=[call("set_preferred_name", {"name": "Lou"})])] if calls_name_tool else []
     script = app.script = Script(draft, *tool_round, draft, reply('{"bubbles":["extra repair"]}'))
@@ -276,7 +296,7 @@ async def test_the_name_tool_gets_the_only_put_back(make_app, studio_server, lev
     await online(app, OWNER)
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey, call me Lou"))
 
-    assert ("This is a good moment" in studio_note(app)) is (level == "often")
+    assert ("This is a good moment" in studio_note(app)) is proactive
     assert script.requests[1]["messages"][-1]["content"] == preferred_name.NAME_REQUEST
     assert len(script.requests) == 2 + len(tool_round)
     assert app.bot.of("send", OWNER)[-1][2] == "okay."
@@ -302,14 +322,61 @@ async def test_the_nudge_is_claimed_before_the_model_hears_it(make_app, studio_s
     assert seen and seen[0] is not None  # already claimed while the nudged turn was being composed
 
 
-@pytest.mark.parametrize("level", ["rarely", "sometimes"])
-async def test_other_levels_never_nudge(make_app, studio_server, level):  # noqa: F811
-    app = make_app(contents=('{"bubbles":["hey"]}',))
+@pytest.mark.parametrize("level", ["rarely", "sometimes", "often"])
+async def test_all_three_paces_nudge_when_proactive_is_on(make_app, studio_server, level):  # noqa: F811
+    app = make_app(contents=('{"bubbles":["hey"]}', '{"bubbles":["hey"],"voice":"hey you"}', '{"bubbles":["haha"]}'))
     await connect(app, studio_server)
-    often(app, level)
+    often(app, level, proactive=True, draw=NUDGE_PACE[level].dm_chance - 0.01)
     await online(app, OWNER)
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey"))
-    assert "This is a good moment" not in studio_note(app)
+    assert "This is a good moment for a voice note, a photo or a round video note: it's a hello" in studio_note(app)
+    assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is not None
+    assert "a sticker is not one" in app.script.requests[1]["messages"][-1]["content"]
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey again", msg_id=2))
+    assert "This is a good moment" not in studio_note(app, 2)  # within this pace's spacing
+
+
+@pytest.mark.parametrize(("level", "draw", "expected"), [
+    ("rarely", 0.25, False), ("sometimes", 0.25, True), ("often", 0.25, True),
+    ("rarely", 0.40, False), ("sometimes", 0.40, False), ("often", 0.40, True),
+])
+async def test_pace_controls_the_nudge_draw_threshold(make_app, studio_server, level, draw, expected):  # noqa: F811
+    app = make_app(contents=('{"bubbles":["hey"],"voice":"hi"}',))
+    await connect(app, studio_server)
+    often(app, level, proactive=True, draw=draw)
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey"))
+    assert ("This is a good moment" in studio_note(app)) is expected
+
+
+@pytest.mark.parametrize("level", ["rarely", "sometimes", "often"])
+async def test_proactive_off_stops_nudges_at_every_pace_but_keeps_requested_and_own_media(
+    make_app, studio_server, level,
+):  # noqa: F811
+    app = make_app(contents=(
+        '{"bubbles":["hey"]}',
+        '{"bubbles":["here you go"],"voice":"hey from me"}',
+        '{"bubbles":["oh nice"],"image":"sunny park"}',
+    ))
+    await connect(app, studio_server)
+    often(app, level, proactive=False, draw=0.0)
+    await online(app, OWNER)
+    # 1. A hello gets no nudge, no store claim, and no untaken-nudge put-back.
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey", msg_id=1))
+    assert "This is a good moment" not in studio_note(app, 0)
+    assert "can send:" in studio_note(app, 0)
+    assert len(app.script.requests) == 1
+    assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is None
+    # 2. Explicit media request still works under normal limits.
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="send me a voice note", msg_id=2))
+    assert "This is a good moment" not in studio_note(app, 1)
+    assert [c[0] for c in app.bot.calls if c[0] != "action"][-2:] == ["send", "voice"]
+    # 3. Media the model adds on its own in a reply still works once the gap clears.
+    app.dispatch.now.advance(hours=3)
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="nice weather today", msg_id=3))
+    assert "This is a good moment" not in studio_note(app, 2)
+    assert [c[0] for c in app.bot.calls if c[0] != "action"][-2:] == ["send", "photo"]
 
 
 async def test_no_nudge_when_no_kind_is_on_offer(make_app, studio_server):  # noqa: F811
@@ -333,14 +400,56 @@ async def _open(app):
     await drain_dispatch(app.dispatch)
 
 
-async def test_an_opener_at_often_is_nudged_to_open_with_media(make_app, studio_server):  # noqa: F811
+@pytest.mark.parametrize("level", ["rarely", "sometimes", "often"])
+async def test_an_opener_nudges_and_sends_media_at_every_pace_when_proactive_is_on(
+    make_app, studio_server, level,
+):  # noqa: F811
     app = make_app(contents=('{"bubbles":["morning"],"voice":"Morning, just got coffee"}',))
     await connect(app, studio_server)
-    often(app)
+    often(app, level, proactive=True)
     await _open(app)
     assert "you're texting first, so you can open with one of what you're up to" in studio_note(app)
     assert [c[0] for c in app.bot.calls if c[0] != "action"] == ["send", "voice"]
     assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is not None
+
+
+@pytest.mark.parametrize("level", ["rarely", "sometimes", "often"])
+async def test_an_opener_sends_no_media_or_nudge_when_proactive_is_off(
+    make_app, studio_server, level,
+):  # noqa: F811
+    # Even if the model ignores the note and sets a studio field, no media is offered or delivered.
+    app = make_app(contents=('{"bubbles":["morning"],"voice":"Morning, just got coffee"}',))
+    await connect(app, studio_server)
+    often(app, level, proactive=False)
+    await _open(app)
+    note = studio_note(app)
+    assert "can send:" not in note and "This is a good moment" not in note
+    assert "You can't send voice notes" in note
+    assert [c[0] for c in app.bot.calls if c[0] != "action"] == ["send"]
+    assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is None
+
+
+async def test_a_media_only_opener_sends_nothing_when_proactive_is_off(make_app, studio_server):  # noqa: F811
+    app = make_app(contents=('{"voice":"Morning, just got coffee"}',))
+    await connect(app, studio_server)
+    often(app, "often", proactive=False)
+    await _open(app)
+    assert [c[0] for c in app.bot.calls if c[0] != "action"] == []
+
+
+async def test_a_goal_check_in_opener_sends_no_media_when_proactive_is_off(make_app, studio_server):  # noqa: F811
+    app = make_app(contents=('{"bubbles":["how is the run going?"],"voice":"Checking in"}',))
+    await connect(app, studio_server)
+    often(app, "often", proactive=False)
+    await app.goals.create("Run 5k", category="health", check_in_rhythm="daily")
+    openers, now = always_try(app)
+    now.advance(days=1)
+    assert await app.goals.due_checkin(now()) is not None
+    await openers.maybe(now())
+    await drain_dispatch(app.dispatch)
+    note = studio_note(app)
+    assert "<goal_checkin>" in note and "can send:" not in note and "This is a good moment" not in note
+    assert [c[0] for c in app.bot.calls if c[0] != "action"] == ["send"]
 
 
 async def test_an_opener_offers_media_only_when_the_studio_can_serve_it(make_app, studio_server):  # noqa: F811

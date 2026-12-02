@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Proactive media at every pace, and a tidier Media limits card.** Settings → What Dom may do → Media limits now has a **Proactive media** switch (`[studio] proactive`, on by default). When it's on, good-moment nudges and media in Dom's own openers work at Rarely, Sometimes and Often, scaled by the pace you pick (Rarely: 20% in a DM / 10% in a group, at most once every 6 hours; Sometimes: 35% / 15%, every 4 hours; Often: 50% / 25%, every 3 hours). Turn it off for no nudges and text-only openers at any pace while media you ask for and media Dom adds on his own in replies still follow your limits. The card's global limits section now uses the dashboard's own switches with one control per row, info tooltips instead of always-on text, and one quiet status line.
+
 - **Home brings timely updates into Presence.** Glyph tabs show what Dom is doing, what’s coming up, today’s activity, memory health, sent media and spend as those items become relevant. Home and its calendar API require same-origin browser reads in addition to owner authentication.
 
 ## [0.9.8] - 2026-12-02

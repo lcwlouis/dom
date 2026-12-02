@@ -310,6 +310,7 @@ export type StudioLimitsView = {
   revision: string;
   limits: StudioLimits;
   spontaneity: Spontaneity;
+  proactive?: boolean;
   local_exempt_from_budget?: boolean;
   owner: MediaStanding;
 };
