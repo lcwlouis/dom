@@ -54,7 +54,7 @@ KINDS = {
     "search": "Web search", "reflection": "Reflection", "guard": "Leak check", "desktop": "Desktop",
     "escalation": "Escalation", "studio_image": "Studio photos", "studio_voice": "Studio voice notes",
     "studio_video": "Studio video notes", "embedding": "Meaning index", "assistant": "Assistant", "news": "Overnight news",
-    "subscription": "Subscription agents",
+    "subscription": "Subscription agents", "job": "Scheduled jobs",
 }
 IMPORT_SERVICES = {"chatgpt": "ChatGPT", "claude": "Claude", "muse": "Muse", "other": "Other assistant"}
 SOUL_INSTRUCTIONS = (

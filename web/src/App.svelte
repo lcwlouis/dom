@@ -22,6 +22,7 @@
   import World from "./routes/World.svelte";
   import OwnWork from "./routes/OwnWork.svelte";
   import Reminders from "./routes/Reminders.svelte";
+  import Jobs from "./routes/Jobs.svelte";
   import Plugins from "./routes/Plugins.svelte";
   import PluginReview from "./routes/PluginReview.svelte";
   import Talk from "./routes/Talk.svelte";
@@ -137,6 +138,8 @@
           <OwnWork destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "reminders"}
           <Reminders destination={where.destination} tab={where.tab} />
+        {:else if where.tab?.id === "jobs"}
+          <Jobs destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "files"}
           <Files destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "briefs"}

@@ -6,6 +6,7 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Scheduled jobs get a Work → Jobs tab and Settings controls.** Create, edit, pause, resume, preview and delete scheduled jobs from Work → Jobs, read held messages behind a reveal, and see when a job moved to a later time today waits for the next scheduled day. Turn scheduled jobs on (off by default) and set daily, per-run and active-job limits — each with a No limit option while Dom's overall spend cap still applies — under Settings → What Dom may do. Usage and Spend now surface `job` calls as Scheduled jobs.
 - **Scheduled jobs gain a background runner.** Owner-approved jobs can search fixed queries and send a screened text to the owner's DM. Jobs default to off and have daily, per-run and active-job limits. Approval cards and settings controls follow in separate changes.
 
 - **A reminder request gets a scheduling check.** A task or timing cue in your latest DM gives Dom one more chance to schedule the reminder or ask for details if the tool hasn't succeeded. If scheduling still hasn't happened, Dom records “Reminder not set” in the turn log and keeps his wording about the reminder. Confirmations for other actions still go through the completion check, as do reminder confirmations from earlier requests in the same message batch. A model retry remembers a successful call.

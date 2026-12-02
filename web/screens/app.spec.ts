@@ -35,6 +35,8 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "settings-media-limits", path: "/app/system", heading: "Settings", tab: "What Dom may do", region: "Media limits" },
   // Assistant mode's schedule: both times, and what became of each message's last day.
   { name: "settings-assistant", path: "/app/system", heading: "Settings", tab: "What Dom may do", region: "Assistant schedule" },
+  // Scheduled jobs limits: daily budget, per-run budget and active job cap, each with No limit.
+  { name: "settings-jobs", path: "/app/system", heading: "Settings", tab: "What Dom may do", region: "Job limits" },
   // "What other chats may know": the mode, covers, the hold, the note's sound and the pinned checks model.
   { name: "settings-activity-sharing", path: "/app/system", heading: "Settings", tab: "What Dom may do", region: "Activity sharing" },
   // Services (E81): each with its state, detail, fields (secrets only as set or not set) and Test.
@@ -73,6 +75,7 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "work-task", path: "/app/work?task=2", heading: "Tasks" },
   { name: "work-own", path: "/app/work/own-work", heading: "Own work" },
   { name: "work-reminders", path: "/app/work/reminders", heading: "Reminders" },
+  { name: "work-jobs", path: "/app/work/jobs", heading: "Jobs" },
   { name: "work-briefs", path: "/app/work/briefs", heading: "Briefs" },
   // The shared workspace (W3): the folder Dom and his desktop share, browsed and previewed.
   { name: "work-files", path: "/app/work/files", heading: "Files" },
@@ -4058,6 +4061,108 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(page.getByText("Dom will add it at his next downtime.")).toBeVisible();
         await expect(page.getByText("Dom thinks 2 are already in your notes.")).toBeVisible();
         expect(asked).toEqual([{ id: "a1", decision: "there" }, { id: "c3", decision: "add" }]);
+        expect(problems).toEqual([]);
+      });
+
+      test(`work-jobs: read held message, edit waits-for-tomorrow rule, pause, preview, delete confirm and gone deep link (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        const base = await (await page.request.get("/api/work/jobs", { headers: { "Sec-Fetch-Site": "same-origin" } })).json();
+        const enabledData = { ...base, enabled: true, setup: { jev: true, search: true } };
+        const posted: { path: string; body: unknown }[] = [];
+
+        await page.route("**/api/work/jobs", async (route) => {
+          if (route.request().method() === "GET") await route.fulfill({ json: enabledData });
+          else await route.fallback();
+        });
+        await page.route("**/api/work/jobs/pause", async (route) => {
+          const body = route.request().postDataJSON();
+          posted.push({ path: "pause", body });
+          const next = {
+            ...enabledData,
+            jobs: enabledData.jobs.map((j: { id: string }) => (j.id === body.id ? { ...j, status: "paused", paused_reason: "owner", next_run: null } : j)),
+          };
+          await route.fulfill({ json: { ok: true, message: "Paused “Morning tech brief”.", ...next } });
+        });
+        await page.route("**/api/work/jobs/preview", async (route) => {
+          const body = route.request().postDataJSON();
+          posted.push({ path: "preview", body });
+          await route.fulfill({
+            json: { ok: true, state: "preview", text: "Preview brief: three headlines.", cost: 0.02, detail: "", ...enabledData },
+          });
+        });
+        await page.route("**/api/work/jobs/delete", async (route) => {
+          const body = route.request().postDataJSON();
+          posted.push({ path: "delete", body });
+          const next = { ...enabledData, jobs: enabledData.jobs.filter((j: { id: string }) => j.id !== body.id) };
+          await route.fulfill({ json: { ok: true, message: "Deleted job “Morning tech brief”.", ...next } });
+        });
+
+        await page.goto("/app/work/jobs");
+        await expect(page.getByText("Morning tech brief")).toBeVisible();
+        await expect(page.getByText("Today's slot already ran — moved time starts Tomorrow 22:00.")).toBeVisible();
+
+        // Reading the held message expands the paused job and reveals the held text.
+        await page.getByRole("button", { name: "Read held message" }).click();
+        await expect(page.getByText("Tap the voucher link to claim a free ebook before tonight.")).toBeVisible();
+
+        // Edit on the already-run job shows the waits-for-tomorrow rule live when time is later today.
+        await page.getByRole("button", { name: "Edit SGD/USD check" }).click();
+        await expect(page.getByText("Today's slot already ran, so moving this to a later time today takes effect on the next scheduled day.")).toBeVisible();
+        await page.getByRole("button", { name: "Cancel" }).click();
+
+        // Preview shows output inline without delivering.
+        await page.getByRole("button", { name: "Preview Morning tech brief" }).click();
+        await expect(page.getByText("Preview brief: three headlines.")).toBeVisible();
+
+        // Pause updates row status.
+        await page.getByRole("button", { name: "Pause Morning tech brief" }).click();
+        await expect(page.getByText("Paused “Morning tech brief”.")).toBeVisible();
+
+        // Delete confirms first, then removes.
+        await page.getByRole("button", { name: "Delete Morning tech brief" }).click();
+        const dialog = page.getByRole("alertdialog");
+        await expect(dialog).toContainText("A copy is saved to the deletion archive.");
+        await dialog.getByRole("button", { name: "Delete job" }).click();
+        await expect(page.getByText("Deleted job “Morning tech brief”.")).toBeVisible();
+
+        expect(posted.map((item) => item.path)).toEqual(["preview", "pause", "delete"]);
+
+        // Deep link to a missing job shows GoneNote.
+        await page.route("**/api/work/jobs?id=*", async (route) => {
+          await route.fulfill({ json: { ...enabledData, linked: null } });
+        });
+        await page.goto("/app/work/jobs?id=j0000000000000ff");
+        await expect(page.getByText("That scheduled job is gone. It may have been deleted.")).toBeVisible();
+        expect(problems).toEqual([]);
+      });
+
+      test(`settings: scheduled jobs switch and No limit options save (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        const perms = await (await page.request.get("/api/permissions")).json();
+        let savedPayload: unknown = null;
+        await page.route("**/api/permissions/jobs", async (route) => {
+          savedPayload = route.request().postDataJSON();
+          await route.fulfill({
+            json: {
+              ...perms,
+              jobs_limits: { ...perms.jobs_limits, day_usd: "unlimited", run_usd: 0.1, active_limit: 10 },
+            },
+          });
+        });
+
+        await page.goto("/app/system?section=permissions");
+        const region = page.getByRole("region", { name: "Job limits" });
+        await expect(region).toContainText("No limit removes only the job limit; Dom's overall spend cap still applies.");
+        await expect(page.getByRole("switch", { name: "Scheduled jobs" })).toHaveAttribute("aria-checked", "false");
+        await expect(region.getByRole("textbox", { name: "Daily budget" })).toHaveValue("0.30");
+        await expect(region.getByRole("textbox", { name: "Per-run budget" })).toHaveValue("0.10");
+        await expect(region.getByRole("textbox", { name: "Active jobs" })).toHaveValue("10");
+
+        await region.getByRole("switch", { name: "No limit for daily job budget" }).click();
+        await expect(region.getByRole("textbox", { name: "Daily budget" })).toBeDisabled();
+        await region.getByRole("button", { name: "Save limits" }).click();
+        await expect(page.getByText("Scheduled job limits saved.")).toBeVisible();
+        expect(savedPayload).toMatchObject({ day_usd: "unlimited", run_usd: 0.1, active_limit: 10 });
         expect(problems).toEqual([]);
       });
     });

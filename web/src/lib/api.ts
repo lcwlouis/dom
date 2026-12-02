@@ -238,12 +238,21 @@ export type ReplyControls = {
   bot_depth_limit: BoundedNumber;
   bot_reply_interval_seconds: BoundedNumber;
 };
+export type JobSpendLimit = number | "unlimited";
+export type JobsLimits = {
+  day_usd: JobSpendLimit;
+  run_usd: JobSpendLimit;
+  active_limit: JobSpendLimit;
+  max_usd: number;
+  max_active: number;
+};
 export type Permissions = {
   revision: string;
   items: Permission[];
   desktop_steps: BoundedNumber;
   profile_photo_every_days: ProfileInterval;
   reply_controls: ReplyControls;
+  jobs_limits: JobsLimits;
 };
 
 /** GET/POST /api/studio/limits (dom/web/studio_settings.py): `[studio.limits]` and what is left in the owner's DM. */
@@ -559,6 +568,79 @@ export type Reminder = {
 };
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
 export type RemindersData = { linked?: string | null; reminders: Reminder[] };
+export type JobRunState =
+  | "generating"
+  | "deferred"
+  | "delivering"
+  | "sent"
+  | "nothing"
+  | "held"
+  | "failed"
+  | "blocked"
+  | "missed"
+  | "off"
+  | "preview";
+export type JobRun = {
+  id: number;
+  slot: string;
+  is_preview: boolean;
+  state: JobRunState;
+  detail: string;
+  output: string | null;
+  turn_id: number | null;
+  cost_usd: number;
+  started_at: string;
+  finished_at: string | null;
+  time: string;
+  retry_at: string | null;
+};
+export type ScheduledJob = {
+  id: string;
+  title: string;
+  instruction: string;
+  queries: string[];
+  days: number;
+  at: string;
+  status: "active" | "paused";
+  paused_reason: "" | "owner" | "failures" | "setup";
+  failures: number;
+  source: string;
+  created_at: string;
+  updated_at: string;
+  in_sleep: boolean;
+  next_run: string | null;
+  next_run_iso: string | null;
+  waits_for_tomorrow: boolean;
+  today_slot_done: boolean;
+  today_slot_state: string | null;
+  avg_cost: number | null;
+  last_run: JobRun | null;
+};
+export type JobsData = {
+  enabled: boolean;
+  timezone: string;
+  now_local_time: string;
+  now_weekday: number;
+  setup: { jev: boolean; search: boolean };
+  sleep: { start: string; end: string };
+  budget: {
+    day_usd: JobSpendLimit;
+    run_usd: JobSpendLimit;
+    active_limit: JobSpendLimit;
+    active_count: number;
+    spent_today: number;
+  };
+  jobs: ScheduledJob[];
+  linked?: string | null;
+};
+export type JobRunsData = { job_id: string; runs: JobRun[] };
+export type JobPreviewAnswer = JobsData & {
+  ok: boolean;
+  state: JobRunState | "busy";
+  text: string | null;
+  cost: number;
+  detail: string;
+};
 export type Brief = { filename: string; title: string; markdown: string; blocks: { kind: "heading" | "code" | "ul" | "ol" | "p"; lines: string[]; language: string }[] };
 export type BriefsData = { briefs: Brief[] };
 
