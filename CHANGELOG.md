@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Cross-clause role and value swaps go to Jev.** When a note line breaks up a clause or comma unit and pairs part of it with a value from another unit or an extra date, time or number (such as "Lives in Munich and works in Berlin" for "Lives in Berlin and works in Munich", or "Kids: Mia 4, Leo 7" for "Kids: Mia 7, Leo 4"), the word check sends it to Jev instead of clearing the fact, while clause reorders and added notes stay carried.
+
 ## [0.9.9] - 2026-12-02
 
 - **See your sticker sets in Chats.** Each set shows a small Telegram preview when available and has its own remove button with a named confirmation. Today's vibe keeps the Classic moods hint behind an info icon beside Add the moods.

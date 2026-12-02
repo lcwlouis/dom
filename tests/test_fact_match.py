@@ -335,3 +335,99 @@ def test_fronted_topics_keep_the_fact_only_with_a_cue_to_their_role(fact, line, 
     from dom.fact_judge import first_pass
 
     assert first_pass(tokens(fact), tokens("- " + line)) is expected
+
+
+@pytest.mark.parametrize(("fact", "line", "expected"), [
+    # 1-21: role or value swaps across clauses or comma units must go to Jev (None), never carry.
+    ("Lives in Berlin and works in Munich", "Lives in Munich and works in Berlin", None),
+    ("Lives in Berlin and works in Munich", "Works in Berlin and lives in Munich", None),
+    ("Born in Lisbon, lives in Porto", "Born in Porto, lives in Lisbon", None),
+    ("Flew to Lisbon. Drove to Porto", "Flew to Porto. Drove to Lisbon", None),
+    ("Flew to Lisbon; drove on to Porto", "Drove to Lisbon; flew on to Porto", None),
+    ("Sister Mia lives in Paris; brother Leo lives in Rome", "Sister Mia lives in Rome; brother Leo lives in Paris", None),
+    ("Sister is Mia; brother is Leo", "Sister is Leo; brother is Mia", None),
+    ("Mom called Dad; Dad cried", "Dad called Mom; Mom cried", None),
+    ("Works on Dom, a Telegram bot; side project is Kite", "Works on Kite, a Telegram bot; side project is Dom", None),
+    ("Main project: Kite. Side project: Dom", "Main project: Dom. Side project: Kite", None),
+    ("Main project: Kite. Side project: Dom", "Projects: Dom (main), Kite (side)", None),
+    ("Main project: Kite. Side project: Dom", "Projects: Dom main, Kite side", None),
+    ("Kids: Mia 7, Leo 4", "Kids: Mia 4, Leo 7", None),
+    ("Moved to Paris in 2019; moved to London in 2021", "Moved to Paris in 2021; moved to London in 2019", None),
+    ("Moved to Paris in 2019, London in 2021", "Moved to Paris in 2021, London in 2019", None),
+    ("Dentist on 5 May; vet on 12 May", "Dentist on 12 May; vet on 5 May", None),
+    ("Gym at 7am; work at 9am", "Gym at 9am; work at 7am", None),
+    ("Plays tennis on Mondays; chess on Fridays", "Plays tennis on Fridays; chess on Mondays", None),
+    ("Likes tea but hates coffee", "Likes coffee but hates tea", None),
+    ("Prefers mornings, hates late nights", "Prefers late nights, hates mornings", None),
+    ("Exams March to May 2027", "Exams March 2027, May 2026", None),
+    # 22-25: already caught within one clause by _reordered (regression rows).
+    ("Alex lent Sam the car; Sam returned it", "Sam lent Alex the car; Alex returned it", None),
+    ("Lent Sam the car; Sam returned it", "Sam lent me the car; I returned it", None),
+    ("Flew to Lisbon, then drove to Porto", "Flew to Porto, then drove to Lisbon", None),
+    ("Owes Sam $50; Alex owes him $20", "Owes Alex $50; Sam owes him $20", None),
+    # 26-41: benign rewordings, clause reorders, merges, parentheticals and extra dated clauses stay carried.
+    ("Lives in Berlin and works in Munich", "Works in Munich and lives in Berlin", True),
+    ("Lives in Berlin and works in Munich", "Lives in Berlin; commutes to Munich for work", True),
+    ("Born in Lisbon, lives in Porto", "Lisbon-born, now lives in Porto", True),
+    ("Born in Lisbon, lives in Porto", "Lives in Porto. Born in Lisbon", True),
+    ("Sister Mia lives in Paris; brother Leo lives in Rome", "Brother Leo lives in Rome; sister Mia lives in Paris", True),
+    ("Main project: Kite. Side project: Dom", "Projects: Kite (main), Dom (side)", True),
+    ("Moved to Paris in 2019; moved to London in 2021", "2019: moved to Paris. 2021: moved to London", True),
+    ("Dentist on 5 May; vet on 12 May", "Vet on 12 May; dentist on 5 May", True),
+    ("Dentist on 5 May", "Dentist on 5 May, vet on 12 May", True),
+    ("Flight on 3 January 2027", "Flight 3 Jan 2027, return 10 Jan 2027", True),
+    ("Dentist appointment on 2026-12-05 at 10:00", "Dentist: 5 Dec 2026, 10:00", True),
+    ("Exams March to May 2027", "Exams March to May 2027, finals in June", True),
+    ("Has two kids and lives in Penang", "Penang, two kids", True),
+    ("Likes tea but hates coffee", "Tea yes, coffee no; likes tea, hates coffee", True),
+    ("Prefers black coffee, brewed strong, every morning, no sugar", "Black coffee every morning, strong, no sugar", True),
+    ("Dentist on 2026-12-05 at 10:00, Dr Tan; bring the x-rays", "Dentist 2026-12-05T10:00 with Dr Tan; bring x-rays", True),
+    # Review fixes (S1 & S3): sentence-ending "." after date/time and clause-like parentheticals.
+    ("Dentist on 5 May. Vet on 12 May", "Dentist on 12 May. Vet on 5 May", None),
+    ("Gym at 7am. Work at 9am", "Gym at 9am. Work at 7am", None),
+    ("Mia's birthday is 5 May. Leo's birthday is 12 June", "Mia's birthday is 12 June. Leo's birthday is 5 May", None),
+    ("Dentist on 5 May; vet on 12 May", "Dentist on 12 May. Vet on 5 May", None),
+    ("Dentist on 5 May; vet on 12 May", "Dentist, 5 May. Vet, 12 May", True),
+    ("Gym at 7am; work at 9am", "Mornings: gym, 7am. Work, 9am", True),
+    ("Gym at 7 a.m. Work at 9 a.m.", "Gym at 9 a.m. Work at 7 a.m.", None),
+    ("Gym at 7 a.m. on Monday; work at 9 a.m. on Tuesday", "Gym at 9 a.m. on Monday; work at 7 a.m. on Tuesday", None),
+    ("Lives in Berlin (works in Munich)", "Lives in Munich (works in Berlin)", None),
+    ("Lives in Berlin. (Works in Munich)", "Lives in Munich. (Works in Berlin)", None),
+    ("Kids: Mia (7), Leo (4)", "Kids: Mia (4), Leo (7)", None),
+    ("Kids: Mia 7, Leo 4", "Kids: Mia (7), Leo (4)", True),
+])
+def test_cross_clause_binding_sends_swaps_to_jev_and_keeps_rewordings_carried(fact, line, expected):
+    from dom.fact_judge import first_pass
+
+    assert first_pass(tokens(fact), tokens("- " + line)) is expected
+    if expected is None:
+        assert not carries(fact, "- " + line)
+
+
+def test_sentence_ending_period_after_date_or_time_splits_units_only():
+    t = tokens("Dentist on 5 May. Vet on 12 May")
+    assert t.units == (
+        frozenset({"dentist", "@m5", "@d05-05"}),
+        frozenset({"vet", "@m5", "@d05-12"}),
+    )
+    assert t.names == frozenset({"vet"})  # non-unit Tokens fields stay identical to main
+    assert tokens("Dentist on 5 Dec. 2026 at 10am").units == tokens("Dentist on 5 Dec 2026 at 10am").units
+    assert len(tokens("Dentist on 5 Dec. 2026 at 10am").units) == 1
+    assert tokens("Gym at 7 a.m. on Monday").units == (
+        frozenset({"gym", "@t07:00", "monday"}),
+    )
+
+
+@pytest.mark.parametrize(("fact", "line"), [
+    ("Dentist on 5 May at 10am", "Dentist 5 May, 10am. Vet 12 May, 3pm"),
+    ("Dentist on 5 May at 10am", "Dentist, 5 May, 10am. Vet, 12 May, 3pm"),
+    ("Flight on 3 Jan 2027 at 8am", "Flight 3 Jan 2027, 8am; return 10 Jan 2027, 6pm"),
+    ("Gym on 5 May at 7am", "Gym 5 May, 7am; swim 12 May, 6pm"),
+    ("Meeting on 2026-12-05 at 10:00", "Meeting 5 Dec 2026, 10:00; review 12 Dec 2026, 14:00"),
+    ("Dinner on 5 May at 7pm", "Dinner 5 May, 7pm; brunch 19 May, 11am"),
+])
+def test_calendar_style_comma_split_with_another_date_goes_to_jev_safely(fact, line):
+    from dom.fact_judge import first_pass
+
+    assert first_pass(tokens(fact), tokens("- " + line)) is None
+    assert not carries(fact, "- " + line)
