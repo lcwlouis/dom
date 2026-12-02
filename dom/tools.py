@@ -180,6 +180,7 @@ REMIND_REQUEST = (
     "If a detail is missing, ask the owner for it plainly. Say the reminder is set only after remind succeeds, "
     "using its returned date, time and text. Answer with ONLY the required JSON."
 )
+REMIND_SEVERAL = "He asked for more than one reminder: set each one."
 
 
 async def _remind(args: dict, ctx: TurnCtx) -> str:

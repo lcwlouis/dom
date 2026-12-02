@@ -19,11 +19,12 @@ from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import style as tone
-from dom.tools import Tool, TurnCtx
+from dom.tools import REMIND_REQUEST, REMIND_SEVERAL, Tool, TurnCtx
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
     from dom.escalation import EscalationTurn
+    from dom.intent import PendingIntent, TurnIntent
 
 CORRECTION = (
     "Your last reply was not the required JSON object. Do not call tools. Answer again with ONLY the "
@@ -71,6 +72,8 @@ class TurnRepairState:
     put_back_used: bool = False
     media_nudge_withdrawn: bool = False
     tools_succeeded: set[str] = field(default_factory=set)  # offered tools that returned a result, not an error
+    intent: PendingIntent | None = None
+    intent_for: int | None = None
 
 
 def unfence(text: str | None) -> str:
@@ -281,6 +284,7 @@ async def run_turn(
     media_requested: bool = False,
     repair_state: TurnRepairState | None = None,
     requested: tuple[RequestedAction, ...] = (),
+    intent: Callable[[], Awaitable[TurnIntent]] | None = None,
 ) -> Actions:
     """Run one turn. Dom never sends raw model text: only valid actions leave this function.
 
@@ -320,14 +324,21 @@ async def run_turn(
     check_media_promises = media_offered is not None or media_nudge or repair_state.media_nudge_withdrawn
     offered = {t.name: t for t in tools if ctx.scope in t.scopes}
     repair_state.tools_succeeded |= _succeeded(messages, offered)
-    required_reminder = required_tool is not None and required_tool[0] == "remind" and "remind" in offered
-    # only what a tool here does; a photo, voice note or video the owner asked for is sent by the reply itself
-    # The required-tool path owns the reminder itself. Other requested actions still need their own results.
-    requested = tuple(
-        action for action in requested
-        if (action.tools & offered.keys() and not (media_requested and action.kind == "send")
-            and not (required_reminder and action.kind == "reminder"))
-    )
+    required_reminder = False
+
+    def apply(raw_requested: tuple[RequestedAction, ...], req_tool: tuple[str, str] | None) -> None:
+        nonlocal required_reminder, requested, required_tool
+        required_tool = req_tool
+        required_reminder = required_tool is not None and required_tool[0] == "remind" and "remind" in offered
+        # only what a tool here does; a photo, voice note or video the owner asked for is sent by the reply itself
+        # The required-tool path owns the reminder itself. Other requested actions still need their own results.
+        requested = tuple(
+            action for action in raw_requested
+            if (action.tools & offered.keys() and not (media_requested and action.kind == "send")
+                and not (required_reminder and action.kind == "reminder"))
+        )
+
+    apply(requested, required_tool)
     schemas = [t.openai_schema() for t in offered.values()]
     fingerprint = prompt_fingerprint(messages, schemas)
     log.info("prompt chat=%s %s", ctx.chat_id, fingerprint)
@@ -339,6 +350,20 @@ async def run_turn(
     trace: list[str] = []  # one entry per model call, logged once per turn
     tools_called = required_reminder and "remind" in repair_state.tools_succeeded
     called: set[str] = set()  # every tool the model called this turn
+    intent_resolved = False
+
+    async def resolve() -> None:
+        nonlocal intent_resolved, tools_called
+        if intent_resolved or intent is None:
+            return
+        intent_resolved = True
+        verdict = await intent()
+        next_required = required_tool
+        if verdict.reminders and "remind" in offered:
+            suffix = f" {REMIND_SEVERAL}" if verdict.reminders > 1 else ""
+            next_required = ("remind", f"{REMIND_REQUEST}{suffix}")
+        apply(verdict.requested, next_required)
+        tools_called = tools_called or (required_reminder and "remind" in repair_state.tools_succeeded)
 
     failed_over = False  # an answer came from a fallback after the primary failed (a stalled home lab): no style round
 
@@ -587,20 +612,22 @@ async def run_turn(
             else:
                 messages.append({"role": "user", "content": TOOLS_DONE})
             continue
-        if not calls and (actions := parse_actions(reply.get("content"))) is not None:
-            if put_back(actions, reply):
-                continue
-            return await settle(actions, reply)
-        if not calls and rescue is not None and (saved := await rescue(reply.get("content"))) is not None:
-            trace.append("salvaged")
-            turn_log.step("salvaged")
-            log.info(
-                "salvaged prose reply in chat %s: %d bubbles, jev confidence %.2f",
-                ctx.chat_id, len(saved.actions.bubbles), saved.confidence,
-            )
-            if put_back(saved.actions, reply):
-                continue
-            return await settle(saved.actions, reply)
+        if not calls:
+            await resolve()
+            if (actions := parse_actions(reply.get("content"))) is not None:
+                if put_back(actions, reply):
+                    continue
+                return await settle(actions, reply)
+            if rescue is not None and (saved := await rescue(reply.get("content"))) is not None:
+                trace.append("salvaged")
+                turn_log.step("salvaged")
+                log.info(
+                    "salvaged prose reply in chat %s: %d bubbles, jev confidence %.2f",
+                    ctx.chat_id, len(saved.actions.bubbles), saved.confidence,
+                )
+                if put_back(saved.actions, reply):
+                    continue
+                return await settle(saved.actions, reply)
         trace.append("malformed")
         if escalation is not None:
             escalation.failed()
@@ -615,6 +642,7 @@ async def run_turn(
         settled = list(messages)
         reply = None
 
+    await resolve()
     # Ask again without tools: with them offered the model may call one more instead of answering.
     # The shape of what was wrong (keys and error kinds, never text) lets the model fix that instead of repeating it.
     request = f"{CORRECTION} What was wrong: {malformed_shape(reply)}." if reply is not None else FINAL_REQUEST

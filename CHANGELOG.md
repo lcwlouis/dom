@@ -8,6 +8,7 @@ named `vX.Y.Z`.
 
 ## [0.9.8] - 2026-12-02
 
+- **Jev judges which tool actions you asked for in your DM.** On every turn that answers your own DM words, Jev reads your new messages and up to four messages before them (never forwarded text, and never other chats) alongside the chat model to decide whether you asked Dom for a reminder (and whether one or several), a calendar change, a booking, a send, a deletion, or a goal, so follow-ups and reworded requests count, any authored reminder in the burst gets the scheduling check, and recall questions, plans or reported speech do not. With no Jev key, or when Jev cannot answer within three seconds or is unsure, Dom falls back to his built-in word patterns.
 - **A reminder request gets a scheduling check.** A task or timing cue in your latest DM gives Dom one more chance to schedule the reminder or ask for details if the tool hasn't succeeded. If scheduling still hasn't happened, Dom records “Reminder not set” in the turn log and keeps his wording about the reminder. Confirmations for other actions still go through the completion check, as do reminder confirmations from earlier requests in the same message batch. A model retry remembers a successful call.
 - **Casual updates and schedule changes read correctly.** Comments such as "email didn't arrive yet" stay ordinary chat. Dated notes can include lowercase May, and an explicit change such as "the sample meetup is now Friday" updates the plan directly.
 

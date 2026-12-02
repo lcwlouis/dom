@@ -22,10 +22,10 @@ import httpx
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from dom import guard, news, notice, preferred_name, salvage, turn_log, workspace
+from dom import guard, intent, news, notice, preferred_name, salvage, turn_log, workspace
 from dom.secrets import redact_secrets
 from dom import window as chat_window
-from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media, requested_actions
+from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.cross_chat import CrossChat
@@ -61,7 +61,7 @@ from dom.stickers import resolve_sticker
 from dom.store import UnreadText
 from dom.skills import skill_view, skills_list
 from dom.telegram import executor, gate
-from dom.tools import REMIND_REQUEST, Tool, TurnCtx, enabled_tools
+from dom.tools import Tool, TurnCtx, enabled_tools
 from dom.traits import ASSISTANT, for_chat, keep_task_mode, switch_blocker, task_mode
 from dom.triage import Triage, chat_state, persona_card, triage_offline, triage_online, triage_stay, triage_urgency
 from dom.usage import ModelCallSkipped, Usage, check_model_allowed, local_hosts, model_request, request_kind
@@ -1826,6 +1826,43 @@ class Dispatcher:
             state = chat_state(persona_card(self.app.home), self._triage_xml(chat_id, window))
             return await salvage.rescue(self.jev, state, text, scope, names)
 
+    def _turn_intent(
+        self,
+        chat_id: int,
+        scope: Scope,
+        window: list[StoredMessage],
+        unread: list[UnreadText],
+        newest: StoredMessage,
+        remind_offered: bool,
+        repair_state: TurnRepairState | None,
+    ) -> intent.PendingIntent:
+        if (
+            repair_state is not None
+            and repair_state.intent_for == newest.msg_id
+            and repair_state.intent is not None
+            and repair_state.intent.reusable
+        ):
+            return repair_state.intent  # model Retry, or the same turn composed again
+        fallback = intent.regex_intent(unread, newest, remind_offered)
+        if self.jev is None or not any(item.authored for item in unread):
+            pending = intent.PendingIntent.ready(fallback)
+        else:
+            state = intent.state(unread, window)
+            pending = intent.PendingIntent(fallback, asyncio.create_task(self._ask_intent(chat_id, scope, state)))
+        if repair_state is not None:
+            repair_state.intent, repair_state.intent_for = pending, newest.msg_id
+        return pending
+
+    async def _ask_intent(self, chat_id: int, scope: Scope, state: str) -> dict[str, dict | None] | None:
+        with model_request("triage", chat_id, partial(self.turn_allowed, chat_id, scope)):
+            try:
+                return await self.jev.decide(state, intent.QUESTIONS)
+            except (JevUnavailable, ModelCallSkipped):
+                return None
+            except Exception:
+                log.exception("intent check failed in chat %s", chat_id)
+                return None
+
     def _triage_xml(self, chat_id: int, window: list[StoredMessage]) -> str:
         chat = [m for m in window if m.role != "event"]  # events are the owner's commands, not chat content for Jev
         return self.app.store.format_chat_window_xml(chat_id, chat[-TRIAGE_WINDOW:], self.presence.tz)
@@ -2780,21 +2817,12 @@ class Dispatcher:
         repair_state = attempt.repair_state if attempt is not None else None
         # A turn that answers someone, with tools on offer, keeps its word: not an opener, a noticing or the bot exit.
         keep_word = not final_bot_turn and not tool_free and newest is not None
-        # What the owner plainly asks Dom to do with a tool, so a reply can't claim it done without that tool (P1).
-        requested = ()
-        # For a reminder or name change in the latest message, even a reply with no completion claim gets one put-back.
-        required_tool = None
+        # What the owner asked Dom to do with a tool (Jev in parallel with the chat model, with regex fallback).
+        required_tool, turn_intent = None, None
         if in_owner_dm and keep_word:
-            requested = requested_actions(answered)
-            # A forwarded reminder is chat content, even within a burst of the owner's own messages.
-            if any(not item.authored for item in unread):
-                own_actions = requested_actions("\n".join(item.text for item in unread if item.authored))
-                requested = tuple(action for action in requested if action.kind != "reminder" or action in own_actions)
-            if (newest.authored and "remind" in offered
-                    and any(action.kind == "reminder" for action in requested_actions(newest.text or ""))):
-                required_tool = ("remind", REMIND_REQUEST)
-            elif preferred_name.asks_for_a_name(newest.text or ""):
+            if preferred_name.asks_for_a_name(newest.text or ""):
                 required_tool = ("set_preferred_name", preferred_name.NAME_REQUEST)
+            turn_intent = self._turn_intent(chat_id, scope, window, unread, newest, "remind" in offered, repair_state)
         # A turn that answers someone is held to the room's style (D24 b): its bubbles, its length and worn bits, against
         # every unread human message it answers. The owner DM is exempt from the length check in task mode, and when
         # he asks a question the note's own facts (agenda, reminders, goals) may answer at length.
@@ -2809,7 +2837,7 @@ class Dispatcher:
                 actions = await run_turn(
                     app.client, messages, tools, ctx, rescue=rescue, media_offered=offered_fields, keep_word=keep_word,
                     required_tool=required_tool, style=style, media_nudge=bool(nudge), media_requested=media_requested,
-                    requested=requested,
+                    intent=turn_intent,
                 )
             elif (retry := attempt.escalation_retry) is not None:
                 with model_request("escalation", chat_id, partial(self.turn_allowed, chat_id, scope)):
@@ -2818,7 +2846,7 @@ class Dispatcher:
                             retry.provider, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool,
                             media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
                             style=style, media_nudge=bool(nudge), media_requested=media_requested, repair_state=repair_state,
-                            requested=requested,
+                            intent=turn_intent,
                         )
                     except MODEL_FAILURES as exc:
                         raise NoFinalAnswer(type(exc).__name__) from exc
@@ -2829,7 +2857,7 @@ class Dispatcher:
                             app.client, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool, escalation=escalation,
                             media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
                             style=style, media_nudge=bool(nudge), media_requested=media_requested, repair_state=repair_state,
-                            requested=requested,
+                            intent=turn_intent,
                         )
                     except NoFinalAnswer:
                         if escalation is None or newest is None or not escalation.prepare_retry(
@@ -2855,6 +2883,8 @@ class Dispatcher:
             ):
                 await self.provider_budget.clear(route)
         finally:
+            if turn_intent is not None:
+                turn_intent.cancel()  # stops an unfinished Jev call; a settled verdict stays cached
             if attempt is not None:
                 attempt.notices.extend(ctx.t3_notes)
             try:

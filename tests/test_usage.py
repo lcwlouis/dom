@@ -124,7 +124,8 @@ async def test_cap_blocks_group_turn_triage_media_and_memory_but_not_owner(make_
         await deliver(app, tg(msg_id=2))
         assert requested == []
         await deliver(app, tg(chat_id=OWNER, sender=OWNER))
-        assert requested == ["mock-triage", "mock-chat"]
+        # Jev triage and Jev's intent check (also under triage) run beside the chat model, which is not capped for the owner
+        assert sorted(requested) == ["mock-chat", "mock-triage", "mock-triage"]
 
     assert (await app.store.get_unread(GROUP))[0] == 2
     assert (await app.store.get_unread(OWNER))[0] == 0
