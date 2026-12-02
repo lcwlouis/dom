@@ -21,7 +21,7 @@ const fixtures: PresenceItem[] = [
       { at: "2026-11-22T15:45:00Z", when: "15:45", minute: 945, kind: "photo", text: "Sent a photo to you" },
       { at: "2026-11-22T09:10:00Z", when: "09:10", minute: 550, kind: "reply", text: "Replied in Weekend crew" },
     ] },
-  { id: "memory", head: "2 fixes · 1 question", when: "03:12", meter: { file: "NOTES.md", percent: 87 } },
+  { id: "memory", head: "1 question", when: "03:12", meter: { file: "NOTES.md", percent: 87 } },
   { id: "media", count: 3, tiles: [
     { kind: "photo", when: "20:16", label: "Sent a photo to you", src: null },
     { kind: "video_note", when: "17:30", label: "Sent a video note in Weekend crew", src: null },

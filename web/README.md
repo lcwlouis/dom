@@ -36,10 +36,13 @@ the page is visible and neither the pointer nor focus is inside. Selecting a gly
 arrow, Home and End keys stops rotation. Phones can swipe the pane or tap its link. Reduced motion starts
 paused. Daily cap and provider budget notices, and a failed memory check, stay above the cards.
 
-Home gets its local panes from `/api/home`. A separate owner-only read of `/api/home/calendar` supplies upcoming
-events for today and tomorrow when Calendar Read is on. It refreshes about once a minute while Home is open.
-The day track uses Dom's local time and usual sleep window. It can show a reply from your DM, while other chats
-contribute their names and activity types. Only media from your DM can show an image.
+Home gets its local panes from `/api/home`. A separate read of `/api/home/calendar` supplies upcoming events for
+today and tomorrow when Calendar Read is on. Both reads use owner authentication and a same-origin fetch check
+for browsers. Open tabs share a one-minute calendar cache. Declined and cancelled events are omitted.
+Coming up shows reminders and check-ins up to two hours overdue. The day track uses Dom's local time and usual
+sleep window. It groups quiet turns by chat and counts other activity in the total. It can show a reply from your DM,
+while other chats contribute their names and activity types. Only media from your DM can show an image.
+Pending memory fixes appear in Waiting for you.
 
 ## Layout
 

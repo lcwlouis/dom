@@ -2,19 +2,38 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from dom.active_context import db, history
 from dom.goals import next_checkin
-from dom.presence import read_habits
+from dom.presence import Habits, read_habits
 from dom.web.shared import KINDS
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
 
 MEDIA = {"photo": "photo", "voice": "voice note", "video_note": "video note"}
+OVERDUE_WINDOW = timedelta(hours=2)
+log = logging.getLogger(__name__)
+
+
+@contextmanager
+def _optional_source(name: str) -> Iterator[None]:
+    try:
+        yield
+    except Exception as exc:
+        log.warning("Home %s unavailable (%s)", name, type(exc).__name__)
+
+
+def home_habits(app: App) -> Habits | None:
+    with _optional_source("sleep habits"):
+        return read_habits(app.home)
+    return None
 
 
 def preview(text: str, limit: int = 120) -> str:
@@ -32,19 +51,20 @@ def upcoming_row(at: datetime, now: datetime, kind: str, text: str, label: str =
 
 
 def upcoming(now: datetime, reminders: list[dict], goals: list[dict], sending: list[dict]) -> list[dict]:
-    limit = now.astimezone(timezone.utc) + timedelta(hours=48)
+    now_utc = now.astimezone(timezone.utc)
+    earliest, limit = now_utc - OVERDUE_WINDOW, now_utc + timedelta(hours=48)
     rows = []
     for reminder in reminders:
         due = datetime.fromisoformat(reminder["due_at"])
-        if due < limit:
-            rows.append(upcoming_row(due, now, "reminder", reminder["text"], "Due now" if due < now else ""))
+        if earliest <= due < limit:
+            rows.append(upcoming_row(due, now, "reminder", reminder["text"], "Due now" if due <= now_utc else ""))
     for goal in goals:
         due = next_checkin(goal)
-        if due is not None and due < limit:
-            rows.append(upcoming_row(due, now, "checkin", goal["text"], "Due now" if due < now else ""))
+        if due is not None and earliest <= due < limit:
+            rows.append(upcoming_row(due, now, "checkin", goal["text"], "Due now" if due <= now_utc else ""))
     for item in sending:
         if item["seconds_left"] is not None:
-            due = now.astimezone(timezone.utc) + timedelta(seconds=item["seconds_left"])
+            due = now_utc + timedelta(seconds=item["seconds_left"])
             if due < limit:
                 rows.append(upcoming_row(due, now, "sending", f"To {item['title']}"))
     return sorted(rows, key=lambda row: datetime.fromisoformat(row["at"]))[:3]
@@ -102,7 +122,8 @@ def _event(row: dict, tz: ZoneInfo, titles: dict[str, str], owner: str) -> dict:
     elif kind == "reply":
         text = preview(row["text"]) or f"Replied in {chat}"
     elif kind == "quiet":
-        text = f"Read messages in {chat}"
+        count = row["quiet_count"]
+        text = f"Read messages in {chat} · {count} quiet turn{'s' if count != 1 else ''}"
     elif kind == "reminder":
         text = f"Reminded you: {preview(row['text'])}"
     elif kind == "checkin":
@@ -113,10 +134,9 @@ def _event(row: dict, tz: ZoneInfo, titles: dict[str, str], owner: str) -> dict:
     return {"at": at.isoformat(), "when": f"{at:%H:%M}", "minute": _minute(at), "kind": kind, "text": text}
 
 
-def _today(rows: list[dict], events: list[dict], app: App, now: datetime) -> dict | None:
-    if not rows or rows[0]["day_count"] < 2:
+def _today(rows: list[dict], events: list[dict], habits: Habits | None, now: datetime) -> dict | None:
+    if habits is None or not rows or rows[0]["day_count"] < 2:
         return None
-    habits = read_habits(app.home)
     sleep_start, sleep_end = (value.hour * 60 + value.minute for value in (habits.sleep_start, habits.sleep_end))
     sleep = [[sleep_start, sleep_end]] if sleep_start < sleep_end else [[0, sleep_end], [sleep_start, 1440]]
     return {
@@ -129,11 +149,11 @@ def _today(rows: list[dict], events: list[dict], app: App, now: datetime) -> dic
 def _memory(summary: dict, now: datetime) -> dict | None:
     full = [row for row in summary["near_full"] if row.get("limit")]
     fullest = max(full, key=lambda row: row["used"] / row["limit"], default=None)
-    fixes, questions, needs_look = summary["fixes"], summary["questions"], len(summary["needs_look"])
-    if not (fixes or questions or needs_look or fullest):
+    questions, needs_look = summary["questions"], len(summary["needs_look"])
+    if not (questions or needs_look or fullest):
         return None
     headline = [f"{n} {name if n == 1 else plural}" for n, name, plural in (
-        (fixes, "fix", "fixes"), (questions, "question", "questions"),
+        (questions, "question", "questions"),
         (needs_look, "note needs a look", "notes need a look"),
     ) if n]
     meter = {"file": fullest["file"].rsplit("/", 1)[-1], "percent": round(100 * fullest["used"] / fullest["limit"])} if fullest else None
@@ -164,28 +184,37 @@ def _media(rows: list[dict], events: list[dict], owner: str) -> dict | None:
 
 async def surfacing(
     app: App, start: datetime, now: datetime, chats: list[dict], desktop: dict | None, replying: bool,
-    reminders: list[dict], goals: list[dict], sending: list[dict], spent: float, estimated: bool,
+    reminders: list[dict], goals: list[dict], sending: list[dict], spent: float, estimated: bool, habits: Habits | None,
 ) -> tuple[list[dict], bool]:
     tz = ZoneInfo(app.config.timezone)
     owner_id = app.owner_id
-    rows = await app.store.today_timeline(owner_id, start, now)
-    titles = {str(row["id"]): row["title"] for row in chats}
-    events = [_event(row, tz, titles, str(owner_id)) for row in rows]
-    health = await app.memory_doctor.summary(include_archives=False)
-    soon = upcoming(now, reminders, goals, sending)
-    items = [
-        await right_now(app, now, chats, desktop, replying),
-        {"id": "coming", "rows": soon} if soon else None,
-        _today(rows, events, app, now),
-        _memory(health, now),
-        _media(rows, events, str(owner_id)),
-    ]
+    present = memory = media = None
+    rows, events, soon = [], [], []
+    memory_failed = False
+    with _optional_source("carried history"):
+        present = await right_now(app, now, chats, desktop, replying)
+    with _optional_source("upcoming activity"):
+        soon = upcoming(now, reminders, goals, sending)
+    with _optional_source("day timeline"):
+        timeline = await app.store.today_timeline(owner_id, start, now)
+        titles = {str(row["id"]): row["title"] for row in chats}
+        events = [_event(row, tz, titles, str(owner_id)) for row in timeline]
+        rows = timeline
+    daily = _today(rows, events, habits, now)
+    with _optional_source("memory health"):
+        health = await app.memory_doctor.summary(include_archives=False)
+        memory_failed = bool(health["failure"])
+        memory = _memory(health, now)
+    with _optional_source("sent media"):
+        media = _media(rows, events, str(owner_id))
+    items = [present, {"id": "coming", "rows": soon} if soon else None, daily, memory, media]
     cap = app.config.daily_spend_cap_usd
     if cap and .7 * cap <= spent < cap:
-        costs = await app.store.usage_cost_by_kind(
-            start.astimezone(timezone.utc).isoformat(), (start + timedelta(days=1)).astimezone(timezone.utc).isoformat(),
-        )
-        top = max(costs, key=costs.get, default="")
-        items.append({"id": "spend", "amount": spent, "cap": cap, "estimated": estimated,
-                      "top": KINDS.get(top, top)})
-    return [item for item in items if item is not None], bool(health["failure"])
+        with _optional_source("spend breakdown"):
+            costs = await app.store.usage_cost_by_kind(
+                start.astimezone(timezone.utc).isoformat(), (start + timedelta(days=1)).astimezone(timezone.utc).isoformat(),
+            )
+            top = max(costs, key=costs.get, default="")
+            items.append({"id": "spend", "amount": spent, "cap": cap, "estimated": estimated,
+                          "top": KINDS.get(top, top)})
+    return [item for item in items if item is not None], memory_failed

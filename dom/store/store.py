@@ -100,6 +100,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (47, "0046_memory_doctor.sql"),
     (48, "0047_public_ids.sql"),
     (49, "0048_import_reminder_proposals.sql"),
+    (50, "0049_goal_checkin_dates.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -2359,28 +2360,30 @@ class Store:
                            WHEN 'voice' THEN 'voice' WHEN 'video_note' THEN 'video_note'
                            ELSE 'reply' END AS kind,
                        CASE WHEN chat_id = :owner THEN json_extract(media, '$.file') IS NOT NULL ELSE 0 END AS kept,
-                       CASE WHEN chat_id = :owner THEN json_extract(media, '$.still_file') IS NOT NULL ELSE 0 END AS still
+                       CASE WHEN chat_id = :owner THEN json_extract(media, '$.still_file') IS NOT NULL ELSE 0 END AS still,
+                       0 AS quiet_count
                 FROM sent
             ), events AS (
                 SELECT * FROM messages_today
                 UNION ALL
-                SELECT id, fired_at, chat_id, NULL, text, 'reminder', 0, 0 FROM reminders
+                SELECT id, fired_at, chat_id, NULL, text, 'reminder', 0, 0, 0 FROM reminders
                 WHERE chat_id = :owner AND fired_at BETWEEN :start AND :now
                 UNION ALL
-                SELECT id, created_at, chat_id, NULL, text, 'import', 0, 0 FROM messages
+                SELECT id, created_at, chat_id, NULL, text, 'import', 0, 0, 0 FROM messages
                 WHERE chat_id = :owner AND role = 'event' AND is_deleted = 0
                   AND created_at BETWEEN :start AND :now AND text GLOB 'Filed [0-9]* imported fact*'
                 UNION ALL
-                SELECT h.id, h.created_at, :owner, NULL, g.text, 'checkin', 0, 0
+                SELECT h.id, h.created_at, :owner, NULL, g.text, 'checkin', 0, 0, 0
                 FROM goal_history h JOIN goals g ON h.goal_id = g.id
                 WHERE h.kind = 'checkin' AND h.created_at BETWEEN :start AND :now
                 UNION ALL
-                SELECT t.id, t.at, t.chat_id, NULL, '', 'quiet', 0, 0
+                SELECT MAX(t.id), MAX(t.at), t.chat_id, NULL, '', 'quiet', 0, 0, COUNT(*)
                 FROM turns t JOIN chats c ON t.chat_id = c.chat_id
                 WHERE c.authorization_status = 'approved' AND c.reachable = 1 AND c.hidden = 0 AND t.at BETWEEN :start AND :now
                   AND t.outcome = 'Stayed quiet'
+                GROUP BY t.chat_id
             ), ranked AS (
-                SELECT *, COUNT(*) OVER () AS day_count,
+                SELECT *, COUNT(*) FILTER (WHERE kind <> 'quiet') OVER () AS day_count,
                        kind IN ('photo', 'voice', 'video_note') AS is_media,
                        COUNT(*) OVER (PARTITION BY kind IN ('photo', 'voice', 'video_note')) AS kind_count,
                        ROW_NUMBER() OVER (PARTITION BY kind IN ('photo', 'voice', 'video_note')

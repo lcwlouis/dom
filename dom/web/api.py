@@ -4,6 +4,7 @@ middleware in app.py; each other page has its own api_*.py."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 import subprocess
 import tomllib
@@ -20,13 +21,15 @@ from fastapi.responses import FileResponse
 from dom import traits
 from dom.google_tools import next_calendar_events
 from dom.models import media_label
-from dom.web.home_presence import preview as _preview, surfacing, upcoming_row, when as _when
+from dom.presence import parse_habits
+from dom.web.home_presence import home_habits, preview as _preview, surfacing, upcoming_row, when as _when
 from dom.web.shared import _chats, _proposals, owner_app, presence_line
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 GUARDED_GETS = {"/api/home", "/api/home/calendar"}
 APP_INDEX = Path(__file__).with_name("static") / "app" / "index.html"
 Activity = Literal["idle", "replying", "desktop", "asleep"]
@@ -76,7 +79,8 @@ def _waiting(proposals: dict, desktop_permissions: list[dict] = (), secret_reque
 async def home(app: App) -> dict:
     tz = ZoneInfo(app.config.timezone)
     now = app.dispatch.now().astimezone(tz)
-    chats = await _chats(app)
+    habits = home_habits(app)
+    chats = await _chats(app, habits=habits if habits is not None else parse_habits(""))
     state, title, detail = presence_line(chats["rows"], now)
     # Awake is per chat. The line above is Dom across all of them (Home); Talk is the owner's DM, so it reads that chat's own.
     dm_state, dm_title, dm_detail = presence_line([row for row in chats["rows"] if row["scope"] == "owner_dm"], now)
@@ -96,7 +100,7 @@ async def home(app: App) -> dict:
     replying = app.dispatch.turn_running()
     estimated = await app.dispatch.usage.today_estimated(tz)
     items, memory_failed = await surfacing(
-        app, start, now, chats["rows"], desktop, replying, reminders, active_goals, proposals["sending"], spent, estimated,
+        app, start, now, chats["rows"], desktop, replying, reminders, active_goals, proposals["sending"], spent, estimated, habits,
     )
     return {
         "now": {"greeting": _greeting(now), "date": f"{now:%A} {now.day} {now:%b}", "clock": f"{now:%H:%M}", "iso": now.isoformat(timespec="seconds")},
@@ -184,7 +188,11 @@ async def home_calendar_api(request: Request) -> dict:
     """Separate from Home's local refresh so Google cannot hold up the page."""
     app = owner_app(request)
     now = app.dispatch.now().astimezone(ZoneInfo(app.config.timezone))
-    events = await next_calendar_events(app.google, now)
+    try:
+        events = await next_calendar_events(app.google, now)
+    except Exception as exc:
+        log.warning("Home calendar unavailable (%s)", type(exc).__name__)
+        events = []
     return {"events": [
         upcoming_row(
             item["start"], now, "calendar", item["title"],

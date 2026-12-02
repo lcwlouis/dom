@@ -11,6 +11,7 @@ import logging
 import re
 import sqlite3
 import zlib
+from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -550,23 +551,89 @@ async def test_home_calendar_is_owner_only_read_only_and_bounded_to_today_and_to
         event("one", "Practice", "2026-01-01T14:00:00Z", "2026-01-01T15:00:00Z", location="Hidden place"),
         {"id": "all", "summary": "Reading day", "start": {"date": "2026-01-02"}, "end": {"date": "2026-01-03"}},
         event("gone", "Cancelled", "2026-01-01T13:00:00Z", "2026-01-01T14:00:00Z", status="cancelled"),
+        event("declined", "Owner declined", "2026-01-01T13:10:00Z", "2026-01-01T14:00:00Z")
+        | {"attendees": [{"self": True, "responseStatus": "declined"}]},
+        event("guest", "Guest declined", "2026-01-02T09:10:00Z", "2026-01-02T10:00:00Z")
+        | {"attendees": [{"self": False, "responseStatus": "declined"}]},
         event("later", "Out of range", "2026-01-03T10:00:00Z", "2026-01-03T11:00:00Z"),
         {"id": "bad", "start": ["bad shape"]},
     ]
     response = await client.get(path, headers=HEADERS)
     assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
     assert [(row["when"], row["text"]) for row in response.json()["events"]] == [
-        ("14:00", "Practice"), ("Tomorrow · all day", "Reading day"),
+        ("14:00", "Practice"), ("Tomorrow · all day", "Reading day"), ("Fri 09:10", "Guest declined"),
     ]
     assert "Hidden place" not in response.text
     reads = [request for request in fake.requests if request.url.path.endswith("/events")]
     assert len(reads) == 2 and all(request.method == "GET" for request in reads)
     assert all(request.url.params["timeMax"] == "2026-01-03T00:00:00+00:00" for request in reads)
+    assert all("attendees(self,responseStatus)" in request.url.params["fields"] for request in reads)
 
+    clock = app.google.clock()
+    app.google.clock = lambda: clock + 60
     fake.statuses = [403, 200]
-    assert len((await client.get(path, headers=HEADERS)).json()["events"]) == 2
+    assert len((await client.get(path, headers=HEADERS)).json()["events"]) == 3
+    assert not fake.statuses
     await app.google.set_switch("calendar_read", False)
     assert (await client.get(path, headers=HEADERS)).json() == {"events": []}
+
+
+async def test_home_calendar_shares_concurrent_reads_and_expires_by_clock_day_and_connection(setup, monkeypatch):
+    app, fake, client = await ready(setup, "calendar_read")
+    clock = [app.google.clock()]
+    now = [app.dispatch.now()]
+    app.google.clock = lambda: clock[0]
+    monkeypatch.setattr(app.dispatch, "now", lambda: now[0])
+    fake.delays["GET"] = .02
+    fake.events = [
+        event("first", "First", "2026-01-01T12:00:15Z", "2026-01-01T13:00:00Z"),
+        event("later", "Later", "2026-01-02T14:00:00Z", "2026-01-02T15:00:00Z"),
+    ]
+
+    async def titles():
+        response = await client.get("/api/home/calendar", headers=HEADERS)
+        assert response.status_code == 200
+        return [item["text"] for item in response.json()["events"]]
+
+    assert await asyncio.gather(titles(), titles(), titles()) == [["First", "Later"]] * 3
+    assert len(fake.sent("GET", "/events")) == 1
+    clock[0] += 30
+    now[0] += timedelta(seconds=30)
+    assert await titles() == ["Later"]  # a cached event that started since the fetch drops out
+    assert len(fake.sent("GET", "/events")) == 1
+    clock[0] += 30
+    assert await titles() == ["Later"]
+    assert len(fake.sent("GET", "/events")) == 2
+    now[0] += timedelta(days=1)
+    assert await titles() == ["Later"]
+    assert len(fake.sent("GET", "/events")) == 3
+
+    fake.sub = "account-b"
+    await connect(app, fake, client)
+    await app.google.set_switch("calendar_read", True)
+    fake.events = [event("new", "New account", "2026-01-02T16:00:00Z", "2026-01-02T17:00:00Z")]
+    assert await titles() == ["New account"]
+    assert len(fake.sent("GET", "/events")) == 4
+
+
+async def test_home_calendar_logs_source_failure_and_shares_the_empty_result(setup, monkeypatch, caplog):
+    app, fake, client = await ready(setup, "calendar_read")
+    attempts = 0
+
+    async def fail():
+        nonlocal attempts
+        attempts += 1
+        raise OSError("internal calendar data")
+
+    monkeypatch.setattr(app.google, "own_calendars", fail)
+    for _ in range(2):
+        response = await client.get("/api/home/calendar", headers=HEADERS)
+        assert response.status_code == 200 and response.json() == {"events": []}
+    assert attempts == 1
+    assert "Home calendar unavailable (OSError)" in caplog.text
+    assert "internal calendar data" not in caplog.text
+    home = await client.get("/api/home", headers=HEADERS)
+    assert home.status_code == 200
 
 
 # ---- the agenda in the turn note --------------------------------------------------------------------------------------

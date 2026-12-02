@@ -4,9 +4,10 @@ from datetime import time, timedelta
 
 import pytest
 
-from dom.memory_doctor import STATE_KEY
+from dom.memory_doctor import SOURCE, STATE_KEY
 from dom.models import StoredMessage
 from dom.presence import read_habits
+from dom.store import store as storage
 from dom.web.api import APP_INDEX, activity
 
 from tghelpers import FRIEND, GROUP, OWNER
@@ -259,7 +260,13 @@ async def test_home_day_track_merges_quiet_turns_deliveries_imports_and_checkins
     app = make_app()
     now = app.dispatch.now()
     await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
+    await app.store.set_chat_auth_status(FRIEND, "approved", title="Reader")
+    await app.store.record_turn(now - timedelta(minutes=6), GROUP, "group", 1, [], "m", False, 5, "Stayed quiet")
     await app.store.record_turn(now - timedelta(minutes=4), GROUP, "group", 1, [], "m", False, 5, "Stayed quiet")
+    await app.store.record_turn(now - timedelta(minutes=5), FRIEND, "friend_dm", 1, [], "m", False, 5, "Stayed quiet")
+    async with browser(app) as client:
+        before = (await client.get("/api/home")).json()
+    assert before["today"]["turns"] == 3 and not before["surfacing"]
     await app.dispatch.reminders.create((now + timedelta(minutes=1)).isoformat(), "Water the plants")
     reminder = (await app.dispatch.reminders.active())[0]
     await app.store.finish_reminder(reminder["id"], (now - timedelta(minutes=3)).isoformat(), None)
@@ -272,10 +279,116 @@ async def test_home_day_track_merges_quiet_turns_deliveries_imports_and_checkins
     async with browser(app) as client:
         items = (await client.get("/api/home")).json()["surfacing"]
     today = next(item for item in items if item["id"] == "today")
-    assert today["count"] == 4
+    assert today["count"] == 3
     assert [(event["kind"], event["text"]) for event in today["events"]] == [
         ("checkin", "Checked in: Practice scales"),
         ("import", "Filed 4 imported facts"),
         ("reminder", "Reminded you: Water the plants"),
-        ("quiet", "Read messages in Book Club"),
+        ("quiet", "Read messages in Book Club · 2 quiet turns"),
+        ("quiet", "Read messages in DM with Reader · 1 quiet turn"),
     ]
+    assert today["events"][3]["at"] == (now - timedelta(minutes=4)).isoformat()
+
+
+@pytest.mark.parametrize(("source", "pane"), [
+    ("sleep habits", "today"), ("carried history", "now"), ("memory health", "memory"),
+])
+async def test_home_presence_keeps_other_panes_when_a_source_fails(make_app, browser, monkeypatch, caplog, source, pane):
+    app = make_app()
+    now = app.dispatch.now()
+    await reply(app, OWNER, "A reply", 1, now - timedelta(minutes=2))
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), role="assistant", text="", msg_id=2, is_bot=True, created_at=now.isoformat(),
+        visibility_scope=app.store.visibility_for(OWNER), media_json=json.dumps({"kind": "photo", "file": "example.png"}),
+    ))
+    await app.dispatch.reminders.create((now + timedelta(minutes=30)).isoformat(), "Water the plants")
+    await app.store.kv_set(STATE_KEY, json.dumps({"near_full": [{"file": "private/NOTES.md", "used": 87, "limit": 100}]}))
+
+    async def fail(*_args, **_kwargs):
+        raise OSError("internal details")
+
+    async with app.dispatch._turn_slot(OWNER), browser(app) as client:
+        initial = await client.get("/api/home")
+        expected = ["now", "coming", "today", "memory", "media"]
+        assert [item["id"] for item in initial.json()["surfacing"]] == expected
+        if source == "sleep habits":
+            # The same underlying read used by the day track and by the core presence summary.
+            view = type(app.home.scoped(allow_private=False))
+            read = view.read
+
+            def read_failing_habits(self, rel):
+                if rel == "memory/HABITS.md":
+                    raise OSError("internal details")
+                return read(self, rel)
+
+            monkeypatch.setattr(view, "read", read_failing_habits)
+        elif source == "carried history":
+            monkeypatch.setattr(app.store, "pac_read", fail)
+        else:
+            monkeypatch.setattr(app.memory_doctor, "summary", fail)
+        response = await client.get("/api/home")
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["surfacing"]] == [key for key in expected if key != pane]
+    assert response.json()["activity"] == "replying"
+    assert f"Home {source} unavailable (OSError)" in caplog.text
+    assert "internal details" not in caplog.text
+
+
+async def test_home_memory_fixes_only_count_in_waiting(make_app, browser):
+    app = make_app()
+    await app.proposals.create(
+        "memory_edit", "Tidy a note", {"file": "private/NOTES.md", "new": "- A tidier note", "reason": "Tidy duplicate wording"},
+        SOURCE, notify=False,
+    )
+    async with browser(app) as client:
+        body = (await client.get("/api/home")).json()
+        assert body["waiting"]["count"] == 1
+        assert not any(item["id"] == "memory" for item in body["surfacing"])
+        await app.store.kv_set(STATE_KEY, json.dumps({"near_full": [{"file": "private/NOTES.md", "used": 87, "limit": 100}]}))
+        body = (await client.get("/api/home")).json()
+    memory = next(item for item in body["surfacing"] if item["id"] == "memory")
+    assert memory["head"] == "A note is nearly full" and body["waiting"]["count"] == 1
+
+
+async def test_home_upcoming_ignores_overdue_reminders_and_checkins_after_two_hours(make_app, browser):
+    app = make_app()
+    now = app.dispatch.now()
+    for text, hours in (("Old reminder", -3), ("Recent reminder", -2), ("Future reminder", 1)):
+        due = now + timedelta(hours=hours)
+        await app.store.create_reminder(OWNER, text, due.isoformat(), "normal", "", now.isoformat(), 10)
+    for text, hours in (("Old check-in", -27), ("Recent check-in", -25)):
+        created = now + timedelta(hours=hours)
+        await app.store.create_goal(text, "", None, "daily", created.isoformat(), 10)
+    async with browser(app) as client:
+        items = (await client.get("/api/home")).json()["surfacing"]
+    coming = next(item for item in items if item["id"] == "coming")
+    assert [(row["text"], row["when"], row["kind"]) for row in coming["rows"]] == [
+        ("Recent reminder", "Due now", "reminder"),
+        ("Recent check-in", "Due now", "checkin"),
+        ("Future reminder", "13:00", "reminder"),
+    ]
+
+
+async def test_goal_checkin_index_migration_preserves_history_and_serves_the_day_range(tmp_path, monkeypatch):
+    with monkeypatch.context() as before:
+        before.setattr(storage, "MIGRATIONS", [entry for entry in storage.MIGRATIONS if entry[0] <= 49])
+        before.setattr(storage, "TARGET_VERSION", 49)
+        old = storage.Store(tmp_path, owner_id=OWNER)
+        goal = await old.create_goal("Practise scales", "", None, "daily", "2026-01-01T09:00:00+00:00", 10)
+        await old.mark_goal_checkin(goal["id"], "2026-01-02T09:00:00+00:00")
+        old.close()
+    upgraded = storage.Store(tmp_path, owner_id=OWNER)
+    try:
+        query = ("SELECT h.created_at, g.text FROM goal_history h JOIN goals g ON h.goal_id = g.id "
+                 "WHERE h.kind = 'checkin' AND h.created_at BETWEEN ? AND ?")
+        bounds = ("2026-01-02T00:00:00+00:00", "2026-01-02T12:00:00+00:00")
+        plan = upgraded._conn.execute("EXPLAIN QUERY PLAN " + query, bounds).fetchall()
+        assert any("idx_goal_history_checkin_at" in row[3] for row in plan)
+        assert [tuple(row) for row in upgraded._conn.execute(query, bounds)] == [
+            ("2026-01-02T09:00:00+00:00", "Practise scales"),
+        ]
+        assert storage.migrate_database(upgraded.db_path) == storage.TARGET_VERSION
+        assert upgraded.db_path.with_name("state.db.v49.bak").exists()
+    finally:
+        upgraded.close()
