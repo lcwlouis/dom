@@ -62,3 +62,15 @@ async def test_job_screen_returns_none_for_unsure_verdicts_and_errors(make_app, 
 
     app.jev = SimpleNamespace(decide=decide)
     assert await webread.screen(app, ["<untrusted>"], webread.STEERS_BOTS, "job", OWNER, allowed) is None
+
+
+async def test_uncited_prose_can_be_screened_but_supplies_no_link_domain(make_app):
+    app = make_app()
+
+    async def search(query):
+        return SearchOutcome("Uncited answer.", "openrouter", "Test", "search.test")
+
+    app.search_client = SimpleNamespace(search_with_meta=search)
+    assert await webread.gather(app, ["news"], OWNER, allowed) == [
+        webread.Result("Search answer (1)", "", "Uncited answer."),
+    ]

@@ -285,7 +285,7 @@ async def test_input_screen_fails_closed(make_app, choice, expected):
     "Read evil.test", "Read https://evil.test", "[Headline](https://evil.test/post)",
     "See https://source.test.evil.test", "Visit https://source.test:bad/thing",
     "Read https://evil.test\\source.test", "See source.test。evil.test", "Open https://127.0.0.1/",
-    "Open tg://resolve?domain=source.test",
+    "Open tg://resolve?domain=source.test", "Try…evil.test", "Try ...evil.test", "Try example.xn--p1ai",
 ])
 def test_links_must_match_a_screened_domain(text):
     assert not _known_links(text, {"source.test"})
@@ -496,3 +496,63 @@ async def test_five_previews_per_day_and_pending_card_preview(make_app):
     app.dispatch.now.advance(days=1)
     assert (await app.scheduled.preview(spec()))["state"] == "nothing"
     assert not sends(app) and await app.store.list_jobs() == []
+
+
+async def test_claim_is_already_delivering_when_telegram_receives_the_first_bubble(make_app, monkeypatch):
+    app = await ready(make_app, BRIEF)
+    job = await create(app)
+    send = app.bot.send_message
+
+    async def observe(text, chat_id, **options):
+        if text == "Here is the morning brief.":
+            run = await latest(app, job)
+            assert run["state"] == "delivering"
+            assert not await app.store.claim_job_run(job, run["slot"], NOW.isoformat())
+        return await send(text, chat_id, **options)
+
+    monkeypatch.setattr(app.bot, "send_message", observe)
+    await tick(app)
+    assert (await latest(app, job))["state"] == "sent"
+
+
+async def test_pausing_during_typing_never_calls_telegram_send(make_app, monkeypatch):
+    app = await ready(make_app, BRIEF)
+    job = await create(app)
+
+    async def pause_during_typing(*args, **kwargs):
+        assert await app.scheduled.pause(job["public_id"])
+
+    monkeypatch.setattr(app.bot, "send_chat_action", pause_during_typing)
+    await tick(app)
+    assert (await latest(app, job))["state"] == "off"
+    assert not sends(app)
+
+
+async def test_invalid_model_final_retries_instead_of_counting_as_nothing(make_app):
+    app = await ready(make_app, "not a final", "also not a final", "invalid again", "still invalid")
+    job = await create(app)
+    await tick(app)
+    run = await latest(app, job)
+    assert (run["state"], run["detail"]) == ("deferred", "model unavailable")
+    assert not sends(app)
+
+
+async def test_interrupted_cost_is_counted_before_the_next_paid_attempt(make_app):
+    app = await ready(make_app, BRIEF, day_usd="unlimited", run_usd=0.02)
+    job = await create(app)
+    old = await app.store.claim_job_run(job, NOW.date().isoformat(), NOW.isoformat())
+    await app.store.record_usage(NOW.isoformat(), "job", "fake", "provider.test", OWNER, 0, 0, 0.02, 0, job_run_id=old["id"])
+    await tick(app)
+    run = await latest(app, job)
+    assert (run["state"], run["attempts"], run["cost_usd"]) == ("blocked", 2, 0.02)
+    assert not app.script.requests and not sends(app)
+
+
+async def test_later_slot_is_not_run_for_a_job_created_after_its_time(make_app):
+    app = await ready(make_app, BRIEF)
+    app.dispatch.now.at = NOW + timedelta(minutes=5)
+    job = await create(app)
+    await tick(app, minutes=5)
+    assert not app.script.requests and await app.store.job_runs(job["id"]) == []
+    await tick(app, days=1)
+    assert (await latest(app, job))["state"] == "sent"

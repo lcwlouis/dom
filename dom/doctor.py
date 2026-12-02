@@ -33,7 +33,7 @@ from dom.jev import JevClient, JevUnavailable
 from dom.adapters import adapter_for
 from dom.llm import MissingProviderKey
 from dom.plugins.runner import PluginRunner
-from dom.search import SearchClient, search_provider_kind
+from dom.search import SearchClient, search_provider_available, search_provider_kind
 from dom.selfwork import GUARD_KEY
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
 from dom.store.store import ERA_SUSPECT, TARGET_VERSION
@@ -128,8 +128,7 @@ def _scheduled_jobs(config: Config, home: Path) -> list[Check]:
     if needs_search:
         try:
             usable = any(
-                bool(config.secret(endpoint.api_key_env)) if endpoint.api_key_env else
-                search_provider_kind(endpoint) in ("searxng", "openrouter")
+                search_provider_available(endpoint, config.secret(endpoint.api_key_env) if endpoint.api_key_env else None)
                 for endpoint in config.providers("search")
             )
         except (OSError, ValueError):

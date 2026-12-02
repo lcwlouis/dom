@@ -4333,7 +4333,8 @@ class Store:
         return cursor.rowcount == 1
 
     async def set_job_status(
-        self, job_id: int, expected: str, status: str, reason: str, at: str, *, active_limit: int | str = "unlimited",
+        self, job_id: int, expected: str, status: str, reason: str, at: str, *,
+        active_limit: int | str = "unlimited", event: str = "",
     ) -> bool:
         def update() -> bool:
             with self._tx() as conn:
@@ -4349,7 +4350,12 @@ class Store:
                     "WHERE id = ? AND updated_at = ?",
                     (status, reason, self._job_stamp(at, expected), status, status, job_id, expected),
                 )
-                return cursor.rowcount == 1
+                changed = cursor.rowcount == 1
+                if changed and event:
+                    self._insert_owner_event(conn, event, at)
+            if changed and event:
+                self._append_owner_event_transcript(event, at)
+            return changed
 
         return await self._run(update)
 
