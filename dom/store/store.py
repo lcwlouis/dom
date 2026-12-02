@@ -615,8 +615,11 @@ def style_lines(
     ("[photo]") is not something anyone typed, and a withdrawn reply is left out. `private=False` leaves out the
     owner's private scopes (code filters, never the prompt)."""
     where = ["is_deleted = 0", "role IN ('user', 'assistant')", "NOT (media_json IS NOT NULL AND text LIKE '[%')"]
-    if any(column[1] == "pac_seen" for column in conn.execute("PRAGMA table_info(messages)")):
+    columns = {column[1] for column in conn.execute("PRAGMA table_info(messages)")}
+    if "pac_seen" in columns:
         where.append("pac_seen < 2")
+    if "is_command" in columns:
+        where.append("is_command = 0")
     args: list[Any] = []
     if chat_id is not None:
         where.append("chat_id = ?")
@@ -1506,9 +1509,10 @@ class Store:
                 ).fetchone()
                 if existing is not None:
                     return existing["id"]
-            self._ensure_chat(conn, msg.chat_id, msg.visibility_scope)
+            if not msg.is_command:
+                self._ensure_chat(conn, msg.chat_id, msg.visibility_scope)
             row_id = self._insert_message(conn, msg)
-            if msg.role == "user" and not msg.is_bot:
+            if msg.role == "user" and not msg.is_bot and not msg.is_command:
                 conn.execute("UPDATE chats SET bot_depth = 0 WHERE chat_id = ?", (msg.chat_id,))
         self._append_transcript(
             msg.chat_id,
@@ -1528,6 +1532,26 @@ class Store:
             **({"origin": msg.origin} if msg.origin else {}),
         )
         return row_id
+
+    async def promote_command_to_message(self, row_id: int, *, media_json: str | None = None) -> None:
+        """Turn a pre-recorded command row into a normal authored message when its command no longer applies."""
+        def update() -> None:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT chat_id, visibility_scope FROM messages WHERE id = ?", (row_id,),
+                ).fetchone()
+                if row is None:
+                    return
+                self._ensure_chat(conn, row["chat_id"], row["visibility_scope"])
+                if media_json is not None:
+                    conn.execute(
+                        "UPDATE messages SET is_command = 0, authored = 1, media_json = ? WHERE id = ?",
+                        (media_json, row_id),
+                    )
+                else:
+                    conn.execute("UPDATE messages SET is_command = 0, authored = 1 WHERE id = ?", (row_id,))
+
+        await self._run(update)
 
     def _insert_message(self, conn: sqlite3.Connection, msg: StoredMessage) -> int:
         cur = conn.execute(

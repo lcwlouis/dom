@@ -222,8 +222,11 @@ class PresenceChange:
 async def override_chat(app: App, chat_id: int, command: str, who: str) -> PresenceChange | None:
     resolved = int(await app.store.resolve_chat_id(chat_id))
     chat = next((c for c in await app.store.list_approved_chats() if c["chat_id"] == str(resolved)), None)
-    if chat is None or not await app.dispatch.override(resolved, command):
+    if chat is None:
         return None
+    async with pause_command_reply_recording():
+        if not await app.dispatch.override(resolved, command):
+            return None
     title = display_title(chat, app.owner_id)
     if command == "/wake":
         await record_event(app, f"{who} woke Dom in {title}")
@@ -300,7 +303,8 @@ async def fresh_start(app: App, chat_id: int, who: str, *, undo: bool = False) -
     await record_event(app, f"{who} started {title} fresh")  # before the floor, so only Dom's own note is left in view
     first_id = await store.record_chat_event(resolved, FRESH_EVENT)
     await chat_window.start_fresh(store, resolved, first_id, created_at)
-    app.dispatch.request_memory_pass(resolved)  # what was never read into notes is read before it leaves the prompt
+    async with pause_command_reply_recording():
+        app.dispatch.request_memory_pass(resolved)  # what was never read into notes is read before it leaves the prompt
     return f"Started {title} fresh. Nothing was deleted; /fresh undo puts it back."
 
 

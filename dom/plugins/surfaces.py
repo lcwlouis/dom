@@ -24,7 +24,7 @@ from dom.plugins.runner import PluginBusy, PluginError, PluginsUnavailable
 from dom.presence import read_habits
 from dom.skills import _visible
 from dom.telegram import gate
-from dom.telegram.executor import send_text
+from dom.telegram.executor import pause_command_reply_recording, send_text
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -127,7 +127,8 @@ async def handle_command(
             await _note_failure(app, msg.chat_id, f"/{name} result from plugin {plugin.manifest.name}", error)
             raise
     if asleep:  # the owner woke him for this
-        await app.dispatch.grumble_after_command(msg.chat_id, declared.name, args)
+        async with pause_command_reply_recording():
+            await app.dispatch.grumble_after_command(msg.chat_id, declared.name, args)
     log.info("plugin command /%s (%s) ran in a %s chat", name, plugin.manifest.name, scope)
     return True
 

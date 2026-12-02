@@ -72,10 +72,12 @@ async def request_approval(
         log.exception("could not confirm delivery of the approval prompt for chat %s", chat_id)
 
 
-async def resend_pending(bot, store: Store, owner_id: int, *, sleep=None) -> int:
-    """Send the prompt again for every chat still awaiting a decision (the owner's /pending)."""
+async def resend_pending(bot, store: Store, owner_id: int, *, sleep=None) -> tuple[int, int]:
+    """Send the prompt again for every chat still awaiting a decision (the owner's /pending).
+    Returns `(waiting_count, sent_count)`."""
+    pending = await store.list_pending_chats()
     sent = 0
-    for chat in await store.list_pending_chats():
+    for chat in pending:
         chat_id = int(chat["chat_id"])
         title = chat["title"] or str(chat_id)
         kind = "group" if chat_id < 0 else "chat"
@@ -86,4 +88,4 @@ async def resend_pending(bot, store: Store, owner_id: int, *, sleep=None) -> int
             sent += 1
         except Exception:
             log.exception("could not resend the approval prompt for chat %s", chat_id)
-    return sent
+    return len(pending), sent

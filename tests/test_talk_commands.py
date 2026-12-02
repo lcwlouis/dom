@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
-from dom import talk
+from dom import eval_tone, talk
+from dom.notice import send_notice
 from dom.presence import parse_habits
-from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database
+from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database, style_lines
 from dom.telegram import handlers
+from dom.telegram.executor import send_text
 from test_plugin_surfaces import SURFACES, approve as approve_plugin, fake_runner
 from test_tracer import JSON, SAME_SITE, traced  # noqa: F401
-from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
+from tghelpers import GROUP, OWNER, drain_dispatch, tg
 
 
 async def _post(client, text: str, **extra):
@@ -29,11 +33,13 @@ async def test_wake_and_sleep_from_talk_match_telegram_and_mirror_transcript(tra
         wake = await _post(client, "/wake")
         assert wake.status_code == 200, wake.text
         assert wake.json()["command"] is True
+        await drain_dispatch(app.dispatch)
         assert await app.dispatch.presence.is_online(OWNER, habits)
 
         sleep = await _post(client, "/sleep")
         assert sleep.status_code == 200, sleep.text
         assert sleep.json()["command"] is True
+        await drain_dispatch(app.dispatch)
         assert (await app.dispatch.presence.state(OWNER, habits))[0] == "asleep"
 
         page = (await client.get("/api/talk", headers=SAME_SITE)).json()
@@ -71,6 +77,43 @@ async def test_wake_from_talk_preserves_earlier_unread_messages(traced, browser)
     assert sent[0] == f"{talk.MIRROR} /wake" and set(sent[1:]) == {"Dom is up.", "got it!"}
 
 
+async def test_wake_catchup_turn_and_spawned_tasks_do_not_leak_into_command_replies(traced, browser, monkeypatch):
+    """Failing on c5471c2b: a catch-up turn spawned inside /wake must not record notices/text as is_command rows."""
+    app, _ = traced(json.dumps({"no_response": False, "react": None, "bubbles": [{"text": "awake reply"}]}))
+    app.dispatch.now.at = app.dispatch.now.at.replace(hour=2)
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="unread before wake", msg_id=1))
+    await drain_dispatch(app.dispatch)
+
+    real_guarded = app.dispatch._guarded_dispatch
+    spawned: list[asyncio.Task] = []
+
+    async def leaky_turn(chat_id, habits, waits, *, catch_up=False):
+        # Simulate both a direct send_text/send_notice_to during the catch-up turn and a spawned background task.
+        await send_text(app.bot, OWNER, "Turn fallback text", sleep=app.sleep)
+        await send_notice(app, OWNER, "Tool notice", ["detail"])
+        spawned.append(asyncio.create_task(send_text(app.bot, OWNER, "Spawned task text", sleep=app.sleep)))
+        await real_guarded(chat_id, habits, waits, catch_up=catch_up)
+
+    monkeypatch.setattr(app.dispatch, "_guarded_dispatch", leaky_turn)
+
+    async with browser(app) as client:
+        wake = await _post(client, "/wake")
+        assert wake.status_code == 200
+        await drain_dispatch(app.dispatch)
+        await asyncio.gather(*spawned)
+        page = (await client.get("/api/talk", headers=SAME_SITE)).json()
+
+    rows = await app.store._run(
+        lambda: app.store._conn.execute(
+            "SELECT role, text, is_command FROM messages WHERE chat_id = ? ORDER BY id", (str(OWNER),),
+        ).fetchall()
+    )
+    command_replies = [r["text"] for r in rows if r["role"] == "assistant" and r["is_command"]]
+    assert command_replies == ["Dom is up."]
+    # Also none of the turn/spawned notices leaked into Talk's command replies.
+    assert {m["text"] for m in page["messages"] if m["mine"]} == {"Dom is up.", "awake reply"}
+
+
 async def test_pending_and_bad_wake_args_from_talk(traced, browser):
     app, _ = traced()
     async with browser(app) as client:
@@ -78,10 +121,34 @@ async def test_pending_and_bad_wake_args_from_talk(traced, browser):
         assert empty_pending.status_code == 200 and empty_pending.json()["command"] is True
         bad_wake = await _post(client, "/wake notanumber")
         assert bad_wake.status_code == 200 and bad_wake.json()["command"] is True
+        await drain_dispatch(app.dispatch)
         page = (await client.get("/api/talk", headers=SAME_SITE)).json()
     replies = [m["text"] for m in page["messages"] if m["mine"]]
     assert "No chats waiting for approval." in replies
     assert "Use /wake or /wake <chat_id>." in replies
+
+
+async def test_pending_reports_failure_when_prompts_wait_but_all_resends_fail(traced, browser, monkeypatch):
+    """Failing on c5471c2b: if chats are pending but every resend fails, /pending must not say none are waiting."""
+    app, _ = traced()
+    await handlers.handle_message(app, tg(chat_id=GROUP, sender=222, text="let me in", msg_id=1))
+    real_send = app.bot.send_message
+
+    async def fail_prompt(chat_id, text, **kw):
+        if "Approve?" in text:
+            raise RuntimeError("telegram error")
+        return await real_send(chat_id, text, **kw)
+
+    monkeypatch.setattr(app.bot, "send_message", fail_prompt)
+
+    async with browser(app) as client:
+        res = await _post(client, "/pending")
+        assert res.status_code == 200
+        await drain_dispatch(app.dispatch)
+        page = (await client.get("/api/talk", headers=SAME_SITE)).json()
+
+    replies = [m["text"] for m in page["messages"] if m["mine"]]
+    assert replies == ["Couldn't resend the pending approval prompts in Telegram."]
 
 
 async def test_commands_with_arguments_work_from_talk(traced, browser):
@@ -92,31 +159,37 @@ async def test_commands_with_arguments_work_from_talk(traced, browser):
     await app.store.set_chat_auth_status(GROUP, "approved", title="Weekend crew")
 
     async with browser(app) as client:
-        # /wake and /sleep targeting another approved chat (with arguments)
         w = await _post(client, f"/wake {GROUP}")
-        assert w.status_code == 200 and await app.dispatch.presence.is_online(GROUP, parse_habits(""))
-        s = await _post(client, f"/sleep {GROUP}")
-        assert s.status_code == 200 and not await app.dispatch.presence.is_online(GROUP, parse_habits(""))
+        assert w.status_code == 200
+        await drain_dispatch(app.dispatch)
+        assert await app.dispatch.presence.is_online(GROUP, parse_habits(""))
 
-        # /wake with an unknown chat id replies "unknown chat" as in Telegram
+        s = await _post(client, f"/sleep {GROUP}")
+        assert s.status_code == 200
+        await drain_dispatch(app.dispatch)
+        assert not await app.dispatch.presence.is_online(GROUP, parse_habits(""))
+
         bad = await _post(client, "/wake 424242")
         assert bad.status_code == 200
 
-        # /assistant with arguments
         on = await _post(client, "/assistant on")
-        assert on.status_code == 200 and app.config.assistant.enabled is True
+        assert on.status_code == 200
+        await drain_dispatch(app.dispatch)
+        assert app.config.assistant.enabled is True
+
         maybe = await _post(client, "/assistant maybe")
         assert maybe.status_code == 200
 
-        # /fresh and /fresh undo
         fresh = await _post(client, "/fresh")
         assert fresh.status_code == 200
+        await drain_dispatch(app.dispatch)
+
         undo = await _post(client, "/fresh undo")
         assert undo.status_code == 200
 
-        # /status renders view.plain in Talk
         status = await _post(client, "/status")
         assert status.status_code == 200
+        await drain_dispatch(app.dispatch)
 
         page = (await client.get("/api/talk", headers=SAME_SITE)).json()
 
@@ -157,12 +230,11 @@ async def test_addressed_commands_match_telegram_bot_username(traced, browser):
     habits = parse_habits("")
 
     async with browser(app) as client:
-        # Addressed to this bot -> runs /wake
         ours = await _post(client, "/wake@" + app.bot_username)
         assert ours.status_code == 200 and ours.json()["command"] is True
+        await drain_dispatch(app.dispatch)
         assert await app.dispatch.presence.is_online(OWNER, habits)
 
-        # Addressed to another bot -> not a command for Dom, goes through normal chat turn
         theirs = await _post(client, "/sleep@" + "otherbot")
         assert theirs.status_code == 200 and theirs.json()["command"] is False
         assert await app.dispatch.presence.is_online(OWNER, habits)
@@ -180,6 +252,7 @@ async def test_plugin_command_with_arguments_works_from_talk(traced, browser, mo
     async with browser(app) as client:
         res = await _post(client, "/weather Tokyo")
         assert res.status_code == 200 and res.json()["command"] is True
+        await drain_dispatch(app.dispatch)
         page = (await client.get("/api/talk", headers=SAME_SITE)).json()
 
     assert calls == [{"command": "weather", "args": "Tokyo", "scope": "owner_dm"}]
@@ -187,6 +260,70 @@ async def test_plugin_command_with_arguments_works_from_talk(traced, browser, mo
         ("You", "/weather Tokyo"),
         ("Dom", "28C and clear in Tokyo"),
     ]
+
+
+async def test_unapproved_plugin_command_falls_back_to_ordinary_message_on_talk(traced, browser, monkeypatch):
+    """Failing on c5471c2b: if a plugin stops being approved between lookup and run, Talk falls back to Dom's turn."""
+    app, _ = traced(json.dumps({"no_response": False, "react": None, "bubbles": [{"text": "fallback answer"}]}))
+    await approve_plugin(app, browser, manifest=SURFACES, monkeypatch=monkeypatch)
+    await app.dispatch.presence.go_online(OWNER, parse_habits(""))
+
+    from dom.plugins import surfaces
+
+    async def rejected(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(surfaces, "handle_command", rejected)
+
+    async with browser(app) as client:
+        res = await _post(client, "/weather Tokyo")
+        assert res.status_code == 200
+        await drain_dispatch(app.dispatch)
+        page = (await client.get("/api/talk", headers=SAME_SITE)).json()
+
+    assert len(app.script.requests) == 1
+    assert [(m["who"], m["origin"], m["text"]) for m in page["messages"]] == [
+        ("You", "dashboard", "/weather Tokyo"),
+        ("Dom", None, "fallback answer"),
+    ]
+
+
+async def test_talk_command_runs_in_background_and_surfaces_failure(traced, browser, monkeypatch):
+    """Failing on c5471c2b: slow commands must not block HTTP POST /api/talk/send; failures surface in transcript."""
+    app, _ = traced()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_override(chat_id, command):
+        entered.set()
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(app.dispatch, "override", slow_override)
+
+    async with browser(app) as client:
+        res = await _post(client, "/wake")
+        assert res.status_code == 200 and res.json()["command"] is True
+        await entered.wait()
+        assert app.talk_commands_running == 1
+        assert (await client.get("/api/talk", headers=SAME_SITE)).json()["typing"] is True
+        release.set()
+        await drain_dispatch(app.dispatch)
+        assert app.talk_commands_running == 0
+        assert (await client.get("/api/talk", headers=SAME_SITE)).json()["typing"] is False
+
+        async def broken_override(chat_id, command):
+            raise RuntimeError("boom secret detail")
+
+        monkeypatch.setattr(app.dispatch, "override", broken_override)
+        failed = await _post(client, "/sleep")
+        assert failed.status_code == 200
+        await drain_dispatch(app.dispatch)
+        page = (await client.get("/api/talk", headers=SAME_SITE)).json()
+
+    replies = [m["text"] for m in page["messages"] if m["mine"]]
+    assert "That command didn't finish: check the logs and try again." in replies
+    assert not any("boom secret detail" in r for r in replies)
 
 
 async def test_relay_and_import_and_export_work_from_talk(traced, browser, monkeypatch):
@@ -216,6 +353,7 @@ async def test_relay_and_import_and_export_work_from_talk(traced, browser, monke
         exported = await _post(client, "/export")
         assert exported.status_code == 200 and exported.json()["command"] is True
 
+        await drain_dispatch(app.dispatch)
         page = (await client.get("/api/talk", headers=SAME_SITE)).json()
 
     texts = [m["text"] for m in page["messages"] if m["mine"]]
@@ -243,22 +381,72 @@ async def test_talk_commands_stay_owner_only(traced, monkeypatch):
     assert app.bot.of("send", OWNER) == []
 
 
-async def test_telegram_dm_command_appears_in_talk_without_colliding_with_msg_id(traced, browser):
+async def test_telegram_dm_command_recorded_before_reply_and_dedupes_redelivery(traced, browser):
+    """Failing on c5471c2b: Telegram command rows keep msg.msg_id, precede their reply, and dedupe redeliveries."""
     app, _ = traced(json.dumps({"no_response": False, "react": None, "bubbles": [{"text": "hey!"}]}))
-    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/wake", msg_id=1))
-    # A subsequent real Telegram message with default msg_id=1 must NOT be deduplicated against /wake.
-    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="hello", msg_id=1))
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/wake", msg_id=42))
+    # Redelivered update with the same msg_id=42 must dedupe in messages.
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/wake", msg_id=42))
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="hello", msg_id=43))
     await drain_dispatch(app.dispatch)
 
     async with browser(app) as client:
         page = (await client.get("/api/talk", headers=SAME_SITE)).json()
 
-    assert [(m["who"], m["origin"], m["text"]) for m in page["messages"]] == [
-        ("You", None, "/wake"),
-        ("Dom", None, "Dom is up."),
-        ("You", None, "hello"),
-        ("Dom", None, "hey!"),
-    ]
+    user_wakes = [m for m in page["messages"] if not m["mine"] and m["text"] == "/wake"]
+    assert len(user_wakes) == 1 and user_wakes[0]["msg_id"] == 42
+    assert [(m["who"], m["text"]) for m in page["messages"][:2]] == [("You", "/wake"), ("Dom", "Dom is up.")]
+    assert page["messages"][-2]["text"] == "hello" and page["messages"][-1]["text"] == "hey!"
+
+
+async def test_room_style_and_eval_tone_skip_command_rows_and_handle_old_schemas(traced, tmp_path):
+    """Failing on c5471c2b: room_lines/style_lines and eval_tone must ignore is_command rows and handle old schemas."""
+    app, _ = traced()
+    await app.dispatch.presence.go_online(OWNER, parse_habits(""))
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="normal hello", msg_id=1))
+    await drain_dispatch(app.dispatch)
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/wake", msg_id=2))
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/status", msg_id=3))
+
+    lines = await app.store.room_lines(OWNER, private=True)
+    assert [line.text for line in lines] == ["normal hello", "hey"]
+
+    now = datetime.now(timezone.utc)
+    at_cmd = (now - timedelta(minutes=10)).isoformat()
+    at_media = (now - timedelta(minutes=5)).isoformat()
+    conn = app.store._conn
+    conn.execute(
+        "INSERT INTO messages (chat_id, msg_id, sender_user_id, is_bot, role, visibility_scope, text, created_at, is_command) "
+        "VALUES (?, ?, ?, 0, 'user', 'owner_private', 'send me a voice note', ?, 1)",
+        (str(OWNER), 90, OWNER, at_cmd),
+    )
+    conn.execute(
+        "INSERT INTO messages (chat_id, msg_id, reply_to_msg_id, is_bot, role, visibility_scope, text, media_json, created_at) "
+        "VALUES (?, ?, ?, 1, 'assistant', 'owner_private', '[voice] hi', '{\"kind\": \"voice\"}', ?)",
+        (str(OWNER), 91, 90, at_media),
+    )
+    conn.commit()
+    days = eval_tone.media_days(conn, 1, now, str(OWNER))
+    assert days is not None and days[0]["asked"] == 0 and days[0]["unprompted"] == 1
+
+    # Older schema without is_command column still works in style_lines and eval_tone.
+    old_db = tmp_path / "old.db"
+    with sqlite3.connect(old_db) as old:
+        for version, name in MIGRATIONS:
+            if version < 50:
+                old.executescript((MIGRATIONS_DIR / name).read_text())
+        old.execute(
+            "INSERT INTO chats (chat_id, chat_type, authorization_status, visibility_scope, updated_at) "
+            "VALUES ('111', 'private', 'approved', 'owner_private', ?)",
+            (now.isoformat(),),
+        )
+        old.execute(
+            "INSERT INTO messages (chat_id, msg_id, role, visibility_scope, text, created_at) "
+            "VALUES ('111', 1, 'user', 'owner_private', 'hi from old schema', ?)",
+            (now.isoformat(),),
+        )
+        assert [line.text for line in style_lines(old, chat_id="111")] == ["hi from old schema"]
+        assert eval_tone.media_days(old, 1, now, "111") == [{"asked": 0, "unprompted": 0, "nudges": 0}]
 
 
 def test_command_message_migration_preserves_existing_rows(tmp_path):

@@ -71,6 +71,7 @@ class _CommandReplyScope:
     defer: bool = False
     pending: list[tuple[str, dict | None, str]] = field(default_factory=list)
     replied: bool = False
+    closed: bool = False
 
 
 _command_reply_scope: ContextVar[_CommandReplyScope | None] = ContextVar("dom_command_reply_scope", default=None)
@@ -86,6 +87,7 @@ async def command_reply_recording(
     try:
         yield scope
     finally:
+        scope.closed = True
         _command_reply_scope.reset(token)
 
 
@@ -120,7 +122,7 @@ async def record_command_reply_if_active(
     bot: Any, chat_id: int, text: str, *, media: dict | None = None,
 ) -> None:
     scope = _command_reply_scope.get()
-    if scope is None or scope.chat_id != chat_id or bot is not scope.app.bot or not text:
+    if scope is None or scope.closed or scope.chat_id != chat_id or bot is not scope.app.bot or not text:
         return
     scope.replied = True
     created_at = scope.app.dispatch.now().isoformat()

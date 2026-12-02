@@ -136,6 +136,7 @@ class App:
     plugin_command_times: dict[int, float] = field(default_factory=dict)  # per-chat cooldown outside the owner DM
     menu_dirty: bool = False  # True if set_my_commands failed and must be retried on the next background tick
     traces: TraceWriter | None = None  # the debug tracer (dom.tracer), opened by `dom run`
+    talk_commands_running: int = 0  # active background dashboard commands (shown as typing in Talk)
 
     def __post_init__(self) -> None:
         def now() -> datetime:
@@ -614,10 +615,12 @@ async def _execute_core_owner_command(
             await _send(app, msg.chat_id, code, pre=True)
         return
     if command == "/pending":
-        sent_count = await gate.resend_pending(app.bot, app.store, app.owner_id, sleep=app.sleep)
+        waiting, sent_count = await gate.resend_pending(app.bot, app.store, app.owner_id, sleep=app.sleep)
         await owner.record_event(app, f"{who} ran /pending: {await owner.pending_summary(app)}")
-        if not sent_count:
+        if not waiting:
             await _send(app, msg.chat_id, "No chats waiting for approval.")
+        elif not sent_count:
+            await _send(app, msg.chat_id, "Couldn't resend the pending approval prompts in Telegram.")
         return
     if command == "/status":
         await owner.show_view(app, msg.chat_id, await owner.render_status(app))
@@ -704,24 +707,27 @@ async def handle_command(
     if command in _SILENT_NON_OWNER_COMMANDS and not owner_dm:
         return True
     if owner_dm and command in _OWNER_ONLY_COMMANDS:
+        if not from_talk:
+            await record_command_message(app, msg, msg_id=msg.msg_id)
         async with command_reply_recording(
-            app, msg.chat_id, reply_to_msg_id=command_msg_id, defer=not from_talk,
+            app, msg.chat_id, reply_to_msg_id=command_msg_id if from_talk else msg.msg_id, defer=not from_talk,
         ) as scope:
             await _execute_core_owner_command(
                 app, msg, command, message=message, document=document, has_attachment=has_attachment,
             )
         if not from_talk:
-            await record_command_message(app, msg)
             for text, media, created_at in scope.pending:
-                await insert_command_reply(app, msg.chat_id, command_msg_id, text, media, created_at)
+                await insert_command_reply(app, msg.chat_id, msg.msg_id, text, media, created_at)
         return True
 
     async def on_accept() -> None:
         if owner_dm and not from_talk:
-            await record_command_message(app, msg)
+            await record_command_message(app, msg, msg_id=msg.msg_id)
 
     if owner_dm:
-        async with command_reply_recording(app, msg.chat_id, reply_to_msg_id=command_msg_id):
+        async with command_reply_recording(
+            app, msg.chat_id, reply_to_msg_id=command_msg_id if from_talk else msg.msg_id,
+        ):
             return await surfaces.handle_command(app, message, msg, command, on_accept=on_accept)
     return await surfaces.handle_command(app, message, msg, command)
 

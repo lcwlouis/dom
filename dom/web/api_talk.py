@@ -141,7 +141,7 @@ async def read_talk(
         "full": full,
         "messages": [_message(row, full) for row in rows],
         "has_more": has_more,
-        "typing": app.dispatch.turn_running(chat_id),
+        "typing": app.dispatch.turn_running(chat_id) or (chat_id == app.owner_id and app.talk_commands_running > 0),
         "traced": app.traces is not None,
     }
     if after is None and before is None:
