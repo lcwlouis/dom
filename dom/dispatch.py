@@ -58,6 +58,7 @@ from dom import style as tone
 from dom.reflection import mood
 from dom.reminders import Reminders
 from dom.stickers import resolve_sticker
+from dom.store import UnreadText
 from dom.skills import skill_view, skills_list
 from dom.telegram import executor, gate
 from dom.tools import REMIND_REQUEST, Tool, TurnCtx, enabled_tools
@@ -2650,8 +2651,8 @@ class Dispatcher:
         if not final_bot_turn and newest is not None:
             unread = await app.store.unread_human_turn(chat_id, newest.msg_id, newest.thread_id)
             if not unread:
-                unread = [(newest.text or "", newest.authored)]
-            answered = "\n".join(text for text, _ in unread)
+                unread = [UnreadText(newest.text or "", newest.authored, newest.msg_id)]
+            answered = "\n".join(item.text for item in unread)
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready
         media_offered: set[str] = set()  # media kinds this turn's note offers
@@ -2786,8 +2787,8 @@ class Dispatcher:
         if in_owner_dm and keep_word:
             requested = requested_actions(answered)
             # A forwarded reminder is chat content, even within a burst of the owner's own messages.
-            if any(not authored for _, authored in unread):
-                own_actions = requested_actions("\n".join(text for text, authored in unread if authored))
+            if any(not item.authored for item in unread):
+                own_actions = requested_actions("\n".join(item.text for item in unread if item.authored))
                 requested = tuple(action for action in requested if action.kind != "reminder" or action in own_actions)
             if (newest.authored and "remind" in offered
                     and any(action.kind == "reminder" for action in requested_actions(newest.text or ""))):
