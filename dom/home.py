@@ -738,19 +738,19 @@ class Home:
             raise ValueError(f"{rel} is a link; expected a regular file")
         return path
 
-    def _write_regular(self, rel: str, content: str) -> None:
+    def _write_regular(self, rel: str, content: str | bytes) -> None:
         path = self._regular_path(rel)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
             pending = Path(temp.name)
             try:
-                temp.write(content)
+                temp.write(content.encode("utf-8") if isinstance(content, str) else content)
                 temp.close()
                 pending.replace(path)
             finally:
                 pending.unlink(missing_ok=True)
 
-    def write_file(self, rel: str, content: str) -> None:
+    def write_file(self, rel: str, content: str | bytes) -> None:
         """Write a regular file in the home as a temporary file moved into place, so a cancelled write leaves the old one."""
         self._write_regular(rel, content)
 

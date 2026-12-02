@@ -894,9 +894,10 @@ class Dispatcher:
     def _habits(self) -> Habits:
         return read_habits(self.app.home)
 
-    def peek_presence(self, rows: list[dict]) -> list[tuple[State, datetime | None]]:
+    def peek_presence(self, rows: list[dict], *, habits: Habits | None = None) -> list[tuple[State, datetime | None]]:
         """Presence of each stored row as the next turn would find it; writes nothing."""
-        habits = self._habits()
+        if habits is None:
+            habits = self._habits()
         return [self.presence.peek(row, habits) for row in rows]
 
     async def _approved(self, chat_id: int) -> bool:
@@ -2575,11 +2576,13 @@ class Dispatcher:
         window: list[StoredMessage], until: datetime, away_count: int, final_bot_turn: bool, habits: Habits,
         *, extra_note: str = "", attempt: TurnAttempt | None = None, skill: str | None = None,
         tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None, opener: bool = False,
+        allow_media: bool = True,
     ) -> Actions:
         """`tool_free` offers no tool at all, so nothing can run while the model holds the note's private facts. It is
         also text only: no media, sticker, GIF or place-photo note, no media-promise check, and no prose rescue (which
         is a Jev call the owner's turn caps do not gate). `opener` is Dom texting first with nothing to follow up (not a
-        goal check-in): a good moment for media (dom.studio.moments)."""
+        goal check-in): a good moment for media when `studio.proactive` is on (dom.studio.moments). `allow_media=False`
+        withholds studio media for this turn (for example, any opener while `studio.proactive` is off)."""
         app = self.app
         now = self.now().astimezone(self.presence.tz)
         minutes = max(0, (until - now).total_seconds() / 60)
@@ -2714,8 +2717,9 @@ class Dispatcher:
                     or any(_has_media_secret(backup.api_key_env) for backup in studio_providers(config.studio, kind)))
             })
             if usable:
+                media_allowed = allow_media and (not opener or config.studio.proactive)
                 remaining = {}
-                if local_ready or app.cloud_studio is not None:
+                if media_allowed and (local_ready or app.cloud_studio is not None):
                     remaining = await app.studio_quota.remaining(config.studio, scope, chat_id, self.now())
                     if not local_ready:
                         keyed = await asyncio.to_thread(lambda: {
@@ -2727,7 +2731,7 @@ class Dispatcher:
                 local_only = await asyncio.to_thread(lambda: {
                     kind for kind in usable
                     if not any(_has_media_secret(b.api_key_env) for b in studio_providers(config.studio, kind))
-                }) if app.studio is not None and not local_ready else set()
+                }) if media_allowed and app.studio is not None and not local_ready else set()
                 if local_only:
                     # Away, so the kinds only the studio makes are not offered and nothing would ever ask for them,
                     # which is what reaches the executor's early probe. Look in the background instead, so the
@@ -2743,9 +2747,9 @@ class Dispatcher:
                     event_note = (
                         f"Today is an event day{what}: your media limits are raised, so a few more than usual are fine."
                     )
-                # At "often", code marks a good moment and the note says so plainly, only for kinds already on offer,
-                # and at most once per chat per spacing (dom.studio.moments).
-                if config.studio.spontaneity == "often" and (nudgeable := media_offered & NUDGE_NAMES.keys()):
+                # When `studio.proactive` is on, code marks a good moment at any pace and the note says so plainly,
+                # only for kinds already on offer, spaced and drawn by pace (dom.studio.policy.NUDGE_PACE).
+                if config.studio.proactive and (nudgeable := media_offered & NUDGE_NAMES.keys()):
                     _, delivered = await app.store.studio_usage(chat_id, self.now())
                     moment = good_moment(
                         newest, answered, window, self.now(), self.presence.tz, opener=opener,
@@ -2755,7 +2759,9 @@ class Dispatcher:
                         last_media=max((stamp for _, stamp in delivered), default=None),
                     )
                     # The claim starts the chat's spacing before the note carries the nudge (NudgeGate.claim).
-                    if moment is not None and await self.media_nudges.claim(chat_id, scope, self.now()):
+                    if moment is not None and await self.media_nudges.claim(
+                        chat_id, scope, self.now(), config.studio.spontaneity,
+                    ):
                         nudge = nudge_line(moment, nudgeable)
                         turn_log.step("Media nudge")
                         turn_log.event("media_nudge", moment=moment, kinds=sorted(nudgeable))

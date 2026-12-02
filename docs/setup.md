@@ -241,6 +241,11 @@ device by itself.
 
 ## Optional dashboard
 
+The dashboard's **Chats → Sticker sets** card accepts the same short names and share links as `/stickers`. Each tile
+opens its set in Telegram and has a remove button that asks you to confirm the set by name. Opening Chats fetches missing
+previews from Telegram in the background. The owner dashboard keeps a set thumbnail or up to three sticker images as a
+small WebP under `DOM_HOME/sticker_previews/`. Animated and video stickers use Telegram's still thumbnails when available.
+
 The owner dashboard is off by default. To publish it, put the dashboard behind
 a Cloudflare Access application with an allow policy for the owner and set the
 matching Access team and audience in `[web]`. Dom validates the signed

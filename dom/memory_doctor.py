@@ -91,6 +91,7 @@ QUESTION_SPACING = timedelta(hours=3)
 QUESTION_QUIET = timedelta(minutes=15)  # the DM must be this quiet before a question
 QUESTION_OPEN = timedelta(days=2)  # a question unanswered this long stops waiting, so the next can come
 WARN_SHARE, REARM_SHARE = 0.9, 0.85  # a note this full warns once; it warns again only after dropping below the second
+NEAR_FULL_SHARE = 0.85  # Home surfaces a nearly full note before the doctor sends a warning
 STALE_RELATIVE = timedelta(days=21)  # "next week" in a line at least this old
 STALE_STATUS = timedelta(days=30)  # "pending" in a line at least this old
 TEXT_KEPT = timedelta(days=30)  # a settled finding's note text is blanked after this; its key stays
@@ -818,7 +819,7 @@ class MemoryDoctor:
 
         filed, unfinished = await self._file(fixes)
         asked = await self._queue(questions)
-        warnings, newly_full = self._warnings(files, state)
+        warnings, newly_full, near_full = self._warnings(files, state)
         if newly_full:
             await self._warn(newly_full)
         # A note counts as checked only after a full run with Jev: without Jev (it may come with a config reload) the
@@ -833,6 +834,7 @@ class MemoryDoctor:
         state["counts"] = {"notes": len(files), "lines": len(every), "checked": len(changed), "filed": len(filed),
                            "questions": asked, "decisions": self._decisions}
         state["full"] = warnings
+        state["near_full"] = near_full
         await self._save_state(state)
         await app.store.settle_doctor_findings(self._stamp())
         await app.store.forget_doctor_text((self._now() - TEXT_KEPT).astimezone(timezone.utc).isoformat())
@@ -1155,17 +1157,21 @@ class MemoryDoctor:
 
     # -- early warnings --------------------------------------------------------------------------------------------
 
-    def _warnings(self, files: dict[str, tuple[str, float]], state: dict[str, Any]) -> tuple[list[dict], list[dict]]:
-        """Every bounded note past WARN_SHARE of its cap, and the ones that crossed it since the last warning."""
+    def _warnings(
+        self, files: dict[str, tuple[str, float]], state: dict[str, Any],
+    ) -> tuple[list[dict], list[dict], list[dict]]:
+        """Full notes, new warnings to send, and notes at the dashboard's earlier threshold."""
         warned = set(state["warned"])
-        full, newly = [], []
+        full, newly, near_full = [], [], []
         for rel, (text, _) in files.items():
             limit = limit_for(rel)
             if not limit or has_room(rel):
                 continue  # a place, project or goal note makes room instead of filling (dom.home.make_room)
             used = notes.visible_len(text)
+            item = {"file": rel, "used": used, "limit": limit}
+            if used >= NEAR_FULL_SHARE * limit:
+                near_full.append(item)
             if used >= WARN_SHARE * limit:
-                item = {"file": rel, "used": used, "limit": limit}
                 full.append(item)
                 if rel not in warned:
                     newly.append(item)
@@ -1173,7 +1179,7 @@ class MemoryDoctor:
             elif used < REARM_SHARE * limit:
                 warned.discard(rel)
         state["warned"] = sorted(warned)
-        return full, newly
+        return full, newly, near_full
 
     async def _warn(self, items: list[dict]) -> None:
         app = self.app
@@ -1372,7 +1378,7 @@ class MemoryDoctor:
 
     # -- the Memory page -------------------------------------------------------------------------------------------
 
-    async def summary(self) -> dict[str, Any]:
+    async def summary(self, *, include_archives: bool = True) -> dict[str, Any]:
         state = await self._state()
         pending = [row for row in await self.app.proposals.pending() if row["source"] == SOURCE]
         questions = await self.app.store.doctor_findings(("question", "asked"))
@@ -1389,7 +1395,8 @@ class MemoryDoctor:
             "fix_notes": len({json.loads(row["body_json"]).get("file") for row in pending}),
             "questions": len(questions),
             "full": state.get("full", []),
-            "archives": await asyncio.to_thread(self._archives),
+            "near_full": state.get("near_full", state.get("full", [])),
+            "archives": await asyncio.to_thread(self._archives) if include_archives else [],
             # Notes an interrupted change left for the owner's look: no more lines move to their archives until he
             # saves the note on the dashboard (dom.home.Home.needs_look).
             "needs_look": await asyncio.to_thread(self.app.home.scoped(allow_private=True).notes_needing_look),

@@ -20,9 +20,29 @@ if TYPE_CHECKING:
 Kind = Literal["voice", "video_note", "photo", "special"]
 SWITCH = {"voice": "voice", "video_note": "video_notes", "photo": "images", "special": "special"}
 Spontaneity = Literal["rarely", "sometimes", "often"]
-# How readily Dom adds media on his own (studio.spontaneity): the lead of the turn note, and a multiplier on every
-# per-chat limit (gaps divide by it). The global daily total, the switches and the spend caps stay as they are.
+# How readily Dom adds media on his own (studio.spontaneity): the lead of the turn note, a multiplier on every
+# per-chat limit (gaps divide by it), and (when studio.proactive is on) how readily good-moment nudges fire. The
+# global daily total, the switches and the spend caps stay as they are.
 SPONTANEITY_SCALE: dict[Spontaneity, float] = {"rarely": 0.5, "sometimes": 1.0, "often": 2.0}
+
+
+@dataclass(frozen=True)
+class NudgePace:
+    """Good-moment nudge eagerness for one spontaneity level: DM draw, group draw, and minimum spacing per chat."""
+
+    dm_chance: float
+    group_chance: float
+    spacing: timedelta
+
+    def chance(self, scope: str) -> float:
+        return self.group_chance if scope == "group" else self.dm_chance
+
+
+NUDGE_PACE: dict[Spontaneity, NudgePace] = {
+    "rarely": NudgePace(dm_chance=0.20, group_chance=0.10, spacing=timedelta(hours=6)),
+    "sometimes": NudgePace(dm_chance=0.35, group_chance=0.15, spacing=timedelta(hours=4)),
+    "often": NudgePace(dm_chance=0.50, group_chance=0.25, spacing=timedelta(hours=3)),
+}
 STUDIO_LEADS: dict[Spontaneity, str] = {
     "rarely": "Most replies stay text. Keep these for the rare moment one truly adds something; when in doubt, send text.",
     "sometimes": "Most replies stay text. Use these sparingly when they add something.",

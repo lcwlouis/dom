@@ -100,6 +100,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (47, "0046_memory_doctor.sql"),
     (48, "0047_public_ids.sql"),
     (49, "0048_import_reminder_proposals.sql"),
+    (50, "0049_goal_checkin_dates.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -2346,6 +2347,60 @@ class Store:
                 (max(1, min(limit, 20)),),
             )
         ])
+
+    async def today_timeline(self, owner_id: int, start: datetime, now: datetime) -> list[dict[str, Any]]:
+        """Home's local day in one read. Only the owner's own DM can contribute message text or playable media."""
+        bounds = {"owner": str(owner_id), "start": start.astimezone(timezone.utc).isoformat(),
+                  "now": now.astimezone(timezone.utc).isoformat()}
+        return await self._run(lambda: [dict(row) for row in self._conn.execute("""
+            WITH sent AS (
+                SELECT m.id, m.created_at AS at, m.chat_id, m.msg_id,
+                       CASE WHEN m.chat_id = :owner THEN m.text ELSE '' END AS text,
+                       CASE WHEN json_valid(m.media_json) THEN m.media_json END AS media
+                FROM chats c JOIN messages m ON m.chat_id = c.chat_id
+                WHERE c.authorization_status = 'approved' AND c.reachable = 1 AND c.hidden = 0 AND m.role = 'assistant'
+                  AND m.is_deleted = 0 AND m.pac_seen < 2 AND m.msg_id IS NOT NULL
+                  AND m.created_at BETWEEN :start AND :now
+            ), messages_today AS (
+                SELECT id, at, chat_id, msg_id, text,
+                       CASE json_extract(media, '$.kind')
+                           WHEN 'photo' THEN 'photo' WHEN 'special' THEN 'photo'
+                           WHEN 'voice' THEN 'voice' WHEN 'video_note' THEN 'video_note'
+                           ELSE 'reply' END AS kind,
+                       CASE WHEN chat_id = :owner THEN json_extract(media, '$.file') IS NOT NULL ELSE 0 END AS kept,
+                       CASE WHEN chat_id = :owner THEN json_extract(media, '$.still_file') IS NOT NULL ELSE 0 END AS still,
+                       0 AS quiet_count
+                FROM sent
+            ), events AS (
+                SELECT * FROM messages_today
+                UNION ALL
+                SELECT id, fired_at, chat_id, NULL, text, 'reminder', 0, 0, 0 FROM reminders
+                WHERE chat_id = :owner AND fired_at BETWEEN :start AND :now
+                UNION ALL
+                SELECT id, created_at, chat_id, NULL, text, 'import', 0, 0, 0 FROM messages
+                WHERE chat_id = :owner AND role = 'event' AND is_deleted = 0
+                  AND created_at BETWEEN :start AND :now AND text GLOB 'Filed [0-9]* imported fact*'
+                UNION ALL
+                SELECT h.id, h.created_at, :owner, NULL, g.text, 'checkin', 0, 0, 0
+                FROM goal_history h JOIN goals g ON h.goal_id = g.id
+                WHERE h.kind = 'checkin' AND h.created_at BETWEEN :start AND :now
+                UNION ALL
+                SELECT MAX(t.id), MAX(t.at), t.chat_id, NULL, '', 'quiet', 0, 0, COUNT(*)
+                FROM turns t JOIN chats c ON t.chat_id = c.chat_id
+                WHERE c.authorization_status = 'approved' AND c.reachable = 1 AND c.hidden = 0 AND t.at BETWEEN :start AND :now
+                  AND t.outcome = 'Stayed quiet'
+                GROUP BY t.chat_id
+            ), ranked AS (
+                SELECT *, COUNT(*) FILTER (WHERE kind <> 'quiet') OVER () AS day_count,
+                       kind IN ('photo', 'voice', 'video_note') AS is_media,
+                       COUNT(*) OVER (PARTITION BY kind IN ('photo', 'voice', 'video_note')) AS kind_count,
+                       ROW_NUMBER() OVER (PARTITION BY kind IN ('photo', 'voice', 'video_note')
+                                          ORDER BY at DESC, id DESC) AS kind_rank,
+                       ROW_NUMBER() OVER (ORDER BY at DESC, id DESC, kind) AS day_rank
+                FROM events
+            )
+            SELECT * FROM ranked WHERE day_rank <= 96 OR (is_media AND kind_rank <= 3) ORDER BY day_rank
+            """, bounds)])
 
     async def room_lines(self, chat_id: int | str | None, *, private: bool, limit: int = 400) -> list[Line]:
         """The newest messages in one chat (or, with None, in every chat) for its RoomStyle, oldest first. `private`

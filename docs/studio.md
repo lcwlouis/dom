@@ -50,13 +50,14 @@ a generated photo before sending it when his chat model takes images. See
 ## How readily Dom adds media
 
 `studio.spontaneity` sets how readily Dom adds a voice note, video note or photo on his own, in replies and when
-he writes first. Settings → What Dom may do → Media shows it as a small control with three levels:
+he writes first. `studio.proactive` (on by default) turns good-moment nudges and opener media on or off. Settings →
+What Dom may do → Media limits shows both:
 
-| Level | The turn note says | Per-chat limits | Gaps |
-|---|---|---|---|
-| `rarely` | keep media for the rare moment one truly adds something | halved (rounded down, at least 1) | doubled |
-| `sometimes` (default) | most replies stay text; use these sparingly | as set | as set |
-| `often` | send one when it fits; a voice note or a photo now and then makes you feel real; and at a good moment, that this is one | doubled | halved |
+| Level | The turn note says | Per-chat limits | Gaps | Proactive nudge (DM / group, spacing) |
+|---|---|---|---|---|
+| `rarely` | keep media for the rare moment one truly adds something | halved (rounded down, at least 1) | doubled | 20% / 10%, every 6 h |
+| `sometimes` (default) | most replies stay text; use these sparingly | as set | as set | 35% / 15%, every 4 h |
+| `often` | send one when it fits; a voice note or a photo now and then makes you feel real | doubled | halved | 50% / 25%, every 3 h |
 
 The level multiplies the per-chat limits and gaps of [Limits](#limits) below; it never raises past the global daily
 total, the spend caps or the switches, and a limit set to zero stays off. The level is your own baseline.
@@ -65,31 +66,37 @@ An event day's multiplier applies on top of it, but it can only raise a limit, a
 2 with a 2x ceiling is 4 at most at any level. With a 1.5x ceiling, "often" already puts it at 4, above the ceiling of
 3, so that day adds nothing; at "sometimes" the same day raises it to 3.
 
-### Good moments (at `often`)
+### Good moments and proactive media
 
-At `often`, code marks a turn as a good moment for a voice note or a photo and the turn note opens by saying so,
-naming only the kinds on offer right now ("This is a good moment for a voice note or a photo: they asked what you're up
-to…"). A good moment is a hello or Dom's first exchange of the day in that chat, someone asking what he's up to or how
-his day went, someone sharing a photo, a relaxed chat with no studio media from Dom there for 3 hours, or an opener
-(Dom texting first, matching his preset and mood of the day). Never: task mode, a skill or a document arriving, a goal
-check-in, a factual question or a request for detail, someone asking for media (he sends it then anyway), a bot's
-message, an owner message in a group (it may be answered privately, and private replies never carry media), or when no
-kind is on offer (switches, limits, gaps, an away studio with no cloud backup). A question counts as factual with or
-without a question mark, also after a lead-in ("hey, quick question: what is…", "btw where…"). A turn that calls a tool
-is told, with the tool results, that the nudge has been withdrawn. Dom drops any voice note, photo, round video or
-special video from the final reply and cuts any promises to send them. Media explicitly requested in the message
-being answered follows the usual studio rules.
+With `[studio] proactive = true` (the default), code marks a turn as a good moment for a voice note or a photo at all
+three paces and the turn note opens by saying so, naming only the kinds on offer right now ("This is a good moment for a
+voice note or a photo: they asked what you're up to…"). A good moment is a hello or Dom's first exchange of the day in
+that chat, someone asking what he's up to or how his day went, someone sharing a photo, a relaxed chat with no studio
+media from Dom there for 3 hours, or an opener (Dom texting first, matching his preset and mood of the day). Never: task
+mode, a skill or a document arriving, a goal check-in, a factual question or a request for detail, someone asking for
+media (he sends it then anyway), a bot's message, an owner message in a group (it may be answered privately, and private
+replies never carry media), or when no kind is on offer (switches, limits, gaps, an away studio with no cloud backup). A
+question counts as factual with or without a question mark, also after a lead-in ("hey, quick question: what is…", "btw
+where…"). A turn that calls a tool is told, with the tool results, that the nudge has been withdrawn. Dom drops any
+voice note, photo, round video or special video from the final reply and cuts any promises to send them. Media
+explicitly requested in the message being answered follows the usual studio rules.
 
-The nudge is rate-limited on its own: at most one per chat every 3 hours, and a good moment must also pass a draw of 50%
-in a DM or 25% in a group. A turn that wins the draw claims the chat's 3 hours in the store before its note carries the
-nudge, whatever Dom then sends (or doesn't), so an opener and a reply at the same time, or a reply composed again after a
-newer message, never both hear one. Everything else stays as
+The pace sets how eager it is (one table, `NUDGE_PACE` in `dom/studio/policy.py`): at "often" a good moment wins its draw 50% of the time in a DM and 25% in a group, at most once per chat per 3 hours; at "sometimes" 35% / 15% / 4 hours; at "rarely" 20% / 10% / 6 hours. A won draw wins over the pace's own wording ("when in doubt, send text" at "rarely"): the note asks for media and an answer without it is put back once.
+
+With `[studio] proactive = false`, no good-moment nudges fire and Dom's openers stay text at any pace; media you ask
+for, and media the model adds on its own in replies, still follow the normal limits and switches.
+
+Each nudge is rate-limited on its own from `NUDGE_PACE` in `dom/studio/policy.py`: at most one per chat per spacing
+(6 hours at `rarely`, 4 hours at `sometimes`, 3 hours at `often`), and a good moment must also pass a draw (20% / 35% /
+50% in a DM; 10% / 15% / 25% in a group). A turn that wins the draw claims the chat's spacing in the store before its
+note carries the nudge, whatever Dom then sends (or doesn't), so an opener and a reply at the same time, or a reply
+composed again after a newer message, never both hear one. When a nudged answer carries no voice note, photo or video
+note (a sticker isn't one), it is put back once using the turn's shared single put-back. Everything else stays as
 it is: the per-chat and daily limits, the gaps, the spend caps, `local_exempt_from_budget`, the privacy screen, and the
-style gates (a voice note is spoken, so its text never counts as a long reply). The constants are in
-`dom/studio/moments.py`. `dom eval tone` prints studio media per day, split asked for and unprompted, with the nudges
-given, so the change can be read after a few days. The split is a 15-minute word-match estimate: an item counts as asked
-for when the sender of the message it answers asked for media in the same chat and forum topic, since Dom last spoke
-there and in the 15 minutes before.
+style gates (a voice note is spoken, so its text never counts as a long reply). `dom eval tone` prints studio media per
+day, split asked for and unprompted, with the nudges given, so the change can be read after a few days. The split is a
+15-minute word-match estimate: an item counts as asked for when the sender of the message it answers asked for media in
+the same chat and forum topic, since Dom last spoke there and in the 15 minutes before.
 
 ## Where the studio runs
 

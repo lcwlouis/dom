@@ -8,6 +8,7 @@
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import * as Select from "$lib/components/ui/select";
+  import { Switch } from "$lib/components/ui/switch";
   import { toast } from "$lib/toast.svelte";
   import { cn } from "$lib/utils.js";
   import SettingCard from "./SettingCard.svelte";
@@ -48,6 +49,7 @@
   let drafts = $state<Record<StudioScope, Draft> | null>(null);
   let daily = $state<number | null>(null);
   let spontaneity = $state<Spontaneity>("sometimes");
+  let proactive = $state(true);
   let localExempt = $state(false);
   let saving = $state(false);
   // Cloud media spend this month against the media area's limit (E86), where /api/spend answers.
@@ -77,6 +79,7 @@
     drafts = { owner_dm: toDraft(loaded.limits.owner_dm), friend_dm: toDraft(loaded.limits.friend_dm), group: toDraft(loaded.limits.group) };
     daily = loaded.limits.daily;
     spontaneity = loaded.spontaneity;
+    proactive = loaded.proactive ?? true;
     localExempt = Boolean(loaded.local_exempt_from_budget);
     edited = false;
   }
@@ -87,7 +90,13 @@
       if (!edited) show(loaded);
       // With edits in progress (even half-typed ones) the drafts stay. If another save left the limits as they were,
       // the editor just takes the new revision; if it changed them, saving gets a 409 rather than losing either.
-      else if (view && JSON.stringify(loaded.limits) === JSON.stringify(view.limits)) view = loaded;
+      else if (
+        view
+        && JSON.stringify(loaded.limits) === JSON.stringify(view.limits)
+        && loaded.spontaneity === view.spontaneity
+        && (loaded.proactive ?? true) === (view.proactive ?? true)
+        && Boolean(loaded.local_exempt_from_budget) === Boolean(view.local_exempt_from_budget)
+      ) view = loaded;
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -132,6 +141,7 @@
     limits !== null && (
       JSON.stringify(limits) !== JSON.stringify(view!.limits)
       || spontaneity !== view!.spontaneity
+      || proactive !== (view!.proactive ?? true)
       || localExempt !== Boolean(view!.local_exempt_from_budget)
     ),
   );
@@ -142,7 +152,7 @@
     saving = true;
     try {
       const result = await send<StudioLimitsView>("/api/studio/limits", {
-        revision: view!.revision, limits, spontaneity, local_exempt_from_budget: localExempt,
+        revision: view!.revision, limits, spontaneity, proactive, local_exempt_from_budget: localExempt,
       });
       revision = result.revision;
       show(result);
@@ -264,13 +274,13 @@
   {:else}
     {@const owner = view.owner}
     <div class="@container/limits grid gap-4">
-      <!-- The pace and the daily total, one row each over the full width, so neither box runs short beside the other.
-           On a wide card each row's name sits in a column of its own, the controls beside it. -->
+      <!-- Pace, proactive media and global limits: one control per row in the shape of System → Settings,
+           with explanations in (i) tooltips and one quiet status line at the bottom. -->
       <div class="divide-y rounded-xl border bg-raised/30">
-        <fieldset class="grid items-center gap-x-4 gap-y-2.5 p-4 @3xl/limits:grid-cols-[14rem_1fr]" data-spontaneity>
+        <fieldset class="grid items-center gap-x-4 gap-y-2.5 px-4 py-3.5 @3xl/limits:grid-cols-[14rem_1fr]" data-spontaneity>
           <legend class="float-left flex w-full items-center gap-1 font-medium">
             How readily Dom adds media
-            <InfoGlyph label="About spontaneity">How often he adds a voice note, video note or photo on his own, in replies and when he writes first. It scales every per-chat limit and gap below and never passes the daily total.</InfoGlyph>
+            <InfoGlyph label="About spontaneity">How often he adds a voice note, video note or photo on his own, in replies and when he writes first. Scales every per-chat limit, gap and proactive nudge cadence below, and never passes the daily total.</InfoGlyph>
           </legend>
           <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
             <div class="grid w-full max-w-sm grid-cols-3 rounded-lg border bg-raised p-0.5">
@@ -287,37 +297,56 @@
             <p class="min-w-48 flex-1 text-sm text-muted-foreground" aria-live="polite">{SPONTANEITY.find((option) => option.value === spontaneity)?.hint}</p>
           </div>
         </fieldset>
-        <fieldset class="grid items-center gap-x-4 gap-y-2.5 p-4 @3xl/limits:grid-cols-[14rem_1fr]">
-          <legend class="float-left w-full font-medium">Global limits</legend>
-          <div class="grid gap-2.5">
-            <div class="flex flex-wrap items-center gap-x-6 gap-y-2.5">
-              <div class="flex items-center gap-2">
-                <label for="limit-daily" class="text-sm">All chats</label>
-                <Input
-                  id="limit-daily" class="h-9 w-20" type="number" inputmode="numeric" min="0" step="1" required
-                  aria-invalid={!whole(daily) || undefined} bind:value={daily}
-                />
-                {@render unit("per day")}
-              </div>
-              <label class="flex items-start gap-2 text-sm">
-                <input type="checkbox" class="mt-0.5 accent-(--signal)" bind:checked={localExempt} />
-                <span>
-                  <span class="font-medium">Local studio doesn't count toward it</span>
-                  <span class="block text-xs text-muted-foreground">Per-chat limits, spontaneity and gaps still apply.</span>
-                </span>
-              </label>
-            </div>
-            <p class="text-sm text-muted-foreground">
-              {#if owner.daily_left > 0}<span class="font-mono">{owner.daily_left}</span> left today across all chats.{:else}All chats have used today's total.{/if}
-              {#if mediaSpend}
-                <span class="block" data-media-spend>
-                  Cloud media this month: <span class="font-mono">{money(mediaSpend.spent)}</span>{#if mediaSpend.cap !== null}{" "}of
-                  <span class="font-mono">{money(mediaSpend.cap)}</span> (<span class="font-mono">{money(mediaSpend.left ?? 0)}</span>{" "}left){:else}, no limit{/if}.
-                </span>
-              {/if}
-            </p>
+
+        <div class="flex items-center justify-between gap-4 px-4 py-3.5" data-proactive>
+          <span class="flex min-w-0 items-center gap-1">
+            <label for="media-proactive" class="font-medium">Proactive media</label>
+            <InfoGlyph label="About proactive media">Nudges Dom to send voice notes, photos or round videos at good moments and lets him include media when he writes first, at every pace (scaled by the pace above). When off, no nudges fire and openers stay text; media you ask for still works.</InfoGlyph>
+          </span>
+          <Switch
+            id="media-proactive"
+            checked={proactive}
+            onCheckedChange={(on) => {
+              proactive = on;
+              edited = true;
+            }}
+          />
+        </div>
+
+        <div role="group" aria-label="Global limits" class="divide-y">
+          <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3.5" data-global-daily>
+            <span class="flex min-w-0 items-center gap-1">
+              <label for="limit-daily" class="font-medium">Global limit</label>
+              <InfoGlyph label="About the global limit">Maximum studio items across all chats in a rolling 24 hours. Every per-chat limit stays inside this total.</InfoGlyph>
+            </span>
+            <span class="flex items-center gap-2">
+              <Input
+                id="limit-daily" class="h-9 w-20" type="number" inputmode="numeric" min="0" step="1" required
+                aria-invalid={!whole(daily) || undefined} bind:value={daily}
+              />
+              {@render unit("per day")}
+            </span>
           </div>
-        </fieldset>
+
+          <div class="flex items-center justify-between gap-4 px-4 py-3.5" data-local-exempt>
+            <span class="min-w-0 text-balance">
+              <label for="limit-local-exempt" class="font-medium">Local studio doesn't count toward it</label>{" "}
+              <InfoGlyph label="About local studio exemption">When on, media made on your local Studio does not count toward the global daily limit. Per-chat limits, spontaneity and gaps still apply, and cloud backups still obey the global limit.</InfoGlyph>
+            </span>
+            <Switch
+              id="limit-local-exempt"
+              checked={localExempt}
+              onCheckedChange={(on) => {
+                localExempt = on;
+                edited = true;
+              }}
+            />
+          </div>
+
+          <p class="px-4 py-2.5 text-xs text-muted-foreground" data-global-status>
+            {#if owner.daily_left > 0}<span class="font-mono">{owner.daily_left}</span> left today across all chats{:else}All chats have used today's total{/if}{#if mediaSpend}<span class="mx-1.5" aria-hidden="true">·</span><span data-media-spend>Cloud media this month: <span class="font-mono">{money(mediaSpend.spent)}</span>{#if mediaSpend.cap !== null}{" "}of <span class="font-mono">{money(mediaSpend.cap)}</span> (<span class="font-mono">{money(mediaSpend.left ?? 0)}</span>{" "}left){:else}, no limit{/if}</span>{/if}
+          </p>
+        </div>
       </div>
 
       <div class="grid gap-2">

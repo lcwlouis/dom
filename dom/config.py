@@ -901,12 +901,19 @@ class StudioConfig(BaseModel):
     )
     spontaneity: Literal["rarely", "sometimes", "often"] = Field(
         "sometimes", description="How readily Dom adds a voice note, video note or photo on his own, in replies and when "
-        "he writes first: rarely (the prompt says to keep them for when they matter, and the per-chat limits are halved "
-        "and the gaps doubled), sometimes (the default) or often (the prompt invites them, the per-chat limits double "
-        "and the gaps halve, and at a good moment, such as a hello, being asked about his day, a shared photo, a relaxed "
-        "chat or an opener, the turn note says plainly that this is one, at most once per chat every 3 hours). It never passes the global daily total, the spend caps or the switches above. The level is "
-        "your own baseline: an event day can only raise a limit, and its ceiling (`event_day_max_multiplier`) bounds only "
-        "what the day adds, so when the level already puts a limit above the ceiling the day adds nothing.",
+        "he writes first: rarely (the prompt says to keep them for when they matter, per-chat limits are halved and gaps "
+        "doubled), sometimes (the default) or often (the prompt invites them, per-chat limits double and gaps halve). "
+        "When `studio.proactive` is on, the pace also sets how often good-moment nudges and opener media fire (rarely: "
+        "20% DM / 10% group, at most one every 6 hours; sometimes: 35% DM / 15% group, every 4 hours; often: 50% DM / "
+        "25% group, every 3 hours). It never passes the global daily total, the spend caps or the switches above. The "
+        "level is your own baseline: an event day can only raise a limit, and its ceiling (`event_day_max_multiplier`) "
+        "bounds only what the day adds, so when the level already puts a limit above the ceiling the day adds nothing.",
+    )
+    proactive: bool = Field(
+        True, description="When on, Dom gets good-moment nudges for voice notes, photos and round video notes and may "
+        "include media when he writes first (openers), at all three paces (`studio.spontaneity` sets the draw chance "
+        "and spacing). When off, no good-moment nudges fire and openers stay text at any pace; media you ask for and "
+        "media the model adds on its own in replies still follow the normal limits.",
     )
     local_exempt_from_budget: bool = Field(
         False,
