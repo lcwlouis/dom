@@ -1798,7 +1798,9 @@ async def test_the_reminder_put_back_needs_own_words_in_the_owner_dm(setup_dispa
 
 
 @pytest.mark.parametrize("authored", [True, False])
-async def test_only_the_latest_message_can_require_the_reminder_tool(setup_dispatch, authored):
+async def test_an_earlier_own_reminder_request_in_the_turn_requires_the_tool(setup_dispatch, authored):
+    """Owner decision (2 Dec): a reminder asked for in any of the owner's own messages this turn counts, also in the
+    regex fallback (no Jev here); a forwarded one never does."""
     from test_agent import said
     from tghelpers import NOW
 
@@ -1813,7 +1815,7 @@ async def test_only_the_latest_message_can_require_the_reminder_tool(setup_dispa
     requests = turn_requests(app)
     if authored:
         assert len(requests) == 2
-        assert "was not called successfully" in requests[-1]["messages"][-1]["content"]
+        assert "The owner asked you to schedule a reminder" in requests[-1]["messages"][-1]["content"]
     else:
         assert len(requests) == 1
     assert [call[2] for call in app.bot.of("send")] == (["I haven't set a reminder yet."] if authored else [confirmation])

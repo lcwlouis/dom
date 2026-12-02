@@ -1844,11 +1844,13 @@ class Dispatcher:
         ):
             return repair_state.intent  # model Retry, or the same turn composed again
         fallback = intent.regex_intent(unread, newest, remind_offered)
-        if self.jev is None or not any(item.authored for item in unread):
-            pending = intent.PendingIntent.ready(fallback)
+        if self.jev is None or not any(item.authored and item.text.strip() for item in unread):
+            pending = intent.PendingIntent.ready(fallback)  # no Jev, or nothing the owner wrote (media only)
         else:
             state = intent.state(unread, window)
-            pending = intent.PendingIntent(fallback, asyncio.create_task(self._ask_intent(chat_id, scope, state)))
+            pending = intent.PendingIntent(
+                fallback, asyncio.create_task(self._ask_intent(chat_id, scope, state)), partial=intent.partial(unread),
+            )
         if repair_state is not None:
             repair_state.intent, repair_state.intent_for = pending, newest.msg_id
         return pending
@@ -2819,10 +2821,8 @@ class Dispatcher:
         keep_word = not final_bot_turn and not tool_free and newest is not None
         # What the owner asked Dom to do with a tool (Jev in parallel with the chat model, with regex fallback).
         required_tool, turn_intent = None, None
-        if in_owner_dm and keep_word:
-            if preferred_name.asks_for_a_name(newest.text or ""):
-                required_tool = ("set_preferred_name", preferred_name.NAME_REQUEST)
-            turn_intent = self._turn_intent(chat_id, scope, window, unread, newest, "remind" in offered, repair_state)
+        if in_owner_dm and keep_word and preferred_name.asks_for_a_name(newest.text or ""):
+            required_tool = ("set_preferred_name", preferred_name.NAME_REQUEST)
         # A turn that answers someone is held to the room's style (D24 b): its bubbles, its length and worn bits, against
         # every unread human message it answers. The owner DM is exempt from the length check in task mode, and when
         # he asks a question the note's own facts (agenda, reminders, goals) may answer at length.
@@ -2832,6 +2832,9 @@ class Dispatcher:
                 room=room, recent=await app.store.recent_dom_bubbles(tone.RECENT_BUBBLES, private=in_owner_dm),
                 answered=answered, check_length=task is None and not (briefing and tone.asks(answered)),
             )
+        # Started right before the try whose finally cancels it, so no await in between can leak the Jev task.
+        if in_owner_dm and keep_word:
+            turn_intent = self._turn_intent(chat_id, scope, window, unread, newest, "remind" in offered, repair_state)
         try:
             if attempt is None:
                 actions = await run_turn(

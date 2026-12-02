@@ -382,3 +382,23 @@ async def test_eval_intent_script_offline_with_scripted_jev():
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         exit_code = await eval_intent.evaluate(cases, "test-key", "~typesafe/jev-latest", http=http)
     assert exit_code == 0
+
+
+def test_a_partial_state_never_lets_jevs_no_drop_a_regex_hit():
+    """Review of #185: Jev sees at most NEW_MSG_CHARS per message and NEW_BLOCK_CHARS per burst; a confident "no" on that
+    cut state must not overrule a reminder the regex finds in the full text."""
+    from dom import intent
+    from dom.intent import UnreadText
+
+    no = {kind: {"type": "choice", "choice": "no", "confidence": 0.99} for kind in intent.QUESTIONS}
+    long_one = [UnreadText("x" * 520 + "\nremind me to call mum at 9pm", True, 1)]
+    burst = [UnreadText("remind me to call mum at 9pm", True, 1)] + [UnreadText("y" * 450, True, i) for i in range(2, 7)]
+    for unread in (long_one, burst):
+        fallback = intent.regex_intent(unread, None, True)
+        assert fallback.reminders == 1
+        assert intent.partial(unread)
+        verdict = intent.merge(no, fallback, partial=True)
+        assert verdict.reminders == 1 and any(action.kind == "reminder" for action in verdict.requested)
+    whole = [UnreadText("thanks!", True, 1)]
+    assert not intent.partial(whole)
+    assert intent.merge(no, intent.regex_intent(whole, None, True)).reminders == 0
