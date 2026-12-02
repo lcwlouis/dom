@@ -302,6 +302,7 @@ single-word labels when the clause supplies a clear cue, such as "Google: works 
 Jev about ambiguous labels such as "Mia: texts daily", where Mia could be doing the texting, and about a fronted
 destination ("Porto drive" for "Drives to Porto"), which reads exactly like a person ("Mia walk" for "Walks to Mia"). After "the", lower-case
 "us" reads as the country.
+When a line splits a clause or comma unit and pairs part of it with a value from another unit or an extra date, time or number (such as "Lives in Munich and works in Berlin" for "Lives in Berlin and works in Munich", or "Kids: Mia 4, Leo 7" for "Kids: Mia 7, Leo 4"), the word check sends it to Jev too.
 
 A fact leaves the queue only when:
 

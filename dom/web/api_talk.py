@@ -141,7 +141,7 @@ async def read_talk(
         "full": full,
         "messages": [_message(row, full) for row in rows],
         "has_more": has_more,
-        "typing": app.dispatch.turn_running(chat_id),
+        "typing": app.dispatch.turn_running(chat_id) or (chat_id == app.owner_id and app.talk_commands_running > 0),
         "traced": app.traces is not None,
     }
     if after is None and before is None:
@@ -172,7 +172,7 @@ async def send(request: Request) -> dict:
     body = await _input(request, Send, MAX_SEND)
     photo, document = _decoded(body.photo, "photo"), _decoded(body.file, "file")
     try:
-        msg_id = await talk.send_from_dashboard(
+        outcome = await talk.send_from_dashboard(
             app, body.text, photo=photo, mime=body.mime, document=document, name=body.name,
         )
     except talk.TalkRefused as refusal:
@@ -180,7 +180,7 @@ async def send(request: Request) -> dict:
     except Exception as exc:
         log.warning("could not send the owner's dashboard message (%s)", type(exc).__name__, exc_info=True)
         raise HTTPException(502, "Telegram didn't take the message. Try again in a moment.") from None
-    return {"msg_id": msg_id}
+    return {"msg_id": outcome.msg_id, "command": outcome.command}
 
 
 @router.post("/api/talk/note")

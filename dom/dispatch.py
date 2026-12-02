@@ -1030,7 +1030,8 @@ class Dispatcher:
                     await self.presence.sleep(chat_id, habits)
                     return True
                 await self.presence.wake(chat_id, habits)
-                await self._guarded_dispatch(chat_id, habits, waits, catch_up=True)
+                async with executor.pause_command_reply_recording():
+                    await self._guarded_dispatch(chat_id, habits, waits, catch_up=True)
                 return True
         except TelegramMigrateToChat as exc:
             log.info("chat %s migrated to %s during override", chat_id, exc.migrate_to_chat_id)
