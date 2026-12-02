@@ -8,6 +8,7 @@
   import { onMount } from "svelte";
   import { getJSON, send, type HomeData, type Upcoming } from "$lib/api";
   import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
+  import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import HourlyBars from "$lib/components/HourlyBars.svelte";
   import LocalClock from "$lib/components/LocalClock.svelte";
   import ForYou from "$lib/components/home/ForYou.svelte";
@@ -163,7 +164,7 @@
       {/if}
     </Card.Root>
 
-    <Card.Root aria-labelledby="vibe-title">
+    <Card.Root role="region" aria-labelledby="vibe-title">
       <Card.Content class="flex h-full flex-col">
         <div class="flex items-start justify-between gap-3">
           <p class="kicker">02 / Today's vibe</p>
@@ -194,11 +195,11 @@
           </div>
         {/if}
         {#if home.vibe.notice}
-          <div class="mt-4 flex flex-col items-start gap-2.5">
-            <p class="text-sm text-muted-foreground">{home.vibe.notice}</p>
+          <div class="mt-4 flex items-center gap-1.5">
             <Button variant="secondary" size="sm" disabled={addingMoods} onclick={addMoods}>
               {addingMoods ? "Adding…" : "Add the moods"}
             </Button>
+            <InfoGlyph label="About Classic moods">{home.vibe.notice}</InfoGlyph>
           </div>
         {/if}
         <div class="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">

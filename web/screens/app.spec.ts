@@ -1121,18 +1121,19 @@ test.describe("interactions under the CSP", () => {
 
   test("Home's vibe strip shows each pick's mood as text, and Add the moods writes once and clears the notice", async ({ page }) => {
     const problems = await watch(page);
+    const notice = "Your Classic preset lists no moods, so Dom picks it when nothing else suits and now and then at random. One tap adds a moods line.";
     let added = 0;
     await page.route("**/api/home", async (route) => {
       const response = await route.fetch();
       const data = await response.json();
-      if (!added) data.vibe.notice = "Your Classic preset lists no moods, so Dom picks it when nothing else suits and now and then at random. One tap adds a moods line.";
+      if (!added) data.vibe.notice = notice;
       await route.fulfill({ response, json: data });
     });
     await page.route("**/api/presets/classic-moods", async (route) => {
       added += 1;
       await route.fulfill({ json: { message: "Added the moods to Classic." } });
     });
-    for (const viewport of [viewports.phone, viewports.desktop]) {
+    for (const [layout, viewport] of Object.entries(viewports)) {
       added = 0;
       await page.setViewportSize(viewport);
       await page.goto("/app");
@@ -1141,9 +1142,68 @@ test.describe("interactions under the CSP", () => {
       await expect(strip.getByRole("listitem").first()).toContainText("sad");
       await expect(strip.getByRole("listitem").nth(1)).toContainText("switched");
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      const card = page.getByRole("region").filter({ has: strip });
+      const glyph = card.getByRole("button", { name: "About Classic moods" });
+      const tooltip = page.locator("[data-slot=tooltip-content]").filter({ hasText: notice });
+      await expect(page.getByText(notice, { exact: true })).toBeHidden();
+      await expect(card).toHaveScreenshot(`classic-moods-${layout}.png`);
+      await glyph.click();
+      await expect(tooltip).toBeVisible();
+      await glyph.press("Escape");
+      await expect(tooltip).toBeHidden();
       await page.getByRole("button", { name: "Add the moods" }).click();
       await expect(page.getByRole("button", { name: "Add the moods" })).toHaveCount(0);
+      await expect(glyph).toHaveCount(0);
       expect(added).toBe(1);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("Chats previews sticker sets and removes just the confirmed set", async ({ page }) => {
+    const problems = await watch(page);
+    const original = await (await page.request.get("/api/chats")).json();
+    const [cats, sky, plants] = original.stickers;
+    const extra = "TinyComets_by_examplebot";
+    const shareLink = `https://t.me/addstickers/${extra}`;
+    const changes: { action: string; name: string }[] = [];
+    await page.route("**/api/stickers", async (route) => {
+      const change = route.request().postDataJSON();
+      changes.push(change);
+      const stickers = change.action === "remove" ? [cats, plants] : [cats, plants, extra];
+      await route.fulfill({ json: { ...original, stickers, changed: true, message: "Sticker sets updated." } });
+    });
+    for (const [layout, viewport] of Object.entries(viewports)) {
+      changes.length = 0;
+      await page.setViewportSize(viewport);
+      await page.goto("/app/chats");
+      const card = page.getByRole("region", { name: "Sticker sets" });
+      for (const name of [cats, sky]) {
+        const image = card.getByRole("img", { name: `Preview of ${name}` });
+        await expect(image).toBeVisible();
+        await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+      }
+      await expect(card.getByText("No preview yet")).toBeVisible();
+      await expect(card).toHaveScreenshot(`sticker-sets-${layout}.png`);
+
+      const input = card.getByRole("textbox", { name: "Set name or link" });
+      await input.fill(shareLink);
+      const remove = card.getByRole("button", { name: `Remove ${sky}`, exact: true });
+      await remove.focus();
+      await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: `Remove ${sky}` })).toBeVisible();
+      await remove.click();
+      const dialog = page.getByRole("alertdialog", { name: `Remove ${sky}?` });
+      await dialog.getByRole("button", { name: "Keep it" }).click();
+      await expect(dialog).toBeHidden();
+      expect(changes).toEqual([]);
+
+      await remove.click();
+      await dialog.getByRole("button", { name: "Remove set" }).click();
+      await expect(remove).toHaveCount(0);
+      await expect(card.getByRole("link", { name: new RegExp(cats) })).toBeVisible();
+      await expect(input).toHaveValue(shareLink);
+      await card.getByRole("button", { name: "Add", exact: true }).click();
+      await expect(input).toHaveValue("");
+      expect(changes).toEqual([{ action: "remove", name: sky }, { action: "add", name: shareLink }]);
     }
     expect(problems).toEqual([]);
   });
