@@ -704,7 +704,7 @@ async def test_busy_and_asleep_deferrals_keep_retry_attempts_and_reuse_vetted_dr
     await tick(app)  # composes + vets, then owner writes -> deferred with draft
     run = await latest(app, job)
     assert (run["state"], run["detail"], run["attempts"], run["deferrals"]) == ("deferred", "busy", 0, 1)
-    assert run["output"] is None and json.loads(run["draft_json"]) == ["First bubble.", "Second bubble."]
+    assert run["output"] is None and json.loads(run["draft_json"])["bubbles"] == ["First bubble.", "Second bubble."]
     first_turn_id = run["turn_id"]
 
     # Mark the owner's message read, then flip presence to asleep right as compose_and_deliver checks it:
@@ -723,7 +723,7 @@ async def test_busy_and_asleep_deferrals_keep_retry_attempts_and_reuse_vetted_dr
         await tick(app, minutes=5)
     run = await latest(app, job)
     assert (run["state"], run["detail"], run["attempts"], run["deferrals"]) == ("deferred", "asleep", 0, 2)
-    assert json.loads(run["draft_json"]) == ["First bubble.", "Second bubble."]
+    assert json.loads(run["draft_json"])["bubbles"] == ["First bubble.", "Second bubble."]
 
     await tick(app, minutes=10)
     run = await latest(app, job)
@@ -785,3 +785,48 @@ async def test_zero_day_budget_blocks_every_run(make_app):
     run = await latest(app, job)
     assert run["state"] == "blocked" and "$0.00" in run["detail"]
     assert not app.script.requests and len(sends(app)) == 1
+
+
+async def test_edit_between_still_wanted_and_finish_discards_stale_draft(make_app, monkeypatch):
+    old_reply = json.dumps({"bubbles": [{"text": "Old brief."}]})
+    new_reply = json.dumps({"bubbles": [{"text": "New brief."}]})
+    app = await ready(make_app, old_reply, new_reply)
+    job = await create(app, instruction="Old instruction", at="08:00")
+
+    compose = app.dispatch._compose_turn
+    finish = app.store.finish_job_run
+    edited = False
+
+    async def write_during_compose(*args, **kwargs):
+        actions = await compose(*args, **kwargs)
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(OWNER), msg_id=9002, sender_user_id=OWNER, role="user",
+            visibility_scope="owner_private", text="hang on", created_at=app.dispatch.now().isoformat(),
+        ))
+        return actions
+
+    async def edit_before_finish(*args, **kwargs):
+        nonlocal edited
+        if not edited:
+            edited = True
+            app.dispatch.now.at = NOW + timedelta(minutes=1)
+            assert await app.scheduled.update(
+                job["public_id"], job["updated_at"], spec(instruction="New instruction", at="08:20"),
+            )
+        return await finish(*args, **kwargs)
+
+    monkeypatch.setattr(app.dispatch, "_compose_turn", write_during_compose)
+    monkeypatch.setattr(app.store, "finish_job_run", edit_before_finish)
+    await tick(app)
+    assert (await latest(app, job))["state"] == "deferred" and not sends(app)
+
+    monkeypatch.setattr(app.dispatch, "_compose_turn", compose)
+    monkeypatch.setattr(app.store, "finish_job_run", finish)
+    await app.store.mark_chat_read(OWNER, 9002)
+    await tick(app, minutes=21)  # 08:21 after edit to 08:20
+
+    run = await latest(app, job)
+    assert (run["state"], run["output"], run["draft_json"]) == ("sent", "New brief.", None)
+    assert [m[2] for m in sends(app)] == ["New brief."]
+    assert len(app.script.requests) == 2 and "New instruction" in json.dumps(app.script.requests[1])
+    assert len(app.jev.calls) == 2

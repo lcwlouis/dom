@@ -251,3 +251,4 @@ Voice output, a monthly cadence, per-job model choice, jobs that read the owner'
 - A cold-cache compose after a quiet night is the most expensive part of a run.
 - The vet's Jev questions may hold some harmless briefs. Held messages are visible, so the questions can be tuned from real examples.
 - Jev's usage row must reach `turn_log.usage_recorded` for per-run cost to be right. A test in A covers this.
+- **Known link-vet limits (fail-closed):** bare `word.word` tokens ending in two or more letters or punycode (`xn--`), four-part dotted-quads, and bracketed IPv6 literals are treated as links and hold the message when not from a screened source domain (so unspaced list items or names such as `2.Tesla`, `Node.js`, `rose.Then`, or four-part version strings can hold a message).
