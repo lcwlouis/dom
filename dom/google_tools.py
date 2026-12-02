@@ -20,6 +20,7 @@ import logging
 import re
 import secrets
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time as dtime, timedelta
 from email.message import EmailMessage
@@ -48,6 +49,7 @@ DATA_NOTE = (
 )
 MAX_EVENTS = 25
 PAGE_SIZE = 250
+HOME_CALENDAR_TTL = 60  # seconds, shared by every open Home tab
 BUSY_PAGES = 4  # pages of events read for free/busy; past this the answer says it is incomplete
 MAX_NUDGE = 10080  # minutes: a week before is the furthest ahead Dom may nudge
 CALENDAR_NAME_LIMIT = 60
@@ -96,6 +98,8 @@ def _google_time(value: datetime | date) -> dict[str, str]:
 
 def _event_time(raw: dict, zone: ZoneInfo) -> tuple[datetime, bool]:
     """A Google start or end as an aware datetime, and whether it is an all-day date."""
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid calendar time")
     if isinstance(raw.get("dateTime"), str):
         return datetime.fromisoformat(raw["dateTime"]).astimezone(zone), False
     return datetime.combine(date.fromisoformat(str(raw.get("date"))), dtime.min, zone), True
@@ -119,12 +123,16 @@ def _reduce(event: dict, zone: ZoneInfo, now: datetime) -> dict[str, Any] | None
         end, _ = _event_time(event.get("end") or {}, zone)
     except (ValueError, TypeError):
         return None
-    attendees = [a.get("email") for a in event.get("attendees") or [] if isinstance(a, dict) and a.get("email") and not a.get("self")]
+    guests = event.get("attendees")
+    guests = [guest for guest in guests if isinstance(guest, dict)] if isinstance(guests, list) else []
+    attendees = [a["email"] for a in guests if a.get("email") and not a.get("self")]
     return {
         "id": event.get("id"), "title": " ".join(str(event.get("summary") or "(no title)").split()), "when": _span(start, end, all_day, now),
         "start": start, "end": end, "all_day": all_day, "location": shorten(event.get("location") or "", 80),
         "attendees": [str(a) for a in attendees], "attendee_count": len(attendees),
         "busy": event.get("transparency") != "transparent" and event.get("status") != "cancelled",
+        "cancelled": event.get("status") == "cancelled",
+        "declined": any(a.get("self") and a.get("responseStatus") == "declined" for a in guests),
     }
 
 
@@ -148,7 +156,7 @@ TIMES_ONLY = "start,end,status,transparency"  # no title, place or person is eve
 
 async def _events(
     g: GoogleIntegration, start: datetime, end: datetime, limit: int, *, pages: int = 1, calendar_id: str = "primary",
-    fields: str = EVENT_FIELDS,
+    fields: str = EVENT_FIELDS, ticket: Ticket | None = None, accept: Callable[[dict], bool] | None = None,
 ) -> tuple[list[dict], bool]:
     """Events in the range, in order, and whether more exist than were read (the page budget or `limit` ran out)."""
     zone, now = _zone(g.app), datetime.now(_zone(g.app))
@@ -162,14 +170,78 @@ async def _events(
         }
         if token:
             params["pageToken"] = token
-        data = await g.call("GET", _events_url(calendar_id), params=params)
-        page = data.get("items") if isinstance(data, dict) else []
+        options = {"ticket": ticket} if ticket is not None else {}
+        data = await g.call("GET", _events_url(calendar_id), params=params, **options)
+        page = data.get("items") if isinstance(data, dict) else None
+        page = page if isinstance(page, list) else []
         reduced = (_reduce(event, zone, now) for event in page if isinstance(event, dict))
-        items += [item for item in reduced if item is not None]
+        items += [item for item in reduced if item is not None and (accept is None or accept(item))]
         token = data.get("nextPageToken") if isinstance(data, dict) else None
         if not token or len(items) >= limit:
             break
     return items[:limit], bool(token)
+
+
+async def next_calendar_events(g: GoogleIntegration, now: datetime) -> list[dict[str, Any]]:
+    """Share a minute of Calendar reads across Home tabs, for this connection and local day."""
+    if not await g.available("calendar_read"):
+        g.home_calendar = None
+        return []
+    ticket = await g.ticket("calendar_read")
+    if await g.permits(ticket) or g.stale(ticket):
+        return []
+    key = (ticket, now.date())
+    cached = g.home_calendar
+    if cached is not None and cached[0] == key and g.clock() - cached[1] < HOME_CALENDAR_TTL:
+        items = cached[2]
+    else:
+        async def refresh() -> list[dict]:
+            try:
+                items = await _read_home_calendar(g, ticket, now)
+            except Exception as exc:
+                log.warning("Home calendar unavailable (%s)", type(exc).__name__)
+                items = []
+            finally:
+                g.home_calendar_reads.pop(key, None)
+            if not g.stale(ticket):
+                g.home_calendar = (key, g.clock(), items)
+            return items
+
+        task = g.home_calendar_reads.get(key)
+        if task is None:
+            task = g.home_calendar_reads[key] = g.app.dispatch._spawn(refresh())
+        items = await asyncio.shield(task)
+        if await g.permits(ticket) or g.stale(ticket):
+            return []
+    return [item for item in items if _still_upcoming(item, now)][:3]
+
+
+def _still_upcoming(item: dict, now: datetime) -> bool:
+    return item["end"] > now and (item["start"] >= now or (item["all_day"] and item["start"].date() == now.date()))
+
+
+async def _read_home_calendar(g: GoogleIntegration, ticket: Ticket, now: datetime) -> list[dict]:
+    end = datetime.combine(now.date() + timedelta(days=2), dtime.min, now.tzinfo)
+    calendars = dict.fromkeys(["primary", *(item["id"] for item in await g.own_calendars())])
+
+    def eligible(item: dict) -> bool:
+        return not item["cancelled"] and not item["declined"] and item["start"] < end and _still_upcoming(item, now)
+
+    async def read(calendar_id: str) -> list[dict]:
+        try:
+            with g.budget(FOREGROUND_SECONDS):
+                items, _ = await _events(
+                    g, now, end, 8, pages=2, calendar_id=calendar_id,
+                    fields="id,summary,start,end,status,attendees(self,responseStatus)", ticket=ticket, accept=eligible,
+                )
+            return items
+        except GoogleError as exc:
+            log.info("Home calendar read skipped (%s)", type(exc).__name__)
+            return []
+
+    groups = await asyncio.gather(*(read(calendar_id) for calendar_id in calendars))
+    items = sorted((item for group in groups for item in group), key=lambda item: item["start"])
+    return list({(item["id"], item["start"]): item for item in items}.values())
 
 
 async def agenda_text(g: GoogleIntegration, day: date | None = None) -> str:

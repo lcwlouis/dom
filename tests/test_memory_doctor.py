@@ -782,6 +782,15 @@ async def test_a_note_almost_full_warns_once(make_app):
     assert summary["full"] == [{"file": "private/USER.md", "used": 1263, "limit": 1375}]
 
 
+async def test_home_sees_a_nearly_full_note_before_the_doctor_sends_a_warning(make_app):
+    app = doctor_app(make_app)
+    put(app.home, "private/USER.md", "- " + "a" * 1180 + "\n")
+    await app.memory_doctor.run()
+    summary = await app.memory_doctor.summary(include_archives=False)
+    assert summary["near_full"] == [{"file": "private/USER.md", "used": 1183, "limit": 1375}]
+    assert not summary["full"] and not any("almost full" in call[2] for call in app.bot.of("send", OWNER))
+
+
 async def test_the_summary_counts_fixes_and_questions(make_app):
     app = await asked_app(make_app)
     put(app.home, "private/NOTES.md", "- - Walks daily\n")

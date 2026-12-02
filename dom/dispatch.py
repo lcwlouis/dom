@@ -894,9 +894,10 @@ class Dispatcher:
     def _habits(self) -> Habits:
         return read_habits(self.app.home)
 
-    def peek_presence(self, rows: list[dict]) -> list[tuple[State, datetime | None]]:
+    def peek_presence(self, rows: list[dict], *, habits: Habits | None = None) -> list[tuple[State, datetime | None]]:
         """Presence of each stored row as the next turn would find it; writes nothing."""
-        habits = self._habits()
+        if habits is None:
+            habits = self._habits()
         return [self.presence.peek(row, habits) for row in rows]
 
     async def _approved(self, chat_id: int) -> bool:

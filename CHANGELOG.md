@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Home brings timely updates into Presence.** Glyph tabs show what Dom is doing, what’s coming up, today’s activity, memory health, sent media and spend as those items become relevant. Home and its calendar API require same-origin browser reads in addition to owner authentication.
+
 ## [0.9.8] - 2026-12-02
 
 - **Jev judges which tool actions you asked for in your DM.** On every turn that answers your own DM words, Jev reads your new messages and up to four messages before them (never forwarded text, and never other chats) alongside the chat model to decide whether you asked Dom for a reminder (and whether one or several), a calendar change, a booking, a send, a deletion, or a goal, so follow-ups and reworded requests count, any authored reminder in the burst gets the scheduling check, and recall questions, plans or reported speech do not. With no Jev key, or when Jev cannot answer within three seconds or is unsure, Dom falls back to his built-in word patterns.
