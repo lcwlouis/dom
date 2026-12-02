@@ -1974,7 +1974,7 @@ async def test_8_dev_3_wake_catchup_burst_with_earlier_dom_reply_and_several_rem
     requests = turn_requests(app)
     assert len(requests) == 2
     assert REMIND_SEVERAL in requests[1]["messages"][-1]["content"]
-    assert "What days for both reminders?" in [call[2] for call in app.bot.of("send", OWNER)]
+    assert [call[2] for call in app.bot.of("send", OWNER)] == ["Dom is up.", "What days for both reminders?"]
 
 
 async def test_9_recall_questions_are_not_put_back(setup_dispatch):

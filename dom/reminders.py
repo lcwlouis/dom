@@ -158,6 +158,10 @@ class _Delivery:
 _SAVED_ENTITIES = TypeAdapter(list[list[MessageEntity]])
 
 
+class PastReminderTime(ValueError):
+    pass
+
+
 class Reminders:
     def __init__(self, app: App):
         self.app = app
@@ -278,7 +282,7 @@ class Reminders:
         due = _parse_when(when, tz)
         now = self._now()
         if due <= now:
-            raise ValueError("when must be in the future")
+            raise PastReminderTime("when must be in the future")
         reminder_id, created = await app.store.create_reminder(
             app.owner_id, text.strip(), due.isoformat(), importance, repeat, now.isoformat(), MAX_ACTIVE, source,
         )

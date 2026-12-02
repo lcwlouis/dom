@@ -51,6 +51,7 @@ from dom.media_files import MediaFiles
 from dom.memory_doctor import CALLBACK as DOCTOR_CALLBACK, MemoryDoctor
 from dom.memory_import import MemoryImport
 from dom.models import IncomingMessage, StoredMessage
+from dom.notice import shorten
 from dom.presence import Presence
 from dom.proposals import Proposals
 from dom.plugins.registry import PluginRegistry
@@ -650,13 +651,22 @@ async def handle_message(app: App, message: Message) -> None:
             except ValueError:
                 return
             if len(parts) <= 2:
-                result = await owner.override_chat(app, target, command, who)
+                async def acknowledge_wake() -> None:
+                    try:
+                        await _send(app, msg.chat_id, "Dom is up.")
+                    except Exception as error:
+                        log.warning("could not acknowledge /wake (%s)", type(error).__name__)
+
+                local_wake = len(parts) == 1 and command == "/wake"
+                result = await owner.override_chat(
+                    app, target, command, who, before_catch_up=acknowledge_wake if local_wake else None,
+                )
                 if result is None:
                     await _send(app, msg.chat_id, "unknown chat")
                 elif result.spend_paused:
                     await _send(app, msg.chat_id, result.message)
-                elif len(parts) == 1:
-                    await _send(app, msg.chat_id, "Dom is up." if command == "/wake" else "Dom is asleep.")
+                elif len(parts) == 1 and command == "/sleep":
+                    await _send(app, msg.chat_id, "Dom is asleep.")
             return
     # Core commands are handled above, so an approved plugin can never shadow one.
     if command is not None and await surfaces.handle_command(app, message, msg, command):
@@ -769,7 +779,6 @@ async def _settle_button(app: App, query: CallbackQuery, outcome: str, suffix: s
     numbered = len(proposals) > 1
     # An old keyboard's buttons carry the row's integer; the label names the row by its public id, as new ones do.
     proposal_ids = await app.store.public_ids("p", proposals.values())
-    reminder_ids = await app.store.public_ids("r", reminders.values())
     keyboard = []
     for row in rows:
         data = [button.callback_data or "" for button in row]
@@ -778,7 +787,9 @@ async def _settle_button(app: App, query: CallbackQuery, outcome: str, suffix: s
             keyboard.append([InlineKeyboardButton(text=text, callback_data="noop")])
         elif (raw := _row_id(row, _REMINDER_BUTTON)) is not None and reminders.get(raw) not in active:
             ended = "Cancelled" if query.data == f"rem:cancel:{raw}" else "Ended"  # another may have fired since
-            keyboard.append([InlineKeyboardButton(text=f"{ended} #{reminder_ids.get(reminders.get(raw), GONE)}", callback_data="noop")])
+            cancel_button = next(button for button in row if _REMINDER_BUTTON.match(button.callback_data or ""))
+            number = cancel_button.text.removeprefix("Cancel ")
+            keyboard.append([InlineKeyboardButton(text=f"{ended} {number}" if number.isdecimal() else ended, callback_data="noop")])
         elif any(item.startswith("prop:all:") for item in data) and all(statuses.get(p) != "pending" for p in proposals.values()):
             continue  # nothing left on the page to approve
         else:
@@ -1016,8 +1027,11 @@ async def _confirm_delete_reminder(app: App, reminder_id: int, expected_stamp: s
     if expected_stamp is not None and not stamp_matches(row["created_at"], expected_stamp):
         return STALE_MESSAGE
     token, ref = stamp_token(row["created_at"]), row["public_id"]
+    tz = ZoneInfo(app.config.timezone)
+    due = owner.reminder_time(datetime.fromisoformat(row["due_at"]).astimezone(tz), app.dispatch.now().astimezone(tz))
+    preview = shorten(" ".join(row["text"].split()), 130)
     await owner.send_delete_confirm(
-        app, f"Delete reminder #{ref}? A copy is saved to the deletion archive.",
+        app, f"Delete reminder ‘{preview}’ ({due})? A copy is saved to the deletion archive.",
         f"rem:delyes:{ref}:{token}", f"rem:delno:{ref}",
     )
     return None
@@ -1032,8 +1046,9 @@ async def _confirm_delete_desktop_task(app: App, task_id: int, expected_stamp: s
     if expected_stamp is not None and not stamp_matches(row["created_at"], expected_stamp):
         return STALE_MESSAGE
     token, ref = stamp_token(row["created_at"]), row["public_id"]
+    brief = shorten(" ".join(row["brief"].split()), 120)
     await owner.send_delete_confirm(
-        app, f"Delete desktop task #{ref}? Its record and attachments are moved to the deletion archive.",
+        app, f"Delete desktop task ‘{brief}’? Its record and attachments are moved to the deletion archive.",
         f"desktop:delyes:{ref}:{token}", f"desktop:delno:{ref}",
     )
     return None
@@ -1048,8 +1063,9 @@ async def _confirm_delete_own_task(app: App, task_id: int, expected_stamp: str |
     if expected_stamp is not None and not stamp_matches(row["announced_at"], expected_stamp):
         return STALE_MESSAGE
     token, ref = stamp_token(row["announced_at"]), row["public_id"]
+    goal = shorten(" ".join(row["goal"].split()), 120)
     await owner.send_delete_confirm(
-        app, f"Delete self-directed task #{ref} and its screenshots? They are moved to the deletion archive.",
+        app, f"Delete self-directed task ‘{goal}’ and its screenshots? They are moved to the deletion archive.",
         f"own:delyes:{ref}:{token}", f"own:delno:{ref}",
     )
     return None

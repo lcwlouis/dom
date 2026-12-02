@@ -472,6 +472,8 @@ async def test_self_work_delete_dashboard_and_ownwork_dm_command(make_app, brows
         b for row in sent[3]["reply_markup"].inline_keyboard for b in row
         if b.callback_data.startswith(f"own:del:{done_dm['public_id']}:")
     )
+    assert "DM delete" in sent[2] and done_dm["public_id"] not in sent[2]
+    assert del_btn.text.startswith("Delete ") and del_btn.text.split()[-1].isdecimal()
     await press(app, del_btn.callback_data)
     yes_btn = app.bot.of("send", OWNER)[-1][3]["reply_markup"].inline_keyboard[0][0]
     # Stale token refused

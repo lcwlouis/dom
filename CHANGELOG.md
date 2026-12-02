@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Readable reminder and task lists in Telegram.** Reminder cards show local dates and times, repeat schedules, and numbered Cancel and Delete buttons. Desktop and self-directed task cards use numbered buttons too. Dom acknowledges a DM wake before catching up and gets clearer guidance for confirming reminders.
+
 ## [0.9.9] - 2026-12-02
 
 - **See your sticker sets in Chats.** Each set shows a small Telegram preview when available and has its own remove button with a named confirmation. Today's vibe keeps the Classic moods hint behind an info icon beside Add the moods.

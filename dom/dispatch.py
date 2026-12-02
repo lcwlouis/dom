@@ -1013,7 +1013,9 @@ class Dispatcher:
                 log.exception("could not record migration owner event for %s -> %s", old_chat_id, new_chat_id)
         return outcome
 
-    async def override(self, chat_id: int, command: str) -> bool:
+    async def override(
+        self, chat_id: int, command: str, *, before_catch_up: Callable[[], Awaitable[None]] | None = None,
+    ) -> bool:
         """The owner's /wake or /sleep. False if the chat is unknown or not approved; that lookup never
         creates a chat row."""
         chat_id = int(await self.app.store.resolve_chat_id(chat_id))
@@ -1030,6 +1032,8 @@ class Dispatcher:
                     await self.presence.sleep(chat_id, habits)
                     return True
                 await self.presence.wake(chat_id, habits)
+                if before_catch_up is not None:
+                    await before_catch_up()
                 await self._guarded_dispatch(chat_id, habits, waits, catch_up=True)
                 return True
         except TelegramMigrateToChat as exc:

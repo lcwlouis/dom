@@ -19,7 +19,7 @@ from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import style as tone
-from dom.tools import REMIND_REQUEST, REMIND_SEVERAL, Tool, TurnCtx
+from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Tool, TurnCtx
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
@@ -605,12 +605,14 @@ async def run_turn(
                     repair_state.tools_succeeded.add(call["function"]["name"])
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
             # After tool results the model tends to answer in prose, so say the format again here.
+            format_note = TOOLS_DONE
+            if any(call["function"]["name"] == "remind" for call in calls) and "remind" in offered:
+                format_note += f" {REMIND_RESULT}"
             if media_nudge and tools_called and not media_requested and not repair_state.media_nudge_withdrawn:
                 repair_state.media_nudge_withdrawn = True
                 turn_log.step("Media nudge withdrawn")
-                messages.append({"role": "user", "content": f"{TOOLS_DONE} {NUDGE_WITHDRAWN}"})
-            else:
-                messages.append({"role": "user", "content": TOOLS_DONE})
+                format_note += f" {NUDGE_WITHDRAWN}"
+            messages.append({"role": "user", "content": format_note})
             continue
         if not calls:
             await resolve()
