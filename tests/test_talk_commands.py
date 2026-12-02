@@ -435,7 +435,7 @@ async def test_room_style_and_eval_tone_skip_command_rows_and_handle_old_schemas
     old_db = tmp_path / "old.db"
     with sqlite3.connect(old_db) as old:
         for version, name in MIGRATIONS:
-            if version < 50:
+            if version < 51:
                 old.executescript((MIGRATIONS_DIR / name).read_text())
         old.execute(
             "INSERT INTO chats (chat_id, chat_type, authorization_status, visibility_scope, updated_at) "
@@ -455,7 +455,7 @@ def test_command_message_migration_preserves_existing_rows(tmp_path):
     db = tmp_path / "state.db"
     with sqlite3.connect(db) as conn:
         for version, name in MIGRATIONS:
-            if version < 50:
+            if version < 51:
                 conn.executescript((MIGRATIONS_DIR / name).read_text())
         conn.execute(
             "INSERT INTO chats (chat_id, chat_type, authorization_status, visibility_scope, updated_at) "
@@ -465,7 +465,7 @@ def test_command_message_migration_preserves_existing_rows(tmp_path):
             "INSERT INTO messages (chat_id, msg_id, role, visibility_scope, text, created_at) "
             "VALUES ('111', 1, 'user', 'owner_private', 'hi', '2026-01-01T00:00:00+00:00')"
         )
-    assert migrate_database(db) == TARGET_VERSION == 50
+    assert migrate_database(db) == TARGET_VERSION == 51
     with sqlite3.connect(db) as conn:
         row = conn.execute("SELECT text, is_command FROM messages WHERE chat_id = '111'").fetchone()
     assert row == ("hi", 0)
