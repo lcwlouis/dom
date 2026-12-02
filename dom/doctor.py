@@ -38,6 +38,7 @@ from dom.search import SearchClient, search_provider_kind
 from dom.selfwork import GUARD_KEY
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
 from dom.store.store import ERA_SUSPECT, TARGET_VERSION
+from dom.usage import UsageRecorder, provider_address
 from dom.web.auth import Auth
 
 Status = Literal["ok", "warn", "fail"]
@@ -320,29 +321,38 @@ def _config_checks(config: Config) -> list[Check]:
     return [owner, zone, web, _desktop(config)]
 
 
+async def _telegram_call(http: httpx.AsyncClient, token: str, method: str, data: dict):
+    # HTTPX logs request URLs at INFO. Telegram embeds the token in its URL.
+    log = logging.getLogger("httpx")
+
+    def hide_token(record: logging.LogRecord) -> bool:
+        return "https://api.telegram.org/bot" not in record.getMessage()
+
+    log.addFilter(hide_token)
+    try:
+        response = await http.post(
+            f"https://api.telegram.org/bot{token}/{method}", json=data, follow_redirects=False,
+        )
+    finally:
+        log.removeFilter(hide_token)
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("ok") is not True:
+        raise ValueError
+    return payload["result"]
+
+
+async def telegram_identity(http: httpx.AsyncClient, token: str) -> dict:
+    me = await _telegram_call(http, token, "getMe", {})
+    if me.get("is_bot") is not True:
+        raise ValueError
+    return me
+
+
 async def _telegram(http: httpx.AsyncClient, token: str, owner: int | None) -> list[Check]:
-    async def call(method: str, data: dict):
-        # HTTPX logs request URLs at INFO. Telegram embeds the token in its URL.
-        log = logging.getLogger("httpx")
-        def hide_token(record: logging.LogRecord) -> bool:
-            return "https://api.telegram.org/bot" not in record.getMessage()
-
-        log.addFilter(hide_token)
-        try:
-            response = await http.post(f"https://api.telegram.org/bot{token}/{method}", json=data)
-        finally:
-            log.removeFilter(hide_token)
-        response.raise_for_status()
-        payload = response.json()
-        if payload.get("ok") is not True:
-            raise ValueError
-        return payload["result"]
-
     checks = []
     try:
-        me = await call("getMe", {})
-        if me.get("is_bot") is not True:
-            raise ValueError
+        me = await telegram_identity(http, token)
     except (httpx.HTTPError, httpx.InvalidURL, KeyError, AttributeError, ValueError):
         return [
             Check("fail", "Telegram getMe", "telegram.token", "telegram", "Check TELEGRAM_BOT_TOKEN and connectivity to Telegram."),
@@ -357,7 +367,7 @@ async def _telegram(http: httpx.AsyncClient, token: str, owner: int | None) -> l
     )
     data = {"scope": {"type": "chat", "chat_id": owner}} if owner else {}
     try:
-        commands = await call("getMyCommands", data)
+        commands = await _telegram_call(http, token, "getMyCommands", data)
         if not isinstance(commands, list):
             raise ValueError
     except (httpx.HTTPError, httpx.InvalidURL, KeyError, AttributeError, ValueError):
@@ -390,7 +400,10 @@ def _probe_hint(response: httpx.Response) -> str:
     return f"HTTP {response.status_code}: Check the endpoint URL, model ID and key."
 
 
-async def _model(http: httpx.AsyncClient, name: str, endpoint: ProviderEndpoint, key: str | None) -> Check:
+async def _model(
+    http: httpx.AsyncClient, name: str, endpoint: ProviderEndpoint, key: str | None, *,
+    usage: UsageRecorder | None = None,
+) -> Check:
     label = "models." + (name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.fallbacks\[\d+\])?", name) else "<custom>")
     check_id = label.replace(".fallbacks[", ".fallbacks.").removesuffix("]").replace("<custom>", "custom")
     module = "search" if name == "search" or name.startswith("search.") else "models"
@@ -400,7 +413,7 @@ async def _model(http: httpx.AsyncClient, name: str, endpoint: ProviderEndpoint,
         if name == "triage" or name.startswith("triage."):
             if not key:
                 return Check("warn", label, check_id, module, "Set api_key_env and its secret to enable the Jev client.")
-            answers = await JevClient(http, key, endpoint.model, endpoint.base_url).decide(
+            answers = await JevClient(http, key, endpoint.model, endpoint.base_url, usage=usage).decide(
                 "Health check.", {"check": {
                     "type": "choice", "instructions": "Answer yes.",
                     "criteria": {"yes": "The check reached Jev.", "no": "The check did not reach Jev."},
@@ -410,14 +423,20 @@ async def _model(http: httpx.AsyncClient, name: str, endpoint: ProviderEndpoint,
                 raise ValueError
         elif name == "embedding" or name.startswith("embedding."):
             await EmbeddingProvider(endpoint, key, http).embed(["Health check."])
-        elif (name == "search" or name.startswith("search.")) and search_provider_kind(endpoint) != "openrouter":
-            await SearchClient(endpoint, key, http).search("test", timeout=8)
+        elif (name == "search" or name.startswith("search.")) and (usage is not None or search_provider_kind(endpoint) != "openrouter"):
+            await SearchClient(endpoint, key, http, usage=usage).search("test", timeout=8)
         else:
             adapter = adapter_for(endpoint.base_url)  # each service's own request: Anthropic's is not /chat/completions
             wire = adapter.request(
                 endpoint.base_url, endpoint.model, None, [{"role": "user", "content": "Say OK"}], [], key, 1,
             )
+            started_at = usage.now() if usage is not None and adapter.name == "deepseek" else None
             response = await http.post(wire.url, headers=wire.headers, json=wire.body, follow_redirects=False)
+            if usage is not None:
+                await usage.record_response(
+                    response, "chat", endpoint.model, provider_address(httpx.URL(endpoint.base_url)),
+                    deepseek_started_at=started_at, anthropic=adapter.name == "anthropic",
+                )
             response.raise_for_status()
             if not isinstance(adapter.probe_reply(response.json(), endpoint.model), dict):
                 raise ValueError
@@ -432,7 +451,7 @@ async def _model(http: httpx.AsyncClient, name: str, endpoint: ProviderEndpoint,
     return Check("ok", label, check_id, module, "Endpoint answered a small synthetic request.")
 
 
-async def _spend(http: httpx.AsyncClient, name: str, key: str) -> Check:
+async def _spend(http: httpx.AsyncClient, name: str, key: str, *, required: bool = False) -> Check:
     label = f"OpenRouter spend ({name})"
     check_id, module = f"openrouter.spend.{name.lower()}", "models"
     try:
@@ -444,7 +463,7 @@ async def _spend(http: httpx.AsyncClient, name: str, key: str) -> Check:
         if type(remaining) not in (float, int) or not math.isfinite(remaining):
             raise ValueError
     except (httpx.HTTPError, KeyError, TypeError, ValueError, OverflowError):
-        return Check("warn", label, check_id, module, "Could not read remaining spend. Check the key in OpenRouter.")
+        return Check("fail" if required else "warn", label, check_id, module, "Could not read remaining spend. Check the key in OpenRouter.")
     if remaining <= 0:
         return Check("warn", label, check_id, module, "No spend remaining under the key limit. Check the key in OpenRouter.")
     return Check("ok", label, check_id, module, f"${remaining:.2f} remaining under the key limit.")

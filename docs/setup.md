@@ -53,9 +53,20 @@ credentials. To disable web search, remove `[models.search]`. See the
 [configuration reference](configuration.md) for per-role fallback chains
 (`[[models.<role>.fallbacks]]`, triage included) and all defaults.
 
+## Guided terminal setup
+
+Run `uv run --no-sync dom setup "$instance"` to create a new home (if missing or empty), prompt for secrets with hidden input, run tiny live checks against Telegram, OpenRouter, chat and Jev, configure timezone, place, sleep hours, persona name, spend caps and dashboard authentication, start Dom (as a systemd user service on Linux or in the foreground), wait for `/claim`, and take the first backup.
+
+Useful flags and module re-runs:
+
+- `dom setup <home> <module>` configures one module (`telegram`, `models`, `basics`, `persona`, `spend`, `dashboard`, `backups`, `search`, `google`, or `studio`). Running `dom setup <home>` on a claimed home prints each module's status and asks which one to change.
+- `dom setup <home> --offline` skips live probes and marks saved values as untested.
+- `dom setup <home> --new-claim-code` replaces `.claim` while the home is unclaimed (never after a claim).
+- Secret prompts require an interactive terminal unless the variable is already exported in the environment.
+
 ## Where the studio runs
 
-`dom setup <home>` asks where the media studio (voice notes, round videos and photos)
+`dom setup <home> studio` (or `dom setup <home> --studio ...`) asks where the media studio (voice notes, round videos and photos)
 runs and writes the matching `[studio]` settings, keeping the old file as
 `config.toml.bak`. It first says once, as plain text, that zero data retention is
 recommended for every cloud model that sees your chats; the dashboard afterwards shows

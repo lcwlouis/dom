@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Guided terminal setup and stable doctor check IDs.** `dom setup <home>` now walks through a shared step engine from a new folder to a running, claimed Dom with hidden credential prompts, shape checks before network calls, live Telegram/OpenRouter/chat/Jev probes (attributed in usage and skippable with `--offline`), timezone/place/sleep/persona/spend/dashboard configuration, first backup, and per-module re-runs (`dom setup <home> <module>` for `telegram`, `models`, `basics`, `persona`, `spend`, `dashboard`, `backups`, `search`, `google`, and `studio`, keeping `--studio`/`--studio-url` compatible and adding `--new-claim-code`). Identical re-runs leave config and secret files byte-identical, non-TTY secret prompts refuse unless exported, and `dom doctor` exposes stable check IDs, module filtering via `doctor.collect()`, and troubleshooting anchors on non-ok lines.
+
 ## [0.9.9] - 2026-12-02
 
 - **See your sticker sets in Chats.** Each set shows a small Telegram preview when available and has its own remove button with a named confirmation. Today's vibe keeps the Classic moods hint behind an info icon beside Add the moods.

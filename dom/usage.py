@@ -444,6 +444,7 @@ class Usage(UsageRecorder):
     async def over_cap(
         self, config: Config, bot, *, sleep=None, area: SpendArea | None = None,
         spawn_notice: Callable[[Coroutine[None, None, None]], object] | None = None, include_daily: bool = True,
+        notify_owner: bool = True,
     ) -> bool:
         """True while the daily cap, the monthly cap or `area`'s monthly limit is reached. `area` defaults to the area
         of the model request in progress, if there is one. The first time each limit trips, the owner is told once."""
@@ -492,7 +493,7 @@ class Usage(UsageRecorder):
             return False
 
         owner_id = self.store.owner_id
-        if owner_id is not None:
+        if notify_owner and owner_id is not None:
             for key, event, lead, lines in tripped:
                 if not await self.store.claim_spend_cap_notice(key):
                     continue

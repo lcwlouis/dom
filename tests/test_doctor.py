@@ -514,3 +514,25 @@ def test_collect_exposes_stable_ids_and_limits_modules(tmp_path):
     assert [(check.id, check.module) for check in doctor.collect(home, modules={"owner", "basics"})] == [
         ("owner", "owner"), ("timezone", "basics"),
     ]
+
+
+def test_format_check_adds_troubleshooting_anchor_only_to_non_ok_checks(home, monkeypatch, capsys):
+    ok_check = doctor.Check("ok", "owner", "owner", "owner", "Claimed.")
+    assert "docs/guides/troubleshooting.md" not in doctor.format_check(ok_check)
+    spend_warn = doctor.Check("warn", "OpenRouter spend (OPENROUTER_API_KEY)", "openrouter.spend.openrouter_api_key", "models", "No spend.")
+    assert doctor.format_check(spend_warn).endswith("→ docs/guides/troubleshooting.md#openrouter.spend")
+    fallback_fail = doctor.Check("fail", "models.chat.fallbacks[0]", "models.chat.fallbacks.0", "models", "Bad key.")
+    assert doctor.format_check(fallback_fail).endswith("→ docs/guides/troubleshooting.md#models.chat")
+
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(request.url.host)
+        if request.url.path.endswith("/key"):
+            return httpx.Response(200, json={"data": {"limit_remaining": 1.5}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+    mock_http(monkeypatch, handler)
+    online_search = doctor.collect(home, online=True, modules={"search"})
+    assert [check.id for check in online_search] == ["models.search"]
+    assert "api.telegram.org" not in called
