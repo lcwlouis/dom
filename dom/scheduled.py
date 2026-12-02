@@ -403,7 +403,7 @@ class ScheduledJobs:
             if not found:
                 return "failed", "search unavailable", None
             keep = await webread.screen(
-                app, [f"{result.title} — {result.snippet}" for result in found], webread.STEERS_BOTS, "job", owner, gate.allowed,
+                app, [f"{result.title}: {result.snippet}" for result in found], webread.STEERS_BOTS, "job", owner, gate.allowed,
             )
             if keep is None:
                 state, detail = gate.denial or ("failed", "screen unavailable")
