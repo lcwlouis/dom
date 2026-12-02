@@ -7,7 +7,9 @@ import socket
 
 from dom.config import WebConfig, _read_dotenv
 from dom.notice import dashboard_url
-from dom.onboarding.engine import Changes, Choice, Context, Field, SetupError, SetupStep, StepState, TestResult, Values, edit_config
+from dom.onboarding.engine import (
+    WEB_SETUP, Changes, Choice, Context, Field, SetupError, SetupStep, StepState, TestResult, Values, edit_config,
+)
 from dom.web.auth import Auth, DEV_TOKEN_MIN_LENGTH
 
 TOKEN_ENV = "DOM_DASHBOARD_TOKEN"
@@ -46,7 +48,10 @@ def _settings(ctx: Context, values: Values) -> WebConfig | None:
         return None
     port = int(values["port"])
     if mode == "local":
-        return WebConfig(enabled=True, bind="127.0.0.1", port=port, dev_token_env=TOKEN_ENV)
+        return WebConfig(
+            enabled=True, bind="127.0.0.1", port=port, dev_token_env=TOKEN_ENV,
+            public_url=ctx.config.web.public_url, access_emails=list(ctx.config.web.access_emails),
+        )
     if not dashboard_url(values["public_url"], ""):
         raise SetupError("Enter the dashboard's HTTPS public URL without credentials, a query or a fragment.")
     web = WebConfig(
@@ -125,5 +130,6 @@ def _save(ctx: Context, values: Values) -> Changes:
 
 
 DASHBOARD = SetupStep(
-    "web", "dashboard", "Dashboard", _fields, _state, _save, _validate, _probe, tier="recommended",
+    "web", "dashboard", "Dashboard", _fields, _state, _save, _validate, _probe,
+    tier="recommended", surfaces=WEB_SETUP,
 )

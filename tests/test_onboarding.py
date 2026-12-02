@@ -19,7 +19,7 @@ from dom.claim import try_claim, write_claim_code
 from dom.config import _read_dotenv, load_config, save_owner
 from dom.home import init_home
 from dom.onboarding import terminal
-from dom.onboarding.engine import Context, SetupError, edit_config
+from dom.onboarding.engine import WEB_SETUP, Context, SetupError, edit_config
 from dom.onboarding.modules import CLI_MODULES, REGISTRY
 from dom.onboarding.notices import STUDIO_NOTE_TAILSCALE, ZDR_RECOMMENDATION
 from dom.onboarding.steps.basics import BASICS, PERSONA, SLEEP, SPEND
@@ -449,6 +449,17 @@ def test_claim_code_rules(tmp_path):
     assert prepare_home(home, new_claim_code=True) is False
     assert not (home / ".claim").exists()
 
+    # Terminal --new-claim-code on a claimed home prints an explicit one-line notice.
+    said: list[str] = []
+    rc = terminal.run_setup(
+        home, module=None, offline=True, new_claim_code=True, studio_path=None, studio_url="",
+        running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
+        ask=lambda _p: "", ask_secret=lambda _p: pytest.fail("should not ask"), say=said.append, tty=True,
+    )
+    assert rc == 0
+    assert "already claimed; the claim code is unchanged" in "\n".join(said)
+    assert not (home / ".claim").exists()
+
 
 def test_zdr_notice_prints_once_for_non_openrouter_cloud_and_never_for_openrouter(tmp_path, monkeypatch):
     clear_secret_env(monkeypatch)
@@ -551,8 +562,26 @@ def test_dashboard_local_access_and_turn_off(tmp_path, monkeypatch):
     cfg = load_config(home)
     assert cfg.web.access_team == "exampleteam" and cfg.web.public_url == "https://dom.example.test"
 
-    # Turning dashboard off disables [web].
-    assert DASHBOARD.apply(ctx_for(home), {"mode": "off"}).changed is True
+    # Switching from Access to "local" preserves public_url and access_emails while clearing mutually exclusive Access auth.
+    from dom.web.auth import Auth
+
+    assert DASHBOARD.apply(ctx_for(home), {"mode": "local", "port": str(port)}).changed is True
+    local_cfg = load_config(home)
+    assert local_cfg.web.enabled is True
+    assert local_cfg.web.bind == "127.0.0.1"
+    assert local_cfg.web.port == port
+    assert local_cfg.web.dev_token_env == TOKEN_ENV
+    assert local_cfg.web.public_url == "https://dom.example.test"
+    assert local_cfg.web.access_emails == ["owner@example.test"]
+    assert local_cfg.web.access_team == "" and local_cfg.web.access_aud == ""
+    Auth(local_cfg)
+
+    # Dashboard step is restricted to cli + web_setup (never offered on the normal authenticated dashboard).
+    assert DASHBOARD.surfaces == WEB_SETUP
+    assert asyncio.run(DASHBOARD.test(ctx_for(home, surface="web"), {"mode": "off"})).status == "fail"
+    with pytest.raises(SetupError):
+        DASHBOARD.apply(ctx_for(home, surface="web"), {"mode": "off"})
+    assert DASHBOARD.apply(ctx_for(home, surface="web_setup"), {"mode": "off"}).changed is True
     assert load_config(home).web.enabled is False
     # Calling off again is a byte-identical no-op.
     assert DASHBOARD.apply(ctx_for(home), {"mode": "off"}).changed is False

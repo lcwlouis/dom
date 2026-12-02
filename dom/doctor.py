@@ -400,12 +400,39 @@ def _probe_hint(response: httpx.Response) -> str:
     return f"HTTP {response.status_code}: Check the endpoint URL, model ID and key."
 
 
+def _safe_id_part(raw: str, fallback: str) -> str:
+    if not raw or len(raw) > 64 or any(pattern.search(raw) for pattern in (API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN)):
+        return fallback
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw.strip()).strip(".-").lower()
+    cleaned = re.sub(r"\.{2,}", ".", cleaned)[:40]
+    return cleaned or fallback
+
+
+def _unique_ids(checks: list[Check]) -> list[Check]:
+    seen: dict[str, int] = {}
+    unique: list[Check] = []
+    for check in checks:
+        count = seen.get(check.id, 0) + 1
+        seen[check.id] = count
+        if count == 1:
+            unique.append(check)
+            continue
+        candidate = f"{check.id}.{count}"
+        while candidate in seen:
+            count += 1
+            candidate = f"{check.id}.{count}"
+        seen[candidate] = 1
+        unique.append(Check(check.status, check.name, candidate, check.module, check.detail))
+    return unique
+
+
 async def _model(
     http: httpx.AsyncClient, name: str, endpoint: ProviderEndpoint, key: str | None, *,
     usage: UsageRecorder | None = None,
 ) -> Check:
     label = "models." + (name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.fallbacks\[\d+\])?", name) else "<custom>")
-    check_id = label.replace(".fallbacks[", ".fallbacks.").removesuffix("]").replace("<custom>", "custom")
+    normalized = re.sub(r"\.fallbacks\[(\d+)\]$", r".fallbacks.\1", name)
+    check_id = f"models.{_safe_id_part(normalized, 'custom')}"
     module = "search" if name == "search" or name.startswith("search.") else "models"
     if endpoint.api_key_env and not key:
         return Check("warn", label, check_id, module, "Set the model endpoint's secret to run its online probe.")
@@ -451,9 +478,11 @@ async def _model(
     return Check("ok", label, check_id, module, "Endpoint answered a small synthetic request.")
 
 
-async def _spend(http: httpx.AsyncClient, name: str, key: str, *, required: bool = False) -> Check:
+async def _spend(
+    http: httpx.AsyncClient, name: str, key: str, *, required: bool = False, id_part: str | None = None,
+) -> Check:
     label = f"OpenRouter spend ({name})"
-    check_id, module = f"openrouter.spend.{name.lower()}", "models"
+    check_id, module = f"openrouter.spend.{_safe_id_part(id_part or name, 'key')}", "models"
     try:
         response = await http.get("https://openrouter.ai/api/v1/key", headers={"Authorization": f"Bearer {key}"})
         response.raise_for_status()
@@ -492,9 +521,9 @@ async def _online(config: Config, *, modules: Collection[str] | None = None) -> 
                 continue
             if (modules is None or "models" in modules) and key and url.scheme == "https" and url.host == "openrouter.ai":
                 label = variable if ENV_NAME.fullmatch(variable) else "key"
-                openrouter_keys.setdefault(key, label)
-        for key, name in openrouter_keys.items():
-            checks.append(await _spend(http, name, key))
+                openrouter_keys.setdefault(key, (label, _safe_id_part(variable, "key")))
+        for key, (name, id_part) in openrouter_keys.items():
+            checks.append(await _spend(http, name, key, id_part=id_part))
     return checks
 
 
@@ -557,17 +586,11 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
             checks.extend(asyncio.run(_online(config, modules=modules)))
         except (OSError, ValueError):
             checks.append(Check("fail", "online checks", "online", "home", "Make .env readable as UTF-8 and retry."))
-    return [check for check in checks if wanted(check.module)]
+    return _unique_ids([check for check in checks if wanted(check.module)])
 
 
 def format_check(check: Check) -> str:
-    anchor = check.id
-    if anchor.startswith("openrouter.spend."):
-        anchor = "openrouter.spend"
-    if ".fallbacks." in anchor:
-        anchor = anchor.split(".fallbacks.", 1)[0]
-    link = "" if check.status == "ok" else f" → docs/guides/troubleshooting.md#{anchor}"
-    return f"{check.status} {check.name}: {check.detail}{link}"
+    return f"{check.status} {check.name}: {check.detail}"
 
 
 def run(home: Path, *, online: bool = False) -> int:

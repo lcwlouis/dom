@@ -100,7 +100,9 @@ def run_setup(
     home: Path, *, ask: Callable[[str], str] | None = None, ask_secret: Callable[[str], str] | None = None,
     say: Callable[[str], None] = print, path: StudioPath | None = None, base_url: str = "",
 ) -> int:
-    """Ask where the studio runs and write it. `path` and `base_url` skip their questions."""
+    """Ask where the studio runs and write it through the shared STUDIO step."""
+    from dom.config import load_config
+
     ask = ask or input
     injected_secret_prompt = ask_secret is not None
     ask_secret = ask_secret or getpass.getpass
@@ -114,19 +116,23 @@ def run_setup(
         if path is None:
             say("Choose 1, 2 or 3.")
             return 1
-    token = None
+    values: Values = {"path": path}
     if path == "cloud":
         say(STUDIO_NOTE_TAILSCALE)
     if path != "apis":
-        base_url = base_url or ask(f"Studio address [{LOCAL_URL if path == 'local' else 'required'}]: ").strip()
+        values["url"] = base_url or ask(f"Studio address [{LOCAL_URL if path == 'local' else 'required'}]: ").strip()
+        if path == "local" and not values["url"]:
+            values["url"] = LOCAL_URL
         if injected_secret_prompt or sys.stdin.isatty():
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", getpass.GetPassWarning)
-                    token = ask_secret("Studio token (hidden; leave empty to add it to .env yourself): ").strip() or None
+                    token = ask_secret("Studio token (hidden; leave empty to add it to .env yourself): ").strip()
             except (getpass.GetPassWarning, EOFError):
                 say("A hidden terminal prompt is unavailable. Run the studio module from a terminal.")
                 return 1
+            if token:
+                values["token"] = token
         elif path == "cloud":
             say("The cloud studio needs its token. Run the studio module from a terminal.")
             return 1
@@ -135,16 +141,20 @@ def run_setup(
         say("Left the studio settings as they were.")
         return 0
     try:
-        todo = apply_studio_path(home, path, base_url=base_url, token=token)
-    except (OSError, ValueError):
-        detail = "a studio on a cloud GPU needs its address and its token" if path == "cloud" and not token else (
-            "check the studio address, token and home permissions"
-        )
+        ctx = Context(home, load_config(home), lambda _p: None)
+        changes = STUDIO.apply(ctx, values)
+    except (OSError, ValueError) as exc:
+        if path == "cloud" and not values.get("token"):
+            detail = "a studio on a cloud GPU needs its address and its token"
+        elif isinstance(exc, SetupError):
+            detail = str(exc)
+        else:
+            detail = "check the studio address, token and home permissions"
         say(f"Setup stopped: {detail}")
         return 1
     say(f"Saved the {path} studio path to {home / 'config.toml'} (the previous file is config.toml.bak).")
-    for line in todo:
-        say(f"Next: {line}")
+    if changes.detail:
+        say(f"Next: {changes.detail}")
     return 0
 
 

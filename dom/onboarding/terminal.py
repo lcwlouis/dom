@@ -321,6 +321,8 @@ def run_setup(
         home = home.resolve()
         created = prepare_home(home, new_claim_code=new_claim_code)
         config = load_config(home)
+        if new_claim_code and config.owner_id is not None:
+            say("Dom is already claimed; the claim code is unchanged.")
         ctx = Context(home, config, running_pid, first_run=config.owner_id is None)
         terminal = Terminal(offline=offline, ask=ask or input, ask_secret=ask_secret or getpass.getpass, say=say,
                             tty=sys.stdin.isatty() if tty is None else tty)
