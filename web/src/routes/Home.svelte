@@ -6,12 +6,14 @@
   import Send from "@lucide/svelte/icons/send";
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import { onMount } from "svelte";
-  import { getJSON, send, type HomeData } from "$lib/api";
+  import { getJSON, send, type HomeData, type Upcoming } from "$lib/api";
   import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import HourlyBars from "$lib/components/HourlyBars.svelte";
   import LocalClock from "$lib/components/LocalClock.svelte";
   import ForYou from "$lib/components/home/ForYou.svelte";
   import Goals from "$lib/components/home/Goals.svelte";
+  import PresencePanel from "$lib/components/home/PresencePanel.svelte";
+  import { money, withCalendar } from "$lib/components/home/presence";
   import Orbit, { ACTIVITY_LABELS } from "$lib/components/Orbit.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -21,14 +23,33 @@
   import { Progress } from "$lib/components/ui/progress";
 
   const REFRESH_MS = 15_000; // the orbit follows Dom's activity this closely
+  const CALENDAR_REFRESH_MS = 60_000;
 
   let data = $state<HomeData | null>(null);
+  let calendar = $state<Upcoming[]>([]);
   let failed = $state("");
+  let calendarChecked = -Infinity;
+  const calendarRequest = new AbortController();
+  const items = $derived(data && !data.setup
+    ? withCalendar(data.surfacing ?? [], calendar, data.now.iso)
+    : []);
+  const reminderSurfaced = $derived(items.some((item) => item.id === "coming" && item.rows.some((row) => row.kind === "reminder")));
+
+  async function loadCalendar() {
+    if (Date.now() - calendarChecked < CALENDAR_REFRESH_MS) return;
+    calendarChecked = Date.now();
+    try {
+      calendar = (await getJSON<{ events: Upcoming[] }>("/api/home/calendar", calendarRequest.signal)).events;
+    } catch {
+      calendar = [];
+    }
+  }
 
   async function load() {
     try {
       data = await getJSON<HomeData>("/api/home");
       failed = "";
+      if (!data.setup && !calendarRequest.signal.aborted) void loadCalendar();
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
     }
@@ -40,6 +61,7 @@
     const onVisible = () => document.visibilityState === "visible" && load();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      calendarRequest.abort();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -58,7 +80,6 @@
     }
   }
 
-  const money = (amount: number) => `$${amount.toFixed(2)}`;
   const stateWord = { online: "Online", asleep: "Asleep", offline: "Offline" } as const;
 </script>
 
@@ -95,6 +116,16 @@
   {#if home.provider_budget}
     <StatusNote tone="error" title="Provider budget reached" detail={home.provider_budget} class="mb-4" />
   {/if}
+  {#if home.daily_cap_reached}
+    <StatusNote tone="error" title="Daily spend cap reached" detail={`Today’s spend reached ${money(home.today.cap)}.`} class="mb-4">
+      <Button href="/app/system/spend" variant="ghost" size="sm">View spend</Button>
+    </StatusNote>
+  {/if}
+  {#if home.memory_failed}
+    <StatusNote tone="error" title="Memory check failed" detail="Open Review to see what happened and try again." class="mb-4">
+      <Button href="/app/memory/review" variant="ghost" size="sm">Open Review</Button>
+    </StatusNote>
+  {/if}
 
   <div class="grid gap-4 lg:grid-cols-[1.45fr_1fr]">
     <Card.Root class="orbit-grid" aria-labelledby="presence-title">
@@ -122,11 +153,14 @@
               <Badge variant="outline"><Monitor aria-hidden="true" /> Desktop task</Badge>
             {/if}
           </div>
-          {#if home.desktop.task}
+          {#if home.desktop.task && !items.some((item) => item.id === "now")}
             <p class="mt-3 line-clamp-2 text-sm text-muted-foreground">{home.desktop.task.brief}</p>
           {/if}
         </div>
       </Card.Content>
+      {#if items.length}
+        <Card.Content class="mt-auto min-w-0"><PresencePanel {items} /></Card.Content>
+      {/if}
     </Card.Root>
 
     <Card.Root aria-labelledby="vibe-title">
@@ -240,6 +274,7 @@
           </div>
         </dl>
         <HourlyBars counts={home.today.hourly} label="Usual activity by hour" />
+        {#if !reminderSurfaced}
         <div class="mt-4 flex items-center gap-3 border-t pt-3 text-sm">
           <Bell class="size-4 shrink-0 text-signal" aria-hidden="true" />
           <span class="min-w-0 flex-1 truncate">
@@ -254,6 +289,7 @@
             Reminders <ChevronRight class="size-4" aria-hidden="true" />
           </a>
         </div>
+        {/if}
       </Card.Content>
     </Card.Root>
 

@@ -72,7 +72,8 @@ async def right_now(app: App, now: datetime, chats: list[dict], desktop: dict | 
         return chips
 
     carried = await app.store.pac_read(read)
-    targets = [row["title"] for row in chats if app.dispatch.turn_running(row["id"])]
+    targets = ["your DM" if row["scope"] == "owner_dm" else row["title"]
+               for row in chats if app.dispatch.turn_running(row["id"])]
     if replying:
         head = f"Replying in {targets[0]}" if targets else "Replying"
         if len(targets) > 1:

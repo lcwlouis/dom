@@ -253,3 +253,29 @@ async def test_home_presence_keeps_failures_and_reached_caps_out_of_rotation(mak
         await app.store.record_usage(now.isoformat(), "chat", "example-model", "example.org", OWNER, 1, 1, .31, 0)
         second = (await client.get("/api/home")).json()
         assert second["daily_cap_reached"] and second["surfacing"] == []
+
+
+async def test_home_day_track_merges_quiet_turns_deliveries_imports_and_checkins(make_app, browser):
+    app = make_app()
+    now = app.dispatch.now()
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
+    await app.store.record_turn(now - timedelta(minutes=4), GROUP, "group", 1, [], "m", False, 5, "Stayed quiet")
+    await app.dispatch.reminders.create((now + timedelta(minutes=1)).isoformat(), "Water the plants")
+    reminder = (await app.dispatch.reminders.active())[0]
+    await app.store.finish_reminder(reminder["id"], (now - timedelta(minutes=3)).isoformat(), None)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), role="event", text="Filed 4 imported facts into your notes during downtime. Updated: private/NOTES.md.",
+        created_at=(now - timedelta(minutes=2)).isoformat(), visibility_scope=app.store.visibility_for(OWNER),
+    ))
+    goal = await app.goals.create("Practice scales")
+    await app.goals.record_checkin(goal["id"], now - timedelta(minutes=1))
+    async with browser(app) as client:
+        items = (await client.get("/api/home")).json()["surfacing"]
+    today = next(item for item in items if item["id"] == "today")
+    assert today["count"] == 4
+    assert [(event["kind"], event["text"]) for event in today["events"]] == [
+        ("checkin", "Checked in: Practice scales"),
+        ("import", "Filed 4 imported facts"),
+        ("reminder", "Reminded you: Water the plants"),
+        ("quiet", "Read messages in Book Club"),
+    ]

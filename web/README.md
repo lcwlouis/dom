@@ -29,6 +29,18 @@ next page loads, since the browser lays out off-screen rows as they come into vi
 `uv run python tests/web_preview.py` from the repo root first. The dev server does not send Dom's CSP, so check
 CSP-sensitive changes with `npm run build` and `npm run test:screens`.
 
+## Home presence
+
+Worth a look shows up to six relevant panes in Presence. With two or more, it advances every ten seconds while
+the page is visible and neither the pointer nor focus is inside. Selecting a glyph with a click, tap, or the
+arrow, Home and End keys stops rotation. Phones can swipe the pane or tap its link. Reduced motion starts
+paused. Daily cap and provider budget notices, and a failed memory check, stay above the cards.
+
+Home gets its local panes from `/api/home`. A separate owner-only read of `/api/home/calendar` supplies upcoming
+events for today and tomorrow when Calendar Read is on. It refreshes about once a minute while Home is open.
+The day track uses Dom's local time and usual sleep window. It can show a reply from your DM, while other chats
+contribute their names and activity types. Only media from your DM can show an image.
+
 ## Layout
 
 - `src/app.css`: Quiet Orbit tokens for both themes, mapped onto shadcn-svelte's names. Text pairs are checked for
