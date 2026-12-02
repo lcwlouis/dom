@@ -32,6 +32,7 @@ from dom.web.studio_settings import MediaStanding, media_standing
 router = APIRouter()
 log = logging.getLogger("dom.web")
 STICKER_PREVIEWS = "/api/stickers/previews"
+STICKER_SETS = "/api/stickers/sets"
 JSON_POSTS = {
     "/api/chats/action", "/api/chats/preset", "/api/chats/traits", "/api/chats/traits/reset",
     "/api/chats/reachability", "/api/chats/hide", "/api/chats/forget", "/api/chats/fresh",
@@ -420,3 +421,26 @@ async def sticker_preview(request: Request, name: str) -> Response:
     if data is None:
         raise HTTPException(404, "No sticker preview available.")
     return Response(data, media_type="image/webp")  # dashboard middleware supplies no-store
+
+
+@router.get(f"{STICKER_SETS}/{{name}}")
+async def sticker_set_detail(request: Request, name: str) -> dict:
+    result = owner_app(request).stickers.dashboard_set(name)
+    if result is None:
+        raise HTTPException(404, "Sticker set is not listed.")
+    rows, pending = result
+    return {
+        "stickers": None if rows is None else [
+            {**row, "thumbnail": f"{STICKER_SETS}/{name}/thumbnail/{index}" if row["thumbnail"] else None}
+            for index, row in enumerate(rows)
+        ],
+        "pending": pending,
+    }
+
+
+@router.get(f"{STICKER_SETS}/{{name}}/thumbnail/{{index}}")
+async def sticker_thumbnail(request: Request, name: str, index: int) -> Response:
+    data = owner_app(request).stickers.thumbnail(name, index)
+    if data is None:
+        raise HTTPException(404, "No sticker thumbnail available.")
+    return Response(data, media_type="image/webp")

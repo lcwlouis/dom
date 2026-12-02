@@ -938,16 +938,16 @@ async def show_proposals(app: App, page: int = 1) -> None:
     shown = rows[start:start + PROPOSALS_PER_PAGE]
     lines = [f"Pending proposals ({page}/{pages})"]
     keyboard = []
-    for row in shown:
-        text = " ".join(proposals.summary(row).split())
+    for number, row in enumerate(shown, start + 1):
+        text = " ".join(proposals.summary(row, number=number).split())
         preview = text.encode("utf-16-le")[:720].decode("utf-16-le", errors="ignore")
-        controls = proposals.buttons(row["public_id"], numbered=len(shown) > 1)
+        controls = proposals.buttons(row["public_id"], number=number)
         if preview != text or row["kind"] == "cross_chat":
             if preview != text:
                 preview += "…"
             if row["kind"] in ("memory_edit", "cross_chat"):  # review the exact draft or full diff
                 controls = [button for button in controls if not button.callback_data.startswith("prop:yes:")]
-            controls.append(InlineKeyboardButton(text=f"Details #{row['public_id']}", callback_data=f"prop:show:{row['public_id']}"))
+            controls.append(InlineKeyboardButton(text=f"Details {number}", callback_data=f"prop:show:{row['public_id']}"))
         if row["kind"] == "plugin" and (review := proposals.review_button(app, json.loads(row["body_json"]))):
             controls.append(review)
         lines.append(preview)
@@ -965,7 +965,7 @@ async def show_proposals(app: App, page: int = 1) -> None:
         keyboard.append(navigation)
     keyboard.append([CLOSE_BUTTON])
     await _send(
-        app, "\n\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
+        app, "\n\n".join(lines), literal=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
         disable_notification=True,
     )
 
@@ -1003,16 +1003,16 @@ async def show_settled_proposals(app: App) -> None:
         return
     for start in range(0, len(rows), 10):
         lines, buttons = [], []
-        for row in rows[start:start + 10]:
+        for number, row in enumerate(rows[start:start + 10], start + 1):
             title = _short(" ".join(row["title"].split()), 120)
-            lines.append(f"#{row['public_id']} · {proposals.settled_outcome(row)} · {title}")
+            lines.append(f"{number}. {title} · {proposals.settled_outcome(row)}")
             buttons.append([InlineKeyboardButton(
-                text=f"Delete #{row['public_id']}",
+                text=f"Delete {number}",
                 callback_data=f"prop:del:{row['public_id']}:{stamp_token(row['created_at'])}",
             )])
         buttons.append([CLOSE_BUTTON])
         await _send(
-            app, "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+            app, "\n".join(lines), literal=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
             disable_notification=True,
         )
 

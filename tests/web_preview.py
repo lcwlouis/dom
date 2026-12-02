@@ -204,7 +204,7 @@ async def _sticker_previews(app) -> None:
 
     packs = {
         "PocketCats_by_examplebot": ["lavender", "peachpuff", "lightcyan"],
-        "NightSky_by_examplebot": ["skyblue", "gold", "pink"],
+        "NightSky_by_examplebot": ["skyblue", "gold", "pink", "lightgreen", "plum"],
         "TinyPlants_by_examplebot": [],
     }
     files = {}
@@ -229,6 +229,8 @@ async def _sticker_previews(app) -> None:
             key = f"{name}-{index}"
             files[key] = out.getvalue()
             stickers.append(SimpleNamespace(emoji="✨", file_id=key, file_size=len(files[key])))
+        if name == "NightSky_by_examplebot":
+            stickers.append(SimpleNamespace(emoji="🌙", file_id="night-sky-animation", is_animated=True))
         return SimpleNamespace(stickers=stickers)
 
     async def download(file_id):
@@ -236,6 +238,12 @@ async def _sticker_previews(app) -> None:
 
     app.stickers.bot = SimpleNamespace(get_sticker_set=get_set, download=download)
     app.home.write_sticker_sets(list(packs))
+    app.home.write_sticker_descriptions({
+        "NightSky_by_examplebot-0": "A pale blue star with a white centre",
+        "NightSky_by_examplebot-1": "A golden star",
+        "NightSky_by_examplebot-2": "A pink star",
+        "NightSky_by_examplebot-3": "A green star with a bright centre",
+    })
     await app.stickers.refresh()
     app.stickers.dashboard_previews()
     await app.stickers._preview_task

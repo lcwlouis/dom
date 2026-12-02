@@ -734,6 +734,6 @@ async def test_owner_delete_flow_retries_on_telegram_retry_after(make_app):
     rem_ref = ref(app, "r", rem_id)
     await press(app, yes_btn.callback_data)
     settled_del = app.bot.of("markup")[-1][3].inline_keyboard[0][0]
-    assert settled_del.text == f"Deleted #{rem_ref}" and settled_del.callback_data == "noop"
+    assert settled_del.text == "Deleted" and settled_del.callback_data == "noop"
     assert await app.store.get_reminder(OWNER, rem_id) is None
     assert sleeps.count(1.0) == 5 and sleeps.count(2.0) == 2

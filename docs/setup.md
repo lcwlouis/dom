@@ -217,7 +217,7 @@ Send these in the owner DM. Telegram's command menu lists them after a claim.
 | `/wake [chat_id]`, `/sleep [chat_id]` | Changes presence in the owner DM or a specified approved chat. An unqualified `/wake` confirms the wake before catching up. |
 | `/preset` | Changes the persona preset for one chat, or for every chat with the "Everywhere" button, which can also be Auto so Dom picks his own daily vibe ([presets](presets.md)). A chat's own preset wins. |
 | `/fresh`, `/fresh undo` | Starts this chat's window from now: earlier messages leave Dom's prompt, but nothing is deleted and search still finds them. Dom is told the chat was started fresh. `/fresh undo` puts the window back as it was. The dashboard can do the same for any chat: Fresh start on the Chats page, with Undo after it (`POST /api/chats/fresh`). |
-| `/proposals` | Shows pending changes for review. Use `/proposals settled` to list settled cards or `/proposals delete <id>` to archive and delete one (the id is the one the list shows). |
+| `/proposals` | Shows pending changes with numbered review buttons. Use `/proposals settled` to list settled proposals and delete them. |
 | `/reminders` | Lists reminders with dates and times in your configured time zone, with numbered Cancel and Delete buttons. Use `/reminders all` to include finished or cancelled ones. |
 | `/skills` | Lists, retires, restores and deletes skills (`/skills retire <name>`, `/skills restore <name>`, `/skills delete <name>`). |
 | `/assistant` | Turns assistant mode on or off (`/assistant on`, `/assistant off`) or shows the mode, both times and when each message was last sent (`/assistant status`). |
@@ -241,10 +241,13 @@ device by itself.
 
 ## Optional dashboard
 
-The dashboard's **Chats → Sticker sets** card accepts the same short names and share links as `/stickers`. Each tile
-opens its set in Telegram and has a remove button that asks you to confirm the set by name. Opening Chats fetches missing
-previews from Telegram in the background. The owner dashboard keeps a set thumbnail or up to three sticker images as a
-small WebP under `DOM_HOME/sticker_previews/`. Animated and video stickers use Telegram's still thumbnails when available.
+The dashboard's **Chats → Sticker sets** card accepts the same short names and share links as `/stickers`. Select a tile
+to browse up to 120 stickers, with their emoji and Dom's descriptions. Descriptions appear as Dom writes them in the
+background under the configured spend cap. The detail view links to Telegram and lets you remove the set after confirming
+its name. Opening Chats fetches missing preview strips from Telegram in the background. Opening a set also fetches its
+missing still thumbnails. The dashboard caches strips and thumbnails as small WebP images in
+`DOM_HOME/sticker_previews/` and `DOM_HOME/sticker_thumbnails/`. Animated and video stickers without a still thumbnail
+show a placeholder.
 
 The owner dashboard is off by default. To publish it, put the dashboard behind
 a Cloudflare Access application with an allow policy for the owner and set the

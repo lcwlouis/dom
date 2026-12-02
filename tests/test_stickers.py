@@ -333,6 +333,11 @@ async def test_big_set_caps_a_pass_and_describes_every_emoji_before_second_varia
     assert len(downloads) == 2 * MAX_EMOJI and len(set(downloads)) == len(downloads)
     assert not any(fid.startswith(f"file-{MAX_EMOJI}-") for fid in downloads)
 
+    await app.stickers.refresh()  # the grid gets descriptions for the rest without expanding the chat prompt
+    await drain_dispatch(app.dispatch)
+    assert len(downloads) == len(items) and "file-40-first" in downloads
+    assert "desc file-40-first" not in app.stickers.turn_note()
+
 
 async def test_every_variant_stays_sendable_and_each_one_is_described(make_app):
     app = make_app(contents=tuple('{"bubbles":[{"text":"Hi"}],"sticker":"📚2"}' for _ in range(3)))

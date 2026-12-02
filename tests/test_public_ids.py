@@ -627,7 +627,7 @@ async def test_a_reused_key_never_lets_an_old_number_reach_the_newcomer(make_app
     assert await store.resolve("s", made[0]["id"]) == made[0]["id"]  # the tasks still there keep their old numbers
 
 
-async def test_settling_an_old_integer_keyboard_labels_its_buttons_with_public_ids(make_app):
+async def test_settling_an_old_integer_keyboard_hides_its_ids(make_app):
     """A keyboard sent before the update carries integer ids. Settling it still rebuilds both kinds of rows."""
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -638,7 +638,6 @@ async def test_settling_an_old_integer_keyboard_labels_its_buttons_with_public_i
     reminder = await app.dispatch.reminders.create("2026-01-01T12:01", "Check the kettle", "normal", "")
     for table, top in (("proposals", second), ("reminders", reminder)):
         app.store._conn.execute("UPDATE id_cutover SET max_id = ? WHERE tbl = ?", (top, table))
-    proposal_ref = await app.store.public_id("p", first)
     old = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="Approve #1", callback_data=f"prop:yes:{first}")],
         [InlineKeyboardButton(text="Approve #2", callback_data=f"prop:yes:{second}")],
@@ -648,5 +647,5 @@ async def test_settling_an_old_integer_keyboard_labels_its_buttons_with_public_i
     await press(app, f"rem:cancel:{reminder}", markup=old)
     _, _, _, edited = app.bot.of("markup")[-1]
     labels = [button.text for row in edited.inline_keyboard for button in row]
-    assert any(label.endswith(f"Approved #{proposal_ref}") for label in labels) and "Cancelled" in labels
+    assert "✅ Approved" in labels and "Cancelled" in labels
     assert not any(re.search(r"#\d+\b", label) for label in labels if label.startswith(("✅", "Cancelled")))

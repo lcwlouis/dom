@@ -1196,10 +1196,18 @@ test.describe("interactions under the CSP", () => {
       await expect(dialog).toBeHidden();
       expect(changes).toEqual([]);
 
-      await remove.click();
+      const browse = card.getByRole("button", { name: `Browse ${sky}`, exact: true });
+      await browse.click();
+      const detail = page.getByRole("dialog", { name: sky, exact: true });
+      await expect(detail.getByRole("listitem")).toHaveCount(6);
+      await detail.getByRole("button", { name: "Remove set" }).click();
+      await dialog.getByRole("button", { name: "Keep it" }).click();
+      await expect(detail).toBeVisible();
+      await detail.getByRole("button", { name: "Remove set" }).click();
       await dialog.getByRole("button", { name: "Remove set" }).click();
+      await expect(detail).toBeHidden();
       await expect(remove).toHaveCount(0);
-      await expect(card.getByRole("link", { name: new RegExp(cats) })).toBeVisible();
+      await expect(card.getByRole("button", { name: `Browse ${cats}` })).toBeVisible();
       await expect(input).toHaveValue(shareLink);
       await card.getByRole("button", { name: "Add", exact: true }).click();
       await expect(input).toHaveValue("");
@@ -1207,6 +1215,43 @@ test.describe("interactions under the CSP", () => {
     }
     expect(problems).toEqual([]);
   });
+
+  for (const [layout, viewport] of Object.entries(viewports)) {
+    for (const colorScheme of ["light", "dark"] as const) {
+      test(`Sticker set detail on ${layout} in ${colorScheme}`, async ({ page }) => {
+        const problems = await watch(page);
+        await page.setViewportSize(viewport);
+        await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+        const [, sky] = (await (await page.request.get("/api/chats")).json()).stickers;
+        const detailRequests: string[] = [];
+        page.on("request", (request) => {
+          if (request.url().includes("/api/stickers/sets/")) detailRequests.push(request.url());
+        });
+        await page.goto("/app/chats");
+        const browse = page.getByRole("button", { name: `Browse ${sky}`, exact: true });
+        await expect(browse).toBeVisible();
+        expect(detailRequests).toEqual([]);
+        await browse.click();
+        const detail = page.getByRole("dialog", { name: sky, exact: true });
+        await expect(detail.getByRole("heading", { name: sky })).toBeFocused();
+        await expect(detail.getByRole("listitem")).toHaveCount(6);
+        await expect(detail.getByText("A green star with a bright centre")).toBeVisible();
+        await expect(detail.getByText("Not described yet")).toHaveCount(2);
+        await expect(detail.getByRole("listitem").last()).toContainText("🌙");
+        await expect(detail.getByRole("listitem").last().locator("img")).toHaveCount(0);
+        await expect.poll(() => detail.locator("img").evaluateAll((images) =>
+          images.filter((image) => (image as HTMLImageElement).naturalWidth > 0).length,
+        )).toBe(5);
+        await expect(detail).toHaveScreenshot(`sticker-set-detail-${layout}-${colorScheme}.png`);
+        const axe = await new AxeBuilder({ page }).include("[data-dialog-content]").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+        expect(axe.violations.map((issue) => issue.id)).toEqual([]);
+        await detail.getByRole("button", { name: "Close sticker set" }).click();
+        await expect(detail).toBeHidden();
+        await expect(browse).toBeFocused();
+        expect(problems).toEqual([]);
+      });
+    }
+  }
 
   test("a server that doesn't say whether its model reasons gets no reasoning effort control", async ({ page }) => {
     const problems = await watch(page);
