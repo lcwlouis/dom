@@ -397,6 +397,8 @@ async def test_telegram_dm_command_recorded_before_reply_and_dedupes_redelivery(
     assert len(user_wakes) == 1 and user_wakes[0]["msg_id"] == 42
     assert [(m["who"], m["text"]) for m in page["messages"][:2]] == [("You", "/wake"), ("Dom", "Dom is up.")]
     assert page["messages"][-2]["text"] == "hello" and page["messages"][-1]["text"] == "hey!"
+    assert not await app.store.has_message(OWNER, 42)
+    assert await app.store.has_message(OWNER, 43)
 
 
 async def test_room_style_and_eval_tone_skip_command_rows_and_handle_old_schemas(traced, tmp_path):

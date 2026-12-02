@@ -1763,7 +1763,8 @@ class Store:
 
     def _has_message(self, chat_id: str, msg_id: int) -> bool:
         return self._conn.execute(
-            "SELECT 1 FROM messages WHERE chat_id = ? AND msg_id = ?", (chat_id, msg_id),
+            "SELECT 1 FROM messages WHERE chat_id = ? AND msg_id = ? AND is_command = 0",
+            (chat_id, msg_id),
         ).fetchone() is not None
 
     async def set_media_description(self, chat_id: int | str, msg_id: int, description: str | None) -> None:
