@@ -6,6 +6,10 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.9.12] - 2026-12-02
+
+- **The activity-sharing check backs off when it keeps failing.** While activity sharing is degraded, Dom re-runs its 54-case classifier check to see whether it recovered. It ran every 30 minutes around the clock, so a classifier that misses the same cases every time cost about 3,300 Jev calls a day (about $0.22) on a real home. Each failed run in a row now doubles the wait (30 minutes, 1 hour, 2 hours… up to a day); a clean run resets it, and the daily upkeep and the Retry checks button still run it as before.
+
 ## [0.9.11] - 2026-12-02
 
 - **The project is Dom, "Definitely Overthinking Mate".** The repository moved to `https://github.com/lcwlouis/dom`; `/update` now looks for releases there (the old address still redirects, and an instance whose `config.toml` sets `update.repo_url` to the old address keeps working; change it when convenient).

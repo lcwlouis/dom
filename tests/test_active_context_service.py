@@ -627,6 +627,61 @@ async def test_canary_a_single_miss_is_rerun_a_double_miss_degrades_once_and_a_c
     assert not (await app.store.pac_read(db.state))["degraded"]
 
 
+def test_degraded_rechecks_back_off_after_each_failed_run():
+    from datetime import timedelta
+
+    from dom.active_context.service import degraded_recheck_after
+
+    waits = [degraded_recheck_after(streak) for streak in (None, 0, 1, 2, 3, 4, 7, 50, "x")]
+    assert waits[:6] == [timedelta(minutes=30)] * 3 + [timedelta(hours=1), timedelta(hours=2), timedelta(hours=4)]
+    assert waits[6:8] == [timedelta(days=1)] * 2 and waits[8] == timedelta(minutes=30)
+
+
+async def test_a_canary_that_keeps_missing_is_rerun_ever_less_often(pac, monkeypatch):
+    """The real Dom (2 Dec 2026): the pinned classifier missed the same 10 cases on every run, and the degraded
+    re-check ran all 54 cases every 30 minutes around the clock (about 3,300 Jev calls a day). Each failed run in a
+    row now doubles the wait, up to a day; a clean run resets it."""
+    from dom.active_context import canary as canary_module
+
+    app = pac(mode="shadow")
+    c = app.active_context.canary
+    cases = canary_module.load_cases()[:1]
+    monkeypatch.setattr(canary_module, "load_cases", lambda: cases)
+    runs = []
+
+    async def failing(case):
+        return {}
+
+    monkeypatch.setattr(c, "ask", failing)
+    real_run = c.run
+
+    async def counted(*, reason):
+        runs.append(reason)
+        return await real_run(reason=reason)
+
+    monkeypatch.setattr(c, "run", counted)
+    await real_run(reason="daily")  # degrades: streak 1
+    st = await app.store.pac_read(db.state)
+    assert st["degraded"] and st["notices"]["canary_streak"] == 1
+
+    async def tick_after(minutes):
+        clock(app).advance(seconds=minutes * 60)
+        await app.active_context.tick()
+        await asyncio.sleep(0)
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    await tick_after(31)  # 30 min after the first failure: re-run (streak 2)
+    assert runs == ["degraded"]
+    await tick_after(31)  # now the wait is an hour: no re-run yet
+    assert runs == ["degraded"]
+    await tick_after(31)
+    assert runs == ["degraded", "degraded"]  # streak 3: next wait two hours
+    assert (await app.store.pac_read(db.state))["notices"]["canary_streak"] == 3
+    await tick_after(61)
+    assert len(runs) == 2
+
+
 async def test_degradation_notices_are_capped_at_two_a_day(pac):
     app = pac()
     for _ in range(4):
