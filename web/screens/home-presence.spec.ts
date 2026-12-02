@@ -90,7 +90,10 @@ for (const [device, viewport] of Object.entries(viewports)) {
 
 test("Presence rotates after 10 seconds of visible, unheld time and preserves selection across Home refreshes", async ({ page }) => {
   await page.setViewportSize(viewports.desktop);
-  await page.clock.install({ time: now });
+  // An installed clock still advances between runFor calls. Freeze it before Home mounts so Playwright
+  // input, network and assertion latency never count towards the carousel's visible dwell time.
+  await page.clock.install({ time: new Date(now.getTime() - 60_000) });
+  await page.clock.pauseAt(now);
   let items = fixtures;
   await homeFixture(page, () => items);
   await page.goto("/app");
