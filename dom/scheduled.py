@@ -472,7 +472,11 @@ class ScheduledJobs:
     async def _run(self, job: dict, owner: int, run: dict, *, due: datetime | None) -> dict | None:
         app, store = self.app, self.app.store
         preview = due is None
-        saved_bubbles = (json.loads(run["draft_json"]) or None) if not preview and run.get("draft_json") else None
+        saved_bubbles = None
+        if not preview and run.get("draft_json"):
+            payload = json.loads(run["draft_json"])
+            if isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]:
+                saved_bubbles = payload.get("bubbles") or None
         trace = None if saved_bubbles is not None else turn_log.TurnTrace(label="scheduled job", job_run_id=run["id"])
         state, detail = "failed", "model unavailable"
         output = None
@@ -526,7 +530,6 @@ class ScheduledJobs:
                 await store.finish_job_run(
                     run, "failed" if preview else "deferred", self._now().isoformat(),
                     detail="interrupted before delivery", turn_id=trace.row_id if trace else None,
-                    draft=saved_bubbles,
                 )
             raise
         if state == "off" and not preview and self._now() - due >= WINDOW and await still_wanted():

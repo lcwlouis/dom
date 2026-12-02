@@ -4568,7 +4568,19 @@ class Store:
                     "WHERE state = 'deferred' AND (retry_at IS NULL OR retry_at <= ?) RETURNING *",
                     (job["id"], slot, at, at),
                 ).fetchone()
-                return dict(row) if row is not None else None
+                if row is None:
+                    return None
+                claimed = dict(row)
+                if claimed.get("draft_json"):
+                    try:
+                        payload = json.loads(claimed["draft_json"])
+                        valid = isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]
+                    except ValueError:
+                        valid = False
+                    if not valid:
+                        conn.execute("UPDATE job_runs SET draft_json = NULL WHERE id = ?", (claimed["id"],))
+                        claimed["draft_json"] = None
+                return claimed
 
         return await self._run(claim)
 
@@ -4627,7 +4639,11 @@ class Store:
         """Settle only the claimed attempt. Return the saved run and whether to notify or announce an auto-pause."""
         def finish() -> tuple[dict[str, Any] | None, bool, bool]:
             notify = paused = False
-            draft_json = json.dumps(draft) if state == "deferred" and draft is not None else None
+            draft_json = (
+                json.dumps({"stamp": job_stamp, "bubbles": draft})
+                if state == "deferred" and draft is not None and job_stamp is not None
+                else None
+            )
             with self._tx() as conn:
                 if waiting and state == "deferred":
                     row = conn.execute(
