@@ -660,6 +660,20 @@ Assistant mode is off until the owner turns it on, and it only ever speaks in th
   any owner DM message; the owner DM's notes stay owner-private. The dashboard shows only when each message was last
   sent and a one-line reason, never its text or the facts behind it.
 
+## Scheduled jobs
+
+Scheduled jobs are off by default. The owner approves the job's wording, schedule and fixed search queries.
+
+- **What providers receive.** Search receives only the approved queries, with the local date substituted for `{today}`.
+  Jev screens the results before the chat model receives them. A tool-free call on the owner DM's chat route uses the
+  approved instruction, screened results and owner-DM text context. Jev then screens any message the model writes.
+  Jobs do not fetch Calendar data or prepare media attachments. Search, compose and screen calls count toward job
+  budgets, including previews, while Dom's shared spend ceilings still apply.
+- **Delivery and storage.** Text goes only to the owner's DM, and links must match domains from screened sources.
+  Sent text becomes owner-private conversation history. The jobs run log keeps sent, held and preview text for up to
+  60 days. Held and preview text stays out of conversation history. Failure events include a short reason for the owner
+  DM without including held text.
+
 ## Plugins and desktop
 
 A plugin tool receives the arguments Dom passes to it. A plugin slash command

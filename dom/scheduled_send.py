@@ -103,9 +103,13 @@ async def compose_and_deliver(
                 return "nothing"
             if not preview and (reason := await interruption(latest)):
                 return reason
-            if vet is not None and (reason := await vet(actions)):
-                turn_log.outcome(f"Held the {label}: {reason}")
-                return "held"
+            if vet is not None:
+                reason = await vet(actions)
+                if is_job and not await still_wanted():
+                    return "off"
+                if reason:
+                    turn_log.outcome(f"Held the {label}: {reason}")
+                    return "held"
             if preview:
                 return "preview" if await still_wanted() else "off"
             if is_job and (reason := await interruption(latest)):
@@ -134,7 +138,8 @@ async def compose_and_deliver(
                 )
             except _SendDeferred as exc:
                 return str(exc)
-            turn_log.outcome(f"Sent the {label}" if sent else f"Could not send the {label}")
-            if sent and delivered is not None:
+            complete = bool(sent) and (not is_job or len(sent) == len(actions.bubbles))
+            turn_log.outcome(f"Sent the {label}" if complete else f"Could not send the {label}")
+            if complete and delivered is not None:
                 await delivered(owner, "owner_dm", [bubble.text for bubble in actions.bubbles])
-            return "sent" if sent else "failed"
+            return "sent" if complete else "failed"

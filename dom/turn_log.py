@@ -98,6 +98,7 @@ class TurnTrace:
     turn_id: int | None = None  # for an `after` part started outside its turn: that turn's row
     children: list[TurnTrace] = field(default_factory=list)  # `after` parts that finished before this turn was saved
     replaced_by: TurnTrace | None = None  # a restarted attempt: the trace that absorbed it, which its children join
+    job_run_id: int | None = None  # persist each call against a job before this turn is finalized
     usage_ids: list[int] = field(default_factory=list)  # usage rows this turn's own calls wrote, linked once it is saved
 
     def add_timing(self, what: str, elapsed_ms: int) -> None:
@@ -125,8 +126,8 @@ class TurnTrace:
 
 
 MAX_EVENTS = 2000
-TURN_KINDS = ("chat", "triage", "guard", "media", "search", "escalation", "assistant")  # the calls a Turn log row counts
-MODEL_KINDS = ("chat", "escalation", "assistant")  # the calls that write the reply, so one names the turn's model
+TURN_KINDS = ("chat", "triage", "guard", "media", "search", "escalation", "assistant", "job")  # the calls a Turn log row counts
+MODEL_KINDS = ("chat", "escalation", "assistant", "job")  # the calls that write the reply, so one names the turn's model
 _sink: Callable[[TurnTrace], None] | None = None  # dom.tracer's writer, set while Dom runs
 
 

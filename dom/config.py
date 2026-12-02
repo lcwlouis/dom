@@ -236,6 +236,19 @@ class AssistantConfig(BaseModel):
         return value
 
 
+JobSpendLimit = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)] | Literal["unlimited"]
+JobCountLimit = Annotated[int, Field(strict=True, ge=0)] | Literal["unlimited"]
+
+
+class JobsConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = Field(False, description="Run owner-approved scheduled jobs in the owner's DM.")
+    day_usd: JobSpendLimit = Field(0.30, description='Daily USD cap for all jobs and previews. "unlimited" removes this cap.')
+    run_usd: JobSpendLimit = Field(0.10, description='USD cap for one scheduled slot or preview. "unlimited" removes this cap.')
+    active_limit: JobCountLimit = Field(10, description='Maximum active jobs. "unlimited" removes the count cap.')
+
+
 class WorkspaceConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -1124,6 +1137,7 @@ class Config(BaseModel):
     )
     openers: OpenersConfig = Field(default_factory=OpenersConfig)
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
+    jobs: JobsConfig = Field(default_factory=JobsConfig)
     workspace: WorkspaceConfig = Field(default_factory=WorkspaceConfig)
     dispatch: DispatchConfig = Field(default_factory=DispatchConfig)
     presence: PresenceConfig = Field(default_factory=PresenceConfig)

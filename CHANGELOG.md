@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Scheduled jobs gain a background runner.** Owner-approved jobs can search fixed queries and send a screened text to the owner's DM. Jobs default to off and have daily, per-run and active-job limits. Approval cards and settings controls follow in separate changes.
+
 - **A reminder request gets a scheduling check.** A task or timing cue in your latest DM gives Dom one more chance to schedule the reminder or ask for details if the tool hasn't succeeded. If scheduling still hasn't happened, Dom records “Reminder not set” in the turn log and keeps his wording about the reminder. Confirmations for other actions still go through the completion check, as do reminder confirmations from earlier requests in the same message batch. A model retry remembers a successful call.
 - **Casual updates and schedule changes read correctly.** Comments such as "email didn't arrive yet" stay ordinary chat. Dated notes can include lowercase May, and an explicit change such as "the sample meetup is now Friday" updates the plan directly.
 - **Fewer imported note labels need a second opinion.** The word check accepts clear labels for activities, places and preferences, and still sends possible role swaps to Jev.

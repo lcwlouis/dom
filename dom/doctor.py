@@ -108,6 +108,37 @@ def _database(home: Path) -> Check:
     return Check("ok", "state.db", f"Schema version {version}.")
 
 
+def _scheduled_jobs(config: Config, home: Path) -> list[Check]:
+    """Diagnose scheduled jobs from configuration and SQLite without contacting a provider."""
+    path = home / "state.db"
+    if not path.is_file() or path.is_symlink():
+        return []
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2)) as db:
+            paused, needs_search = db.execute(
+                "SELECT COUNT(*) FILTER (WHERE paused_reason = 'setup'), "
+                "COUNT(*) FILTER (WHERE json_array_length(queries_json) > 0) FROM jobs",
+            ).fetchone()
+    except sqlite3.Error:
+        return []  # the regular database check reports unreadable or old databases
+
+    findings = []
+    if paused:
+        findings.append(Check("warn", "scheduled jobs", f"{paused} jobs are paused for setup. Check search and Jev."))
+    if needs_search:
+        try:
+            usable = any(
+                bool(config.secret(endpoint.api_key_env)) if endpoint.api_key_env else
+                search_provider_kind(endpoint) in ("searxng", "openrouter")
+                for endpoint in config.providers("search")
+            )
+        except (OSError, ValueError):
+            usable = False
+        if not usable:
+            findings.append(Check("warn", "scheduled jobs", f"{needs_search} jobs need a configured web search route."))
+    return findings
+
+
 def _backups(home: Path) -> Check:
     cutoff = time.time() - 36 * 3600
     try:
@@ -504,6 +535,8 @@ def run(home: Path, *, online: bool = False) -> int:
         checks.append(bot_change)
     if config is not None:
         checks.append(_self_work(config, home))
+        if not misplaced_key:
+            checks.extend(_scheduled_jobs(config, home))
     runner = PluginRunner(home=home)
     if bwrap_available(runner):
         checks.append(Check("ok", "bwrap", "Bubblewrap is available."))

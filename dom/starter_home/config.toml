@@ -68,6 +68,12 @@ enabled = false  # set true for assistant mode: Dom keeps your day in view, in y
 morning = "08:00"  # local time of the morning plan; empty turns it off
 evening = "21:30"  # local time of the evening wrap-up; empty turns it off
 
+[jobs]
+enabled = false
+day_usd = 0.30  # all jobs and previews per day, or "unlimited"
+run_usd = 0.10  # one scheduled slot or preview, or "unlimited"
+active_limit = 10  # active jobs, or "unlimited"
+
 [self_work]
 enabled = true  # Dom plans up to three small tasks of his own at night; they run only in a local desktop behind a verified LAN guard
 delay_hours = 3  # announced in your DM and on the dashboard this long before any of them may start; cancel any there

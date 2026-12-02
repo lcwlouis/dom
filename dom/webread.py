@@ -119,6 +119,8 @@ async def gather(
     for query in queries:
         try:
             with model_request("search", owner, allowed):
+                if include_prose:
+                    await check_model_allowed()
                 outcome = await app.search_client.search_with_meta(query)
         except ModelCallSkipped:
             raise
