@@ -123,7 +123,7 @@ class NudgeGate:
         self.store, self.rng = store, rng
 
     async def claim(
-        self, chat_id: int, scope: Scope, now: datetime, spontaneity: Spontaneity = "often",
+        self, chat_id: int, scope: Scope, now: datetime, spontaneity: Spontaneity,
     ) -> bool:
         """Whether this turn may nudge. A True has already started the chat's spacing in the store, before the nudge
         reaches any note, so two turns at once (an opener and a reply, or a reply composed again after it was

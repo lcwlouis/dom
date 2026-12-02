@@ -81,6 +81,8 @@ where…"). A turn that calls a tool is told, with the tool results, that the nu
 voice note, photo, round video or special video from the final reply and cuts any promises to send them. Media
 explicitly requested in the message being answered follows the usual studio rules.
 
+The pace sets how eager it is (one table, `NUDGE_PACE` in `dom/studio/policy.py`): at "often" a good moment wins its draw 50% of the time in a DM and 25% in a group, at most once per chat per 3 hours; at "sometimes" 35% / 15% / 4 hours; at "rarely" 20% / 10% / 6 hours. A won draw wins over the pace's own wording ("when in doubt, send text" at "rarely"): the note asks for media and an answer without it is put back once.
+
 With `[studio] proactive = false`, no good-moment nudges fire and Dom's openers stay text at any pace; media you ask
 for, and media the model adds on its own in replies, still follow the normal limits and switches.
 

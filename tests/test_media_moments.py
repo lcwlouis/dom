@@ -564,3 +564,18 @@ async def test_a_good_moment_taken_with_text_or_a_sticker_is_put_back_once_for_m
     await online(app, OWNER)
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey"))
     assert len(app.script.requests) == 2 and "Send it now" in app.script.requests[1]["messages"][-1]["content"]
+
+
+async def test_a_pace_change_inside_a_window_uses_the_new_spacing(tmp_path):
+    """Review of #180: the spacing is read from the current pace against the stored stamp, so slowing down blocks and
+    speeding up allows, without a double nudge or a wedged gate."""
+    store = Store(tmp_path, owner_id=OWNER)
+    try:
+        gate = NudgeGate(store, Draw(0.0))
+        assert await gate.claim(7, "friend_dm", NOW, "often")
+        later = NOW + NUDGE_PACE["often"].spacing + timedelta(minutes=1)
+        assert later - NOW < NUDGE_PACE["rarely"].spacing
+        assert not await gate.claim(7, "friend_dm", later, "rarely")  # slowed down: still inside the rarer spacing
+        assert await gate.claim(7, "friend_dm", later, "often")  # back to often: the old spacing has passed
+    finally:
+        store.close()
