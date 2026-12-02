@@ -187,6 +187,7 @@ class Stickers:
         self._preview_task: asyncio.Task | None = None
         self._preview_retry_at: dict[str, datetime] = {}
         self._thumbnail_tasks: dict[str, asyncio.Task] = {}
+        self._opened: set[str] = set()  # sets the owner opened on the dashboard: their other stickers get described too
         self._thumbnail_retry_at: dict[str, datetime] = {}
         self._thumbnail_downloads = asyncio.Semaphore(3)
         self._lock = asyncio.Lock()
@@ -391,6 +392,9 @@ class Stickers:
         """List the set's cards, and queue missing thumbnails only once the owner opens it."""
         if name not in self.names()[:MAX_SETS]:
             return None
+        if name not in self._opened:
+            self._opened.add(name)
+            self.schedule_descriptions()  # describe the rest of this set now that the owner wants to browse it
         loaded = self._loaded.get(name)
         now = self._now()
         rows = None
@@ -467,11 +471,14 @@ class Stickers:
             self._thumbnail_tasks.pop(name, None)
 
     def _described_candidates(self) -> list[StickerItem]:
-        """Prioritize the turn note's offered emoji, one sticker per emoji before their variants, then the rest."""
+        """Prioritize the turn note's offered emoji, one sticker per emoji before their variants, then the rest of the
+        sets the owner opened on the dashboard (only those: describing stickers Dom can't send costs a media-model call
+        each, worth it only for a set the owner wants to browse)."""
         rows = list(self._variants.values())[:MAX_EMOJI]
         offered = [item for rank in zip_longest(*rows) for item in rank if item is not None]
         seen = {item.key for item in offered}
-        return offered + [item for loaded in self._loaded.values() for item in loaded.stickers if item.key not in seen]
+        opened = [self._loaded[name] for name in self.names()[:MAX_SETS] if name in self._opened and name in self._loaded]
+        return offered + [item for loaded in opened for item in loaded.stickers if item.key not in seen]
 
     def _pending(self) -> list[StickerItem]:
         if not self._descriptions_loaded:

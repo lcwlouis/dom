@@ -333,7 +333,11 @@ async def test_big_set_caps_a_pass_and_describes_every_emoji_before_second_varia
     assert len(downloads) == 2 * MAX_EMOJI and len(set(downloads)) == len(downloads)
     assert not any(fid.startswith(f"file-{MAX_EMOJI}-") for fid in downloads)
 
-    await app.stickers.refresh()  # the grid gets descriptions for the rest without expanding the chat prompt
+    await app.stickers.refresh()  # stickers Dom can't send aren't described until the owner opens the set
+    await drain_dispatch(app.dispatch)
+    assert len(downloads) == 2 * MAX_EMOJI and "file-40-first" not in downloads
+
+    app.stickers.dashboard_set(SET)  # opening the set on the dashboard starts describing the rest of it
     await drain_dispatch(app.dispatch)
     assert len(downloads) == len(items) and "file-40-first" in downloads
     assert "desc file-40-first" not in app.stickers.turn_note()
