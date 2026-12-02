@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **The project is Dom, "Definitely Overthinking Mate".** The repository moved to `https://github.com/lcwlouis/dom`; `/update` now looks for releases there (the old address still redirects, and an instance whose `config.toml` sets `update.repo_url` to the old address keeps working; change it when convenient).
+
 ## [0.9.10] - 2026-12-02
 
 - **Owner commands work on Talk too.** Typing `/wake`, `/sleep`, `/status`, `/assistant`, plugin slash commands and other owner commands on the dashboard's Talk page now runs the same command path as your Telegram DM instead of refusing with "Commands work in Telegram.". Both the command and Dom's reply appear in the Talk transcript and in Telegram without counting as unread or entering the model's chat window, and unknown commands are answered the same way they are in Telegram. Migration `0049_command_messages.sql`.
