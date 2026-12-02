@@ -1,8 +1,10 @@
+import json
 import re
 from datetime import time, timedelta
 
 import pytest
 
+from dom.memory_doctor import STATE_KEY
 from dom.models import StoredMessage
 from dom.presence import read_habits
 from dom.web.api import APP_INDEX, activity
@@ -187,3 +189,67 @@ async def test_home_api_reads_the_dm_activity_from_the_dm_alone(make_app, browse
     async with browser(app) as client:
         body = (await client.get("/api/home")).json()
     assert body["dm_activity"] == "asleep" and body["activity"] == "idle"
+
+
+async def test_home_presence_uses_relevant_sources_and_keeps_other_chat_content_out(make_app, browser):
+    app = make_app()
+    now = app.dispatch.now()
+    app.config = app.config.model_copy(update={"daily_spend_cap_usd": 1.0})
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
+    await app.store.set_chat_auth_status(FRIEND, "ignored", title="Hidden chat")
+    async with browser(app) as client:
+        assert (await client.get("/api/home")).json()["surfacing"] == []
+        assert (await client.get("/api/home", headers={"Sec-Fetch-Site": "same-site"})).status_code == 403
+
+        await reply(app, OWNER, "Keep this DM reply", 1, now - timedelta(minutes=20))
+        await reply(app, GROUP, "Omit this group reply", 2, now - timedelta(minutes=15))
+        await reply(app, FRIEND, "Omit this chat", 3, now - timedelta(minutes=10))
+        await reply(app, OWNER, "Omit yesterday", 4, now - timedelta(days=1))
+        await reply(app, OWNER, "Omit future", 5, now + timedelta(minutes=1))
+        for chat_id, kind, msg_id in ((OWNER, "photo", 6), (GROUP, "voice", 7)):
+            await app.store.record_new_message(StoredMessage(
+                chat_id=str(chat_id), role="assistant", text="Omit the media script", msg_id=msg_id, is_bot=True,
+                created_at=(now - timedelta(minutes=2)).isoformat(), visibility_scope=app.store.visibility_for(chat_id),
+                media_json=json.dumps({"kind": kind, "file": "example.png", "scene": "Omit the scene"}),
+            ))
+        await app.dispatch.reminders.create((now + timedelta(minutes=30)).isoformat(), "Water the plants")
+        await app.dispatch.reminders.create((now + timedelta(days=4)).isoformat(), "Outside the window")
+        await app.goals.create("Practice scales", check_in_rhythm="daily")
+        await app.goals.create("Read monthly", check_in_rhythm="monthly")
+        await app.store.kv_set(STATE_KEY, json.dumps({
+            "last_run": now.isoformat(),
+            "near_full": [{"file": "memory/NOTES.md", "used": 87, "limit": 100}],
+        }))
+        await app.store.record_usage(now.isoformat(), "chat", "example-model", "example.org", GROUP, 2, 3, 0.70, 0)
+        async with app.dispatch._turn_slot(GROUP):
+            body = (await client.get("/api/home")).json()
+        items = {item["id"]: item for item in body["surfacing"]}
+        assert list(items) == ["now", "coming", "today", "memory", "media", "spend"]
+        assert items["now"]["head"] == "Replying in Book Club"
+        assert [(row["kind"], row["text"]) for row in items["coming"]["rows"]] == [
+            ("reminder", "Water the plants"), ("checkin", "Practice scales"),
+        ]
+        assert items["today"]["count"] == 4
+        assert {event["text"] for event in items["today"]["events"]} == {
+            "Keep this DM reply", "Replied in Book Club", "Sent a photo to you", "Sent a voice note in Book Club",
+        }
+        assert items["memory"]["meter"] == {"file": "NOTES.md", "percent": 87}
+        assert [(row["kind"], row["src"]) for row in items["media"]["tiles"]] == [
+            ("voice", None), ("photo", f"/api/media/files/{OWNER}/6"),
+        ]
+        assert items["spend"]["top"] == "Replies" and items["spend"]["amount"] == .7
+
+
+async def test_home_presence_keeps_failures_and_reached_caps_out_of_rotation(make_app, browser):
+    app = make_app()
+    app.config = app.config.model_copy(update={"daily_spend_cap_usd": 1.0})
+    now = app.dispatch.now()
+    await app.store.kv_set(STATE_KEY, json.dumps({"failure": "internal details"}))
+    await app.store.record_usage(now.isoformat(), "chat", "example-model", "example.org", OWNER, 1, 1, .69, 0)
+    async with browser(app) as client:
+        first = (await client.get("/api/home")).json()
+        assert first["memory_failed"] and not first["daily_cap_reached"]
+        assert first["surfacing"] == [] and "internal details" not in json.dumps(first)
+        await app.store.record_usage(now.isoformat(), "chat", "example-model", "example.org", OWNER, 1, 1, .31, 0)
+        second = (await client.get("/api/home")).json()
+        assert second["daily_cap_reached"] and second["surfacing"] == []

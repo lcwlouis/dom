@@ -540,6 +540,35 @@ async def test_nothing_google_reaches_groups_or_friends(setup):
     assert not [r for r in fake.requests if "googleapis.com/calendar" in str(r.url) or "gmail" in str(r.url)]
 
 
+async def test_home_calendar_is_owner_only_read_only_and_bounded_to_today_and_tomorrow(setup):
+    app, fake, client = await ready(setup, "calendar_read", "calendar_write")
+    path = "/api/home/calendar"
+    assert (await client.get(path)).status_code == 403
+    assert (await client.get(path, headers={**HEADERS, "Sec-Fetch-Site": "same-site"})).status_code == 403
+    fake.events = [
+        event("past", "Already started", "2026-01-01T11:30:00Z", "2026-01-01T13:00:00Z"),
+        event("one", "Practice", "2026-01-01T14:00:00Z", "2026-01-01T15:00:00Z", location="Hidden place"),
+        {"id": "all", "summary": "Reading day", "start": {"date": "2026-01-02"}, "end": {"date": "2026-01-03"}},
+        event("gone", "Cancelled", "2026-01-01T13:00:00Z", "2026-01-01T14:00:00Z", status="cancelled"),
+        event("later", "Out of range", "2026-01-03T10:00:00Z", "2026-01-03T11:00:00Z"),
+        {"id": "bad", "start": ["bad shape"]},
+    ]
+    response = await client.get(path, headers=HEADERS)
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    assert [(row["when"], row["text"]) for row in response.json()["events"]] == [
+        ("14:00", "Practice"), ("Tomorrow · all day", "Reading day"),
+    ]
+    assert "Hidden place" not in response.text
+    reads = [request for request in fake.requests if request.url.path.endswith("/events")]
+    assert len(reads) == 2 and all(request.method == "GET" for request in reads)
+    assert all(request.url.params["timeMax"] == "2026-01-03T00:00:00+00:00" for request in reads)
+
+    fake.statuses = [403, 200]
+    assert len((await client.get(path, headers=HEADERS)).json()["events"]) == 2
+    await app.google.set_switch("calendar_read", False)
+    assert (await client.get(path, headers=HEADERS)).json() == {"events": []}
+
+
 # ---- the agenda in the turn note --------------------------------------------------------------------------------------
 
 

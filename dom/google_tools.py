@@ -96,6 +96,8 @@ def _google_time(value: datetime | date) -> dict[str, str]:
 
 def _event_time(raw: dict, zone: ZoneInfo) -> tuple[datetime, bool]:
     """A Google start or end as an aware datetime, and whether it is an all-day date."""
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid calendar time")
     if isinstance(raw.get("dateTime"), str):
         return datetime.fromisoformat(raw["dateTime"]).astimezone(zone), False
     return datetime.combine(date.fromisoformat(str(raw.get("date"))), dtime.min, zone), True
@@ -125,6 +127,7 @@ def _reduce(event: dict, zone: ZoneInfo, now: datetime) -> dict[str, Any] | None
         "start": start, "end": end, "all_day": all_day, "location": shorten(event.get("location") or "", 80),
         "attendees": [str(a) for a in attendees], "attendee_count": len(attendees),
         "busy": event.get("transparency") != "transparent" and event.get("status") != "cancelled",
+        "cancelled": event.get("status") == "cancelled",
     }
 
 
@@ -148,7 +151,7 @@ TIMES_ONLY = "start,end,status,transparency"  # no title, place or person is eve
 
 async def _events(
     g: GoogleIntegration, start: datetime, end: datetime, limit: int, *, pages: int = 1, calendar_id: str = "primary",
-    fields: str = EVENT_FIELDS,
+    fields: str = EVENT_FIELDS, ticket: Ticket | None = None,
 ) -> tuple[list[dict], bool]:
     """Events in the range, in order, and whether more exist than were read (the page budget or `limit` ran out)."""
     zone, now = _zone(g.app), datetime.now(_zone(g.app))
@@ -162,14 +165,50 @@ async def _events(
         }
         if token:
             params["pageToken"] = token
-        data = await g.call("GET", _events_url(calendar_id), params=params)
-        page = data.get("items") if isinstance(data, dict) else []
+        options = {"ticket": ticket} if ticket is not None else {}
+        data = await g.call("GET", _events_url(calendar_id), params=params, **options)
+        page = data.get("items") if isinstance(data, dict) else None
+        page = page if isinstance(page, list) else []
         reduced = (_reduce(event, zone, now) for event in page if isinstance(event, dict))
         items += [item for item in reduced if item is not None]
         token = data.get("nextPageToken") if isinstance(data, dict) else None
         if not token or len(items) >= limit:
             break
     return items[:limit], bool(token)
+
+
+async def next_calendar_events(g: GoogleIntegration, now: datetime) -> list[dict[str, Any]]:
+    """The owner's next calendar starts through tomorrow, including all-day entries for either date."""
+    if not await g.available("calendar_read"):
+        return []
+    ticket = await g.ticket("calendar_read")
+    if await g.permits(ticket):
+        return []
+    tomorrow = now.date() + timedelta(days=1)
+    end = datetime.combine(tomorrow + timedelta(days=1), dtime.min, now.tzinfo)
+    calendars = dict.fromkeys(["primary", *(item["id"] for item in await g.own_calendars())])
+
+    async def read(calendar_id: str) -> list[dict]:
+        try:
+            with g.budget(FOREGROUND_SECONDS):
+                items, _ = await _events(
+                    g, now, end, 8, pages=2, calendar_id=calendar_id,
+                    fields="id,summary,start,end,status", ticket=ticket,
+                )
+        except GoogleError as exc:
+            log.info("Home calendar read skipped (%s)", type(exc).__name__)
+            return []
+        return [
+            item for item in items
+            if not item["cancelled"] and item["end"] > now and item["start"] < end
+            and (item["start"] >= now or (item["all_day"] and item["start"].date() == now.date()))
+        ]
+
+    groups = await asyncio.gather(*(read(calendar_id) for calendar_id in calendars))
+    if await g.permits(ticket) or g.stale(ticket):
+        return []
+    items = sorted((item for group in groups for item in group), key=lambda item: item["start"])
+    return list({(item["id"], item["start"]): item for item in items}.values())[:3]
 
 
 async def agenda_text(g: GoogleIntegration, day: date | None = None) -> str:

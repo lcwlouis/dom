@@ -18,13 +18,16 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from dom import traits
+from dom.google_tools import next_calendar_events
 from dom.models import media_label
-from dom.web.shared import _chats, _proposals, presence_line
+from dom.web.home_presence import preview as _preview, surfacing, upcoming_row, when as _when
+from dom.web.shared import _chats, _proposals, owner_app, presence_line
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
 
 router = APIRouter()
+GUARDED_GETS = {"/api/home", "/api/home/calendar"}
 APP_INDEX = Path(__file__).with_name("static") / "app" / "index.html"
 Activity = Literal["idle", "replying", "desktop", "asleep"]
 
@@ -35,10 +38,6 @@ def _greeting(now: datetime) -> str:
     if 12 <= now.hour < 18:
         return "Good afternoon"
     return "Good evening"
-
-
-def _when(at: datetime, now: datetime) -> str:
-    return f"{at:%H:%M}" if at.date() == now.date() else f"{at:%a %H:%M}"
 
 
 def _local(stamp: str, tz: ZoneInfo) -> datetime:
@@ -92,12 +91,22 @@ async def home(app: App) -> dict:
     )
     pending_noticings = await app.noticings.pending(limit=20)
     active_goals = await app.goals.active()
+    proposals = await _proposals(app)
+    desktop = {"brief": desktop_tasks[0]["brief"], "status": desktop_tasks[0]["status"]} if desktop_tasks else None
+    replying = app.dispatch.turn_running()
+    estimated = await app.dispatch.usage.today_estimated(tz)
+    items, memory_failed = await surfacing(
+        app, start, now, chats["rows"], desktop, replying, reminders, active_goals, proposals["sending"], spent, estimated,
+    )
     return {
         "now": {"greeting": _greeting(now), "date": f"{now:%A} {now.day} {now:%b}", "clock": f"{now:%H:%M}", "iso": now.isoformat(timespec="seconds")},
         "presence": {"state": state, "title": title, "detail": detail},
         "dm_presence": {"state": dm_state, "title": dm_title, "detail": dm_detail},
         "provider_budget": await app.dispatch.provider_budget_status(),
-        "activity": activity(replying=app.dispatch.turn_running(), desktop_task=bool(desktop_tasks), presence=state),
+        "activity": activity(replying=replying, desktop_task=bool(desktop_tasks), presence=state),
+        "surfacing": items,
+        "memory_failed": memory_failed,
+        "daily_cap_reached": 0 < app.config.daily_spend_cap_usd <= spent,
         # The DM's own, to sit beside dm_presence: a turn running in a group is not Dom replying to the owner. The desktop
         # tasks are the owner's, so they count here too.
         "dm_activity": activity(
@@ -121,12 +130,12 @@ async def home(app: App) -> dict:
             ) if vibe.mode == "auto" and traits.classic_without_moods(app.home) else "",
         },
         "waiting": _waiting(
-            await _proposals(app),
+            proposals,
             await app.desktop_permissions.pending_requests(),
             await app.secret_requests.pending_list(),
         ),
         "today": {
-            "turns": turns, "replies": replies, "spend": round(spent, 4), "spend_estimated": await app.dispatch.usage.today_estimated(tz), "cap": app.config.daily_spend_cap_usd,
+            "turns": turns, "replies": replies, "spend": round(spent, 4), "spend_estimated": estimated, "cap": app.config.daily_spend_cap_usd,
             "hourly": await app.store.hourly_message_counts(tz=tz, now=now),
             "next_reminder": {
                 "when": _when(_local(reminders[0]["due_at"], tz), now), "text": reminders[0]["text"],
@@ -140,7 +149,7 @@ async def home(app: App) -> dict:
         ],
         "desktop": {
             "enabled": app.desktop_worker is not None,
-            "task": {"brief": desktop_tasks[0]["brief"], "status": desktop_tasks[0]["status"]} if desktop_tasks else None,
+            "task": desktop,
         },
         "for_you": {
             "count": len(pending_noticings),
@@ -156,12 +165,6 @@ async def home(app: App) -> dict:
     }
 
 
-def _preview(text: str, limit: int = 120) -> str:
-    """One line of a reply, enough to recognise it: the dashboard is not a place to read friends' chats."""
-    line = " ".join((text or "").split())
-    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
-
-
 def _line(row) -> str:
     """A message in a chat that isn't the owner's DM, as one line (Chats, Talk opened on another chat, Home and search).
     Media Dom made shows only its kind (`[voice]`), never its script or scene."""
@@ -174,6 +177,20 @@ async def home_api(request: Request) -> dict:
     if app.owner_id is None:
         return {"setup": True}
     return {"setup": False, **await home(app)}
+
+
+@router.get("/api/home/calendar")
+async def home_calendar_api(request: Request) -> dict:
+    """Separate from Home's local refresh so Google cannot hold up the page."""
+    app = owner_app(request)
+    now = app.dispatch.now().astimezone(ZoneInfo(app.config.timezone))
+    events = await next_calendar_events(app.google, now)
+    return {"events": [
+        upcoming_row(
+            item["start"], now, "calendar", item["title"],
+            ("Today" if item["start"].date() == now.date() else "Tomorrow") + " · all day" if item["all_day"] else "",
+        ) for item in events
+    ]}
 
 
 @cache
