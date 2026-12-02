@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.9.11] - 2026-12-02
+
 - **The project is Dom, "Definitely Overthinking Mate".** The repository moved to `https://github.com/lcwlouis/dom`; `/update` now looks for releases there (the old address still redirects, and an instance whose `config.toml` sets `update.repo_url` to the old address keeps working; change it when convenient).
 - **New README and reorganised documentation.** Start at the [docs home](docs/README.md) to find guides, concepts and reference pages at their new paths.
 
