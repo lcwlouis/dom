@@ -9,8 +9,14 @@ named `vX.Y.Z`.
 - **Scheduled jobs get a Work → Jobs tab and Settings controls.** Create, edit, pause, resume, preview and delete scheduled jobs from Work → Jobs, read held messages behind a reveal, and see when a job moved to a later time today waits for the next scheduled day. Turn scheduled jobs on (off by default) and set daily, per-run and active-job limits — each with a No limit option while Dom's overall spend cap still applies — under Settings → What Dom may do. Usage and Spend now surface `job` calls as Scheduled jobs.
 - **Scheduled jobs gain a background runner.** Owner-approved jobs can search fixed queries and send a screened text to the owner's DM. Jobs default to off and have daily, per-run and active-job limits. Approval cards and settings controls follow in separate changes.
 
+## [0.9.8] - 2026-12-02
+
+- **Jev judges which tool actions you asked for in your DM.** On every turn that answers your own DM words, Jev reads your new messages and up to four messages before them (never forwarded text, and never other chats) alongside the chat model to decide whether you asked Dom for a reminder (and whether one or several), a calendar change, a booking, a send, a deletion, or a goal, so follow-ups and reworded requests count, any authored reminder in the burst gets the scheduling check, and recall questions, plans or reported speech do not. With no Jev key, or when Jev cannot answer within three seconds or is unsure, Dom falls back to his built-in word patterns.
 - **A reminder request gets a scheduling check.** A task or timing cue in your latest DM gives Dom one more chance to schedule the reminder or ask for details if the tool hasn't succeeded. If scheduling still hasn't happened, Dom records “Reminder not set” in the turn log and keeps his wording about the reminder. Confirmations for other actions still go through the completion check, as do reminder confirmations from earlier requests in the same message batch. A model retry remembers a successful call.
 - **Casual updates and schedule changes read correctly.** Comments such as "email didn't arrive yet" stay ordinary chat. Dated notes can include lowercase May, and an explicit change such as "the sample meetup is now Friday" updates the plan directly.
+
+## [0.9.7] - 2026-12-02
+
 - **Fewer imported note labels need a second opinion.** The word check accepts clear labels for activities, places and preferences, and still sends possible role swaps to Jev.
 - **Run now preserves the spacing between memory questions.** A memory check finishing in the background keeps the time Dom last asked you a question, so the next one still waits at least three hours.
 - **An unsent video doesn't reserve spend.** When the deadline ends a video before submission, Dom releases its estimate. The deadline, desktop skill and Media limits tests now check the stored cost, skill and refreshed limits at the relevant step.
