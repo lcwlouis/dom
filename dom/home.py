@@ -48,8 +48,8 @@ ROOM_NOTES = ("memory/places/*.md", "memory/projects/*.md", "memory/goals/*.md")
 # new line waits until an owner-side write or a tidy-up makes room. There is no setting for this.
 ROOM_GROWTH = 2  # a note whose every movable line is recent may grow to this many times its limit
 RECENT = timedelta(days=30)  # a line first seen this recently is recent (the memory doctor's record, `LineDates`)
-WORLD = "memory/WORLD.md"  # Dom's life sheet: owned by Dom, hand edits by the owner are pinned (docs/memory-format.md)
-LOCAL = "memory/LOCAL.md"  # the owner's everyday-local-knowledge pack (docs/memory-format.md): read in every chat, edited on the dashboard
+WORLD = "memory/WORLD.md"  # Dom's life sheet: owned by Dom, hand edits by the owner are pinned (docs/reference/memory-files.md)
+LOCAL = "memory/LOCAL.md"  # the owner's everyday-local-knowledge pack (docs/reference/memory-files.md): read in every chat, edited on the dashboard
 MAX_SOUL = 6000  # characters in SOUL.md after an approved edit
 MAX_SOUL_EDIT = 2000  # characters in the old or the new text of one soul edit
 # Writable through memory_write but not size-bounded (never loaded into chat prompts).

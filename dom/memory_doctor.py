@@ -6,7 +6,7 @@ one short question to the owner in the DM instead, because only the owner knows 
 files the edit and approves it in the same tap, and an answer in words reaches Dom's chat turn like any message, where
 `propose_memory_edit` takes it with the usual approval.
 
-What it checks, cheapest first (docs/memory-format.md, "The memory doctor"):
+What it checks, cheapest first (docs/concepts/memory.md#the-memory-doctor):
 
 - **format**: a double bullet (`- - text`);
 - **export stamps**: when many approved facts from one import end with the same date (`(Sep 2026)`), that is the day

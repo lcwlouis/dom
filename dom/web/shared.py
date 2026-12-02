@@ -708,7 +708,7 @@ async def _memory_sections(app: App) -> list[tuple[str, list[tuple[str, str]]]]:
 
 
 async def entity_labels(app: App, content: str) -> dict[str, str]:
-    """The name to show for each entity a file's lines link through `{entities kind:key|...}` (docs/memory-format.md),
+    """The name to show for each entity a file's lines link through `{entities kind:key|...}` (docs/reference/memory-files.md),
     by its `kind:key` reference: a person by their name (else "Person <id>"), a place, project or goal by its key.
     The preview shows a link as a chip and hides the group; the raw text, groups included, stays in `content`."""
     refs = dict.fromkeys(ref for line in content.split("\n") for ref in notes.parse_line(line).entities)

@@ -32,7 +32,7 @@ StudioPath = Literal["local", "cloud", "apis"]
 STUDIO_PATHS = get_args(StudioPath)
 LOCAL_URL = "http://127.0.0.1:8080"
 MEDIA_KEY = "OPENROUTER_MEDIA_API_KEY"
-# What the "external APIs only" path sets as cloud backups, from docs/studio.md. Video is left out: no OpenRouter
+# What the "external APIs only" path sets as cloud backups, from docs/guides/studio.md. Video is left out: no OpenRouter
 # video endpoint offers zero data retention, so a video backup is an explicit choice in Settings.
 API_BACKUPS = {
     "voice_fallbacks": {"provider": "openrouter_tts", "model": "google/gemini-3.8-flash-lite-tts", "api_key_env": MEDIA_KEY},

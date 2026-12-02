@@ -1,8 +1,7 @@
-# Activity sharing (Protected Active Context)
+# Activity sharing
 
 When you tell Dom in your DM what you're up to, the chats you've turned on can know it, as one short sentence you
-approved. Dom never writes that sentence himself, and nothing you type is ever copied. The design is
-[the PAC spec](superpowers/specs/2026-11-29-protected-active-context.md); this page is how to use it.
+approved. Dom selects that sentence from the approved list, and nothing you type is ever copied. Use this guide to choose what each chat hears.
 
 | You say in your DM | A turned-on chat hears (by default) |
 |---|---|
@@ -36,7 +35,7 @@ approved. Dom never writes that sentence himself, and nothing you type is ever c
 After each change one silent message in your DM says what each set of chats hears. Anything new or more revealing
 waits 30 s (`hold_seconds`) after that message reaches you, so **Undo** reverses it before any chat sees it.
 **Too much** makes those chats say less from now on, **Pause sharing** clears what every chat knows, and a reply to
-the note in words ("say less", "that's wrong", "they can know") is a correction. Dom saying *less* on his own is
+the note in words ("say less", "that's wrong", "they can know") is a correction. Dom choosing to share *less* is
 automatic; saying *more* always needs you. If the note can't reach you after three tries, the change is dropped and
 no chat hears it; **Try again** on Memory → Activities makes it again as a new change, behind a new note and its
 30 s, unless something newer has changed it meanwhile.
@@ -63,7 +62,7 @@ What happens to Dom's replies from then:
 
 - **A status that simply ended** (it ran out, you said you were back, or another replaced it): Dom's replies stay in
   that chat's own search, since that chat heard them. They never reach another chat, your DM's search, Dom's shared
-  knowledge or his reflections.
+  knowledge or Dom's reflections.
 - **A status you withdrew** (Undo of a shown line, Too much, Say less, That's wrong, Clear, Pause, turning the chat
   off, or Withdraw later from the history): Dom's replies from then are hidden everywhere, that chat's search
   included. That is final: deleting the record or undoing the withdrawal never brings them back. Unapproving a
@@ -74,12 +73,12 @@ What happens to Dom's replies from then:
 
 The pinned Jev build (`[active_context] jev_model`, never the `-latest` alias, no fallbacks) answers every
 activity-sharing question. A fixed set of 54 checks runs at startup, daily at 04:00, and every 30 minutes while
-something is wrong. If the checks fail twice, chats hear typed lines only (availability), and if Dom can't check his
+something is wrong. If the checks fail twice, chats hear typed lines only (availability), and if Dom can't check the
 replies, no chat hears anything; you are told at most twice a day. **Settings → Check a new model** runs the checks
 against another dated build and saves it only on a clean run.
 
 Rolling back to a release without activity sharing would make withdrawn replies searchable again: switch the mode
 off instead.
 
-See [Configuration](configuration.md#activity-sharing) for the settings and [Privacy](privacy.md#between-chats) for
+See [Configuration](../reference/configuration.md#activity-sharing) for the settings and [Privacy](../concepts/privacy.md#between-chats) for
 what leaves the host.

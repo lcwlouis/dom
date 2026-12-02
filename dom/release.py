@@ -107,7 +107,7 @@ class Layout:
         if base.parent.name != "releases" or not app.is_symlink() or app.resolve() != base:
             raise DeployError(
                 "Dom is not running from a release folder (releases/<name> behind the app symlink), "
-                "so it cannot update itself. See docs/deploy-pi.md."
+                "so it cannot update itself. See docs/guides/update-and-roll-back.md."
             )
         return cls(base.parent.parent)
 
@@ -487,7 +487,7 @@ def _deploy(layout, home, repo_url, tag, expect, sync, backup, systemctl, health
                              f"to {current.name}. Logs: {logs}")
     restore = f" If {tag} changed the database, restore {archive.name} with the old release's dom restore." if archive else ""
     message = (f"{tag} did not start cleanly and the rollback to {current.name} did not come up either. "
-               f"Logs: {logs}.{restore} See docs/deploy-pi.md to restore by hand.")
+               f"Logs: {logs}.{restore} See docs/guides/update-and-roll-back.md#roll-back-by-hand to restore by hand.")
     notify(home, message)
     return Result(False, message)
 

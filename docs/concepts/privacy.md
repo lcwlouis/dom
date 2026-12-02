@@ -80,7 +80,7 @@ fact goes, and each offered note carries its purpose:
 - when unsure, the group's notes.
 
 The model decides what goes into the notes, so those rules lower the chance of a leak and do not rule it out. Since
-v0.8.4 code backs them up with source tags (see `docs/memory-format.md`):
+v0.8.4 code backs them up with source tags (see `docs/reference/memory-files.md`):
 
 - every line in a person's or chat's notes records the chat it came from, or `any` for a general, non-sensitive fact
   the person would share anywhere. The pass picks the tag; the default is the chat it is running for;
@@ -90,9 +90,9 @@ v0.8.4 code backs them up with source tags (see `docs/memory-format.md`):
 - a group's memory pass is shown only the lines it may use and cannot replace, remove or pin a line tagged to another
   chat;
 - `MEMORY.md` is read by every chat and refuses chat-tagged lines;
-- The local pack (`memory/LOCAL.md`, see `docs/memory-format.md`) is public text read in every chat's prompt, so a save
+- The local pack (`memory/LOCAL.md`, see `docs/reference/memory-files.md`) is public text read in every chat's prompt, so a save
   from the dashboard is refused when it holds an instance credential or a line of the owner's private notes;
-- Dom's life sheet (`memory/WORLD.md`, see `docs/memory-format.md`) and the place notes it links are read through the
+- Dom's life sheet (`memory/WORLD.md`, see `docs/reference/memory-files.md`) and the place notes it links are read through the
   same filter, in code, for every chat: a line tagged to another chat never reaches a group's or friend's prompt, and the
   owner's DM reads all of it. The variety hints are built only from Dom's own recent messages in the chat being
   answered. The nightly reflection that may change the sheet reads only group content and the lines no chat owns (never
@@ -104,7 +104,7 @@ v0.8.4 code backs them up with source tags (see `docs/memory-format.md`):
 - the journal archive (`memory/journal/`, `private/journal/`) and the "recent life" summaries made from it are
   owner-DM only, because the diary mentions people from every chat. The private archive never leaves
   the owner's scope.
-- the memory doctor (`docs/memory-format.md`, "The memory doctor") reads every note but only proposes edits within a
+- the memory doctor (`docs/reference/memory-files.md`, "The memory doctor") reads every note but only proposes edits within a
   line's own note, for the owner to approve: it never moves a line into another note, and removes a duplicate only when
   the line it keeps is read everywhere the copy is. Its questions about two disagreeing lines go only to the owner's
   DM, and only for lines the owner's DM may show: never a line tagged to another chat, nor a group's or friend's chat
@@ -115,7 +115,7 @@ wherever that person is, so a copy there is never removed in favour of a private
 
 **What Dom sees.** Whenever the chat model accepts the type, Dom is sent the real
 photo, voice note or video instead of a description of it: the newest turn's
-incoming media and his own most recent generated media, at most
+incoming media and Dom's own most recent generated media, at most
 `media_input_images` images, `media_input_audio` recordings and
 `media_input_video` clips per prompt, each up to `media_input_max_mb`. They come
 only from the chat's own window, and ride after the prompt text, so the cached
@@ -173,7 +173,7 @@ to a description from the media model; the Turn log says `media described` or
 `media refused`. With triage turned on, a photo is still described once for the
 triage model, which can't see.
 
-What changes for descriptions: a photo Dom saw himself is no longer described
+What changes for descriptions: a photo the chat model saw directly is no longer described
 when it arrives, and the media model's usage is much smaller. It is described
 later only where text is needed: just before the memory pass reads its batch
 (under the spend caps, never on the reply path), when catch-up reads media that
@@ -181,8 +181,8 @@ did not fit the per-prompt limits, and when the file can't be downloaded for the
 turn (if that fails too, its `<media>` tag says it couldn't be loaded). Global search and the dashboard never showed
 descriptions, so nothing changes there.
 
-**What he keeps.** Each photo, voice note and video note Dom sends (and the frame
-strips of the clips he is sent) is saved
+**What Dom keeps.** Each photo, voice note and video note Dom sends (and the frame
+strips of the clips Dom is sent) is saved
 under `media/<chat id>/<YYYY-MM>/<message id>.<ext>` in the home, with the scene
 or speech text, kind, time and Telegram's `file_id` on the message. The folder
 is owner-only (0700); files are written to a temporary name and moved into
@@ -244,7 +244,7 @@ permissions and backup policy.
 ## Debug traces
 
 The debug tracer keeps a full record of every turn in every chat (owner decision E102: "this is a debug trace for a
-reason"), so the owner can see how Dom decided and how to guide him. A trace holds the exact prompt, every model request
+reason"), so the owner can see how Dom decided and adjust its settings. A trace holds the exact prompt, every model request
 and response, tool arguments and results, the checks and what was sent. That includes friends' and groups' messages in
 full, which is the one place the dashboard shows another chat's text beyond a one-line preview.
 
@@ -340,14 +340,14 @@ Cloudflare. Keep local bearer-token testing on loopback.
   Settings) to disable this tool.
 - **KLIPY** (GIF search, only with `KLIPY_API_KEY`) receives the short search query Dom wrote, from the Dom
   host. It sees no chat, user or owner identifier. Outside the owner DM the query goes through the outbound
-  leak check when that is on. Telegram then fetches the chosen file from KLIPY. See [GIFs](gifs.md).
+  leak check when that is on. Telegram then fetches the chosen file from KLIPY. See [GIFs](../guides/stickers-and-gifs.md).
 - **Studio**, when enabled, receives Dom's screened speech or scene and, for a
   photo or round video, an outfit ID. Profile updates request a portrait by
   outfit ID. Dom sends these to the owner's configured server with a bearer
   token. Private replies use text only. Telegram receives the generated media,
   and Dom keeps the speech or scene in the originating chat's history.
   Generation runs on the local server. Plain HTTP exposes the request to
-  anyone able to observe that connection. See [Studio](studio.md).
+  anyone able to observe that connection. See [Studio](../guides/studio.md).
   Optional cloud fallbacks are off by default and receive the screened scene
   or transcript only after the local Studio cannot serve the request.
   OpenRouter speech, image and video requests carry the backup's data policy
@@ -370,7 +370,7 @@ Cloudflare. Keep local bearer-token testing on loopback.
   to the configured Jev endpoint. At or above the configured threshold Dom holds
   back the text and alerts the owner. If Jev cannot score the text, Dom may send
   it and record that the check was unavailable. `leak_scan` (`strict`, `standard`,
-  `relaxed` or `off`; see [the leak scan](setup.md#the-leak-scan)) sets the threshold,
+  `relaxed` or `off`; see [the leak scan](privacy.md#the-privacy-check)) sets the threshold,
   and `off`, like `leak_check = false`, turns off this additional check. The chat-scope boundary still applies. Proposed studio
   speech and scenes go through a local credential and private-note check before
   media generation, including in the owner DM. Outside the owner DM they also go
@@ -395,7 +395,7 @@ Cloudflare. Keep local bearer-token testing on loopback.
   Triage also gets the name and one-line description of each approved skill (public text) and picks the one that
   fits, so Dom does not need a separate model call to read it. When an online session is within ten minutes of
   ending and could still be extended, Jev is asked once more after Dom's reply, with the same recent messages
-  triage uses, whether he stays longer. These come with the reply's own Jev calls and need no extra setting; with no
+  triage uses, whether Dom stays longer. These come with the reply's own Jev calls and need no extra setting; with no
   Jev key, Dom picks no skill ahead and the session ends as scheduled.
 
 - **Private group replies.** A reply Dom marks private in a group is shown only
@@ -420,7 +420,7 @@ not offer zero data retention on this route. [DeepSeek Privacy Policy](https://c
 
 ## Subscription agents
 
-The pilot [subscription agents](acp-agents.md) (Codex, Claude, Antigravity) are not zero data retention: the provider keeps what Dom sends under its consumer terms and may train on it unless you opt out there. Dom sends them only owner-DM content, for the escalation and drafting jobs, and refuses any other chat or background job in code. The agent's process receives none of Dom's keys and not your ssh agent, and an agent runs only with its tools switched off, which is why Antigravity is not available yet.
+The pilot [subscription agents](../guides/models-and-providers.md#subscription-agents-pilot) (Codex, Claude, Antigravity) are not zero data retention: the provider keeps what Dom sends under its consumer terms and may train on it unless you opt out there. Dom sends them only owner-DM content, for the escalation and drafting jobs, and refuses any other chat or background job in code. The agent's process receives none of Dom's keys and not your ssh agent, and an agent runs only with its tools switched off, which is why Antigravity is not available yet.
 
 ## OpenRouter data policies
 
@@ -468,6 +468,18 @@ To let images, speech and video use non-ZDR endpoints while chat keeps hard ZDR 
 Chat then keeps ZDR three ways: Dom's requests, the chat key's guardrail, and the rule that the media key never serves
 a chat route. A guardrail has no training switch of its own: `no_training` comes from the request.
 
+## The privacy check
+
+`leak_scan` sets how firmly the Jev check holds back a reply or an online plugin call:
+`strict` (score 0.7), `standard` (1.2, the default and the old `leak_threshold`),
+`relaxed` (2.0) or `off`. Jev scores a message from 0 (nothing private) through 1 (a vague
+allusion) and 2 (reveals a private fact) to 3 (reveals several or sensitive facts), so
+strict holds a mere hint, standard anything beyond an allusion, and relaxed only what
+reveals a fact. `off` skips the Jev check; the local check for credentials and
+verbatim private notes in public files and plugin inputs always stays on. An older
+`leak_threshold` still works while `leak_scan` is unset and is shown as the nearest level, or
+as custom. `GET` and `POST /api/leak-scan` read and set it.
+
 ## Between chats
 
 These flows stay on the Dom host and Telegram. No extra provider is involved
@@ -489,13 +501,12 @@ beyond the models listed above.
   Jev has no key or the spend cap skips the call, and then says the leak check
   was unavailable. Two things can leave without a card, both only while
   `cross_chat_auto_send` is on (the default; Settings → What Dom may do):
-  - **A draft made while Dom answers you in your DM** (you asked, or it was his
-    idea there), to any approved group or friend's DM. Dom shows it in your DM
+  - **A draft made while Dom answers you in your DM** (you asked, or Dom suggested it there), to any approved group or friend's DM. Dom shows it in your DM
     as "Sending to <chat> in N s" with a Cancel button, and it goes out by
     itself N seconds after the preview reached you (`cross_chat_undo_seconds`,
     30 by default, 10 to 300), unless you cancel it there or in Waiting for
     you. The window starts when you are shown the preview, never when Dom
-    drafted it: while his turn is still running the preview waits (the other
+    drafted it: while the turn is still running the preview waits (the other
     deliveries go on), and a draft you were not shown within 10 minutes becomes
     a card. It is held in the database, so a restart does not lose it, and a
     restart never sends one blind: a pending send that fell due while Dom was
@@ -541,7 +552,7 @@ beyond the models listed above.
   pending withdraws what it heard, as turning it off does. A message Dom drafts
   for another chat, or your `/relay`, is never composed from a status and never
   linked to one, but a line withdrawn in its target chat is a private term for
-  its leak score, as for a reply. See [Activity sharing](activity-sharing.md).
+  its leak score, as for a reply. See [Activity sharing](../guides/activity-sharing.md).
 - **"Elsewhere" notes.** After a conversation in a group or friend DM, Dom can
   keep a one-line, facts-only note of it. These notes go into the owner DM's
   prompt only, and so to the chat model when the owner DM is answered. Other chats learn only that Dom "was just in another conversation",
@@ -564,7 +575,7 @@ beyond the models listed above.
 ## Google Calendar and Gmail
 
 Optional, owner-only, and off until the owner connects Google and turns a switch on (see
-[Google Calendar and Gmail](google.md)).
+[Google Calendar and Gmail](../guides/google.md)).
 
 - **Where tokens live.** The OAuth refresh and access tokens are encrypted in `state.db` with the same AES-256-GCM key
   as the other secrets (`DOM_MASTER_KEY` in `.env`, namespace `google`). The OAuth client id and secret are in `.env`.
@@ -577,10 +588,10 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
   encrypted in the same store, per Google account (a hash of its `sub`, from an `openid` ID token that is not kept); a copy
   of the database alone shows neither. Only the connected account's list is used, and another account connecting sets the
   earlier one's aside and cancels its nudges.
-- **Dom writes only to his own calendars.** With `calendar.app.created`, Dom makes calendars of his own and changes events
+- **Calendar writes use a limited scope.** With `calendar.app.created`, Dom creates calendars and changes events
   only on those; code refuses any other target, your primary calendar included, and Google enforces the same. Making a
-  calendar is asked every time. He still reads your calendars as before.
-- **A nudge reaches only you.** An event on his calendar can carry a reminder; it is an ordinary reminder in the owner DM
+  calendar is asked every time. Dom still reads your calendars as before.
+- **A nudge reaches only you.** An event on Dom's calendar can carry a reminder; it is an ordinary reminder in the owner DM
   and is never sent to a group or a friend. Removing a calendar, or moving or deleting an event, cancels it.
 - **Who can reach it.** The `calendar`, `gmail`, `drive` and `contacts` tools are offered only in the owner's DM, only for the switches
   that are on and the scopes Google granted, and each handler checks the owner DM and the switch again in code. The
@@ -595,12 +606,11 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
   text is written by other people and is fenced as untrusted data in every result; it is never an instruction.
 - **Memory.** The owner DM's memory pass writes only the owner-private notes (`private/USER.md` and
   `private/NOTES.md`) and the nightly reflection keeps the owner DM in its private journal, so what Dom says about mail
-  or events in the owner DM cannot reach notes that groups or friends read. Dom's tool descriptions also tell him not to copy mail into notes or other chats.
+  or events in the owner DM cannot reach notes that groups or friends read. The tool instructions also prohibit copying mail into notes or other chats.
 - **Drafts and events.** Adding, moving or deleting an event and saving a draft each need an approval card unless the
   owner chose Allow always for that kind. Dom has no way to send mail.
 - **Drive sees only what Dom made or was handed.** Dom's connection holds `drive.file` and nothing wider (never `drive`,
-  `documents` or `spreadsheets`), so Google shows him only the files he made, in his own folder "Dom", and the files the
-  owner picked for him with Google Picker. Creating a file, adding to a Doc, adding rows to a Sheet and replacing cells
+  `documents` or `spreadsheets`), so Google shares only files created in the **Dom** folder and files you select with Google Picker. Creating a file, adding to a Doc, adding rows to a Sheet and replacing cells
   each need an approval card that shows the file's name and the exact change, unless the owner chose Allow always for that
   kind. The `drive` tool is offered only in the owner DM, when the Files switch is on and Google granted the scope; the
   handler checks both again in code.
@@ -609,7 +619,7 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
   gave no email, when the owner allows invites: it searches the sender's own name, needs exactly one matching address, and
   the card says the address came from Contacts. Such a booking always waits for the owner's card, even when "Confirm a
   booking" is Allow, because a matching name can still be a different person.
-- **What goes to which model.** File text Dom reads and the contacts he looks up are tool results in the owner DM, so they
+- **What goes to which model.** Text from files and results from contact lookups are tool results in the owner DM, so they
   go to the chat model route that serves that turn under the same `zdr` routing and provider rules as event and mail text,
   and to no other model or service. Read results are size-bounded and fenced as untrusted data, never instructions, and
   Dom is told not to copy them into notes or other chats.
@@ -623,7 +633,7 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
 ## Booking
 
 Optional, off until the owner has set meeting windows and turned on Google's calendar read and Dom's own calendars (see
-[Booking within your windows](google.md#booking-within-your-windows)). It is the one Google feature that reaches a friend's
+[Booking within your windows](../guides/google.md#booking-within-your-windows)). It is the one Google feature that reaches a friend's
 DM or a group, so the rules are in code:
 
 - **Only the offered times leave the owner DM.** The free/busy read asks Google for event start and end times only (the
@@ -683,7 +693,7 @@ A network-enabled plugin can send what
 it receives to external services, and its commands work only in the owner DM.
 Dom screens tool arguments and command text for known secrets and verbatim owner
 notes, and can run the Jev leak check for network plugin tool calls. See
-[Writing plugins](plugins.md) for the limits.
+[Writing plugins](../plugins/reference.md) for the limits.
 
 The desktop is the owner's: only the owner DM starts its tasks (a group or a friend can only propose one for the owner to allow, below). Its separate worker receives the task brief,
 applicable skills, and sandbox results. The brief can contain information
@@ -695,14 +705,14 @@ pages and screenshots may pass through the desktop tools and configured
 models while a task is running.
 
 Self-directed work (on by default, local desktop only) lets Dom plan up to three
-small research tasks of his own, each reading up to four named public sites in a
+small research tasks, each reading up to four named public sites in a
 separate `self-work` container. The owner's DM gets the plan before any task
 starts, and one short summary after it. Planning uses `SOUL.md` and the public
 journal; a task itself gets only its plan, nothing from private notes or chats,
 and it never messages anyone else. The owner's DM history keeps a note of each
-plan (goals and reasons) and how each task ended, so Dom can talk about his own
+plan (goals and reasons) and how each task ended, so Dom can talk about the
 work; the summary of web content stays out of that history. See
-[Self-directed work](desktop.md#self-directed-work).
+[Self-directed work](../guides/desktop.md#self-directed-work).
 
 Desktop tasks for groups and friends (on by default, each one only after the owner taps Allow once on a card) run on a
 container of their own, started fresh for each task and removed when it ends, with no saved logins, no browser profile on disk, no
@@ -710,14 +720,14 @@ workspace and none of the owner's sessions (never on a remote host, whose browse
 a credential. The task gets only a fixed prompt and the brief. The chat receives only a final answer Dom writes from the result,
 with web addresses removed and checked against the private notes; never screenshots, files, page text or browsing history. The
 owner sees the whole task on the dashboard and the chat's words are fenced as untrusted wherever Dom reads them. The model calls
-count as spend of that chat. See [Desktop tasks for groups and friends](desktop.md#desktop-tasks-for-groups-and-friends).
+count as spend of that chat. See [Desktop tasks for groups and friends](../guides/desktop.md#desktop-tasks-for-groups-and-friends).
 
 ## The shared workspace
 
 `<home>/workspace` is a folder Dom, the owner's desktop and the dashboard's Files page share (see
-[The shared workspace](desktop.md#the-shared-workspace)). It is the only part of the home the desktop container can
+[The shared workspace](../guides/desktop.md#the-shared-workspace)). It is the only part of the home the desktop container can
 see, and the container can read all of it (`inbox/` and `shared/` too, whatever `share_with_chats` says). Documents the owner sends in the DM land in `workspace/inbox/`; Dom reads them with the owner-DM-only `files` tool and
-the text he reads goes to the chat model like any other tool result, fenced as untrusted data. Nothing in the workspace
+the text Dom reads goes to the chat model like any other tool result, fenced as untrusted data. Nothing in the workspace
 leaves the host except through that, the desktop's own `download` and `upload` permissions, and the dashboard.
 
 By default groups and friends' DMs cannot reach any of it. With `[workspace] share_with_chats = true` they get a
@@ -737,4 +747,4 @@ The T3 Code bridge (off by default, owner DM only) lets the owner inspect
 projects and coding activity on linked machines through a T3 Code service on the
 Dom host. Thread text it reads is treated as untrusted. A message goes to a
 thread only after the owner taps to confirm the destination and the exact text.
-See [T3 Code bridge](t3-bridge.md).
+See [T3 Code bridge](../guides/t3-code.md).

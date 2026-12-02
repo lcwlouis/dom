@@ -1,0 +1,87 @@
+# Update and roll back
+
+Use this guide when Dom runs as a [Raspberry Pi service](raspberry-pi.md) with a stable app symlink.
+
+## Update to a new release
+
+`dom deploy` does the whole update. In Telegram, `/update` (owner DM only) runs
+the same command for you: it shows the newest release newer than the running
+one, with its changelog section, and deploys it when you press the button.
+Releases come from `[update] repo_url` (the public repository by default). Only
+tags that are exactly `vX.Y.Z` are offered or deployed, never branches, other
+refs or pre-release tags.
+
+```sh
+root=~/dom
+cd "$root/app"
+.venv/bin/python -m dom deploy "$root/instance" vX.Y.Z
+```
+
+The steps, in order:
+
+1. Fetch the release tags into `~/dom/repo.git` and check that the tag exists
+   (and, for `/update`, still points at the commit you were shown).
+2. Unpack the tag into `releases/vX.Y.Z` with `git archive` and run
+   `uv sync --frozen --no-dev` there. Dom keeps running meanwhile. If this
+   fails, nothing else changes.
+3. Stop `dom.service` and run `dom backup` on the instance home. If the backup
+   fails, the current release starts again and the update stops.
+4. Repoint `app` to the new release (a new symlink renamed over the old one)
+   and start `dom.service`.
+5. Wait up to 120 seconds (`--health-seconds`) for the new process to report
+   ready and stay up for 10 seconds. On success, delete every release folder
+   except the new one and the previous one.
+6. Otherwise repoint `app` to the previous release and start it again. If that
+   also fails, Dom messages you through the Bot API directly.
+
+The outcome is saved in the instance home (`update-state.json`) and the Dom
+process that comes up sends it to you in Telegram. After a successful update,
+that installed release's changelog section is also recorded once as an event in
+the owner DM history, where Dom reads it on the next turn: every bullet's bold
+lead with its first sentence (so a long release is never cut halfway), and a
+last line pointing Dom to the full section through the `own_code` tool. Failed
+updates do not record release notes. `uv` is looked up on `PATH` and then in
+`~/.local/bin`. Only one deploy runs at a time.
+
+`/update` runs the deploy in a transient user unit named `dom-update`, so it
+keeps running while `dom.service` restarts. Read its log with
+`journalctl --user -u dom-update`. The first `/update` needs a release that
+already has the command, so deploy that one with `dom deploy` by hand.
+
+### Roll back by hand
+
+To go back to the previous release, stop Dom, make the config readable by that
+release, then repoint `app`, using the folder name `dom deploy` reported as kept.
+
+From v0.8.3 the dashboard can save any reasoning effort a provider lists, such as
+`high`. v0.8.2 and older accept only `low` and `medium`, and refuse to start with
+any other `reasoning_effort` in `config.toml`. So when rolling back past v0.8.3,
+check the config **before** starting the old release. (Older releases ignore
+`[providers.<name>]` tables, so those can stay.)
+
+```sh
+root=~/dom
+systemctl --user stop dom.service
+home="$root/instance"
+grep -n 'reasoning_effort' "$home/config.toml"
+# Every reasoning_effort line must say "low" or "medium". Edit any other value to one of those,
+# or delete the line. (config.toml.bak is the file before the most recent dashboard save and
+# config.toml.orig the file before the first; either may already hold a newer effort, so check
+# whichever you restore with the same grep.)
+ln -s "releases/<previous>" "$root/app.next"
+mv -Tf "$root/app.next" "$root/app"
+systemctl --user start dom.service
+```
+
+Rollbacks rely on every migration staying readable and writable by the previous
+release: add tables, columns and indexes, or rebuild a table with the same columns
+(for example to widen a `CHECK`), but never remove or rename anything the previous
+release uses. The previous release skips versions it does not know and runs on the
+migrated database. A release that breaks this rule must say so in its changelog,
+and is rolled back by restore.
+
+If the newer code migrated the database to an incompatible version, move the
+current instance home aside and use the old release's
+`dom restore <archive> <home>` to restore the pre-update archive before starting
+the old service. Preserve the moved home for recovery of data written after the
+update. Keep the bot stopped during the restore.

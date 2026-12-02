@@ -215,7 +215,7 @@ class AssistantConfig(BaseModel):
         False,
         description=(
             "Assistant mode, owner DM only: Dom keeps your day in view with a morning plan, an evening wrap-up and "
-            "check-ins on reminders and goals. Off, he is the friend he is. It never reaches groups or friends' DMs. "
+            "check-ins on reminders and goals. When off, the plans and check-ins stop. Assistant mode runs only in the owner's DM. "
             "Switch it with `/assistant on`, `/assistant off` and `/assistant status` in your DM, or in Settings → What Dom may do."
         ),
     )
@@ -256,7 +256,7 @@ class SelfWorkConfig(BaseModel):
     enabled: bool = Field(
         True,
         description=(
-            "Let Dom plan up to three small tasks of his own in his nightly daydream and run them in a local desktop "
+            "Let Dom plan up to three self-directed tasks during nightly reflection and run them in a local desktop "
             "container once a verified network guard blocks the LAN. Inert without a local desktop host."
         ),
     )
@@ -279,7 +279,7 @@ class DispatchConfig(BaseModel):
     fast_lane: bool = Field(
         True,
         description=(
-            "Give the owner's DM a compose lane of its own, so his turns (and the turns his approval cards start) "
+            "Give the owner's DM a compose lane of its own, so the owner's turns (including turns started by approval cards) "
             "never wait for a turn in another chat. Off, every chat's turns compose one at a time, owner first."
         ),
     )
@@ -324,7 +324,7 @@ class DispatchConfig(BaseModel):
         ge=0,
         le=3600,
         description=(
-            "Minimum seconds between stickers Dom sends in one chat when he also sends text bubbles. "
+            "Minimum seconds between stickers Dom sends in one chat when the reply also has text bubbles. "
             "Zero disables the cooldown."
         ),
     )
@@ -336,8 +336,8 @@ class PresenceConfig(BaseModel):
     seen_reaction: bool = Field(
         True,
         description=(
-            "While a DM is online, react 👀 to the newest message Dom read when he answers with nothing (never in groups). "
-            "It stands in for a read receipt and is never sent while he is asleep or offline."
+            "While a DM is online, react 👀 to the newest message Dom read when no reply is sent (never in groups). "
+            "It stands in for a read receipt and is never sent while Dom is asleep or offline."
         ),
     )
 
@@ -443,7 +443,7 @@ class WorldConfig(BaseModel):
     place: str = Field(
         "", max_length=60,
         description=(
-            "The owner's place, as Dom should name it in the weather line of his turn note (for example `Singapore`). "
+            "The owner's place, as Dom should name it in the weather line of the prompt (for example `Singapore`). "
             "Empty, the default, turns the line off."
         ),
     )
@@ -461,8 +461,8 @@ class WorldConfig(BaseModel):
     news: bool = Field(
         True,
         description=(
-            "Each evening, before Dom sleeps, he searches the web for the top news and the events in the next few days "
-            "where the owner is (the `place`, or else the `country`), keeps a few headlines as `memory/NEWS.md`, and his "
+            "Each evening, before the sleep window, Dom searches the web for the top news and the events in the next few days "
+            "where the owner is (the `place`, or else the `country`), keeps a few headlines as `memory/NEWS.md`, and the "
             "turn note carries one or two of them for 36 hours. It needs a place or country, the triage model and a web search route that "
             "returns result lists, and its calls count toward the search spending limit. Off when no search route is set up."
         ),
@@ -724,7 +724,7 @@ class T3Config(BaseModel):
     node: str = Field("~/.local/node/bin/node", description="Path to the user-local Node.js executable.")
 
 
-REPO_URL = "https://github.com/lcwlouis/tele-bot-dominic.git"
+REPO_URL = "https://github.com/lcwlouis/dom.git"
 
 
 class UpdateConfig(BaseModel):
@@ -881,7 +881,7 @@ class StudioConfig(BaseModel):
                                description="Wardrobe ID to use when the active preset has no outfit list.")
     keep_cap_mb: int = Field(
         2048, ge=0, description="Disk space, in MB, for the photos, voice notes and video notes Dom has sent, and the frame "
-        "strips of the clips he is sent, kept under the home's media/ folder (media/<chat id>/<month>/<message id>.<ext>). "
+        "strips of incoming clips, kept under the home's media/ folder (media/<chat id>/<month>/<message id>.<ext>). "
         "Past it the oldest files are removed; "
         "Telegram's file_id stays on the message so Telegram can still provide them. Zero keeps nothing.",
     )
@@ -900,8 +900,8 @@ class StudioConfig(BaseModel):
         "the note uses the portrait.",
     )
     spontaneity: Literal["rarely", "sometimes", "often"] = Field(
-        "sometimes", description="How readily Dom adds a voice note, video note or photo on his own, in replies and when "
-        "he writes first: rarely (the prompt says to keep them for when they matter, per-chat limits are halved and gaps "
+        "sometimes", description="How readily Dom adds a voice note, video note or photo unprompted, in replies and when "
+        "Dom writes first: rarely (the prompt says to keep them for when they matter, per-chat limits are halved and gaps "
         "doubled), sometimes (the default) or often (the prompt invites them, per-chat limits double and gaps halve). "
         "When `studio.proactive` is on, the pace also sets how often good-moment nudges and opener media fire (rarely: "
         "20% DM / 10% group, at most one every 6 hours; sometimes: 35% DM / 15% group, every 4 hours; often: 50% DM / "
@@ -911,7 +911,7 @@ class StudioConfig(BaseModel):
     )
     proactive: bool = Field(
         True, description="When on, Dom gets good-moment nudges for voice notes, photos and round video notes and may "
-        "include media when he writes first (openers), at all three paces (`studio.spontaneity` sets the draw chance "
+        "include media when Dom writes first (openers), at all three paces (`studio.spontaneity` sets the draw chance "
         "and spacing). When off, no good-moment nudges fire and openers stay text at any pace; media you ask for and "
         "media the model adds on its own in replies still follow the normal limits.",
     )
@@ -920,8 +920,8 @@ class StudioConfig(BaseModel):
         description="When on, media generated on your local Studio does not count against the global daily budget cap, while still obeying per-chat frequency limits, spontaneity and cooldown gaps.",
     )
     event_day_max_multiplier: float = Field(
-        2, ge=0, le=10, allow_inf_nan=False, description="The most Dom can raise his own media limits on a special day "
-        "in his life (a trip, a concert, his birthday): every per-chat limit and the studio-wide daily total are "
+        2, ge=0, le=10, allow_inf_nan=False, description="The most Dom can raise the media limits on a special day "
+        "in Dom's life (a trip, a concert, a birthday): every per-chat limit and the studio-wide daily total are "
         "multiplied by up to this. Each item beyond the normal limit must also fit the month's unused budget under "
         "`monthly_spend_cap_usd`. Zero turns event days off.",
     )
@@ -980,7 +980,7 @@ ACP_COMMANDS: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 # An agent is enabled only when Dom can switch its own tools off (dom/acp.py); these cannot be, so they never start.
 # Antigravity's `agy acp` takes no per-session settings or mode, and its only tool rules are a deny list in the
-# owner's global settings.json, which Dom neither writes nor can check (docs/acp-agents.md).
+# owner's global settings.json, which Dom neither writes nor can check (docs/guides/models-and-providers.md#subscription-agents-pilot).
 ACP_NO_TOOLS_OFF = {
     "antigravity": "no way to turn its tools off yet",
     "codex": "it needs its own sign-in and a live check that its tools stay off first",
@@ -1145,14 +1145,14 @@ class Config(BaseModel):
     acp: AcpConfig = Field(default_factory=AcpConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
     active_context: ActiveContextConfig = Field(default_factory=ActiveContextConfig)
-    ephemeral_replies: bool = Field(False, description="Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group; Dom knows whether he is one; where he is not, a private reply goes straight to the owner's DM, with a note saying why.")
-    cross_chat_auto_send: bool = Field(True, description="Let a message for another chat go out without an approval card. Two paths qualify, and nothing else does. One: a message Dom drafts for an approved group or friend's DM while he is answering you in your DM (you asked, or it was his idea there) is shown in your DM first as \"Sending to <chat> in N s\" with a Cancel button, and goes out by itself when the time is up unless you cancel (`cross_chat_undo_seconds`). Two: your own /relay <chat> <text> in your DM sends your typed text, verbatim, to the approved group whose title matches exactly, at once. Either way the private-text check and a Jev leak score under 0.5 must pass: a draft that fails the score or has none (Jev down) gets the usual approval card instead, and /relay refuses. A draft Dom starts in your DM outside a reply to you (a noticing follow-up, an opener or a plan) always gets a card, and groups and friends' DMs can't draft one. Off, every message waits for your Approve or Reject.")
+    ephemeral_replies: bool = Field(False, description="Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group. In other groups the private reply goes to the owner's DM with a note explaining why.")
+    cross_chat_auto_send: bool = Field(True, description="Let a message for another chat go out without an approval card. Two paths qualify, and nothing else does. One: a message Dom drafts for an approved group or friend's DM while answering you in your DM (at your request or at Dom's suggestion) is shown in your DM first as \"Sending to <chat> in N s\" with a Cancel button, and goes out by itself when the time is up unless you cancel (`cross_chat_undo_seconds`). Two: your own /relay <chat> <text> in your DM sends your typed text, verbatim, to the approved group whose title matches exactly, at once. Either way the private-text check and a Jev leak score under 0.5 must pass: a draft that fails the score or has none (Jev down) gets the usual approval card instead, and /relay refuses. A draft Dom starts in your DM outside a reply to you (a noticing follow-up, an opener or a plan) always gets a card, and groups and friends' DMs can't draft one. Off, every message waits for your Approve or Reject.")
     cross_chat_undo_seconds: int = Field(30, ge=10, le=300, description="How long, in seconds, you can cancel a message Dom drafted before it goes out by itself (see `cross_chat_auto_send`). A pending send that is overdue when Dom restarts becomes an approval card instead.")
-    memory_self_edit: bool = Field(False, description="Allow Dom to propose edits to his notes in the owner's DM. Each proposal appears on an approval card with a unified diff and a one-line reason; nothing changes until the owner approves.")
-    core_memory_cap: int = Field(30, ge=1, description="Most core memories (pinned note lines) across all of Dom's notes, the owner's pins included. Core memories never fade and the memory pass never rewrites them. At the cap Dom must unpin one of his own to pin another.")
+    memory_self_edit: bool = Field(False, description="Allow Dom to propose edits to notes in the owner's DM. Each proposal appears on an approval card with a unified diff and a one-line reason; nothing changes until the owner approves.")
+    core_memory_cap: int = Field(30, ge=1, description="Most core memories (pinned note lines) across all of Dom's notes, the owner's pins included. Core memories never fade and the memory pass never rewrites them. At the cap Dom must unpin a line previously pinned by Dom before pinning another.")
     media_input_images: int = Field(
         2, ge=0, le=8, description="Most images (photos, stickers, and the frame strips of a clip) Dom is shown as the real picture in "
-        "one prompt, newest first, when his chat model accepts images; a clip with fewer free slots than strips is shown "
+        "one prompt, newest first, when the chat model accepts images; a clip with fewer free slots than strips is shown "
         "as fewer, combined images. Older media stays as its tag in the window. Zero turns image input off.",
     )
     media_input_audio: int = Field(
@@ -1165,7 +1165,7 @@ class Config(BaseModel):
     )
     media_input_max_mb: float = Field(
         6, gt=0, le=20, allow_inf_nan=False, description="Largest attachment, in MB, that is sent to the chat model itself; "
-        "a bigger one is described by the media model instead. A clip his model can't take as video is cut into frame "
+        "a bigger one is described by the media model instead. A clip the chat model can't take as video is cut into frame "
         "strips instead (a Telegram bot can download up to 20 MB), whatever its size.",
     )
     leak_check: bool = Field(True, description="Use Jev to screen eligible outbound text and network plugin calls for private information.")
