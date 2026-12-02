@@ -47,7 +47,7 @@ title = "Unit conversions"     # up to 80 characters
 
 `main.py` decorates one function per declared name with `tool`, `command` or
 `panel` from `_dom` and ends with `run()`. The complete starter is in
-[`examples/plugins/units/`](examples/plugins/units/main.py); copy the folder to
+[`examples/plugins/units/`](examples/units/main.py); copy the folder to
 `<home>/plugins/units/` to try it.
 
 A plugin needs at least one tool, command or panel. Function names match the
@@ -80,7 +80,7 @@ fails. Refresh the Plugins page to see the latest result.
 Dom uses the `[models.drafting]` endpoint for plugin and skill drafts. The
 starter uses Claude Haiku 5.5 on OpenRouter with low thinking. When no drafting
 provider can answer (missing key or provider down), Dom uses the chat route. See
-[Configuration](configuration.md#models) for endpoint and thinking settings.
+[Configuration](../reference/configuration.md#models) for endpoint and thinking settings.
 
 ## Commands
 
@@ -94,10 +94,10 @@ provider can answer (missing key or provider down), Dom uses the chat route. See
 - A command runs only in a chat whose scope it declares, in an approved chat,
   for a human sender. Messages from bots and channels never trigger one.
 - While Dom is asleep, a command in a group or friend DM does not run: it is an
-  ordinary message he sees when he wakes. In the owner's DM it runs, and then Dom
-  adds one line in his own voice about being woken (grumpy if it could have
+  ordinary message Dom sees when Dom wakes. In the owner's DM it runs, and then Dom
+  adds one line in Dom's own voice about being woken (grumpy if it could have
   waited). That line is composed from the command's name and arguments only,
-  never the plugin's output, and he goes back to sleep.
+  never the plugin's output, and Dom goes back to sleep.
 - Core commands win. Names such as `status`, `claim`, `desktop`, `update`,
   `start` and `help` are reserved. Two plugins cannot declare the same command:
   a draft that would collide is refused, and if two approved plugins on disk

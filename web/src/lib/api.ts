@@ -153,7 +153,7 @@ export type Endpoint = {
 };
 
 /**
- * Which controls a provider supports (dom/adapters.py Capabilities; docs/providers.md). `effort`: per_model offers the
+ * Which controls a provider supports (dom/adapters.py Capabilities; docs/reference/providers.md). `effort`: per_model offers the
  * reasoning effort for a model whose list entry says it reasons, with that entry's levels (a server whose list is
  * silent never gets it); fixed always offers `efforts`; unsupported never offers it. default_effort "none" means
  * thinking stays off when no effort is sent.

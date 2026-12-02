@@ -1,6 +1,6 @@
 # GIFs
 
-Dom's `gif` action lets him answer with a reaction GIF. He writes a short search query (at most 50
+The `gif` action can send a reaction GIF. Dom writes a short search query (at most 50
 characters). Dom's code searches [KLIPY](https://klipy.com/developers), picks one result at random from
 the first ten and sends it as a Telegram animation, after the bubbles and any sticker, in the same place
 a sticker goes. The action is optional per turn, like stickers, and is not offered in a bot's final turn.
@@ -11,7 +11,7 @@ a sticker goes. The action is optional per turn, like stickers, and is not offer
    A new key is in testing mode, limited to 100 requests an hour. That is enough for one friend group.
    Unlimited use needs a production-access request in the same panel.
 2. Put the key in the instance `.env` as `KLIPY_API_KEY=...`, then restart Dom.
-3. Ask Dom in the owner DM what he can do: `self_inspect` reports `gifs: on`.
+3. Ask Dom about GIFs in your DM. `self_inspect` reports `gifs: on`.
 4. Read the note about approval below before you rely on it.
 
 With no key nothing changes: the action is not offered to the model and `self_inspect` says GIFs are off.
@@ -47,3 +47,10 @@ Checked on 2026-11-20 against the providers' own documentation.
   should not be re-ordered or filtered by the integrator. Dom searches from the server and picks one
   result, so **the owner should ask KLIPY for approval before relying on this beyond testing**. Dom does
   not show KLIPY branding in Telegram; ask KLIPY whether that is acceptable for a private bot.
+
+## Sticker sets
+
+The dashboard's **Chats → Sticker sets** card accepts the same short names and share links as `/stickers`. Each tile
+opens its set in Telegram and has a remove button that asks you to confirm the set by name. Opening Chats fetches missing
+previews from Telegram in the background. The owner dashboard keeps a set thumbnail or up to three sticker images as a
+small WebP under `DOM_HOME/sticker_previews/`. Animated and video stickers use Telegram's still thumbnails when available.

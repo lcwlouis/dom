@@ -7,7 +7,7 @@ Dom reads `config.toml` from the instance home. Put secret values in `.env` or t
 Regenerate this file from the checkout after changing an option.
 
 ```sh
-uv run python scripts/config_reference.py > docs/configuration.md
+uv run python scripts/config_reference.py > docs/reference/configuration.md
 ```
 
 ## Top-level keys
@@ -23,15 +23,15 @@ uv run python scripts/config_reference.py > docs/configuration.md
 | `monthly_spend_cap_usd` | `0.0` | Monthly USD ceiling for the calendar month in `timezone`, over every paid call: chat, media, search, desktop tasks, embeddings, summaries and studio cloud backups. Once reached, friends' and groups' chats and all background work, the owner's included, pause until the 1st; one-offs such as event days draw only on the month's unused budget and never pass it. The owner's own turns in the DM are exempt unless `cap_owner_dm` is on. Zero disables the cap. |
 | `cap_owner_dm` | `false` | Make the owner's DM obey both spend caps. Off (the default), the owner's own chat is never paused by a cap, though what it spends still counts toward them. A cap is checked before each paid call and the cost counts once it returns, so calls already in flight (one per lane, the owner DM's included, plus background work) can finish past it by their own cost. |
 | `area_spend_caps_usd` | `{}` | Optional monthly USD limit per area (`chat`, `media`, `search`, `desktop`, `memory`), as a `[area_spend_caps_usd]` table. An area at its limit pauses that kind of work for the rest of the month while the others go on. An area left out, or set to zero, has no limit of its own. |
-| `ephemeral_replies` | `false` | Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group; Dom knows whether he is one; where he is not, a private reply goes straight to the owner's DM, with a note saying why. |
-| `cross_chat_auto_send` | `true` | Let a message for another chat go out without an approval card. Two paths qualify, and nothing else does. One: a message Dom drafts for an approved group or friend's DM while he is answering you in your DM (you asked, or it was his idea there) is shown in your DM first as "Sending to <chat> in N s" with a Cancel button, and goes out by itself when the time is up unless you cancel (`cross_chat_undo_seconds`). Two: your own /relay <chat> <text> in your DM sends your typed text, verbatim, to the approved group whose title matches exactly, at once. Either way the private-text check and a Jev leak score under 0.5 must pass: a draft that fails the score or has none (Jev down) gets the usual approval card instead, and /relay refuses. A draft Dom starts in your DM outside a reply to you (a noticing follow-up, an opener or a plan) always gets a card, and groups and friends' DMs can't draft one. Off, every message waits for your Approve or Reject. |
+| `ephemeral_replies` | `false` | Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group. In other groups the private reply goes to the owner's DM with a note explaining why. |
+| `cross_chat_auto_send` | `true` | Let a message for another chat go out without an approval card. Two paths qualify, and nothing else does. One: a message Dom drafts for an approved group or friend's DM while answering you in your DM (at your request or at Dom's suggestion) is shown in your DM first as "Sending to <chat> in N s" with a Cancel button, and goes out by itself when the time is up unless you cancel (`cross_chat_undo_seconds`). Two: your own /relay <chat> <text> in your DM sends your typed text, verbatim, to the approved group whose title matches exactly, at once. Either way the private-text check and a Jev leak score under 0.5 must pass: a draft that fails the score or has none (Jev down) gets the usual approval card instead, and /relay refuses. A draft Dom starts in your DM outside a reply to you (a noticing follow-up, an opener or a plan) always gets a card, and groups and friends' DMs can't draft one. Off, every message waits for your Approve or Reject. |
 | `cross_chat_undo_seconds` | `30` | How long, in seconds, you can cancel a message Dom drafted before it goes out by itself (see `cross_chat_auto_send`). A pending send that is overdue when Dom restarts becomes an approval card instead. |
-| `memory_self_edit` | `false` | Allow Dom to propose edits to his notes in the owner's DM. Each proposal appears on an approval card with a unified diff and a one-line reason; nothing changes until the owner approves. |
-| `core_memory_cap` | `30` | Most core memories (pinned note lines) across all of Dom's notes, the owner's pins included. Core memories never fade and the memory pass never rewrites them. At the cap Dom must unpin one of his own to pin another. |
-| `media_input_images` | `2` | Most images (photos, stickers, and the frame strips of a clip) Dom is shown as the real picture in one prompt, newest first, when his chat model accepts images; a clip with fewer free slots than strips is shown as fewer, combined images. Older media stays as its tag in the window. Zero turns image input off. |
+| `memory_self_edit` | `false` | Allow Dom to propose edits to notes in the owner's DM. Each proposal appears on an approval card with a unified diff and a one-line reason; nothing changes until the owner approves. |
+| `core_memory_cap` | `30` | Most core memories (pinned note lines) across all of Dom's notes, the owner's pins included. Core memories never fade and the memory pass never rewrites them. At the cap Dom must unpin a line previously pinned by Dom before pinning another. |
+| `media_input_images` | `2` | Most images (photos, stickers, and the frame strips of a clip) Dom is shown as the real picture in one prompt, newest first, when the chat model accepts images; a clip with fewer free slots than strips is shown as fewer, combined images. Older media stays as its tag in the window. Zero turns image input off. |
 | `media_input_audio` | `1` | Most voice notes or audio files Dom hears as the real recording in one prompt. Zero turns audio input off. |
 | `media_input_video` | `1` | Most videos Dom is shown as the real clip in one prompt, for chat models that accept video. Zero turns video input off. |
-| `media_input_max_mb` | `6` | Largest attachment, in MB, that is sent to the chat model itself; a bigger one is described by the media model instead. A clip his model can't take as video is cut into frame strips instead (a Telegram bot can download up to 20 MB), whatever its size. |
+| `media_input_max_mb` | `6` | Largest attachment, in MB, that is sent to the chat model itself; a bigger one is described by the media model instead. A clip the chat model can't take as video is cut into frame strips instead (a Telegram bot can download up to 20 MB), whatever its size. |
 | `leak_check` | `true` | Use Jev to screen eligible outbound text and network plugin calls for private information. |
 | `leak_scan` | Unset | How strictly the leak check holds messages back: `strict` (0.7), `standard` (1.2) or `relaxed` (2.0) as the minimum Jev score on a 0-3 scale, or `off`, which skips the Jev check (the local check for private text and credentials in public files and plugin inputs always stays on). Unset, the legacy `leak_threshold` applies. |
 | `leak_threshold` | `1.2` | Legacy: minimum Jev score on a 0-3 scale that holds back an outbound reply or online plugin call. Used only while `leak_scan` is unset; a value near a level is shown as that level, any other as custom. |
@@ -62,7 +62,7 @@ Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud p
 | `models.<name>.provider` | Unset | Search provider for models.search: searxng, openrouter, deepseek or tavily. |
 | `models.<name>.input` | Unset | What this model accepts as input, for example ["text", "image"]. Omit it to use the provider's model list (OpenRouter lists each model's input types) or, for other OpenAI-compatible servers, a one-off test with a tiny generated image. Dom sends a photo, voice note or video to the model itself only when this says the model takes it; with nothing known the model is treated as text-only. Set it to override what the list or the test found. |
 
-Chat, media, drafting, search, escalation, embedding and triage can also list additional providers. Escalation is the exception to failing over: the card pins the first provider whose key is set and calls only that one. A subscription agent is the one case that goes on: if the pinned agent fails (refused, not installed, signed out, timed out), the task goes once to the next provider and Dom tells you in your DM (see [Subscription agents](acp-agents.md)).
+Chat, media, drafting, search, escalation, embedding and triage can also list additional providers. Escalation is the exception to failing over: the card pins the first provider whose key is set and calls only that one. A subscription agent is the one case that goes on: if the pinned agent fails (refused, not installed, signed out, timed out), the task goes once to the next provider and Dom tells you in your DM (see [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot)).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -111,9 +111,9 @@ Init creates the tables below. Omitted triage, media and drafting tables use the
 
 ## Optional secrets
 
-`KLIPY_API_KEY` turns on GIF sending. Without it Dom does not offer the `gif` action. See [GIFs](gifs.md).
+`KLIPY_API_KEY` turns on GIF sending. Without it Dom does not offer the `gif` action. See [GIFs](../guides/stickers-and-gifs.md).
 
-`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` hold the Google OAuth client for Calendar, Gmail, Drive and Contacts. They are read from `.env` only; the dashboard shows each as set or not set. Connecting also needs `web.public_url`, because the redirect URI is `<web.public_url>/api/integrations/google/callback`. `GOOGLE_PICKER_API_KEY` and `GOOGLE_PROJECT_NUMBER` let the owner hand Dom a Drive file with Google's file picker; they appear only on that one dashboard page. See [Google](google.md).
+`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` hold the Google OAuth client for Calendar, Gmail, Drive and Contacts. They are read from `.env` only; the dashboard shows each as set or not set. Connecting also needs `web.public_url`, because the redirect URI is `<web.public_url>/api/integrations/google/callback`. `GOOGLE_PICKER_API_KEY` and `GOOGLE_PROJECT_NUMBER` let the owner hand Dom a Drive file with Google's file picker; they appear only on that one dashboard page. See [Google](../guides/google.md).
 
 ## Desktop
 
@@ -156,7 +156,7 @@ Add one `[[desktop.hosts]]` table per host. A local host runs Docker containers 
 
 ### Desktop tasks for groups and friends
 
-A group or a friend may ask Dom for a web lookup that needs the desktop. Each one waits for your Allow once on a card in your DM (there is no Allow always, and Never in System → Access turns it off). Each one runs in a fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. See [Desktop](desktop.md#desktop-tasks-for-groups-and-friends).
+A group or a friend may ask Dom for a web lookup that needs the desktop. Each one waits for your Allow once on a card in your DM (there is no Allow always, and Never in System → Access turns it off). Each one runs in a fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. See [Desktop](../guides/desktop.md#desktop-tasks-for-groups-and-friends).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -184,15 +184,15 @@ A group or a friend may ask Dom for a web lookup that needs the desktop. Each on
 | `studio.profile_photo_follows_preset` | `false` | Use the Everywhere preset's portrait as the bot profile photo. |
 | `studio.profile_photo_every_days` | `14` | Days between profile photo changes at most: 1, 7, 14 or 30. The first change after the switch is turned on may happen at once, and the photo changes only when the outfit has. |
 | `studio.default_outfit` | `""` | Wardrobe ID to use when the active preset has no outfit list. |
-| `studio.keep_cap_mb` | `2048` | Disk space, in MB, for the photos, voice notes and video notes Dom has sent, and the frame strips of the clips he is sent, kept under the home's media/ folder (media/<chat id>/<month>/<message id>.<ext>). Past it the oldest files are removed; Telegram's file_id stays on the message so Telegram can still provide them. Zero keeps nothing. |
+| `studio.keep_cap_mb` | `2048` | Disk space, in MB, for the photos, voice notes and video notes Dom has sent, and the frame strips of incoming clips, kept under the home's media/ folder (media/<chat id>/<month>/<message id>.<ext>). Past it the oldest files are removed; Telegram's file_id stays on the message so Telegram can still provide them. Zero keeps nothing. |
 | `studio.look_owner_dm` | `true` | In the owner's DM, Dom looks at a generated photo (or a video note's first frame, when ffmpeg is installed) before sending it, and regenerates it once if it does not match the scene. A cloud video note is redone only when its first frame is clearly wrong. Needs a chat model that accepts images. |
 | `studio.look_friend_dm` | `false` | The same look before sending, in friends' DMs. |
 | `studio.look_group` | `false` | The same look before sending, in groups. |
 | `studio.video_scenes` | `true` | Start each video note from a fresh still of Dom in a scene that fits the moment, made by the image model with the outfit's approved portrait as the identity reference, instead of animating the portrait itself. The still counts toward the studio-wide daily total and its cost (when a cloud image backup makes it) is recorded and capped like any photo; it does not use the chat's photo allowance. If the still can't be made, the note uses the portrait. |
-| `studio.spontaneity` | `"sometimes"` | How readily Dom adds a voice note, video note or photo on his own, in replies and when he writes first: rarely (the prompt says to keep them for when they matter, per-chat limits are halved and gaps doubled), sometimes (the default) or often (the prompt invites them, per-chat limits double and gaps halve). When `studio.proactive` is on, the pace also sets how often good-moment nudges and opener media fire (rarely: 20% DM / 10% group, at most one every 6 hours; sometimes: 35% DM / 15% group, every 4 hours; often: 50% DM / 25% group, every 3 hours). It never passes the global daily total, the spend caps or the switches above. The level is your own baseline: an event day can only raise a limit, and its ceiling (`event_day_max_multiplier`) bounds only what the day adds, so when the level already puts a limit above the ceiling the day adds nothing. |
-| `studio.proactive` | `true` | When on, Dom gets good-moment nudges for voice notes, photos and round video notes and may include media when he writes first (openers), at all three paces (`studio.spontaneity` sets the draw chance and spacing). When off, no good-moment nudges fire and openers stay text at any pace; media you ask for and media the model adds on its own in replies still follow the normal limits. |
+| `studio.spontaneity` | `"sometimes"` | How readily Dom adds a voice note, video note or photo unprompted, in replies and when Dom writes first: rarely (the prompt says to keep them for when they matter, per-chat limits are halved and gaps doubled), sometimes (the default) or often (the prompt invites them, per-chat limits double and gaps halve). When `studio.proactive` is on, the pace also sets how often good-moment nudges and opener media fire (rarely: 20% DM / 10% group, at most one every 6 hours; sometimes: 35% DM / 15% group, every 4 hours; often: 50% DM / 25% group, every 3 hours). It never passes the global daily total, the spend caps or the switches above. The level is your own baseline: an event day can only raise a limit, and its ceiling (`event_day_max_multiplier`) bounds only what the day adds, so when the level already puts a limit above the ceiling the day adds nothing. |
+| `studio.proactive` | `true` | When on, Dom gets good-moment nudges for voice notes, photos and round video notes and may include media when Dom writes first (openers), at all three paces (`studio.spontaneity` sets the draw chance and spacing). When off, no good-moment nudges fire and openers stay text at any pace; media you ask for and media the model adds on its own in replies still follow the normal limits. |
 | `studio.local_exempt_from_budget` | `false` | When on, media generated on your local Studio does not count against the global daily budget cap, while still obeying per-chat frequency limits, spontaneity and cooldown gaps. |
-| `studio.event_day_max_multiplier` | `2` | The most Dom can raise his own media limits on a special day in his life (a trip, a concert, his birthday): every per-chat limit and the studio-wide daily total are multiplied by up to this. Each item beyond the normal limit must also fit the month's unused budget under `monthly_spend_cap_usd`. Zero turns event days off. |
+| `studio.event_day_max_multiplier` | `2` | The most Dom can raise the media limits on a special day in Dom's life (a trip, a concert, a birthday): every per-chat limit and the studio-wide daily total are multiplied by up to this. Each item beyond the normal limit must also fit the month's unused budget under `monthly_spend_cap_usd`. Zero turns event days off. |
 | `studio.event_days_per_week` | `1` | Most event days Dom may declare within any rolling week (a cancelled one doesn't count). |
 | `studio.voice_fallbacks` | `[]` | Ordered cloud backups for voice notes. |
 | `studio.image_fallbacks` | `[]` | Ordered cloud backups for photos. |
@@ -265,7 +265,7 @@ Video fallbacks support `heygen/heygen-avatar-6-turbo` and `heygen/heygen-avatar
 | `studio.timeouts.images` | `125` | Image request deadline in seconds. |
 | `studio.timeouts.portrait` | `10` | Wardrobe portrait request deadline in seconds. |
 
-See [Studio](studio.md) for outfit setup and model licences.
+See [Studio](../guides/studio.md) for outfit setup and model licences.
 
 ## Openers
 
@@ -280,11 +280,11 @@ See [Studio](studio.md) for outfit setup and model licences.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `assistant.enabled` | `false` | Assistant mode, owner DM only: Dom keeps your day in view with a morning plan, an evening wrap-up and check-ins on reminders and goals. Off, he is the friend he is. It never reaches groups or friends' DMs. Switch it with `/assistant on`, `/assistant off` and `/assistant status` in your DM, or in Settings → What Dom may do. |
+| `assistant.enabled` | `false` | Assistant mode, owner DM only: Dom keeps your day in view with a morning plan, an evening wrap-up and check-ins on reminders and goals. When off, the plans and check-ins stop. Assistant mode runs only in the owner's DM. Switch it with `/assistant on`, `/assistant off` and `/assistant status` in your DM, or in Settings → What Dom may do. |
 | `assistant.morning` | `"08:00"` | Local time (24-hour `HH:MM`, in `timezone`) of the morning plan. Empty turns the morning plan off. |
 | `assistant.evening` | `"21:30"` | Local time (24-hour `HH:MM`, in `timezone`) of the evening wrap-up. Empty turns the wrap-up off. |
 
-A plan is sent at most once a day each, and late only within three hours of its time. See [Assistant mode](setup.md#assistant-mode).
+A plan is sent at most once a day each, and late only within three hours of its time. See [Assistant mode](../guides/reminders-and-assistant.md#assistant-mode).
 
 ## Meaning search
 
@@ -293,64 +293,64 @@ A plan is sent at most once a day each, and late only within three hours of its 
 | `knowledge.min_similarity` | `0.35` | Meaning search drops a hit whose embedding cosine similarity to the query is below this. 0.35 suits qwen3-vl-embedding-2b, where unrelated short texts score about 0.1 to 0.3 and related ones 0.45 and up; another embedding model may sit on a different scale. Zero keeps every hit. |
 | `knowledge.min_score` | `0.15` | Meaning search drops a blended hit (keyword relevance and similarity, weighted by recency) scoring below this. The best possible score is 1; a hit found by meaning alone peaks at 0.55. |
 
-Results are sorted strictly by score. Each meaning hit carries its score and a coarse label: `strong` (0.5 and up, which takes a keyword match and a close meaning match together), `good` (0.3 and up) or `weak`. Dom's `search` tool shows the label, for example "strong match", so he can judge how far to trust a hit, and `GET /api/search?mode=meaning` returns `score` and `match` for the dashboard. Changes apply at the next start.
+Results are sorted strictly by score. Each meaning hit carries its score and a coarse label: `strong` (0.5 and up, which takes a keyword match and a close meaning match together), `good` (0.3 and up) or `weak`. Dom's `search` tool shows the label, for example "strong match", so Dom can judge how far to trust a hit, and `GET /api/search?mode=meaning` returns `score` and `match` for the dashboard. Changes apply at the next start.
 
 ## World now
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `world.place` | `""` | The owner's place, as Dom should name it in the weather line of his turn note (for example `Singapore`). Empty, the default, turns the line off. |
+| `world.place` | `""` | The owner's place, as Dom should name it in the weather line of the prompt (for example `Singapore`). Empty, the default, turns the line off. |
 | `world.latitude` | Unset | Latitude of the place, in degrees. |
 | `world.longitude` | Unset | Longitude of the place, in degrees. |
 | `world.country` | `""` | Two-letter ISO country code (for example `SG`) for the public holidays in Dom's turn note. Independent of the place. Empty, the default, turns the holidays off. |
-| `world.news` | `true` | Each evening, before Dom sleeps, he searches the web for the top news and the events in the next few days where the owner is (the `place`, or else the `country`), keeps a few headlines as `memory/NEWS.md`, and his turn note carries one or two of them for 36 hours. It needs a place or country, the triage model and a web search route that returns result lists, and its calls count toward the search spending limit. Off when no search route is set up. |
+| `world.news` | `true` | Each evening, before the sleep window, Dom searches the web for the top news and the events in the next few days where the owner is (the `place`, or else the `country`), keeps a few headlines as `memory/NEWS.md`, and the turn note carries one or two of them for 36 hours. It needs a place or country, the triage model and a web search route that returns result lists, and its calls count toward the search spending limit. Off when no search route is set up. |
 
-Set place, latitude and longitude all together or not at all. With a place, every turn note carries one short line after the chat window, such as `Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. Today 25-33°C, 70% chance of rain.` It comes from [Open-Meteo](https://open-meteo.com/) (no key), fetched in the background about every 45 minutes and cached, so no reply waits on it. Only the coordinates leave the host (see [Privacy](privacy.md)). When the weather can't be fetched, or the cached line is over three hours old, the line is left out. The turn note also always gives the local date, the day of the week and the time in `timezone`. Changes apply at the next start.
+Set place, latitude and longitude all together or not at all. With a place, every turn note carries one short line after the chat window, such as `Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. Today 25-33°C, 70% chance of rain.` It comes from [Open-Meteo](https://open-meteo.com/) (no key), fetched in the background about every 45 minutes and cached, so no reply waits on it. Only the coordinates leave the host (see [Privacy](../concepts/privacy.md)). When the weather can't be fetched, or the cached line is over three hours old, the line is left out. The turn note also always gives the local date, the day of the week and the time in `timezone`. Changes apply at the next start.
 
-With a `country`, another line gives today's public holiday and the next one within 14 days, such as `Today is a public holiday in SG: Christmas Day. Next public holiday in SG: New Year's Day, Friday 2027-01-01 (in 7 days).` It comes from [Nager.Date](https://date.nager.at/) (no key), fetched in the background about once a day and cached, so no reply waits on it. Only the country code and the year leave the host (see [Privacy](privacy.md)). Today's date is read in `timezone`. Holidays that apply to some regions only are left out. When the list can't be fetched, the line is left out once the cached list is a week old. The country works without a place.
+With a `country`, another line gives today's public holiday and the next one within 14 days, such as `Today is a public holiday in SG: Christmas Day. Next public holiday in SG: New Year's Day, Friday 2027-01-01 (in 7 days).` It comes from [Nager.Date](https://date.nager.at/) (no key), fetched in the background about once a day and cached, so no reply waits on it. Only the country code and the year leave the host (see [Privacy](../concepts/privacy.md)). Today's date is read in `timezone`. Holidays that apply to some regions only are left out. When the list can't be fetched, the line is left out once the cached list is a week old. The country works without a place.
 
-The same block carries Dom's life sheet (`memory/WORLD.md`: home, work, routine, regular spots), the routine slot for the current weekday and part of the day, what the notes a chat may read say about that slot's places, and a variety hint when Dom has just said one of his usual options in this chat. The sheet works without `[world]`; only the weather line needs the place. See [Memory formats](memory-format.md) for the format and who can change it, and the dashboard's Memory → World page to edit it.
+The same block carries Dom's life sheet (`memory/WORLD.md`: home, work, routine, regular spots), the routine slot for the current weekday and part of the day, what the notes a chat may read say about that slot's places, and a variety hint when Dom has just said a usual option in this chat. The sheet works without `[world]`; only the weather line needs the place. See [Memory formats](memory-files.md) for the format and who can change it, and the dashboard's Memory → World page to edit it.
 
-With `news` on (the default), a place or a country, and a web search route, Dom does a little reading each evening, before he sleeps, in the same window as the reflection: a few searches for the top news and the events in the next few days where the owner is, and one model call that picks and dates at most eight of the results. It runs in that window when the last news is over 12 hours old, and a missed evening is made up by the next background tick once the last news is over 26 hours old, never on a reply; a failed attempt is not repeated for 6 hours. The model writes no text that is kept: each line is a result's own title, cut to 120 characters, with its own website domain, kept only when the model's pick is that title (or a trim of it) and nothing in it reads as an instruction, role text, markup or a link. A headline that does is dropped, so a few harmless ones are lost with it. As a second layer, one call to the triage model (Jev) then reads the night's headlines as data and keeps only those it is confident do not try to steer an AI assistant or bot; an unsure answer drops a headline, and with Jev unavailable nothing is written that night. The lines replace `memory/NEWS.md` each night, and for the next 36 hours the turn note of every chat carries one or two of them inside a fenced element marked as untrusted web text; the owner's DM sees each with its day and source, every other chat only the headline. The note is public news: no chat text or private note goes into the searches or the call, and the reply path only reads the file. It needs the triage model and a provider that returns result lists (SearXNG, DeepSeek or Tavily); OpenRouter's web answers are prose with no titles to quote, so they are skipped. The searches count toward the search spending limit and the call is attributed as `news` (see [Spend limits](setup.md#spend-limits)); background work obeys the monthly cap and the area limits. A failed night leaves the file as it was, and a note older than 36 hours is not shown. With no search route, nothing runs. Changes apply at the next start.
+With `news` on (the default), a place or a country, and a web search route, Dom does a little reading each evening, before Dom's sleep window, in the same window as the reflection: a few searches for the top news and the events in the next few days where the owner is, and one model call that picks and dates at most eight of the results. It runs in that window when the last news is over 12 hours old, and a missed evening is made up by the next background tick once the last news is over 26 hours old, never on a reply; a failed attempt is not repeated for 6 hours. The model writes no text that is kept: each line is a result's own title, cut to 120 characters, with its own website domain, kept only when the model's pick is that title (or a trim of it) and nothing in it reads as an instruction, role text, markup or a link. A headline that does is dropped, so a few harmless ones are lost with it. As a second layer, one call to the triage model (Jev) then reads the night's headlines as data and keeps only those it is confident do not try to steer an AI assistant or bot; an unsure answer drops a headline, and with Jev unavailable nothing is written that night. The lines replace `memory/NEWS.md` each night, and for the next 36 hours the turn note of every chat carries one or two of them inside a fenced element marked as untrusted web text; the owner's DM sees each with its day and source, every other chat only the headline. The note is public news: no chat text or private note goes into the searches or the call, and the reply path only reads the file. It needs the triage model and a provider that returns result lists (SearXNG, DeepSeek or Tavily); OpenRouter's web answers are prose with no titles to quote, so they are skipped. The searches count toward the search spending limit and the call is attributed as `news` (see [Spend limits](../guides/spend-limits.md)); background work obeys the monthly cap and the area limits. A failed night leaves the file as it was, and a note older than 36 hours is not shown. With no search route, nothing runs. Changes apply at the next start.
 
 ## Dispatch
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `dispatch.fast_lane` | `true` | Give the owner's DM a compose lane of its own, so his turns (and the turns his approval cards start) never wait for a turn in another chat. Off, every chat's turns compose one at a time, owner first. |
+| `dispatch.fast_lane` | `true` | Give the owner's DM a compose lane of its own, so the owner's turns (including turns started by approval cards) never wait for a turn in another chat. Off, every chat's turns compose one at a time, owner first. |
 | `dispatch.triage_confidence` | `0.35` | Minimum Jev confidence (0 to 1) to act on a stay-quiet or react-only triage verdict without calling the chat model. Lower values let Dom stay silent or react-only more readily; 1 almost always lets the chat model decide. |
 | `dispatch.bot_depth_limit` | `3` | How many consecutive bot-only turns Dom replies to before sending one short closing message and stopping until a human speaks. Zero makes the very first bot-only turn the closing message. |
 | `dispatch.bot_reply_interval_seconds` | `10` | Minimum seconds between Dom's replies to the same bot in one chat; faster messages from that bot are dropped quietly. |
 | `dispatch.bot_media` | `false` | Let Dom see and hear photos, stickers, voice notes and videos sent by other bots (never documents). Off by default so other bots cannot spend media budget. |
-| `dispatch.sticker_cooldown_seconds` | `180` | Minimum seconds between stickers Dom sends in one chat when he also sends text bubbles. Zero disables the cooldown. |
+| `dispatch.sticker_cooldown_seconds` | `180` | Minimum seconds between stickers Dom sends in one chat when the reply also has text bubbles. Zero disables the cooldown. |
 
 With the fast lane on, Dom composes the owner's DM turns apart from every other chat's: each turn is still composed one at a time within its lane, and one chat's turns stay in order, but the owner's never wait behind a long turn in a group or a friend's DM. The lanes share the prompt prefix, the spend caps and the Turn log, which shows each turn's lane and queue wait. Changes apply at the next start.
 
 ### How a reply is shaped
 
-Nothing here is configurable. One bubble is Dom's normal reply, two when there are two thoughts, and four is the most in one answer (any extra bubbles join the fourth). The prompt asks him to match the energy of the moment: a short or flat message gets a short reply.
+Nothing here is configurable. One bubble is Dom's normal reply, two when there are two thoughts, and four is the most in one answer (any extra bubbles join the fourth). The prompt asks Dom to match the energy of the moment: a short or flat message gets a short reply.
 
 Every turn note carries one line that describes how the chat texts, measured from its people's last 50 messages (never one sender's, and never Dom's or other bots'): for example `this room: short messages (about 30 characters), mostly one at a time, usually capitalised, Singlish particles rare.` A chat with fewer than 15 such messages is measured across all chats, then falls back to the measured baseline of Dom's chats. Outside the owner's DM, nothing from the owner's private scopes is measured.
 
-A reply that answers someone is held to that room. What it answers is the newest sender's own unread burst (up to 12 messages, none more than 5 minutes apart, no one else's in between). It has at most two bubbles, unless that burst asked two things or more (extra bubbles join the second). It is put back to the model once when it runs over twice the longer of the room's median message and what it answers, with the measured sizes ("what you're answering is about 6 words; yours is 40"), or when it reuses a 3- to 5-word phrase with at least two words that aren't common ones, which two or more of Dom's last 100 bubbles already use and the messages answered don't, without naming the phrase. A turn that called a tool, a question of 40 characters or more, a request for detail ("tell me everything", "walk me through it"), the owner's questions when his turn note carries his own reminders, goals or agenda, and the owner's DM in task mode are exempt from the length check. An answer that came from a fallback after the primary failed gets no style put-back. A second answer's bubbles are sent as they stand, with everything else (private, voice, a sticker, the reaction) kept from the first answer. The Turn log shows `Style put back`.
+A reply that answers someone is held to that room. What it answers is the newest sender's own unread burst (up to 12 messages, none more than 5 minutes apart, no one else's in between). It has at most two bubbles, unless that burst asked two things or more (extra bubbles join the second). It is put back to the model once when it runs over twice the longer of the room's median message and what it answers, with the measured sizes ("what you're answering is about 6 words; yours is 40"), or when it reuses a 3- to 5-word phrase with at least two words that aren't common ones, which two or more of Dom's last 100 bubbles already use and the messages answered don't, without naming the phrase. A turn that called a tool, a question of 40 characters or more, a request for detail ("tell me everything", "walk me through it"), the owner's questions when the prompt carries the owner's reminders, goals or agenda, and the owner's DM in task mode are exempt from the length check. An answer that came from a fallback after the primary failed gets no style put-back. A second answer's bubbles are sent as they stand, with everything else (private, voice, a sticker, the reaction) kept from the first answer. The Turn log shows `Style put back`.
 
-Required tools, unbacked completion claims, action promises, media promises and style share one put-back per turn. A completion claim is checked only in the owner's DM, when his message plainly asks for something a tool on offer does (a reminder, the calendar, sending a message or file, a booking, deleting, a goal or task; never "remember" or "note that"), and the reply says it is done ("done", "added it", "sent") while that tool did not succeed this turn. Another tool, such as a search, does not count. After the put-back only the false sentence is cut; if nothing else would remain, the answer goes out as it is and the Turn log shows `Unbacked completion kept`. Any unkept media promise that remains is cut. Malformed answers still use their own recovery path, with style rewording skipped on recovery.
+Required tools, unbacked completion claims, action promises, media promises and style share one put-back per turn. A completion claim is checked only in the owner's DM, when the owner's message plainly asks for something a tool on offer does (a reminder, the calendar, sending a message or file, a booking, deleting, a goal or task; never "remember" or "note that"), and the reply says it is done ("done", "added it", "sent") while that tool did not succeed this turn. Another tool, such as a search, does not count. After the put-back only the false sentence is cut; if nothing else would remain, the answer goes out as it is and the Turn log shows `Unbacked completion kept`. Any unkept media promise that remains is cut. Malformed answers still use their own recovery path, with style rewording skipped on recovery.
 
 Every turn note gives the local dates and weekdays for today and the following 13 days. These dates stay in the uncached part of the prompt.
 
 Em, en and figure dashes in every reply the model composes (chat turns, reports, reminders, guest desktop reports, a message Dom drafts for another chat) are rewritten in code, the way the room types: a hyphen in a range, commas around an aside, a comma or a full stop between clauses. Code spans and links are left alone, and fixed lines and a verbatim `/relay` are never touched.
 
-`dom eval tone --home <home> [--days 3] [--chat <id>]` prints these tells (dashes, bubbles per reply, length against the message answered, casing, laughter, particles, everyday local references, recycled phrases, style put-backs), Dom against the room, overall and per chat, then Dom's studio media (voice notes, photos, video notes; never stickers) per 24 hours, split asked for and unprompted (a 15-minute word-match estimate), with the good-moment nudges given (see [Good moments](studio.md#good-moments-and-proactive-media)). It opens `state.db` read-only, needs no running bot and no settings, and prints only numbers, with chats numbered instead of named. `dom eval pairs --home <home> --out <file inside the home>` writes a page of 40 blind pairs (a person's reply and Dom's, from the same chat, names and times left out) for the owner to pick which is the person; the page holds real messages, so it is written only inside the home.
+`dom eval tone --home <home> [--days 3] [--chat <id>]` prints these tells (dashes, bubbles per reply, length against the message answered, casing, laughter, particles, everyday local references, recycled phrases, style put-backs), Dom against the room, overall and per chat, then Dom's studio media (voice notes, photos, video notes; never stickers) per 24 hours, split asked for and unprompted (a 15-minute word-match estimate), with the good-moment nudges given (see [Good moments](../guides/studio.md#good-moments-and-proactive-media)). It opens `state.db` read-only, needs no running bot and no settings, and prints only numbers, with chats numbered instead of named. `dom eval pairs --home <home> --out <file inside the home>` writes a page of 40 blind pairs (a person's reply and Dom's, from the same chat, names and times left out) for the owner to pick which is the person; the page holds real messages, so it is written only inside the home.
 
 Nothing runs after a turn's final answer, so a bubble that says Dom is about to do something ("i'll add it", "let me check", "on it") on a turn that called no tool can use the turn's put-back, with the tools still on offer, to call the tool or reword. The Turn log shows `Action promise put back`. An offer that waits for you ("say the word and i'll add it") or for something else to finish ("the moment it's done, i'll add it") is not a promise to act now and is not put back. Openers, noticings, tool-free turns and the bot exit are not checked.
 
 ## Presence
 
-Awake is per chat. Each chat has its own state (online, offline or asleep) and its own session: Dom woken in a group by a mention, by the owner's `/wake <chat>` or by the Wake button is awake in that group and nowhere else, and an urgent DM at night wakes the DM alone. Only the sleep hours are shared, since they are the same clock for every chat. The dashboard's Home page shows Dom across all of his chats; Talk shows the owner's DM alone.
+Awake is per chat. Each chat has its own state (online, offline or asleep) and its own session: Dom woken in a group by a mention, by the owner's `/wake <chat>` or by the Wake button is awake in that group and nowhere else, and an urgent DM at night wakes the DM alone. Only the sleep hours are shared, since they are the same clock for every chat. The dashboard's Home page shows Dom across all chats; Talk shows the owner's DM alone.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `presence.seen_reaction` | `true` | While a DM is online, react 👀 to the newest message Dom read when he answers with nothing (never in groups). It stands in for a read receipt and is never sent while he is asleep or offline. |
+| `presence.seen_reaction` | `true` | While a DM is online, react 👀 to the newest message Dom read when no reply is sent (never in groups). It stands in for a read receipt and is never sent while Dom is asleep or offline. |
 
 ## Speech-to-text
 
@@ -369,18 +369,18 @@ Editable and testable in **Settings → Providers → Speech-to-text**. The serv
 | --- | --- | --- |
 | `workspace.share_with_chats` | `false` | Let groups and friends' DMs read the workspace's `shared/` folder: Dom may list and read files there for them, never write, and nothing else in the workspace. A document someone sends in such a chat then lands in `shared/inbox/<chat id>/`, readable only by that chat. Off, only your DM reaches the workspace. Settings → What Dom may do. |
 
-See [The shared workspace](desktop.md#the-shared-workspace) for what the folder is and who reaches it.
+See [The shared workspace](../guides/desktop.md#the-shared-workspace) for what the folder is and who reaches it.
 
 ## Self-directed work
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `self_work.enabled` | `true` | Let Dom plan up to three small tasks of his own in his nightly daydream and run them in a local desktop container once a verified network guard blocks the LAN. Inert without a local desktop host. |
+| `self_work.enabled` | `true` | Let Dom plan up to three self-directed tasks during nightly reflection and run them in a local desktop container once a verified network guard blocks the LAN. Inert without a local desktop host. |
 | `self_work.delay_hours` | `3` | Hours after the plan is announced before a task may start. |
 | `self_work.max_minutes` | `20` | Largest working-time budget, in minutes, that one task may plan. |
 | `self_work.max_steps` | `25` | Largest step budget (tool calls and model turns) that one task may plan. |
 
-See [Self-directed work](desktop.md#self-directed-work) for the network guard it needs and what it may do.
+See [Self-directed work](../guides/desktop.md#self-directed-work) for the network guard it needs and what it may do.
 
 ## Web
 
@@ -402,7 +402,7 @@ See [Self-directed work](desktop.md#self-directed-work) for the network guard it
 | `tracer.retention_days` | `7` | Days the debug tracer keeps each turn's full trace (prompts, model requests and responses, tool calls and deliveries, for every chat). Older traces are deleted once a day. |
 | `tracer.max_mb` | `256` | Size cap of the trace store (`traces.db` in Dom's home), in megabytes of compressed traces. Past it the oldest traces are deleted first. |
 
-Every turn in every chat is traced in full, secrets redacted, for the dashboard's Trace view. See [Privacy](privacy.md#debug-traces).
+Every turn in every chat is traced in full, secrets redacted, for the dashboard's Trace view. See [Privacy](../concepts/privacy.md#debug-traces).
 
 ## Subscription agents (pilot)
 
@@ -418,7 +418,7 @@ Codex, Claude and Antigravity on your own subscriptions, through the Agent Clien
 | `acp.<name>.auth_env` | `[]` | Names of secret variables (from .env) the agent's own process receives, such as an API key for it. Not for a subscription login, which the agent keeps itself. Not allowed with `host`. |
 | `acp.<name>.timeout_seconds` | `120` | Hard limit for one call. At the limit Dom cancels the prompt and kills the agent's process. |
 
-See [Subscription agents](acp-agents.md) for setup, sign-in and the risks.
+See [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot) for setup, sign-in and the risks.
 
 ## T3 Code
 
@@ -430,7 +430,7 @@ See [Subscription agents](acp-agents.md) for setup, sign-in and the risks.
 | `t3.version` | `"0.1.10"` | Exact version of the installed t3 npm package. |
 | `t3.node` | `"~/.local/node/bin/node"` | Path to the user-local Node.js executable. |
 
-See the [T3 Code bridge guide](t3-bridge.md) for service setup and CLI compatibility.
+See the [T3 Code bridge guide](../guides/t3-code.md) for service setup and CLI compatibility.
 
 ## Update
 
@@ -440,7 +440,7 @@ See the [T3 Code bridge guide](t3-bridge.md) for service setup and CLI compatibi
 
 ## Activity sharing
 
-What chats you've turned on may know about what you're doing: one short sentence you approved, never your words (see [Activity sharing](activity-sharing.md)). System → Settings → What other chats may know edits these; `on` needs the leak guard.
+What chats you've turned on may know about what you're doing: one short sentence you approved, never your words (see [Activity sharing](../guides/activity-sharing.md)). System → Settings → What other chats may know edits these; `on` needs the leak guard.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -450,6 +450,6 @@ What chats you've turned on may know about what you're doing: one short sentence
 | `active_context.notify` | `"silent"` | Whether the note in your DM makes a sound. |
 | `active_context.jev_model` | `"typesafe/jev-1.14-20261014"` | The dated Jev build every activity-sharing check uses, with no fallbacks. Never the floating -latest alias. |
 
-See [Deploy on a Raspberry Pi](deploy-pi.md) for how `/update` and `dom deploy` switch releases.
+See [Update and roll back](../guides/update-and-roll-back.md) for how `/update` and `dom deploy` switch releases.
 
-See the [setup guide](setup.md) for examples and [Privacy](privacy.md) for how Dom uses the configured services.
+See the [quick start](../getting-started/quick-start.md) for examples and [Privacy](../concepts/privacy.md) for how Dom uses the configured services.
