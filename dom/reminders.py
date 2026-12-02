@@ -42,6 +42,7 @@ MAX_ACTIVE = 50
 IMPORTANCE = ("critical", "normal", "casual")
 REPEATS = ("", "daily", "weekdays", "weekly")
 IMPORT_TASK_UNAVAILABLE = "Dom can't run this assistant task on a schedule yet."
+IMPORT_TASK_JOBS_OFF = "Turn on scheduled jobs in Settings to run this."
 IMPORT_TASK_UNVERIFIED = "Dom couldn't confirm whether this is a plain reminder or an assistant task."
 IMPORT_SCHEDULE_UNAVAILABLE = "Dom needs a supported schedule before he can set this reminder."
 MAX_ATTEMPTS = 10
@@ -98,6 +99,22 @@ def import_proposal_detail(body: dict) -> str:
     importance = " (casual)" if body["importance"] == "casual" else ""
     schedule = f"{cadence}, starting {when}{importance}" if when and body["repeat"] else f"{when}{importance}"
     return "\n".join(part for part in (schedule, body["unavailable"]) if part)
+
+
+def reminder_proposal_view(body: dict, *, jobs_enabled: bool) -> dict[str, object]:
+    """Dashboard state for a pending imported reminder card, reflecting `[jobs] enabled`."""
+    raw_unavailable = str(body.get("unavailable") or "")
+    is_task = raw_unavailable in (IMPORT_TASK_UNAVAILABLE, IMPORT_TASK_JOBS_OFF)
+    if is_task:
+        unavailable = IMPORT_TASK_UNAVAILABLE if jobs_enabled else IMPORT_TASK_JOBS_OFF
+    else:
+        unavailable = raw_unavailable
+    return {
+        "text": import_proposal_detail({**body, "unavailable": unavailable}),
+        "can_approve": not unavailable,
+        "unavailable": unavailable,
+        "can_make_job": bool(jobs_enabled and (is_task or raw_unavailable == IMPORT_TASK_UNVERIFIED)),
+    }
 
 
 def _matches_import(row: sqlite3.Row, *, text: str, due: datetime | None, repeat: str, tz: ZoneInfo) -> bool:
@@ -296,6 +313,8 @@ class Reminders:
         """Put an imported schedule in Waiting for you. An unverified schedule cannot be approved to run."""
         if self.app.owner_id is None:
             raise ValueError("there is no owner")
+        if assistant_task is True and self.app.config.jobs.enabled:
+            return await self.app.proposals.propose_import_job(when, text, repeat, source=source)
         now, tz = self._now(), self._tz
         valid_repeat = repeat in REPEATS
         stored_repeat = repeat if valid_repeat else ""
@@ -304,7 +323,7 @@ class Reminders:
         except ValueError:
             due = None
         if assistant_task is True:
-            unavailable = IMPORT_TASK_UNAVAILABLE
+            unavailable = IMPORT_TASK_JOBS_OFF
         elif not valid_repeat or due is None:
             unavailable = IMPORT_SCHEDULE_UNAVAILABLE
         elif assistant_task is not False:

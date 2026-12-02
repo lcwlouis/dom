@@ -939,10 +939,11 @@ async def show_proposals(app: App, page: int = 1) -> None:
         text = " ".join(proposals.summary(row).split())
         preview = text.encode("utf-16-le")[:720].decode("utf-16-le", errors="ignore")
         controls = proposals.buttons(row["public_id"], numbered=len(shown) > 1)
-        if preview != text or row["kind"] == "cross_chat":
+        unpicked_job = row["kind"] == "job" and not (json.loads(row["body_json"]).get("days"))
+        if preview != text or row["kind"] == "cross_chat" or unpicked_job:
             if preview != text:
                 preview += "…"
-            if row["kind"] in ("memory_edit", "cross_chat"):  # review the exact draft or full diff
+            if row["kind"] in ("memory_edit", "cross_chat") or unpicked_job:  # review the exact draft or full diff
                 controls = [button for button in controls if not button.callback_data.startswith("prop:yes:")]
             controls.append(InlineKeyboardButton(text=f"Details #{row['public_id']}", callback_data=f"prop:show:{row['public_id']}"))
         if row["kind"] == "plugin" and (review := proposals.review_button(app, json.loads(row["body_json"]))):
@@ -983,6 +984,8 @@ async def approve_proposal_page(app: App, first: int, last: int) -> str:
         held += " Messages to other chats need their own approval."
     if any(row["kind"] == "plugin" for row in rows):
         held += " Plugins need their own review and approval."
+    if any(row["kind"] == "job" for row in rows):
+        held += " Scheduled jobs need their own approval."
     results = [await app.proposals.decide(row["id"], True) for row in bulk]
     approved = results.count("Approved")
     errors = [result for result in results if result not in ("Approved", "already handled")]

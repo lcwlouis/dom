@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 import httpx
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
+from pydantic import ValidationError
 
 from dom import global_search, own_code
 from dom.active_context import history as _carried
@@ -23,6 +24,7 @@ from dom.guard import check_local_private_text
 from dom.home import Home
 from dom.models import Scope
 from dom.presence import Habits, Presence
+from dom.scheduled import JobSpec, schedule_label
 from dom.search import SearchClient, SearchRouter
 from dom.skills import BODY_LIMIT, NAME_LIMIT, skills_list, view_text
 from dom.store import Store
@@ -203,10 +205,10 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
 REMIND_TOOL = Tool(
     name="remind",
     description=(
-        "Schedule a reminder for the owner, only when they ask for one or agree to your offer of one; never as a "
-        "placeholder, a test or a note to yourself. Give an ISO-8601 date and time in the configured timezone or "
-        "with an offset. The result gives the scheduled local time, reminder text and repeat setting. "
-        "Pass goal_id to link the reminder to one of the owner's goals."
+        "Schedule a plain message at a time as a reminder for the owner, only when they ask for one or agree to your offer of one; "
+        "never as a placeholder, a test or a note to yourself. Use propose_job instead for scheduled work that looks something up "
+        "or composes something. Give an ISO-8601 date and time in the configured timezone or with an offset. The result gives the "
+        "scheduled local time, reminder text and repeat setting. Pass goal_id to link the reminder to one of the owner's goals."
     ),
     schema={
         "type": "object",
@@ -220,6 +222,130 @@ REMIND_TOOL = Tool(
         "required": ["when", "text"],
     },
     handler=_remind,
+    scopes={"owner_dm"},
+)
+
+
+async def _propose_job(args: dict, ctx: TurnCtx) -> str:
+    if ctx.app is None or not ctx.is_owner_dm():
+        return "error: scheduled jobs are available only in the owner's DM"
+    if not ctx.app.config.jobs.enabled:
+        return "error: scheduled jobs are off"
+    try:
+        spec = JobSpec.model_validate({
+            "title": args.get("title"),
+            "instruction": args.get("instruction"),
+            "queries": args.get("queries") if args.get("queries") is not None else [],
+            "days": args.get("days"),
+            "at": args.get("at"),
+        })
+    except ValidationError as exc:
+        detail = "; ".join(err["msg"] for err in exc.errors()[:3])
+        return f"error: {detail}"
+    try:
+        proposal_id = await ctx.app.proposals.create("job", spec.title, spec.model_dump(), "dm")
+    except ValueError as exc:
+        return f"error: {exc}"
+    ref = await ctx.app.store.public_id("p", proposal_id)
+    return json.dumps({
+        "id": ref,
+        "status": "proposed",
+        "title": spec.title,
+        "schedule": schedule_label(spec.days, spec.at),
+        "queries": spec.queries,
+    }, ensure_ascii=False)
+
+
+PROPOSE_JOB_TOOL = Tool(
+    name="propose_job",
+    description=(
+        "Owner's DM only. Propose scheduled work that looks something up or composes something: a brief, a price check, an alert. "
+        "Sends an approval card to the owner (nothing runs until they approve it). Draft any web search queries from the request "
+        "(0 to 2 queries; use {today} for the local date). days is a 7-bit mask with Monday=1, Tuesday=2, Wednesday=4, Thursday=8, "
+        "Friday=16, Saturday=32, Sunday=64 (127=daily, 31=weekdays, 96=weekends); at is local HH:MM."
+    ),
+    schema={
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "maxLength": 60},
+            "instruction": {"type": "string", "maxLength": 1000},
+            "queries": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 120},
+                "maxItems": 2,
+                "default": [],
+            },
+            "days": {"type": "integer", "minimum": 1, "maximum": 127},
+            "at": {"type": "string", "description": "Local 24-hour time HH:MM"},
+        },
+        "required": ["title", "instruction", "days", "at"],
+        "additionalProperties": False,
+    },
+    handler=_propose_job,
+    scopes={"owner_dm"},
+)
+
+
+async def _jobs(args: dict, ctx: TurnCtx) -> str:
+    app = ctx.app
+    if app is None or not ctx.is_owner_dm():
+        return "error: scheduled jobs are available only in the owner's DM"
+    if not app.config.jobs.enabled:
+        return "error: scheduled jobs are off"
+    action = args.get("action")
+    if action == "list":
+        rows = await app.store.list_jobs()
+        return json.dumps([
+            {
+                "id": row["public_id"],
+                "title": row["title"],
+                "schedule": schedule_label(row["days"], row["at"]),
+                "days": row["days"],
+                "at": row["at"],
+                "queries": row["queries"],
+                "instruction": row["instruction"],
+                "status": row["status"],
+                "paused_reason": row["paused_reason"],
+                "failures": row["failures"],
+            }
+            for row in rows
+        ], ensure_ascii=False)
+    if action in ("pause", "resume"):
+        raw_id = args.get("job_id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            return "error: job_id must be a job's id, as the jobs list shows it"
+        job = await app.store.get_job(raw_id.strip())
+        if job is None:
+            return f"error: Job #{raw_id.strip()} not found."
+        if action == "pause":
+            await app.scheduled.pause(job["public_id"])
+            await app.store.record_owner_event(f"Paused job #{job['public_id']} ({job['title']})")
+            return json.dumps({"id": job["public_id"], "title": job["title"], "status": "paused"}, ensure_ascii=False)
+        try:
+            await app.scheduled.resume(job["public_id"])
+        except ValueError as exc:
+            return f"error: {exc}"
+        await app.store.record_owner_event(f"Resumed job #{job['public_id']} ({job['title']})")
+        return json.dumps({"id": job["public_id"], "title": job["title"], "status": "active"}, ensure_ascii=False)
+    return "error: action must be list, pause or resume"
+
+
+JOBS_TOOL = Tool(
+    name="jobs",
+    description=(
+        "Owner's DM only. List scheduled jobs, or pause or resume one by its job id. "
+        "Deleting a job and editing what it does happen on the dashboard, or through a new propose_job card."
+    ),
+    schema={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["list", "pause", "resume"]},
+            "job_id": {"type": "string", "description": "A job's id, as action=list shows it"},
+        },
+        "required": ["action"],
+        "additionalProperties": False,
+    },
+    handler=_jobs,
     scopes={"owner_dm"},
 )
 
@@ -1061,6 +1187,8 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     ]
     if app.config.memory_self_edit:  # a setting, so it changes rarely; sits before the tools that come and go
         owner_only.append(PROPOSE_MEMORY_EDIT_TOOL)
+    if app.config.jobs.enabled:
+        owner_only.extend((PROPOSE_JOB_TOOL, JOBS_TOOL))
     if app.config.studio.event_day_max_multiplier > 1 and any(
         getattr(app.config.studio, switch) for switch in ("voice", "video_notes", "images", "special")
     ):

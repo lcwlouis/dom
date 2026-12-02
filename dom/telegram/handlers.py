@@ -17,8 +17,9 @@ import httpx
 from aiogram import Router
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import (
-    CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message,
+    CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyParameters,
 )
+from dom.notice import send_notice
 
 from dom.active_context.service import ActiveContext
 from dom.claim import try_claim
@@ -732,7 +733,7 @@ async def _toast(app: App, query: CallbackQuery, text: str | None = None) -> Non
 
 
 SETTLED = {"Expired": "Expired", "Approved": "✅ Approved", "Rejected": "❌ Rejected", "Cancelled": "Cancelled", "already handled": "Already handled"}
-_PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no):([a-z0-9]+)$")
+_PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no|preview):([a-z0-9]+)$")
 _REMINDER_BUTTON = re.compile(r"^rem:cancel:([a-z0-9]+)$")
 _PROPOSAL_LABELS = {"approved": "✅ Approved", "rejected": "❌ Rejected", "expired": "Expired"}
 
@@ -774,9 +775,13 @@ async def _settle_button(app: App, query: CallbackQuery, outcome: str, suffix: s
     proposal_ids = await app.store.public_ids("p", proposals.values())
     reminder_ids = await app.store.public_ids("r", reminders.values())
     keyboard = []
+    settled_proposals: set[str] = set()
     for row in rows:
         data = [button.callback_data or "" for button in row]
         if (raw := _row_id(row, _PROPOSAL_BUTTON)) is not None and statuses.get(proposals.get(raw), "pending") != "pending":
+            if raw in settled_proposals:
+                continue
+            settled_proposals.add(raw)
             text = _PROPOSAL_LABELS.get(statuses[proposals[raw]], "Handled") + (f" #{proposal_ids.get(proposals[raw], GONE)}" if numbered else "")
             keyboard.append([InlineKeyboardButton(text=text, callback_data="noop")])
         elif (raw := _row_id(row, _REMINDER_BUTTON)) is not None and reminders.get(raw) not in active:
@@ -1074,6 +1079,45 @@ async def _confirm_delete_proposal(app: App, proposal_id: int, expected_stamp: s
     return None
 
 
+async def _send_job_preview(app: App, proposal_id: int, *, reply_to: int | None) -> None:
+    owner_id = app.owner_id
+    if owner_id is None:
+        return
+    row = await app.store.get_proposal(proposal_id)
+    if row is None or row["kind"] != "job" or row["status"] != "pending":
+        return
+    ref = row["public_id"]
+    try:
+        result = await app.proposals.preview_job(proposal_id)
+    except Exception as exc:
+        log.warning("job proposal preview %s failed (%s)", ref, type(exc).__name__)
+        result = {"state": "failed", "text": None, "cost": 0.0, "detail": "preview failed"}
+    state = result["state"]
+    cost = float(result.get("cost") or 0.0)
+    cost_note = f"≈ ${cost:.3f}" if 0 < cost < 0.01 else f"≈ ${cost:.2f}"
+    reply_kw = {"reply_parameters": ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)} if reply_to else {}
+    path = f"/app/waiting?proposal={ref}"
+    if state == "preview" and result.get("text"):
+        lines = [line for line in str(result["text"]).splitlines() if line.strip()] or [str(result["text"])]
+        await send_notice(
+            app, owner_id, f"Preview #{ref}: {row['title']}", lines,
+            path=path, tag=f"Preview only · not sent · {cost_note}",
+            max_lines=30, line_limit=1500, disable_notification=True, **reply_kw,
+        )
+    elif state == "nothing":
+        await send_notice(
+            app, owner_id, f"Preview #{ref}: nothing to send",
+            ["The job returned no_response for today's results."],
+            path=path, tag=f"Preview only · {cost_note}", disable_notification=True, **reply_kw,
+        )
+    else:
+        await send_notice(
+            app, owner_id, f"Preview #{ref}: {state}",
+            [str(result.get("detail") or f"Preview ended with {state}.")],
+            path=path, tag="Preview only", disable_notification=True, **reply_kw,
+        )
+
+
 async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
     action, _, payload = data.partition(":")
     if action == "all":
@@ -1095,6 +1139,18 @@ async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
         outcome = await app.proposals.decide(proposal_id, action == "yes")
         await _toast(app, query, outcome)
         await _settle_button(app, query, outcome)
+    elif action == "preview" and not token:
+        row = await app.store.get_proposal(proposal_id)
+        if row is None or row["status"] != "pending" or row["kind"] != "job":
+            await _toast(app, query, "already handled")
+            await _settle_button(app, query, "already handled")
+            return
+        if not app.config.jobs.enabled:
+            await _toast(app, query, "Scheduled jobs are off.")
+            return
+        await _toast(app, query, "Running preview…")
+        reply_to = query.message.message_id if query.message is not None else None
+        app.dispatch._spawn(_send_job_preview(app, proposal_id, reply_to=reply_to))
     elif action == "page" and not token:
         await _toast(app, query)
         await _clear_buttons(app, query)

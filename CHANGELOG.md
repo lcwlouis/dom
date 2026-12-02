@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Scheduled jobs add approval cards, DM proposals, and import conversion.** Dom can propose scheduled jobs via `propose_job` and list or pause active jobs via `jobs` in owner DM, and imported assistant routines turn into job approval cards when scheduled jobs are enabled (or offer a **Make it a job** conversion button when off). Both Telegram and the web dashboard let the owner inspect, edit, preview, approve, or reject a job card before anything runs.
+
 - **Scheduled jobs gain a background runner.** Owner-approved jobs can search fixed queries and send a screened text to the owner's DM. Jobs default to off and have daily, per-run and active-job limits. Approval cards and settings controls follow in separate changes.
 
 - **A reminder request gets a scheduling check.** A task or timing cue in your latest DM gives Dom one more chance to schedule the reminder or ask for details if the tool hasn't succeeded. If scheduling still hasn't happened, Dom records “Reminder not set” in the turn log and keeps his wording about the reminder. Confirmations for other actions still go through the completion check, as do reminder confirmations from earlier requests in the same message batch. A model retry remembers a successful call.

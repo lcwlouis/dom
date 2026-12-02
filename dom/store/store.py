@@ -4294,22 +4294,156 @@ class Store:
         if limit != "unlimited" and conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'active'").fetchone()[0] >= limit:
             raise ValueError("Active job limit reached.")
 
+    @staticmethod
+    def _insert_job(
+        conn: sqlite3.Connection, fields: dict[str, Any], source: str, at: str, *, proposal_id: int | None = None,
+    ) -> dict[str, Any]:
+        row_id = conn.execute(
+            "INSERT INTO jobs (title, instruction, queries_json, days, at, source, proposal_id, "
+            "active_since, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (fields["title"], fields["instruction"], json.dumps(fields["queries"]), fields["days"], fields["at"],
+             source, proposal_id, at, at, at),
+        ).lastrowid
+        return Store._job_row(conn.execute("SELECT * FROM jobs WHERE id = ?", (row_id,)).fetchone())
+
     async def create_job(
         self, fields: dict[str, Any], source: str, at: str, active_limit: int | str, *, proposal_id: int | None = None,
     ) -> dict[str, Any]:
         def insert() -> dict[str, Any]:
             with self._tx() as conn:
                 self._check_job_count(conn, active_limit)
-                row_id = conn.execute(
-                    "INSERT INTO jobs (title, instruction, queries_json, days, at, source, proposal_id, "
-                    "active_since, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (fields["title"], fields["instruction"], json.dumps(fields["queries"]), fields["days"], fields["at"],
-                     source, proposal_id, at, at, at),
-                ).lastrowid
-                return self._job_row(conn.execute("SELECT * FROM jobs WHERE id = ?", (row_id,)).fetchone())
+                return self._insert_job(conn, fields, source, at, proposal_id=proposal_id)
 
         return await self._run(insert)
+
+    async def approve_job_proposal(
+        self, proposal_id: int, fields: dict[str, Any], label: str, at: str, active_limit: int | str,
+    ) -> dict[str, Any] | None:
+        """Atomically approve a pending job proposal, create its scheduled job, and log the owner event."""
+        def approve() -> tuple[dict[str, Any] | None, str]:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "UPDATE proposals SET status = 'approved', decided_at = ? WHERE id = ? AND status = 'pending' "
+                    "RETURNING kind, source",
+                    (at, proposal_id),
+                ).fetchone()
+                if row is None:
+                    return None, ""
+                if row["kind"] != "job":
+                    raise ValueError("This proposal is not a scheduled job.")
+                self._check_job_count(conn, active_limit)
+                job = self._insert_job(conn, fields, row["source"], at, proposal_id=proposal_id)
+                event = f"Approved job #{job['public_id']}: {fields['title']} ({label})"
+                if self.owner_id is not None:
+                    self._insert_owner_event(conn, event, at)
+                return job, event
+
+        job, event = await self._run(approve)
+        if event and self.owner_id is not None:
+            self._append_owner_event_transcript(event, at)
+        return job
+
+    async def has_pending_import_job(self, import_key: str) -> bool:
+        return await self._run(lambda: self._conn.execute(
+            "SELECT 1 FROM proposals WHERE kind = 'job' AND status = 'pending' AND json_extract(body_json, '$.key') = ?",
+            (import_key,),
+        ).fetchone() is not None)
+
+    async def propose_import_job(self, title: str, body: dict[str, Any], source: str, at: str) -> str:
+        def insert() -> str:
+            with self._tx() as conn:
+                if conn.execute(
+                    "SELECT 1 FROM proposals WHERE kind = 'job' AND status = 'pending' "
+                    "AND json_extract(body_json, '$.key') = ?",
+                    (body["key"],),
+                ).fetchone():
+                    return "existing"
+                conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('job', ?, ?, ?, ?)",
+                    (title, json.dumps(body), source, at),
+                )
+                return "proposed"
+
+        return await self._run(insert)
+
+    async def update_job_proposal(self, proposal_id: int, title: str, body: dict[str, Any]) -> bool:
+        def update() -> bool:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT body_json FROM proposals WHERE id = ? AND kind = 'job' AND status = 'pending'",
+                    (proposal_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                existing = json.loads(row["body_json"])
+                merged = {k: existing[k] for k in ("source", "key") if k in existing}
+                merged.update(body)
+                merged.pop("preview", None)
+                cursor = conn.execute(
+                    "UPDATE proposals SET title = ?, body_json = ? WHERE id = ? AND kind = 'job' AND status = 'pending'",
+                    (title, json.dumps(merged), proposal_id),
+                )
+                return cursor.rowcount == 1
+
+        return await self._run(update)
+
+    async def save_job_proposal_preview(
+        self, proposal_id: int, preview: dict[str, Any], expected_fields: dict[str, Any],
+    ) -> bool:
+        def save() -> bool:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT body_json FROM proposals WHERE id = ? AND kind = 'job' AND status = 'pending'",
+                    (proposal_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                body = json.loads(row["body_json"])
+                if any(body.get(k) != expected_fields.get(k) for k in ("title", "instruction", "queries", "days", "at")):
+                    return False
+                body["preview"] = preview
+                cursor = conn.execute(
+                    "UPDATE proposals SET body_json = ? WHERE id = ? AND kind = 'job' AND status = 'pending'",
+                    (json.dumps(body), proposal_id),
+                )
+                return cursor.rowcount == 1
+
+        return await self._run(save)
+
+    async def convert_reminder_to_job(
+        self, proposal_id: int, job_title: str, job_body: dict[str, Any], source: str, at: str,
+    ) -> str | None:
+        """Atomically reject a pending reminder proposal as converted and open a pending job proposal."""
+        def convert() -> tuple[str | None, str]:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT public_id, body_json FROM proposals WHERE id = ? AND kind = 'reminder' AND status = 'pending'",
+                    (proposal_id,),
+                ).fetchone()
+                if row is None:
+                    return None, ""
+                new_id = conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('job', ?, ?, ?, ?)",
+                    (job_title, json.dumps(job_body), source, at),
+                ).lastrowid
+                job_ref = self._public_id_in(conn, "p", new_id)
+                rem_body = json.loads(row["body_json"])
+                rem_body["became_job"] = job_ref
+                conn.execute(
+                    "UPDATE proposals SET status = 'rejected', decided_at = ?, body_json = ? "
+                    "WHERE id = ? AND kind = 'reminder' AND status = 'pending'",
+                    (at, json.dumps(rem_body), proposal_id),
+                )
+                event = f"Converted reminder #{row['public_id']} to job proposal #{job_ref}: {job_title[:200]}"
+                if self.owner_id is not None:
+                    self._insert_owner_event(conn, event, at)
+                return job_ref, event
+
+        job_ref, event = await self._run(convert)
+        if event and self.owner_id is not None:
+            self._append_owner_event_transcript(event, at)
+        return job_ref
 
     async def get_job(self, key: int | str) -> dict[str, Any] | None:
         column = "id" if isinstance(key, int) else "public_id"

@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from dom import guard, memory_export, memory_import, preferred_name
 from dom.home import LOCAL, MAX_SOUL_EDIT, ROOM_GROWTH, WORLD, content_version, has_room
 from dom.proposals import APPROVE_ALL_MAX, soul_edit_lines
-from dom.reminders import import_proposal_detail
+from dom.reminders import reminder_proposal_view
 from dom.telegram import owner
 from dom.web.model_settings import _input
 from dom.web.shared import (
@@ -147,8 +147,7 @@ async def _waiting(app) -> dict:
         elif card.get("kind") == "reminder":
             reminders.append({
                 "id": card["public_id"], "kind": "reminder", "label": card["label"], "title": card["title"],
-                "text": import_proposal_detail(card["body"]), "can_approve": not card["body"]["unavailable"],
-                "unavailable": card["body"]["unavailable"],
+                **reminder_proposal_view(card["body"], jobs_enabled=app.config.jobs.enabled),
             })
     # Approved imported facts wait here until Dom's downtime organizes them into the notes: some for room in a full
     # note (named), some for the owner's Try again after failing too often, and some for the owner's answer when Dom

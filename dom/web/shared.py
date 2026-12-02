@@ -200,6 +200,8 @@ def _proposal_label(kind: str, source: str) -> str:
         }.get(source, "Message to another chat")
     if kind == "skill":
         return "Skill proposed after a desktop task" if source == "desktop" else "Skill proposal"
+    if kind == "job":
+        return proposals.job_source_label(source)
     if kind == "lan_address":
         return "LAN address change"
     return "Plugin draft" if kind == "plugin" else kind.replace("_", " ").capitalize()

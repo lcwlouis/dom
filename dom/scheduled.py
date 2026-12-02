@@ -11,7 +11,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
@@ -98,6 +98,66 @@ class JobSpec(BaseModel):
         if not at.isascii() or not PLAN_TIME.fullmatch(at):
             raise ValueError("Use a local time such as 08:00.")
         return at
+
+
+DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_WHEN_TIME = re.compile(r"(?:^|T|\s)([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?:\b|$)")
+
+
+def schedule_label(days: int, at: str) -> str:
+    """Human-readable local schedule for a job or pending job card."""
+    if days <= 0:
+        return f"Pick days · {at}"
+    if days == 127:
+        return f"Daily {at}"
+    if days == 31:
+        return f"Weekdays {at}"
+    if days == 96:
+        return f"Weekends {at}"
+    picked = ", ".join(name for bit, name in enumerate(DAY_NAMES) if days & (1 << bit))
+    return f"{picked} {at}" if picked else f"Pick days · {at}"
+
+
+def in_sleep_hours(at: str, start: time, end: time) -> bool:
+    """Whether `at` (local HH:MM) falls inside Dom's [sleep_start, sleep_end) window."""
+    if not PLAN_TIME.fullmatch(at):
+        return False
+    target = time.fromisoformat(at)
+    if start < end:
+        return start <= target < end
+    return target >= start or target < end
+
+
+def parse_job_schedule(when: str, repeat: str, tz: ZoneInfo) -> tuple[int, str]:
+    """Derive a job's `(days_mask, at)` from an imported reminder's `when` and `repeat`."""
+    from dom.reminders import _parse_when
+
+    at = "09:00"
+    weekday: int | None = None
+    if when:
+        try:
+            local = _parse_when(when, tz).astimezone(tz)
+            at = local.strftime("%H:%M")
+            weekday = local.weekday()
+        except ValueError:
+            if match := _WHEN_TIME.search(when):
+                at = f"{match.group(1)}:{match.group(2)}"
+    cadence = (repeat or "").strip().lower()
+    if cadence == "daily":
+        return 127, at
+    if cadence == "weekdays":
+        return 31, at
+    if cadence == "weekly":
+        return (1 << weekday) if weekday is not None else 0, at
+    return 0, at
+
+
+def validate_job_fields(data: dict, *, allow_empty_days: bool = False) -> dict:
+    """Validate job fields, optionally allowing `days == 0` on an unscheduled pending card."""
+    if allow_empty_days and data.get("days") == 0:
+        validated = JobSpec.model_validate({**data, "days": 1})
+        return validated.model_dump() | {"days": 0}
+    return JobSpec.model_validate(data).model_dump()
 
 
 def _day_bounds(now: datetime, tz: ZoneInfo) -> tuple[str, str, str]:
@@ -234,6 +294,25 @@ class ScheduledJobs:
             raise ValueError(issue)
         return await self.app.store.create_job(
             spec.model_dump(), source, self._now().isoformat(), self.app.config.jobs.active_limit, proposal_id=proposal_id,
+        )
+
+    async def approve_proposal(self, proposal_id: int, body: dict, at: datetime) -> dict | None:
+        if self._owner() is None or not self.app.config.jobs.enabled:
+            raise ValueError("Turn on scheduled jobs in Settings first.")
+        if not int(body.get("days") or 0):
+            raise ValueError("Pick at least one day before approving.")
+        spec = JobSpec.model_validate({
+            "title": body.get("title"),
+            "instruction": body.get("instruction"),
+            "queries": body.get("queries", []),
+            "days": body.get("days"),
+            "at": body.get("at"),
+        })
+        if issue := self.setup_issue(spec.queries):
+            raise ValueError(issue)
+        return await self.app.store.approve_job_proposal(
+            proposal_id, spec.model_dump(), schedule_label(spec.days, spec.at),
+            at.astimezone(timezone.utc).isoformat(), self.app.config.jobs.active_limit,
         )
 
     async def update(self, key: str, expected: str, spec: JobSpec) -> bool:
