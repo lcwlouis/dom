@@ -403,8 +403,6 @@ async def test_a_dashboard_message_joins_the_owner_dm_and_is_answered(traced, br
 async def test_the_talk_routes_refuse_what_they_should(traced, browser):
     app, _ = traced()
     async with browser(app) as client:
-        refused = await client.post("/api/talk/send", json={"text": "/status"}, headers=JSON)
-        assert refused.status_code == 400 and "Telegram" in refused.json()["detail"]
         assert (await client.post("/api/talk/send", json={"text": "  "}, headers=JSON)).status_code == 400
         bad_photo = await client.post("/api/talk/send", json={"text": "", "photo": "!!", "mime": "image/png"}, headers=JSON)
         assert bad_photo.status_code == 400

@@ -1,180 +1,14 @@
-# Memory file formats
+# Memory
 
-Everything Dom remembers is Markdown in the instance home. This page documents the line format the notes use and the
-journal archive, for people editing files by hand and for the dashboard.
+See how Dom turns conversations into notes and how to review what Dom remembers. For the file syntax, see [Memory files](../reference/memory-files.md).
 
-## Note lines
-
-People notes (`memory/people/<id>.md`), chat notes (`memory/chats/<id>.md`), entity notes under `memory/places/`,
-`memory/projects/` and `memory/goals/`, `memory/MEMORY.md` and the owner's
-`private/USER.md` and `private/NOTES.md` are bullet lists. A line may end with metadata groups in braces:
-
-```
-- Works as a nurse (as of 2026-11) {chat -100123}
-- Hates surprises {any}
-- Plans a trip to Japan (until 2027-04-30) {chat -100123} {entities person:123|place:japan|goal:take-a-break} {core dom 2026-11-25: she talks about it all the time}
-- Loves tea {core owner 2026-11-25}
-```
-
-| Group | Meaning |
-|---|---|
-| `{chat <id>}` | Told in that chat. Shown only in that chat's prompt (the owner's DM sees every public line). |
-| `{any}` | General and not sensitive: the person would share it anywhere. Shown wherever the person is. |
-| none | An older line, or one typed by hand. In a person's note it counts as `{any}`; in a chat's note it stays in that chat; in a place, project or goal note it is yours, for the owner DM only. |
-| `{core owner DATE}` | A core memory the owner pinned. Dom can't unpin it. |
-| `{core dom DATE: why}` | A core memory Dom chose, with the day and his reason. |
-| `{entities person:ID\|place:slug\|project:slug\|goal:slug}` | The people, places, projects and goals this fact links. Slugs use lowercase letters, digits and dashes. |
-
-A group counts wherever it stands in the line (`- Secret {chat -100123} (confirmed)` is tagged to that chat), and every
-prompt, search result and summary shows the line without it. Source, entity and core groups never count toward a file's size limit. `MEMORY.md` is
-read in every chat, so it refuses `{chat ...}` tags. The owner can change any tag by editing the file.
-
-People, chat and entity notes carry source tags. When the memory pass writes anywhere else (`MEMORY.md`, the owner's
-`private/` notes) the tags in its text are dropped, and it can never write a `{core ...}` group in any file: a replace
-takes the new line's tag from the new text alone (the old line's `{any}` or `{chat ...}` does not carry over).
-
-`(as of YYYY-MM)` and `(until YYYY-MM-DD)` are plain text in the line. The daily upkeep job moves a line whose `until`
-date has passed to the former file. Core lines never expire.
-
-### What notes never hold
-
-Notes hold facts about people and Dom's life, never about what Dom himself can or cannot do (the tools he has, what he
-can see, send or run, what a setting allows). Dom's code writes that fresh into every prompt as the `<capabilities>`
-sheet, and a note's copy would go stale the day a setting or an update changed it, then argue with the sheet. The
-memory pass, the memory import organizer and the journal summaries are all told so, and the memory pass and the
-import organizer also refuse such a line in code:
-
-- **A bare claim is refused.** An add, replace or pin whose text says Dom (or the bot) can, can't, can no longer, has
-  no or has gained something among his own abilities: "Dom can't see videos", "Dom can browse the web", "Dom's tools
-  are limited". In Dom's own memory pass "I" and "me" are Dom, so "I can't see photos" is refused too, but only on a
-  line that is his alone (not reported speech, a quote, a "Name:" line, or a line naming someone else).
-- **A rule or permission someone else states or gives is kept.** It is their directive, not Dom's ability: "Lou said
-  Dom can't send stickers in the work group", "Lou allowed Dom to send photos to the family group", "Lou lets Dom use
-  the desktop for shopping research". The giver has to be someone: "the setting lets Dom read screenshots" is refused.
-- **In an import, "I" and "me" are the owner.** The import paths never apply the first-person check, so "I can't see
-  photos" is the owner's fact and is kept.
-- **Nothing approved disappears unseen.** The import organizer collects every line it left out and lists it in the
-  import's "Imported memories organized" notice to the owner, which also goes into Dom's own context.
-- **The USER.md rewrite never removes a line already in the file.** It only refuses new ones; a rewrite that drops
-  one is refused (see [When a note is full](#when-a-note-is-full)).
-
-Facts about other people ("Sam can't send photos while driving") are untouched. A line the owner types by hand is the
-owner's own.
-
-## Entity files and the graph index
-
-People keep their existing numeric files. When the background memory pass first needs a durable place, project or
-goal, it may create `memory/places/<slug>.md`, `memory/projects/<slug>.md` or `memory/goals/<slug>.md`. Each fact line
-records every entity it is about; entities on the same line are linked. The source chat tag remains the privacy
-boundary, so a group or friend's DM can retrieve only lines tagged to it and `{any}` lines, while the owner DM can
-retrieve all public lines. Three rules close the gaps a tag cannot: every line of `memory/chats/<id>.md` belongs to that
-chat alone, whatever its tag says; an untagged line in a place, project or goal note is the owner's, for the owner DM
-only (`{any}` shares it), and a group's memory pass neither sees nor changes it; and another chat sees a person's note
-only when that person is in the chat, the same reach as the notes prompt. A chat's memory pass (its size-limit
-follow-up included) rewrites or removes only the lines of a place, project or goal note tagged to that chat: an
-untagged line there is yours, and an `{any}` line may be too, so it never touches either.
-The filter is SQL in code on every mode (keyword, meaning, entity) and on `related`, never prompt text.
-
-SQLite is a rebuildable index, not the source of truth. It records each fact's file, line, source chat, dates, entities
-and links, and indexes messages for retrieval. Messages are read incrementally past a cursor; an edit or delete drops
-the message's facts in the same transaction, and a rare chunked sweep catches removals from any other path. A vector
-belongs to a line's text, so a line that survives an edit of its file is never embedded again. `dom rebuild-index HOME`
-rebuilds it from Markdown and message history.
-Search mode `keyword` is the fast default; `meaning` blends BM25, embeddings and the same recency weighting, drops hits
-under `knowledge.min_similarity` and `knowledge.min_score`, and labels each hit strong, good or weak; every mode sorts
-strictly by score; `entity` returns everything visible about an entity and the entities linked on those facts. Entity and core groups are stripped
-before a model sees a note.
-
-The dashboard's `GET /api/memory/file` and `POST /api/memory/save` return the raw file text in `content` (groups
-included, for the editor) and `entities`, a map from each `kind:key` a line links to the name to show (a person's name,
-else `Person <id>`; a place, project or goal as its key with dashes read as spaces). The exact group syntax a
-preview parser matches is `{entities REF(|REF)*}`, where `REF` is `person:<digits>` or `(place|project|goal):<key>` with
-`<key>` made of lowercase letters, digits and dashes (1 to 64 characters, starting with a letter or digit). A group may
-stand anywhere in the line, with the space before it hidden along with it.
-
-### Preferred names
-
-A person's **preferred name** (`people_identities.preferred_name`) is what the People list and the "about" chips show.
-It is the owner's alone to set and needs no approval card, because it changes a label and never a remembered fact: the
-numeric profile path `memory/people/<id>.md`, the display name and the note's lines, tags and audience stay as they were.
-It is one line of at most 40 characters, kept in one Unicode spelling (NFC), without `{ }` or `< >`.
-
-The Memory page sets it at once on the open person note (`POST /api/memory/preferred-name`, behind the dashboard's auth,
-same-origin and JSON checks).
-
-In the owner's DM Dom has the same change as a tool (`set_preferred_name`), and a tool call changes nothing: it sends the
-owner a confirm card in his DM naming the person and the exact new name ("Set Robin's preferred name → “Rob”? (person
-7)"). Only the owner's tap on that card sets it, checked in code (`dom/preferred_name.py` `NameCards.tap`): his user ID,
-his DM, the card's own message, and a single-use token that is bound to that person and name, kept only in memory (a
-restart forgets it) and expiring with the card (`menu_card_minutes`, or 48 hours when cards stay until closed). Whatever
-led Dom to the call, the owner's words, a forward, a quote, an import, a note, a website, a search, a tool result or a
-background job, can at most produce a card. Dom's own proposals to rewrite a remembered fact still go through the
-approval cards (`propose_memory_edit`).
-
-## Everyday local knowledge: `memory/LOCAL.md`
-
-A short public file of the everyday facts and usage rules of where the owner lives: how people there text, the words
-that are used and what they mean, food, transport, housing, school and the calendar. It is free text (not note lines),
-up to 8,000 characters, edited by the owner on the Memory page (Shared memory → LOCAL.md) and never by Dom: no memory
-pass, memory edit or tool writes it. Every chat reads it, groups and friends' DMs included, in the system prefix after
-`HABITS.md`; a home with no file carries no block. The prefix changes only when the owner edits the file, so it costs
-one cache write and then cache reads. Saving it from the dashboard runs the private-text and credential check, so a
-line copied from `private/` or a key is refused.
-
-At start Dom copies the pack shipped for `[world] country` (`dom/packs/<COUNTRY>.md`, today `SG`) into the file, once:
-never over an existing file, and never again after the file is deleted (the key `local:seeded` remembers). Another
-country gets nothing until a pack for it exists, and the owner can write the file by hand. **To turn it off, delete
-`memory/LOCAL.md`.** The Singapore pack's facts were checked against official sources (MOM, LTA, IRAS, MOE and SEAB,
-MINDEF, NEA and the weather service, CPF Board, HDB, MAS, UNESCO); what could not be confirmed or changes often was
-left out, and its first rule is not to caricature: Dom uses a particle only when the room's own line says the room does.
-
-## Dom's world: `memory/WORLD.md`
-
-Dom's life sheet: where he lives, where he works, his routine and his regular spots. It is a note like the others
-(bullets, the same metadata groups, 2,400 characters) under four headings the starter home creates:
-
-```
-## Home and work
-- Lives in a small flat near the river
-## Routine
-- Weekday lunch: cai fan, laksa, kopi and toast {entities place:hawker-centre}
-- Thursday evening: usually gym {entities place:the-gym}
-- Weekend mornings: a long walk in the park
-## Regular spots
-- Coffee: the kopitiam on the corner
-## Projects
-- A picture book about a fox
-```
-
-- **Routine lines** start with a label before the colon: a weekday (`Thursday`), `Weekday` or `Weekend`, or none for
-  every day, plus optionally a part of the day (`morning`, `lunch`, `afternoon`, `evening`, `night`; `breakfast` and
-  `dinner` work too). The line whose label covers the moment is Dom's "slot for now" in the turn note.
-- **Options.** After the colon, a comma-, `/`- or `or`-separated list is a set of choices (`cai fan, laksa, kopi and
-  toast`). When Dom has said one of them in the last two days in the same chat, the turn note tells him so and lists the
-  others, so lunch and dinner aren't the same dish.
-- **Places.** `{entities place:slug}` on a routine line links it to `memory/places/<slug>.md`; what that note says, as
-  that chat may read it, is added to the turn note.
-- **Who changes it.** The owner edits the sheet on the Memory page or the World page, and those lines are pinned like
-  every hand edit. Dom changes it only through the nightly reflection, at most once a week and with a reason
-  (`memory/WORLD.change.json`, written before the sheet in one atomic step and checked and written without yielding,
-  records the day and reason, so a crash or two proposals at once can never open the week twice; the World page shows them), or when
-  the owner talks it over with him on the dashboard: the conversation about SOUL.md and WORLD.md (opened from either
-  file or from the World page) may propose one line to add, replace or remove, filed as a waiting proposal that
-  changes nothing until the owner approves it. An approved one is the owner's decision, so it neither waits for nor
-  uses up the reflection's week, and its line is written as Dom's (not pinned). His edit can never replace or remove a
-  pinned line or one tagged to a chat (checked when he proposes it and again when it is approved), and can't write a
-  `{core ...}` or `{chat ...}` group.
-- **Who sees it.** The tag rules above apply as for any note: a line tagged `{chat <id>}` (by hand) shows only in that
-  chat and in the owner's DM; untagged and `{any}` lines show everywhere. The block is built on every turn and sits
-  after the chat window, so it never changes the cached prompt prefix.
-
-A place may also have a reference photo, kept at `media/places/<slug>.jpg` (see `docs/studio.md`).
+[Privacy and data storage](privacy.md#memory-across-chats) explains which chats may read each note.
 
 ## Core memories
 
 A core memory is a pinned line. It never fades, the memory pass never rewrites or drops it, and a period summary links
 it. Lines the owner adds or changes on the Memory page are pinned automatically (editing only a tag doesn't pin).
-Dom pins and unpins his own in the background memory pass, which runs after his reply, never before. The cap is
+Dom pins and unpins notes during the background memory pass that follows a reply. The cap is
 `core_memory_cap` (default 30, the owner's pins included). The owner deletes a core memory by deleting its line or
 its `{core ...}` group in the file; `GET /api/memory/core` lists them all as `{"cap": n, "items": [{file, text, source, by, day, why}]}`.
 
@@ -291,7 +125,7 @@ before bed" carries "Reads mysteries at night"). The check leans strict because 
 while a wrong "doesn't" only sends the line to Jev, keeps the fact queued or asks you. It is a heuristic over words, not an understanding of the sentence, and it has gaps both ways (the
 module doc of `dom/fact_match.py` lists what it reads). On the safe side a synonym ("Fond of tea" for "Likes tea") or
 an unusual phrasing keeps the fact queued or brings it to you. On the other side some opposite lines still read as the
-same fact: one with no verb of its own ("Thai food upsets him" for "Likes Thai food"), a person named mid-line without
+same fact: one with no verb of its own ("Thai food upsets Alex" for "Likes Thai food"), a person named mid-line without
 a cue, a modifier such as "late wife" or "sister-in-law", and some changes written as plain verbs. That is why the
 check is only part of the second judge, and the second judge never the only one.
 When two words swap across a verb or directional preposition within a clause—including swaps involving the owner (`I`/`me`/`my`/`we`/`us` and the implied subject of a subject-less clause)—the word check leaves the meaning to Jev.
@@ -302,6 +136,7 @@ single-word labels when the clause supplies a clear cue, such as "Google: works 
 Jev about ambiguous labels such as "Mia: texts daily", where Mia could be doing the texting, and about a fronted
 destination ("Porto drive" for "Drives to Porto"), which reads exactly like a person ("Mia walk" for "Walks to Mia"). After "the", lower-case
 "us" reads as the country.
+When a line splits a clause or comma unit and pairs part of it with a value from another unit or an extra date, time or number (such as "Lives in Munich and works in Berlin" for "Lives in Berlin and works in Munich", or "Kids: Mia 4, Leo 7" for "Kids: Mia 7, Leo 4"), the word check sends it to Jev too.
 
 A fact leaves the queue only when:
 
@@ -329,7 +164,7 @@ Everything else stays queued, with the reason:
   told to file the fact in the entity note it is about: a place it happens at, a project or hobby it belongs to, or a
   goal it serves (`memory/places/`, `memory/projects/`, `memory/goals/`, which make room), creating a new one
   with a fitting slug when none fits. A new note is created by its first line, untagged and so yours alone (see
-  [Entity files](#entity-files-and-the-graph-index)). A batch starts **at most 3 new entity notes** (it is told so):
+  [Entity files](../reference/memory-files.md#entity-files-and-the-graph-index)). A batch starts **at most 3 new entity notes** (it is told so):
   20 facts rarely bring more new subjects, and every note is a file the organizer reads in later batches and you look
   after. A line for a fourth new note is held as if its note were full, so its fact is planned again at once, told to
   file it in a note that exists; if that try is past the cap again, the fact is a failure like the ones below (tried
@@ -409,7 +244,7 @@ overall and per import source, never a fact's text.
   database older than this release it says so and stops; run `--apply`, which backs up and migrates first.
 - `--apply` backs up `state.db` first (the same archive as `dom backup`, and it refuses to go on without one), then
   queues every fact in the estimate's three classes: the organizer, not the word check, decides each one. It needs Dom
-  stopped, as his organizer rewrites the same queue. Running it again queues nothing new: a fact already queued, or
+  stopped, as Dom's organizer rewrites the same queue. Running it again queues nothing new: a fact already queued, or
   placed or confirmed since, is skipped.
 - The organizer then takes the queue 20 facts per model call during Dom's downtime, plus at most one condense call for
   a batch whose `USER.md` rewrite is over the cap, each under the spend rules (a call the rules hold back waits 5
@@ -424,8 +259,7 @@ While Dom is offline or asleep, and once the import organizer has nothing left t
 goals. It never reads a journal, `WORLD.md` or a former file, and it never writes a note. Each fix is a memory edit
 proposal (source `memory-doctor`) with a reason, one per line, grouped by note under Waiting for you on the Memory page's Review tab and
 Waiting pages, where a note's **Approve all** takes them together. Approving one is the same as approving any memory
-edit, so a removed line lands in the note's former file. It runs only while **Let Dom edit his own memory**
-(`memory_self_edit`) is on, the switch that lets Dom propose note edits at all.
+edit, so a removed line lands in the note's former file. In **System → Settings → What Dom may do**, enable the switch for memory edits (`memory_self_edit`) to run the doctor.
 
 What it looks for:
 
@@ -433,7 +267,7 @@ What it looks for:
 | --- | --- | --- |
 | Two lines that disagree | Lines about one subject (the note's person, place or project, a linked entity, or two rare words in common) with a conflict the word check sees (another date, month, name or number, an open status against a done one, a negation), confirmed by Jev | A question to you in your DM (below) |
 | A dated plan you contradict in your DM | The background memory pass finds an alternative in your own message and keeps the existing dated plan in place | A question to you in your DM with the saved plan and the version from chat |
-| Lines about what Dom can do | A line under a heading about Dom, or naming Dom or an assistant with words like can, sees, connected, access, is read by Jev with its heading. Your own rules about Dom ("never call me X") stay | Remove the line: Dom's capability sheet says what he can do |
+| Lines about what Dom can do | A line under a heading about Dom, or naming Dom or an assistant with words like can, sees, connected, access, is read by Jev with its heading. Your own rules about Dom ("never call me X") stay | Remove the line: Dom's capability sheet says what Dom can do |
 | A previous assistant's residue | To-do wording ("unanswered", "reminder delivered", "item completed", "offered to"), ids from another system (`goal_2a79f`), an assistant's name as the one acting, judged by Jev | Remove the line |
 | Duplicates | The same text twice, or two lines sharing at least two rare words that Jev says repeat each other | Remove the copy, only when the line kept is read everywhere the copy is (a `MEMORY.md` line is read in every chat, a private note only in your DM, a person's note, by id or by handle, wherever that person is), and never a core memory |
 | Out-of-date lines | A past date in a line about a plan, "next week" or "tomorrow" in a line at least 21 days old, "pending" or "preparing v2" in one at least 30 days old, confirmed by Jev with today's date and the day each line was first seen. Lines with `(until …)` are left to the code that moves them out | Remove the line |
@@ -450,15 +284,15 @@ goal notes (they are yours by design), and journals and former files (records, n
 lines and their notes, and three buttons, **1 is right**, **2 is right** and **Both are true**. A tap on 1 or 2 files
 the removal of the other line as a memory edit and approves it in the same tap, so it is checked and recorded like any
 approval; **Both are true** leaves the notes alone and that pair is never asked again. You can also answer in words:
-the question is in the DM's history, so Dom reads your answer in his next turn and proposes the edit with the usual
-approval card. He asks at most 3 questions a day, one at a time, at least 3 hours apart, when he is online in your DM
-and it has been quiet for 15 minutes. Running a memory check with **Run now** preserves the time he last asked.
+the question is in the DM's history, so Dom reads your answer on the next turn and proposes the edit with the usual
+approval card. Dom asks at most 3 questions a day, one at a time, at least 3 hours apart, when Dom is online in your DM
+and it has been quiet for 15 minutes. Running a memory check with **Run now** preserves the time Dom last asked.
 A question unanswered for 2 days stops waiting so the next can come (its
 buttons still work). A tap checks that both lines are still as they were asked; if either changed, Dom says so,
 changes nothing and closes the question. A pair is asked only when the DM may show both lines: never a line tagged to a
 group or another chat.
 
-**A date from chat differs from a note.** Dom checks his notes before agreeing and asks whether the date moved. If
+**A date from chat differs from a note.** Dom checks the notes before agreeing and asks whether the date moved. If
 the memory doctor is enabled and the owner only contradicts a dated plan in `USER.md` or `NOTES.md` ("nope, that was
 last Saturday"), the background memory pass leaves the line in place and queues the two versions for the same
 question flow. An explicit change ("move the dentist to Friday", "the sample meetup is now Friday") updates the note
@@ -480,7 +314,7 @@ a note couldn't be read just then) leaves its note to be looked at again, and a 
 waits for a later moment: only a line that is really gone, or a fix the proposal rules refuse, is closed. Each problem
 is recorded once in `doctor_findings` by its kind and its exact line, so a fix you rejected is never proposed again; a
 finding is settled when you decide its fix (or answer its question), and its note text is blanked 30 days later.
-Its fixes waiting for you don't count toward the 10 memory edits Dom may have waiting from his own chat turns, so an
+Its fixes waiting for you don't count toward the 10 memory edits Dom may have waiting from chat turns, so an
 answer in words still gets its card. **Run now** on the Memory page's health line (Review tab) starts a run at once.
 
 **Spend and failures.** The doctor is background work: like the organizer and its Jev judge, it stops at the monthly
@@ -519,12 +353,12 @@ instead of the write being refused.
   former file, then the note, then the record goes. After a crash Dom finishes the change at start-up (or before the
   note's next write) only when both files are exactly as the change left them at some step.
 - **A record is checked before anything is written from it.** Dom finishes a change only from a record that is one
-  he could have written for that note: exactly its fields, each text; the note and its archive by their own names;
+  Dom could have written for that note: exactly its fields, each text; the note and its archive by their own names;
   an archive after the change that is the archive before it with former lines added; each of those a line the note
   held before; and every line the change takes out of the note among them. A record that can't be read, or doesn't
   hold together (a field missing, empty or of the wrong type, another note's path, an archive it would cut, a line it
   would drop or make up), is set aside as below with both files left exactly as they are.
-- **When recovery can't be sure.** If either file was edited by hand in between (outside Dom, while he was down), Dom
+- **When recovery can't be sure.** If either file was edited by hand in between (while Dom was stopped), Dom
   keeps every copy: neither file is overwritten or cut, and a line only the change held
   (one it moved, or one it was adding) that neither file holds any more is added to the former file, a moved line as
   the change wrote it and an added one marked `kept from an interrupted change`. A duplicate line is acceptable; a lost
@@ -544,68 +378,3 @@ instead of the write being refused.
 
 `USER.md` and `NOTES.md` are read in every owner-DM prompt, so they stay tight instead: at 95% of its limit the memory
 doctor proposes a tidy-up for you to approve (see [The memory doctor](#the-memory-doctor)).
-
-## Former files
-
-When a line is superseded by the memory pass or an approved note edit, or when it expires, the old line is appended
-to `<file>.former.md`
-(`memory/people/7.md` becomes `memory/people/7.former.md`, `private/USER.md` becomes `private/USER.former.md`) with the
-day and the reason:
-
-```
-- Works at the bakery (as of 2025-06) {any} [former 2026-03-01: replaced]
-```
-
-A place, project or goal note's former file is also its archive: lines moved out to make room are marked `archived`
-(see [Notes with room](#notes-with-room)).
-
-Former files are not in any prompt and have no size limit. The owner can read every one on the Memory page; Dom's
-search reads only the archived lines of place, project and goal notes. They are read-only to the memory pass, the
-owner-DM edit tool and the pin tools; they are the record of what changed.
-
-## Journal archive
-
-`memory/JOURNAL.md` and `private/JOURNAL.md` keep their last 30 entries. Older entries move, one at a time, into
-`memory/journal/YYYY-MM.md` and `private/journal/YYYY-MM.md`, each holding every entry (`## YYYY-MM-DD`) of its month,
-oldest first. The archive is written before the live file is trimmed, so an interrupted move leaves an entry in both
-places, never neither.
-
-A background job adds summaries above the entries of a month file:
-
-```
-# Journal 2025-12
-Week 2025-W49: <a few sentences>
-Core 2025-W49: <a core memory pinned that week>
-Month 2025-12: <a short paragraph, rolled up from its weeks>
-```
-
-A week lives in the file of the month its Monday falls in. `YYYY.md` holds a year's summary (`Year 2025: ...`).
-A period is summarised the day after it ended (so a late entry still lands), whether its entries are in the archive or
-still in the live `JOURNAL.md`; the job only reads the live file. A week or month needs all its weeks or months
-summarised first, and a month with no entries in a week (the private journal only has days with private messages)
-simply has no summary for that week. Older periods get longer spans in shorter text; the entries below the summaries are
-never changed.
-
-## The recent-life block
-
-`RECENT.md` next to the month files holds what a reader needs, finest first, with no period left out:
-
-```
-Through 2026-02-15
-Weeks:
-- 2026-W06: ...
-Months:
-- 2026-01: ...
-Years:
-- 2025: ...
-```
-
-- Weeks: the last 4 weeks, plus any older week whose month or months have no summary yet.
-- Months: the last 6 months, plus any older month of a year with no summary yet.
-- Years: the last 3 summarised years.
-- `Through` is the last day a week summary covers. It is for the code and is never shown to the model.
-
-A coarser summary takes a period over only once it exists, so nothing falls into a gap while the next summary waits to be
-written. The text changes about weekly: when a week completes, or one ages out of the window. The block reaches the
-owner's DM only, after the chat window, and starts with `Latest days, not summarised yet`: each live journal entry
-dated after `Through` (at most 9, each cut to 200 characters), read straight from `JOURNAL.md` with no model call.

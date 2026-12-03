@@ -1121,6 +1121,9 @@ test.describe("interactions under the CSP", () => {
 
   test("Home's vibe strip shows each pick's mood as text, and Add the moods writes once and clears the notice", async ({ page }) => {
     const problems = await watch(page);
+    const now = new Date("2026-11-22T20:30:00Z");
+    await page.clock.install({ time: new Date(now.getTime() - 60_000) });
+    await page.clock.pauseAt(now);
     const notice = "Your Classic preset lists no moods, so Dom picks it when nothing else suits and now and then at random. One tap adds a moods line.";
     let added = 0;
     await page.route("**/api/home", async (route) => {
@@ -1147,9 +1150,11 @@ test.describe("interactions under the CSP", () => {
       const tooltip = page.locator("[data-slot=tooltip-content]").filter({ hasText: notice });
       await expect(page.getByText(notice, { exact: true })).toBeHidden();
       await expect(card).toHaveScreenshot(`classic-moods-${layout}.png`);
+      await page.mouse.move(0, 0);
       await glyph.click();
       await expect(tooltip).toBeVisible();
       await glyph.press("Escape");
+      await page.clock.runFor(300); // The pointer is still on the glyph when its 250 ms hover delay elapses.
       await expect(tooltip).toBeHidden();
       await page.getByRole("button", { name: "Add the moods" }).click();
       await expect(page.getByRole("button", { name: "Add the moods" })).toHaveCount(0);
@@ -3690,6 +3695,49 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("alert")).toHaveText("That file is over 20 MB.");
     await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
     expect(bodies).toHaveLength(1);
+    expect(problems).toEqual([]);
+  });
+
+  test("talk: owner commands send cleanly without a toast and show their reply in the log", async ({ page }) => {
+    const problems = await watch(page);
+    const bodies: Record<string, unknown>[] = [];
+    let polled = false;
+    await page.route("**/api/talk/send", async (route) => {
+      bodies.push(route.request().postDataJSON());
+      polled = true;
+      await route.fulfill({ json: { msg_id: 99, command: true } });
+    });
+    await page.route("**/api/talk?after=*", async (route) => {
+      if (!polled) {
+        await route.continue();
+        return;
+      }
+      const res = await route.fetch();
+      const data = await res.json();
+      const base = (data.messages?.at(-1)?.id ?? 100) + 1;
+      await route.fulfill({
+        json: {
+          ...data,
+          typing: false,
+          messages: [
+            ...(data.messages ?? []),
+            { id: base, msg_id: 99, kind: "message", mine: false, who: "You", text: "/wake", at: "2026-12-01T12:00:00Z", origin: "dashboard", edited: false, media: null },
+            { id: base + 1, msg_id: null, kind: "message", mine: true, who: "Dom", text: "Dom is up.", at: "2026-12-01T12:00:01Z", origin: null, edited: false, media: null },
+          ],
+        },
+      });
+    });
+    await page.goto("/app/talk");
+    const draft = page.getByRole("textbox", { name: "Message to Dom" });
+    await draft.fill("/wake");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => bodies.length).toBe(1);
+    expect(bodies[0]).toEqual({ text: "/wake" });
+    await expect(draft).toHaveValue("");
+    await expect(page.getByText("Commands work in Telegram.")).toHaveCount(0);
+    const log = page.getByRole("log", { name: "Conversation with Dom" });
+    await expect(log.getByText("/wake")).toBeVisible();
+    await expect(log.getByText("Dom is up.")).toBeVisible();
     expect(problems).toEqual([]);
   });
 

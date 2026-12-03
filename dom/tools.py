@@ -834,7 +834,7 @@ OWN_CODE_TOOL = Tool(
     description=(
         "Read your own source code, docs and changelog (read-only). Actions: changelog (latest releases, or one "
         "release's whole section with version such as 0.8.4); list (files with sizes; optional path narrows to a "
-        "folder); read (one file by relative path such as dom/tools.py or docs/privacy.md); search (case-insensitive "
+        "folder); read (one file by relative path such as dom/tools.py or docs/concepts/privacy.md); search (case-insensitive "
         "text search, optional path folder). A long read or section comes in parts: ask again with part 2 and on."
     ),
     schema={

@@ -146,6 +146,12 @@ class Canary:
             st = db.state(conn)
             conn.execute("UPDATE pac_state SET canary_at = ? WHERE id = 1", (db.iso(now),))
             st["notices"]["canary"] = {"at": db.iso(now), "missed": missed, "reached": reached, "reason": reason}
+            # Failed runs in a row: the degraded re-check backs off with it (service.tick), so a classifier that
+            # misses the same cases every time isn't asked 54+ questions every 30 minutes around the clock.
+            if clean:
+                st["notices"].pop("canary_streak", None)
+            else:
+                st["notices"]["canary_streak"] = int(st["notices"].get("canary_streak", 0)) + 1
             db.set_notices(conn, st["notices"])
             db.event(conn, "canary", now, stage="pass" if clean else "miss", target=",".join(missed)[:500] or None)
             if clean:

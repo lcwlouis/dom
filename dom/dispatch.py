@@ -1034,11 +1034,13 @@ class Dispatcher:
                 await self.presence.wake(chat_id, habits)
                 if before_catch_up is not None:
                     await before_catch_up()
-                await self._guarded_dispatch(chat_id, habits, waits, catch_up=True)
+                async with executor.pause_command_reply_recording():
+                    await self._guarded_dispatch(chat_id, habits, waits, catch_up=True)
                 return True
         except TelegramMigrateToChat as exc:
             log.info("chat %s migrated to %s during override", chat_id, exc.migrate_to_chat_id)
-            await self._handle_mid_reply_migration(chat_id, exc.migrate_to_chat_id, waits)
+            async with executor.pause_command_reply_recording():
+                await self._handle_mid_reply_migration(chat_id, exc.migrate_to_chat_id, waits)
             return True
 
     @asynccontextmanager

@@ -256,7 +256,7 @@
   const bullet = (text: string) => text.replace(/^[ \t]*[-*][ \t]+/, "");
   const index_chat = (source: string) => (/^-?\d+$/.test(source) ? (index?.chat_names[source] ?? `chat ${source}`) : "");
 
-  // A person's preferred name is the owner's to set (docs/memory-format.md). The profile's ID goes with the request, never a path.
+  // A person's preferred name is the owner's to set (docs/reference/memory-files.md). The profile's ID goes with the request, never a path.
   const personId = $derived(file ? /^memory\/people\/(\d+)\.md$/.exec(file.file)?.[1] : undefined);
   async function setPreferredName(name: string) {
     if (!personId || dirty) return; // a name save reloads the note: never over an unsaved draft

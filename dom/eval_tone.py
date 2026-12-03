@@ -86,11 +86,14 @@ def media_days(
         where, args = " AND m.chat_id = ?", [since, chat_id]
     kinds = ", ".join(f"'{kind}'" for kind in STUDIO_KINDS)
     try:
+        columns = {column[1] for column in conn.execute("PRAGMA table_info(messages)")}
+        no_cmd = " AND is_command = 0" if "is_command" in columns else ""
+        no_cmd_m = " AND m.is_command = 0" if "is_command" in columns else ""
         rows = conn.execute(
             "SELECT m.chat_id, m.created_at, t.created_at, t.sender_user_id, t.thread_id FROM messages m "
             "LEFT JOIN messages t ON t.chat_id = m.chat_id AND t.msg_id = m.reply_to_msg_id "
             "AND m.reply_to_msg_id IS NOT NULL "
-            "WHERE m.role = 'assistant' AND m.is_deleted = 0 AND m.created_at >= ? AND json_valid(m.media_json) "
+            f"WHERE m.role = 'assistant' AND m.is_deleted = 0{no_cmd_m} AND m.created_at >= ? AND json_valid(m.media_json) "
             f"AND json_extract(m.media_json, '$.kind') IN ({kinds}){where}",
             args,
         ).fetchall()
@@ -109,10 +112,10 @@ def media_days(
             # the lookback. Another person's request, or one in another topic, is not this item's.
             asked = any(asks_for_media(text or "") for (text,) in conn.execute(
                 "SELECT text FROM messages WHERE chat_id = ? AND thread_id IS ? AND sender_user_id IS ? "
-                "AND role = 'user' AND is_bot = 0 AND is_deleted = 0 "
+                f"AND role = 'user' AND is_bot = 0 AND is_deleted = 0{no_cmd} "
                 "AND julianday(created_at) >= julianday(?) AND julianday(created_at) <= julianday(?) "
                 "AND julianday(created_at) > julianday(COALESCE((SELECT max(created_at) FROM messages WHERE chat_id = ? "
-                "AND thread_id IS ? AND role = 'assistant' AND julianday(created_at) < julianday(?)), '0001-01-01'))",
+                f"AND thread_id IS ? AND role = 'assistant'{no_cmd} AND julianday(created_at) < julianday(?)), '0001-01-01'))",
                 (chat, topic, sender, start, trigger_at, chat, topic, trigger_at),
             ))
         slot["asked" if asked else "unprompted"] += 1

@@ -243,7 +243,7 @@ def add_classic_moods(home: Home) -> None:
     if not text:
         raise MoodsRefused("There is no Classic preset to add the moods to.")
     if not text.startswith("---\n") or "\n---" not in text[4:]:
-        raise MoodsRefused("Classic's front matter can't be read, so Dom left it alone. Add a moods line by hand (docs/presets.md).")
+        raise MoodsRefused("Classic's front matter can't be read, so Dom left it alone. Add a moods line by hand (docs/guides/persona-and-presets.md).")
     if "moods" in home.preset(CLASSIC)[0]:
         raise MoodsRefused("Classic already has a moods line, so Dom left it alone.")
     starter = parse_front_matter(_starter_presets()[CLASSIC])[0]["moods"]

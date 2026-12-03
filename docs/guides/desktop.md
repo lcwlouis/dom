@@ -43,7 +43,7 @@ Docker’s default profile blocks namespace operations Chromium needs to start
 its sandbox. The packaged profile permits `unshare`, `setns`, `clone3` and
 the user, PID and network namespace flags on `clone`. It keeps the default
 deny action, and Dom keeps Docker’s `no-new-privileges`, process and memory
-limits. [Profile provenance and rule changes](../dom/desktop/README.md)
+limits. [Profile provenance and rule changes](../../dom/desktop/README.md)
 
 Dom disables Jupyter for local containers. `run_python` writes a temporary
 script and runs it with `python3` through the Bash API. Each call runs in a
@@ -270,10 +270,10 @@ container and a remote desktop host never do. The browser profile stays outside 
   does not (Dom at another user, or Docker Desktop on a Mac), change the owner of `<home>/workspace` to the desktop's uid;
   the folder stays mode 0700.
 - **A slow document.** A turn with a document in it waits up to the 60-second download limit for the file to land. If it
-  has not, Dom is told "the file is still arriving"; when it lands he gets an event, and the message gets a normal turn
+  has not, Dom is told "the file is still arriving"; when it lands Dom gets an event, and the message gets a normal turn
   once, after any turn still running has replied: the original request and the history before it, a note saying where the
-  file is, and his file tools for that chat's scope (the same topic, never wider than the chat). It does not run if a turn
-  that ran meanwhile already found the file saved, or if Dom has gone offline (the event waits in the chat for his next turn).
+  file is, and Dom's file tools for that chat's scope (the same topic, never wider than the chat). It does not run if a turn
+  that ran meanwhile already found the file saved, or if Dom has gone offline (the event waits in the chat for Dom's next turn).
 
 ## Sandbox responses
 
@@ -360,13 +360,13 @@ matched origin itself (or a compromised sandbox container/shell tool during an o
 still sees keystrokes typed into Chromium and could transform/render them visually or steal
 session cookies after login.
 
-See [the credentials and permissions security spec](superpowers/specs/2026-11-27-credentials-and-permissions.md)
+See [the credentials and permissions security spec](../superpowers/specs/2026-11-27-credentials-and-permissions.md)
 for the full threat model, key-rotation protocol, and E101 secure secret request flow.
 
 ## Desktop tasks for groups and friends
 
 A person in a group or a friend's DM may ask for something that needs the web ("when does the garden open?"). If Dom
-cannot answer it himself he may propose a small desktop task (`request_guest_desktop`, offered only in those chats,
+cannot answer directly, Dom may propose a small desktop task (`request_guest_desktop`, offered only in those chats,
 never in your DM). The asker hears "let me check" in Dom's own words, and you get a card in your DM:
 
 - the chat, who asked, and their request (marked as untrusted text);
@@ -388,7 +388,7 @@ Only after Allow once does the task run, one at a time: a guest task waits behin
 - A remote host runs a guest task only when it is a dedicated guest host: a `[[desktop.hosts]]` entry with
   `guest = true`, which also needs `remote_isolation_confirmed = true` (you have checked it cannot reach your LAN or the
   Dom host). Such a host never runs your own tasks, and Dom resets it (`about:blank`, browser storage and cookies,
-  clipboard and temp files) before and after every guest task, because he cannot recreate a remote sandbox's browser.
+  clipboard and temp files) before and after every guest task, because Dom cannot recreate a remote sandbox's browser.
   An ordinary remote host never runs a guest task, and `guest = true` on a local host is refused when the configuration
   loads.
 - It shares the desktop bridge, so it starts only while every other local container is stopped, and nothing starts beside
@@ -416,8 +416,8 @@ Never another file, page text or the browser's history; web addresses are stripp
 private notes before it is sent. If it cannot be written the chat gets a plain "couldn't get you a good answer". **You** see the whole task on
 Work → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that uses its steps before it is done asks you first, as one of yours does: a card in your DM with **Keep going** (adds the starting budget again, up to three times it in all) and **Wrap up now**; no answer wraps up with what it found.
 
-**Starting one yourself.** In your DM, Dom's `guest_desktop_access` tool has a `run` action: he proposes a task for a named
-group or friend's chat from a brief he writes. The brief goes through the same checks as one a chat asked for, and then
+**Starting one yourself.** In your DM, Dom's `guest_desktop_access` tool has a `run` action: Dom proposes a task for a named
+group or friend's chat from a brief Dom writes. The brief goes through the same checks as one a chat asked for, and then
 **you get a card** in your DM showing the chat (its title, group or friend's DM, and its id, so two chats with one title
 are told apart) and the exact brief, with **Allow once** and **Reject**. It offers no timed session, on Telegram or on
 the dashboard's Waiting and Access pages, and Dom refuses one if asked:
@@ -455,14 +455,14 @@ notice and the owner event that mention it fence the chat's words as untrusted.
 ## Self-directed work
 
 With `[self_work] enabled = true` (the default) and a local desktop host, Dom may
-plan up to three small tasks of his own during his nightly daydream, in the hour
-before he sleeps: research a topic by reading up to four named public sites in the
-browser, keeping notes in files if he likes. Each task records its goal, why, the
+plan up to three small self-directed tasks during nightly reflection, in the hour
+before Dom sleeps: research a topic by reading up to four named public sites in the
+browser, keeping notes in files if Dom likes. Each task records its goal, why, the
 tools it will use, the sites it will open, and a time and step budget. Every task can read the pages it opens
 (`browse`, `read_page`, `list_elements`, `scroll`, `look` and `save_screenshot`), and gets at least 10 steps, or
 `max_steps` if that is lower. Its report may only say what the pages said, not facts from the model's memory.
 Set `enabled = false` to turn it off; see
-[Configuration](configuration.md#self-directed-work) for the delay and budget limits.
+[Configuration](../reference/configuration.md#self-directed-work) for the delay and budget limits.
 
 **You see the plan first.** Dom sends a short notice to your DM ("Tomorrow's own work: 3
 things", one bullet per task, and a Review on dashboard button when `[web].public_url`
@@ -561,3 +561,18 @@ is used, and the worker's brief holds only the plan.
 ### Studio on the desktop host
 
 If this host also runs the studio, include the studio port in its isolation sign-off. From a sandbox, verify that the studio is unreachable through the host LAN address, container host alias, VM gateway and local DNS name. Test from an unlisted LAN peer as well. Set `remote_isolation_confirmed = true` only after all the isolation checks pass. Match the studio's desktop reservation to the host's container limit, memory per container and minimum free memory.
+
+## Try a desktop task
+
+Set `[desktop].mode` to `"local"` to use Docker on the Dom host. Choose a bridge subnet and set the LAN probes as described above.
+Preview `dom desktop-setup <home>`, then apply it with `--yes` on the Docker
+host under an account permitted to manage the firewall. The sandbox and probe
+images must already be present. Pull the 8.4 GB sandbox image by itself from a
+detached terminal session such as `tmux`. Wait for it to finish before running
+other disk- or memory-heavy work.
+
+For a desktop on another host, use `"remote"`, configure its URL and API key,
+and confirm that the remote sandbox cannot reach your LAN or the Dom host. In
+either mode, use `dom doctor` to check the local configuration. In the owner DM,
+ask Dom to do a desktop task, then use `/tasks` to check its progress. A login
+handoff needs the authenticated dashboard URL in `[web].public_url`.

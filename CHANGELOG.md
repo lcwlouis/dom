@@ -6,8 +6,24 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.9.13] - 2026-12-04
+
 - **Browse every sticker in a set.** Open a set in Chats to see the stickers, their emoji and Dom’s descriptions as they become available. The detail view also lets you open the set in Telegram or remove it.
 - **Readable owner lists in Telegram.** Reminder cards show local dates and times, repeat schedules, and numbered Cancel and Delete buttons. Proposal, desktop task and self-directed task cards use numbered buttons too. Dom acknowledges a DM wake before catching up and gets clearer guidance for confirming reminders.
+
+## [0.9.12] - 2026-12-02
+
+- **The activity-sharing check backs off when it keeps failing.** While activity sharing is degraded, Dom re-runs its 54-case classifier check to see whether it recovered. It ran every 30 minutes around the clock, so a classifier that misses the same cases every time cost about 3,300 Jev calls a day (about $0.22) on a real home. Each failed run in a row now doubles the wait (30 minutes, 1 hour, 2 hours… up to a day); a clean run resets it, and the daily upkeep and the Retry checks button still run it as before.
+
+## [0.9.11] - 2026-12-02
+
+- **The project is Dom, "Definitely Overthinking Mate".** The repository moved to `https://github.com/lcwlouis/dom`; `/update` now looks for releases there (the old address still redirects, and an instance whose `config.toml` sets `update.repo_url` to the old address keeps working; change it when convenient).
+- **New README and reorganised documentation.** Start at the [docs home](docs/README.md) to find guides, concepts and reference pages at their new paths.
+
+## [0.9.10] - 2026-12-02
+
+- **Owner commands work on Talk too.** Typing `/wake`, `/sleep`, `/status`, `/assistant`, plugin slash commands and other owner commands on the dashboard's Talk page now runs the same command path as your Telegram DM instead of refusing with "Commands work in Telegram.". Both the command and Dom's reply appear in the Talk transcript and in Telegram without counting as unread or entering the model's chat window, and unknown commands are answered the same way they are in Telegram. Migration `0049_command_messages.sql`.
+- **Cross-clause role and value swaps go to Jev.** When a note line breaks up a clause or comma unit and pairs part of it with a value from another unit or an extra date, time or number (such as "Lives in Munich and works in Berlin" for "Lives in Berlin and works in Munich", or "Kids: Mia 4, Leo 7" for "Kids: Mia 7, Leo 4"), the word check sends it to Jev instead of clearing the fact, while clause reorders and added notes stay carried.
 
 ## [0.9.9] - 2026-12-02
 

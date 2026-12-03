@@ -1,4 +1,4 @@
-"""Starter plugin: one tool, one slash command and one dashboard panel. See docs/plugins.md."""
+"""Starter plugin: one tool, one slash command and one dashboard panel. See docs/plugins/reference.md."""
 
 from _dom import command, panel, run, tool
 

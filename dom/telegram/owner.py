@@ -46,7 +46,12 @@ from dom.plugins.manifest import NETWORK_NOTICE, validate_name as validate_plugi
 from dom.telegram import cards
 from dom.telegram.cards import CLOSE_BUTTON
 from dom.notice import first_sentence, send_notice, sentences
-from dom.telegram.executor import retry_telegram, send_text
+from dom.telegram.executor import (
+    pause_command_reply_recording,
+    record_command_reply_if_active,
+    retry_telegram,
+    send_text,
+)
 from dom.traits import AUTO, GLOBAL_PRESET_KEY, ensure_pick, load_preset, vibe
 
 if TYPE_CHECKING:
@@ -130,7 +135,10 @@ async def send_view(bot, chat_id: int, view: View, *, sleep=None):
 
 async def show_view(app: App, chat_id: int, view: View) -> None:
     """Send an owner card and set it to expire."""
-    await cards.track(app, chat_id, await send_view(app.bot, chat_id, view, sleep=app.sleep))
+    async with pause_command_reply_recording():
+        sent = await send_view(app.bot, chat_id, view, sleep=app.sleep)
+    await cards.track(app, chat_id, sent)
+    await record_command_reply_if_active(app.bot, chat_id, view.plain)
 
 
 async def delete_message(bot, chat_id: int, message_id: int, *, sleep=None) -> None:
@@ -295,7 +303,8 @@ async def fresh_start(app: App, chat_id: int, who: str, *, undo: bool = False) -
     await record_event(app, f"{who} started {title} fresh")  # before the floor, so only Dom's own note is left in view
     first_id = await store.record_chat_event(resolved, FRESH_EVENT)
     await chat_window.start_fresh(store, resolved, first_id, created_at)
-    app.dispatch.request_memory_pass(resolved)  # what was never read into notes is read before it leaves the prompt
+    async with pause_command_reply_recording():
+        app.dispatch.request_memory_pass(resolved)  # what was never read into notes is read before it leaves the prompt
     return f"Started {title} fresh. Nothing was deleted; /fresh undo puts it back."
 
 
@@ -1116,17 +1125,24 @@ async def export_memory(app: App) -> str | None:
         lambda: app.bot.send_document(app.owner_id, BufferedInputFile(data, filename=name), caption="Everything Dom remembers, as a zip."),
         sleep=app.sleep,
     )
+    await record_command_reply_if_active(
+        app.bot, app.owner_id, "Everything Dom remembers, as a zip.",
+        media={"kind": "document", "description": name},
+    )
     await record_event(app, "Ran /export")
     return None
 
 
-async def import_memory(app: App, message: Message, text: str) -> tuple[str, str, str | None]:
+async def import_memory(
+    app: App, message: Message | None, text: str, *, document: tuple[str, bytes] | None = None,
+) -> tuple[str, str, str | None]:
     """Prepare the DM response, the owner event and, for a bare /import, the prompt to send as a code block."""
     line, _, inline = text.partition("\n")
     args = line.split()[1:]
     event = "Ran /import"
     code = None
-    if not args and message.document is None:
+    has_doc = (message is not None and message.document is not None) or document is not None
+    if not args and not has_doc:
         response = (
             "Paste the prompt below into ChatGPT, Claude, Muse or any other assistant (tap it to copy). Reply here with /import <service> "
             "on the first line and the export below. You can also reply to the export with /import <service>, or "
@@ -1141,12 +1157,17 @@ async def import_memory(app: App, message: Message, text: str) -> tuple[str, str
     else:
         service = args[0].lower()
         try:
-            if message.document is not None:
+            if document is not None:
+                doc_name, doc_bytes = document
+                memory_import.validate_document_meta(doc_name, len(doc_bytes))
+                source = memory_import.decode_document(doc_bytes)
+            elif message is not None and message.document is not None:
                 source = await memory_import.download_text(app.bot, message.document)
             elif inline.strip():
                 source = inline
             elif (
-                (reply := message.reply_to_message) is not None
+                message is not None
+                and (reply := message.reply_to_message) is not None
                 and reply.chat.id == app.owner_id and reply.chat.type == "private" and reply.text
             ):
                 source = reply.text

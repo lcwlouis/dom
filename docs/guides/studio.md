@@ -11,7 +11,7 @@ off. Special videos are available in the owner DM only.
 Dom sends ordinary bubbles first. When generation is unavailable or a quota
 blocks a note, the words can arrive as text. A failed video job can use a voice
 note first if enabled and within quota. Generated photos are skipped when they
-cannot be sent. See [Privacy](privacy.md#what-leaves-the-host) for what Dom shares
+cannot be sent. See [Privacy](../concepts/privacy.md#what-leaves-the-host) for what Dom shares
 with the generation service and Jev.
 
 When the chat model writes a bubble that promises media ("sending you a pic",
@@ -29,28 +29,28 @@ request that cannot connect marks it away at once. While away, the next check co
 on up to 30 minutes; a check that works starts the 70 s again and logs "studio back". The repeated checks log at DEBUG,
 so a studio that is off leaves a handful of lines a day, not one per minute. A media request that finds the studio away
 looks once at once (at most every 2 minutes, and only when a probe is not already running). While the studio is away
-Dom is not offered the kinds only it can make, so he never asks for them; a turn in a chat where such a kind is on
+Dom is not offered the kinds only it can make, so Dom never asks for them; a turn in a chat where such a kind is on
 therefore starts that look itself, in the background (the reply waits for nothing), and the next turn finds the
 studio back if it answered. Away
 for 30 minutes, the owner gets one note in their DM history ("The studio host has not answered since HH:MM"), naming
 only what the outage actually stops (the switches that are on and have no cloud backup with a key; when a backup covers
 every one, it says nothing Dom sends is held up), and another when it answers again (what was told is kept in the database, so a restart in the middle of an outage neither
-repeats the first note nor loses the second); Dom reads them like any failure of his own work, so he can say why there are no voice
+repeats the first note nor loses the second); Dom reads them like any failure independently work, so Dom can say why there are no voice
 notes. Settings → Services shows "away since HH:MM UTC, next check HH:MM UTC". Every studio log line names the request
 (`health`, `voice`, ...).
 
 A failed, refused or limited generation leaves one short, rate-limited event in
 that chat's history; it never crosses into another chat.
 
-Dom keeps what he sends: each photo, voice note and video note (and the frame strips of clips he is sent) is saved under
-the home's `media/` folder (size-capped by `studio.keep_cap_mb`), and he looks at
-a generated photo before sending it when his chat model takes images. See
-[Media Dom sees and sends](privacy.md#media-dom-sees-and-sends).
+Dom saves each photo, voice note and video note it sends, plus frame strips from incoming clips, under
+the home's `media/` folder (size-capped by `studio.keep_cap_mb`), and Dom looks at
+a generated photo before sending it when Dom's chat model takes images. See
+[Media Dom sees and sends](../concepts/privacy.md#media-dom-sees-and-sends).
 
 ## How readily Dom adds media
 
-`studio.spontaneity` sets how readily Dom adds a voice note, video note or photo on his own, in replies and when
-he writes first. `studio.proactive` (on by default) turns good-moment nudges and opener media on or off. Settings →
+`studio.spontaneity` sets how readily Dom adds a voice note, video note or photo unprompted, in replies and when
+Dom writes first. `studio.proactive` (on by default) turns good-moment nudges and opener media on or off. Settings →
 What Dom may do → Media limits shows both:
 
 | Level | The turn note says | Per-chat limits | Gaps | Proactive nudge (DM / group, spacing) |
@@ -71,10 +71,10 @@ An event day's multiplier applies on top of it, but it can only raise a limit, a
 With `[studio] proactive = true` (the default), code marks a turn as a good moment for a voice note or a photo at all
 three paces and the turn note opens by saying so, naming only the kinds on offer right now ("This is a good moment for a
 voice note or a photo: they asked what you're up to…"). A good moment is a hello or Dom's first exchange of the day in
-that chat, someone asking what he's up to or how his day went, someone sharing a photo, a relaxed chat with no studio
-media from Dom there for 3 hours, or an opener (Dom texting first, matching his preset and mood of the day). Never: task
+that chat, someone asking what Dom is doing or how the day went, someone sharing a photo, a relaxed chat with no studio
+media from Dom there for 3 hours, or an opener (Dom texting first, matching Dom's preset and mood of the day). Never: task
 mode, a skill or a document arriving, a goal check-in, a factual question or a request for detail, someone asking for
-media (he sends it then anyway), a bot's message, an owner message in a group (it may be answered privately, and private
+media (Dom sends it then anyway), a bot's message, an owner message in a group (it may be answered privately, and private
 replies never carry media), or when no kind is on offer (switches, limits, gaps, an away studio with no cloud backup). A
 question counts as factual with or without a question mark, also after a lead-in ("hey, quick question: what is…", "btw
 where…"). A turn that calls a tool is told, with the tool results, that the nudge has been withdrawn. Dom drops any
@@ -100,12 +100,12 @@ the same chat and forum topic, since Dom last spoke there and in the 15 minutes 
 
 ## Where the studio runs
 
-`dom setup <home>` (see [Set up Dom](setup.md#where-the-studio-runs)) offers three paths:
+`dom setup <home>` (see [Set up Dom](studio.md#choose-where-the-studio-runs)) offers three paths:
 
 - **On this machine.** The studio runs beside Dom (default address `http://127.0.0.1:8080`).
 - **On a rented cloud GPU.** The studio runs on a machine you rent by the hour. Join that
   machine and Dom's host to one Tailscale network and use its MagicDNS name or Tailscale
-  address as `base_url`, as [the studio guide](../studio/README.md) describes for any
+  address as `base_url`, as [the studio guide](../../studio/README.md) describes for any
   studio on another network. Never open the studio's port to the internet; the bearer
   token is still required. Paste the token at the setup prompt or in Settings → Services:
   it goes to `.env` as `STUDIO_TOKEN` and is never shown again.
@@ -147,8 +147,7 @@ one kind"; empty uses the general gap).
 
 ## Event days
 
-On a special day in his own life (a trip, a concert, his birthday) Dom may raise
-his media limits for that day. He declares it himself with the owner-DM tool
+Dom may raise the day's media limits for a special day such as a trip, a concert or a birthday. Dom declares it with the owner-DM tool
 `declare_event_day` (a title, and optionally a date up to two weeks ahead and a
 multiplier). On that calendar day (Dom's time zone) every per-chat limit and the
 studio-wide daily total are multiplied by up to `[studio] event_day_max_multiplier`
@@ -178,7 +177,7 @@ A video note used to animate the outfit's wardrobe portrait, so even the
 background never changed. With `[studio] video_scenes = true` (the default) each
 round video starts from a fresh still of Dom in a scene that fits the moment. Dom
 writes the scene in the note's `scene` field (up to 200 characters); without one
-the still is made from what he says. The image model makes the still with the
+the still is made from what Dom says. The image model makes the still with the
 outfit's portrait as the identity reference (the local studio's image worker, else
 a cloud image backup that takes a reference), Dom looks at it before it is
 animated when `look_owner_dm`, `look_friend_dm` or `look_group` is on for that
@@ -194,7 +193,7 @@ shortened to keep the whole prompt within 300 characters), which rules out a
 mirror selfie with the phone over the face. The local studio's FlashHead worker
 then crops each still to the face with head and shoulders around it (2.5 times
 the face's width) before animating, so the mouth and eyes fill enough of the
-frame to move while the scene still shows behind him. A still with no face, or
+frame to move while the scene still shows behind Dom. A still with no face, or
 with several (the crop could land on someone else), is animated whole. Special
 notes use their own worker and are not cropped. `prepare-workers.sh` fetches the
 face detector's files, pinned and checked, so a render never downloads them.
@@ -307,8 +306,8 @@ submission to protect the spend cap. If the deadline fires during that
 reservation, Dom releases it. An accepted job keeps its estimate until the
 provider reports its final cost.
 Dom downloads the clip through OpenRouter's authenticated content URL and
-maps his own audio into the Telegram video note. If the avatar fails, eligible
-voice-note fallback can reuse that audio. See [provider data handling](privacy.md#separate-media-key)
+maps Dom's own audio into the Telegram video note. If the avatar fails, eligible
+voice-note fallback can reuse that audio. See [provider data handling](../concepts/privacy.md#separate-media-key)
 for the required separate media key.
 
 A voice backup takes an optional `voice`, the provider's voice name (`Achird`
@@ -334,4 +333,22 @@ approved reference to `DOM_HOME/studio-portraits/<outfit>.png` so the bot can
 use it when the local Studio is unreachable. References must be PNG files no
 larger than 4 MiB. Direct Gemini (`provider = "gemini_tts"`) requires a direct
 Gemini model ID, a separate key variable and `paid = true`. See the
-[configuration reference](configuration.md) and [provider data handling](privacy.md).
+[configuration reference](../reference/configuration.md) and [provider data handling](../concepts/privacy.md).
+
+## Choose where the studio runs
+
+`dom setup <home>` asks where the media studio (voice notes, round videos and photos)
+runs and writes the matching `[studio]` settings, keeping the old file as
+`config.toml.bak`. It first says once, as plain text, that zero data retention is
+recommended for every cloud model that sees your chats; the dashboard afterwards shows
+that as an info glyph, never as a warning.
+
+| Choice | What it writes |
+| --- | --- |
+| On this machine | `[studio] enabled = true` and `base_url` (default `http://127.0.0.1:8080`), with the token in `.env` as `STUDIO_TOKEN`. |
+| On a rented cloud GPU | The same, with the GPU's address and its token, both required. Reach the GPU over Tailscale, as [described above](#where-the-studio-runs). |
+| External APIs only | The studio off (`enabled = false`, no address), the voice and photo switches on, and OpenRouter voice and photo backups using `OPENROUTER_MEDIA_API_KEY`. Add that key to `.env`. Video stays off until you choose a backup: no OpenRouter video endpoint offers zero data retention. |
+
+Skip the questions with `dom setup <home> --studio local|cloud|apis --studio-url <address>`.
+The token is only ever asked for at a hidden prompt, never as an argument. Backups you
+already configured are kept.

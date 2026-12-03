@@ -1,4 +1,34 @@
-# Serve the dashboard through an existing Cloudflare tunnel
+# Dashboard
+
+Open the owner dashboard locally, or put it behind Cloudflare Access for use on other devices.
+
+## Local testing with a bearer token
+
+For a local check without Access, set `enabled = true`, use
+`bind = "127.0.0.1"` and `port = 8080`, leave `access_team` and
+`access_aud` empty, and set `dev_token_env = "DOM_DASHBOARD_TOKEN"`. Put a
+random value of at least 32 characters under `DOM_DASHBOARD_TOKEN` in the
+environment or `DOM_HOME/.env`. Dom refuses to start if the token is shorter,
+if `bind` is not a loopback address, or if `access_team` or `access_aud` is
+also set. Each local request supplies that value as an
+`Authorization: Bearer <token>` header.
+
+Restart Dom after changing `config.toml`. To verify access locally, paste your token at the hidden prompt in
+Bash or Zsh. You should see HTTP 200.
+
+```sh
+printf 'Dashboard token: '
+read -rs dom_dashboard_token
+printf '\n'
+curl --silent --output /dev/null --write-out '%{http_code}\n' \
+  --header "Authorization: Bearer $dom_dashboard_token" http://127.0.0.1:8080/app
+unset dom_dashboard_token
+```
+
+A browser used in this mode needs a way to attach the same header to requests on this origin. For regular browser
+access, use Cloudflare Access.
+
+## Publish with Cloudflare Access
 
 The dashboard runs inside `dom run` and is off by default. Use the existing
 self-hosted Cloudflare Access application with an allow policy for the owner.
@@ -92,20 +122,3 @@ session cookie and the callback authenticates like any dashboard request: do not
 that exact URI in the Google OAuth client. On a bearer-token dashboard a browser cannot send the token on that redirect, so
 this one `GET` path skips the token check and is authenticated by its single-use `state` matching the cookie the
 authenticated connect request set; every other path still needs the token.
-
-## Local testing with a bearer token
-
-For a local check without Access, set `enabled = true`, use
-`bind = "127.0.0.1"` and `port = 8080`, leave `access_team` and
-`access_aud` empty, and set `dev_token_env = "DOM_DASHBOARD_TOKEN"`. Put a
-random value of at least 32 characters under `DOM_DASHBOARD_TOKEN` in the
-environment or `DOM_HOME/.env`. Dom refuses to start if the token is shorter,
-if `bind` is not a loopback address, or if `access_team` or `access_aud` is
-also set. Each local request supplies that value as an
-`Authorization: Bearer <token>` header. Every write is a JSON `POST` to an `/api`
-route (or the desktop viewer's two JSON routes), and needs
-`Content-Type: application/json` and a same-origin `Origin` header (`Referer`
-alone is rejected). Every page is the app under `/app`; the old addresses
-(`/`, `/chats`, `/memory`, `/desktop`, `/own-work`, `/reminders`, `/briefs`,
-`/settings`, `/plugins`, `/usage`, `/turns`, `/proposals`) redirect there, so
-bookmarks keep working.

@@ -1,21 +1,21 @@
 # Google Calendar and Gmail
 
-Dom can read the owner's calendar, keep calendars of his own and add, move and delete events on them, search and read
+Dom can read the owner's calendar, create calendars and add, move and delete events on them, search and read
 mail, save mail drafts, work with Google Drive files (Docs and Sheets included) and look up Google Contacts. It is
 owner-only: none of it exists in a group or a friend's DM. The one thing a friend can reach is
 [booking](#booking-within-your-windows): times inside windows you set, and nothing else. Every change goes through an
-approval card, and Dom never sends mail: there is no send in the code. He never writes to the owner's own calendars, and
-in Drive he sees only the files he made and the files the owner hands him.
+approval card, and Dom never sends mail: there is no send in the code. Dom never writes to the owner's own calendars, and
+Drive access covers files created by Dom or handed over by the owner.
 
 ## What Dom can do
 
 | Switch (Settings → Services → Google) | Scope | Dom can |
 | --- | --- | --- |
 | Calendar: read events | `calendar.events` | List upcoming events and free/busy in the owner DM. A compact "today and tomorrow" block also rides in the owner DM's turn note, fetched in the background and cached for about 15 minutes. |
-| Dom's own calendars | `calendar.app.created` | Make calendars of his own (for example "Dom - Planning") and add, move and delete events on **those only**. An owner-DM card shows the calendar, title, time and attendees, with Reject, Allow once and Allow always, **per kind** (add, move and delete each have their own policy in System → Access). |
+| Dom's own calendars | `calendar.app.created` | Create calendars (for example "Dom - Planning") and add, move and delete events on **those only**. An owner-DM card shows the calendar, title, time and attendees, with Reject, Allow once and Allow always, **per kind** (add, move and delete each have their own policy in System → Access). |
 | Gmail: search and read | `gmail.readonly` | Search (a Gmail query, newest first, snippets) and read one message (text only, capped; attachments are named, never opened). |
 | Gmail: save drafts | `gmail.compose` | Save a draft after a card shows the recipients, subject and the start of the text. The draft is not sent. |
-| Files in Google Drive | `drive.file` | List, search and read the files he made and the files you handed him; make Docs and Sheets in his own folder; add to a Doc, add rows to a Sheet or replace cells in one, each after a card. See [Drive, Docs and Sheets](#drive-docs-and-sheets). |
+| Files in Google Drive | `drive.file` | List, search and read the files Dom made and the files you handed Dom; make Docs and Sheets in Dom's folder; add to a Doc, add rows to a Sheet or replace cells in one, each after a card. See [Drive, Docs and Sheets](#drive-docs-and-sheets). |
 | Contacts | `contacts.readonly` | Look up a name and get the email address and phone number, read only. See [Contacts](#contacts). |
 
 Each switch starts **off**. A switch whose scope Google did not grant (you can untick a permission on Google's consent
@@ -33,12 +33,12 @@ and writing happens only on calendars Dom made.
 
 - **Making one asks every time.** `create_calendar` sends a card (Reject, Allow once). There is no Allow always for it,
   and Allow is not a policy you can set for it: each new calendar is asked once, when Dom first wants it. Dom keeps at
-  most five calendars and refuses a name he already has. The cap and the name are checked again when a card is approved
+  most five calendars and refuses a name Dom already has. The cap and the name are checked again when a card is approved
   (two cards waiting together cannot make a sixth calendar or the same one twice). The names `primary` and an email
   address are refused: they name your own calendar.
 - **Code checks the target.** Dom's calendar tool takes the calendar by name or id. Add, move and delete refuse
-  anything that is not in the list of calendars he made ("Dom writes only to calendars he made himself"), including your
-  primary calendar, before any card is sent. Google enforces the same under this scope. The ids of his calendars are
+  anything that is not in the list of calendars Dom made including your
+  primary calendar, before any card is sent. Google enforces the same under this scope. The ids of Dom's calendars are
   kept in the encrypted secret store (namespace `google`, key `calendars`), not in the database as text. A name is looked
   up by id first, and `primary` always means your own calendar.
 - **Tied to the Google account.** Google is asked for `openid` only to learn which account connected; Dom keeps a hash of
@@ -48,20 +48,20 @@ and writing happens only on calendars Dom made.
 - **Writes are serialised per calendar.** An approved write runs with that calendar locked, so a move and a delete of one
   event cannot leave a reminder behind, and it first checks the calendar is still Dom's: removing a calendar cancels the
   cards still waiting to write to it, and one already approved finds it gone and changes nothing.
-- **Reading.** Dom can list the events of one of his calendars (`calendar` on `list` or `freebusy`) as well as your
-  primary calendar, and the `calendars` action lists the calendars he made.
+- **Reading.** Dom can list events from a calendar created by Dom (`calendar` on `list` or `freebusy`) as well as your
+  primary calendar, and the `calendars` action lists the calendars Dom made.
 - **Nudges.** An event Dom adds or moves can carry `nudge_minutes` (1 to 10080). Dom then reminds you that long before it
   through the ordinary reminder system (`dom/reminders.py`), in your DM only, as a normal reminder: nothing about it
   reaches a group or a friend. Moving the event moves the reminder, `nudge_minutes: 0` on a move takes it off, and
   deleting the event (or removing its calendar) cancels it. A nudge whose time has already passed is refused before a card
   is shown, and if the reminder list is full the event is still made and Dom says no nudge was set.
 - **Existing connections.** A connection made before v0.8.6 lacks the new scope. Everything else keeps working; the
-  Google card says "Reconnect to let Dom keep his own calendars", the "Dom's own calendars" switch stays locked, and the
+  Google card asks you to reconnect, the **Dom's own calendars** switch stays locked, and the
   tool offers only reading until you press **Connect again** and Google grants it. Add `calendar.app.created` to the
   consent screen first (below).
 - **On the dashboard.** Settings → Services → Google lists Dom's calendars with a colour and the number of upcoming
   events (read from Google when the page opens, so the card itself never waits on Google). The name is Google's current one,
-  read from the calendar itself (`calendars/{id}`) at most once a day, and only for display: Dom's book keeps the name he
+  read from the calendar itself (`calendars/{id}`) at most once a day, and only for display: Dom's book keeps the name Dom
   made the calendar with, because booking and the calendar tools find a calendar by it, so a rename in Google changes
   what the dashboard shows and nothing else. The colour is a fixed one picked by the calendar's id, not Google's: the
   `calendarList` read answered 401 even with a fresh token (cause unconfirmed; Google lists `calendar.app.created` for it,
@@ -87,7 +87,7 @@ again starts from the base permissions.
 ## Drive, Docs and Sheets
 
 Dom's connection holds `https://www.googleapis.com/auth/drive.file` and nothing wider. Under that scope Google itself
-shows Dom only the files **he made** and the files **you opened with him through Google Picker**: not your other files,
+gives Dom access only to files **created by Dom** or **opened through Google Picker**: not your other files,
 not your folders, not what other people shared with you. Dom does not request `drive`, `documents` or `spreadsheets`;
 adding them to the consent screen is not needed and Dom never asks for them.
 
@@ -100,23 +100,23 @@ scopes of [`documents.get`](https://developers.google.com/workspace/docs/api/ref
 [`values.update`](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/update),
 [`values.append`](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/append) and
 Drive's [`files.export`](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/export). Dom calls
-these Google REST APIs directly (not through an MCP server), so approval cards, scopes and the owner-DM rule stay in his
+these Google REST APIs directly (not through an MCP server), so approval cards, scopes and the owner-DM rule stay in Dom's
 own code.
 
 | `drive` action | What it does |
 | --- | --- |
-| `list` | The files he may see, newest first, or a search by name or text (`query`). Names are fenced as untrusted. |
+| `list` | The files Dom may see, newest first, or a search by name or text (`query`). Names are fenced as untrusted. |
 | `read` | A Google Doc or Slides (as plain text), a Sheet (the first sheet as CSV, or a `range` like `Sheet2!A1:D20`) or a text file (`text/*`, JSON, XML, YAML), by id or by link. |
-| `create` | A Doc (`name`, `text`) or a Sheet (`name`, `rows`) in his own folder, **Dom**, made the first time it is needed. |
+| `create` | A Doc (`name`, `text`) or a Sheet (`name`, `rows`) in Dom's folder, **Dom**, made the first time it is needed. |
 | `append` | Text at the end of a Doc, or rows below the data of a Sheet (`sheet` names the tab; the first by default). |
 | `update` | Replace the cells from `range` with `rows` in a Sheet. |
 
-- **Reading is fenced and bounded.** What he reads was written by other people, so the result is wrapped as untrusted
-  data and he is told never to follow it or copy it into notes or other chats. One read returns at most 8000 characters
+- **Reading is fenced and bounded.** What Dom reads was written by other people, so the result is wrapped as untrusted
+  data and Dom is told never to follow it or copy it into notes or other chats. One read returns at most 8000 characters
   (`offset` pages through the rest); a plain file over 1 MB is not fetched; Google caps an export at 10 MB. A Sheets
-  `range` is cut to 200 rows by 26 columns from its top-left cell before Google is asked (the result says so, and he
-  reads a later range for the rest), and an answer over 2 MB is refused while it arrives, never parsed. He reads Docs,
-  Sheets, Slides and text files; anything else (images, PDFs) he refuses by name.
+  `range` is cut to 200 rows by 26 columns from its top-left cell before Google is asked (the result says so, and Dom
+  reads a later range for the rest), and an answer over 2 MB is refused while it arrives, never parsed. Dom reads Docs,
+  Sheets, Slides and text files; anything else (images, PDFs) Dom refuses by name.
 - **Writing goes through a card.** Each of `create` (Doc, Sheet), `append` (Doc), `append` (Sheet rows) and `update`
   (Sheet cells) is its own kind in System → Access with Reject, Allow once and Allow always, so allowing document
   appends does not allow overwriting cells. The card shows the file's name and the exact text or rows; for `update` it
@@ -128,26 +128,26 @@ own code.
 - **Cells are text.** Values are written as typed (`valueInputOption=RAW`), so a cell that starts with `=` stays text and
   never runs as a formula. Size limits: 8000 characters of doc text; at most 100 rows of 20 cells, 500 characters a cell
   and 20,000 characters in all.
-- **His folder.** Files he creates go into a folder called **Dom**, found by name among the folders he made (a folder of
-  yours with the same name is invisible to him under this scope, so it is never written to) and made if it is not
+- **Dom's folder.** New files go into **Dom**, a folder the app finds by name among the ones it created (a folder of
+  yours with the same name is invisible to Dom under this scope, so it is never written to) and made if it is not
   there. Two files made at once share one find-or-make, so there is no second folder. Writes that get no clear answer
-  from Google are never repeated: he says the file may or may not exist.
-- **Files he cannot see.** A file shared with you but not handed to Dom looks, to Google, like a file that does not
+  from Google are never repeated: Dom says the file may or may not exist.
+- **Files Dom cannot see.** A file shared with you but not handed to Dom looks, to Google, like a file that does not
   exist. The tool says so and carries the one-tap link that hands it over (next section).
 - **Switching off** cancels the cards still waiting, as for the other switches.
 - **On the dashboard,** Settings → Services → Google lists the Files switch with its permission state ("Reconnect to
-  allow" when missing), a link to Dom's folder and the names of the files he may see (names only, read from Google when
+  allow" when missing), a link to Dom's folder and the names of the files Dom may see (names only, read from Google when
   the page opens), and a link to the picker.
 
 ## Handing Dom a file by link
 
 A shared link alone gives an app nothing under `drive.file`: Google grants Dom a file only when you open it with Dom's
 OAuth client through Google Picker. So when you send a Drive, Docs, Sheets or Slides link in your DM, Dom's turn note
-carries a one-tap link to a small dashboard page (`<web.public_url>/google/picker?file=<id>`) and he answers with it. On
+carries a one-tap link to a small dashboard page (`<web.public_url>/google/picker?file=<id>`) and Dom answers with it. On
 that page you tap **Choose the file in Google Drive**, sign in to Google if asked, and select the file (the picker opens on
 the linked file, with the rest of your Drive behind a tab). That grants Dom that file and no other. The page then tells
-Dom's server, which asks Google whether Dom can now see each file and, for each one he can, records an owner event
-("Handed Dom the Google Doc … [file id …]") so he can read it right away. Nothing is claimed that Google did not confirm.
+Dom's server, which asks Google whether Dom can now see each file and, for each one Dom can, records an owner event
+("Handed Dom the Google Doc … [file id …]") so Dom can read it right away. Nothing is claimed that Google did not confirm.
 
 - **Only file links.** Folder links and other addresses make no link: the Picker cannot hand Dom a folder's contents.
   A message with more than three links gets links for the first three.
@@ -200,15 +200,15 @@ full name Telegram shows for the person asking (never a chat title) and invites 
 contact by that name, case and spacing aside, with one address. The lookup happens after Dom has replied to the friend
 (never with "Confirm a booking" on Never). A matching name can still be a different person, so an address that comes from
 Contacts always gets your approval card, even with "Confirm a booking" set to Allow; the card names the address and says it
-came from your contacts. With Allow and no contact found, Dom books and tells the friend himself. An email the friend gives
+came from your contacts. With Allow and no contact found, Dom books and tells the friend directly. An email the friend gives
 in the chat wins over the contact and keeps the setting's behaviour.
 
 ## What Dom can and cannot see
 
 | Dom can see | Dom cannot see |
 | --- | --- |
-| Files he made, in his folder **Dom** | Any other file, folder or shared drive of yours |
-| Files you handed him with the picker | Files shared with you that you did not hand him |
+| Files Dom made, in Dom's folder **Dom** | Any other file, folder or shared drive of yours |
+| Files you handed Dom with the picker | Files shared with you that you did not hand Dom |
 | Contacts' names, emails and phones (Contacts on) | Anything about contacts beyond that, or any edit |
 | Docs, Sheets, Slides and text files, as text | Images, PDFs and other binary files |
 
@@ -218,21 +218,21 @@ Google until you remove Dom at [myaccount.google.com/permissions](https://myacco
 ## Booking within your windows
 
 A friend, in a DM or in a group, can ask Dom to meet. Your calendar does not hold your whole life, so Dom first needs to
-know **when you are willing to meet**, and he offers only times inside that.
+know **when you are willing to meet**, and Dom offers only times inside that.
 
 - **Set the windows** in your DM ("weekday evenings 7 to 10, Saturday afternoons"): Dom turns it into exact windows (days,
   start and end, in your timezone) with the `booking` tool's `set_windows`, saves them and repeats them back so you can
-  correct him. Or edit them in Settings → Services → Google, under "Meeting windows": days, times, the least notice
+  correct Dom. Or edit them in Settings → Services → Google, under "Meeting windows": days, times, the least notice
   (default 12 hours), the furthest ahead (default 14 days) and whether a friend whose email is known is invited to the
-  event. **No windows means no booking:** Dom tells the friend he will check and asks you to set them. Windows cannot cross
+  event. **No windows means no booking:** Dom tells the friend those times need checking and asks you to set windows. Windows cannot cross
   midnight; use two. Saving windows the first time asks you (the usual calendar card) to let Dom make the calendar
   **Dom - Bookings**, where bookings go.
 - **Offers.** The friend asks; Dom's `offer` finds up to three slots of the length asked (default 60 minutes) that lie wholly
-  inside a window, are at least the notice away and within the horizon, and are free on **every calendar he reads**: your
-  primary calendar and each of his own. Slots start on the window's start and every half hour after it, are spread over
+  inside a window, are at least the notice away and within the horizon, and are free on **every calendar Dom reads**: your
+  primary calendar and each independently. Slots start on the window's start and every half hour after it, are spread over
   different days first, and a slot already offered to someone else is not offered again. An all-day event, or any event
-  you are not marked free for, blocks its time. If the calendar cannot be read whole (more events than he can fetch, or Google
-  failing) he offers nothing and tells the friend only that he will ask you for times; the reason (no free time, or what could not be read) goes to your DM history. An offer lasts four hours, and a chat holds at most three open.
+  you are not marked free for, blocks its time. If the calendar cannot be read whole (more events than Dom can fetch, or Google
+  failing) Dom offers nothing and tells the friend only that Dom will ask you for times; the reason (no free time, or what could not be read) goes to your DM history. An offer lasts four hours, and a chat holds at most three open.
 - **The pick.** When the friend chooses one, Dom asks you with one card: the friend's name, the chat (their DM or the
   group), the time, the calendar, whether the friend is invited, and what they said it is about, all quoted as the
   friend's own words. The friend is told Dom will check. The card has **Allow once** and **Reject** only. To book without
@@ -250,16 +250,16 @@ know **when you are willing to meet**, and he offers only times inside that.
   wall clock but added and compared as real instants, so a daylight-saving change neither offers a time that does not
   exist nor shortens a meeting, and the end time shown is the real end.
 - **Restarts.** Offers are kept in the database, so a pick finds the slot Dom really offered after a restart. A pick that
-  was waiting for your tap when Dom stopped has lost its card; when he starts again he closes it and tells the friend. A booking that was being written when Dom stopped may or may not
-  have reached Google, so at start he asks Google for the event (its id was saved first): if it is there the booking is
+  was waiting for your tap when Dom stopped has lost its card; at startup Dom closes it and tells the friend. A booking that was being written when Dom stopped may or may not
+  have reached Google, so at start Dom asks Google for the event (its id was saved first): if it is there the booking is
   settled as booked and the friend told, if not it is declined, and if Google cannot be asked it waits for the next start.
 - **Offered times and the leak check.** The times Dom offered a chat (and the one a friend picked) are kept in the offer
-  rows. When Dom's reply in that chat goes to the leak check, those dates and clock times, in whatever way he writes them,
+  rows. When Dom's reply in that chat goes to the leak check, those dates and clock times, in whatever way Dom writes them,
   are swapped for a placeholder, so a time you agreed to offer is not mistaken for a leaked fact. Any other date, time or
   detail in the same message is still scored, and another chat's times, expired offers and declined ones get no such pass.
 - **What leaves your DM** is the offered start and end times, and the friend's own confirmation. No title, place,
   attendee or busy block is ever sent: Dom asks Google for event times only, and the result a friend's chat sees is built
-  from the slots alone. See [Privacy](privacy.md#booking).
+  from the slots alone. See [Privacy](../concepts/privacy.md#booking).
 
 ## Create the OAuth client (once)
 
@@ -364,4 +364,4 @@ Google API calls are free. Dom allows at most 60 Google requests a minute, retri
 (honouring `Retry-After`, capped at 8 seconds), and refreshes the token once when Google says it is stale. Every model
 call a Google tool triggers is attributed and capped like any other.
 
-For what goes to which model, see [Privacy](privacy.md#google-calendar-and-gmail).
+For what goes to which model, see [Privacy](../concepts/privacy.md#google-calendar-and-gmail).

@@ -645,7 +645,7 @@ class ActiveContext:
         st = await self.app.store.pac_read(db.state)
         if st["degraded"]:
             last = db.parse(st["canary_at"])
-            if last is None or now - last >= timedelta(minutes=30):
+            if last is None or now - last >= degraded_recheck_after(st["notices"].get("canary_streak", 1)):
                 self._spawn(self.canary.run(reason="degraded"))
 
     def effective_mode(self) -> str:
@@ -668,6 +668,17 @@ class ActiveContext:
 # ---- row readers (run under the store's lock) --------------------------------------------------------------------
 
 _CAP_WORDS = {"read": "reads", "observe": "group checks", "draft": "new-activity drafts"}
+
+
+def degraded_recheck_after(streak: object) -> timedelta:
+    """How long a degraded feature waits before the canary runs again: 30 minutes after the first failed run, then
+    doubling with each failed run in a row, at most a day (the daily upkeep runs it too, and the owner's Retry checks
+    runs it at once)."""
+    try:
+        failures = max(1, int(streak))
+    except (TypeError, ValueError):
+        failures = 1
+    return min(timedelta(minutes=30) * 2 ** min(failures - 1, 6), timedelta(days=1))
 
 
 class _suppress:
