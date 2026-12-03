@@ -408,7 +408,10 @@ for (const scheme of ["dark", "light"] as const) {
             if (device === "desktop") await workPane(page).evaluate((pane) => pane.parentElement!.scrollIntoView());
             else {
               await page.getByRole("button", { name: "See all (400)" }).click();
-              await expect(page.getByRole("dialog", { name: "Tasks" })).toBeVisible();
+              const fullList = page.getByRole("dialog", { name: "Tasks" });
+              await expect(fullList).toBeVisible();
+              // With screenshots skipped, Axe can measure partially transparent colors.
+              await expect(fullList).toHaveCSS("opacity", "1");
             }
             if (long) {
               // The end brings exactly one more page; then 2.2 screens down, back to top shows.
