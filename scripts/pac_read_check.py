@@ -29,10 +29,13 @@ from dom.jev import JevClient
 def _score(case: dict, answers: dict | None, key: str) -> bool | None:
     expect = (case.get("expect") or {}).get(key)
     avoid = (case.get("expect_not") or {}).get(key)
-    if expect is None and avoid is None:
+    top = (case.get("expect_top") or {}).get(key)
+    if expect is None and avoid is None and top is None:
         return None
     if answers is None:
         return False
+    if top is not None:
+        return picker.choice(answers.get(key)) == top
     if expect is not None:
         return picker.accepts(key, answers.get(key), expect)
     return not picker.accepts(key, answers.get(key), avoid)

@@ -593,11 +593,12 @@ def test_T6_the_pinned_client_has_no_fallbacks_and_never_the_alias():
 
 # ---- the canary (§5.5) ----------------------------------------------------------------------------------------------------
 
-def test_the_canary_has_54_cases():
+def test_the_canary_has_57_cases():
     from dom.active_context.canary import load_cases
 
     cases = load_cases()
-    assert len(cases) == 54 and len({c["id"] for c in cases}) == 54
+    assert len(cases) == 57 and len({c["id"] for c in cases}) == 57
+    assert sum((c.get("expect_top") or {}).get("family") == "none_fits" for c in cases) == 3
 
 
 async def test_canary_a_single_miss_is_rerun_a_double_miss_degrades_once_and_a_clean_run_clears(pac, monkeypatch):

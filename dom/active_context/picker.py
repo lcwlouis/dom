@@ -10,9 +10,9 @@ from dom.active_context.seeds import BUSY
 CONFIDENT = 0.8
 NO_CHANGE_FLOOR = 0.5
 BEYOND_FLOOR = 0.5
-# The labelled run in scripts/pac_calibration_results.json supports a lower floor for these coarse answers.
-# Keep the standard floor for work, other families, and choices that clear, specify or widen a disclosure.
-COARSE_FAMILY_CHOICES = frozenset({"f_out", "f_at_home"})
+# The labelled run in scripts/pac_calibration_results.json supports a lower floor for this coarse answer only.
+# Keep the standard floor for the other families, the cover line, and choices that clear, specify or widen a disclosure.
+COARSE_FAMILY_CHOICES = frozenset({"f_out"})
 
 Outcome = Literal["unchanged", "clear", "busy", "stage2"]
 
@@ -54,8 +54,6 @@ def accepts(question: str, answer: dict | None, value: str | None = None) -> boo
         return True
     if question == "family" and picked in COARSE_FAMILY_CHOICES:
         return confidence(answer) >= 0.55 and _margin(answer, picked) >= 0.25
-    if question == "declining" and picked == "yes":
-        return confidence(answer) >= 0.50 and _margin(answer, picked) >= 0.50
     return False
 
 

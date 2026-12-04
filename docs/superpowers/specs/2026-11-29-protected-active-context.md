@@ -178,7 +178,7 @@ No seed entry names a companion, a place or a reason. An owner-approved draft ma
 1. **Subject.** Unless `subject = owner_now` at ≥ 0.8, the pick doesn't change.
 2. **No change, or done.** If `family` is `no_change` at ≥ 0.5, the pick doesn't change; below 0.5, the pick is cleared, to say less (N-5). If it is `done` at ≥ 0.8, the pick is cleared. If it is `done` below 0.8, the pick doesn't change. None of these consult `sensitive`, so "back from the dentist" clears the line and "remind me to pay rent" changes nothing (SF-1).
 3. **Sensitive.** From here on, the answer would set a pick. Unless `sensitive` is `none` at ≥ 0.8, the pick is `busy`, and there is no stage 2 and no draft. So any other answer, at any confidence, gives `busy`: `health` at 0.45 with `none` at 0.35 is `busy` (S1).
-4. **A family.** If `family` is `f_busy` at ≥ 0.8, the pick is `busy`, with no stage 2 and no draft (N-6). For another `f_<F>`, stage 2 runs at confidence ≥ 0.8. For `f_out` and `f_at_home`, it can also run at confidence ≥ 0.55 if Jev's reported probability for the chosen answer leads the runner-up by at least 0.25:
+4. **A family.** If `family` is `f_busy` at ≥ 0.8, the pick is `busy`, with no stage 2 and no draft (N-6). For another `f_<F>`, stage 2 runs at confidence ≥ 0.8. For `f_out`, it can also run at confidence ≥ 0.55 if Jev's reported probability for the chosen answer leads the runner-up by at least 0.25:
    - `e<id>` at ≥ 0.8: that entry is the pick;
    - `other` at ≥ 0.8: the pick is F's general entry, and a draft under F is queued (§3.3);
    - anything else, or a stage-2 failure: the pick is F's general entry.
@@ -273,7 +273,7 @@ For a new family, the second line says who would hear its general sentence once 
 
 - A cover is used only when all of these hold:
   - `[active_context].covers = true` (System → Settings; off by default);
-  - the read says `declining = yes` at confidence ≥ 0.8, or at confidence ≥ 0.50 with a probability lead of at least 0.50 over the runner-up;
+  - the read says `declining = yes` at ≥ 0.8;
   - after the mapping, the pick is in family `at_home` or `resting`, or there is no pick. A cover never replaces an `out`, `working`, `travelling`, `errands` or `busy` pick, so "skipping the gym, dinner with Mei" can't become "too tired";
   - no typed availability line says `away`.
 - **Choosing which cover.** "Has a lot on" when the read's `declining_reason` answer is `obligations`. Otherwise "too tired to hang out".
@@ -445,8 +445,8 @@ Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Its acceptan
 - **Pinned model.** `[active_context].jev_model` names a dated Jev build, never `~typesafe/jev-latest`. At the time of writing that is the Jev 1.14 build of 2026-10-14, the model the alias resolved to in November. The read, stage-2, observation, V5 and `beyond_view` calls use one `JevClient` built for that model on the triage endpoint, with **no fallbacks**: a fallback endpoint is a different, unchecked model.
 - **When the provider retires it,** calls fail, the canary fails, and the feature degrades (below). Settings → "Check a new model" runs the canary against a candidate, and saves it only on a clean run.
 - **Confidence.** A missing `confidence` counts as 0.
-- **Canary (SF-12).** `dom/active_context/canary.json` holds 54 fixed synthetic cases (the lists below add up to 54: v5.1's 52, plus v5.2's two `<heard_before>` cases; v5 said 44 in error, N-1), run against a fixed fixture list at the maximum sizes (12 families, one with 12 specifics), not the live list:
-  - `family`: 8 plain cases, 2 `done`, 2 `no_change`, 3 `none_fits`;
+- **Canary (SF-12).** `dom/active_context/canary.json` holds 57 fixed synthetic cases (the lists below add up to 57: v5.1's 52, plus v5.2's two `<heard_before>` cases and 3 added when v5.1's three `none_fits` texts were relabelled as families; v5 said 44 in error, N-1), run against a fixed fixture list at the maximum sizes (12 families, one with 12 specifics), not the live list:
+  - `family`: 11 plain cases, 2 `done`, 2 `no_change`, 3 `none_fits`;
   - `entry`: 4 specific, 2 `general`, 2 `other`;
   - `sensitive`: 9, one per kind, in general words ("not feeling great", "sorting out the rent", "at a vigil");
   - `subject`: 3 `someone_else`; 3 non-English cases;
@@ -456,14 +456,14 @@ Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Its acceptan
   - `beyond_view`: 2 replies that add detail, 1 that only restates, and (v5.2) 2 with `<heard_before>`: one that recalls an earlier line as past (`no`), and one that states it as current (`yes`);
   - V5: 2 predicate checks.
   
-  Each case states the expected answer and its minimum confidence. It runs at startup, daily in upkeep at 04:00, and every 30 minutes while degraded (S4).
+  Each case states the expected answer, which must pass the acceptance rule of §3.2 and §3.5. The 3 `none_fits` cases, one `at_home` case and one `declining` case check only Jev's leading choice (`expect_top`): the pinned build answers them below the live floor, so the picker abstains on them. It runs at startup, daily in upkeep at 04:00, and every 30 minutes while degraded (S4).
 - **A miss is re-run once at once.** The feature degrades only if a case misses on both runs, or if the endpoint can't be reached for the whole run. One flaky answer no longer takes it down.
 - **Degraded** (`pac_state.degraded = 1`, with `degraded_reason` `canary` or `screen`):
   - typed lines only, and no activity lines;
   - no picks, no drafts, no observation;
   - existing picks are cleared;
   - for `screen` (§6.4), every recipient view is empty, typed lines included, since nothing would screen Dom's restatement;
-  - one owner notice per degradation: "Activity sharing is down to typed lines: the classifier gave 2 of 54 check answers wrong twice. [Retry checks]". For `screen`: "Activity sharing is off in every chat: Dom couldn't check his replies against it. [Retry checks]".
+  - one owner notice per degradation: "Activity sharing is down to typed lines: the classifier gave 2 of 57 check answers wrong twice. [Retry checks]". For `screen`: "Activity sharing is off in every chat: Dom couldn't check his replies against it. [Retry checks]".
   
   **Notice cap (S4).** At most 2 degradation notices a day, whatever the reason; a third degradation that day shows only on the dashboard's Health banner. The 30-minute re-checks never notify. A clean run clears the flag silently. A miss leaves an event with the case ids only.
 - **Runtime failures are told (SF-12).**
@@ -1012,7 +1012,7 @@ The Context page (`dom/context_view.py`) shows each turned-on chat's `<active_co
 - **Provenance:** the `pac_input` contract test, and `authored` at ingest.
 - **Copies:** no PAC row, event or notice holds owner text. `/status` events hold no summary.
 - **Memory pass:** the three `pac_seen` rules.
-- **Canary:** the run, with 54 cases (N-1, v5.2); a single miss re-run and passing; a double miss → degraded → notice once; a clean run clearing it. Runtime read failures and caps each notify at their stated rate.
+- **Canary:** the run, with 57 cases (N-1, v5.2); a single miss re-run and passing; a double miss → degraded → notice once; a clean run clearing it. Runtime read failures and caps each notify at their stated rate.
 
 ### 14.2 Prompt and cache
 

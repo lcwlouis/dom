@@ -6,7 +6,7 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
-- **Activity sharing handles clear updates more reliably.** Dom uses the pinned Jev classifier's lead over its next choice to recognise some updates about being out, staying home or declining plans. The same rule runs in the 54-case check, which now uses clearer examples for work, finished activities and permission to share more detail.
+- **Activity sharing handles clear updates more reliably.** Dom uses the pinned Jev classifier's lead over its next choice to recognise some updates about being out. The same rule runs in the activity-sharing check, now 57 cases, which uses clearer examples for work, finished activities and permission to share more detail.
 
 ## [0.9.12] - 2026-12-02
 

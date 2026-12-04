@@ -72,7 +72,7 @@ What happens to Dom's replies from then:
 ## Health
 
 The pinned Jev build (`[active_context] jev_model`, never the `-latest` alias, no fallbacks) answers every
-activity-sharing question. A fixed set of 54 checks runs at startup, daily at 04:00, and every 30 minutes while
+activity-sharing question. A fixed set of 57 checks runs at startup, daily at 04:00, and every 30 minutes while
 something is wrong. If the checks fail twice, chats hear typed lines only (availability), and if Dom can't check the
 replies, no chat hears anything; you are told at most twice a day. **Settings → Check a new model** runs the checks
 against another dated build and saves it only on a clean run.

@@ -1,4 +1,4 @@
-"""The pinned Jev's canary (spec §5.5): 54 fixed synthetic cases against a fixed fixture list at the maximum sizes
+"""The pinned Jev's canary (spec §5.5): 57 fixed synthetic cases against a fixed fixture list at the maximum sizes
 (12 families, one with 12 specifics), never the live list. A miss is re-run once at once; the feature degrades only
 when a case misses twice, or the endpoint can't be reached for the whole run. A clean run clears it silently."""
 
@@ -51,11 +51,16 @@ def load_cases() -> list[dict]:
 
 
 def judge(case: dict, answers: dict | None) -> bool:
-    """A case passes when the live decision rule accepts its expected choices and refuses its forbidden ones."""
+    """A case passes when the live decision rule accepts its expected choices and refuses its forbidden ones.
+    `expect_top` checks Jev's leading choice only, for texts where the pinned build's confidence stays under the live
+    floor and the picker is expected to abstain."""
     if answers is None:
         return False
     for key, value in (case.get("expect") or {}).items():
         if not picker.accepts(key, answers.get(key), value):
+            return False
+    for key, value in (case.get("expect_top") or {}).items():
+        if picker.choice(answers.get(key)) != value:
             return False
     for key, value in (case.get("expect_not") or {}).items():
         if key == "evidence":
@@ -145,7 +150,7 @@ class Canary:
             conn.execute("UPDATE pac_state SET canary_at = ? WHERE id = 1", (db.iso(now),))
             st["notices"]["canary"] = {"at": db.iso(now), "missed": missed, "reached": reached, "reason": reason}
             # Failed runs in a row: the degraded re-check backs off with it (service.tick), so a classifier that
-            # misses the same cases every time isn't asked 54+ questions every 30 minutes around the clock.
+            # misses the same cases every time isn't asked 57+ questions every 30 minutes around the clock.
             if clean:
                 st["notices"].pop("canary_streak", None)
             else:

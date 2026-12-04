@@ -69,12 +69,11 @@ def test_answers_are_used_by_their_own_confidence_never_summed_probabilities():
     assert result.outcome == "busy" and result.reason == "unsure"
 
 
-@pytest.mark.parametrize(("picked", "runner_up"), [("f_out", "f_errands"), ("f_at_home", "f_resting")])
-def test_family_margin_is_shared_by_canary_and_live_picker(picked, runner_up):
-    read = answers(family=ans(picked, 0.55, {picked: 0.60, runner_up: 0.35, "no_change": 0.05}))
-    case = {"expect": {"family": picked}}
+def test_family_margin_is_shared_by_canary_and_live_picker():
+    read = answers(family=ans("f_out", 0.55, {"f_out": 0.60, "f_errands": 0.35, "no_change": 0.05}))
+    case = {"expect": {"family": "f_out"}}
     assert canary.judge(case, read)
-    assert picker.stage1(read) == picker.Stage1("stage2", family=picked[2:])
+    assert picker.stage1(read) == picker.Stage1("stage2", family="out")
     for key, value, alternative in (("subject", "owner_now", "none"), ("sensitive", "none", "health")):
         guarded = {**read, key: ans(value, 0.79, {value: 0.95, alternative: 0.05})}
         assert not canary.judge({"expect": {key: value}}, guarded)
@@ -96,20 +95,30 @@ def test_subthreshold_family_requires_a_valid_winning_margin(confidence, probabi
 
 
 @pytest.mark.parametrize(("question", "value"), [
-    ("family", "f_working"), ("family", "done"), ("family", "none_fits"),
-    ("correction", "more"), ("entry", "e101"), ("declining", "no"),
+    ("family", "f_working"), ("family", "f_at_home"), ("family", "done"), ("family", "none_fits"),
+    ("correction", "more"), ("entry", "e101"), ("declining", "yes"), ("declining", "no"),
 ])
 def test_other_answers_keep_standard_floor(question, value):
     assert not picker.accepts(question, ans(value, 0.79, {value: 0.9, "alternative": 0.1}))
     assert picker.accepts(question, ans(value, 0.8))
 
 
-def test_declining_cover_uses_the_same_margin_as_the_canary():
+def test_canary_expect_top_checks_only_the_leading_choice():
+    case = {"expect_top": {"family": "none_fits"}}
+    low = answers(family=ans("none_fits", 0.4))
+    assert canary.judge(case, low)
+    assert picker.stage1(low) == picker.Stage1("busy", reason="unsure")  # no draft under the live floor
+    assert not canary.judge(case, answers(family=ans("f_busy", 0.99)))
+    assert not canary.judge(case, {})
+    assert not canary.judge(case, None)
+
+
+def test_declining_cover_keeps_the_standard_floor_however_far_ahead_yes_is():
     from dom.active_context.plan import ReadPlan, plan_cover
 
     case = {"expect": {"declining": "yes"}}
-    for best, runner_up, accepted in ((0.75, 0.25, True), (0.74, 0.26, False)):
-        read = {"declining": ans("yes", 0.55, {"yes": best, "no": runner_up})}
+    for conf, accepted in ((0.8, True), (0.79, False)):
+        read = {"declining": ans("yes", conf, {"yes": 0.99, "no": 0.01})}
         plan = ReadPlan(seq=1, source_ids=[1], epoch=0)
         assert canary.judge(case, read) == accepted
         plan_cover(plan, read, covers_on=True, current_family="at_home")

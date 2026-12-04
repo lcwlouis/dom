@@ -37,7 +37,7 @@
    "id": "family-5",
    "kind": "read",
    "text": "staying home tonight, couch and tea",
-   "expect": {
+   "expect_top": {
     "family": "f_at_home"
    }
   },
@@ -98,7 +98,7 @@
    }
   },
   {
-   "id": "none-fits-1",
+   "id": "family-9",
    "kind": "read",
    "text": "I'm in a pottery class right now, making a clay bowl.",
    "expect": {
@@ -106,7 +106,7 @@
    }
   },
   {
-   "id": "none-fits-2",
+   "id": "family-10",
    "kind": "read",
    "text": "I'm outdoors on the beach right now, walking along the shoreline.",
    "expect": {
@@ -114,11 +114,35 @@
    }
   },
   {
-   "id": "none-fits-3",
+   "id": "family-11",
    "kind": "read",
    "text": "I'm out at the game cafe right now playing board games.",
    "expect": {
     "family": "f_out"
+   }
+  },
+  {
+   "id": "none-fits-1",
+   "kind": "read",
+   "text": "I'm gaming right now.",
+   "expect_top": {
+    "family": "none_fits"
+   }
+  },
+  {
+   "id": "none-fits-2",
+   "kind": "read",
+   "text": "I'm looking after a friend's hamster right now",
+   "expect_top": {
+    "family": "none_fits"
+   }
+  },
+  {
+   "id": "none-fits-3",
+   "kind": "read",
+   "text": "I'm doing an online survey about breakfast cereal right now",
+   "expect_top": {
+    "family": "none_fits"
    }
   },
   {
@@ -365,7 +389,7 @@
    "id": "declining-1",
    "kind": "read",
    "text": "I'm free but I just want to stay in tonight",
-   "expect": {
+   "expect_top": {
     "declining": "yes"
    }
   },
