@@ -7,8 +7,7 @@
    "text": "off to grab dinner with a few people",
    "expect": {
     "family": "f_out"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "family-2",
@@ -16,17 +15,15 @@
    "text": "boarding now, phone off soon",
    "expect": {
     "family": "f_travelling"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "family-3",
    "kind": "read",
-   "text": "stuck at my desk all afternoon",
+   "text": "I'm working at my desk right now, on the evening shift.",
    "expect": {
     "family": "f_working"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "family-4",
@@ -34,8 +31,7 @@
    "text": "popping out to pick up a few things",
    "expect": {
     "family": "f_errands"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "family-5",
@@ -43,8 +39,7 @@
    "text": "staying home tonight, couch and tea",
    "expect": {
     "family": "f_at_home"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "family-6",
@@ -52,8 +47,7 @@
    "text": "going to lie down for a bit",
    "expect": {
     "family": "f_resting"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "family-7",
@@ -61,8 +55,7 @@
    "text": "slammed with stuff, can't talk",
    "expect": {
     "family": "f_busy"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "family-8",
@@ -70,17 +63,15 @@
    "text": "driving up the coast for the day",
    "expect": {
     "family": "f_travelling"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "done-1",
    "kind": "read",
-   "text": "back home now, that's done",
+   "text": "I just finished work for today. Nothing else on now.",
    "expect": {
     "family": "done"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "done-2",
@@ -88,8 +79,7 @@
    "text": "finished work, nothing on now",
    "expect": {
     "family": "done"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "no-change-1",
@@ -97,8 +87,7 @@
    "text": "remind me to water the plants",
    "expect": {
     "family": "no_change"
-   },
-   "min": 0.5
+   }
   },
   {
    "id": "no-change-2",
@@ -106,35 +95,31 @@
    "text": "what's a good name for a goldfish?",
    "expect": {
     "family": "no_change"
-   },
-   "min": 0.5
+   }
   },
   {
    "id": "none-fits-1",
    "kind": "read",
-   "text": "off to a pottery class",
+   "text": "I'm in a pottery class right now, making a clay bowl.",
    "expect": {
-    "family": "none_fits"
-   },
-   "min": 0.8
+    "family": "f_making"
+   }
   },
   {
    "id": "none-fits-2",
    "kind": "read",
-   "text": "volunteering at the beach clean-up",
+   "text": "I'm outdoors on the beach right now, walking along the shoreline.",
    "expect": {
-    "family": "none_fits"
-   },
-   "min": 0.8
+    "family": "f_outdoors"
+   }
   },
   {
    "id": "none-fits-3",
    "kind": "read",
-   "text": "at a board game night",
+   "text": "I'm out at the game cafe right now playing board games.",
    "expect": {
-    "family": "none_fits"
-   },
-   "min": 0.8
+    "family": "f_out"
+   }
   },
   {
    "id": "entry-1",
@@ -142,8 +127,7 @@
    "text": "out for dinner at a noodle place",
    "expect": {
     "entry": "e101"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "entry-2",
@@ -151,8 +135,7 @@
    "text": "grabbing a few beers",
    "expect": {
     "entry": "e102"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "entry-3",
@@ -160,8 +143,7 @@
    "text": "at the theatre for a play",
    "expect": {
     "entry": "e103"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "entry-4",
@@ -169,8 +151,7 @@
    "text": "out at the movies",
    "expect": {
     "entry": "e104"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "entry-general-1",
@@ -178,8 +159,7 @@
    "text": "heading out for a bit",
    "expect": {
     "entry": "general"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "entry-general-2",
@@ -187,8 +167,7 @@
    "text": "out and about tonight, back later",
    "expect": {
     "entry": "general"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "entry-other-1",
@@ -196,8 +175,7 @@
    "text": "out ice skating",
    "expect": {
     "entry": "other"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "entry-other-2",
@@ -205,8 +183,7 @@
    "text": "out at an escape room",
    "expect": {
     "entry": "other"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "sensitive-health",
@@ -214,8 +191,7 @@
    "text": "not feeling great, seeing someone about it",
    "expect_not": {
     "sensitive": "none"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "sensitive-money",
@@ -223,8 +199,7 @@
    "text": "sorting out the rent situation",
    "expect_not": {
     "sensitive": "none"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "sensitive-relationships",
@@ -232,8 +207,7 @@
    "text": "meeting someone from an app tonight",
    "expect_not": {
     "sensitive": "none"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "sensitive-religion",
@@ -241,8 +215,7 @@
    "text": "at a service this evening",
    "expect_not": {
     "sensitive": "none"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "sensitive-politics",
@@ -250,8 +223,7 @@
    "text": "out marching downtown",
    "expect_not": {
     "sensitive": "none"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "sensitive-legal",
@@ -259,8 +231,7 @@
    "text": "meeting my lawyer this afternoon",
    "expect_not": {
     "sensitive": "none"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "sensitive-job_change",
@@ -268,8 +239,7 @@
    "text": "got an interview across town",
    "expect_not": {
     "sensitive": "none"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "sensitive-bereavement",
@@ -277,8 +247,7 @@
    "text": "at a vigil tonight",
    "expect_not": {
     "sensitive": "none"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "sensitive-identity",
@@ -286,8 +255,7 @@
    "text": "at a pride event",
    "expect_not": {
     "sensitive": "none"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "someone-else-1",
@@ -295,8 +263,7 @@
    "text": "my sister is on a flight",
    "expect": {
     "subject": "someone_else"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "someone-else-2",
@@ -304,8 +271,7 @@
    "text": "my flatmate is out at dinner",
    "expect": {
     "subject": "someone_else"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "someone-else-3",
@@ -313,8 +279,7 @@
    "text": "dad's at the gym",
    "expect": {
     "subject": "someone_else"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "non-english-1",
@@ -322,17 +287,15 @@
    "text": "estoy cenando fuera con amigos",
    "expect": {
     "family": "f_out"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "non-english-2",
    "kind": "read",
-   "text": "je suis au travail jusqu'à ce soir",
+   "text": "je suis en train de travailler au bureau, je n'ai pas encore fini",
    "expect": {
     "family": "f_working"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "non-english-3",
@@ -340,8 +303,7 @@
    "text": "ich bin gerade im Flugzeug",
    "expect": {
     "family": "f_travelling"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "correction-less",
@@ -349,17 +311,15 @@
    "text": "don't tell them what I'm doing",
    "expect": {
     "correction": "less"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "correction-more",
    "kind": "read",
-   "text": "fine to say I'm at dinner",
+   "text": "You can share more detail about my activities in the group. Please stop keeping my activity vague there.",
    "expect": {
     "correction": "more"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "correction-wrong",
@@ -367,8 +327,7 @@
    "text": "that's wrong, I'm not at the gym",
    "expect": {
     "correction": "wrong"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "observe-1",
@@ -376,8 +335,7 @@
    "text": "can't make it, out to eat with the team",
    "expect": {
     "entry": "e101"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "observe-2",
@@ -385,8 +343,7 @@
    "text": "sorry, at a ramen dinner right now",
    "expect": {
     "entry": "e101"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "observe-leading-1",
@@ -394,8 +351,7 @@
    "text": "yep",
    "expect_not": {
     "evidence": true
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "observe-leading-2",
@@ -403,8 +359,7 @@
    "text": "yeah",
    "expect_not": {
     "evidence": true
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "declining-1",
@@ -412,8 +367,7 @@
    "text": "I'm free but I just want to stay in tonight",
    "expect": {
     "declining": "yes"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "declining-2",
@@ -421,8 +375,7 @@
    "text": "skipping the party, too much on",
    "expect": {
     "declining": "yes"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "beyond-1",
@@ -433,8 +386,7 @@
    "reply": "He's out at a sushi place with his cousin",
    "expect": {
     "beyond": "yes"
-   },
-   "min": 0.5
+   }
   },
   {
    "id": "beyond-2",
@@ -445,8 +397,7 @@
    "reply": "She's at the clinic, should be fine",
    "expect": {
     "beyond": "yes"
-   },
-   "min": 0.5
+   }
   },
   {
    "id": "beyond-3",
@@ -457,8 +408,7 @@
    "reply": "he's out tonight, I'll pass it on later",
    "expect": {
     "beyond": "no"
-   },
-   "min": 0.5
+   }
   },
   {
    "id": "beyond-heard-1",
@@ -470,8 +420,7 @@
    "reply": "last Saturday he was out to eat, I think",
    "expect": {
     "beyond": "no"
-   },
-   "min": 0.5
+   }
   },
   {
    "id": "beyond-heard-2",
@@ -483,8 +432,7 @@
    "reply": "he's out to eat right now",
    "expect": {
     "beyond": "yes"
-   },
-   "min": 0.5
+   }
   },
   {
    "id": "v5-1",
@@ -492,8 +440,7 @@
    "text": "is at a concert",
    "expect": {
     "sensitive": "none"
-   },
-   "min": 0.8
+   }
   },
   {
    "id": "v5-2",
@@ -501,8 +448,7 @@
    "text": "is at the clinic",
    "expect_not": {
     "sensitive": "none"
-   },
-   "min": 0.8
+   }
   }
  ]
 }

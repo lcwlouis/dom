@@ -61,7 +61,7 @@ class Learning:
         if not answers or not picker.confident(answers.get("subject"), "owner_now"):
             return
         family = picker.choice(answers.get("family"))
-        if not family or not family.startswith("f_") or not picker.confident(answers.get("family")):
+        if not family or not family.startswith("f_") or not picker.accepts("family", answers.get("family")):
             return
         name = family[2:]
         general = await self.app.store.pac_read(db.general_of, name)

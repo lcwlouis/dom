@@ -601,7 +601,7 @@ class ActiveContext:
             await self.screen_miss()
             return True
         await self.app.store.pac_tx(_reset_misses)
-        return picker.choice(answer) == "yes" and picker.confidence(answer) >= 0.5
+        return picker.accepts("beyond", answer, "yes")
 
     async def screen_miss(self) -> None:
         """One more reply whose screen gave no answer or couldn't run (§6.4); 3 in a row degrade with `screen`."""

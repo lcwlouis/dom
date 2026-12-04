@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from dom.active_context import checks, picker, reading, render
+from dom.active_context import canary, checks, picker, reading, render
 from dom.active_context import words as W
 from dom.active_context.seeds import SEED_FAMILIES
 from dom.active_context.sensitive_words import SENSITIVE_KINDS, TIME_WORDS
@@ -64,9 +64,56 @@ def test_sensitive_lets_a_pick_through_only_as_a_confident_none():  # S1, T4
 
 
 def test_answers_are_used_by_their_own_confidence_never_summed_probabilities():
-    # The probabilities disagree with the confidence (real answer shapes): only the confidence counts.
+    # A single reported probability is insufficient to relax the floor.
     result = picker.stage1(answers(family=ans("f_out", 0.6, {"f_out": 0.95})))
     assert result.outcome == "busy" and result.reason == "unsure"
+
+
+@pytest.mark.parametrize(("picked", "runner_up"), [("f_out", "f_errands"), ("f_at_home", "f_resting")])
+def test_family_margin_is_shared_by_canary_and_live_picker(picked, runner_up):
+    read = answers(family=ans(picked, 0.55, {picked: 0.60, runner_up: 0.35, "no_change": 0.05}))
+    case = {"expect": {"family": picked}}
+    assert canary.judge(case, read)
+    assert picker.stage1(read) == picker.Stage1("stage2", family=picked[2:])
+    for key, value, alternative in (("subject", "owner_now", "none"), ("sensitive", "none", "health")):
+        guarded = {**read, key: ans(value, 0.79, {value: 0.95, alternative: 0.05})}
+        assert not canary.judge({"expect": {key: value}}, guarded)
+        assert picker.stage1(guarded).outcome != "stage2"
+
+
+@pytest.mark.parametrize(("confidence", "probabilities"), [
+    (0.54, {"f_out": 0.9, "f_errands": 0.1}),
+    (0.60, {"f_out": 0.60, "f_errands": 0.36}),
+    (0.60, {"f_out": 0.45, "f_errands": 0.55}),
+    (0.60, {"f_errands": 0.10, "f_busy": 0.15}),
+    (0.60, {"f_out": 0.65, "f_errands": float("nan")}),
+    (0.60, None),
+])
+def test_subthreshold_family_requires_a_valid_winning_margin(confidence, probabilities):
+    read = answers(family=ans("f_out", confidence, probabilities))
+    assert not canary.judge({"expect": {"family": "f_out"}}, read)
+    assert picker.stage1(read).outcome == "busy"
+
+
+@pytest.mark.parametrize(("question", "value"), [
+    ("family", "f_working"), ("family", "done"), ("family", "none_fits"),
+    ("correction", "more"), ("entry", "e101"), ("declining", "no"),
+])
+def test_other_answers_keep_standard_floor(question, value):
+    assert not picker.accepts(question, ans(value, 0.79, {value: 0.9, "alternative": 0.1}))
+    assert picker.accepts(question, ans(value, 0.8))
+
+
+def test_declining_cover_uses_the_same_margin_as_the_canary():
+    from dom.active_context.plan import ReadPlan, plan_cover
+
+    case = {"expect": {"declining": "yes"}}
+    for best, runner_up, accepted in ((0.75, 0.25, True), (0.74, 0.26, False)):
+        read = {"declining": ans("yes", 0.55, {"yes": best, "no": runner_up})}
+        plan = ReadPlan(seq=1, source_ids=[1], epoch=0)
+        assert canary.judge(case, read) == accepted
+        plan_cover(plan, read, covers_on=True, current_family="at_home")
+        assert plan.cover == ("tired" if accepted else None)
 
 
 def test_missing_confidence_counts_as_zero():

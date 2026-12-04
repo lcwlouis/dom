@@ -100,7 +100,7 @@ The invariants, for review to try to break:
   Only the owner changes opt-in, entries and levels. **No code path loosens anything without an owner action** (a tap, a dashboard edit, or a correction in words). Code may tighten on its own: fallbacks, expiry, degraded mode.
 - **I2. Owner-authored inputs.** Every input to the read call and the drafter is code-assembled from rows the owner typed or recorded in the owner DM (not forwarded, no inline bot), plus code labels and the list. Tool results, notes, media descriptions, other chats and Dom's replies are never inputs. Observation reads one authored owner message in a group, and can only propose a card.
 - **I3. No model-written status.** Every PAC line placed in a chat's context is either a typed template, or "The owner " + an active entry's approved predicate, with only code-filled typed slots (`{part}`, `{until}`). Dom then restates those lines in his own words in replies. That path is not code-rendered: it is screened by `beyond_view` and the leak guard (§6.3), and measured by the privacy gate (§14.3).
-- **I4. No fabrication.** An entry is a sentence the owner approved, and each pick answer must reach confidence ≥ 0.8 or fall back to a less specific line. A cover is used only with the switch on and when consistent with the source.
+- **I4. No fabrication.** An entry is a sentence the owner approved, and each pick must pass the acceptance rule in §3.2 or fall back to a less specific line. A cover is used only with the switch on and when consistent with the source.
 - **I5. Ordering.** Every mutation is one `BEGIN IMMEDIATE` transaction. A job from owner message *m* changes a slot or the pick only if nothing newer than *m* has. Undo and card taps are compare-and-swap on event ids.
 - **I6. Fail closed.** A missing input, answer or check means "say less": the general parent, "busy", typed lines only, or nothing.
 - **I7. No extra copies.** PAC tables and events hold entry ids, approved predicates, codes, dates and message ids, never the owner's text. A pending draft holds only its predicate, which passed the code checks (§3.3), and the ids of its source messages. The Carried history (§6.7) holds the same kinds of values: approved predicate snapshots, codes, times and ids.
@@ -168,7 +168,7 @@ No seed entry names a companion, a place or a reason. An owner-approved draft ma
 - `done`: what the owner was doing is over, and nothing new has started;
 - `none_fits`: the owner says what they're doing, and none of the families describes it.
 
-**Then, only when the family answer is a family other than `busy` at ≥ 0.8 and the steps below reach stage 2,** a second pinned-Jev call asks one question, `entry`, with the same `pac_input` state. Its options are:
+**Then, only when the steps below accept a family other than `busy`,** a second pinned-Jev call asks one question, `entry`, with the same `pac_input` state. Its options are:
 - that family's active specific entries, keyed `e<id>`;
 - `general`: the owner gives no more detail than the family's general sentence;
 - `other`: the owner names a specific activity in this family that none of the entries describes.
@@ -178,12 +178,12 @@ No seed entry names a companion, a place or a reason. An owner-approved draft ma
 1. **Subject.** Unless `subject = owner_now` at ≥ 0.8, the pick doesn't change.
 2. **No change, or done.** If `family` is `no_change` at ≥ 0.5, the pick doesn't change; below 0.5, the pick is cleared, to say less (N-5). If it is `done` at ≥ 0.8, the pick is cleared. If it is `done` below 0.8, the pick doesn't change. None of these consult `sensitive`, so "back from the dentist" clears the line and "remind me to pay rent" changes nothing (SF-1).
 3. **Sensitive.** From here on, the answer would set a pick. Unless `sensitive` is `none` at ≥ 0.8, the pick is `busy`, and there is no stage 2 and no draft. So any other answer, at any confidence, gives `busy`: `health` at 0.45 with `none` at 0.35 is `busy` (S1).
-4. **A family.** If `family` is `f_busy` at ≥ 0.8, the pick is `busy`, with no stage 2 and no draft (N-6). If it is any other `f_<F>` at ≥ 0.8, stage 2 runs:
+4. **A family.** If `family` is `f_busy` at ≥ 0.8, the pick is `busy`, with no stage 2 and no draft (N-6). For another `f_<F>`, stage 2 runs at confidence ≥ 0.8. For `f_out` and `f_at_home`, it can also run at confidence ≥ 0.55 if Jev's reported probability for the chosen answer leads the runner-up by at least 0.25:
    - `e<id>` at ≥ 0.8: that entry is the pick;
    - `other` at ≥ 0.8: the pick is F's general entry, and a draft under F is queued (§3.3);
    - anything else, or a stage-2 failure: the pick is F's general entry.
 5. **None fits.** If `family` is `none_fits` at ≥ 0.8, the pick is `busy`, and a draft is queued with no family.
-6. **Unsure.** If the top `family` answer is a family or `none_fits` below 0.8, the pick is `busy`.
+6. **Unsure.** If the top `family` answer is a family or `none_fits` and misses its acceptance rule, the pick is `busy`.
 
 **The drafter never moves the pick (S2).** Until the owner approves the draft, the pick stays where this mapping put it: the stage-1 family's general entry under `other`, or `busy` under `none_fits`, whatever family the drafter proposes. The only exceptions are a confirmed duplicate (§3.3) and a V5 refusal, which can only say less (`busy`).
 
@@ -273,7 +273,7 @@ For a new family, the second line says who would hear its general sentence once 
 
 - A cover is used only when all of these hold:
   - `[active_context].covers = true` (System → Settings; off by default);
-  - the read says `declining = yes` at ≥ 0.8;
+  - the read says `declining = yes` at confidence ≥ 0.8, or at confidence ≥ 0.50 with a probability lead of at least 0.50 over the runner-up;
   - after the mapping, the pick is in family `at_home` or `resting`, or there is no pick. A cover never replaces an `out`, `working`, `travelling`, `errands` or `busy` pick, so "skipping the gym, dinner with Mei" can't become "too tired";
   - no typed availability line says `away`.
 - **Choosing which cover.** "Has a lot on" when the read's `declining_reason` answer is `obligations`. Otherwise "too tired to hang out".
@@ -422,7 +422,7 @@ You told them yourself on 2 days. Now they hear "out".
 | `declining_reason` | choice: `rest`, `obligations`, `other` | Which cover |
 | `correction`, `correction_scope`, `correction_family` | choice | §4.2 |
 
-Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Every answer is used only at confidence ≥ 0.8. `sensitive` lets a pick through only as `none` at ≥ 0.8; any other answer, at any confidence, gives `busy` (S1). `no_change` has its own floor of 0.5, below which the pick is cleared (§3.2, step 2).
+Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Its acceptance floor is 0.8. The canary shares the live acceptance rules in §3.2 and §3.5. `sensitive` lets a pick through only as `none` at ≥ 0.8. Any other answer, at any confidence, gives `busy` (S1). `no_change` has its own floor of 0.5, below which the pick is cleared (§3.2, step 2).
 
 ### 5.3 Steps
 

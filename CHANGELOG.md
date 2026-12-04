@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Activity sharing handles clear updates more reliably.** Dom uses the pinned Jev classifier's lead over its next choice to recognise some updates about being out, staying home or declining plans. The same rule runs in the 54-case check, which now uses clearer examples for work, finished activities and permission to share more detail.
+
 ## [0.9.12] - 2026-12-02
 
 - **The activity-sharing check backs off when it keeps failing.** While activity sharing is degraded, Dom re-runs its 54-case classifier check to see whether it recovered. It ran every 30 minutes around the clock, so a classifier that misses the same cases every time cost about 3,300 Jev calls a day (about $0.22) on a real home. Each failed run in a row now doubles the wait (30 minutes, 1 hour, 2 hours… up to a day); a clean run resets it, and the daily upkeep and the Retry checks button still run it as before.

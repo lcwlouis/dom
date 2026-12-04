@@ -51,19 +51,17 @@ def load_cases() -> list[dict]:
 
 
 def judge(case: dict, answers: dict | None) -> bool:
-    """A case passes when its expected answers come back at their minimum confidence (or, for `expect_not`, when
-    that answer does not)."""
+    """A case passes when the live decision rule accepts its expected choices and refuses its forbidden ones."""
     if answers is None:
         return False
-    floor = case.get("min", 0.8)
     for key, value in (case.get("expect") or {}).items():
-        if not picker.confident(answers.get(key), value, floor):
+        if not picker.accepts(key, answers.get(key), value):
             return False
     for key, value in (case.get("expect_not") or {}).items():
         if key == "evidence":
             if answers.get("evidence"):
                 return False
-        elif picker.confident(answers.get(key), value, floor):
+        elif picker.accepts(key, answers.get(key), value):
             return False
     return True
 

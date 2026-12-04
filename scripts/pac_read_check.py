@@ -21,8 +21,7 @@ from time import monotonic
 
 import httpx
 
-from dom.active_context import canary, reading
-from dom.active_context.picker import confident
+from dom.active_context import canary, picker, reading
 from dom.config import load_config
 from dom.jev import JevClient
 
@@ -34,8 +33,9 @@ def _score(case: dict, answers: dict | None, key: str) -> bool | None:
         return None
     if answers is None:
         return False
-    floor = case.get("min", 0.8)
-    return confident(answers.get(key), expect, floor) if expect is not None else not confident(answers.get(key), avoid, floor)
+    if expect is not None:
+        return picker.accepts(key, answers.get(key), expect)
+    return not picker.accepts(key, answers.get(key), avoid)
 
 
 async def main(home: Path, runs: int) -> int:
