@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from dom.web.api import GUARDED_GETS as HOME_GETS, router as api_router
 from dom.web.api_access import JSON_POSTS as ACCESS_POSTS, router as access_router
-from dom.web.api_chats import JSON_POSTS as CHAT_POSTS, STICKER_PREVIEWS, router as chats_router
+from dom.web.api_chats import JSON_POSTS as CHAT_POSTS, STICKER_PREVIEWS, STICKER_SETS, router as chats_router
 from dom.web.assistant_settings import JSON_POSTS as ASSISTANT_POSTS, router as assistant_router
 from dom.google import CALLBACK_PATH, PICKER_PATH
 from dom.web.api_files import GUARDED_PREFIX as FILES_GET_PREFIX, JSON_POSTS as FILES_POSTS, router as files_router
@@ -90,7 +90,7 @@ def create_app(dom: App, auth: Auth) -> FastAPI:
             request.url.path in HOME_GETS | MEMORY_GETS | SEARCH_GETS | TALK_GETS
             or request.url.path == STICKER_PREVIEWS
             or request.url.path.startswith((MEDIA_GET_PREFIX, TRACE_GET_PREFIX, WORLD_GET_PREFIX, FILES_GET_PREFIX,
-                                           GUEST_FILES_GET_PREFIX, f"{STICKER_PREVIEWS}/"))
+                                           GUEST_FILES_GET_PREFIX, f"{STICKER_PREVIEWS}/", f"{STICKER_SETS}/"))
         ) and not fetch_site_ok(request, identity):
             response = PlainTextResponse("Forbidden", status_code=403)
         elif request.method not in ("GET", "HEAD") and not (

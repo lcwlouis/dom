@@ -24,7 +24,7 @@ from dom.active_context.service import ActiveContext
 from dom.claim import try_claim
 from dom.config import MODEL_ROLES, Config, load_config
 from dom.deletion import STALE_MESSAGE, hash_matches, stamp_matches, stamp_token
-from dom.public_id import GONE, OUT_OF_DATE
+from dom.public_id import OUT_OF_DATE
 from dom.dispatch import Dispatcher
 from dom.tracer import TraceWriter
 from dom import workspace
@@ -51,6 +51,7 @@ from dom.media_files import MediaFiles
 from dom.memory_doctor import CALLBACK as DOCTOR_CALLBACK, MemoryDoctor
 from dom.memory_import import MemoryImport
 from dom.models import IncomingMessage, StoredMessage
+from dom.notice import shorten
 from dom.presence import Presence
 from dom.proposals import Proposals
 from dom.plugins.registry import PluginRegistry
@@ -677,13 +678,22 @@ async def _execute_core_owner_command(
             await _send(app, msg.chat_id, f"Use {command} or {command} <chat_id>.")
             return
         if len(parts) <= 2:
-            result = await owner.override_chat(app, target, command, who)
+            async def acknowledge_wake() -> None:
+                try:
+                    await _send(app, msg.chat_id, "Dom is up.")
+                except Exception as error:
+                    log.warning("could not acknowledge /wake (%s)", type(error).__name__)
+
+            local_wake = len(parts) == 1 and command == "/wake"
+            result = await owner.override_chat(
+                app, target, command, who, before_catch_up=acknowledge_wake if local_wake else None,
+            )
             if result is None:
                 await _send(app, msg.chat_id, "unknown chat")
             elif result.spend_paused:
                 await _send(app, msg.chat_id, result.message)
-            elif len(parts) == 1:
-                await _send(app, msg.chat_id, "Dom is up." if command == "/wake" else "Dom is asleep.")
+            elif len(parts) == 1 and command == "/sleep":
+                await _send(app, msg.chat_id, "Dom is asleep.")
         else:
             await _send(app, msg.chat_id, f"Use {command} or {command} <chat_id>.")
         return
@@ -709,8 +719,10 @@ async def handle_command(
     if owner_dm and command in _OWNER_ONLY_COMMANDS:
         if not from_talk:
             await record_command_message(app, msg, msg_id=msg.msg_id)
+        # Persist the wake acknowledgement before the catch-up turn can write its own replies.
         async with command_reply_recording(
-            app, msg.chat_id, reply_to_msg_id=command_msg_id if from_talk else msg.msg_id, defer=not from_talk,
+            app, msg.chat_id, reply_to_msg_id=command_msg_id if from_talk else msg.msg_id,
+            defer=not from_talk and command != "/wake",
         ) as scope:
             await _execute_core_owner_command(
                 app, msg, command, message=message, document=document, has_attachment=has_attachment,
@@ -858,7 +870,13 @@ async def _row_ids(app: App, kind: str, rows: list[list[InlineKeyboardButton]], 
     return found
 
 
-async def _settle_button(app: App, query: CallbackQuery, outcome: str, suffix: str = "") -> None:
+def _numbered_outcome(row: list[InlineKeyboardButton], pattern: re.Pattern, outcome: str) -> str:
+    button = next(button for button in row if pattern.match(button.callback_data or ""))
+    number = button.text.rsplit(" ", 1)[-1]
+    return f"{outcome} {number}" if number.isdecimal() else outcome
+
+
+async def _settle_button(app: App, query: CallbackQuery, outcome: str) -> None:
     """Show on the card what has been settled, on buttons that do nothing, so a stale Approve or Cancel cannot be
     tapped again. Every proposal and reminder row is rebuilt from the database, not from the tapped message alone:
     on a /proposals list two quick taps each carry the keyboard as it was before the other's edit."""
@@ -872,25 +890,21 @@ async def _settle_button(app: App, query: CallbackQuery, outcome: str, suffix: s
     statuses = await app.store.proposal_statuses(list(proposals.values()))
     reminders = await _row_ids(app, "r", rows, _REMINDER_BUTTON)
     active = {row["id"] for row in await app.dispatch.reminders.active()} if reminders else set()
-    numbered = len(proposals) > 1
-    # An old keyboard's buttons carry the row's integer; the label names the row by its public id, as new ones do.
-    proposal_ids = await app.store.public_ids("p", proposals.values())
-    reminder_ids = await app.store.public_ids("r", reminders.values())
     keyboard = []
     for row in rows:
         data = [button.callback_data or "" for button in row]
         if (raw := _row_id(row, _PROPOSAL_BUTTON)) is not None and statuses.get(proposals.get(raw), "pending") != "pending":
-            text = _PROPOSAL_LABELS.get(statuses[proposals[raw]], "Handled") + (f" #{proposal_ids.get(proposals[raw], GONE)}" if numbered else "")
-            keyboard.append([InlineKeyboardButton(text=text, callback_data="noop")])
+            text = _PROPOSAL_LABELS.get(statuses[proposals[raw]], "Handled")
+            keyboard.append([InlineKeyboardButton(text=_numbered_outcome(row, _PROPOSAL_BUTTON, text), callback_data="noop")])
         elif (raw := _row_id(row, _REMINDER_BUTTON)) is not None and reminders.get(raw) not in active:
             ended = "Cancelled" if query.data == f"rem:cancel:{raw}" else "Ended"  # another may have fired since
-            keyboard.append([InlineKeyboardButton(text=f"{ended} #{reminder_ids.get(reminders.get(raw), GONE)}", callback_data="noop")])
+            keyboard.append([InlineKeyboardButton(text=_numbered_outcome(row, _REMINDER_BUTTON, ended), callback_data="noop")])
         elif any(item.startswith("prop:all:") for item in data) and all(statuses.get(p) != "pending" for p in proposals.values()):
             continue  # nothing left on the page to approve
         else:
             keyboard.append(row)
     if not rows:  # the tapped message's keyboard is unknown: show the outcome alone
-        keyboard = [[InlineKeyboardButton(text=f"{label}{suffix}", callback_data="noop")]]
+        keyboard = [[InlineKeyboardButton(text=label, callback_data="noop")]]
     try:
         await retry_telegram(
             lambda: app.bot.edit_message_reply_markup(
@@ -1122,8 +1136,11 @@ async def _confirm_delete_reminder(app: App, reminder_id: int, expected_stamp: s
     if expected_stamp is not None and not stamp_matches(row["created_at"], expected_stamp):
         return STALE_MESSAGE
     token, ref = stamp_token(row["created_at"]), row["public_id"]
+    tz = ZoneInfo(app.config.timezone)
+    due = owner.reminder_time(datetime.fromisoformat(row["due_at"]).astimezone(tz), app.dispatch.now().astimezone(tz))
+    preview = shorten(" ".join(row["text"].split()), 130)
     await owner.send_delete_confirm(
-        app, f"Delete reminder #{ref}? A copy is saved to the deletion archive.",
+        app, f"Delete reminder ‘{preview}’ ({due})? A copy is saved to the deletion archive.",
         f"rem:delyes:{ref}:{token}", f"rem:delno:{ref}",
     )
     return None
@@ -1138,8 +1155,9 @@ async def _confirm_delete_desktop_task(app: App, task_id: int, expected_stamp: s
     if expected_stamp is not None and not stamp_matches(row["created_at"], expected_stamp):
         return STALE_MESSAGE
     token, ref = stamp_token(row["created_at"]), row["public_id"]
+    brief = shorten(" ".join(row["brief"].split()), 120)
     await owner.send_delete_confirm(
-        app, f"Delete desktop task #{ref}? Its record and attachments are moved to the deletion archive.",
+        app, f"Delete desktop task ‘{brief}’? Its record and attachments are moved to the deletion archive.",
         f"desktop:delyes:{ref}:{token}", f"desktop:delno:{ref}",
     )
     return None
@@ -1154,8 +1172,9 @@ async def _confirm_delete_own_task(app: App, task_id: int, expected_stamp: str |
     if expected_stamp is not None and not stamp_matches(row["announced_at"], expected_stamp):
         return STALE_MESSAGE
     token, ref = stamp_token(row["announced_at"]), row["public_id"]
+    goal = shorten(" ".join(row["goal"].split()), 120)
     await owner.send_delete_confirm(
-        app, f"Delete self-directed task #{ref} and its screenshots? They are moved to the deletion archive.",
+        app, f"Delete self-directed task ‘{goal}’ and its screenshots? They are moved to the deletion archive.",
         f"own:delyes:{ref}:{token}", f"own:delno:{ref}",
     )
     return None
@@ -1170,8 +1189,9 @@ async def _confirm_delete_proposal(app: App, proposal_id: int, expected_stamp: s
     if expected_stamp is not None and not stamp_matches(row["created_at"], expected_stamp):
         return STALE_MESSAGE
     token, ref = stamp_token(row["created_at"]), row["public_id"]
+    title = shorten(row["title"], 120)
     await owner.send_delete_confirm(
-        app, f"Delete settled proposal #{ref}? A copy is saved to the deletion archive.",
+        app, f"Delete settled proposal ‘{title}’? A copy is saved to the deletion archive.",
         f"prop:delyes:{ref}:{token}", f"prop:delno:{ref}",
     )
     return None
@@ -1216,9 +1236,9 @@ async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
         await _toast(app, query, error)
     elif action == "delyes":
         ok, message = await app.proposals.delete(proposal_id, token)
-        await _toast(app, query, message)
+        await _toast(app, query, "Deleted proposal." if ok else message)
         if ok:
-            await _settle_confirm(app, query, f"Deleted #{raw_id}")
+            await _settle_confirm(app, query, "Deleted")
     elif action == "delno":
         await _toast(app, query, "Cancelled")
         await _settle_confirm(app, query, "Cancelled")
@@ -1360,9 +1380,9 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
                 await _toast(app, query, error)
             elif decision == "delyes":
                 ok, message = await owner.delete_desktop_task(app, task_id, rest)
-                await _toast(app, query, message)
+                await _toast(app, query, "Deleted desktop task." if ok else message)
                 if ok:
-                    await _settle_confirm(app, query, f"Deleted #{raw_id}")
+                    await _settle_confirm(app, query, "Deleted")
             elif decision == "delno":
                 await _toast(app, query, "Cancelled")
                 await _settle_confirm(app, query, "Cancelled")
@@ -1407,9 +1427,9 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
                 await _toast(app, query, error)
             elif decision == "delyes":
                 ok, message = await app.self_work.delete(item_id, token)
-                await _toast(app, query, message)
+                await _toast(app, query, "Deleted self-directed task." if ok else message)
                 if ok:
-                    await _settle_confirm(app, query, f"Deleted #{raw_id}")
+                    await _settle_confirm(app, query, "Deleted")
             elif decision == "delno":
                 await _toast(app, query, "Cancelled")
                 await _settle_confirm(app, query, "Cancelled")
@@ -1492,15 +1512,15 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             changed = await app.dispatch.reminders.cancel(item_id)
             outcome = "Cancelled" if changed else "already handled"
             await _toast(app, query, outcome)
-            await _settle_button(app, query, outcome, f" #{await app.store.public_id('r', item_id)}")
+            await _settle_button(app, query, outcome)
         elif decision == "del":
             error = await _confirm_delete_reminder(app, item_id, token or None)
             await _toast(app, query, error)
         elif decision == "delyes":
             ok, message = await app.dispatch.reminders.delete(item_id, token)
-            await _toast(app, query, message)
+            await _toast(app, query, "Deleted reminder." if ok else message)
             if ok:
-                await _settle_confirm(app, query, f"Deleted #{raw_id}")
+                await _settle_confirm(app, query, "Deleted")
         elif decision == "delno":
             await _toast(app, query, "Cancelled")
             await _settle_confirm(app, query, "Cancelled")

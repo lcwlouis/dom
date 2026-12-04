@@ -73,10 +73,12 @@ async def test_an_unkept_reminder_gets_one_repair_and_reports_the_result(make_ap
 
     _, repair, result = turn_requests(app)
     assert "call remind" in repair["messages"][-1]["content"]
+    assert "only for a reminder that still needs an answer" in result["messages"][-1]["content"]
     output = result["messages"][-2]["content"]
     rows = await app.dispatch.reminders.active()
     if past:
-        assert output == "error: when must be in the future"
+        assert output.startswith("error: when must be in the future. This reminder was not saved.")
+        assert "retry with its next occurrence" in output and "If they meant the date that passed" in output
         assert rows == []
     else:
         row, = rows
@@ -343,8 +345,9 @@ async def test_reminders_command_has_owner_only_cancel_buttons(make_app):
     await handlers.handle_message(app, tg(OWNER, OWNER, "/reminders"))
     (sent,) = app.bot.of("send", OWNER)
     button, delete_button = sent[3]["reply_markup"].inline_keyboard[0]
-    assert button.text == f"Cancel #{row['public_id']}" and button.callback_data == f"rem:cancel:{row['public_id']}"
-    assert delete_button.text == f"Delete #{row['public_id']}" and delete_button.callback_data == f"rem:del:{row['public_id']}:{stamp_token(row['created_at'])}"
+    assert sent[2] == "1. Check the kettle\n    Today 12:01pm"
+    assert button.text == "Cancel 1" and button.callback_data == f"rem:cancel:{row['public_id']}"
+    assert delete_button.text == "Delete 1" and delete_button.callback_data == f"rem:del:{row['public_id']}:{stamp_token(row['created_at'])}"
     await press(app, button.callback_data, FRIEND)
     assert len(await app.dispatch.reminders.active()) == 1
     await press(app, button.callback_data)
@@ -365,12 +368,32 @@ async def test_a_cancelled_reminder_shows_it_on_its_own_button_only(make_app):
     _, chat_id, message_id, edited = app.bot.of("markup")[-1]
     assert (chat_id, message_id) == (OWNER, 77)
     assert [[(b.text, b.callback_data) for b in row] for row in edited.inline_keyboard] == [
-        [(f"Cancelled #{first_row['public_id']}", "noop")],
-        [(f"Cancel #{second_row['public_id']}", f"rem:cancel:{second_row['public_id']}"), (f"Delete #{second_row['public_id']}", f"rem:del:{second_row['public_id']}:{stamp_token(second_row['created_at'])}")],
+        [("Cancelled 1", "noop")],
+        [("Cancel 2", f"rem:cancel:{second_row['public_id']}"), ("Delete 2", f"rem:del:{second_row['public_id']}:{stamp_token(second_row['created_at'])}")],
         [("✕ Close", "card:close")],
     ]
     await press(app, "noop")  # the settled button does nothing
     assert [r["id"] for r in await app.dispatch.reminders.active()] == [second]
+
+
+async def test_reminders_list_uses_local_days_and_preserves_literal_text(make_app):
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.at = datetime(2026, 12, 1, 18, tzinfo=timezone.utc)  # Dec 2 locally
+    await add(app, when="2026-12-03T01:45+00:00", repeat="weekdays", text="Walk <the> *dog*")
+    settled = await add(app, "critical", when="2026-12-04T02:00+00:00", repeat="daily", text="Take medicine")
+    await app.dispatch.reminders.cancel(settled)
+
+    await handlers.handle_message(app, tg(OWNER, OWNER, "/reminders all"))
+    _, _, text, options = app.bot.of("send", OWNER)[-1]
+    assert "Walk <the> *dog*\n    Tomorrow 9:45am · weekdays" in text
+    assert "Take medicine\n    Fri 4 Dec, 10am · daily · critical · cancelled" in text
+    assert "normal" not in text and options.get("entities") is None
+    rows = options["reply_markup"].inline_keyboard
+    delete = next(button for row in rows for button in row if button.callback_data.startswith("rem:del:"))
+    await press(app, delete.callback_data)
+    assert app.bot.of("send", OWNER)[-1][2].startswith("Delete reminder ‘")
+    assert "#" not in app.bot.of("send", OWNER)[-1][2]
 
 
 def _styled(app, *bubbles):

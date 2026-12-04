@@ -50,7 +50,10 @@ Checked on 2026-11-20 against the providers' own documentation.
 
 ## Sticker sets
 
-The dashboard's **Chats → Sticker sets** card accepts the same short names and share links as `/stickers`. Each tile
-opens its set in Telegram and has a remove button that asks you to confirm the set by name. Opening Chats fetches missing
-previews from Telegram in the background. The owner dashboard keeps a set thumbnail or up to three sticker images as a
-small WebP under `DOM_HOME/sticker_previews/`. Animated and video stickers use Telegram's still thumbnails when available.
+The dashboard's **Chats → Sticker sets** card accepts the same short names and share links as `/stickers`. Select a tile
+to browse up to 120 stickers, with their emoji and Dom's descriptions. Descriptions appear as Dom writes them in the
+background under the configured spend cap. The detail view links to Telegram and lets you remove the set after confirming
+its name. Opening Chats fetches missing preview strips from Telegram in the background. Opening a set also fetches its
+missing still thumbnails. The dashboard caches strips and thumbnails as small WebP images in
+`DOM_HOME/sticker_previews/` and `DOM_HOME/sticker_thumbnails/`. Animated and video stickers without a still thumbnail
+show a placeholder.

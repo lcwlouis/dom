@@ -120,9 +120,9 @@ async def test_one_task_and_cancel_from_owner_dm(make_app):
     await entered.wait()
     await handle_message(app, tg(OWNER, OWNER, "/tasks"))
     task_message = app.bot.of("send", OWNER)[-1]
-    assert f"#{ref(app, 'd', task_id)}" in task_message[2]
+    assert task_message[2] == "1. Example\n    Running"
     button = task_message[3]["reply_markup"].inline_keyboard[0][0]
-    assert button.text == f"Cancel #{ref(app, 'd', task_id)}"
+    assert button.text == "Cancel 1" and button.callback_data == f"desktop:cancel:{ref(app, 'd', task_id)}"
 
     def query(chat_id, user_id):
         return CallbackQuery(id="callback", chat_instance="instance", data=button.callback_data,

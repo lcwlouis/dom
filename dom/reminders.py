@@ -158,6 +158,10 @@ class _Delivery:
 _SAVED_ENTITIES = TypeAdapter(list[list[MessageEntity]])
 
 
+class PastReminderTime(ValueError):
+    pass
+
+
 class Reminders:
     def __init__(self, app: App):
         self.app = app
@@ -278,7 +282,7 @@ class Reminders:
         due = _parse_when(when, tz)
         now = self._now()
         if due <= now:
-            raise ValueError("when must be in the future")
+            raise PastReminderTime("when must be in the future")
         reminder_id, created = await app.store.create_reminder(
             app.owner_id, text.strip(), due.isoformat(), importance, repeat, now.isoformat(), MAX_ACTIVE, source,
         )
@@ -379,7 +383,7 @@ class Reminders:
             return False, STALE_MESSAGE
         ref = row["public_id"]
         if self.is_delivering(reminder_id):
-            return False, f"Cannot delete reminder #{ref} while it is being delivered."
+            return False, "Cannot delete this reminder while it is being delivered."
         event_at = datetime.now(timezone.utc).isoformat()
         event_text = f"Deleted reminder #{ref}"
         retry_key = self._retry_key(reminder_id)
@@ -403,11 +407,11 @@ class Reminders:
         async with self._delivery_lock:
             if self.is_delivering(reminder_id):
                 await asyncio.to_thread(archive.rollback)
-                return False, f"Cannot delete reminder #{ref} while it is being delivered."
+                return False, "Cannot delete this reminder while it is being delivered."
             latest_row = await app.store.get_reminder(owner, reminder_id)
             if latest_row is None:
                 await asyncio.to_thread(archive.rollback)
-                return False, f"Reminder #{ref} not found."
+                return False, "Reminder not found."
             if not stamp_matches(latest_row["created_at"], expected_created_at):
                 await asyncio.to_thread(archive.rollback)
                 return False, STALE_MESSAGE
@@ -432,7 +436,7 @@ class Reminders:
                 return False, "Could not delete reminder."
             if result != "deleted":
                 await asyncio.to_thread(archive.rollback)
-                return False, STALE_MESSAGE if result == "stale" else f"Reminder #{ref} not found."
+                return False, STALE_MESSAGE if result == "stale" else "Reminder not found."
             self._deliveries.pop(reminder_id, None)
             await asyncio.to_thread(archive.commit)
         await asyncio.to_thread(prune_deletions, app.home.root)

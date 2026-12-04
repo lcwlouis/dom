@@ -884,8 +884,10 @@ async def test_undeliverable_critical_reminder_shown_in_dm_dashboard_and_exclude
     # Restore send so /reminders can render the undeliverable reminder.
     app.bot.send_message = orig_send
     await owner.show_reminders(app)
-    dm_text = app.bot.of("send", OWNER)[-1][2]
-    assert f"#{ref(app, 'r', rem_id)}" in dm_text and "undeliverable" in dm_text
+    _, _, dm_text, options = app.bot.of("send", OWNER)[-1]
+    assert dm_text == "1. Take meds\n    Today 12:01pm · critical · undeliverable"
+    cancel = options["reply_markup"].inline_keyboard[0][0]
+    assert cancel.text == "Cancel 1" and cancel.callback_data == f"rem:cancel:{ref(app, 'r', rem_id)}"
 
     async with browser(app) as client:
         # The reminders API lists it as undeliverable.
