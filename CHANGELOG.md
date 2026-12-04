@@ -16,6 +16,7 @@ named `vX.Y.Z`.
 
 ## [0.9.13] - 2026-12-04
 
+- **`/sleep` and `/wake` take effect at once.** `/sleep` is acknowledged straight away and Dom drops any reply he hadn't sent yet; `/wake` says "Dom is up." before catching up, and a `/sleep` right after cancels the catch-up. Telegram and Talk behave the same.
 - **Browse every sticker in a set.** Open a set in Chats to see the stickers, their emoji and Dom’s descriptions as they become available. The detail view also lets you open the set in Telegram or remove it.
 - **Readable owner lists in Telegram.** Reminder cards show local dates and times, repeat schedules, and numbered Cancel and Delete buttons. Proposal, desktop task and self-directed task cards use numbered buttons too. Dom acknowledges a DM wake before catching up and gets clearer guidance for confirming reminders.
 

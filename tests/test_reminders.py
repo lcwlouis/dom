@@ -527,3 +527,18 @@ async def test_repeat_into_a_spring_forward_gap_fires_at_the_first_valid_time_th
     await app.dispatch.tick()
     (row,) = await app.dispatch.reminders.active()
     assert row["due_at"] == next_due
+
+
+async def test_recent_casual_restart_backlog_survives_until_awake(make_app):
+    app = make_app(contents=('{"no_response":true}',))
+    clock = app.dispatch.now
+    clock.at = clock.at.replace(hour=1, minute=58)
+    key = await add(app, "casual", when="2026-01-01T01:59")
+    clock.advance(minutes=2)
+    await app.dispatch.reminders.tick(startup=True)
+    assert not app.bot.of("send", OWNER)
+    clock.advance(hours=8)
+    await app.dispatch.reminders.tick()
+    assert [call[2] for call in app.bot.of("send", OWNER)] == ["⏰ Check the kettle (late)"]
+    row = await app.store.get_reminder(OWNER, key)
+    assert row["status"] == "done" and row["delivery_confirmed"]

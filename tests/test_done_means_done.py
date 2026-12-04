@@ -340,3 +340,101 @@ async def test_pending_chat_message_reports_owner_approval(make_app):
     answer = await verify(Actions(bubbles=[Bubble(text="sent the message.")]), ledger,
                           requested_actions("send the message"), ctx, True)
     assert answer.bubbles[0].text == "that message is waiting on your ok before it goes out."
+
+
+@pytest.mark.parametrize(("draft", "expected", "judged"), [
+    ("done, set for 6pm.", "set water the plants for 1 Jan, 17:00.", False),
+    ("all set for 6pm.", "set water the plants for 1 Jan, 17:00.", False),
+    ("cancelled the plant one too.", "set water the plants for 1 Jan, 17:00.", False),
+    ("cancelled it, no more messages about it.", "set water the plants for 1 Jan, 17:00.", False),
+    ("set the dentist one for 5pm.", "set water the plants for 1 Jan, 17:00.", True),
+    ("i sent you the link.", "i sent you the link.", False),
+])
+async def test_followup_reminder_claims_use_receipt(make_app, draft, expected, judged):
+    from unittest.mock import AsyncMock
+
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    app = make_app()
+    judge = AsyncMock()
+    judge.decide.return_value = {"claim_0": {"choice": "unsupported", "confidence": 0.95}}
+    app.dispatch.jev = judge
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app, owner_texts=("yes",))
+    ledger = TurnLedger()
+    ledger.record({"name": "remind"}, json.dumps({
+        "text": "water the plants", "when": "2026-01-01T17:00:00+00:00",
+    }), ("remind", "create", 0))
+    answer = await verify(Actions(bubbles=[Bubble(text=draft)]), ledger, (), ctx, False)
+    assert answer.bubbles[0].text == expected
+    assert judge.decide.await_count == int(judged)
+
+
+async def test_fallback_for_text_only_reminder_update(make_app):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    app = make_app()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app)
+    ledger = TurnLedger()
+    ledger.record({"name": "remind", "arguments": '{"action":"update"}'},
+                  '{"text":"water the plants"}', ("remind", "update", 0))
+    answer = await verify(Actions(bubbles=[Bubble(text="moved the reminder to 6pm.")]), ledger, (), ctx, False)
+    assert answer.bubbles[0].text == "updated water the plants."
+
+
+@pytest.mark.parametrize(("message", "allowed"), [
+    ("remind me to move the laundry when it's done", True),
+    ("remind me to change the filter once it arrives", True),
+    ("remind me to move it to the garage at 5", True),
+    ("can you push it back an hour", False),
+])
+async def test_create_with_active_reminder_distinguishes_move_requests(make_app, message, allowed):
+    app = make_app()
+    reminders = app.dispatch.reminders
+    await reminders.create("2026-01-01T14:00", "existing reminder")
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app,
+                  reminders=reminders, owner_texts=(message,))
+    result = await REMIND_TOOL.handler({"text": "new reminder", "when": "2026-01-01T17:00"}, ctx)
+    assert result.startswith("error: changing the time") == (not allowed)
+    assert len(await reminders.active()) == 1 + allowed
+
+
+@pytest.mark.parametrize(("message", "quote", "allowed"), [
+    ("ping me at 9 to stretch", "ping", False),
+    ("recuérdame estirar a las nueve", "estirar", False),
+    ("rappelle-moi à neuf heures", "à", False),
+    ("recuérdame estirar todos los días", "todos los días", True),
+    ("rappelle-moi chaque jour", "chaque jour", True),
+    ("每天提醒我拉伸", "每天", True),
+    ("rappelle-moi chaque journée", "chaque jour", False),
+])
+async def test_repeat_requires_a_real_cadence(make_app, message, quote, allowed):
+    app = make_app()
+    reminders = app.dispatch.reminders
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app,
+                  reminders=reminders, owner_texts=(message,))
+    result = await REMIND_TOOL.handler({
+        "text": "stretch", "when": "2026-01-01T21:00", "repeat": "daily", "repeat_phrase": quote,
+    }, ctx)
+    assert result.startswith("error: repeat needs") == (not allowed)
+    assert len(await reminders.active()) == int(allowed)
+
+
+@pytest.mark.parametrize("task_cancelled", [False, True])
+async def test_other_object_needs_matching_mutation_receipt(make_app, task_cancelled):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    app = make_app()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app, owner_texts=("yes",))
+    ledger = TurnLedger()
+    ledger.record({"name": "remind"}, '{"text":"stretch","when":"2026-01-01T17:00:00+00:00"}',
+                  ("remind", "create", 0))
+    ledger.record({"name": "gmail", "arguments": '{"action":"send"}'}, "sent the message", ("gmail", "send", 0))
+    if task_cancelled:
+        ledger.record({"name": "desktop_task_control", "arguments": '{"action":"cancel"}'},
+                      '{"status":"cancelled"}', ("desktop_task_control", "cancel", 0))
+    draft = "cancelled the task."
+    answer = await verify(Actions(bubbles=[Bubble(text=draft)]), ledger, (), ctx, False)
+    assert answer.bubbles[0].text == (draft if task_cancelled else "set stretch for 1 Jan, 17:00.")

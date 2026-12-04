@@ -195,16 +195,19 @@ REMIND_RESULT = (
 )
 
 _REPEAT_REQUEST = {
-    "daily": re.compile(r"\b(?:daily|todos los días|cada día|(?:every|each) (?:day|morning|evening|night))\b", re.I),
-    "weekdays": re.compile(r"\b(?:weekdays?|de lunes a viernes|mon(?:day)?\s*(?:-|to|through)\s*fri(?:day)?)\b", re.I),
-    "weekly": re.compile(r"\b(?:weekly|cada semana|todas las semanas|(?:every|each) (?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b", re.I),
+    "daily": re.compile(r"\b(?:daily|todos los días|cada día|(?:every|each) (?:day|morning|evening|night))\b|每天", re.I),
+    "weekdays": re.compile(r"\b(?:weekdays?|de lunes a viernes|mon(?:day)?\s*(?:-|to|through)\s*fri(?:day)?)\b|每[个個]工作日", re.I),
+    "weekly": re.compile(r"\b(?:weekly|cada semana|todas las semanas|(?:every|each) (?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b|每[周週]", re.I),
 }
 _REPEAT_REFUSAL = re.compile(
     r"\b(?:no repeat|once only|just once|one[- ]off|do(?:n't| not) repeat|stop repeating|not (?:daily|weekly|every))\b", re.I,
 )
-# An English reminder request. When the owner wrote one, its cadence words are the authority on a repeat; in another
-# language the model's reading of the request (and the intent pass that asked for the reminder) decides.
-_ENGLISH_REMINDER = re.compile(r"\b(?:remind|reminders?)\b", re.I)
+_ENGLISH_REMINDER = re.compile(r"\b(?:remind|reminders?|ping|nudge|me\s+at)\b", re.I)
+_QUOTED_CADENCE = {
+    "daily": re.compile(r"\b(?:cada (?:mañana|noche)|chaque (?:jour|matin|soir)|tous les jours|jeden Tag|täglich)\b", re.I),
+    "weekly": re.compile(r"\b(?:chaque semaine|toutes les semaines|jede Woche|wöchentlich)\b", re.I),
+    "weekdays": re.compile(r"\b(?:du lundi au vendredi|werktags)\b", re.I),
+}
 
 
 async def _remind(args: dict, ctx: TurnCtx) -> str:
@@ -233,9 +236,14 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
             cadence = _REPEAT_REQUEST.get(repeat) if isinstance(repeat, str) else None
             authored = "\n".join(worded)
             quote = args.get("repeat_phrase")
-            quoted = isinstance(quote, str) and bool(quote.strip()) and quote.casefold() in authored.casefold()
+            quote = quote.strip() if isinstance(quote, str) else ""
             if cadence is None or _REPEAT_REFUSAL.search(authored) or not (
-                cadence.search(authored) or (quoted and not _ENGLISH_REMINDER.search(authored))
+                cadence.search(authored) or (
+                    len(quote) >= 2
+                    and not _ENGLISH_REMINDER.search(authored)
+                    and _QUOTED_CADENCE[repeat].fullmatch(quote)
+                    and re.search(rf"(?<!\w){re.escape(quote)}(?!\w)", authored, re.I)
+                )
             ):
                 return "error: repeat needs an explicit request for that recurring schedule"
     if action in ("update", "cancel"):

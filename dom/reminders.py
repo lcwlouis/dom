@@ -533,7 +533,7 @@ class Reminders:
                 if delivery is not None and delivery.retry_at and delivery.retry_at > now:
                     continue
                 missed = self._started_at is not None and due < self._started_at
-                if row["importance"] == "casual" and missed and now - due > CASUAL_STALE:
+                if row["importance"] == "casual" and missed and self._started_at - due > CASUAL_STALE:
                     # A casual one that came due while Dom was down (an upgrade's backlog) and is this far behind has had
                     # its moment: pass over it quietly instead of a "(late)" ping, at night or in a burst.
                     await self._skip(row, now)

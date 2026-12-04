@@ -156,15 +156,21 @@ UNSUPPORTED_NAG = re.compile(
     re.I,
 )
 _HOLD_ON = re.compile(r"\b(?:hold on|give me a (?:sec|moment)|on it|checking now|let me search)\b", re.I)
-# With reminder context, "cancelled it" and "set for 5pm" refer back to the reminder.
-_IMPLIED_REMINDER = re.compile(
-    r"(?:i(?:'ve| have)? )?(?:set|added|scheduled|created|cancell?ed|cleared|removed|deleted)"
-    r"(?: (?:it|that|them))?(?: (?:for|at|to) .+)?[.! ]*", re.I,
-)
-# Words that put a sentence on something other than a reminder ("i sent you the link", "added it to your calendar").
-_OTHER_OBJECT = re.compile(
-    r"\b(?:calendar|event|e-?mail|mail|draft|file|folder|doc|goal|task|link|message|booking|notes?|photo|pic)s?\b", re.I,
-)
+# Other mutations need a receipt for the same object and kind of change.
+_OTHER_OBJECT = {
+    "calendar": r"\b(?:calendar|event)s?\b",
+    "desktop_task_control": r"\btasks?\b",
+    "files": r"\b(?:file|folder|doc|notes?)s?\b",
+    "drive": r"\b(?:file|folder|doc|notes?)s?\b",
+    "goals": r"\bgoals?\b",
+    "gmail": r"\b(?:e-?mail|mail|draft|message)s?\b",
+    "booking": r"\bbookings?\b",
+}
+_OTHER_ACTIONS = {
+    "cancel": {"cancel", "delete", "trash"},
+    "update": {"move", "rename", "update"},
+    "create": {"add", "create", "create_calendar", "mkdir", "upload", "pick", "draft"},
+}
 # Jev checks a claim only after a receipt already backs it (every uncertain verdict below has one), to catch a detail
 # the receipt contradicts. So its verdict blocks a claim only when it picks "unsupported", with this confidence or more.
 # The pinned Jev's two-way choices come back at 0.56 to 0.67 when it is sure, so 0.85 ignored nearly every answer;
@@ -335,7 +341,7 @@ def _verdict(
     move_requested = bool(ctx.active_reminders and MOVE_REMINDER_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
     # Only a sentence about a reminder is held to the reminder receipts: "i sent you the link" is not a fired reminder.
     named = _named_reminder(clean, ctx, ledger)
-    if named or ((reminder_changes or move_requested) and not _OTHER_OBJECT.search(clean)):
+    if named or reminder_changes or move_requested:
         if named and _claimed(_FIRED, clean):
             rows = [row for item in ledger.match("remind", "list") if item.facts.get("include_history")
                     for row in item.facts.get("reminders", ())]
@@ -349,10 +355,17 @@ def _verdict(
             shown = int(number) if number.isdecimal() else _COUNT_WORDS.get(number, 0)
             return shown == len(_active(ctx, ledger, "remind")), "reminder list"
         for pattern, action in ((_CANCEL, "cancel"), (_UPDATE, "update"), (_CREATE, "create")):
-            if action != "update" and not named and not _IMPLIED_REMINDER.fullmatch(clean):
+            if not _claimed(pattern, clean):
                 continue
-            if _claimed(pattern, clean):
-                return _reminder_claim(text, ledger.match("remind", action), ctx), "reminder"
+            if not named and any(
+                entry.outcome == "done" and entry.mutation and entry.action in _OTHER_ACTIONS[action]
+                and re.search(_OTHER_OBJECT.get(entry.tool, r"(?!)"), clean, re.I)
+                for entry in ledger.entries
+            ):
+                continue
+            if action == "create" and _BARE_DONE.fullmatch(clean) and not ledger.match("remind", "create"):
+                continue
+            return _reminder_claim(text, ledger.match("remind", action), ctx), "reminder"
         if move_requested and _BARE_DONE.search(clean):
             return bool(ledger.match("remind", "update")), "reminder"
 
@@ -445,18 +458,7 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
     if "reminder" in reasons:
         changes = ledger.match("remind", "create", "update", "cancel")
         if changes:
-            items = []
-            for item in changes:
-                text = shorten(item.facts.get("text") or "that reminder", 100)
-                if item.action == "cancel":
-                    items.append(f"cancelled {text}.")
-                else:
-                    when = datetime.fromisoformat(item.facts["when"])
-                    clock = when.strftime("%d %b, %H:%M").lstrip("0")
-                    repeat = f" ({item.facts['repeat']})" if item.facts.get("repeat") else ""
-                    verb = "moved" if item.action == "update" else "set"
-                    items.append(f"{verb} {text} for {clock}{repeat}.")
-            return [Bubble(text="\n".join(items))]
+            return [Bubble(text="\n".join(_receipt_line(item) for item in changes))]
     if "reminder list" in reasons:
         reminders = _active(ctx, ledger, "remind")
         if not reminders:
@@ -500,7 +502,8 @@ def _receipt_line(item: Receipt) -> str:
         if item.action == "cancel" or not item.facts.get("when"):
             return f"cancelled {text}." if item.action == "cancel" else f"updated {text}."
         clock = datetime.fromisoformat(item.facts["when"]).strftime("%d %b, %H:%M").lstrip("0")
-        return f"{'moved' if item.action == 'update' else 'set'} {text} for {clock}."
+        repeat = f" ({item.facts['repeat']})" if item.facts.get("repeat") else ""
+        return f"{'moved' if item.action == 'update' else 'set'} {text} for {clock}{repeat}."
     if result := item.facts.get("result"):
         line = shorten(" ".join(str(result).split()), 160)
         return line[:1].lower() + line[1:]

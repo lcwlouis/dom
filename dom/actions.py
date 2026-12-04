@@ -634,7 +634,9 @@ class SendFile:
 # ("move it", "push back my 5pm reminder", "reschedule the plant one"). The clause stops at a comma or sentence end, so
 # "change of plan, remind me at 5 instead" and "change the bedsheets tomorrow, remind me to do it" are new reminders.
 MOVE_REMINDER_REQUEST = re.compile(
-    r"\b(?:move|reschedule|push(?:\s+it)?\s+back|bring(?:\s+it)?\s+forward|change|shift)\b"
-    r"(?!\s+of\b)[^.!?,;\n]{0,60}?\b(?:reminders?|ping|nudge|one|it)\b",
+    r"(?:^|[.!?\n,;])\s*(?:(?:please|(?:can|could|would|will) you)\s+)*"
+    r"(?:push\s+it\s+back\b|bring\s+it\s+forward\b|"
+    r"(?:move|reschedule|push\s+back|bring\s+forward|change|shift)\b"
+    r"(?!\s+of\b)[^.!?,;\n]{0,60}?\b(?:reminders?|ping|nudge|one|it)\b)",
     re.IGNORECASE,
 )
