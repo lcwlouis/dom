@@ -102,6 +102,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (49, "0048_import_reminder_proposals.sql"),
     (50, "0049_goal_checkin_dates.sql"),
     (51, "0050_command_messages.sql"),
+    (52, "0051_reminder_delivery.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -1641,14 +1642,14 @@ class Store:
             text=text, created_at=_now(),
         ))
 
-    def _insert_owner_event(self, conn: sqlite3.Connection, text: str, created_at: str) -> None:
+    def _insert_owner_event(self, conn: sqlite3.Connection, text: str, created_at: str, *, origin: str | None = None) -> None:
         if self.owner_id is None:
             raise ValueError("there is no owner to record an event for")
         chat_id = str(self.owner_id)
         self._ensure_chat(conn, chat_id, VISIBILITY_OWNER_PRIVATE)
         self._insert_message(conn, StoredMessage(
             chat_id=chat_id, role="event", visibility_scope=VISIBILITY_OWNER_PRIVATE,
-            text=text, created_at=created_at,
+            text=text, created_at=created_at, origin=origin,
         ))
 
     def _append_owner_event_transcript(self, text: str, created_at: str) -> None:
@@ -1747,18 +1748,18 @@ class Store:
         )
         return True
 
-    async def record_owner_event_once(self, key: str, text: str) -> bool:
+    async def record_owner_event_once(self, key: str, text: str, *, origin: str | None = None) -> bool:
         """Atomically record one owner event for an external outcome that may be reported again after restart."""
         if self.owner_id is None:
             raise ValueError("there is no owner to record an event for")
-        return await self._run(self._record_owner_event_once, key, text, _now())
+        return await self._run(self._record_owner_event_once, key, text, _now(), origin)
 
-    def _record_owner_event_once(self, key: str, text: str, created_at: str) -> bool:
+    def _record_owner_event_once(self, key: str, text: str, created_at: str, origin: str | None) -> bool:
         marker = f"owner-event-once:{key[:160]}"
         with self._tx() as conn:
             if conn.execute("SELECT 1 FROM kv WHERE key = ?", (marker,)).fetchone() is not None:
                 return False
-            self._insert_owner_event(conn, text, created_at)
+            self._insert_owner_event(conn, text, created_at, origin=origin)
             self._write_kv(conn, {marker: created_at})
         self._append_owner_event_transcript(text, created_at)
         return True
@@ -2463,17 +2464,19 @@ class Store:
 
     async def get_recent_chat_messages(
         self, chat_id: int | str, limit: int = 20, *, before_id: int | None = None, include_events: bool = False,
+        include_reports: bool = False,
     ) -> tuple[list[StoredMessage], int | None]:
         """Visible user/assistant messages in a chat, newest first, with a cursor (the oldest returned row id)
         when more older messages exist. `include_events` adds the chat's event notes (what Dom reads beside them)."""
-        return await self._run(self._get_recent_chat_messages, str(chat_id), limit, before_id, include_events)
+        return await self._run(self._get_recent_chat_messages, str(chat_id), limit, before_id, include_events, include_reports)
 
     def _get_recent_chat_messages(
-        self, chat_id: str, limit: int, before_id: int | None, include_events: bool = False,
+        self, chat_id: str, limit: int, before_id: int | None, include_events: bool = False, include_reports: bool = False,
     ) -> tuple[list[StoredMessage], int | None]:
         limit = max(1, min(limit, 100))
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
-        where = f"chat_id = ? AND is_deleted = 0 AND role IN {_roles(include_events)}{hide}"
+        reports = " OR (role = 'event' AND origin = 'task-report')" if include_reports else ""
+        where = f"chat_id = ? AND is_deleted = 0 AND (role IN {_roles(include_events)}{reports}){hide}"
         args: list[Any] = [chat_id]
         if before_id is not None:
             where += " AND id < ?"
@@ -2489,19 +2492,21 @@ class Store:
 
     async def get_chat_messages_after(
         self, chat_id: int | str, after_id: int, limit: int = 100, *, include_events: bool = False,
+        include_reports: bool = False,
     ) -> list[StoredMessage]:
         """Visible user/assistant messages newer than a row id, oldest first: the dashboard Talk page's poll.
         `include_events` adds the chat's event notes."""
-        return await self._run(self._get_chat_messages_after, str(chat_id), after_id, limit, include_events)
+        return await self._run(self._get_chat_messages_after, str(chat_id), after_id, limit, include_events, include_reports)
 
     def _get_chat_messages_after(
-        self, chat_id: str, after_id: int, limit: int, include_events: bool = False,
+        self, chat_id: str, after_id: int, limit: int, include_events: bool = False, include_reports: bool = False,
     ) -> list[StoredMessage]:
         limit = max(1, min(limit, 200))
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        reports = " OR (role = 'event' AND origin = 'task-report')" if include_reports else ""
         rows = self._conn.execute(
             f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND id > ? AND is_deleted = 0 "
-            f"AND role IN {_roles(include_events)}{hide} ORDER BY id LIMIT ?",
+            f"AND (role IN {_roles(include_events)}{reports}){hide} ORDER BY id LIMIT ?",
             (chat_id, after_id, limit),
         ).fetchall()
         return [_row_to_message(r) for r in rows]
@@ -3129,7 +3134,7 @@ class Store:
     async def update_desktop_task(
         self, task_id: int, chat_id: int, expected: tuple[str, ...], status: str, *,
         steps: int | None = None, result: str | None = None, error: str | None = None,
-        expected_steps: int | None = None,
+        expected_steps: int | None = None, expected_ref: str | None = None,
     ) -> dict[str, Any] | None:
         def update() -> dict[str, Any] | None:
             if chat_id != self.owner_id:
@@ -3141,9 +3146,9 @@ class Store:
                 "started_at = CASE WHEN ? = 'running' THEN coalesce(started_at, ?) ELSE started_at END, "
                 "finished_at = CASE WHEN ? IN ('done', 'failed', 'cancelled') THEN ? ELSE finished_at END "
                 f"WHERE id = ? AND chat_id = ? AND status IN ({placeholders}) "
-                "AND (? IS NULL OR steps = ?) RETURNING *",
+                "AND (? IS NULL OR steps = ?) AND (? IS NULL OR public_id = ?) RETURNING *",
                 (status, steps, result, error, status, now, status, now, task_id, chat_id, *expected,
-                 expected_steps, expected_steps),
+                 expected_steps, expected_steps, expected_ref, expected_ref),
             ).fetchone()
             return dict(row) if row else None
 
@@ -3190,7 +3195,7 @@ class Store:
 
     async def update_self_task(
         self, task_id: int, expected: tuple[str, ...], status: str, *, steps: int | None = None,
-        result: str | None = None, error: str | None = None, files: list[str] | None = None,
+        result: str | None = None, error: str | None = None, files: list[str] | None = None, expected_ref: str | None = None,
     ) -> dict[str, Any] | None:
         """Move a task from one of `expected` to `status`; None if it was not in one of them."""
         def update() -> dict[str, Any] | None:
@@ -3201,9 +3206,9 @@ class Store:
                 "error = coalesce(?, error), files_json = coalesce(?, files_json), "
                 "started_at = CASE WHEN ? = 'running' THEN coalesce(started_at, ?) ELSE started_at END, "
                 "finished_at = CASE WHEN ? NOT IN ('planned', 'running') THEN ? ELSE finished_at END "
-                f"WHERE id = ? AND status IN ({placeholders}) RETURNING *",
+                f"WHERE id = ? AND status IN ({placeholders}) AND (? IS NULL OR public_id = ?) RETURNING *",
                 (status, steps, result, error, None if files is None else json.dumps(files), status, now, status, now,
-                 task_id, *expected),
+                 task_id, *expected, expected_ref, expected_ref),
             ).fetchone()
             return dict(row) if row else None
 
@@ -4295,9 +4300,30 @@ class Store:
 
         return await self._run(cancel)
 
+    async def update_reminder(
+        self, chat_id: int, reminder_id: int, previous: dict[str, Any], *,
+        text: str, due_at: str, importance: str, repeat: str,
+    ) -> dict[str, Any] | None:
+        """Update the same active occurrence, preserving its id, links and delivery history."""
+        def update() -> dict[str, Any] | None:
+            row = self._conn.execute(
+                "UPDATE reminders SET text = ?, due_at = ?, importance = ?, repeat = ?, undeliverable = 0 "
+                "WHERE chat_id = ? AND id = ? AND status = 'active' AND created_at = ? "
+                "AND due_at = ? AND text = ? AND importance = ? AND repeat = ? "
+                "AND NOT EXISTS (SELECT 1 FROM reminders other WHERE other.chat_id = reminders.chat_id "
+                "AND other.id != reminders.id AND other.status = 'active' "
+                "AND other.due_at = ? AND other.text = ? AND other.repeat = ?) RETURNING *",
+                (text, due_at, importance, repeat, str(chat_id), reminder_id, previous["created_at"],
+                 previous["due_at"], previous["text"], previous["importance"], previous["repeat"], due_at, text, repeat),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._run(update)
+
     async def finish_reminder(self, reminder_id: int, fired_at: str, next_due: str | None) -> None:
         await self._run(self._conn.execute,
-            "UPDATE reminders SET fired_at = ?, status = ?, due_at = COALESCE(?, due_at), undeliverable = 0 "
+            "UPDATE reminders SET fired_at = ?, status = ?, due_at = COALESCE(?, due_at), undeliverable = 0, "
+            "delivery_confirmed = 1 "
             "WHERE id = ? AND status = 'active'",
             (fired_at, "active" if next_due else "done", next_due, reminder_id),
         )

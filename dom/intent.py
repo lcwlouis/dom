@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from time import monotonic
@@ -47,7 +48,8 @@ QUESTIONS: dict[str, dict] = {
         "type": "choice",
         "instructions": (
             "Do the owner's new messages ask Dom to remind him of something at a time or occasion, in any wording "
-            "(\"remind me to\", \"send me a reminder\", \"ping me at 9\", \"another at 9\"), and how many reminders?"
+            "(\"remind me to\", \"send me a reminder\", \"ping me at 9\", \"another at 9\"), and how many new reminders? "
+            "Moving, cancelling, or asking about an existing reminder does not ask to create a new one."
             + _NOT_A_REQUEST
         ),
         "criteria": {
@@ -178,6 +180,31 @@ def regex_intent(unread: Sequence[UnreadText], newest: StoredMessage | None, rem
         item.authored and any(action.kind == "reminder" for action in requested_actions(item.text)) for item in unread
     ) else 0
     return TurnIntent(requested=requested, reminders=reminders, source="regex")
+
+
+_SEARCH_REQUEST = re.compile(
+    r"(?:^|[.!?,;]\s*)\s*(?:(?:hey|please|pls|then|actually|now|can you|could you)\s+)*"
+    r"(?:search (?:for|it|that|online|the web|the internet|properly)|look (?:it|that) up|"
+    r"look up\b|check (?:online|the web)\b)",
+    re.I,
+)
+_REMINDER_HISTORY = re.compile(
+    r"(?:\b(?:did|when|has)\b[^.!?\n]{0,90}\b(?:remind\w*|ping\w*|nudge\w*|go off|fire\w*)\b"
+    r"|\b(?:reminder|ping|nudge)\b[^.!?\n]{0,55}\b(?:fired|gone off|sent|delivered)\b)",
+    re.I,
+)
+
+
+def required_lookup(unread: Sequence[UnreadText], offered: Collection[str]) -> tuple[str, str] | None:
+    for item in reversed(unread):
+        if not item.authored:
+            continue
+        if "web_search" in offered and _SEARCH_REQUEST.search(item.text):
+            return ("web_search", "The owner explicitly asked you to look it up. Search now, then say what you found or if the search failed.")
+        if "remind" in offered and _REMINDER_HISTORY.search(item.text):
+            return ("remind", "To check if a reminder fired, call remind with action=list and include_history=true. "
+                    "Look for confirmed delivery for that reminder. Say what is unknown if the history doesn't establish it.")
+    return None
 
 
 def _merge_with_unsure(

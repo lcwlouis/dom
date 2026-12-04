@@ -638,7 +638,7 @@ async def test_a_refused_start_tells_the_model_nothing_was_queued(make_app):
     await fleet.enqueue(OWNER, "two", "second")
     ctx = SimpleNamespace(scope="owner_dm", chat_id=OWNER, owner_id=OWNER, desktop=fleet)
     result = await _start_desktop_task({"brief": "three", "container": "third"}, ctx)
-    assert result.startswith("Not started and not queued:")
+    assert result.startswith("error: Not started and not queued:")
     assert "already runs its limit" in result
     await settle(app, fleet)
 

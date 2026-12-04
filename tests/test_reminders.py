@@ -62,7 +62,7 @@ async def test_an_unkept_reminder_gets_one_repair_and_reports_the_result(make_ap
         reply = {"content": json.dumps(content)}
         if len(app.script.requests) == 2:
             reply = {"tool_calls": [{"id": "call-a", "type": "function", "function": {
-                "name": "remind", "arguments": json.dumps({"when": when, "text": " Stretch ", "repeat": "daily"}),
+                "name": "remind", "arguments": json.dumps({"when": when, "text": " Stretch "}),
             }}]}
         return httpx.Response(200, json={"choices": [{"message": reply}]})
 
@@ -85,9 +85,11 @@ async def test_an_unkept_reminder_gets_one_repair_and_reports_the_result(make_ap
         assert row["due_at"] == "2026-01-02T13:00:00+00:00"
         assert json.loads(output) == {
             "id": await app.store.public_id("r", row["id"]), "when": "2026-01-02T21:00:00+08:00",
-            "text": "Stretch", "repeat": "daily",
+            "action": "create", "text": "Stretch", "repeat": "",
         }
-    assert [call[2] for call in app.bot.of("send")] == [final]
+    assert [call[2] for call in app.bot.of("send")] == [
+        final if past else "set Stretch for 2 Jan, 21:00.",
+    ]
 
 
 async def test_a_confirmation_followup_never_reopens_a_saved_reminder(make_app):
@@ -241,16 +243,16 @@ async def test_normal_styling_falls_back_to_the_stored_text(make_app):
     assert await app.dispatch.reminders.active() == []
 
 
-async def test_startup_delivers_missed_normal_and_critical_even_asleep(make_app):
-    app = make_app(contents=('{"no_response":true}',) * 2)
+async def test_startup_delivers_all_missed_timed_reminders_even_asleep(make_app):
+    app = make_app(contents=('{"no_response":true}',) * 3)
     clock = app.dispatch.now
     clock.at = clock.at.replace(hour=2)
     for importance in ("critical", "normal", "casual"):
         await add(app, importance, when="2026-01-01T02:01")
     clock.advance(minutes=2)
     await app.dispatch.reminders.tick(startup=True)
-    assert [call[2] for call in app.bot.of("send", OWNER)] == ["⏰ Check the kettle (late)"] * 2
-    assert [row["importance"] for row in await app.dispatch.reminders.active()] == ["casual"]
+    assert [call[2] for call in app.bot.of("send", OWNER)] == ["⏰ Check the kettle (late)"] * 3
+    assert await app.dispatch.reminders.active() == []
 
 
 @pytest.mark.parametrize("repeat,due,next_due", [
@@ -268,44 +270,38 @@ async def test_repeat_preserves_local_time_across_dst_and_skips_weekends(make_ap
     assert row["due_at"] == next_due and row["fired_at"] == app.dispatch.now().isoformat()
 
 
-async def test_casual_appears_once_in_actual_owner_turn_note_and_never_sends_alone(make_app):
+async def test_timed_casual_reminder_survives_unrelated_reply_then_delivers(make_app):
     app = make_app()
-    await add(app, "casual")
+    key = await add(app, "casual")
     await online(app, OWNER)
     await online(app, GROUP)
     app.dispatch.now.advance(minutes=1)
-    await app.dispatch.tick()
-    assert not app.bot.calls and not app.script.requests
-    await deliver(app, tg(GROUP, OWNER))
-    await deliver(app, tg(OWNER, OWNER))
-    await deliver(app, tg(OWNER, OWNER, msg_id=2))
-    group, first, second = turn_requests(app)
-    assert "reminder: Check the kettle" not in group["messages"][-1]["content"]
-    assert "reminder: Check the kettle" in first["messages"][-1]["content"]
-    assert "reminder: Check the kettle" not in second["messages"][-1]["content"]
-    assert await app.dispatch.reminders.active() == []
+    await deliver(app, tg(GROUP, OWNER, text="what's 12 x 14?"))
+    await deliver(app, tg(OWNER, OWNER, text="what's 12 x 14?"))
+    group, owner = turn_requests(app)
+    assert "<active_reminders>" not in group["messages"][-1]["content"]
+    assert "<active_reminders>" in owner["messages"][-1]["content"]
+    assert "Check the kettle" in owner["messages"][-1]["content"]
+    row = await app.store.get_reminder(OWNER, key)
+    assert row["status"] == "active" and row["fired_at"] is None
+    await app.dispatch.reminders.tick()
+    row = await app.store.get_reminder(OWNER, key)
+    assert row["status"] == "done" and row["delivery_confirmed"] == 1
+    assert row["fired_at"] == app.dispatch.now().isoformat()
+    assert "Check the kettle" in app.bot.of("send", OWNER)[-1][2]
 
 
 @pytest.mark.parametrize("during_reply", [False, True])
-async def test_shutdown_drains_coding_notices_and_delivered_casual_reminders(make_app, monkeypatch, during_reply):
+async def test_shutdown_drains_coding_notices(make_app, monkeypatch, during_reply):
     app = make_app()
-    await add(app, "casual")
     await online(app, OWNER)
-    app.dispatch.now.advance(minutes=1)
-    consume_started, notice_started, release = (asyncio.Event() for _ in range(3))
+    notice_started, release = asyncio.Event(), asyncio.Event()
     reply_delivered, release_reply = asyncio.Event(), asyncio.Event()
-    consume = app.dispatch.reminders.consume
     send = app.bot.send_message
 
     async def compose(client, messages, tools, ctx, **kwargs):
-        assert "reminder: Check the kettle" in messages[-1]["content"]
         ctx.t3_notes.append("checked progress")
         return Actions(bubbles=[Bubble(text="Check the kettle")])
-
-    async def pause_consume(ids):
-        consume_started.set()
-        await release.wait()
-        await consume(ids)
 
     async def pause_send(chat_id, text, **kwargs):
         if text.startswith("🔎"):
@@ -318,16 +314,14 @@ async def test_shutdown_drains_coding_notices_and_delivered_casual_reminders(mak
         return result
 
     monkeypatch.setattr("dom.dispatch.run_turn", compose)
-    monkeypatch.setattr(app.dispatch.reminders, "consume", pause_consume)
     monkeypatch.setattr(app.bot, "send_message", pause_send)
     await handlers.handle_message(app, tg(OWNER, OWNER))
-    side_effects_started = asyncio.gather(consume_started.wait(), notice_started.wait())
-    await asyncio.wait_for(reply_delivered.wait() if during_reply else side_effects_started, timeout=2)
+    await asyncio.wait_for(reply_delivered.wait() if during_reply else notice_started.wait(), timeout=2)
     closing = asyncio.create_task(app.dispatch.close())
     await asyncio.sleep(0)
     release_reply.set()
     if during_reply:
-        await asyncio.wait_for(side_effects_started, timeout=2)
+        await asyncio.wait_for(notice_started.wait(), timeout=2)
         assert not closing.done()
     release.set()
     await asyncio.wait_for(closing, timeout=2)
@@ -498,31 +492,6 @@ async def test_chunks_already_sent_are_not_resent_on_retry(make_app):
     sent = [call[2] for call in app.bot.of("send", OWNER)]
     assert len(attempts) == 6 and len(sent) == 5
     assert sent == [f"hey\n⏰ {parts[0]}", *parts[1:]]
-    assert await app.dispatch.reminders.active() == []
-
-
-async def test_casual_reminder_survives_a_silent_or_failed_turn_until_dom_answers(make_app):
-    app = make_app(contents=('{"no_response": true}',))
-    await add(app, "casual")
-    await online(app, OWNER)
-    app.dispatch.now.advance(minutes=1)
-    await deliver(app, tg(OWNER, OWNER))  # Dom stays silent
-    assert len(await app.dispatch.reminders.active()) == 1
-
-    async def broken(request):
-        return httpx.Response(503)
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(broken)) as http:
-        failing, app.client = app.client, chat(http, app)
-        await deliver(app, tg(OWNER, OWNER, msg_id=2))  # the model is down
-        app.client = failing
-    assert len(await app.dispatch.reminders.active()) == 1
-
-    await deliver(app, tg(OWNER, OWNER, msg_id=3))  # Dom answers
-    requests = turn_requests(app)
-    first, answered = requests[0], requests[-1]
-    assert "reminder: Check the kettle" in first["messages"][-1]["content"]
-    assert "reminder: Check the kettle" in answered["messages"][-1]["content"]
     assert await app.dispatch.reminders.active() == []
 
 

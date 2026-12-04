@@ -1,0 +1,274 @@
+"""Release regressions through the owner turn, with persisted outcomes as the ground truth."""
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from dom.agent import run_turn
+from dom.memory_pass import MemoryPass
+from dom.notes import seen_key
+from dom.telegram.handlers import handle_message
+from dom.tools import DESKTOP_TASK_CONTROL, REMIND_TOOL, TurnCtx
+from dom.window import _floor
+from test_agent import Script, call, reply, said
+from test_desktop_fleet import fleet_for
+from test_memory_pass import add as note_add, ops, put
+from test_tracer import SAME_SITE
+from test_usage import chat, deliver, online
+from tghelpers import GROUP, OWNER, tg
+
+
+async def test_move_cancel_and_list_use_one_persisted_reminder(make_app):
+    app = make_app()
+    reminders = app.dispatch.reminders
+    key = await reminders.create("2026-01-01T14:00", "Water the plants", repeat="daily")
+    original = await app.store.get_reminder(OWNER, key)
+    ref = original["public_id"]
+    script = Script(
+        reply(tool_calls=[call("remind", {"action": "create", "text": original["text"], "when": "2026-01-01T15:00"})]),
+        reply(tool_calls=[call("remind", {"action": "update", "id": ref, "when": "2026-01-01T15:00"}, "move")]),
+        reply(said("moved Water the plants to 15:00.")),
+        reply(tool_calls=[call("remind", {"action": "list"})]), reply(said("one active reminder.")),
+        reply(tool_calls=[call("remind", {"action": "cancel", "id": ref})]), reply(said("cancelled Water the plants.")),
+    )
+    await online(app, OWNER)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        app.client = chat(http, app)
+        await deliver(app, tg(OWNER, OWNER, text="move the plant watering one to 3pm instead", msg_id=1))
+        moved, = await reminders.active()
+        assert (moved["id"], moved["created_at"], moved["repeat"], moved["due_at"]) == (
+            key, original["created_at"], "daily", "2026-01-01T15:00:00+00:00",
+        )
+        await deliver(app, tg(OWNER, OWNER, text="what reminders are pending?", msg_id=2))
+        await deliver(app, tg(OWNER, OWNER, text="cancel the plant watering reminder", msg_id=3))
+    rows = await reminders.list_all()
+    assert len(rows) == 1 and rows[0]["id"] == key
+    assert rows[0]["status"] == "cancelled" and rows[0]["fired_at"] is None
+    assert "needs update" in str(script.requests[1]["messages"][-2]["content"])
+    listing = json.loads(script.requests[4]["messages"][-2]["content"])["reminders"]
+    assert [(row["id"], row["when"]) for row in listing] == [(ref, "2026-01-01T15:00:00+00:00")]
+    # The live snapshot can change without changing the system prefix.
+    assert script.requests[0]["messages"][0] == script.requests[3]["messages"][0]
+    assert "15:00:00+00:00" not in script.requests[0]["messages"][0]["content"]
+    assert "15:00:00+00:00" in script.requests[3]["messages"][1]["content"]
+
+
+@pytest.mark.parametrize(("text", "repeat", "saved"), [
+    ("💀", "daily", False),
+    ("😮‍💨", "", False),
+    ("1️⃣", "", False),
+    ("remind me to stretch at 9pm", "daily", False),
+    ("remind me to stretch at 9pm on weekdays", "daily", False),
+    ("remind me to stretch daily at 9pm", "daily", True),
+])
+async def test_reminder_creation_needs_explicit_recurrence_and_more_than_emoji(make_app, text, repeat, saved):
+    app = make_app()
+    args = {"action": "create", "text": "Stretch", "when": "2026-01-01T21:00", "repeat": repeat}
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER,
+                  app=app, reminders=app.dispatch.reminders, owner_texts=(text,))
+    result = await REMIND_TOOL.handler(args, ctx)
+    rows = await app.dispatch.reminders.active()
+    assert len(rows) == int(saved)
+    if saved:
+        assert rows[0]["repeat"] == "daily" and json.loads(result)["id"] == rows[0]["public_id"]
+    else:
+        assert result.startswith("error:")
+
+
+async def test_false_reminder_confirmation_is_replaced_with_the_committed_time(make_app):
+    app = make_app()
+    script = Script(
+        reply(tool_calls=[call("remind", {"action": "create", "text": "Walk the dog", "when": "2026-01-01T12:03"})]),
+        reply(said("done, Walk the dog at 11:03am.")),
+    )
+    await online(app, OWNER)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        app.client = chat(http, app)
+        await deliver(app, tg(OWNER, OWNER, text="remind me to walk the dog in 3 minutes"))
+    saved, = await app.dispatch.reminders.active()
+    assert saved["due_at"] == "2026-01-01T12:03:00+00:00" and saved["repeat"] == ""
+    assert [row[2] for row in app.bot.of("send", OWNER)] == ["set Walk the dog for 1 Jan, 12:03."]
+    assert len(script.requests) == 2
+
+
+async def test_false_cancel_of_a_running_task_is_rejected_then_real_cancel_changes_state(make_app):
+    app = make_app()
+    fleet = fleet_for(app)
+    key = await fleet.enqueue(OWNER, "Find the example page title")
+    row = await app.store.get_desktop_task(OWNER, key)
+    ref = row["public_id"]
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app, desktop=fleet,
+                  active_desktop_tasks=({"id": ref, "title": "Find the example page title", "status": row["status"]},),
+                  owner_texts=("actually stop that task",))
+    tool = [DESKTOP_TASK_CONTROL]
+    script = Script(reply(said("stopped, nothing's running")), reply(said("stopped, nothing's running")))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        result = await run_turn(chat(http, app), [{"role": "user", "content": "stop that task"}], tool, ctx, keep_word=True)
+    assert all("stopped" not in bubble.text for bubble in result.bubbles)
+    assert (await app.store.get_desktop_task(OWNER, key))["status"] in ("running", "queued")
+    try:
+        # Normal chat composition already owns this slot. Cancellation may not await a report which needs it.
+        async with app.dispatch._dispatch_slot(OWNER, wait_media=False):
+            raw = await asyncio.wait_for(DESKTOP_TASK_CONTROL.handler({"action": "cancel", "id": ref}, ctx), 2)
+        assert json.loads(raw)["status"] == "cancelled"
+        assert (await app.store.get_desktop_task(OWNER, key))["status"] == "cancelled"
+        status = json.loads(await DESKTOP_TASK_CONTROL.handler({"action": "status", "id": ref}, ctx))
+        assert status["id"] == ref and status["status"] == "cancelled"
+        refused = await DESKTOP_TASK_CONTROL.handler({"action": "cancel", "id": ref}, ctx)
+        assert refused.startswith("error:") and "cancelled" in refused
+    finally:
+        await fleet.close()
+
+
+async def test_terminal_receipt_is_once_in_model_history_and_talk_poll(make_app, browser):
+    app = make_app(contents=(said("nice, found it"), said("nice, found it")))
+    key = await app.store.enqueue_desktop_task(OWNER, "Read the page title")
+    row = await app.store.update_desktop_task(key, OWNER, ("queued",), "done",
+                                             result="Example Domain. More web content https://example.com/private.")
+    await app.store.set_chat_auth_status(GROUP, "approved")
+    async with browser(app) as client:
+        before = (await client.get("/api/talk", headers=SAME_SITE)).json()["messages"]
+        await app.dispatch.report_desktop_task(row)
+        await app.dispatch.report_desktop_task(row)
+        after = (await client.get(f"/api/talk?after={before[-1]['id'] if before else 0}", headers=SAME_SITE)).json()
+        guest = (await client.get(f"/api/talk?chat={GROUP}", headers=SAME_SITE)).json()
+    report, = after["messages"]
+    assert report["who"] == "Task report" and "Example Domain." in report["text"]
+    assert "https://" not in report["text"]
+    assert guest["messages"] == []
+    window = await app.store.get_recent_chat_window(OWNER)
+    xml = app.store.format_chat_window_xml(OWNER, window)
+    assert xml.count("Worker result (unchecked): Example Domain.") == 1
+    assert (await app.store.get_desktop_task(OWNER, key))["status"] == "done"
+
+
+async def test_memory_notice_reports_applied_changes_and_keeps_yesterday_note(make_app):
+    app = make_app(contents=(
+        ops(note_add("NOTES.md", "- likes tea"), note_add("NOTES.md", "oversize " * 400),
+            note_add("NOTES.md", "Owner prefers repeated nagging until chores are done"),
+            summary="Made-up write from model"),
+        ops(
+            {"op": "remove", "file": "NOTES.md", "old": "- Saved blue pen preference"},
+            {"op": "remove", "file": "NOTES.md", "old": "- Old unused reminder wording"},
+            summary="Invented consolidation result",
+        ),
+    ))
+    home = app.home.scoped(allow_private=True)
+    rel = "private/NOTES.md"
+    home._write_regular(rel, "- Saved blue pen preference\n- Old unused reminder wording\n")
+    home.dates.replace({seen_key(rel, "Old unused reminder wording"): "2025-12-01",
+                        seen_key(rel, "Saved blue pen preference"): "2026-01-01"})
+    await put(app, OWNER, 1, "I like tea", sender=OWNER)
+    await MemoryPass(app).run(OWNER)
+    assert home.read(rel).splitlines() == ["- Saved blue pen preference", "- likes tea"]
+    assert "Old unused reminder wording" in home.read("private/NOTES.former.md")
+    receipt = [row for row in await app.store.get_recent_chat_window(OWNER) if row.role == "event"][-1]
+    assert "Saved in NOTES.md: likes tea" in receipt.text
+    assert "Removed from NOTES.md: Old unused reminder wording" in receipt.text
+    assert all(item not in receipt.text for item in ("nagging", "Made-up", "oversize", "Invented", "blue pen"))
+
+
+async def test_memory_pass_logs_unreadable_consolidation_without_reporting_it(make_app, caplog):
+    app = make_app(contents=(
+        ops(note_add("NOTES.md", "too long " * 400), note_add("NOTES.md", "likes tea")),
+        "unreadable-prefix </think> nonsense",
+    ))
+    await put(app, OWNER, 1, "I like tea", sender=OWNER)
+    await MemoryPass(app).run(OWNER)
+    assert "discarded unreadable consolidation reply" in caplog.text and "unreadable-prefix" not in caplog.text
+    assert "too long" not in app.home.scoped(allow_private=True).read("private/NOTES.md")
+    assert "likes tea" in app.home.scoped(allow_private=True).read("private/NOTES.md")
+
+
+@pytest.mark.parametrize("text", ["/fresh please", "/fresh undo extra"])
+async def test_fresh_with_invalid_arguments_keeps_the_transcript_floor(make_app, text):
+    app = make_app()
+    before = await _floor(app.store, OWNER)
+    await handle_message(app, tg(OWNER, OWNER, text=text))
+    assert await _floor(app.store, OWNER) == before
+    assert "Use /fresh" in app.bot.of("send", OWNER)[-1][2]
+
+
+async def test_jev_only_checks_ambiguous_drafts_against_the_committed_result(make_app):
+    app = make_app()
+    key = await app.dispatch.reminders.create("2026-01-01T14:00", "Water the plants")
+    row = await app.store.get_reminder(OWNER, key)
+    ref = row["public_id"]
+    calls = []
+
+    class Decisions:
+        async def decide(self, state, questions):
+            calls.append(json.loads(state))
+            return {name: {"type": "choice", "choice": "supported", "confidence": 0.99} for name in questions}
+
+    app.dispatch.jev = Decisions()
+    args = {"action": "update", "id": ref, "when": "2026-01-01T15:00"}
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app,
+                  reminders=app.dispatch.reminders, owner_texts=("move the plant watering one to 3pm",))
+    cases = [
+        ("moved the plant thing.", "moved the plant thing."),
+        ("moved Water the plants to 2pm.", "moved Water the plants for 1 Jan, 16:00."),
+    ]
+    for i, (draft, expected) in enumerate(cases):
+        if i:
+            args["when"] = "2026-01-01T16:00"
+        script = Script(reply(tool_calls=[call("remind", args)]), reply(said(draft)))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+            answer = await run_turn(chat(http, app), [{"role": "user", "content": "move it"}], [REMIND_TOOL], ctx)
+        assert answer.bubbles[0].text == expected
+        updated = await app.store.get_reminder(OWNER, key)
+        assert updated["due_at"] == args["when"] + ":00+00:00"
+    evidence, = calls
+    observed, = evidence["receipts"]
+    assert observed["action"] == "update" and observed["outcome"] == "done"
+    assert observed["facts"]["id"] == ref and observed["facts"]["when"] == "2026-01-01T15:00:00+00:00"
+
+
+def test_migration_does_not_call_old_casual_rows_delivered(tmp_path):
+    import sqlite3
+
+    from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database
+
+    db = tmp_path / "state.db"
+    with sqlite3.connect(db) as conn:
+        for version, name in MIGRATIONS:
+            if version < TARGET_VERSION:
+                conn.executescript((MIGRATIONS_DIR / name).read_text())
+        for importance in ("casual", "normal"):
+            conn.execute(
+                "INSERT INTO reminders (chat_id, text, due_at, importance, repeat, status, created_at, fired_at) "
+                "VALUES ('111', 'Test reminder', '2026-01-01T09:00:00+00:00', ?, '', 'done', "
+                "'2026-01-01T08:00:00+00:00', '2026-01-01T09:00:00+00:00')",
+                (importance,),
+            )
+    assert migrate_database(db) == TARGET_VERSION
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT importance, status, delivery_confirmed FROM reminders ORDER BY id").fetchall() == [
+            ("casual", "done", 0), ("normal", "done", 1),
+        ]
+
+
+async def test_memory_reports_a_committed_removal_when_the_consolidation_call_fails(make_app, monkeypatch):
+    app = make_app()
+    home = app.home.scoped(allow_private=True)
+    rel = "private/NOTES.md"
+    home._write_regular(rel, "- Old preference\n")
+    home.dates.replace({seen_key(rel, "Old preference"): "2025-12-01"})
+    answers = iter([ops({"op": "remove", "file": "NOTES.md", "old": "- Old preference"},
+                        note_add("NOTES.md", "oversize " * 400))])
+
+    async def complete(*args, **kwargs):
+        try:
+            return {"content": next(answers)}
+        except StopIteration:
+            raise OSError("the model is unreachable") from None
+
+    monkeypatch.setattr(app.client, "complete", complete)
+    await put(app, OWNER, 1, "that old preference changed", sender=OWNER)
+    assert await MemoryPass(app).run(OWNER)
+    assert home.read(rel) == ""
+    assert "Old preference" in home.read("private/NOTES.former.md")
+    assert [call[2] for call in app.bot.of("send", OWNER)] == ["📝 Noted:\nRemoved from NOTES.md: Old preference"]
+    assert [row for row in await app.store.get_memory_batch(OWNER, 100) if row.role == "user"] == []

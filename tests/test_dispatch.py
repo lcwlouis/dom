@@ -1121,7 +1121,7 @@ async def test_restart_cap_finishes_the_third_attempt_and_queues_a_followup(setu
 
 
 
-async def test_only_long_owner_dm_requests_get_a_rotating_ack(setup_dispatch):
+async def test_long_owner_dm_requests_use_typing_without_an_ack(setup_dispatch):
     jev = FakeJev(done=1, long=True)
     app, dispatch, clock = await setup_dispatch(jev, chat_id=OWNER)
     await app.store.set_chat_auth_status(GROUP, "approved")
@@ -1136,7 +1136,7 @@ async def test_only_long_owner_dm_requests_get_a_rotating_ack(setup_dispatch):
     await deliver(app, 4, chat_id=OWNER, sender=OWNER)
     jev.long = True
     await deliver(app, 1, chat_id=GROUP)
-    assert [c[2] for c in app.bot.of("send", OWNER)] == ["On it.", "hey", "hey", "Give me a moment.", "hey", "hey"]
+    assert [c[2] for c in app.bot.of("send", OWNER)] == ["hey", "hey", "hey", "hey"]
     assert [c[2] for c in app.bot.of("send", GROUP)] == ["hey"]
 
 

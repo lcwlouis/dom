@@ -66,6 +66,7 @@ _NOTE_FILES = (
 )
 _MEMORY_WRITE_LOCK = Lock()
 _JOURNAL_HEADING = re.compile(r"^## \d{4}-\d{2}-\d{2}[ \t\r]*$", re.MULTILINE)
+_BULLET_PREFIX = re.compile(r"^(?:[-*+]\s+)+")
 
 
 
@@ -80,6 +81,8 @@ class WriteResult:
     error: str | None = None
     over_limit: bool = False
     moved: tuple[str, ...] = ()  # lines the write moved to the note's archive to make room, as the note held them
+    added: tuple[str, ...] = ()
+    removed: tuple[str, ...] = ()
 
 
 class LineDates:
@@ -194,6 +197,14 @@ class Home:
         path = self._resolve(rel)
         return path.read_text() if path.is_file() else ""
 
+    def recently_saved(self, rel: str, raw: str, now: datetime) -> bool:
+        cutoff = now - timedelta(days=1)
+        seen = self.dates.first_seen(rel, raw)
+        if seen is not None:
+            return seen >= cutoff.date()
+        # The doctor may be off or may not have observed the line yet. Until the file is a day old, keep it.
+        return datetime.fromtimestamp(self._resolve(rel).stat().st_mtime, now.tzinfo) >= cutoff
+
     def memory_write(
         self,
         rel: str,
@@ -206,6 +217,7 @@ class Home:
         today: date | None = None,
         owner_side: bool = False,
         hold_dated_plans: bool = False,
+        protect_recent: datetime | None = None,
     ) -> WriteResult:
         """`source` marks a write that came from the memory pass: the chat the facts came from. Such a write cannot
         pin a line (core marks in its text are dropped) and its lines get that chat's source tag unless it says `{any}`.
@@ -215,7 +227,7 @@ class Home:
         # Proposal decisions run in the store worker. Serialize their edits with memory passes.
         with _MEMORY_WRITE_LOCK:
             return self._memory_write(
-                rel, op, text, old, source, entities, today or date.today(), owner_side, hold_dated_plans,
+                rel, op, text, old, source, entities, today or date.today(), owner_side, hold_dated_plans, protect_recent,
             )
 
     @contextmanager
@@ -237,6 +249,7 @@ class Home:
         today: date,
         owner_side: bool,
         hold_dated_plans: bool = False,
+        protect_recent: datetime | None = None,
     ) -> WriteResult:
         try:
             path = self._resolve(rel)
@@ -251,7 +264,9 @@ class Home:
         former: list[tuple[str, str]] = []
 
         if op == "add":
-            line = self._shaped(rel, f"- {text}", source, entities)
+            line = self._shaped(rel, "\n".join(
+                f"- {_BULLET_PREFIX.sub('', part.strip())}" for part in text.splitlines()
+            ), source, entities)
             if not text.strip() or any(notes.blank_body(part) for part in line.splitlines()):
                 return WriteResult(False, current, "add needs `text`")
             new = f"{current.rstrip(chr(10))}\n{line}" if current.strip() else line
@@ -272,13 +287,16 @@ class Home:
                 return WriteResult(False, current, "that line belongs to another chat's notes")
             if hold_dated_plans and any(notes.dated_plan(line) for line in touched):
                 return WriteResult(False, current, "the owner needs to settle a dated plan before it can change")
+            if protect_recent is not None and any(self.recently_saved(rel, line, protect_recent) for line in touched):
+                return WriteResult(False, current, "a recent note is protected from automatic tidy-up")
             if op == "replace":
                 line_start = current.rfind("\n", 0, start) + 1
                 line_end = current.find("\n", end)
                 before, after = current[line_start:start], current[end:len(current) if line_end == -1 else line_end]
                 if source is not None:  # the new line's tag comes from `text` alone, never from what the old line carried
                     before, after = notes.strip_meta(before), notes.strip_meta(after)
-                replaced = [self._shaped(rel, line, source, entities) for line in (before + text + after).split("\n")]
+                replaced = [self._shaped(rel, re.sub(r"^(\s*[-*+]\s+)(?:[-*+]\s+)+", r"\1", line), source, entities)
+                            for line in (before + text + after).split("\n")]
                 if any(line.strip() and notes.blank_body(line) for line in replaced):
                     return WriteResult(False, current, "replace needs `text`")
                 lines[first:last + 1] = replaced
@@ -346,7 +364,10 @@ class Home:
             self._commit(rel, current, new, list(former), today)
         for record in reconciles:  # kept, under a name that no longer flags the note
             record.replace(record.with_name(record.name.replace(notes.UNSETTLED, notes.SETTLED, 1)))
-        return WriteResult(True, new, moved=tuple(moved))
+        return WriteResult(
+            True, new, moved=tuple(moved), added=tuple(_missing_lines(new, current.split("\n"))),
+            removed=tuple(_missing_lines(current, new.split("\n"))),
+        )
 
     def _commit(self, rel: str, current: str, new: str, former: list[tuple[str, str]], today: date) -> None:
         """Write a note, and the lines it gives up (`former`: each line and why) to its `<file>.former.md`, newest last,

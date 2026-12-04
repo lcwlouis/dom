@@ -6,6 +6,14 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.9.14] - 2026-12-04
+
+- **Done means done.** Dom checks his chat replies against what actually ran. A queued task, an approval still waiting and a failed action each get their real status. Slow replies start with Telegram typing.
+- **Manage reminders from the owner DM.** Ask what is pending, move an existing reminder or cancel it. Timed casual reminders get their own delivery, and a repeat needs an explicit request. Older casual reminders marked done without a delivery record show as unconfirmed. Migration `0051_reminder_delivery.sql`.
+- **Desktop work has a receipt.** See the outcome and a short result for desktop and self-directed tasks in Talk. Ask Dom to check or cancel a task by its current state.
+- **Memory notices reflect saved changes.** Dom reports the lines he actually added and removed, protects recent notes during automatic tidy-up, and keeps his own journal and personality distinct from the owner's notes.
+- **`/fresh` validates its arguments.** Use it by itself to start fresh or with `undo` to bring earlier messages back.
+
 ## [0.9.13] - 2026-12-04
 
 - **Browse every sticker in a set.** Open a set in Chats to see the stickers, their emoji and Dom’s descriptions as they become available. The detail view also lets you open the set in Telegram or remove it.

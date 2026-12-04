@@ -382,7 +382,7 @@ REQUESTED_ACTIONS = (
         r"sent|messaged|texted|emailed|forwarded|relayed|drafted|passed",
     ),
     _requested(
-        "delete", {"calendar", "files", "drive", "goals"},
+        "delete", {"calendar", "files", "drive", "goals", "remind", "desktop_task_control"},
         # "cancel that" or "scrap that" alone calls off the request itself
         r"(?:delete|remove)\b|get\s+rid\s+of\b"
         rf"|(?:cancel(?!\s+culture\s+(?:is|was)\b)|clear(?!\s+(?:skies|enough)\b)|scrap)\b"

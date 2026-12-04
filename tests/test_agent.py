@@ -746,7 +746,7 @@ def test_the_promising_sentence_is_quoted_as_written():
 
 def a_tool(name="calendar"):
     async def handler(args, ctx):
-        return "added"
+        return "Added dinner to the calendar."
     return Tool(name, "the calendar", {"type": "object", "properties": {}}, handler, {"owner_dm"})
 
 
@@ -768,14 +768,14 @@ async def test_an_unkept_promise_to_act_is_put_back_and_the_tool_is_then_called(
     assert script.requests[2]["messages"][-2]["role"] == "tool"
 
 
-async def test_a_promise_that_stands_after_one_put_back_is_sent_as_it_is(env):
+async def test_a_promise_that_stands_after_one_put_back_is_cut(env):
     script = Script(reply(PROMISE_ONLY), reply(PROMISE_ONLY))
     actions = await run_turn(
         make_client(script), [{"role": "user", "content": "hi"}], [a_tool()], ctx_for(env, scope="owner_dm", chat_id=OWNER),
         keep_word=True,
     )
     assert len(script.requests) == 2  # one put back, no more
-    assert [b.text for b in actions.bubbles] == ["fine, i'll fire one in again", "this time i check before i speak"]
+    assert [b.text for b in actions.bubbles] == ["this time i check before i speak"]
 
 
 async def test_a_promise_after_a_tool_call_in_the_turn_is_not_put_back(env):
@@ -1015,7 +1015,7 @@ def test_acknowledgements_questions_plans_and_reported_speech_claim_nothing(answ
     "Noted, but I can't do 9pm tonight, it's past. Tomorrow?", "noted, what time", "got it, 9 tonight or tomorrow",
     "will do, but when", "Noted, but the time has passed.", "noted, I didn't set it", "noted, it hasn't been set",
 ])
-async def test_reminder_put_back_sends_the_second_answer_as_written(env, answer, caplog):
+async def test_reminder_put_back_cuts_done_but_keeps_the_clarification(env, answer, caplog):
     from dom import turn_log
     from dom.tools import REMIND_REQUEST
 
@@ -1029,7 +1029,7 @@ async def test_reminder_put_back_sends_the_second_answer_as_written(env, answer,
             owner_ctx(env), required_tool=("remind", REMIND_REQUEST), **asked(owner),
         )
     assert len(script.requests) == 2
-    assert actions.bubbles[0].text == second
+    assert actions.bubbles[0].text == answer
     assert trace.steps.count("Required tool put back") == trace.steps.count("Reminder not set") == 1
     assert "Completion claim put back" not in trace.steps
     assert "reminder not set" in caplog.text
@@ -1049,8 +1049,8 @@ async def test_calendar_claim_is_cut_after_the_shared_reminder_put_back(env):
         )
 
     assert len(script.requests) == 2
-    assert actions.bubbles[0].text == "Reminder set for 9."
-    assert trace.steps.count("Required tool put back") == trace.steps.count("Unbacked completion cut") == 1
+    assert actions.bubbles[0].text == "nah, i haven't got that done."
+    assert trace.steps.count("Required tool put back") == trace.steps.count("Unsupported action claim blocked") == 1
     assert "Completion claim put back" not in trace.steps
 
 
@@ -1073,13 +1073,16 @@ async def test_a_failed_remind_call_still_gets_one_required_tool_put_back(env):
     assert actions.bubbles[0].text == question
 
 
-@pytest.mark.parametrize("answer", ["Set for 9.", "I'll set it now."])
-async def test_a_reminder_already_scheduled_before_retry_needs_no_put_back(env, answer):
+async def test_a_reminder_already_scheduled_before_retry_needs_no_put_back(env):
     from dom.tools import REMIND_REQUEST
 
     owner = "set a reminder for 9"
-    script = Script(reply(said(answer)), reply(said(answer)))
-    state = TurnRepairState(tools_succeeded={"remind"})
+    answer = "Set stretch for 9pm."
+    script = Script(reply(said(answer)))
+    state = TurnRepairState()
+    function = call("remind", {"action": "create"})["function"]
+    state.ledger.record(function, json.dumps({"id": "r000000000000001", "text": "stretch",
+                                             "when": "2026-01-01T21:00:00+00:00"}), ("remind", "{}", 1))
     actions = await run_turn(
         make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env),
         required_tool=("remind", REMIND_REQUEST), repair_state=state, keep_word=True, **asked(owner),
@@ -1116,7 +1119,7 @@ async def test_a_different_tools_result_does_not_back_the_claim(env):
 
 async def test_the_requested_tools_result_backs_the_claim(env):
     owner = "add it to my calendar"
-    script = Script(reply(tool_calls=[call("calendar", {})]), reply(said("added it")))
+    script = Script(reply(tool_calls=[call("calendar", {"action": "add"})]), reply(said("added it")))
     actions = await run_turn(
         make_client(script), [{"role": "user", "content": owner}], [a_tool("calendar")], owner_ctx(env), **asked(owner),
     )
@@ -1154,13 +1157,14 @@ async def test_an_asked_for_selfie_is_not_a_send_the_tools_must_back(env):
         assert actions.bubbles[0].text == "sent!"
 
 
-async def test_the_check_needs_a_request_and_an_offered_tool_for_it(env):
-    # No request in the owner's message (or not the owner's DM: dispatch passes none), or no tool here that does it.
-    for tools, request in (([a_tool("remind")], {}), ([a_tool("calendar")], asked("set a reminder for 9"))):
-        script = Script(reply(said("done, i added it")))
-        actions = await run_turn(make_client(script), [{"role": "user", "content": "x"}], tools, owner_ctx(env), **request)
-        assert len(script.requests) == 1
-        assert actions.bubbles[0].text == "done, i added it"
+async def test_a_requested_action_can_be_unbacked_when_its_tool_is_unavailable(env):
+    script = Script(reply(said("done, i added it")), reply(said("done")))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "set a reminder for 9"}], [a_tool("calendar")],
+        owner_ctx(env), **asked("set a reminder for 9"),
+    )
+    assert len(script.requests) == 2
+    assert actions.bubbles[0].text == "nah, i haven't got that done."
 
 
 async def test_a_repeated_claim_has_only_its_sentence_cut(env):
@@ -1176,11 +1180,11 @@ async def test_a_repeated_claim_has_only_its_sentence_cut(env):
         )
     assert len(script.requests) == 2
     assert actions.bubbles[0].text == "Which day did you mean?"
-    assert "Unbacked completion cut" in trace.steps
+    assert "Unsupported action claim blocked" in trace.steps
 
 
-async def test_a_repeated_claim_that_is_the_whole_answer_goes_out_as_it_is(env):
-    """Never a fixed stand-in line: the second answer is sent and the Turn log records it."""
+async def test_a_repeated_claim_that_is_the_whole_answer_gets_an_honest_fallback(env):
+    """A second unsupported claim cannot reach the owner."""
     from dom import turn_log
 
     owner = "set a reminder for 9"
@@ -1191,8 +1195,8 @@ async def test_a_repeated_claim_that_is_the_whole_answer_goes_out_as_it_is(env):
             make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env), **asked(owner),
         )
     assert len(script.requests) == 2
-    assert [bubble.text for bubble in actions.bubbles] == ["done"]
-    assert "Unbacked completion kept" in trace.steps
+    assert [bubble.text for bubble in actions.bubbles] == ["nah, i haven't got that done."]
+    assert "Unsupported action claim blocked" in trace.steps
 
 
 async def test_completion_repair_shares_its_budget_with_recomposition(env):
@@ -1216,7 +1220,7 @@ async def test_completion_after_a_tool_result_survives_recomposition(env):
 
     owner = "add it to my calendar"
     state = TurnRepairState()
-    script = Script(reply(tool_calls=[call("calendar", {})]), reply(PROMISE_DONE), reply(PROMISE_DONE))
+    script = Script(reply(tool_calls=[call("calendar", {"action": "add"})]), reply(PROMISE_DONE), reply(PROMISE_DONE))
     for expected_calls in (2, 3):
         actions = await run_turn(
             make_client(script), [{"role": "user", "content": owner}], [a_tool()], owner_ctx(env),
@@ -1470,7 +1474,7 @@ async def test_lazy_intent_is_awaited_once_only_at_final_answer_not_during_tool_
     assert actions.bubbles[0].text == "What times for both reminders?"
 
 
-async def test_lazy_intent_reminder_drops_reminder_from_requested_and_keeps_other_actions(env):
+async def test_lazy_intent_checks_reminder_and_other_actions(env):
     from dom import turn_log
     from dom.actions import REQUESTED_ACTIONS
     from dom.intent import TurnIntent
@@ -1489,9 +1493,9 @@ async def test_lazy_intent_reminder_drops_reminder_from_requested_and_keeps_othe
             [a_tool("remind"), a_tool("calendar")], owner_ctx(env), intent=lazy_intent,
         )
     assert len(script.requests) == 2
-    assert actions.bubbles[0].text == "Reminder set for 9."
+    assert actions.bubbles[0].text == "nah, i haven't got that done."
     assert trace.steps.count("Required tool put back") == 1
-    assert trace.steps.count("Unbacked completion cut") == 1
+    assert trace.steps.count("Unsupported action claim blocked") == 1
     assert "Completion claim put back" not in trace.steps
 
 
