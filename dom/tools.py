@@ -15,6 +15,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 
 from dom import global_search, own_code
+from dom.actions import MOVE_REMINDER_REQUEST
 from dom.active_context import history as _carried
 from dom._version import VERSION
 from dom.briefs import LIMITS as BRIEF_LIMITS, write_brief
@@ -194,17 +195,16 @@ REMIND_RESULT = (
 )
 
 _REPEAT_REQUEST = {
-    "daily": re.compile(r"\b(?:daily|(?:every|each) (?:day|morning|evening|night))\b", re.I),
-    "weekdays": re.compile(r"\b(?:weekdays?|mon(?:day)?\s*(?:-|to|through)\s*fri(?:day)?)\b", re.I),
-    "weekly": re.compile(r"\b(?:weekly|(?:every|each) (?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b", re.I),
+    "daily": re.compile(r"\b(?:daily|todos los días|cada día|(?:every|each) (?:day|morning|evening|night))\b", re.I),
+    "weekdays": re.compile(r"\b(?:weekdays?|de lunes a viernes|mon(?:day)?\s*(?:-|to|through)\s*fri(?:day)?)\b", re.I),
+    "weekly": re.compile(r"\b(?:weekly|cada semana|todas las semanas|(?:every|each) (?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b", re.I),
 }
 _REPEAT_REFUSAL = re.compile(
     r"\b(?:no repeat|once only|just once|one[- ]off|do(?:n't| not) repeat|stop repeating|not (?:daily|weekly|every))\b", re.I,
 )
-_MOVE_REQUEST = re.compile(
-    r"(?:^|[.!?\n,]\s*)(?:(?:can you|could you|please|actually|just|yeah|ok)\s+)*"
-    r"(?:move|reschedule|push back|bring forward|change)\b.{0,90}\b(?:reminder|ping|one|it|instead|to)\b", re.I,
-)
+# An English reminder request. When the owner wrote one, its cadence words are the authority on a repeat; in another
+# language the model's reading of the request (and the intent pass that asked for the reminder) decides.
+_ENGLISH_REMINDER = re.compile(r"\b(?:remind|reminders?)\b", re.I)
 
 
 async def _remind(args: dict, ctx: TurnCtx) -> str:
@@ -221,16 +221,22 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         return json.dumps({"action": action, "include_history": bool(args.get("include_history")),
                            "reminders": [ctx.reminders.describe(row) for row in rows]}, ensure_ascii=False)
     if ctx.owner_texts is not None:
-        text = ctx.owner_texts[-1] if ctx.owner_texts else ""
-        if not any(char.isalnum() for char in re.sub(r"[#*0-9]\ufe0f?\u20e3", "", text)):
+        texts = [text.replace("’", "'") for text in ctx.owner_texts]
+        worded = [text for text in texts if any(char.isalnum() for char in re.sub(r"[#*0-9]\ufe0f?\u20e3", "", text))]
+        if not worded:
             return "error: a reaction or emoji does not authorize changing reminders"
-        if action == "create" and _MOVE_REQUEST.search(text):
+        if (action == "create" and any(MOVE_REMINDER_REQUEST.search(text) for text in worded)
+                and await ctx.reminders.active()):
             return "error: changing the time of an existing reminder needs update with its id"
         if args.get("repeat"):
             repeat = args["repeat"]
             cadence = _REPEAT_REQUEST.get(repeat) if isinstance(repeat, str) else None
-            authored = "\n".join(ctx.owner_texts).replace("’", "'")
-            if cadence is None or not cadence.search(authored) or _REPEAT_REFUSAL.search(authored):
+            authored = "\n".join(worded)
+            quote = args.get("repeat_phrase")
+            quoted = isinstance(quote, str) and bool(quote.strip()) and quote.casefold() in authored.casefold()
+            if cadence is None or _REPEAT_REFUSAL.search(authored) or not (
+                cadence.search(authored) or (quoted and not _ENGLISH_REMINDER.search(authored))
+            ):
                 return "error: repeat needs an explicit request for that recurring schedule"
     if action in ("update", "cancel"):
         ref = args.get("id")
@@ -291,6 +297,7 @@ REMIND_TOOL = Tool(
             "text": {"type": "string"},
             "importance": {"type": "string", "enum": ["critical", "normal", "casual"], "default": "normal"},
             "repeat": {"type": "string", "enum": ["", "daily", "weekdays", "weekly"], "default": ""},
+            "repeat_phrase": {"type": "string", "description": "Quote the owner's exact words specifying the recurring cadence in their language."},
             "goal_id": {"type": "string", "description": "A goal's id, as the goals tool lists it"},
         },
         "required": ["action"],
@@ -515,13 +522,14 @@ async def _desktop_task_control(args: dict, ctx: TurnCtx) -> str:
         ]}, ensure_ascii=False)
     if action not in ("status", "cancel") or not isinstance(ref, str):
         return "error: use status to find the task id, then pass it to status or cancel"
-    own_work = ref.lower().startswith("s")
+    ref = ref.lower()  # public ids are lowercase; the cancel's guard compares it exactly
+    own_work = ref.startswith("s")
     task_id = await ctx.store.resolve("s" if own_work else "d", ref)
     if task_id is None:
         return "error: task not found; use status to check its id"
     get = ctx.store.get_self_task if own_work else lambda task: ctx.store.get_desktop_task(ctx.chat_id, task)
     row = await get(task_id)
-    if row is None or row["public_id"] != ref.lower():
+    if row is None or row["public_id"] != ref:
         return "error: task not found; use status to check its id"
     if action == "status":
         return json.dumps({"action": action, **describe_task(row, ctx.app.config, result=True)}, ensure_ascii=False)

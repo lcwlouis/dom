@@ -27,7 +27,7 @@ from pydantic import TypeAdapter, ValidationError
 from dom.agent import parse_actions
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.models import StoredMessage
-from dom.notice import send_notice
+from dom.notice import send_notice, shorten
 from dom.prompt import build_messages
 from dom.telegram.executor import FloodBudget, send_chunk, send_text
 from dom.telegram.format import TextChunk, format_delivery
@@ -48,6 +48,7 @@ IMPORT_SCHEDULE_UNAVAILABLE = "Dom needs a supported schedule before he can set 
 MAX_ATTEMPTS = 10
 MAX_BACKOFF_MINUTES = 60
 UNDELIVERABLE_RETRY = timedelta(hours=6)  # a critical reminder is never given up; a gone destination is tried this slowly
+CASUAL_STALE = timedelta(hours=3)  # a casual reminder further behind than this is skipped, not sent "(late)"
 RETRY_STATE_PREFIX = "reminder_retry:"
 _UNDELIVERABLE = re.compile(
     r"chat not found|user not found|user is deactivated|bot was blocked|can't initiate conversation", re.IGNORECASE,
@@ -491,6 +492,20 @@ class Reminders:
         next_due = _next_due(due, row["repeat"], now, self._tz)
         await self.app.store.finish_reminder(row["id"], now.isoformat(), next_due)
 
+    async def _skip(self, row: dict, now: datetime) -> None:
+        async with self._delivery_lock:
+            if row["id"] in self._in_flight:
+                return
+            next_due = _next_due(datetime.fromisoformat(row["due_at"]), row["repeat"], now, self._tz)
+            if not await self.app.store.skip_reminder(row["id"], row["due_at"], next_due):
+                return
+            self._deliveries.pop(row["id"], None)
+        log.info("skipped casual reminder %s: overdue since %s", row["id"], row["due_at"])
+        await self.app.store.record_owner_event(
+            f"Casual reminder #{row['public_id']} was skipped, not sent: it was more than "
+            f"{int(CASUAL_STALE.total_seconds() // 3600)} hours overdue ({shorten(row['text'], 120)})."
+        )
+
     async def tick(self, *, startup: bool = False) -> None:
         app = self.app
         owner = app.owner_id
@@ -518,7 +533,12 @@ class Reminders:
                 if delivery is not None and delivery.retry_at and delivery.retry_at > now:
                     continue
                 missed = self._started_at is not None and due < self._started_at
-                if row["importance"] != "critical" and asleep and not missed:
+                if row["importance"] == "casual" and missed and now - due > CASUAL_STALE:
+                    # A casual one that came due while Dom was down (an upgrade's backlog) and is this far behind has had
+                    # its moment: pass over it quietly instead of a "(late)" ping, at night or in a burst.
+                    await self._skip(row, now)
+                    continue
+                if row["importance"] != "critical" and asleep and (not missed or row["importance"] == "casual"):
                     continue
                 late = missed or now - due > timedelta(minutes=30)
                 pending.append(self._deliver(owner, row, late))

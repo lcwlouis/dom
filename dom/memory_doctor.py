@@ -813,6 +813,7 @@ class MemoryDoctor:
             same, _ = candidate_pairs(every, changed)
             fixes += self._duplicates(same)
             status = "no-jev"
+        app.home.dates.replace(seen)  # The tidy-up uses the per-line dates from this scan.
         tidy, held = await self._tidy(files, lines_by_file, state)
         fixes += tidy
         if held and status in ("done", "no-jev"):
@@ -829,7 +830,6 @@ class MemoryDoctor:
         if status == "done":
             state["notes"] = {rel: content_version(text) for rel, (text, _) in files.items() if rel not in unfinished}
         state["seen"] = seen
-        app.home.dates.replace(seen)  # the write path's view of which lines are old (dom.home.make_room)
         state["last_run"] = self._now().isoformat()
         state["status"] = status
         state["counts"] = {"notes": len(files), "lines": len(every), "checked": len(changed), "filed": len(filed),

@@ -2,6 +2,7 @@
 
 import re
 
+from dom.desktop.tools import untrusted
 from dom.notice import first_sentence, shorten
 from dom.secrets import redact_secrets
 
@@ -36,8 +37,10 @@ async def record_task_receipt(app, row: dict, *, own_work: bool = False) -> None
     container = row.get("container")
     where = f" on the {container} desktop" if container and container != "default" else ""
     text = f"{label} #{task['id']}{where} {status}: {task['title']}"
+    # The reason and the result are the worker's words about web pages: data in Dom's history, never instructions.
+    # Keeping them (not just "done") is what lets Dom answer what a task found.
     if reason := task.get("reason"):
-        text += f". Reason: {reason}"
+        text += f". Reason: {untrusted(reason, limit=300)}"
     if result := task.get("unchecked_result"):
-        text += f". Worker result (unchecked): {result}"
+        text += f". Worker result (unchecked): {untrusted(result, limit=360)}"
     await app.store.record_owner_event_once(f"task-report:{task['id']}", text, origin="task-report")

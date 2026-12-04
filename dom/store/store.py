@@ -4328,6 +4328,18 @@ class Store:
             (fired_at, "active" if next_due else "done", next_due, reminder_id),
         )
 
+    async def skip_reminder(self, reminder_id: int, due_at: str, next_due: str | None) -> bool:
+        """Pass over one occurrence without sending it: a one-off ends unconfirmed, a repeat moves to `next_due`."""
+        def run() -> bool:
+            with self._conn:
+                return self._conn.execute(
+                    "UPDATE reminders SET status = ?, due_at = COALESCE(?, due_at) "
+                    "WHERE id = ? AND status = 'active' AND importance = 'casual' AND due_at = ?",
+                    ("active" if next_due else "done", next_due, reminder_id, due_at),
+                ).rowcount == 1
+
+        return await self._run(run)
+
     async def set_reminder_undeliverable(self, reminder_id: int, undeliverable: bool = True) -> None:
         await self._run(
             self._conn.execute,

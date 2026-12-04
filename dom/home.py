@@ -88,17 +88,23 @@ class WriteResult:
 class LineDates:
     """The day each note line was first seen, by `notes.seen_key`: the memory doctor keeps this record (its `seen`
     state) and shares it here after each run and at start-up. Every Home scoped from the app's reads the same record,
-    so the write path tells old lines from recent ones without a database call under the memory lock. A line it has
-    no day for is new since the doctor last looked: recent."""
+    so the write path tells old lines from recent ones without a database call under the memory lock. Lines the
+    memory pass adds are marked with their day too (`mark`), so they read as recent even while the doctor is off.
+    Making room (`make_room`) treats a line with no day as new; the tidy-up guard (`Home.recently_saved`) as old."""
 
     def __init__(self) -> None:
         self._days: dict[str, str] = {}
+        self._written: dict[str, str] = {}  # lines this process added, kept across the doctor's `replace`
+
+    def mark(self, rel: str, raw: str, day: date) -> None:
+        self._written[notes.seen_key(rel, notes.fact_text(raw))] = day.isoformat()
 
     def replace(self, days: Mapping[str, str]) -> None:
         self._days = {key: day for key, day in days.items() if isinstance(key, str) and isinstance(day, str)}
 
     def first_seen(self, rel: str, raw: str) -> date | None:
-        day = self._days.get(notes.seen_key(rel, notes.fact_text(raw)))
+        key = notes.seen_key(rel, notes.fact_text(raw))
+        day = self._written.get(key) or self._days.get(key)
         try:
             return date.fromisoformat(day) if day else None
         except ValueError:
@@ -198,12 +204,13 @@ class Home:
         return path.read_text() if path.is_file() else ""
 
     def recently_saved(self, rel: str, raw: str, now: datetime) -> bool:
-        cutoff = now - timedelta(days=1)
+        """Whether a line was saved in the last day: by the doctor's record or the memory pass's own adds. A line with
+        no recorded day is old for the write path (the file's mtime is no guide: one unrelated add made every line in
+        it look new)."""
         seen = self.dates.first_seen(rel, raw)
-        if seen is not None:
-            return seen >= cutoff.date()
-        # The doctor may be off or may not have observed the line yet. Until the file is a day old, keep it.
-        return datetime.fromtimestamp(self._resolve(rel).stat().st_mtime, now.tzinfo) >= cutoff
+        if seen is None:
+            return False
+        return seen >= (now - timedelta(days=1)).date()
 
     def memory_write(
         self,
@@ -226,9 +233,12 @@ class Home:
         asks the owner about it instead (dom.memory_doctor.queue_dated_plan)."""
         # Proposal decisions run in the store worker. Serialize their edits with memory passes.
         with _MEMORY_WRITE_LOCK:
-            return self._memory_write(
-                rel, op, text, old, source, entities, today or date.today(), owner_side, hold_dated_plans, protect_recent,
-            )
+            day = today or date.today()
+            result = self._memory_write(rel, op, text, old, source, entities, day, owner_side, hold_dated_plans, protect_recent)
+            if result.ok:
+                for line in result.added:
+                    self.dates.mark(rel, line, day)
+            return result
 
     @contextmanager
     def writes_held(self) -> Iterator[None]:

@@ -14,7 +14,7 @@ from dom.tools import DESKTOP_TASK_CONTROL, REMIND_TOOL, TurnCtx
 from dom.window import _floor
 from test_agent import Script, call, reply, said
 from test_desktop_fleet import fleet_for
-from test_memory_pass import add as note_add, ops, put
+from test_memory_pass import add as note_add, doctor_on, ops, put
 from test_tracer import SAME_SITE
 from test_usage import chat, deliver, online
 from tghelpers import GROUP, OWNER, tg
@@ -61,6 +61,7 @@ async def test_move_cancel_and_list_use_one_persisted_reminder(make_app):
     ("1️⃣", "", False),
     ("remind me to stretch at 9pm", "daily", False),
     ("remind me to stretch at 9pm on weekdays", "daily", False),
+    ("recuérdame estirar todos los días", "daily", True),
     ("remind me to stretch daily at 9pm", "daily", True),
 ])
 async def test_reminder_creation_needs_explicit_recurrence_and_more_than_emoji(make_app, text, repeat, saved):
@@ -111,7 +112,7 @@ async def test_false_cancel_of_a_running_task_is_rejected_then_real_cancel_chang
     try:
         # Normal chat composition already owns this slot. Cancellation may not await a report which needs it.
         async with app.dispatch._dispatch_slot(OWNER, wait_media=False):
-            raw = await asyncio.wait_for(DESKTOP_TASK_CONTROL.handler({"action": "cancel", "id": ref}, ctx), 2)
+            raw = await asyncio.wait_for(DESKTOP_TASK_CONTROL.handler({"action": "cancel", "id": ref.upper()}, ctx), 2)
         assert json.loads(raw)["status"] == "cancelled"
         assert (await app.store.get_desktop_task(OWNER, key))["status"] == "cancelled"
         status = json.loads(await DESKTOP_TASK_CONTROL.handler({"action": "status", "id": ref}, ctx))
@@ -140,7 +141,7 @@ async def test_terminal_receipt_is_once_in_model_history_and_talk_poll(make_app,
     assert guest["messages"] == []
     window = await app.store.get_recent_chat_window(OWNER)
     xml = app.store.format_chat_window_xml(OWNER, window)
-    assert xml.count("Worker result (unchecked): Example Domain.") == 1
+    assert xml.count("Worker result (unchecked): &lt;untrusted_tool_result&gt;\nExample Domain.") == 1
     assert (await app.store.get_desktop_task(OWNER, key))["status"] == "done"
 
 
@@ -158,8 +159,7 @@ async def test_memory_notice_reports_applied_changes_and_keeps_yesterday_note(ma
     home = app.home.scoped(allow_private=True)
     rel = "private/NOTES.md"
     home._write_regular(rel, "- Saved blue pen preference\n- Old unused reminder wording\n")
-    home.dates.replace({seen_key(rel, "Old unused reminder wording"): "2025-12-01",
-                        seen_key(rel, "Saved blue pen preference"): "2026-01-01"})
+    home.dates.replace({seen_key(rel, "Saved blue pen preference"): "2026-01-01"})
     await put(app, OWNER, 1, "I like tea", sender=OWNER)
     await MemoryPass(app).run(OWNER)
     assert home.read(rel).splitlines() == ["- Saved blue pen preference", "- likes tea"]
@@ -272,3 +272,71 @@ async def test_memory_reports_a_committed_removal_when_the_consolidation_call_fa
     assert "Old preference" in home.read("private/NOTES.former.md")
     assert [call[2] for call in app.bot.of("send", OWNER)] == ["📝 Noted:\nRemoved from NOTES.md: Old preference"]
     assert [row for row in await app.store.get_memory_batch(OWNER, 100) if row.role == "user"] == []
+
+
+@pytest.mark.parametrize("request_text", [
+    "change of plan, remind me to call mum at 5pm instead",
+    "Change the bedsheets tomorrow, remind me to call mum at 5pm",
+])
+async def test_new_reminder_with_existing_one_and_final_emoji(make_app, request_text):
+    app = make_app()
+    reminders = app.dispatch.reminders
+    await reminders.create("2026-01-01T14:00", "Water plants")
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app,
+                  reminders=reminders, owner_texts=(request_text, "👍"))
+    draft = "got it, i'll remind you to call mum at 5pm. i sent you the link."
+    args = {"action": "create", "text": "call mum", "when": "2026-01-01T17:00"}
+    script = Script(reply(tool_calls=[call("remind", args)]), reply(said(draft)))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        answer = await run_turn(chat(http, app), [{"role": "user", "content": request_text}], [REMIND_TOOL], ctx, keep_word=True)
+    assert len(await reminders.active()) == 2
+    assert answer.bubbles[0].text == draft
+
+
+@pytest.mark.parametrize("mode", ["absent", "timeout", "low"])
+@pytest.mark.parametrize("tool,action,draft", [
+    ("calendar", "add", "added lunch to your calendar."),
+    ("gmail", "send", "sent the email."),
+])
+async def test_success_receipt_survives_unavailable_or_uncertain_jev(make_app, mode, tool, action, draft):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    class Judge:
+        async def decide(self, state, questions):
+            if mode == "timeout":
+                raise TimeoutError
+            return {"claim_0": {"choice": "unsupported", "confidence": 0.51}}
+
+    app = make_app()
+    app.dispatch.jev = None if mode == "absent" else Judge()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app)
+    ledger = TurnLedger()
+    ledger.record({"name": tool, "arguments": json.dumps({"action": action})}, draft, (tool, action, 0))
+    answer = await verify(Actions(bubbles=[Bubble(text=draft)]), ledger, (), ctx, True)
+    assert answer.bubbles[0].text == draft
+
+
+@pytest.mark.parametrize("message", ["remove that note", "the trip's off"])
+async def test_owner_can_remove_recent_note(make_app, message):
+    app = make_app(contents=(ops({"op": "remove", "file": "NOTES.md", "old": "- Trip to Paris on 5 Dec"}),))
+    doctor_on(app)
+    home = app.home.scoped(allow_private=True)
+    home.memory_write("private/NOTES.md", "add", "- Trip to Paris on 5 Dec", today=app.dispatch.now().date())
+    await put(app, OWNER, 1, message, sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert "Trip to Paris on 5 Dec" not in home.read("private/NOTES.md")
+    assert "Trip to Paris on 5 Dec" in home.read("private/NOTES.former.md")
+
+
+async def test_pending_chat_message_reports_owner_approval(make_app):
+    from dom.actions import Actions, Bubble, requested_actions
+    from dom.turn_ledger import TurnLedger, verify
+
+    app = make_app()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app)
+    ledger = TurnLedger()
+    ledger.record({"name": "message_chat"}, "asked the owner for approval", ("message_chat", "", 0))
+    answer = await verify(Actions(bubbles=[Bubble(text="sent the message.")]), ledger,
+                          requested_actions("send the message"), ctx, True)
+    assert answer.bubbles[0].text == "that message is waiting on your ok before it goes out."

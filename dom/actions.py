@@ -628,3 +628,13 @@ class SendFile:
 
     filename: str
     data: bytes
+
+
+# The owner asks to change the time of a reminder that already exists: a moving verb whose own clause names the reminder
+# ("move it", "push back my 5pm reminder", "reschedule the plant one"). The clause stops at a comma or sentence end, so
+# "change of plan, remind me at 5 instead" and "change the bedsheets tomorrow, remind me to do it" are new reminders.
+MOVE_REMINDER_REQUEST = re.compile(
+    r"\b(?:move|reschedule|push(?:\s+it)?\s+back|bring(?:\s+it)?\s+forward|change|shift)\b"
+    r"(?!\s+of\b)[^.!?,;\n]{0,60}?\b(?:reminders?|ping|nudge|one|it)\b",
+    re.IGNORECASE,
+)

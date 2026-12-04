@@ -138,12 +138,13 @@ class _Applied:
     removed: tuple[str, ...]
 
 
-_FORGET_REQUEST = re.compile(r"(?:^|[.!?\n]\s*|\b(?:please|pls)\s+)forget\s+(?!it\s+was\b)", re.I)
+_FORGET_REQUEST = re.compile(r"(?:^|[.!?\n]\s*|\b(?:please|pls)\s+)(?:forget\s+(?!it\s+was\b)|"
+    r"(?:remove|delete) (?:that|this|the) note\b|(?:the|our|my) (?:trip|meetup|appointment|plan)(?:'s| is) off\b)", re.I)
 
 
 def _asks_forget(messages: list[StoredMessage], owner_id: int) -> bool:
     return any(m.role == "user" and m.authored and m.sender_user_id == owner_id
-               and _FORGET_REQUEST.search(m.text.strip()) for m in messages)
+               and _FORGET_REQUEST.search(m.text.strip().replace("’", "'")) for m in messages)
 
 
 def _parse(reply: str | None) -> list[Any] | None:
@@ -478,7 +479,8 @@ class MemoryPass:
                     rel, kind, text, old, source=str(chat_id), entities=entities, today=self._today(),
                     owner_side=scope == "owner_dm",  # only the owner's own pass moves lines to an archive
                     hold_dated_plans=held and not (kind == "remove" and forget) and self.app.memory_doctor.settles_dated_plans(rel),
-                    protect_recent=self.app.dispatch.now() if consolidation or (kind == "remove" and not forget) else None,
+                    # Only a tidy-up keeps its hands off fresh lines; a removal from what the owner said goes through.
+                    protect_recent=self.app.dispatch.now() if consolidation else None,
                 )
         except (OSError, ValueError) as exc:
             return None, str(exc)

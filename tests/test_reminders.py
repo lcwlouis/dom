@@ -88,7 +88,7 @@ async def test_an_unkept_reminder_gets_one_repair_and_reports_the_result(make_ap
             "action": "create", "text": "Stretch", "repeat": "",
         }
     assert [call[2] for call in app.bot.of("send")] == [
-        final if past else "set Stretch for 2 Jan, 21:00.",
+        final if past else "Set for tomorrow at 9pm.",  # the receipt backs it: Jev is absent, so the draft stands
     ]
 
 
@@ -243,7 +243,7 @@ async def test_normal_styling_falls_back_to_the_stored_text(make_app):
     assert await app.dispatch.reminders.active() == []
 
 
-async def test_startup_delivers_all_missed_timed_reminders_even_asleep(make_app):
+async def test_startup_delivers_missed_timed_reminders_asleep_but_casual_ones_wait(make_app):
     app = make_app(contents=('{"no_response":true}',) * 3)
     clock = app.dispatch.now
     clock.at = clock.at.replace(hour=2)
@@ -251,8 +251,27 @@ async def test_startup_delivers_all_missed_timed_reminders_even_asleep(make_app)
         await add(app, importance, when="2026-01-01T02:01")
     clock.advance(minutes=2)
     await app.dispatch.reminders.tick(startup=True)
-    assert [call[2] for call in app.bot.of("send", OWNER)] == ["⏰ Check the kettle (late)"] * 3
-    assert await app.dispatch.reminders.active() == []
+    assert [call[2] for call in app.bot.of("send", OWNER)] == ["⏰ Check the kettle (late)"] * 2
+    casual, = await app.dispatch.reminders.active()
+    assert casual["importance"] == "casual"
+
+
+async def test_a_stale_casual_backlog_is_skipped_quietly_not_sent_late(make_app):
+    app = make_app(contents=('{"no_response":true}',) * 3)
+    reminders = app.dispatch.reminders
+    old = await reminders.create("2026-01-01T12:30", "Stretch", "casual")
+    daily = await reminders.create("2026-01-01T12:30", "Water the plants", "casual", "daily")
+    recent = await reminders.create("2026-01-01T15:10", "Check the kettle", "casual")
+    app.dispatch.now.advance(hours=3, minutes=50)  # Dom was down from before 12:30 until 15:50
+    await reminders.tick(startup=True)
+    assert [call[2] for call in app.bot.of("send", OWNER)] == ["⏰ Check the kettle (late)"]
+    rows = {row["id"]: row for row in await reminders.list_all()}
+    assert rows[old]["status"] == "done" and not rows[old]["delivery_confirmed"] and rows[old]["fired_at"] is None
+    assert rows[daily]["status"] == "active" and rows[daily]["due_at"] > "2026-01-01T13:00"
+    assert rows[recent]["status"] == "done" and rows[recent]["delivery_confirmed"]
+    assert reminders.describe(rows[old])["last_fired"] is None
+    window = str(await app.store.get_recent_chat_window(OWNER))
+    assert "was skipped, not sent" in window
 
 
 @pytest.mark.parametrize("repeat,due,next_due", [

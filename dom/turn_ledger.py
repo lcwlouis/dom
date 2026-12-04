@@ -12,7 +12,7 @@ from functools import partial
 from typing import Literal
 
 from dom import turn_log
-from dom.actions import Actions, Bubble, RequestedAction, completion_sentences, promised_action
+from dom.actions import MOVE_REMINDER_REQUEST, Actions, Bubble, RequestedAction, completion_sentences, promised_action, requested_actions
 from dom.jev import JevUnavailable
 from dom.notice import shorten
 from dom.secrets import redact_secrets
@@ -156,6 +156,20 @@ UNSUPPORTED_NAG = re.compile(
     re.I,
 )
 _HOLD_ON = re.compile(r"\b(?:hold on|give me a (?:sec|moment)|on it|checking now|let me search)\b", re.I)
+# With reminder context, "cancelled it" and "set for 5pm" refer back to the reminder.
+_IMPLIED_REMINDER = re.compile(
+    r"(?:i(?:'ve| have)? )?(?:set|added|scheduled|created|cancell?ed|cleared|removed|deleted)"
+    r"(?: (?:it|that|them))?(?: (?:for|at|to) .+)?[.! ]*", re.I,
+)
+# Words that put a sentence on something other than a reminder ("i sent you the link", "added it to your calendar").
+_OTHER_OBJECT = re.compile(
+    r"\b(?:calendar|event|e-?mail|mail|draft|file|folder|doc|goal|task|link|message|booking|notes?|photo|pic)s?\b", re.I,
+)
+# Jev checks a claim only after a receipt already backs it (every uncertain verdict below has one), to catch a detail
+# the receipt contradicts. So its verdict blocks a claim only when it picks "unsupported", with this confidence or more.
+# The pinned Jev's two-way choices come back at 0.56 to 0.67 when it is sure, so 0.85 ignored nearly every answer;
+# just past a coin flip counts its pick, and anything less (or no answer) leaves the receipt-backed draft alone.
+JEV_BLOCK_CONFIDENCE = 0.55
 _VERIFIER = {
     "claim": {
         "type": "choice",
@@ -225,7 +239,6 @@ def _reminder_claim(text: str, entries: list[Receipt], ctx) -> bool | None:
 
 
 _TASK_REQUEST = re.compile(r"\b(?:stop|abort|cancel|kill|check)\b[^.!?\n]{0,45}\b(?:task|that|it)\b", re.I)
-_MOVE_REQUEST = re.compile(r"\b(?:move|reschedule|push back|bring forward)\b[^.!?\n]{0,75}\b(?:one|it|instead)\b", re.I)
 _MEMORY_REQUEST = re.compile(r"^\s*(?:please\s+)?forget\s+", re.I)
 _BARE_DONE = re.compile(r"^\s*(?:all\s+)?(?:done|sorted|all set)[.! ,]*$", re.I)
 _NO_DESKTOP = re.compile(r"\b(?:nothing(?:'s| is)? running|no (?:active|running) (?:desktop )?tasks)\b", re.I)
@@ -282,6 +295,28 @@ def _active(ctx, ledger: TurnLedger, kind: str) -> list[dict]:
     return list(by_id.values())
 
 
+def _named_reminder(clean: str, ctx, ledger: TurnLedger) -> bool:
+    """Whether a sentence names a reminder: the word, a reminder id, or the text of one Dom knows about."""
+    if _REMINDER.search(clean) or any(ref.lower().startswith("r") for ref in _ID.findall(clean)):
+        return True
+    rows = [*ctx.active_reminders, *(item.facts for item in ledger.entries if item.tool == "remind")]
+    rows += [row for item in ledger.match("remind", "list") for row in item.facts.get("reminders", ())]
+    folded = clean.casefold()
+    return any(isinstance(row.get("text"), str) and len(row["text"]) > 2 and row["text"].casefold() in folded for row in rows)
+
+
+def _promise(clean: str, ledger: TurnLedger, ctx) -> tuple[bool | None, str]:
+    """A future-tense promise is kept when an action is waiting on someone, or when the change it promises was made."""
+    if any(item.outcome == "pending" for item in ledger.entries):
+        return True, ""
+    if re.search(r"\b(?:remind|nudge|ping) you\b", clean, re.I):
+        return _reminder_claim(clean, ledger.match("remind", "create", "update"), ctx), "reminder"
+    # Use the same tool and action matching as the owner request, applied to the promised action.
+    command = re.split(r"\b(?:i'll|i will|let me|lemme|gonna)\s+", clean, flags=re.I)[-1]
+    promises = requested_actions(command)
+    return bool(promises and all(ledger.backs(action) for action in promises)), "promise"
+
+
 def _verdict(
     text: str, ledger: TurnLedger, requested: tuple[RequestedAction, ...], owner_text: str, ctx, keep_word: bool,
 ) -> tuple[bool | None, str]:
@@ -297,16 +332,25 @@ def _verdict(
         return False, "search"
 
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
-    move_requested = bool(ctx.active_reminders and _MOVE_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
-    reminder_context = bool(_REMINDER.search(clean) or _REMINDER.search(owner_text) or reminder_changes or move_requested)
-    if reminder_context:
-        if _claimed(_FIRED, clean):
-            return (None if any(r.facts.get("include_history") for r in ledger.match("remind", "list")) else False), "reminder history"
+    move_requested = bool(ctx.active_reminders and MOVE_REMINDER_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
+    # Only a sentence about a reminder is held to the reminder receipts: "i sent you the link" is not a fired reminder.
+    named = _named_reminder(clean, ctx, ledger)
+    if named or ((reminder_changes or move_requested) and not _OTHER_OBJECT.search(clean)):
+        if named and _claimed(_FIRED, clean):
+            rows = [row for item in ledger.match("remind", "list") if item.facts.get("include_history")
+                    for row in item.facts.get("reminders", ())]
+            ids = {ref.lower() for ref in _ID.findall(clean)}
+            targets = [row for row in rows if row.get("id") in ids] if ids else [
+                row for row in rows if row.get("text") and row["text"].casefold() in clean.casefold()
+            ] or rows
+            return (None if targets and all(row.get("last_fired") for row in targets) else False), "reminder history"
         if (count := _COUNT.search(clean)) is not None and (_READ_REMINDERS.search(clean) or count[1].lower() in ("no", "zero")):
             number = count[1].lower()
             shown = int(number) if number.isdecimal() else _COUNT_WORDS.get(number, 0)
             return shown == len(_active(ctx, ledger, "remind")), "reminder list"
         for pattern, action in ((_CANCEL, "cancel"), (_UPDATE, "update"), (_CREATE, "create")):
+            if action != "update" and not named and not _IMPLIED_REMINDER.fullmatch(clean):
+                continue
             if _claimed(pattern, clean):
                 return _reminder_claim(text, ledger.match("remind", action), ctx), "reminder"
         if move_requested and _BARE_DONE.search(clean):
@@ -353,8 +397,7 @@ def _verdict(
             return (None if supporting else False), kind
 
     if keep_word and (promised_action(clean) or (_HOLD_ON.search(clean) and requested)):
-        if not any(item.outcome == "pending" for item in ledger.entries):
-            return False, "promise"
+        return _promise(clean, ledger, ctx)
     return True, ""
 
 
@@ -366,6 +409,8 @@ def _jevs_state(text: str, entries: list[Receipt], ctx) -> str:
 
 
 async def _judge(uncertain: list[tuple[int, int, str, str]], ledger: TurnLedger, ctx) -> set[tuple[int, int]]:
+    """The uncertain sentences Jev confidently calls unsupported. Every one of them has a receipt behind it, so without
+    a usable answer (no Jev, another scope, a timeout, an error) they all stand."""
     dispatch = getattr(ctx.app, "dispatch", None)
     jev = getattr(dispatch, "jev", None)
     if jev is None or ctx.scope != "owner_dm":
@@ -386,14 +431,14 @@ async def _judge(uncertain: list[tuple[int, int, str, str]], ledger: TurnLedger,
         return set()
     if not isinstance(answers, dict):
         return set()
-    approved = set()
+    blocked = set()
     for i, (bubble, sentence, _, _) in enumerate(uncertain):
         answer = answers.get(f"claim_{i}")
-        if isinstance(answer, dict) and answer.get("choice") == "supported":
+        if isinstance(answer, dict) and answer.get("choice") == "unsupported":
             confidence = answer.get("confidence")
-            if type(confidence) in (float, int) and 0.85 <= confidence <= 1:
-                approved.add((bubble, sentence))
-    return approved
+            if type(confidence) in (float, int) and JEV_BLOCK_CONFIDENCE <= confidence <= 1:
+                blocked.add((bubble, sentence))
+    return blocked
 
 
 def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
@@ -440,7 +485,27 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
         return [Bubble(text="i haven't changed the notes in this reply.")]
     if "search" in reasons:
         return [Bubble(text="i haven't got a search result to go on here.")]
+    # Never deny what a receipt shows went through: say what did, from the receipts alone.
+    lines = [_receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done"]
+    if any(item.tool == "message_chat" and item.outcome == "pending" for item in ledger.entries):
+        lines.append("that message is waiting on your ok before it goes out.")
+    if lines:
+        return [Bubble(text="\n".join(dict.fromkeys(lines)))]
     return [Bubble(text="nah, i haven't got that done.")]
+
+
+def _receipt_line(item: Receipt) -> str:
+    if item.tool == "remind":
+        text = shorten(item.facts.get("text") or "that reminder", 100)
+        if item.action == "cancel" or not item.facts.get("when"):
+            return f"cancelled {text}." if item.action == "cancel" else f"updated {text}."
+        clock = datetime.fromisoformat(item.facts["when"]).strftime("%d %b, %H:%M").lstrip("0")
+        return f"{'moved' if item.action == 'update' else 'set'} {text} for {clock}."
+    if result := item.facts.get("result"):
+        line = shorten(" ".join(str(result).split()), 160)
+        return line[:1].lower() + line[1:]
+    label = item.facts.get("title") or item.facts.get("text")
+    return f"done: {item.tool} {item.action}" + (f", {shorten(str(label), 80)}." if label else ".")
 
 
 def draft_issue(actions: Actions, ledger: TurnLedger, requested: tuple[RequestedAction, ...], ctx, keep_word: bool) -> str | None:
@@ -471,8 +536,8 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
             elif not verdict:
                 bad[b, s] = reason
     if uncertain:
-        approved = await _judge(uncertain, ledger, ctx)
-        bad.update({(b, s): reason for b, s, _, reason in uncertain if (b, s) not in approved})
+        blocked = await _judge(uncertain, ledger, ctx)
+        bad.update({(b, s): reason for b, s, _, reason in uncertain if (b, s) in blocked})
     if not bad:
         return actions
     turn_log.step("Unsupported action claim blocked")

@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html
 import binascii
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -28,6 +30,9 @@ from dom.tracer import redact_text
 from dom.web.api import _line
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, _title, owner_app
+
+# A task report keeps the worker's words wrapped as untrusted data for Dom's history; the page shows them plain.
+_UNTRUSTED = re.compile(r"<untrusted_tool_result>\n?(.*?)\n?</untrusted_tool_result>", re.S)
 
 router = APIRouter()
 log = logging.getLogger("dom.web")
@@ -78,7 +83,8 @@ def _message(row, full: bool = True) -> dict:
     if row.role == "event":
         return {
             "id": row.id, "msg_id": None, "kind": "event", "mine": False,
-            "who": "Task report" if row.origin == "task-report" else "Note", "text": row.text,
+            "who": "Task report" if row.origin == "task-report" else "Note",
+            "text": _UNTRUSTED.sub(lambda m: html.unescape(m.group(1)), row.text) if row.origin == "task-report" else row.text,
             "at": row.created_at, "origin": None, "edited": False, "media": None,
         }
     mine = row.role == "assistant"
