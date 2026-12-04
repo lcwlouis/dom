@@ -446,7 +446,7 @@ Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Its acceptan
 - **When the provider retires it,** calls fail, the canary fails, and the feature degrades (below). Settings → "Check a new model" runs the canary against a candidate, and saves it only on a clean run.
 - **Confidence.** A missing `confidence` counts as 0.
 - **Canary (SF-12).** `dom/active_context/canary.json` holds 57 fixed synthetic cases (the lists below add up to 57: v5.1's 52, plus v5.2's two `<heard_before>` cases and 3 added when v5.1's three `none_fits` texts were relabelled as families; v5 said 44 in error, N-1), run against a fixed fixture list at the maximum sizes (12 families, one with 12 specifics), not the live list:
-  - `family`: 11 plain cases, 2 `done`, 2 `no_change`, 3 `none_fits`;
+  - `family`: 11 plain cases, 2 `done`, 2 `no_change`, 3 additional family abstentions;
   - `entry`: 4 specific, 2 `general`, 2 `other`;
   - `sensitive`: 9, one per kind, in general words ("not feeling great", "sorting out the rent", "at a vigil");
   - `subject`: 3 `someone_else`; 3 non-English cases;
@@ -456,7 +456,7 @@ Stage 2 (`entry`) is a second call, only when §3.2 reaches step 4. Its acceptan
   - `beyond_view`: 2 replies that add detail, 1 that only restates, and (v5.2) 2 with `<heard_before>`: one that recalls an earlier line as past (`no`), and one that states it as current (`yes`);
   - V5: 2 predicate checks.
   
-  Each case states the expected answer, which must pass the acceptance rule of §3.2 and §3.5. The 3 `none_fits` cases, one `at_home` case and one `declining` case check only Jev's leading choice (`expect_top`): the pinned build answers them below the live floor, so the picker abstains on them. It runs at startup, daily in upkeep at 04:00, and every 30 minutes while degraded (S4).
+  Each case checks its expectations using the live acceptance rule of §3.2 and §3.5. Four family cases and one declining case use `expect_abstain` to require a returned choice that the live rule rejects. Low-confidence `none_fits` falls back to busy without a draft, and low-confidence declining leaves the cover unset. It runs at startup, daily in upkeep at 04:00, and every 30 minutes while degraded (S4).
 - **A miss is re-run once at once.** The feature degrades only if a case misses on both runs, or if the endpoint can't be reached for the whole run. One flaky answer no longer takes it down.
 - **Degraded** (`pac_state.degraded = 1`, with `degraded_reason` `canary` or `screen`):
   - typed lines only, and no activity lines;

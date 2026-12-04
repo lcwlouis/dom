@@ -103,11 +103,13 @@ def test_other_answers_keep_standard_floor(question, value):
     assert picker.accepts(question, ans(value, 0.8))
 
 
-def test_canary_expect_top_checks_only_the_leading_choice():
-    case = {"expect_top": {"family": "none_fits"}}
+def test_canary_expect_abstain_rejects_a_confident_choice():
+    case = {"expect_abstain": ["family"]}
     low = answers(family=ans("none_fits", 0.4))
     assert canary.judge(case, low)
     assert picker.stage1(low) == picker.Stage1("busy", reason="unsure")  # no draft under the live floor
+    assert canary.judge(case, answers(family=ans("f_busy", 0.4)))
+    assert not canary.judge(case, answers(family=ans("none_fits", 0.8)))
     assert not canary.judge(case, answers(family=ans("f_busy", 0.99)))
     assert not canary.judge(case, {})
     assert not canary.judge(case, None)

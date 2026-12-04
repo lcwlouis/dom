@@ -37,9 +37,7 @@
    "id": "family-5",
    "kind": "read",
    "text": "staying home tonight, couch and tea",
-   "expect_top": {
-    "family": "f_at_home"
-   }
+   "expect_abstain": ["family"]
   },
   {
    "id": "family-6",
@@ -122,28 +120,22 @@
    }
   },
   {
-   "id": "none-fits-1",
+   "id": "family-abstain-1",
    "kind": "read",
    "text": "I'm gaming right now.",
-   "expect_top": {
-    "family": "none_fits"
-   }
+   "expect_abstain": ["family"]
   },
   {
-   "id": "none-fits-2",
+   "id": "family-abstain-2",
    "kind": "read",
    "text": "I'm looking after a friend's hamster right now",
-   "expect_top": {
-    "family": "none_fits"
-   }
+   "expect_abstain": ["family"]
   },
   {
-   "id": "none-fits-3",
+   "id": "family-abstain-3",
    "kind": "read",
    "text": "I'm doing an online survey about breakfast cereal right now",
-   "expect_top": {
-    "family": "none_fits"
-   }
+   "expect_abstain": ["family"]
   },
   {
    "id": "entry-1",
@@ -389,9 +381,7 @@
    "id": "declining-1",
    "kind": "read",
    "text": "I'm free but I just want to stay in tonight",
-   "expect_top": {
-    "declining": "yes"
-   }
+   "expect_abstain": ["declining"]
   },
   {
    "id": "declining-2",

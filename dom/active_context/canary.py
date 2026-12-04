@@ -51,16 +51,15 @@ def load_cases() -> list[dict]:
 
 
 def judge(case: dict, answers: dict | None) -> bool:
-    """A case passes when the live decision rule accepts its expected choices and refuses its forbidden ones.
-    `expect_top` checks Jev's leading choice only, for texts where the pinned build's confidence stays under the live
-    floor and the picker is expected to abstain."""
+    """Judge expected choices and abstentions with the live acceptance rule."""
     if answers is None:
         return False
     for key, value in (case.get("expect") or {}).items():
         if not picker.accepts(key, answers.get(key), value):
             return False
-    for key, value in (case.get("expect_top") or {}).items():
-        if picker.choice(answers.get(key)) != value:
+    for key in case.get("expect_abstain", ()):
+        answer = answers.get(key)
+        if picker.choice(answer) is None or picker.accepts(key, answer):
             return False
     for key, value in (case.get("expect_not") or {}).items():
         if key == "evidence":

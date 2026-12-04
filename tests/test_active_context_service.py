@@ -598,7 +598,13 @@ def test_the_canary_has_57_cases():
 
     cases = load_cases()
     assert len(cases) == 57 and len({c["id"] for c in cases}) == 57
-    assert sum((c.get("expect_top") or {}).get("family") == "none_fits" for c in cases) == 3
+    assert {c["id"]: c["expect_abstain"] for c in cases if "expect_abstain" in c} == {
+        "family-5": ["family"],
+        "family-abstain-1": ["family"],
+        "family-abstain-2": ["family"],
+        "family-abstain-3": ["family"],
+        "declining-1": ["declining"],
+    }
 
 
 async def test_canary_a_single_miss_is_rerun_a_double_miss_degrades_once_and_a_clean_run_clears(pac, monkeypatch):
