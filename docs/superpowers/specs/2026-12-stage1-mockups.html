@@ -1,0 +1,983 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage 1 mockups</title>
+<meta name="description" content="Static mockups for Dom's Stage 1 dashboard proposal (Muse-style UI). Made-up data.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Quiet Orbit tokens, copied from web/src/app.css. Light is the default here; the toggle sets data-theme="dark". */
+[data-theme="light"] {
+  color-scheme: light;
+  --canvas:#f5f3ee; --rail:#eeece6; --surface:#fdfcf8; --raised:#f0f3ef; --overlay:#ffffff; --line:#cdd6d0;
+  --text:#19343a; --text-muted:#4d6468; --signal:#1f6970; --signal-strong:#13555c; --tint:#dfefec;
+  --primary-fill:#1f6970; --on-primary:#ffffff; --coral:#a24f3f; --coral-tint:#f8e6e1; --amber:#7a6130;
+  --amber-tint:#f3ecdc; --focus:#13555c; --shadow:#263b3914; --scrim:#19343a40;
+  --status-done:#2e6a4a; --status-running:#1f6970; --status-waiting:#7a6130; --status-failed:#a24f3f; --status-held:#5b4f98;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas:#0a111e; --rail:#0d1725; --surface:#101e2e; --raised:#142537; --overlay:#172a3e; --line:#2b4054;
+  --text:#e2edf2; --text-muted:#9bb0c0; --signal:#86d6d8; --signal-strong:#b9eded; --tint:#173b45;
+  --primary-fill:#91d9db; --on-primary:#09282f; --coral:#e3a595; --coral-tint:#3a2626; --amber:#d1bb8c;
+  --amber-tint:#2e2a1f; --focus:#b9eded; --shadow:#030a1250; --scrim:#030a12a0;
+  --status-done:#9fd6b2; --status-running:#86d6d8; --status-waiting:#d1bb8c; --status-failed:#e3a595; --status-held:#bcb4ea;
+}
+:root { --sans:"Geist", ui-sans-serif, system-ui, sans-serif; --mono:"Geist Mono", ui-monospace, Menlo, monospace; --r:15px; }
+* { box-sizing:border-box; }
+html, body { margin:0; }
+body { background:var(--canvas); color:var(--text); font:15px/1.55 var(--sans); -webkit-font-smoothing:antialiased; }
+a { color:var(--signal); }
+.mono { font-family:var(--mono); overflow-wrap:anywhere; }
+.muted { color:var(--text-muted); }
+.small { font-size:12.5px; }
+.tiny { font-size:11px; }
+.eyebrow { font:500 11px/1 var(--mono); letter-spacing:.14em; text-transform:uppercase; color:var(--text-muted); }
+svg.i { width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+
+/* Document chrome */
+.doc { max-width:1260px; margin:0 auto; padding:24px 16px 96px; }
+.top { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; position:sticky; top:0; z-index:20; background:var(--canvas); padding:12px 0; border-bottom:1px solid var(--line); }
+.top h1 { font-size:20px; margin:0; letter-spacing:-.01em; }
+.toc { display:flex; flex-wrap:wrap; gap:6px; }
+.toc a { font-size:13px; text-decoration:none; color:var(--text-muted); padding:4px 10px; border-radius:999px; border:1px solid var(--line); }
+.toc a:hover { color:var(--text); background:var(--surface); }
+.btn { font:500 13px var(--sans); border:1px solid var(--line); background:var(--surface); color:var(--text); padding:6px 12px; border-radius:10px; cursor:pointer; display:inline-flex; align-items:center; gap:6px; }
+.btn.primary { background:var(--primary-fill); color:var(--on-primary); border-color:transparent; }
+.btn.ghost { background:transparent; }
+.btn.tint { background:var(--tint); border-color:transparent; color:var(--signal-strong); }
+.btn.sm { padding:3px 9px; font-size:12px; border-radius:8px; }
+.intro { margin:28px 0 8px; max-width:760px; }
+.intro h2 { font-size:34px; line-height:1.1; letter-spacing:-.02em; margin:0 0 10px; }
+section.s { margin-top:64px; }
+section.s > h2 { font-size:24px; letter-spacing:-.01em; margin:0 0 4px; }
+section.s > p.lede { margin:0 0 18px; color:var(--text-muted); max-width:820px; }
+.label { display:flex; gap:8px; align-items:center; margin:22px 0 8px; font-weight:600; font-size:14px; }
+.tag { font:500 10.5px/1 var(--mono); letter-spacing:.06em; padding:4px 7px; border-radius:6px; background:var(--tint); color:var(--signal-strong); text-transform:uppercase; }
+.tag.alt { background:var(--amber-tint); color:var(--amber); }
+.tag.before { background:var(--raised); color:var(--text-muted); }
+.row { display:flex; flex-wrap:wrap; gap:24px; align-items:flex-start; }
+.note { font-size:13px; color:var(--text-muted); max-width:380px; }
+.note b { color:var(--text); }
+
+/* Frames */
+.scroller { overflow-x:auto; padding-bottom:6px; }
+.frame { width:1180px; border:1px solid var(--line); border-radius:14px; overflow:hidden; background:var(--canvas); box-shadow:0 12px 40px var(--shadow); position:relative; }
+.frame.w900 { width:940px; }
+.frame-bar { height:30px; display:flex; align-items:center; gap:6px; padding:0 12px; background:var(--rail); border-bottom:1px solid var(--line); }
+.frame-bar i { width:9px; height:9px; border-radius:50%; background:var(--line); display:block; }
+.frame-bar span { margin-left:10px; font:11px var(--mono); color:var(--text-muted); }
+.phone { width:390px; height:800px; border:1px solid var(--line); border-radius:40px; overflow:hidden; background:var(--canvas); box-shadow:0 12px 40px var(--shadow); position:relative; flex:none; padding-top:8px; }
+.phone::before { content:""; position:absolute; top:10px; left:50%; width:96px; height:24px; margin-left:-48px; border-radius:20px; background:var(--text); opacity:.9; z-index:5; }
+.phone .status-bar { height:36px; display:flex; justify-content:space-between; align-items:center; padding:0 28px; font:600 13px var(--sans); }
+
+/* App shell */
+.app { display:grid; grid-template-columns:212px 1fr; height:760px; }
+.rail { background:var(--rail); border-right:1px solid var(--line); display:flex; flex-direction:column; padding:14px 10px; gap:2px; }
+.me { display:flex; align-items:center; gap:10px; padding:6px 8px 14px; cursor:pointer; border-radius:12px; }
+.me:hover { background:var(--surface); }
+.me b { font-size:18px; letter-spacing:-.02em; }
+.me .sub { display:block; font-size:11.5px; color:var(--text-muted); line-height:1.3; }
+.nav { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:10px; color:var(--text-muted); font-size:14px; text-decoration:none; }
+.nav.on { background:var(--tint); color:var(--signal-strong); font-weight:500; }
+.nav .badge { margin-left:auto; }
+.badge { font:600 10.5px/1 var(--mono); padding:3px 6px; border-radius:999px; background:var(--primary-fill); color:var(--on-primary); }
+.badge.amber { background:var(--amber); color:var(--surface); }
+.kbd { font:500 10.5px var(--mono); border:1px solid var(--line); border-bottom-width:2px; border-radius:5px; padding:1px 5px; color:var(--text-muted); background:var(--surface); }
+.rail .foot { margin-top:auto; display:flex; flex-direction:column; gap:6px; padding:8px; }
+.cmdk { display:flex; align-items:center; gap:8px; padding:7px 10px; border:1px solid var(--line); border-radius:10px; background:var(--surface); color:var(--text-muted); font-size:13px; }
+.cmdk .kbd { margin-left:auto; }
+.main { position:relative; overflow:hidden; display:flex; flex-direction:column; min-width:0; }
+
+/* Status pill */
+.pill { display:inline-flex; align-items:center; gap:7px; font-size:12.5px; padding:4px 10px 4px 8px; border-radius:999px; background:var(--tint); color:var(--signal-strong); white-space:nowrap; }
+.pill .dot { width:7px; height:7px; border-radius:50%; background:var(--status-running); }
+.pill.sleep { background:var(--raised); color:var(--text-muted); }
+.pill.sleep .dot { background:var(--text-muted); }
+.pill.wait { background:var(--amber-tint); color:var(--amber); }
+.pill.wait .dot { background:var(--amber); }
+.pill.live .dot { animation:pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity:.3; } }
+
+/* Orbit avatar */
+.orbit { flex:none; }
+.orbit .ring { fill:none; stroke:var(--line); stroke-width:1.2; }
+.orbit .path { fill:none; stroke:var(--signal); stroke-width:1.3; opacity:.75; }
+.orbit .core { fill:var(--signal); }
+.orbit .moon { fill:var(--signal-strong); }
+/* The symbol is rotation-symmetric except for its moon, so spinning the whole avatar reads as the orbit turning. */
+.orbit.thinking { animation:spin 2.4s linear infinite; }
+.orbit.idle { animation:spin 14s linear infinite; }
+.orbit.asleep { opacity:.55; }
+.orbit .glow { fill:var(--signal); opacity:.16; }
+@keyframes spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .orbit, .pill.live .dot { animation:none !important; } }
+
+/* Chats */
+.panes { display:grid; grid-template-columns:262px 1fr 270px; height:100%; min-height:0; }
+.list { border-right:1px solid var(--line); background:var(--surface); overflow:hidden; display:flex; flex-direction:column; }
+.list-head { display:flex; align-items:center; justify-content:space-between; padding:14px 14px 8px; }
+.list-head h3 { margin:0; font-size:18px; letter-spacing:-.01em; }
+.grp { padding:12px 14px 4px; }
+.chat { display:flex; gap:10px; padding:8px 14px; align-items:flex-start; cursor:pointer; }
+.chat.on { background:var(--tint); }
+.chat .av { width:32px; height:32px; border-radius:50%; background:var(--raised); display:grid; place-items:center; font:600 12px var(--sans); color:var(--text-muted); flex:none; border:1px solid var(--line); }
+.chat .t { font-size:14px; font-weight:500; display:flex; gap:6px; align-items:center; }
+.chat .l { font-size:12.5px; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:170px; }
+.chat .meta { margin-left:auto; text-align:right; font:11px var(--mono); color:var(--text-muted); display:flex; flex-direction:column; gap:4px; align-items:flex-end; }
+.thread { display:flex; align-items:center; gap:8px; padding:5px 14px 5px 56px; font-size:13px; color:var(--text-muted); }
+.thread.on { background:var(--tint); color:var(--signal-strong); font-weight:500; }
+.thread .hash { font-family:var(--mono); opacity:.7; }
+.thread.new { color:var(--signal); }
+.convo { display:flex; flex-direction:column; min-width:0; background:var(--canvas); }
+.convo-head { display:flex; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--surface); }
+.convo-head .title { font-weight:600; font-size:15px; white-space:nowrap; }
+.convo-head .sub { font-size:12px; color:var(--text-muted); }
+.convo-head .spacer { flex:1; }
+.switch { width:30px; height:17px; border-radius:999px; background:var(--line); position:relative; display:inline-block; vertical-align:middle; }
+.switch::after { content:""; position:absolute; top:2px; left:2px; width:13px; height:13px; border-radius:50%; background:var(--surface); }
+.msgs { flex:1; padding:16px 20px; display:flex; flex-direction:column; gap:8px; overflow:hidden; }
+.day { text-align:center; font:11px var(--mono); color:var(--text-muted); margin:4px 0; }
+.m { max-width:72%; padding:8px 12px; border-radius:16px; font-size:14px; line-height:1.45; background:var(--surface); border:1px solid var(--line); }
+.m .who { font-size:11.5px; font-weight:600; color:var(--text-muted); display:block; margin-bottom:2px; }
+.m .ts { font:10.5px var(--mono); color:var(--text-muted); margin-left:8px; }
+.m.me2 { align-self:flex-end; background:var(--tint); border-color:transparent; }
+.m.dom { align-self:flex-start; }
+.m.other { align-self:flex-start; background:transparent; }
+.m.noteb { align-self:flex-end; background:var(--amber-tint); border:1px dashed var(--amber); color:var(--text); }
+.m.suggest { border-color:var(--signal); }
+.quote { border-left:2px solid var(--signal); padding:2px 0 2px 10px; margin:0 0 6px; font-size:13px; color:var(--text-muted); }
+.chips { display:flex; gap:6px; margin-top:6px; flex-wrap:wrap; }
+.composer { padding:10px 14px 14px; border-top:1px solid var(--line); background:var(--surface); }
+.modes { display:flex; gap:4px; margin-bottom:8px; }
+.mode { font-size:12px; padding:3px 9px; border-radius:999px; color:var(--text-muted); border:1px solid var(--line); }
+.mode.on { background:var(--amber-tint); color:var(--amber); border-color:transparent; font-weight:500; }
+.mode.on.teal { background:var(--tint); color:var(--signal-strong); }
+.input { display:flex; align-items:center; gap:8px; border:1px solid var(--line); border-radius:14px; padding:9px 12px; background:var(--canvas); color:var(--text-muted); font-size:14px; }
+.input .send { margin-left:auto; width:28px; height:28px; border-radius:9px; background:var(--primary-fill); color:var(--on-primary); display:grid; place-items:center; }
+.info { border-left:1px solid var(--line); background:var(--surface); padding:14px 16px; display:flex; flex-direction:column; gap:14px; overflow:hidden; }
+.info h4 { margin:0; font-size:15px; }
+.kv { display:flex; justify-content:space-between; align-items:center; font-size:13px; gap:8px; }
+.select { border:1px solid var(--line); border-radius:9px; padding:4px 9px; font-size:12.5px; display:inline-flex; gap:6px; align-items:center; background:var(--canvas); }
+.trait { display:grid; grid-template-columns:78px 1fr; gap:8px; align-items:center; font-size:12px; color:var(--text-muted); }
+.bar { height:5px; border-radius:9px; background:var(--raised); position:relative; overflow:hidden; }
+.bar b { position:absolute; inset:0 auto 0 0; background:var(--signal); border-radius:9px; }
+.linkrow { display:flex; align-items:center; gap:8px; font-size:13px; padding:7px 0; border-top:1px solid var(--line); }
+.linkrow.danger { color:var(--coral); }
+hr.sep { border:0; border-top:1px solid var(--line); margin:0; }
+
+/* Memory */
+.page { padding:22px 28px; overflow:hidden; flex:1; }
+.page-head { display:flex; align-items:center; gap:12px; margin-bottom:10px; }
+.page-head h1 { margin:0; font-size:30px; letter-spacing:-.02em; }
+.viewsw { display:inline-flex; gap:6px; align-items:center; font-size:14px; color:var(--text-muted); padding:4px 10px; border-radius:9px; border:1px solid var(--line); }
+.health { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--text-muted); margin:6px 0 14px; }
+.health .ok { width:8px; height:8px; border-radius:50%; background:var(--status-done); }
+table.files { width:100%; border-collapse:collapse; font-size:14px; }
+table.files th { text-align:left; font-weight:500; font-size:12px; color:var(--text-muted); padding:6px 10px; border-bottom:1px solid var(--line); }
+table.files td { padding:8px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+table.files td.what { color:var(--text-muted); font-size:13px; white-space:normal; }
+table.files td.num { font:12px var(--mono); color:var(--text-muted); }
+table.files tr.sel td { background:var(--tint); }
+.fn { display:flex; align-items:center; gap:8px; }
+.fn .ico-folder { color:var(--signal); }
+.fn .ico-file { color:var(--text-muted); }
+.fn .lock { color:var(--amber); }
+.ind1 { padding-left:26px !important; }
+.ind2 { padding-left:52px !important; }
+.count { font:11px var(--mono); color:var(--text-muted); margin-left:6px; }
+.layer { font:500 10px/1 var(--mono); padding:3px 6px; border-radius:5px; letter-spacing:.04em; text-transform:uppercase; }
+.layer.always { background:var(--tint); color:var(--signal-strong); }
+.layer.search { background:var(--raised); color:var(--text-muted); }
+.layer.derived { background:var(--amber-tint); color:var(--amber); }
+.overlay { position:absolute; top:0; right:0; bottom:0; width:58%; background:var(--overlay); border-left:1px solid var(--line); box-shadow:-24px 0 60px var(--shadow); display:flex; flex-direction:column; }
+.scrim { position:absolute; inset:0; background:var(--scrim); }
+.ov-head { display:flex; align-items:center; gap:10px; padding:12px 18px; border-bottom:1px solid var(--line); }
+.ov-head .fname { font:500 14px var(--mono); }
+.seg { display:inline-flex; border:1px solid var(--line); border-radius:9px; overflow:hidden; font-size:12.5px; }
+.seg span { padding:4px 10px; color:var(--text-muted); }
+.seg span.on { background:var(--tint); color:var(--signal-strong); font-weight:500; }
+.toolbar { display:flex; gap:2px; padding:6px 14px; border-bottom:1px solid var(--line); color:var(--text-muted); font:600 13px var(--sans); }
+.toolbar span { padding:3px 8px; border-radius:6px; }
+.docbody { padding:22px 34px; overflow:hidden; flex:1; }
+.about { border-left:3px solid var(--signal); background:var(--tint); padding:10px 14px; border-radius:0 10px 10px 0; font-style:italic; font-size:13.5px; color:var(--text); margin-bottom:18px; }
+.about.derived { border-color:var(--amber); background:var(--amber-tint); }
+.about b { font-style:normal; font-weight:600; display:block; font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--text-muted); margin-bottom:3px; font-family:var(--mono); }
+.docbody h1 { font-size:28px; letter-spacing:-.02em; margin:0 0 12px; }
+.docbody h2 { font-size:17px; margin:18px 0 6px; }
+.docbody ul { margin:0; padding-left:18px; line-height:1.75; }
+.docbody li .pinmark { color:var(--signal); margin-left:6px; vertical-align:-2px; }
+.src { font:11px var(--mono); color:var(--text-muted); background:var(--raised); padding:1px 6px; border-radius:5px; margin-left:6px; white-space:nowrap; }
+.scope { font:11px var(--mono); color:var(--amber); margin-left:6px; }
+
+/* Agent panel */
+.panel { position:absolute; top:0; right:0; bottom:0; width:372px; background:var(--overlay); border-left:1px solid var(--line); box-shadow:-24px 0 60px var(--shadow); display:flex; flex-direction:column; }
+.panel-card { width:372px; min-height:560px; border:1px solid var(--line); border-radius:14px; background:var(--overlay); display:flex; flex-direction:column; overflow:hidden; box-shadow:0 12px 40px var(--shadow); flex:none; }
+.ph { display:flex; align-items:center; gap:12px; padding:16px 18px 12px; }
+.ph .n { font-weight:600; font-size:16px; }
+.tabs { display:flex; gap:4px; padding:0 14px 10px; border-bottom:1px solid var(--line); }
+.tabs span { font-size:13px; padding:5px 11px; border-radius:9px; color:var(--text-muted); display:inline-flex; gap:6px; align-items:center; }
+.tabs span.on { background:var(--tint); color:var(--signal-strong); font-weight:500; }
+.pb { padding:12px 18px; overflow:hidden; flex:1; display:flex; flex-direction:column; gap:10px; }
+.now { border:1px solid var(--signal); border-radius:12px; padding:10px 12px; background:var(--surface); }
+.now .t { font-weight:500; font-size:14px; }
+.sched { display:flex; justify-content:space-between; font-size:13px; padding:6px 0; border-bottom:1px solid var(--line); }
+.log { display:grid; grid-template-columns:44px 16px 1fr; gap:8px; font-size:13px; padding:6px 0; align-items:start; }
+.log .tm { font:11.5px var(--mono); color:var(--text-muted); padding-top:2px; }
+.log .o { color:var(--text-muted); font-size:12.5px; display:block; }
+.st { width:9px; height:9px; border-radius:50%; margin-top:5px; }
+.st.done { background:var(--status-done); } .st.run { background:var(--status-running); } .st.wait { background:var(--status-waiting); } .st.fail { background:var(--status-failed); }
+.wcard { border:1px solid var(--line); border-radius:12px; padding:10px 12px; background:var(--surface); font-size:13px; }
+.wcard .k { font:500 10.5px var(--mono); text-transform:uppercase; letter-spacing:.08em; color:var(--amber); }
+.wcard .acts { display:flex; gap:6px; margin-top:8px; }
+.hist { font-size:12.5px; color:var(--text-muted); padding:5px 0; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; gap:8px; }
+.idcard { border:1px solid var(--line); border-radius:12px; padding:12px; background:var(--surface); display:flex; gap:10px; align-items:flex-start; }
+.idcard .f { font:500 13px var(--mono); }
+.idcard p { margin:2px 0 0; font-size:12.5px; color:var(--text-muted); }
+
+/* Today page (behind the panel) */
+.today h1 { font-size:34px; letter-spacing:-.02em; margin:0; }
+.cards { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:16px; }
+.card { border:1px solid var(--line); border-radius:var(--r); background:var(--surface); padding:14px 16px; }
+.card h3 { margin:0 0 8px; font-size:16px; }
+
+/* Palette */
+.pal { position:absolute; top:70px; left:50%; width:620px; margin-left:-310px; background:var(--overlay); border:1px solid var(--line); border-radius:16px; box-shadow:0 30px 80px var(--shadow); overflow:hidden; }
+.pal-in { display:flex; align-items:center; gap:10px; padding:14px 16px; border-bottom:1px solid var(--line); font-size:16px; }
+.pal-in .caret { width:1.5px; height:18px; background:var(--signal); display:inline-block; margin-left:-8px; }
+.pal-grp { padding:8px 8px 4px; }
+.pal-grp .eyebrow { padding:4px 10px 6px; display:block; }
+.pi { display:flex; align-items:center; gap:0; white-space:pre; padding:8px 10px; border-radius:10px; font-size:14px; }
+.pi.on { background:var(--tint); }
+.pi > svg, .pi > .av { margin-right:10px; }
+.pi .ctx { margin-left:auto; padding-left:12px; white-space:nowrap; font-size:12px; color:var(--text-muted); }
+.pi mark { background:none; color:var(--signal); font-weight:600; }
+.pal-foot { display:flex; gap:14px; padding:8px 16px; border-top:1px solid var(--line); font-size:11.5px; color:var(--text-muted); }
+
+/* Telegram-ish */
+.tg { width:390px; border:1px solid var(--line); border-radius:22px; overflow:hidden; background:var(--surface); box-shadow:0 12px 40px var(--shadow); flex:none; }
+.tg-head { padding:12px 16px; border-bottom:1px solid var(--line); font-weight:600; display:flex; align-items:center; gap:10px; }
+.tg-cmd { display:flex; gap:12px; padding:7px 16px; font-size:13.5px; border-bottom:1px solid var(--line); }
+.tg-cmd b { font-family:var(--mono); font-weight:500; color:var(--signal); min-width:92px; }
+.tg-cmd span { color:var(--text-muted); }
+.tg-cmd.gone { opacity:.45; text-decoration:line-through; }
+.tgcard { margin:14px; border:1px solid var(--line); border-radius:14px; padding:12px 14px; background:var(--canvas); font-size:13.5px; }
+.kb { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:0 14px 14px; }
+.kb span { text-align:center; padding:8px; border-radius:10px; background:var(--tint); color:var(--signal-strong); font-size:13px; font-weight:500; }
+
+/* Poses */
+.poses { display:grid; grid-template-columns:repeat(5, minmax(150px, 1fr)); gap:12px; }
+.pose { border:1px solid var(--line); border-radius:14px; background:var(--surface); padding:16px 12px; display:flex; flex-direction:column; align-items:center; gap:10px; text-align:center; }
+.pose .cap { font-size:12px; color:var(--text-muted); }
+.char .face { fill:var(--tint); stroke:var(--signal); stroke-width:1.6; }
+.char .ink { fill:none; stroke:var(--text); stroke-width:1.8; stroke-linecap:round; }
+.char .fill { fill:var(--text); }
+
+/* Rails comparison */
+.rails { display:grid; grid-template-columns:repeat(3, minmax(240px, 1fr)); gap:16px; }
+.railcard { border:1px solid var(--line); border-radius:14px; background:var(--rail); padding:14px 10px; display:flex; flex-direction:column; gap:2px; min-height:520px; }
+.railcard .hd { padding:0 8px 10px; display:flex; justify-content:space-between; align-items:center; }
+.subnav { padding:2px 10px 6px 36px; font-size:12px; color:var(--text-muted); line-height:1.7; }
+.gone-n { opacity:.5; }
+
+/* Phone internals */
+.p-top { display:flex; align-items:center; gap:10px; padding:8px 16px 10px; border-bottom:1px solid var(--line); background:var(--surface); }
+.p-top .ttl { font-weight:600; font-size:16px; }
+.p-body { height:calc(100% - 172px); overflow:hidden; }
+.p-tab { position:absolute; left:0; right:0; bottom:0; height:70px; display:flex; justify-content:space-around; align-items:flex-start; padding-top:10px; border-top:1px solid var(--line); background:var(--surface); font-size:10.5px; color:var(--text-muted); }
+.p-tab div { display:flex; flex-direction:column; align-items:center; gap:3px; }
+.p-tab .on { color:var(--signal-strong); font-weight:600; }
+.sheet { position:absolute; left:0; right:0; bottom:0; top:110px; background:var(--overlay); border-radius:22px 22px 0 0; border-top:1px solid var(--line); box-shadow:0 -20px 50px var(--shadow); display:flex; flex-direction:column; }
+.grab { width:40px; height:4px; border-radius:4px; background:var(--line); margin:8px auto 2px; }
+
+@media (max-width: 720px) {
+  .top { position:static; }
+  .intro h2 { font-size:26px; }
+  .poses { grid-template-columns:repeat(2, 1fr); }
+  .rails { grid-template-columns:1fr; }
+  .phone, .tg, .panel-card { transform-origin:top left; }
+}
+@media (max-width: 430px) {
+  .phone, .tg, .panel-card { width:100%; }
+}
+</style>
+</head>
+<body>
+<!-- Icon sprite (lucide-style strokes, drawn inline so the page makes no requests but Google Fonts). -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M6 3h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6zM6 3v18M10 8h5M10 12h5M3 7h3M3 12h3M3 17h3"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.1"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-split" viewBox="0 0 24 24"><path d="M6 3v12a3 3 0 0 0 3 3h9M15 15l3 3-3 3"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-hash" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+</svg>
+
+<!-- Orbit poses, reused by <use>. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="orb" viewBox="0 0 48 48"><circle cx="24" cy="24" r="21" style="fill:none;stroke:var(--line);stroke-width:1.2"/><ellipse cx="24" cy="24" rx="17" ry="7" transform="rotate(-28 24 24)" style="fill:none;stroke:var(--signal);stroke-width:1.3;opacity:.75"/><circle cx="39" cy="17" r="2.4" style="fill:var(--signal-strong)"/><circle cx="24" cy="24" r="6" style="fill:var(--signal)"/></symbol>
+</svg>
+
+<div class="doc">
+  <div class="top">
+    <h1>Stage 1 mockups <span class="muted small">· proposal, made-up data</span></h1>
+    <nav class="toc" aria-label="Sections">
+      <a href="#nav">Navigation</a><a href="#chats">Chats</a><a href="#threads">Side threads</a><a href="#memory">Memory</a><a href="#panel">Agent panel</a><a href="#status">Status</a><a href="#palette">⌘K &amp; commands</a>
+    </nav>
+    <button class="btn" id="theme" type="button" aria-pressed="false"><svg class="i"><use href="#i-moon"/></svg><span>Dark</span></button>
+  </div>
+
+  <div class="intro">
+    <h2>Muse-clean structure, Dom's voice.</h2>
+    <p class="muted">Static screens for the Stage 1 proposal (<span class="mono">2026-12-stage1-ui.md</span>). Quiet Orbit palette and Geist, as in <span class="mono">web/</span>. <span class="tag">Rec</span> marks the recommended option and <span class="tag alt">Alt</span> the alternative, wherever the direction is genuinely open. Desktop frames are 1180 px wide and scroll sideways on small screens. Phone frames are 390 px wide.</p>
+  </div>
+
+  <!-- ============================== NAV ============================== -->
+  <section class="s" id="nav">
+    <h2>1 · Navigation, before and after</h2>
+    <p class="lede">25 addresses become 5 rooms (or 3), plus an agent panel and ⌘K. Dom's avatar with a live status sits on top of the rail and opens the panel.</p>
+    <div class="rails">
+      <div class="railcard">
+        <div class="hd"><span class="tag before">Before</span><span class="tiny muted">6 + 18 tabs</span></div>
+        <div class="me"><svg class="orbit idle" width="30" height="30"><use href="#orb"/></svg><b>dom.</b></div>
+        <div class="eyebrow" style="padding:4px 10px 8px">Control surface</div>
+        <a class="nav"><svg class="i"><use href="#i-home"/></svg>Home</a>
+        <a class="nav"><svg class="i"><use href="#i-chat"/></svg>Talk</a>
+        <a class="nav"><svg class="i"><use href="#i-chat"/></svg>Chats</a>
+        <a class="nav"><svg class="i"><use href="#i-note"/></svg>Memory</a>
+        <div class="subnav">Notes · Review · World · Activities · Carried history</div>
+        <a class="nav"><svg class="i"><use href="#i-monitor"/></svg>Work</a>
+        <div class="subnav">Tasks · Own work · Reminders · Briefs · Files · Library</div>
+        <a class="nav"><svg class="i"><use href="#i-settings"/></svg>System</a>
+        <div class="subnav">Settings · Access · Plugins · Spend · Usage · Context · Turn log</div>
+        <div class="foot"><span class="nav"><svg class="i"><use href="#i-inbox"/></svg>Waiting for you <span class="badge">14</span></span></div>
+      </div>
+      <div class="railcard">
+        <div class="hd"><span class="tag">A · five rooms · Rec</span></div>
+        <div class="me"><svg class="orbit idle" width="34" height="34"><use href="#orb"/></svg><div><b>dom.</b><span class="sub">online · checking fares</span></div></div>
+        <a class="nav"><svg class="i"><use href="#i-home"/></svg>Today</a>
+        <a class="nav on"><svg class="i"><use href="#i-chat"/></svg>Chats<span class="badge">3</span></a>
+        <a class="nav"><svg class="i"><use href="#i-note"/></svg>Memory</a>
+        <a class="nav"><svg class="i"><use href="#i-monitor"/></svg>Work</a>
+        <div class="subnav">Tasks &amp; jobs · Reminders · Library</div>
+        <a class="nav"><svg class="i"><use href="#i-settings"/></svg>Settings</a>
+        <div class="foot">
+          <span class="nav"><svg class="i"><use href="#i-inbox"/></svg>Waiting <span class="badge amber">3</span></span>
+          <span class="cmdk"><svg class="i"><use href="#i-search"/></svg>Search or do…<span class="kbd">⌘K</span></span>
+        </div>
+      </div>
+      <div class="railcard">
+        <div class="hd"><span class="tag alt">B · chat-first · Alt</span></div>
+        <div class="me"><svg class="orbit idle" width="34" height="34"><use href="#orb"/></svg><div><b>dom.</b><span class="sub">online · checking fares</span></div></div>
+        <a class="nav on"><svg class="i"><use href="#i-chat"/></svg>Chat</a>
+        <a class="nav"><svg class="i"><use href="#i-book"/></svg>Library</a>
+        <div class="subnav">Memory · Made for you · Workspace · Media</div>
+        <a class="nav"><svg class="i"><use href="#i-settings"/></svg>Settings</a>
+        <div class="foot">
+          <span class="nav"><svg class="i"><use href="#i-inbox"/></svg>Waiting <span class="badge amber">3</span></span>
+          <span class="cmdk"><svg class="i"><use href="#i-search"/></svg>Search or do…<span class="kbd">⌘K</span></span>
+        </div>
+      </div>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <p class="note"><b>A</b> keeps a Today page (For you, Goals, today at a glance) and a Work room. It is the smaller jump from today's dashboard.</p>
+      <p class="note"><b>B</b> lands in the chat, like Muse. Today's cards become the chat's empty state and the Activity panel. Memory, briefs and files become one Library with a view switcher.</p>
+      <p class="note"><b>Both:</b> Spend and Usage merge, Review moves into Waiting, Activities and Carried move to Settings, and every old URL redirects.</p>
+    </div>
+  </section>
+
+  <!-- ============================== CHATS ============================== -->
+  <section class="s" id="chats">
+    <h2>2 · Chats and Talk, merged</h2>
+    <p class="lede">One place to talk and to manage. In a group you read along, and the composer defaults to <b>Note to Dom</b> (only he sees it). Chat settings live in an ⓘ drawer, the way Telegram's chat info does.</p>
+
+    <div class="label"><span class="tag">A · three panes · Rec</span> Desktop: a group open, with the chat info drawer</div>
+    <div class="scroller"><div class="frame">
+      <div class="frame-bar"><i></i><i></i><i></i><span>/app/chats/weekend-crew</span></div>
+      <div class="app">
+        <aside class="rail">
+          <div class="me"><svg class="orbit idle" width="34" height="34"><use href="#orb"/></svg><div><b>dom.</b><span class="sub">online till 23:30</span></div></div>
+          <a class="nav"><svg class="i"><use href="#i-home"/></svg>Today</a>
+          <a class="nav on"><svg class="i"><use href="#i-chat"/></svg>Chats<span class="badge">3</span></a>
+          <a class="nav"><svg class="i"><use href="#i-note"/></svg>Memory</a>
+          <a class="nav"><svg class="i"><use href="#i-monitor"/></svg>Work</a>
+          <a class="nav"><svg class="i"><use href="#i-settings"/></svg>Settings</a>
+          <div class="foot"><span class="nav"><svg class="i"><use href="#i-inbox"/></svg>Waiting <span class="badge amber">3</span></span><span class="cmdk"><svg class="i"><use href="#i-search"/></svg>Search or do…<span class="kbd">⌘K</span></span></div>
+        </aside>
+        <div class="main">
+          <div class="panes">
+            <div class="list">
+              <div class="list-head"><h3>Chats</h3><span class="btn sm ghost"><svg class="i"><use href="#i-plus"/></svg>Thread</span></div>
+              <div class="chat"><div class="av">D</div><div><div class="t">Your DM</div><div class="l">ok booked, 18:40 it is</div></div><div class="meta">20:24</div></div>
+              <div class="thread"><span class="hash">#</span>coast trip saga</div>
+              <div class="thread"><span class="hash">#</span>printer is cursed again</div>
+              <div class="eyebrow grp">Groups</div>
+              <div class="chat on"><div class="av">WC</div><div><div class="t">Weekend crew</div><div class="l">River: swap list is pinned</div></div><div class="meta">20:12<span class="badge">3</span></div></div>
+              <div class="chat"><div class="av">BC</div><div><div class="t">Book club</div><div class="l">Dom: chapter six slaps tbh</div></div><div class="meta">Sat</div></div>
+              <div class="eyebrow grp">Friends</div>
+              <div class="chat"><div class="av">A</div><div><div class="t">Alex</div><div class="l">haha same</div></div><div class="meta">Sat</div></div>
+              <div class="eyebrow grp" style="margin-top:auto">More</div>
+              <div class="chat" style="padding-bottom:14px"><div class="av">·</div><div><div class="t muted" style="font-weight:400">Not reachable (1) · Hidden (1)</div></div></div>
+            </div>
+            <div class="convo">
+              <div class="convo-head">
+                <div class="chat" style="padding:0"><div class="av">WC</div></div>
+                <div><div class="title">Weekend crew</div><div class="sub">6 people · Dom is online</div></div>
+                <span class="spacer"></span>
+                <span class="pill live"><span class="dot"></span>reading the room…</span>
+                <span class="small muted">Trace</span><span class="switch"></span>
+                <svg class="i" style="color:var(--signal)"><use href="#i-info"/></svg>
+              </div>
+              <div class="msgs">
+                <div class="day">Today</div>
+                <div class="m other"><span class="who">River</span>who's in for saturday? swap list is pinned<span class="ts">19:58</span></div>
+                <div class="m other"><span class="who">Sam</span>me!! bringing the new one with the trains<span class="ts">20:03</span></div>
+                <div class="m dom"><span class="who">Dom</span>count me in, but i'm not losing at trains again. that was rigged<span class="ts">20:12</span></div>
+                <div class="m noteb"><span class="who">Note to Dom · only he sees this</span>Sam's been stressed this week, go easy on the trash talk<span class="ts">20:14</span></div>
+              </div>
+              <div class="composer">
+                <div class="modes"><span class="mode on">Note to Dom</span><span class="mode">Send as Dom</span></div>
+                <div class="input">Add a note Dom reads on his next turn here…<span class="send"><svg class="i"><use href="#i-send"/></svg></span></div>
+              </div>
+            </div>
+            <div class="info">
+              <div class="kv"><h4>Chat info</h4><svg class="i muted"><use href="#i-x"/></svg></div>
+              <div class="kv"><span>Presence</span><span class="pill"><span class="dot"></span>online</span></div>
+              <div class="kv"><span></span><span class="btn sm">Send to sleep</span></div>
+              <div class="kv"><span>Vibe</span><span class="select">Classic <svg class="i" style="width:12px"><use href="#i-down"/></svg></span></div>
+              <div>
+                <div class="kv" style="margin-bottom:6px"><span>Personality</span><span class="small muted">reset</span></div>
+                <div class="trait">humour<div class="bar"><b style="width:70%"></b></div></div>
+                <div class="trait">sarcasm<div class="bar"><b style="width:55%"></b></div></div>
+                <div class="trait">emoji<div class="bar"><b style="width:30%"></b></div></div>
+              </div>
+              <div>
+                <div class="linkrow">Media · 24 <svg class="i" style="margin-left:auto"><use href="#i-right"/></svg></div>
+                <div class="linkrow">Turn log for this chat <svg class="i" style="margin-left:auto"><use href="#i-right"/></svg></div>
+                <div class="linkrow">Fresh start <span class="muted small" style="margin-left:auto">undo for 1 day</span></div>
+                <div class="linkrow danger">Leave group</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div></div>
+
+    <div class="label"><span class="tag">A on phone</span> List, then conversation</div>
+    <div class="row">
+      <div class="phone">
+        <div class="status-bar"><span>20:31</span><span>●●●</span></div>
+        <div class="p-top"><svg class="orbit idle" width="28" height="28"><use href="#orb"/></svg><span class="ttl">Chats</span><span style="margin-left:auto" class="pill wait"><span class="dot"></span>3 need you</span></div>
+        <div class="p-body" style="background:var(--surface)">
+          <div class="chat on"><div class="av">D</div><div><div class="t">Your DM</div><div class="l">ok booked, 18:40 it is</div></div><div class="meta">20:24</div></div>
+          <div class="thread"><span class="hash">#</span>coast trip saga</div>
+          <div class="thread"><span class="hash">#</span>printer is cursed again</div>
+          <div class="thread new"><svg class="i" style="width:14px"><use href="#i-plus"/></svg>New thread</div>
+          <div class="eyebrow grp">Groups</div>
+          <div class="chat"><div class="av">WC</div><div><div class="t">Weekend crew</div><div class="l">River: swap list is pinned</div></div><div class="meta">20:12<span class="badge">3</span></div></div>
+          <div class="chat"><div class="av">BC</div><div><div class="t">Book club</div><div class="l">Dom: chapter six slaps tbh</div></div><div class="meta">Sat</div></div>
+          <div class="eyebrow grp">Friends</div>
+          <div class="chat"><div class="av">A</div><div><div class="t">Alex</div><div class="l">haha same</div></div><div class="meta">Sat</div></div>
+          <div class="eyebrow grp">More</div>
+          <div class="chat"><div class="av">·</div><div class="t muted" style="font-weight:400">Not reachable (1) · Hidden (1)</div></div>
+        </div>
+        <div class="p-tab"><div><svg class="i"><use href="#i-home"/></svg>Today</div><div class="on"><svg class="i"><use href="#i-chat"/></svg>Chats</div><div><svg class="i"><use href="#i-note"/></svg>Memory</div><div><svg class="i"><use href="#i-monitor"/></svg>Work</div><div><svg class="i"><use href="#i-search"/></svg>Search</div></div>
+      </div>
+      <div class="phone">
+        <div class="status-bar"><span>20:31</span><span>●●●</span></div>
+        <div class="p-top"><svg class="i"><use href="#i-left"/></svg><div><div class="ttl" style="display:flex;gap:6px;align-items:center">Your DM <svg class="i" style="width:14px"><use href="#i-down"/></svg></div><div class="tiny muted">main thread</div></div><span style="margin-left:auto" class="pill live"><span class="dot"></span>typing…</span></div>
+        <div class="p-body" style="display:flex;flex-direction:column">
+          <div class="msgs" style="padding:14px">
+            <div class="m me2" style="max-width:84%">can you find a train to the coast sat after 6<span class="ts">20:20</span></div>
+            <div class="m dom" style="max-width:84%">on it. 18:40 from Central is $12, 19:10 is $9 but it's the slow one<span class="ts">20:22</span></div>
+            <div class="m me2" style="max-width:84%">18:40 pls<span class="ts">20:23</span></div>
+            <div class="m dom" style="max-width:84%">ok booked, 18:40 it is. ticket's in your inbox<span class="ts">20:24</span></div>
+          </div>
+          <div class="composer" style="margin-top:auto"><div class="input">Message Dom<span class="send"><svg class="i"><use href="#i-send"/></svg></span></div></div>
+        </div>
+        <div class="p-tab"><div><svg class="i"><use href="#i-home"/></svg>Today</div><div class="on"><svg class="i"><use href="#i-chat"/></svg>Chats</div><div><svg class="i"><use href="#i-note"/></svg>Memory</div><div><svg class="i"><use href="#i-monitor"/></svg>Work</div><div><svg class="i"><use href="#i-search"/></svg>Search</div></div>
+      </div>
+    </div>
+    <div class="label"><span class="tag alt">B · conversation-first · Alt</span> Desktop: the switcher open</div>
+      <div class="scroller" ><div class="frame w900">
+        <div class="frame-bar"><i></i><i></i><i></i><span>B · /app/chat</span></div>
+        <div class="app" style="grid-template-columns:180px 1fr;height:600px">
+          <aside class="rail">
+            <div class="me"><svg class="orbit idle" width="30" height="30"><use href="#orb"/></svg><div><b>dom.</b><span class="sub">online</span></div></div>
+            <a class="nav on"><svg class="i"><use href="#i-chat"/></svg>Chat</a>
+            <a class="nav"><svg class="i"><use href="#i-book"/></svg>Library</a>
+            <a class="nav"><svg class="i"><use href="#i-settings"/></svg>Settings</a>
+          </aside>
+          <div class="main">
+            <div class="convo" style="height:100%">
+              <div class="convo-head"><div><div class="title" style="display:flex;gap:6px;align-items:center">Your DM <svg class="i" style="width:14px"><use href="#i-down"/></svg></div><div class="sub">main thread</div></div><span class="spacer"></span><span class="pill live"><span class="dot"></span>checking fares</span></div>
+              <div class="msgs" style="position:relative">
+                <div class="m me2">can you find a train to the coast sat after 6</div>
+                <div class="m dom">on it. give me a sec, the train site is being dramatic</div>
+                <div style="position:absolute;top:6px;left:16px;width:300px;background:var(--overlay);border:1px solid var(--line);border-radius:14px;box-shadow:0 20px 50px var(--shadow);padding:6px">
+                  <div class="pi on"><div class="av" style="width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:var(--raised);font-size:11px">D</div>Your DM<span class="ctx">main</span></div>
+                  <div class="pi" style="padding-left:44px"><span class="mono muted">#</span>coast trip saga</div>
+                  <div class="pi" style="padding-left:44px"><span class="mono muted">#</span>printer is cursed again</div>
+                  <div class="pi">Weekend crew<span class="ctx"><span class="badge">3</span></span></div>
+                  <div class="pi">Book club</div>
+                  <div class="pi">Alex</div>
+                  <div class="pi" style="color:var(--signal)">All chats <svg class="i" style="margin-left:auto"><use href="#i-right"/></svg></div>
+                </div>
+              </div>
+              <div class="composer"><div class="input">Message Dom<span class="send"><svg class="i"><use href="#i-send"/></svg></span></div></div>
+            </div>
+          </div>
+        </div>
+      </div></div>
+    
+  </section>
+
+  <!-- ============================== SIDE THREADS ============================== -->
+  <section class="s" id="threads">
+    <h2>3 · Side threads, in Dom's voice</h2>
+    <p class="lede">Each thread has its own window and shares memory with the rest. Dom may <i>suggest</i> a thread but never opens one himself. Titles are his, lowercase and casual. In Telegram each thread is a topic in the bot DM (Bot API 9.3+; Dom already keys windows by thread).</p>
+    <div class="row">
+      <div class="scroller" style="max-width:100%"><div class="frame" style="width:800px">
+        <div class="frame-bar"><i></i><i></i><i></i><span>/app/chats/dm/coast-trip-saga</span></div>
+        <div class="app" style="grid-template-columns:262px 1fr;height:640px">
+          <div class="list">
+            <div class="list-head"><h3>Chats</h3></div>
+            <div class="chat"><div class="av">D</div><div><div class="t">Your DM</div><div class="l">main thread</div></div></div>
+            <div class="thread on"><span class="hash">#</span>coast trip saga</div>
+            <div class="thread"><span class="hash">#</span>printer is cursed again</div>
+            <div class="thread new"><svg class="i" style="width:14px"><use href="#i-plus"/></svg>New thread</div>
+            <div class="eyebrow grp">Archived</div>
+            <div class="thread"><span class="hash">#</span>tax stuff (ugh)</div>
+          </div>
+          <div class="convo">
+            <div class="convo-head"><div><div class="title"># coast trip saga</div><div class="sub">side thread · started from your DM · 14 messages</div></div><span class="spacer"></span><span class="btn sm ghost">Rename</span><span class="btn sm ghost">Archive</span><svg class="i muted"><use href="#i-more"/></svg></div>
+            <div class="msgs">
+              <div class="day">Split from your DM · 20:25</div>
+              <div class="m me2"><div class="quote">ok booked, 18:40 it is</div>ok now where do we even stay</div>
+              <div class="m dom">ok so three options and one of them has a hot tub. i'm not saying i'm biased but i'm biased</div>
+              <div class="m dom">also want me to remind you to pack the charger? you forgot it last time and were sad about it for two days</div>
+              <div class="m me2">lol yes</div>
+              <div class="m dom">done, fri 18:00, in this thread <span class="chips"><span class="tag">reminder · fri 18:00</span></span></div>
+            </div>
+            <div class="composer"><div class="input">Message Dom in # coast trip saga<span class="send"><svg class="i"><use href="#i-send"/></svg></span></div></div>
+          </div>
+        </div>
+      </div></div>
+      <div style="display:flex;flex-direction:column;gap:14px;max-width:390px">
+        <div class="label" style="margin-top:0"><span class="tag">In the main thread</span> Dom suggests, you decide</div>
+        <div class="m dom suggest" style="max-width:100%">this is turning into a whole saga lol. want a side thread for the trip so it stops eating our chat?
+          <div class="chips"><span class="btn sm tint"><svg class="i"><use href="#i-split"/></svg>Start “coast trip saga”</span><span class="btn sm">nah keep it here</span></div>
+        </div>
+        <div class="label"><span class="tag">Empty thread</span></div>
+        <div class="card" style="text-align:center;padding:26px"><svg class="orbit idle" width="44" height="44"><use href="#orb"/></svg><p style="margin:8px 0 2px;font-weight:500">fresh thread. what're we getting into?</p><p class="small muted" style="margin:0">I'll name it once we get going.</p></div>
+        <div class="label"><span class="tag">Telegram</span> Topics in the bot DM</div>
+        <div class="tg">
+          <div class="tg-head"><svg class="orbit idle" width="26" height="26"><use href="#orb"/></svg>Dom</div>
+          <div class="tg-cmd"><b># General</b><span>main thread · ok booked, 18:40 it is</span></div>
+          <div class="tg-cmd"><b># coast trip</b><span>done, fri 18:00, in this thread</span></div>
+          <div class="tg-cmd"><b># printer</b><span>try the purge thing first</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== MEMORY ============================== -->
+  <section class="s" id="memory">
+    <h2>4 · Memory, as plain files</h2>
+    <p class="lede">A single table with an inline tree. The layers explain themselves: core (always loaded), days (source of truth), people and groups with an index, and a bank that is rebuilt with sources. Each special file opens with an <i>About this file</i> banner, and pins sit inline.</p>
+
+    <div class="label"><span class="tag">Desktop</span> Table, with MEMORY.md open in the overlay</div>
+    <div class="scroller"><div class="frame">
+      <div class="frame-bar"><i></i><i></i><i></i><span>/app/memory/MEMORY.md</span></div>
+      <div class="app">
+        <aside class="rail">
+          <div class="me"><svg class="orbit idle" width="34" height="34"><use href="#orb"/></svg><div><b>dom.</b><span class="sub">online till 23:30</span></div></div>
+          <a class="nav"><svg class="i"><use href="#i-home"/></svg>Today</a>
+          <a class="nav"><svg class="i"><use href="#i-chat"/></svg>Chats<span class="badge">3</span></a>
+          <a class="nav on"><svg class="i"><use href="#i-note"/></svg>Memory</a>
+          <a class="nav"><svg class="i"><use href="#i-monitor"/></svg>Work</a>
+          <a class="nav"><svg class="i"><use href="#i-settings"/></svg>Settings</a>
+          <div class="foot"><span class="nav"><svg class="i"><use href="#i-inbox"/></svg>Waiting <span class="badge amber">3</span></span><span class="cmdk"><svg class="i"><use href="#i-search"/></svg>Search or do…<span class="kbd">⌘K</span></span></div>
+        </aside>
+        <div class="main">
+          <div class="page">
+            <div class="page-head"><h1>Memory</h1><span class="viewsw">All files <svg class="i" style="width:14px"><use href="#i-down"/></svg></span><span style="flex:1"></span><span class="cmdk" style="width:220px"><svg class="i"><use href="#i-search"/></svg>Open a file…<span class="kbd">⌘P</span></span><span class="btn sm ghost"><svg class="i"><use href="#i-more"/></svg></span></div>
+            <div class="health"><span class="ok"></span>all tidy · checked 2h ago · <a href="#panel">2 imports wait for you</a></div>
+            <table class="files">
+              <thead><tr><th>Name</th><th>What</th><th>Loaded</th><th>Updated</th><th>Size</th></tr></thead>
+              <tbody>
+                <tr><td><span class="fn"><svg class="i ico-file"><use href="#i-file"/></svg>SOUL.md</span></td><td class="what">Who Dom is</td><td><span class="layer always">always</span></td><td class="num">Nov 20</td><td class="num">1.4 KB</td></tr>
+                <tr class="sel"><td><span class="fn"><svg class="i ico-file"><use href="#i-file"/></svg>MEMORY.md</span></td><td class="what">What he keeps in mind everywhere</td><td><span class="layer always">always</span></td><td class="num">1h</td><td class="num">4.8 KB</td></tr>
+                <tr><td><span class="fn"><svg class="i ico-file"><use href="#i-file"/></svg>WORLD.md</span></td><td class="what">Dom's own life</td><td><span class="layer always">always</span></td><td class="num">Wed</td><td class="num">2.1 KB</td></tr>
+                <tr><td><span class="fn"><svg class="i lock"><use href="#i-lock"/></svg>USER.md</span></td><td class="what">About you, only in your DM</td><td><span class="layer always">always · DM</span></td><td class="num">3h</td><td class="num">2.6 KB</td></tr>
+                <tr><td><span class="fn"><svg class="i ico-folder"><use href="#i-down"/></svg><svg class="i ico-folder"><use href="#i-folder"/></svg>days<span class="count">38 items</span></span></td><td class="what">Everything noted, day by day</td><td><span class="layer search">searched</span></td><td class="num">8m</td><td class="num">212 KB</td></tr>
+                <tr><td class="ind1"><span class="fn"><svg class="i ico-file"><use href="#i-file"/></svg>2026-12-04.md</span></td><td class="what">Today</td><td></td><td class="num">8m</td><td class="num">6.3 KB</td></tr>
+                <tr><td class="ind1"><span class="fn"><svg class="i ico-file"><use href="#i-file"/></svg>2026-12-03.md</span></td><td class="what">Yesterday</td><td></td><td class="num">Thu</td><td class="num">11 KB</td></tr>
+                <tr><td><span class="fn"><svg class="i ico-folder"><use href="#i-right"/></svg><svg class="i ico-folder"><use href="#i-folder"/></svg>people<span class="count">24</span></span></td><td class="what">Everyone he knows, closest first</td><td><span class="layer search">when they come up</span></td><td class="num">1h</td><td class="num">31 KB</td></tr>
+                <tr><td><span class="fn"><svg class="i ico-folder"><use href="#i-right"/></svg><svg class="i ico-folder"><use href="#i-folder"/></svg>groups<span class="count">4</span></span></td><td class="what">Each group chat</td><td><span class="layer search">in that chat</span></td><td class="num">Sat</td><td class="num">5 KB</td></tr>
+                <tr><td><span class="fn"><svg class="i ico-folder"><use href="#i-right"/></svg><svg class="i ico-folder"><use href="#i-folder"/></svg>bank<span class="count">4</span></span></td><td class="what">Built from the days, with sources</td><td><span class="layer derived">rebuilt</span></td><td class="num">3h</td><td class="num">96 KB</td></tr>
+                <tr><td><span class="fn"><svg class="i ico-folder"><use href="#i-right"/></svg><svg class="i ico-folder"><use href="#i-folder"/></svg>journal</span></td><td class="what">Dom's diary</td><td><span class="layer search">as needed</span></td><td class="num">Thu</td><td class="num">48 KB</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="scrim" style="left:0"></div>
+          <div class="overlay">
+            <div class="ov-head"><span class="fname">MEMORY.md</span><span class="seg"><span class="on">Preview</span><span>Edit</span></span><span style="flex:1"></span><span class="small muted">saved 1h ago</span><svg class="i muted"><use href="#i-more"/></svg><svg class="i"><use href="#i-x"/></svg></div>
+            <div class="toolbar"><span>B</span><span><i>I</i></span><span>H1</span><span>H2</span><span>H3</span><span>•</span><span>1.</span></div>
+            <div class="docbody">
+              <div class="about"><b>About this file</b>The short list I keep in mind in every chat: facts, preferences and commitments. My memory pass rewrites it as things change. Your edits stick and win over mine.</div>
+              <h1>Memory</h1>
+              <h2>Facts</h2>
+              <ul>
+                <li>Alex is allergic to peanuts <svg class="i pinmark" title="pinned by you · Nov 21"><use href="#i-pin"/></svg><span class="src">Alex</span></li>
+                <li>Weekend crew plays board games most Saturdays<span class="src">Weekend crew</span></li>
+                <li>Plans a trip to the coast (until 2027-04-30) <svg class="i pinmark"><use href="#i-pin"/></svg><span class="src">from your DM</span></li>
+              </ul>
+              <h2>Preferences</h2>
+              <ul>
+                <li>Coffee: the corner kiosk, not the chain <svg class="i pinmark"><use href="#i-pin"/></svg></li>
+                <li>Prefers the 18:40 trains over the slow ones</li>
+              </ul>
+              <h2>Commitments</h2>
+              <ul><li>Remind about the charger before the coast trip<span class="src">days/2026-12-04 · #coast trip</span></li></ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div></div>
+
+    <div class="label"><span class="tag">Phone</span> The table, a derived bank file (read-only, every line cites its source), and the people index</div>
+    <div class="row">
+      <div class="phone">
+        <div class="status-bar"><span>20:31</span><span>●●●</span></div>
+        <div class="p-top"><svg class="orbit idle" width="28" height="28"><use href="#orb"/></svg><span class="ttl">Memory</span><span class="viewsw" style="margin-left:auto;font-size:13px">All files <svg class="i" style="width:12px"><use href="#i-down"/></svg></span></div>
+        <div class="p-body" style="padding:0 6px">
+          <div class="health" style="padding:8px 10px;margin:0"><span class="ok"></span>all tidy · 2h ago</div>
+          <table class="files">
+            <tbody>
+              <tr><td><span class="fn"><svg class="i ico-file"><use href="#i-file"/></svg>SOUL.md</span></td><td class="num">Nov 20</td></tr>
+              <tr><td><span class="fn"><svg class="i ico-file"><use href="#i-file"/></svg>MEMORY.md <span class="layer always">always</span></span></td><td class="num">1h</td></tr>
+              <tr><td><span class="fn"><svg class="i ico-file"><use href="#i-file"/></svg>WORLD.md</span></td><td class="num">Wed</td></tr>
+              <tr><td><span class="fn"><svg class="i lock"><use href="#i-lock"/></svg>USER.md <span class="layer always">DM</span></span></td><td class="num">3h</td></tr>
+              <tr><td><span class="fn"><svg class="i ico-folder"><use href="#i-folder"/></svg>days<span class="count">38</span></span></td><td class="num">8m</td></tr>
+              <tr><td><span class="fn"><svg class="i ico-folder"><use href="#i-folder"/></svg>people<span class="count">24</span></span></td><td class="num">1h</td></tr>
+              <tr><td><span class="fn"><svg class="i ico-folder"><use href="#i-folder"/></svg>groups<span class="count">4</span></span></td><td class="num">Sat</td></tr>
+              <tr><td><span class="fn"><svg class="i ico-folder"><use href="#i-down"/></svg><svg class="i ico-folder"><use href="#i-folder"/></svg>bank <span class="layer derived">rebuilt</span></span></td><td class="num">3h</td></tr>
+              <tr><td class="ind1"><span class="fn"><svg class="i ico-file"><use href="#i-file"/></svg>world.md</span></td><td class="num">3h</td></tr>
+              <tr><td class="ind1"><span class="fn"><svg class="i ico-file"><use href="#i-file"/></svg>experience.md</span></td><td class="num">3h</td></tr>
+              <tr><td class="ind1"><span class="fn"><svg class="i ico-file"><use href="#i-file"/></svg>opinions.md</span></td><td class="num">3h</td></tr>
+              <tr><td class="ind1"><span class="fn"><svg class="i ico-file"><use href="#i-file"/></svg>reflections.md</span></td><td class="num">3h</td></tr>
+              <tr><td><span class="fn"><svg class="i ico-folder"><use href="#i-folder"/></svg>journal</span></td><td class="num">Thu</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="p-tab"><div><svg class="i"><use href="#i-home"/></svg>Today</div><div><svg class="i"><use href="#i-chat"/></svg>Chats</div><div class="on"><svg class="i"><use href="#i-note"/></svg>Memory</div><div><svg class="i"><use href="#i-monitor"/></svg>Work</div><div><svg class="i"><use href="#i-search"/></svg>Search</div></div>
+      </div>
+      <div class="phone">
+        <div class="status-bar"><span>20:31</span><span>●●●</span></div>
+        <div class="p-top"><svg class="i"><use href="#i-x"/></svg><span class="fname mono" style="font-size:14px">bank/world.md</span><span class="layer derived" style="margin-left:auto">read-only</span></div>
+        <div class="docbody" style="padding:16px 18px">
+          <div class="about derived"><b>About this file</b>I build this from the days and rebuild it often, so edits here don't stick. Fix the day it came from, or just ask me to forget something.</div>
+          <h1 style="font-size:22px">World</h1>
+          <ul style="font-size:14px">
+            <li>The 18:40 coast train is the fast one<br><span class="src">days/2026-12-04 · DM</span></li>
+            <li>The harbour cafe closes at 6 on Sundays<br><span class="src">days/2026-11-29</span><span class="scope">Weekend crew</span></li>
+            <li>The corner kiosk does oat milk now<br><span class="src">days/2026-11-27</span></li>
+            <li>Book club is reading the one with the lighthouse<br><span class="src">days/2026-11-22</span><span class="scope">Book club</span></li>
+          </ul>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="status-bar"><span>20:31</span><span>●●●</span></div>
+        <div class="p-top"><svg class="i"><use href="#i-left"/></svg><span class="fname mono" style="font-size:14px">people/INDEX.md</span></div>
+        <div class="docbody" style="padding:16px 18px">
+          <div class="about"><b>About this file</b>Everyone I know, closest first. A background pass keeps it up to date. Tap a name to see their page.</div>
+          <table class="files">
+            <thead><tr><th>Name</th><th>From</th><th>Last</th></tr></thead>
+            <tbody>
+              <tr><td><span class="fn"><svg class="i ico-file"><use href="#i-user"/></svg>Alex</span></td><td class="what">DM, Weekend crew</td><td class="num">Sat</td></tr>
+              <tr><td><span class="fn"><svg class="i ico-file"><use href="#i-user"/></svg>River</span></td><td class="what">Weekend crew</td><td class="num">20:12</td></tr>
+              <tr><td><span class="fn"><svg class="i ico-file"><use href="#i-user"/></svg>Sam</span></td><td class="what">Weekend crew</td><td class="num">20:03</td></tr>
+              <tr><td><span class="fn"><svg class="i ico-file"><use href="#i-user"/></svg>Jo</span></td><td class="what">Book club</td><td class="num">Sat</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== AGENT PANEL ============================== -->
+  <section class="s" id="panel">
+    <h2>5 · Agent panel: Activity, Waiting, Identity</h2>
+    <p class="lede">Click Dom's avatar on any page (or press ⌘.). It replaces the Talk side card, Home's Waiting card, Memory → Review and the approvals history buried in Access. On a phone it is a bottom sheet.</p>
+
+    <div class="label"><span class="tag">Desktop</span> Panel open over Today (nav A)</div>
+    <div class="scroller"><div class="frame">
+      <div class="frame-bar"><i></i><i></i><i></i><span>/app · panel: activity</span></div>
+      <div class="app">
+        <aside class="rail">
+          <div class="me" style="background:var(--surface)"><svg class="orbit thinking" width="34" height="34"><circle class="glow" cx="17" cy="17" r="17"/><use href="#orb"/></svg><div><b>dom.</b><span class="sub">checking fares</span></div></div>
+          <a class="nav on"><svg class="i"><use href="#i-home"/></svg>Today</a>
+          <a class="nav"><svg class="i"><use href="#i-chat"/></svg>Chats<span class="badge">3</span></a>
+          <a class="nav"><svg class="i"><use href="#i-note"/></svg>Memory</a>
+          <a class="nav"><svg class="i"><use href="#i-monitor"/></svg>Work</a>
+          <a class="nav"><svg class="i"><use href="#i-settings"/></svg>Settings</a>
+          <div class="foot"><span class="nav"><svg class="i"><use href="#i-inbox"/></svg>Waiting <span class="badge amber">3</span></span><span class="cmdk"><svg class="i"><use href="#i-search"/></svg>Search or do…<span class="kbd">⌘K</span></span></div>
+        </aside>
+        <div class="main">
+          <div class="page today">
+            <div class="eyebrow">Friday 4 Dec</div>
+            <h1>Evening.</h1>
+            <p class="muted" style="margin:6px 0 0">quiet day. booked your train, and 3 things want a yes from you.</p>
+            <div class="cards" style="max-width:720px">
+              <div class="card"><h3>For you</h3><p class="small" style="margin:0"><span class="tag">Coming up</span> Saturday's train needs booking<br><span class="muted">Fares go up Thursday.</span></p><div class="chips"><span class="btn sm primary">Let's do it</span><span class="btn sm">Not now</span></div></div>
+              <div class="card"><h3>Goals</h3><p class="small" style="margin:0">Book the coast trip with Alex<br><span class="muted">By 20 Dec · check in weekly</span></p></div>
+              <div class="card"><h3>Today at a glance</h3><p style="margin:0;font-size:26px;font-weight:600">153 <span class="small muted" style="font-weight:400">turns</span> · ≈$0.79 <span class="small muted" style="font-weight:400">of $1.00</span></p></div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="ph"><svg class="orbit thinking" width="44" height="44"><circle class="glow" cx="22" cy="22" r="22"/><use href="#orb"/></svg><div><div class="n">Dom</div><span class="pill live"><span class="dot"></span>checking train fares</span></div><svg class="i" style="margin-left:auto"><use href="#i-x"/></svg></div>
+            <div class="tabs"><span class="on"><svg class="i" style="width:14px"><use href="#i-activity"/></svg>Activity</span><span><svg class="i" style="width:14px"><use href="#i-inbox"/></svg>Waiting <span class="badge amber">3</span></span><span><svg class="i" style="width:14px"><use href="#i-user"/></svg>Identity</span></div>
+            <div class="pb">
+              <div class="eyebrow">Now</div>
+              <div class="now"><div class="t"><svg class="i" style="vertical-align:-3px;color:var(--signal)"><use href="#i-monitor"/></svg> Find a train to the coast after 6 pm</div><div class="small muted">desktop · 2 min · step 4 of ~8</div><div class="chips"><span class="btn sm">Watch</span><span class="btn sm"><svg class="i" style="width:12px"><use href="#i-stop"/></svg>Stop</span><span class="btn sm ghost">Trace</span></div></div>
+              <div class="eyebrow" style="margin-top:4px">Scheduled</div>
+              <div class="sched"><span><svg class="i" style="width:13px;vertical-align:-2px"><use href="#i-bell"/></svg> pack the charger</span><span class="muted mono small">Fri 18:00 · once</span></div>
+              <div class="sched"><span><svg class="i" style="width:13px;vertical-align:-2px"><use href="#i-spark"/></svg> morning brief</span><span class="muted mono small">07:30 · daily</span></div>
+              <div class="eyebrow" style="margin-top:4px">Today</div>
+              <div class="log"><span class="tm">20:24</span><span class="st done"></span><span>booked the 18:40 coast train<span class="o">ticket sent to your inbox · $12</span></span></div>
+              <div class="log"><span class="tm">20:12</span><span class="st done"></span><span>replied in Weekend crew ×4</span></div>
+              <div class="log"><span class="tm">14:02</span><span class="st wait"></span><span>asked to use your saved login<span class="o">train site · waiting for you</span></span></div>
+              <div class="log"><span class="tm">07:30</span><span class="st done"></span><span>sent your morning brief<span class="o">3 items · delivered</span></span></div>
+              <div class="log"><span class="tm">03:10</span><span class="st fail"></span><span>tidied memory<span class="o">2 imports need you · see Waiting</span></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div></div>
+
+    <div class="label"><span class="tag">The other two tabs</span> and the phone sheet</div>
+    <div class="row">
+      <div class="panel-card">
+        <div class="ph"><svg class="orbit idle" width="36" height="36"><use href="#orb"/></svg><div class="n">Dom</div></div>
+        <div class="tabs"><span>Activity</span><span class="on">Waiting <span class="badge amber">3</span></span><span>Identity</span></div>
+        <div class="pb">
+          <div class="wcard"><div class="k">Saved login</div>Use your saved login on the train site, for this task only?<div class="acts"><span class="btn sm primary">Allow once</span><span class="btn sm">Deny</span></div></div>
+          <div class="wcard"><div class="k">Memory edit</div><span class="mono small">MEMORY.md</span> + “Prefers the 18:40 trains over the slow ones”<div class="acts"><span class="btn sm primary">Keep</span><span class="btn sm">Drop</span><span class="btn sm ghost">Diff</span></div></div>
+          <div class="wcard"><div class="k">Import</div>2 facts from another assistant didn't fit. Try again?<div class="acts"><span class="btn sm primary">Try again</span><span class="btn sm">Review</span></div></div>
+          <div class="eyebrow" style="margin-top:6px">History</div>
+          <div class="hist"><span>Allowed once · fill saved login · train site</span><span class="mono">Wed</span></div>
+          <div class="hist"><span>Kept · soul edit “enjoys board games”</span><span class="mono">Tue</span></div>
+          <div class="hist"><span>Denied · upload to unknown site</span><span class="mono">Nov 30</span></div>
+          <a class="small" style="margin-top:4px">See everything waiting →</a>
+        </div>
+      </div>
+      <div class="panel-card">
+        <div class="ph"><svg class="orbit idle" width="36" height="36"><use href="#orb"/></svg><div class="n">Dom</div></div>
+        <div class="tabs"><span>Activity</span><span>Waiting</span><span class="on">Identity</span></div>
+        <div class="pb">
+          <div class="idcard"><svg class="i" style="color:var(--signal)"><use href="#i-file"/></svg><div><div class="f">SOUL.md</div><p>who I am · updated Nov 20</p></div></div>
+          <div class="idcard"><svg class="i" style="color:var(--signal)"><use href="#i-file"/></svg><div><div class="f">MEMORY.md</div><p>what I keep in mind · updated 1h ago</p></div></div>
+          <div class="idcard"><svg class="i" style="color:var(--amber)"><use href="#i-lock"/></svg><div><div class="f">USER.md</div><p>about you, DM only · updated 3h ago</p></div></div>
+          <div class="eyebrow" style="margin-top:6px">Today's vibe</div>
+          <div class="card" style="padding:12px"><div style="display:flex;justify-content:space-between;align-items:center"><b>Classic</b><span class="btn sm tint">Change vibe</span></div><p class="small muted" style="margin:4px 0 0">keeping it easy today. a little wit, a little warmth, no drama.</p></div>
+          <div class="kv small"><span>Weekend crew</span><span class="muted">Classic</span></div>
+          <div class="kv small"><span>Book club</span><span class="muted">Dry</span></div>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="status-bar"><span>20:31</span><span>●●●</span></div>
+        <div class="p-top"><svg class="orbit thinking" width="28" height="28"><use href="#orb"/></svg><span class="ttl">Today</span></div>
+        <div class="p-body" style="padding:16px;opacity:.5"><h1 style="margin:0;font-size:28px">Evening.</h1></div>
+        <div class="scrim" style="top:0"></div>
+        <div class="sheet">
+          <div class="grab"></div>
+          <div class="ph" style="padding-top:6px"><svg class="orbit thinking" width="36" height="36"><use href="#orb"/></svg><div><div class="n">Dom</div><span class="pill live"><span class="dot"></span>checking train fares</span></div></div>
+          <div class="tabs"><span>Activity</span><span class="on">Waiting <span class="badge amber">3</span></span><span>Identity</span></div>
+          <div class="pb">
+            <div class="wcard"><div class="k">Saved login</div>Use your saved login on the train site, for this task only?<div class="acts"><span class="btn sm primary">Allow once</span><span class="btn sm">Deny</span></div></div>
+            <div class="wcard"><div class="k">Memory edit</div><span class="mono small">MEMORY.md</span> + “Prefers the 18:40 trains…”<div class="acts"><span class="btn sm primary">Keep</span><span class="btn sm">Drop</span></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== STATUS ============================== -->
+  <section class="s" id="status">
+    <h2>6 · Ambient status: pill and avatar pose</h2>
+    <p class="lede">The same five states everywhere: in the rail header, in the chat header and in the phone top bar. The pill always says the state in words, so the pose is never the only cue. Reduced motion freezes the pose.</p>
+    <div class="label"><span class="tag">A · Orbit poses · Rec</span> Today's instrument, given poses</div>
+    <div class="poses">
+      <div class="pose"><svg class="orbit idle" width="72" height="72"><use href="#orb"/></svg><span class="pill"><span class="dot"></span>online</span><span class="cap">idle: a slow orbit</span></div>
+      <div class="pose"><svg class="orbit thinking" width="72" height="72" viewBox="0 0 48 48"><circle class="glow" cx="24" cy="24" r="24"/><use href="#orb" width="48" height="48"/></svg><span class="pill live"><span class="dot"></span>typing…</span><span class="cap">thinking or replying: faster, with a glow</span></div>
+      <div class="pose"><svg class="orbit" width="72" height="72" viewBox="0 0 48 48"><circle class="ring" cx="24" cy="24" r="21"/><ellipse class="path" cx="24" cy="24" rx="17" ry="7" transform="rotate(-28 24 24)"/><rect x="35" y="12" width="9" height="7" rx="1.5" style="fill:var(--overlay);stroke:var(--signal-strong);stroke-width:1.5"/><circle class="core" cx="24" cy="24" r="6"/></svg><span class="pill live"><span class="dot"></span>checking fares</span><span class="cap">desktop: a screen rides the orbit</span></div>
+      <div class="pose"><svg class="orbit asleep" width="72" height="72" viewBox="0 0 48 48"><circle class="ring" cx="24" cy="24" r="21"/><ellipse class="path" cx="24" cy="24" rx="17" ry="7" transform="rotate(-28 24 24)"/><path d="M27 18a7 7 0 1 0 3 10 5.5 5.5 0 0 1-3-10z" style="fill:var(--text-muted)"/></svg><span class="pill sleep"><span class="dot"></span>asleep till 7:30</span><span class="cap">asleep: dim, with a crescent core</span></div>
+      <div class="pose"><svg class="orbit" width="72" height="72" viewBox="0 0 48 48"><circle class="ring" cx="24" cy="24" r="21"/><ellipse class="path" cx="24" cy="24" rx="17" ry="7" transform="rotate(-28 24 24)"/><circle class="core" cx="24" cy="24" r="6"/><circle cx="39" cy="9" r="4.5" style="fill:var(--amber);stroke:var(--surface);stroke-width:2"/></svg><span class="pill wait"><span class="dot"></span>1 thing needs you</span><span class="cap">waiting on you: an amber dot on the rim</span></div>
+    </div>
+    <div class="label"><span class="tag alt">B · a character Dom · Alt</span> Warmer, but needs art for both themes</div>
+    <div class="poses">
+      <div class="pose"><svg class="char" width="72" height="72" viewBox="0 0 48 48"><circle class="face" cx="24" cy="25" r="17"/><circle class="fill" cx="18" cy="23" r="1.8"/><circle class="fill" cx="30" cy="23" r="1.8"/><path class="ink" d="M18 30q6 5 12 0"/><path class="ink" d="M17 9q7-5 14 0"/></svg><span class="pill"><span class="dot"></span>online</span><span class="cap">idle: a relaxed smile</span></div>
+      <div class="pose"><svg class="char" width="72" height="72" viewBox="0 0 48 48"><circle class="face" cx="24" cy="25" r="17"/><circle class="fill" cx="19" cy="21" r="1.8"/><circle class="fill" cx="31" cy="21" r="1.8"/><path class="ink" d="M20 31h8"/><circle class="fill" cx="38" cy="10" r="1.3"/><circle class="fill" cx="42" cy="7" r="1.6"/></svg><span class="pill live"><span class="dot"></span>typing…</span><span class="cap">thinking: eyes up, a thought trail</span></div>
+      <div class="pose"><svg class="char" width="72" height="72" viewBox="0 0 48 48"><circle class="face" cx="24" cy="22" r="15"/><circle class="fill" cx="19" cy="20" r="1.8"/><circle class="fill" cx="29" cy="20" r="1.8"/><path class="ink" d="M20 27h8"/><rect x="10" y="33" width="28" height="11" rx="2" style="fill:var(--overlay);stroke:var(--signal-strong);stroke-width:1.6"/></svg><span class="pill live"><span class="dot"></span>checking fares</span><span class="cap">working: on his laptop</span></div>
+      <div class="pose"><svg class="char" width="72" height="72" viewBox="0 0 48 48" style="opacity:.6"><circle class="face" cx="24" cy="26" r="17"/><path class="ink" d="M16 25q3 2 6 0M26 25q3 2 6 0"/><path class="ink" d="M21 32h6"/><text x="34" y="12" font-family="Geist, sans-serif" font-size="9" style="fill:var(--text-muted)">z z</text></svg><span class="pill sleep"><span class="dot"></span>asleep till 7:30</span><span class="cap">asleep: eyes shut, z z</span></div>
+      <div class="pose"><svg class="char" width="72" height="72" viewBox="0 0 48 48"><circle class="face" cx="22" cy="26" r="16"/><circle class="fill" cx="17" cy="24" r="1.8"/><circle class="fill" cx="27" cy="24" r="1.8"/><path class="ink" d="M17 31q5 3 10 0"/><path class="ink" d="M38 30V12M38 12l-3 4M38 12l3 4"/><circle cx="38" cy="8" r="3.5" style="fill:var(--amber)"/></svg><span class="pill wait"><span class="dot"></span>1 thing needs you</span><span class="cap">waiting: a raised hand</span></div>
+    </div>
+  </section>
+
+  <!-- ============================== PALETTE + COMMANDS ============================== -->
+  <section class="s" id="palette">
+    <h2>7 · ⌘K palette and a smaller command set</h2>
+    <p class="lede">One field to go anywhere, do anything, find anything, or just say it to Dom. In Telegram the menu drops from 21 commands to 7, and each one moves only after its replacement works.</p>
+    <div class="label"><span class="tag">Desktop</span> Typing “coast”</div>
+    <div class="scroller"><div class="frame">
+      <div class="frame-bar"><i></i><i></i><i></i><span>⌘K over Chats</span></div>
+      <div class="app" style="height:620px">
+        <aside class="rail">
+          <div class="me"><svg class="orbit idle" width="34" height="34"><use href="#orb"/></svg><div><b>dom.</b><span class="sub">online till 23:30</span></div></div>
+          <a class="nav"><svg class="i"><use href="#i-home"/></svg>Today</a>
+          <a class="nav on"><svg class="i"><use href="#i-chat"/></svg>Chats</a>
+          <a class="nav"><svg class="i"><use href="#i-note"/></svg>Memory</a>
+          <a class="nav"><svg class="i"><use href="#i-monitor"/></svg>Work</a>
+          <a class="nav"><svg class="i"><use href="#i-settings"/></svg>Settings</a>
+        </aside>
+        <div class="main" style="background:var(--surface)">
+          <div class="msgs" style="padding:30px;opacity:.6">
+            <div class="m me2">can you find a train to the coast sat after 6</div>
+            <div class="m dom">ok booked, 18:40 it is</div>
+          </div>
+          <div class="scrim"></div>
+          <div class="pal">
+            <div class="pal-in"><svg class="i muted"><use href="#i-search"/></svg>coast<span class="caret"></span><span style="margin-left:auto" class="seg"><span class="on">Words</span><span>Meaning</span></span></div>
+            <div class="pal-grp"><span class="eyebrow">Results</span>
+              <div class="pi on"><svg class="i muted"><use href="#i-hash"/></svg># <mark>coast</mark> trip saga<span class="ctx">side thread · 20:31</span></div>
+              <div class="pi"><svg class="i muted"><use href="#i-file"/></svg>MEMORY.md · Plans a trip to the <mark>coast</mark><span class="ctx">memory</span></div>
+              <div class="pi"><svg class="i muted"><use href="#i-bell"/></svg>pack the charger before the <mark>coast</mark> trip<span class="ctx">reminder · Fri 18:00</span></div>
+            </div>
+            <div class="pal-grp"><span class="eyebrow">Do</span>
+              <div class="pi"><svg class="i muted"><use href="#i-split"/></svg>New side thread “<mark>coast</mark>”</div>
+            </div>
+            <div class="pal-grp"><span class="eyebrow">Go to</span>
+              <div class="pi"><svg class="i muted"><use href="#i-note"/></svg>Memory › people › Alex<span class="ctx">mentions <mark>coast</mark></span></div>
+            </div>
+            <div class="pal-grp" style="padding-bottom:8px"><span class="eyebrow">Ask Dom</span>
+              <div class="pi"><svg class="i" style="color:var(--signal)"><use href="#i-send"/></svg>Send to Dom: “coast”<span class="ctx">→ Your DM · main</span></div>
+            </div>
+            <div class="pal-foot"><span><span class="kbd">↑↓</span> move</span><span><span class="kbd">↵</span> open</span><span><span class="kbd">⌘↵</span> send to Dom</span><span style="margin-left:auto"><span class="kbd">⌘/</span> shortcuts</span></div>
+          </div>
+        </div>
+      </div>
+    </div></div>
+
+    <div class="label"><span class="tag">Phone</span> The palette as a sheet · <span class="tag before">Before</span> the Telegram menu · <span class="tag">After</span> the menu and <span class="mono">/status</span></div>
+    <div class="row">
+      <div class="phone">
+        <div class="status-bar"><span>20:31</span><span>●●●</span></div>
+        <div class="p-top" style="border:0"><div class="pal-in" style="border:1px solid var(--line);border-radius:12px;flex:1;padding:9px 12px;font-size:15px"><svg class="i muted"><use href="#i-search"/></svg>fresh<span class="caret"></span></div><span class="small" style="color:var(--signal)">Cancel</span></div>
+        <div class="pal-grp"><span class="eyebrow">Do</span>
+          <div class="pi on"><svg class="i muted"><use href="#i-spark"/></svg><mark>Fresh</mark> start · Your DM<span class="ctx">undo 1 day</span></div>
+          <div class="pi"><svg class="i muted"><use href="#i-spark"/></svg><mark>Fresh</mark> start · Weekend crew</div>
+        </div>
+        <div class="pal-grp"><span class="eyebrow">Go to</span>
+          <div class="pi"><svg class="i muted"><use href="#i-settings"/></svg>Settings › Personality</div>
+        </div>
+        <div class="pal-grp"><span class="eyebrow">Ask Dom</span>
+          <div class="pi"><svg class="i" style="color:var(--signal)"><use href="#i-send"/></svg>Send to Dom: “fresh”<span class="ctx">→ main</span></div>
+        </div>
+      </div>
+      <div class="tg">
+        <div class="tg-head">Menu <span class="tag before" style="margin-left:auto">21 today</span></div>
+        <div class="tg-cmd"><b>/status</b><span>Where Dom is</span></div>
+        <div class="tg-cmd"><b>/wake</b><span>Wake Dom up</span></div>
+        <div class="tg-cmd"><b>/sleep</b><span>Send Dom to sleep</span></div>
+        <div class="tg-cmd gone"><b>/pending</b><span>→ /waiting</span></div>
+        <div class="tg-cmd gone"><b>/chats</b><span>→ Chats</span></div>
+        <div class="tg-cmd gone"><b>/studio</b><span>→ Activity</span></div>
+        <div class="tg-cmd gone"><b>/preset</b><span>→ chat info · just ask</span></div>
+        <div class="tg-cmd"><b>/fresh</b><span>Start this chat's window from now</span></div>
+        <div class="tg-cmd gone"><b>/proposals</b><span>→ /waiting</span></div>
+        <div class="tg-cmd gone"><b>/plugins</b><span>→ Settings</span></div>
+        <div class="tg-cmd gone"><b>/skills</b><span>→ Work · just ask</span></div>
+        <div class="tg-cmd gone"><b>/reminders</b><span>→ Work · just ask (after #198)</span></div>
+        <div class="tg-cmd gone"><b>/t3</b><span>→ Settings › Access</span></div>
+        <div class="tg-cmd gone"><b>/tasks</b><span>→ Activity · /stop</span></div>
+        <div class="tg-cmd gone"><b>/ownwork</b><span>→ Activity</span></div>
+        <div class="tg-cmd gone"><b>/assistant</b><span>→ /status button</span></div>
+        <div class="tg-cmd gone"><b>/stickers</b><span>→ Settings · send a sticker</span></div>
+        <div class="tg-cmd gone"><b>/relay</b><span>→ Chats › Send as Dom</span></div>
+        <div class="tg-cmd gone"><b>/import</b><span>→ Memory · send a file</span></div>
+        <div class="tg-cmd gone"><b>/export</b><span>→ Memory · ⌘K</span></div>
+        <div class="tg-cmd"><b>/update</b><span>Check for a new release</span></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div class="tg">
+          <div class="tg-head">Menu <span class="tag" style="margin-left:auto">7 after</span></div>
+          <div class="tg-cmd"><b>/status</b><span>What I'm up to, plus quick switches</span></div>
+          <div class="tg-cmd"><b>/wake</b><span>Wake me up</span></div>
+          <div class="tg-cmd"><b>/sleep</b><span>Send me to sleep</span></div>
+          <div class="tg-cmd"><b>/fresh</b><span>Start this window from now (undo)</span></div>
+          <div class="tg-cmd"><b>/stop</b><span>Stop what I'm doing here <span class="tag alt">new</span></span></div>
+          <div class="tg-cmd"><b>/waiting</b><span>Everything waiting for your yes</span></div>
+          <div class="tg-cmd"><b>/update</b><span>Check for a new release</span></div>
+        </div>
+        <div class="tg">
+          <div class="tg-head">/status</div>
+          <div class="tgcard"><b>online till 23:30</b> · checking train fares<br><span class="muted small">context 31% of window · today ≈$0.79 of $1.00 · 3 things wait for you · vibe Classic</span></div>
+          <div class="kb"><span>Send to sleep</span><span>Assistant: on</span><span>Fresh start</span><span>Open dashboard</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <p class="muted small" style="margin-top:64px">Made-up data throughout. Spec: <span class="mono">docs/superpowers/specs/2026-12-stage1-ui.md</span>.</p>
+</div>
+
+<script>
+  // Light by default; the toggle flips data-theme and remembers it for this viewer when storage is available.
+  (function () {
+    var root = document.documentElement, btn = document.getElementById("theme");
+    function apply(theme) {
+      root.setAttribute("data-theme", theme);
+      btn.setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
+      btn.querySelector("span").textContent = theme === "dark" ? "Light" : "Dark";
+      btn.querySelector("use").setAttribute("href", theme === "dark" ? "#i-sun" : "#i-moon");
+    }
+    var saved = null;
+    try { saved = localStorage.getItem("stage1-theme"); } catch (e) {}
+    apply(saved === "dark" ? "dark" : "light");
+    btn.addEventListener("click", function () {
+      var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      apply(next);
+      try { localStorage.setItem("stage1-theme", next); } catch (e) {}
+    });
+  })();
+</script>
+</body>
+</html>
