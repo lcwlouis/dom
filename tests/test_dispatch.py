@@ -396,6 +396,56 @@ async def test_owner_wake_command_only_in_owner_dm(setup_dispatch):
     assert (await dispatch.presence.state(FRIEND, parse_habits("")))[0] == "asleep"
 
 
+@pytest.mark.parametrize("commands", [
+    ("/sleep",), ("/wake",), ("/wake", "/sleep"), ("/sleep", "/wake"),
+])
+async def test_owner_override_during_reply(setup_dispatch, monkeypatch, commands):
+    app, dispatch, _ = await setup_dispatch(FakeJev(urgency=3), chat_id=OWNER)
+    await dispatch.presence.wake(OWNER, dispatch._habits())
+    entered, release = asyncio.Event(), asyncio.Event()
+    acknowledged = asyncio.Queue()
+    complete, send = app.client.complete, app.bot.send_message
+
+    async def held_complete(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                # Keep the slot occupied through both commands while the turn unwinds.
+                await release.wait()
+                raise
+        return await complete(*args, **kwargs)
+
+    async def observed_send(chat_id, text, **kwargs):
+        result = await send(chat_id, text, **kwargs)
+        if text in ("Dom is up.", "Dom is asleep."):
+            acknowledged.put_nowait(text)
+        return result
+
+    monkeypatch.setattr(app.client, "complete", held_complete)
+    monkeypatch.setattr(app.bot, "send_message", observed_send)
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER))
+    pending = []
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        for msg_id, command in enumerate(commands, 2):
+            pending.append(asyncio.create_task(handle_message(
+                app, tg(msg_id=msg_id, chat_id=OWNER, sender=OWNER, text=command),
+            )))
+            ack = await asyncio.wait_for(acknowledged.get(), 2)
+            assert ack == ("Dom is up." if command == "/wake" else "Dom is asleep.")
+        if commands[-1] == "/sleep":
+            await handle_message(app, tg(msg_id=4, chat_id=OWNER, sender=OWNER, text="did i break you"))
+    finally:
+        release.set()
+        await asyncio.gather(*pending)
+        await drain_dispatch(dispatch)
+    awake = commands[-1] == "/wake"
+    assert (await dispatch.presence.state(OWNER, dispatch._habits()))[0] == ("online" if awake else "asleep")
+    assert [c[2] for c in app.bot.of("send") if c[2] == "hey"] == (["hey"] if awake else [])
+
+
 async def test_awake_is_per_chat_whoever_summons_dom(setup_dispatch):
     """Summoned in one chat at night (an urgent DM, the owner's /wake, a group's pull), Dom is awake only there."""
     jev = FakeJev(urgency=3, kapoh=2.0)

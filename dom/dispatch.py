@@ -106,6 +106,7 @@ NO_ANSWER_NOTICE = "Sorry, I couldn't put a reply together just now. Could you s
 FRIEND_NO_ANSWER_LINE = "sorry, brain blanked for a sec, say that again?"
 GROUP_NO_ANSWER_COOLDOWN = timedelta(minutes=30)
 SPEND_CAP_LINE = "gotta head off for the rest of the day, catch you later!"
+OWNER_SLEEP_UNTIL_KEY = "owner_sleep_until:"
 SPEND_CAP_LINE_KEY = "spend_cap_line:"
 # What the turn note calls each studio kind; both video kinds are round videos to Dom.
 MEDIA_LABELS = {"voice": "voice notes", "video_note": "round videos", "special": "round videos", "photo": "photos"}
@@ -245,6 +246,8 @@ class Dispatcher:
         self._latest: dict[int, IncomingMessage] = {}
         self._arrivals: dict[int, dict[int, Arrival]] = {}
         self._slots: dict[int, asyncio.Future] = {}
+        self._turn_deadlines: dict[int, asyncio.Timeout] = {}
+        self._pending_wakes: dict[int, object] = {}
         self._active: dict[int, TurnAttempt] = {}
         # Restarted attempts and follow-up message ids, per chat and then per forum topic (None: General or no forum),
         # so a restart in one topic never counts against, or resumes into, another topic's turn.
@@ -570,7 +573,7 @@ class Dispatcher:
                 chat_id, "document", f"The document {name} finished arriving and is saved as {path}.",
                 thread_id=msg.thread_id, interval=timedelta(0),
             )
-            async with self._dispatch_slot(chat_id, wait_media=False) as waits:
+            async with self._dispatch_slot(chat_id, wait_media=False, interruptible=True) as waits:
                 if key not in self._landing_missed:
                     return  # a turn that ran while this waited already had the file
                 self._landing_missed.discard(key)
@@ -1021,22 +1024,37 @@ class Dispatcher:
         chat_id = int(await self.app.store.resolve_chat_id(chat_id))
         waits: QueueWaits | None = None
         try:
-            async with self._dispatch_slot(chat_id, wait_media=command == "/wake") as slot_waits:
-                waits = slot_waits
+            # Serialize presence changes, but release the lock before queuing the wake's turn.
+            async with self.app.locks[chat_id]:
                 if not await self.app.store.is_chat_approved(chat_id):
                     return False
                 habits = self._habits()
                 if command == "/sleep":
+                    self._pending_wakes.pop(chat_id, None)
+                    if deadline := self._turn_deadlines.get(chat_id):
+                        if not deadline.expired():
+                            deadline.reschedule(asyncio.get_running_loop().time())
                     self._discard_interrupted(chat_id)
+                    until = await self.presence.sleep(chat_id, habits)
+                    if chat_id == self.app.owner_id:
+                        await self.app.store.kv_set(f"{OWNER_SLEEP_UNTIL_KEY}{chat_id}", until.isoformat())
                     await self.app.store.clear_chat_catch_up_pending(chat_id)
-                    await self.presence.sleep(chat_id, habits)
                     return True
                 await self.presence.wake(chat_id, habits)
+                if chat_id == self.app.owner_id:
+                    await self.app.store.kv_delete(f"{OWNER_SLEEP_UNTIL_KEY}{chat_id}")
                 if before_catch_up is not None:
                     await before_catch_up()
-                async with executor.pause_command_reply_recording():
-                    await self._guarded_dispatch(chat_id, habits, waits, catch_up=True)
-                return True
+                wake = self._pending_wakes[chat_id] = object()
+            try:
+                async with self._dispatch_slot(chat_id, interruptible=True) as waits:
+                    if self._pending_wakes.get(chat_id) is wake:
+                        async with executor.pause_command_reply_recording():
+                            await self._guarded_dispatch(chat_id, habits, waits, catch_up=True)
+            finally:
+                if self._pending_wakes.get(chat_id) is wake:
+                    del self._pending_wakes[chat_id]
+            return True
         except TelegramMigrateToChat as exc:
             log.info("chat %s migrated to %s during override", chat_id, exc.migrate_to_chat_id)
             async with executor.pause_command_reply_recording():
@@ -1076,6 +1094,7 @@ class Dispatcher:
     @asynccontextmanager
     async def _dispatch_slot(
         self, chat_id: int, *, debounce_started: datetime | None = None, wait_media: bool = True, early: bool = False,
+        interruptible: bool = False,
     ) -> AsyncIterator[QueueWaits]:
         """Carry pre-dispatch waits forward only if this attempt takes the unread messages."""
         now = self.now()
@@ -1093,7 +1112,20 @@ class Dispatcher:
             elapsed = round((monotonic() - started) * 1000)
             if waiting or elapsed:
                 waits.lock_ms = elapsed
-            yield waits
+            if not interruptible:
+                yield waits
+                return
+            # A sleep command can expire just this turn without cancelling its caller.
+            deadline = asyncio.timeout(None)
+            try:
+                async with deadline:
+                    self._turn_deadlines[chat_id] = deadline
+                    yield waits
+            except TimeoutError:
+                if not deadline.expired():
+                    raise
+            finally:
+                del self._turn_deadlines[chat_id]
 
     async def _handle_mid_reply_migration(
         self, old_chat_id: int, new_chat_id: int, waits: QueueWaits | None,
@@ -1144,7 +1176,9 @@ class Dispatcher:
     ) -> None:
         waits: QueueWaits | None = None
         try:
-            async with self._dispatch_slot(chat_id, debounce_started=debounce_started, early=early) as slot_waits:
+            async with self._dispatch_slot(
+                chat_id, debounce_started=debounce_started, early=early, interruptible=True,
+            ) as slot_waits:
                 waits = slot_waits
                 # A newer message can restart the timer while we wait for media or the turn lock.
                 if self._debounce_pending(chat_id):
@@ -1164,7 +1198,7 @@ class Dispatcher:
         """Dispatch the original message after the owner explicitly chose Retry."""
         chat_id = retry.chat_id
         try:
-            async with self._dispatch_slot(chat_id) as waits:
+            async with self._dispatch_slot(chat_id, interruptible=True) as waits:
                 if not await self.turn_allowed(chat_id, "owner_dm"):
                     await self._retry_not_run(chat_id)
                     return
@@ -1240,7 +1274,11 @@ class Dispatcher:
         background = bool(kwargs.get("background", False))
         catch_up = bool(kwargs.get("catch_up", False))
         state, until = await self.presence.state(chat_id, habits)
-        if state == "asleep" and (background or chat_id != self.app.owner_id):
+        if state == "asleep" and (
+            background or chat_id != self.app.owner_id or (
+                until is not None and await store.kv_get(f"{OWNER_SLEEP_UNTIL_KEY}{chat_id}") == until.isoformat()
+            )
+        ):
             if (latest := self._latest.get(chat_id)) is not None:
                 self._drop_unanswered(chat_id, latest.msg_id)
             return
