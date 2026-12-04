@@ -176,14 +176,21 @@ SEARCH_TOOL = Tool(
 
 REMIND_REQUEST = (
     "The owner asked you to schedule a reminder. If the time and reminder text are clear, call remind now. "
-    "If a time with no date has already passed today, use its next occurrence or ask which date the owner means. "
+    "For a clock time with no date, use the next occurrence in the owner's time zone if the intended time is clear. "
     "If a detail is missing, ask the owner for it plainly. Say the reminder is set only after remind succeeds, "
     "using its returned date, time and text. Answer with ONLY the required JSON."
 )
 REMIND_SEVERAL = "He asked for more than one reminder: set each one."
+REMIND_RESULT = (
+    "For each saved reminder, briefly confirm its text and scheduled local date and time. "
+    "Ask a complete question only for a reminder that still needs an answer. "
+    "Leave out hypothetical alternatives or requests to pick a future time for reminders already saved."
+)
 
 
 async def _remind(args: dict, ctx: TurnCtx) -> str:
+    from dom.reminders import PastReminderTime
+
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.reminders is None:
         return "error: reminders are available only in the owner's DM"
     goal_ref = args.get("goal_id")
@@ -192,7 +199,15 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         if ctx.app is None or (goal_id := await ctx.app.store.resolve("g", goal_ref)) is None or await ctx.app.goals.get(goal_id) is None:
             return f"error: Goal #{goal_ref} not found."
     text, repeat = args.get("text"), args.get("repeat", "")
-    reminder_id, due = await ctx.reminders.schedule(args.get("when"), text, args.get("importance", "normal"), repeat)
+    try:
+        reminder_id, due = await ctx.reminders.schedule(args.get("when"), text, args.get("importance", "normal"), repeat)
+    except PastReminderTime:
+        return (
+            "error: when must be in the future. This reminder was not saved. If the owner gave a clock time "
+            "without a date and the time is clear, retry with its next occurrence in their time zone. "
+            "If they meant the date that passed or the timing is unclear, ask them when they want this reminder. "
+            "Use this error to decide what to do and speak in your own words."
+        )
     reminder_ref = await ctx.app.store.public_id("r", reminder_id) if ctx.app is not None else str(reminder_id)
     result = {"id": reminder_ref, "when": due.isoformat(), "text": text.strip(), "repeat": repeat}
     if goal_id is not None and ctx.app is not None:
@@ -206,7 +221,8 @@ REMIND_TOOL = Tool(
     description=(
         "Schedule a reminder for the owner, only when they ask for one or agree to your offer of one; never as a "
         "placeholder, a test or a note to yourself. Give an ISO-8601 date and time in the configured timezone or "
-        "with an offset. The result gives the scheduled local time, reminder text and repeat setting. "
+        "with an offset. For a clear clock time given without a date, use its next occurrence in the owner's time zone. "
+        "The result gives the scheduled local time, reminder text and repeat setting. "
         "Pass goal_id to link the reminder to one of the owner's goals."
     ),
     schema={

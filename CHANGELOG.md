@@ -8,6 +8,11 @@ named `vX.Y.Z`.
 
 - **Activity sharing handles clear updates more reliably.** Dom uses the pinned Jev classifier's lead over its next choice to recognise some updates about being out. The same rule runs in the activity-sharing check, now 57 cases, which uses clearer examples for work, finished activities and permission to share more detail.
 
+## [0.9.13] - 2026-12-04
+
+- **Browse every sticker in a set.** Open a set in Chats to see the stickers, their emoji and Dom’s descriptions as they become available. The detail view also lets you open the set in Telegram or remove it.
+- **Readable owner lists in Telegram.** Reminder cards show local dates and times, repeat schedules, and numbered Cancel and Delete buttons. Proposal, desktop task and self-directed task cards use numbered buttons too. Dom acknowledges a DM wake before catching up and gets clearer guidance for confirming reminders.
+
 ## [0.9.12] - 2026-12-02
 
 - **The activity-sharing check backs off when it keeps failing.** While activity sharing is degraded, Dom re-runs its 54-case classifier check to see whether it recovered. It ran every 30 minutes around the clock, so a classifier that misses the same cases every time cost about 3,300 Jev calls a day (about $0.22) on a real home. Each failed run in a row now doubles the wait (30 minutes, 1 hour, 2 hours… up to a day); a clean run resets it, and the daily upkeep and the Retry checks button still run it as before.

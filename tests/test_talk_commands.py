@@ -8,6 +8,8 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from dom import eval_tone, talk
 from dom.notice import send_notice
 from dom.presence import parse_habits
@@ -74,11 +76,11 @@ async def test_wake_from_talk_preserves_earlier_unread_messages(traced, browser)
     assert len(app.script.requests) == 1
     assert await app.store.get_unread(OWNER) == (0, None)
     sent = [c[2] for c in app.bot.of("send", OWNER)]
-    assert sent[0] == f"{talk.MIRROR} /wake" and set(sent[1:]) == {"Dom is up.", "got it!"}
+    assert sent == [f"{talk.MIRROR} /wake", "Dom is up.", "got it!"]
 
 
-async def test_wake_catchup_turn_and_spawned_tasks_do_not_leak_into_command_replies(traced, browser, monkeypatch):
-    """Failing on c5471c2b: a catch-up turn spawned inside /wake must not record notices/text as is_command rows."""
+@pytest.mark.parametrize("from_talk", [False, True], ids=["telegram", "talk"])
+async def test_wake_records_ack_before_catchup_without_capturing_turn_replies(traced, browser, monkeypatch, from_talk):
     app, _ = traced(json.dumps({"no_response": False, "react": None, "bubbles": [{"text": "awake reply"}]}))
     app.dispatch.now.at = app.dispatch.now.at.replace(hour=2)
     await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="unread before wake", msg_id=1))
@@ -88,6 +90,17 @@ async def test_wake_catchup_turn_and_spawned_tasks_do_not_leak_into_command_repl
     spawned: list[asyncio.Task] = []
 
     async def leaky_turn(chat_id, habits, waits, *, catch_up=False):
+        assert app.bot.of("send", OWNER)[-1][2] == "Dom is up."
+        rows = await app.store._run(
+            lambda: app.store._conn.execute(
+                "SELECT role, text, msg_id, reply_to_msg_id FROM messages "
+                "WHERE chat_id = ? AND is_command = 1 ORDER BY id", (str(OWNER),),
+            ).fetchall()
+        )
+        command, acknowledgement = rows
+        assert (command["role"], command["text"]) == ("user", "/wake")
+        assert command["msg_id"] is not None
+        assert tuple(acknowledgement) == ("assistant", "Dom is up.", None, command["msg_id"])
         # Simulate both a direct send_text/send_notice_to during the catch-up turn and a spawned background task.
         await send_text(app.bot, OWNER, "Turn fallback text", sleep=app.sleep)
         await send_notice(app, OWNER, "Tool notice", ["detail"])
@@ -97,8 +110,11 @@ async def test_wake_catchup_turn_and_spawned_tasks_do_not_leak_into_command_repl
     monkeypatch.setattr(app.dispatch, "_guarded_dispatch", leaky_turn)
 
     async with browser(app) as client:
-        wake = await _post(client, "/wake")
-        assert wake.status_code == 200
+        if from_talk:
+            wake = await _post(client, "/wake")
+            assert wake.status_code == 200
+        else:
+            await handlers.handle_message(app, tg(OWNER, OWNER, "/wake", msg_id=2))
         await drain_dispatch(app.dispatch)
         await asyncio.gather(*spawned)
         page = (await client.get("/api/talk", headers=SAME_SITE)).json()
@@ -111,7 +127,25 @@ async def test_wake_catchup_turn_and_spawned_tasks_do_not_leak_into_command_repl
     command_replies = [r["text"] for r in rows if r["role"] == "assistant" and r["is_command"]]
     assert command_replies == ["Dom is up."]
     # Also none of the turn/spawned notices leaked into Talk's command replies.
-    assert {m["text"] for m in page["messages"] if m["mine"]} == {"Dom is up.", "awake reply"}
+    assert [m["text"] for m in page["messages"] if m["mine"]] == ["Dom is up.", "awake reply"]
+
+
+async def test_talk_reminders_records_readable_card_and_sends_numbered_actions(traced, browser):
+    app, _ = traced()
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.at = datetime(2026, 12, 1, 18, tzinfo=timezone.utc)
+    await app.dispatch.reminders.create("2026-12-03T01:45+00:00", "Walk <the> *dog*", repeat="daily")
+
+    async with browser(app) as client:
+        response = await _post(client, "/reminders")
+        assert response.status_code == 200 and response.json()["command"] is True
+        await drain_dispatch(app.dispatch)
+        page = (await client.get("/api/talk", headers=SAME_SITE)).json()
+
+    _, _, text, options = app.bot.of("send", OWNER)[-1]
+    assert text == "1. Walk <the> *dog*\n    Tomorrow 9:45am · daily"
+    assert [b.text for b in options["reply_markup"].inline_keyboard[0]] == ["Cancel 1", "Delete 1"]
+    assert [m["text"] for m in page["messages"]] == ["/reminders", text]
 
 
 async def test_pending_and_bad_wake_args_from_talk(traced, browser):
@@ -294,9 +328,11 @@ async def test_talk_command_runs_in_background_and_surfaces_failure(traced, brow
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def slow_override(chat_id, command):
+    async def slow_override(chat_id, command, *, before_catch_up=None):
         entered.set()
         await release.wait()
+        if before_catch_up is not None:
+            await before_catch_up()
         return True
 
     monkeypatch.setattr(app.dispatch, "override", slow_override)
@@ -304,7 +340,7 @@ async def test_talk_command_runs_in_background_and_surfaces_failure(traced, brow
     async with browser(app) as client:
         res = await _post(client, "/wake")
         assert res.status_code == 200 and res.json()["command"] is True
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=5)
         assert app.talk_commands_running == 1
         assert (await client.get("/api/talk", headers=SAME_SITE)).json()["typing"] is True
         release.set()
@@ -312,7 +348,7 @@ async def test_talk_command_runs_in_background_and_surfaces_failure(traced, brow
         assert app.talk_commands_running == 0
         assert (await client.get("/api/talk", headers=SAME_SITE)).json()["typing"] is False
 
-        async def broken_override(chat_id, command):
+        async def broken_override(chat_id, command, *, before_catch_up=None):
             raise RuntimeError("boom secret detail")
 
         monkeypatch.setattr(app.dispatch, "override", broken_override)

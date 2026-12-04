@@ -9,8 +9,9 @@ import logging
 import secrets
 import sqlite3
 import subprocess
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
@@ -219,14 +220,13 @@ class PresenceChange:
     spend_paused: bool = False
 
 
-async def override_chat(app: App, chat_id: int, command: str, who: str) -> PresenceChange | None:
+async def override_chat(
+    app: App, chat_id: int, command: str, who: str, *, before_catch_up: Callable[[], Awaitable[None]] | None = None,
+) -> PresenceChange | None:
     resolved = int(await app.store.resolve_chat_id(chat_id))
     chat = next((c for c in await app.store.list_approved_chats() if c["chat_id"] == str(resolved)), None)
-    if chat is None:
+    if chat is None or not await app.dispatch.override(resolved, command, before_catch_up=before_catch_up):
         return None
-    async with pause_command_reply_recording():
-        if not await app.dispatch.override(resolved, command):
-            return None
     title = display_title(chat, app.owner_id)
     if command == "/wake":
         await record_event(app, f"{who} woke Dom in {title}")
@@ -419,21 +419,21 @@ async def show_tasks(app: App) -> None:
         return
     rows = await app.store.desktop_tasks(app.owner_id)
     lines = [
-        f"#{row['public_id']} · {row['status'].replace('_', ' ')}{_container_tag(row)} · {_short(' '.join(row['brief'].split()), 120)}"
-        for row in rows
+        f"{number}. {_short(' '.join(row['brief'].split()), 120)}\n    {row['status'].replace('_', ' ').capitalize()}{_container_tag(row)}"
+        for number, row in enumerate(rows, 1)
     ]
     buttons = [
-        [InlineKeyboardButton(text=f"Cancel #{row['public_id']}", callback_data=f"desktop:cancel:{row['public_id']}")]
+        [InlineKeyboardButton(text=f"Cancel {number}", callback_data=f"desktop:cancel:{row['public_id']}")]
         if row["status"] in DESKTOP_ACTIVE else
         [InlineKeyboardButton(
-            text=f"Delete #{row['public_id']}", callback_data=f"desktop:del:{row['public_id']}:{stamp_token(row['created_at'])}",
+            text=f"Delete {number}", callback_data=f"desktop:del:{row['public_id']}:{stamp_token(row['created_at'])}",
         )]
-        for row in rows
+        for number, row in enumerate(rows, 1)
     ]
     if buttons:
         buttons.append([CLOSE_BUTTON])
     await _send(
-        app, "\n".join(lines) or "No desktop tasks yet.",
+        app, "\n\n".join(lines) or "No desktop tasks yet.", literal=True,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None,
     )
 
@@ -477,20 +477,20 @@ async def show_own_work(app: App) -> None:
         return
     for start in range(0, len(rows), 10):
         lines, buttons = [], []
-        for row in rows[start:start + 10]:
+        for number, row in enumerate(rows[start:start + 10], start + 1):
             goal = _short(" ".join(row["goal"].split()), 120)
-            lines.append(f"#{row['public_id']} · {row['status']} · {goal}")
+            lines.append(f"{number}. {goal}\n    {row['status'].capitalize()}")
             if row["status"] in ("planned", "running"):
-                buttons.append([InlineKeyboardButton(text=f"Cancel #{row['public_id']}", callback_data=f"own:cancel:{row['public_id']}")])
+                buttons.append([InlineKeyboardButton(text=f"Cancel {number}", callback_data=f"own:cancel:{row['public_id']}")])
             else:
                 buttons.append([InlineKeyboardButton(
-                    text=f"Delete #{row['public_id']}",
+                    text=f"Delete {number}",
                     callback_data=f"own:del:{row['public_id']}:{stamp_token(row['announced_at'])}",
                 )])
         if buttons:
             buttons.append([CLOSE_BUTTON])
         await _send(
-            app, "\n".join(lines),
+            app, "\n\n".join(lines), literal=True,
             reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None,
         )
 
@@ -729,7 +729,7 @@ async def send_delete_confirm(app: App, prompt: str, yes_data: str, no_data: str
         InlineKeyboardButton(text="Yes, delete", callback_data=yes_data),
         InlineKeyboardButton(text="Cancel", callback_data=no_data),
     ]])
-    await _send(app, prompt, reply_markup=markup)
+    await _send(app, prompt, literal=True, reply_markup=markup)
 
 
 async def render_status(app: App) -> View:
@@ -947,16 +947,16 @@ async def show_proposals(app: App, page: int = 1) -> None:
     shown = rows[start:start + PROPOSALS_PER_PAGE]
     lines = [f"Pending proposals ({page}/{pages})"]
     keyboard = []
-    for row in shown:
-        text = " ".join(proposals.summary(row).split())
+    for number, row in enumerate(shown, start + 1):
+        text = " ".join(proposals.summary(row, number=number).split())
         preview = text.encode("utf-16-le")[:720].decode("utf-16-le", errors="ignore")
-        controls = proposals.buttons(row["public_id"], numbered=len(shown) > 1)
+        controls = proposals.buttons(row["public_id"], number=number)
         if preview != text or row["kind"] == "cross_chat":
             if preview != text:
                 preview += "…"
             if row["kind"] in ("memory_edit", "cross_chat"):  # review the exact draft or full diff
                 controls = [button for button in controls if not button.callback_data.startswith("prop:yes:")]
-            controls.append(InlineKeyboardButton(text=f"Details #{row['public_id']}", callback_data=f"prop:show:{row['public_id']}"))
+            controls.append(InlineKeyboardButton(text=f"Details {number}", callback_data=f"prop:show:{row['public_id']}"))
         if row["kind"] == "plugin" and (review := proposals.review_button(app, json.loads(row["body_json"]))):
             controls.append(review)
         lines.append(preview)
@@ -974,7 +974,7 @@ async def show_proposals(app: App, page: int = 1) -> None:
         keyboard.append(navigation)
     keyboard.append([CLOSE_BUTTON])
     await _send(
-        app, "\n\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
+        app, "\n\n".join(lines), literal=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
         disable_notification=True,
     )
 
@@ -1012,18 +1012,32 @@ async def show_settled_proposals(app: App) -> None:
         return
     for start in range(0, len(rows), 10):
         lines, buttons = [], []
-        for row in rows[start:start + 10]:
+        for number, row in enumerate(rows[start:start + 10], start + 1):
             title = _short(" ".join(row["title"].split()), 120)
-            lines.append(f"#{row['public_id']} · {proposals.settled_outcome(row)} · {title}")
+            lines.append(f"{number}. {title} · {proposals.settled_outcome(row)}")
             buttons.append([InlineKeyboardButton(
-                text=f"Delete #{row['public_id']}",
+                text=f"Delete {number}",
                 callback_data=f"prop:del:{row['public_id']}:{stamp_token(row['created_at'])}",
             )])
         buttons.append([CLOSE_BUTTON])
         await _send(
-            app, "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+            app, "\n".join(lines), literal=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
             disable_notification=True,
         )
+
+
+def reminder_time(due: datetime, now: datetime) -> str:
+    clock = f"{due.hour % 12 or 12}{due:%p}".lower()
+    if due.minute:
+        clock = f"{due.hour % 12 or 12}:{due.minute:02d}{due:%p}".lower()
+    if due.date() == now.date():
+        return f"Today {clock}"
+    if due.date() == now.date() + timedelta(days=1):
+        return f"Tomorrow {clock}"
+    day = f"{due:%a} {due.day} {due:%b}"
+    if due.year != now.year:
+        day += f" {due.year}"
+    return f"{day}, {clock}"
 
 
 async def show_reminders(app: App, *, include_settled: bool = False) -> None:
@@ -1032,30 +1046,32 @@ async def show_reminders(app: App, *, include_settled: bool = False) -> None:
         await _send(app, "No reminders." if include_settled else "No active reminders.")
         return
     tz = ZoneInfo(app.config.timezone)
+    now = app.dispatch.now().astimezone(tz)
     for start in range(0, len(reminders), 10):
         lines, buttons = [], []
-        for row in reminders[start:start + 10]:
+        for number, row in enumerate(reminders[start:start + 10], start + 1):
             due = datetime.fromisoformat(row["due_at"]).astimezone(tz)
-            repeat = f", {row['repeat']}" if row["repeat"] else ""
+            details = [reminder_time(due, now)]
+            if row["repeat"]:
+                details.append(row["repeat"])
+            if row["importance"] != "normal":
+                details.append(row["importance"])
             if row["status"] != "active":
-                status = f", {row['status']}"
+                details.append(row["status"])
             elif row.get("undeliverable"):
-                status = ", undeliverable"
-            else:
-                status = ""
-            preview = " ".join(row["text"].split())[:130]
-            lines.append(f"#{row['public_id']} {due:%Y-%m-%d %H:%M} ({row['importance']}{repeat}{status}) {preview}")
-            del_data = f"rem:del:{row['public_id']}:{stamp_token(row['created_at'])}"
+                details.append("undeliverable")
+            preview = _short(" ".join(row["text"].split()), 130)
+            lines.append(f"{number}. {preview}\n    {' · '.join(details)}")
+            actions = []
             if row["status"] == "active":
-                buttons.append([
-                    InlineKeyboardButton(text=f"Cancel #{row['public_id']}", callback_data=f"rem:cancel:{row['public_id']}"),
-                    InlineKeyboardButton(text=f"Delete #{row['public_id']}", callback_data=del_data),
-                ])
-            else:
-                buttons.append([InlineKeyboardButton(text=f"Delete #{row['public_id']}", callback_data=del_data)])
+                actions.append(InlineKeyboardButton(text=f"Cancel {number}", callback_data=f"rem:cancel:{row['public_id']}"))
+            actions.append(InlineKeyboardButton(
+                text=f"Delete {number}", callback_data=f"rem:del:{row['public_id']}:{stamp_token(row['created_at'])}",
+            ))
+            buttons.append(actions)
         buttons.append([CLOSE_BUTTON])
         await _send(
-            app, "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+            app, "\n\n".join(lines), literal=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
         )
 
 

@@ -4,7 +4,8 @@ Use this reference for commands you send to Dom in Telegram and for the local CL
 
 ## Owner commands
 
-Send these in the owner DM. Telegram's command menu lists them after a claim.
+After claiming the bot, send owner commands in the owner DM or on the dashboard's Talk page. Telegram lists
+them in its command menu and shows the numbered action buttons on command cards.
 
 | Command | What it does |
 | --- | --- |
@@ -12,19 +13,19 @@ Send these in the owner DM. Telegram's command menu lists them after a claim.
 | `/status` | Shows presence, unread messages and usage. |
 | `/chats` | Lists groups and DMs Dom knows about. |
 | `/pending` | Resends pending chat approval prompts. |
-| `/wake [chat_id]`, `/sleep [chat_id]` | Changes presence in the owner DM or a specified approved chat. |
+| `/wake [chat_id]`, `/sleep [chat_id]` | Changes presence in the owner DM or a specified approved chat. An unqualified `/wake` confirms the wake before catching up. |
 | `/preset` | Changes the persona preset for one chat, or for every chat with the "Everywhere" button, which can also be Auto so Dom picks a daily vibe ([presets](../guides/persona-and-presets.md)). A chat's own preset wins. |
 | `/fresh`, `/fresh undo` | Starts this chat's window from now: earlier messages leave Dom's prompt, but nothing is deleted and search still finds them. Dom is told the chat was started fresh. `/fresh undo` puts the window back as it was. The dashboard can do the same for any chat: Fresh start on the Chats page, with Undo after it. |
-| `/proposals` | Shows pending changes for review. Use `/proposals settled` to list settled cards or `/proposals delete <id>` to archive and delete one (the id is the one the list shows). |
-| `/reminders` | Lists, cancels and deletes reminders. Use `/reminders all` to include finished or cancelled ones, or `/reminders delete <id>`. |
+| `/proposals` | Shows pending changes with numbered review buttons. Use `/proposals settled` to list settled proposals and delete them. |
+| `/reminders` | Lists reminders in your configured time zone, with numbered Cancel and Delete buttons. Use `/reminders all` to include finished or cancelled ones. |
 | `/skills` | Lists, retires, restores and deletes skills (`/skills retire <name>`, `/skills restore <name>`, `/skills delete <name>`). |
 | `/assistant` | Turns assistant mode on or off (`/assistant on`, `/assistant off`) or shows the mode, both times and when each message was last sent (`/assistant status`). |
 | `/stickers` | Adds and removes sticker sets, by short name or share link. |
 | `/import` | Starts an owner-reviewed memory import. |
 | `/relay <chat> <text>` | For groups only. With `cross_chat_auto_send` on (the default), can send the exact text to an approved group. See [Relays](../guides/groups-and-friends.md#relays). |
 | `/export` | Sends a zip of everything Dom remembers: `SOUL.md`, `memory/`, `private/`, skills and presets. Never `.env`, `state.db` or backups; use `dom backup` for a full copy. |
-| `/tasks` | Lists, cancels and deletes finished desktop tasks (`/tasks delete <id>`). |
-| `/ownwork` | Lists, cancels and deletes finished self-directed tasks (`/ownwork delete <id>`). |
+| `/tasks` | Lists desktop tasks with numbered buttons to cancel active tasks or delete finished ones. |
+| `/ownwork` | Lists self-directed tasks with numbered buttons to cancel active tasks or delete finished ones. |
 | `/studio` | Says which kinds of studio media (voice notes, round videos, photos, special videos, profile photo) are available, unavailable for now, or off. |
 | `/t3` | Shows T3 Code sign-in, linked machines and audit history ([T3 Code bridge](../guides/t3-code.md)). |
 | `/plugins` | Lists, disables (retires) and deletes plugins (`/plugins delete <name>`). |

@@ -14,6 +14,7 @@
   import ChatMessages from "$lib/components/ChatMessages.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
+  import StickerSetDialog from "$lib/components/StickerSetDialog.svelte";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import { Checkbox } from "$lib/components/ui/checkbox";
@@ -43,6 +44,9 @@
   let leaving = $state<Chat | null>(null);
   let resetting = $state<Chat | null>(null);
   let removing = $state<string | null>(null);
+  let browsing = $state<string | null>(null);
+  let stickerOpener: HTMLElement | null = null;
+  let stickerInput = $state<HTMLInputElement | null>(null);
   let sticker = $state("");
   let previews = $state<Record<string, string>>({});
   // Not reachable (E74): chats the current bot can no longer reach, hidden ones included so they can come back.
@@ -155,7 +159,10 @@
   async function removeSticker() {
     const name = removing;
     removing = null;
-    if (name && await changeSticker("remove", name)) delete previews[name];
+    if (name && await changeSticker("remove", name)) {
+      delete previews[name];
+      if (browsing === name) browsing = null;
+    }
   }
 
   const everywhereLabel = $derived(
@@ -421,32 +428,30 @@
       {#if chats.stickers.length}
         <ul class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {#each chats.stickers as name (name)}
-            <li class="min-w-0 rounded-xl border bg-raised p-2.5">
-              <div class="grid h-24 place-items-center rounded-lg border border-border/60 bg-background/60 px-2 py-1.5">
-                {#if previews[name]}
-                  <img
-                    src={previews[name]}
-                    alt={`Preview of ${name}`}
-                    class="h-20 max-w-full object-contain"
-                    onerror={() => delete previews[name]}
-                  />
-                {:else}
-                  <span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <Sticker class="size-4" aria-hidden="true" /> No preview yet
-                  </span>
-                {/if}
-              </div>
-              <div class="mt-1.5 flex items-center justify-between gap-2">
-                <a
-                  href={`https://t.me/addstickers/${name}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="min-w-0 rounded px-1 py-1 font-mono text-sm text-signal-strong [overflow-wrap:anywhere] outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
-                >
-                  {name}<span class="sr-only"> (opens in Telegram)</span>
-                </a>
-                <IconButton label={`Remove ${name}`} icon={Trash2} size="icon" class="shrink-0 text-muted-foreground hover:text-coral" disabled={busy} onclick={() => (removing = name)} />
-              </div>
+            <li class="relative min-w-0 rounded-xl border bg-raised p-2.5">
+              <button
+                type="button"
+                class="block w-full cursor-pointer rounded-lg text-left outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                aria-label={`Browse ${name}`} aria-haspopup="dialog"
+                onclick={(event) => { stickerOpener = event.currentTarget; browsing = name; }}
+              >
+                <span class="grid h-24 place-items-center rounded-lg border border-border/60 bg-background/60 px-2 py-1.5">
+                  {#if previews[name]}
+                    <img
+                      src={previews[name]}
+                      alt={`Preview of ${name}`}
+                      class="h-20 max-w-full object-contain"
+                      onerror={() => delete previews[name]}
+                    />
+                  {:else}
+                    <span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <Sticker class="size-4" aria-hidden="true" /> No preview yet
+                    </span>
+                  {/if}
+                </span>
+                <span class="mt-1.5 flex min-h-9 items-center pl-1 pr-10 font-mono text-sm text-signal-strong [overflow-wrap:anywhere]">{name}</span>
+              </button>
+              <IconButton label={`Remove ${name}`} icon={Trash2} size="icon" class="absolute right-2.5 bottom-2.5 text-muted-foreground hover:text-coral" disabled={busy} onclick={() => (removing = name)} />
             </li>
           {/each}
         </ul>
@@ -456,7 +461,7 @@
       <form class="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3" onsubmit={(event) => (event.preventDefault(), addSticker())}>
         <div class="grid gap-1.5">
           <Label for="sticker-name">Set name or link</Label>
-          <Input id="sticker-name" bind:value={sticker} maxlength={200} />
+          <Input id="sticker-name" bind:ref={stickerInput} bind:value={sticker} maxlength={200} />
         </div>
         <Button type="submit" variant="secondary" disabled={busy || !sticker.trim()}>Add</Button>
       </form>
@@ -499,6 +504,10 @@
     </AlertDialog.Footer>
   </AlertDialog.Content>
 </AlertDialog.Root>
+
+<StickerSetDialog name={browsing} {busy} close={() => (browsing = null)}
+  restoreFocus={() => (stickerOpener?.isConnected ? stickerOpener : stickerInput)?.focus()}
+  remove={(name) => (removing = name)} />
 
 <AlertDialog.Root open={removing !== null} onOpenChange={(open) => !open && (removing = null)}>
   <AlertDialog.Content>
