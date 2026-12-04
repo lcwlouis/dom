@@ -13,6 +13,7 @@ named `vX.Y.Z`.
 - **Desktop work has a receipt.** See the outcome and a short result for desktop and self-directed tasks in Talk. Ask Dom to check or cancel a task by its current state.
 - **Memory notices reflect saved changes.** Dom reports the lines he actually added and removed, protects recent notes during automatic tidy-up, and keeps his own journal and personality distinct from the owner's notes.
 - **`/fresh` validates its arguments.** Use it by itself to start fresh or with `undo` to bring earlier messages back.
+- **No "got it" without a saved reminder.** A short acknowledgement of a reminder request ("Laundry, got it.") needs a saved reminder behind it, and a garbled reply gets another try with the tools on offer. Dom says plainly that every reminder, critical included, fires once and doesn't keep pinging until you say done. A reminder move is reported as a move, and a desktop task's full result reaches Dom.
 
 ## [0.9.13] - 2026-12-04
 

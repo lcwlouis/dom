@@ -16,6 +16,7 @@ from aiogram.types import BufferedInputFile
 
 from dom import global_search, own_code
 from dom.actions import MOVE_REMINDER_REQUEST
+from dom.turn_ledger import UNSUPPORTED_NAG
 from dom.active_context import history as _carried
 from dom._version import VERSION
 from dom.briefs import LIMITS as BRIEF_LIMITS, write_brief
@@ -184,7 +185,8 @@ SEARCH_TOOL = Tool(
 REMIND_REQUEST = (
     "The owner asked you to schedule a reminder. If the time and reminder text are clear, call remind now. "
     "For a clock time with no date, use the next occurrence in the owner's time zone if the intended time is clear. "
-    "If a detail is missing, ask the owner for it plainly. Say the reminder is set only after remind succeeds, "
+    "If a detail is missing, ask the owner for it plainly; for an occasion with no clock time (\"when the laundry's "
+    "done\"), ask when or offer a concrete time. Say the reminder is set only after remind succeeds, "
     "using its returned date, time and text. Answer with ONLY the required JSON."
 )
 REMIND_SEVERAL = "He asked for more than one reminder: set each one."
@@ -276,10 +278,18 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         )
     reminder_ref = await ctx.app.store.public_id("r", reminder_id) if ctx.app is not None else str(reminder_id)
     result = {"action": action, "id": reminder_ref, "when": due.isoformat(), "text": text.strip(), "repeat": repeat}
+    if ctx.owner_texts is not None and any(UNSUPPORTED_NAG.search(text) for text in ctx.owner_texts):
+        result["note"] = NO_NAGGING
     if goal_id is not None and ctx.app is not None:
         await ctx.app.goals.link_reminder(goal_id, reminder_id, source="dom")
         result["goal_id"] = await ctx.app.store.public_id("g", goal_id)
     return json.dumps(result)
+
+
+NO_NAGGING = (
+    "This reminder fires once at that time (or once per repeat). Nothing re-pings him until he says done, and "
+    "critical does not do that either. Tell him plainly, and don't promise to keep nagging."
+)
 
 
 REMIND_TOOL = Tool(
@@ -290,6 +300,9 @@ REMIND_TOOL = Tool(
         "When checking whether it fired, only last_fired confirms delivery; delivery unconfirmed means unknown. "
         "Ask which one if unclear; never guess an id. Create only on request or agreement to an offer. "
         "Set repeat only when the owner explicitly asked for recurrence; a one-off fires once. "
+        "Importance: critical is delivered even while you sleep and a failed delivery is retried until it goes "
+        "through; normal waits until you wake; casual may be skipped if it is hours late. Every reminder fires once per "
+        "occurrence: none nags, re-pings or follows up until he says done, so never promise that. "
         "Give an ISO-8601 date and time in the configured timezone or "
         "with an offset. For a clear clock time given without a date, use its next occurrence in the owner's time zone. "
         "The result gives the scheduled local time, reminder text and repeat setting. "

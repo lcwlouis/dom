@@ -1798,6 +1798,7 @@ async def test_an_explicit_reminder_requires_its_tool_after_a_final_reply(setup_
 
 @pytest.mark.parametrize("answer", ["noted", "got it, 9pm", "9pm stretch, noted", "will do"])
 async def test_a_reminder_still_unset_after_the_put_back_is_logged(setup_dispatch, answer, caplog):
+    """Dev edge re-test (5 Dec): with no reminder row, an acknowledgement is a false "got it" and never goes out."""
     from test_agent import said
 
     app, _, _ = await online_with(setup_dispatch, said(answer), said(answer), chat_id=OWNER)
@@ -1805,7 +1806,7 @@ async def test_a_reminder_still_unset_after_the_put_back_is_logged(setup_dispatc
         await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
 
     assert len(turn_requests(app)) == 2
-    assert [call[2] for call in app.bot.of("send")] == [answer]
+    assert [call[2] for call in app.bot.of("send")] == ["i haven't set that reminder yet."]
     assert "reminder not set" in caplog.text
     assert await app.dispatch.reminders.active() == []
 

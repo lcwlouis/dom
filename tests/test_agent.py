@@ -1002,8 +1002,9 @@ async def test_ordinary_chat_is_never_put_back_as_a_false_done(env, owner, answe
     assert actions.bubbles[0].text == answer
 
 
-@pytest.mark.parametrize("answer", [
-    "got it", "Done with dinner?", 'She said "done".', "I'll set it now", "she said she set it", "done for the day",
+@pytest.mark.parametrize("answer", [  # a bare "got it" to a reminder request is a claim (Dev edge re-test, 5 Dec)
+    "got it, what time?", "Done with dinner?", 'She said "done".', "I'll set it now", "she said she set it",
+    "done for the day",
 ])
 def test_acknowledgements_questions_plans_and_reported_speech_claim_nothing(answer):
     from dom.actions import Actions, requested_actions
@@ -1164,7 +1165,7 @@ async def test_a_requested_action_can_be_unbacked_when_its_tool_is_unavailable(e
         owner_ctx(env), **asked("set a reminder for 9"),
     )
     assert len(script.requests) == 2
-    assert actions.bubbles[0].text == "nah, i haven't got that done."
+    assert actions.bubbles[0].text == "i haven't set that reminder yet."
 
 
 async def test_a_repeated_claim_has_only_its_sentence_cut(env):
@@ -1195,7 +1196,7 @@ async def test_a_repeated_claim_that_is_the_whole_answer_gets_an_honest_fallback
             make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env), **asked(owner),
         )
     assert len(script.requests) == 2
-    assert [bubble.text for bubble in actions.bubbles] == ["nah, i haven't got that done."]
+    assert [bubble.text for bubble in actions.bubbles] == ["i haven't set that reminder yet."]
     assert "Unsupported action claim blocked" in trace.steps
 
 

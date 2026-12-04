@@ -21,7 +21,7 @@ from dom.salvage import Salvaged
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import style as tone
 from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Tool, TurnCtx
-from dom.turn_ledger import TurnLedger, draft_issue, verify
+from dom.turn_ledger import TurnLedger, backed, draft_issue, verify
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
@@ -424,7 +424,8 @@ async def run_turn(
         return notes
 
     def unbacked() -> tuple[RequestedAction, ...]:
-        return tuple(action for action in requested if not ledger.backs(action))
+        owner_text = "\n".join(ctx.owner_texts or ())
+        return tuple(action for action in requested if not backed(ledger, action, owner_text))
 
     def completion_claim(actions: Actions) -> str | None:
         return None if actions.no_response else actions.completion_claim(unbacked())
@@ -528,18 +529,46 @@ async def run_turn(
             result = result.without_unkept_media_promises()
         return result
 
-    def put_back_required_tool(reply: dict | None) -> bool:
-        """Give a required tool one put-back. A reminder needs a successful call, including on a recomposed turn."""
-        if required_tool is None or repair_state.put_back_used or required_tool[0] not in offered:
+    def required_tool_missing() -> bool:
+        """A required tool that is offered and has not done its job this turn."""
+        if required_tool is None or required_tool[0] not in offered:
             return False
         name = required_tool[0]
         if name == "remind":
-            satisfied = ledger.reminder_created() if required_reminder else any(
+            return not (ledger.reminder_created() if required_reminder else any(
                 item.facts.get("include_history") for item in ledger.match("remind", "list")
-            )
-        else:
-            satisfied = name in repair_state.tools_succeeded or name in called
-        if satisfied:
+            ))
+        return name not in repair_state.tools_succeeded and name not in called
+
+    malformed_put_back = False
+
+    def put_back_malformed(reply: dict) -> bool:
+        """A malformed final while something asked for is still undone is asked again once with the tools on offer. The
+        recovery below withholds them, so a model that wrote its plan ("set the reminder for 01:14") as prose could
+        then only answer in words, and claimed it done with nothing behind it. Like that recovery, this is a format
+        correction: it leaves the turn's one put-back for the answer (an escalated retry on another model needs it)."""
+        nonlocal malformed_put_back
+        if malformed_put_back or not offered or not (required_tool_missing() or unbacked()):
+            return False
+        malformed_put_back = True
+        trace.append("malformed put back")
+        turn_log.step("Malformed reply put back")
+        log.info("malformed reply in chat %s with a request still undone; put back once with tools", ctx.chat_id)
+        task = required_tool[1] if required_tool_missing() else (
+            "What the owner asked for has not been done yet: no tool has done it this turn. If one of your tools "
+            "does it, call it now; if not, or if a detail is missing, say so plainly."
+        )
+        messages.append({"role": "assistant", "content": reply.get("content") or ""})
+        messages.append({"role": "user", "content": (
+            f"Your last reply was not the required JSON object ({malformed_shape(reply)}). {task} Never say it is "
+            "done, set or saved unless a tool result this turn shows it. When you answer, reply with ONLY the JSON "
+            "object described in the instructions, and nothing else."
+        )})
+        return True
+
+    def put_back_required_tool(reply: dict | None) -> bool:
+        """Give a required tool one put-back. A reminder needs a successful call, including on a recomposed turn."""
+        if repair_state.put_back_used or not required_tool_missing():
             return False
         repair_state.put_back_used = True
         trace.append("required tool")
@@ -650,6 +679,10 @@ async def run_turn(
             escalation.failed()
         turn_log.step("malformed")
         log.info("malformed reply in chat %s: %s", ctx.chat_id, malformed_shape(reply))
+        if not calls:
+            await resolve()
+            if put_back_malformed(reply):
+                continue
         settled = list(messages)
         if not calls:  # malformed tool calls are kept out of the history and handled like a malformed final
             messages.append(reply)

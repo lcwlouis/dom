@@ -20,6 +20,10 @@ log = logging.getLogger("dom.intent")
 
 ASKED_MIN = 0.70
 DECLINED_MAX = 0.30
+# An unsure answer that still leans to "asked" counts as requested for checking claims only: a reply that says it is
+# done needs a receipt. It does not make a tool required (ASKED_MIN does that), so the cost is a put-back, never a
+# forced action. A false "got it" is worse than a question.
+LEANS_MIN = 0.50
 INTENT_WAIT = 3.0  # seconds from the Jev call's start; past it the regex verdict is used
 
 MAX_EARLIER = 4
@@ -235,7 +239,7 @@ def _merge_with_unsure(
                 reminders = 0
         else:
             unsure.append(kind)
-            if kind in fallback_kinds:
+            if kind in fallback_kinds or (prob is not None and prob >= LEANS_MIN):
                 requested.append(action)
     if jev_decided == len(REQUESTED_ACTIONS):
         source: Literal["jev", "regex", "mixed"] = "jev"

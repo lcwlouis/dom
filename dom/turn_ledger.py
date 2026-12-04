@@ -149,10 +149,25 @@ _TIME = re.compile(r"\b(?:(\d{1,2}):(\d{2})\s*(a\.?m\.?|p\.?m\.?)?|(\d{1,2})\s*(
 _DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _ID = re.compile(r"\b[rdsgp][0-9a-f]{15}\b", re.I)
 _PLURAL = re.compile(r"\b(?:both|two|three|four|\d+)\s+(?:\w+\s+){0,3}(?:reminders|pings|alarms|nudges)\b", re.I)
+# Following up, nagging or re-pinging: a reminder fires once per occurrence (a fixed daily, weekday or weekly repeat at
+# most), and critical only retries a delivery that failed. Nothing re-pings until the owner says done, or every few minutes.
+_NAG_VERB = (
+    r"(?:nag|remind|nudg|ping|re-?ping|chas|pok|prod|bug|pester|hound|badger|hassl|buzz|follow\w*\s+up|check\w*\s+in)\w*"
+)
 UNSUPPORTED_NAG = re.compile(
-    r"\b(?:nag\w*|remind\w*|nudg\w*|ping\w*|chas\w*)\b[^.!?\n]{0,100}"
-    r"\b(?:until|till|unless|if)\b[^.!?\n]{0,80}"
-    r"\b(?:done|finish\w*|complet\w*|acknowledg\w*|confirm\w*|respond\w*|repl\w*|say so)\b",
+    rf"\b{_NAG_VERB}\b[^.!?\n]{{0,100}}"
+    r"\b(?:until|till|til|unless|if)\b[^.!?\n]{0,80}"
+    r"\b(?:done|finish\w*|complet\w*|acknowledg\w*|confirm\w*|respond\w*|repl\w*|answer\w*|say so|do(?:es)? it|did it)\b"
+    rf"|\b{_NAG_VERB}\b[^.!?\n]{{0,60}}"
+    r"\b(?:every\s+(?:few|couple(?:\s+of)?|other|\d+|five|ten|fifteen|twenty|thirty)?\s*(?:min\w*|hours?|hrs?|sec\w*)"
+    r"|again and again|over and over|repeatedly|non-?stop|on repeat)\b"
+    rf"|\b(?:i(?:'ll|\s+will|'m\s+gonna|\s+can)?|dom(?:'ll|\s+will)?|(?:dom|you)\s+to)\s+(?:just\s+)?keep\s+(?:on\s+)?{_NAG_VERB}",
+    re.I,
+)
+# A bare yes to the owner asking whether Dom will nag him: the promise is the owner's words, agreed to.
+_AFFIRM = re.compile(
+    r"(?:yeah|yea|yep|yup|yes|ya|sure|of course|definitely|absolutely|correct|that's right|you bet|will do)"
+    r"(?:\s+(?:la|lah|ah|bro|boss))?[.!, ]*",
     re.I,
 )
 _HOLD_ON = re.compile(r"\b(?:hold on|give me a (?:sec|moment)|on it|checking now|let me search)\b", re.I)
@@ -301,6 +316,43 @@ def _active(ctx, ledger: TurnLedger, kind: str) -> list[dict]:
     return list(by_id.values())
 
 
+_NO_CHANGE = re.compile(
+    r"\b(?:nothing (?:to|needs? to|got|was) chang\w*|no change\w*|(?:didn't|did not|don't|do not) (?:need to )?"
+    r"(?:change|move)|(?:is|was|'s) already (?:at|set|for|there|on)|already (?:had|has) (?:that|those|the same)|unchanged)\b",
+    re.I,
+)
+
+
+def _changed_reminders(clean: str, ledger: TurnLedger, ctx) -> list[dict]:
+    """Reminders this turn changed that a sentence is about: the ones it names, or all of them when it names no other."""
+    changed = [item.facts for item in ledger.match("remind", "create", "update")]
+    folded = clean.casefold()
+
+    def names(row: dict) -> bool:
+        text = row.get("text")
+        return (isinstance(text, str) and len(text) > 2 and text.casefold() in folded) or (
+            isinstance(row.get("id"), str) and row["id"].lower() in folded
+        )
+
+    if named := [row for row in changed if names(row)]:
+        return named
+    others = any(names(row) for row in ctx.active_reminders) or _ID.search(clean)
+    return [] if others else changed
+
+
+def backed(ledger: TurnLedger, action: RequestedAction, owner_text: str) -> bool:
+    """Whether a receipt backs a requested action. Jev can read a reminder by its subject ("move the mum call") as a
+    calendar event; when the owner's words don't ask for the calendar, no calendar tool ran, and the turn moved a
+    reminder, that move is what was asked."""
+    if ledger.backs(action):
+        return True
+    return (
+        action.kind == "calendar" and bool(ledger.match("remind", "update"))
+        and not any(entry.tool == "calendar" for entry in ledger.entries)
+        and not any(item.kind == "calendar" for item in requested_actions(owner_text))
+    )
+
+
 def _named_reminder(clean: str, ctx, ledger: TurnLedger) -> bool:
     """Whether a sentence names a reminder: the word, a reminder id, or the text of one Dom knows about."""
     if _REMINDER.search(clean) or any(ref.lower().startswith("r") for ref in _ID.findall(clean)):
@@ -330,7 +382,9 @@ def _verdict(
     clean = _QUOTED.sub("", text.replace("’", "'")).strip()
     if clean.endswith("?"):
         return True, ""
-    if _claimed(UNSUPPORTED_NAG, clean):
+    if _claimed(UNSUPPORTED_NAG, clean) or (
+        "?" in owner_text and UNSUPPORTED_NAG.search(owner_text) and _AFFIRM.fullmatch(clean)
+    ):
         return False, "continued reminders"
     if _claimed(_MEMORY, clean) or (_MEMORY_REQUEST.search(owner_text) and _BARE_DONE.search(clean)):
         return False, "memory"
@@ -341,6 +395,9 @@ def _verdict(
     move_requested = bool(ctx.active_reminders and MOVE_REMINDER_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
     # Only a sentence about a reminder is held to the reminder receipts: "i sent you the link" is not a fired reminder.
     named = _named_reminder(clean, ctx, ledger)
+    if _NO_CHANGE.search(clean) and _changed_reminders(clean, ledger, ctx):
+        # "already at 6pm, nothing to change" after an update went through: the receipt wins over the draft.
+        return False, "reminder"
     if named or reminder_changes or move_requested:
         if named and _claimed(_FIRED, clean):
             rows = [row for item in ledger.match("remind", "list") if item.facts.get("include_history")
@@ -395,10 +452,11 @@ def _verdict(
         if not any(completion_sentences(clean, (action,))):
             continue
         if action.kind == "reminder":
-            return _reminder_claim(text, ledger.match("remind", "create"), ctx), "reminder"
+            created = ledger.match("remind", "create")
+            return _reminder_claim(text, created, ctx), "reminder" if created else "unset reminder"
         if action.kind == "send" and re.search(r"\bdrafted\b", clean, re.I):
             return bool(ledger.match("gmail", "draft")), "draft"
-        if not ledger.backs(action):
+        if not backed(ledger, action, owner_text):
             return False, action.kind
     for kind, pattern in _OTHER_CLAIMS.items():
         if _claimed(pattern, clean):
@@ -487,6 +545,8 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
         return [Bubble(text="i haven't changed the notes in this reply.")]
     if "search" in reasons:
         return [Bubble(text="i haven't got a search result to go on here.")]
+    if reasons == {"unset reminder"} and not ledger.match("remind", "create", "update", "cancel"):
+        return [Bubble(text="i haven't set that reminder yet.")]
     # Never deny what a receipt shows went through: say what did, from the receipts alone.
     lines = [_receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done"]
     if any(item.tool == "message_chat" and item.outcome == "pending" for item in ledger.entries):
