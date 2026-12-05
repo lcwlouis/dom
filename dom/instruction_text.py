@@ -14,6 +14,9 @@ import hashlib
 import re
 import unicodedata
 
+from dom.style import DASHES
+
+_HYPHENS = str.maketrans({dash: " - " for dash in DASHES})
 _DAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
 # Greetings, politeness, cadence and clock phrases that come before the verb.
 _LEAD = re.compile(
@@ -25,7 +28,7 @@ _LEAD = re.compile(
     r"|(?:in the|this|tomorrow) (?:morning|afternoon|evening)\b"
     rf"|on (?:week ?days|weekends|{_DAY}s?)\b"
     r"|at \d{1,2}(?:[:.]\d{2})?(?: ?[ap]\.?m\b\.?)?(?![\d:])"
-    r"|[\s,:;.\-–—*•]+)"
+    r"|[\s,:;.\-*•]+)"
 )
 _CLAUSE_BREAK = re.compile(r"[.!?;:\n]\s*|\bthen\b\s*")
 _READER = r"(?:me|us|the (?:user|owner))\b"
@@ -47,7 +50,7 @@ _AT_CLAUSE_START = tuple(re.compile(pattern) for pattern in (
     rf"{_PRODUCT}{_NOT_TO_SOMEONE_ELSE}",
     # "morning brief: weather, calendar..."
     r"(?:my )?(?:morning|daily|evening|nightly|weekly|news) (?:news )?(?:brief|briefing|digest|round-?up|rundown)"
-    r"(?:\s*(?::|–|—| - )| (?:of|covering|including)\b| with (?:the )?(?:top|latest|weather|news|headlines)\b)",
+    r"(?:\s*(?::| - )| (?:of|covering|including)\b| with (?:the )?(?:top|latest|weather|news|headlines)\b)",
     # "search for flights and tell me...", "check my inbox and summarise it"
     r"(?:search|look up|lookup|check|find|fetch|research|monitor|track|scan|browse|review|gather|pull|read|go through)\b"
     r"[^.!?\n]{0,120}?\b(?:and|then)\b(?: then)? (?:(?:tell|send|notify|alert|give|message|share|brief|update) "
@@ -74,7 +77,7 @@ _ANYWHERE = re.compile(
 
 
 def _plain(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text).replace("’", "'").casefold()
+    text = unicodedata.normalize("NFKC", text).replace("’", "'").translate(_HYPHENS).casefold()
     return "\n".join(" ".join(line.split()) for line in text.splitlines()).strip()
 
 

@@ -27,6 +27,8 @@ INSTRUCTIONS = [
     "Daily at 8am, give me today's weather and what to wear",
     "At 7:30, can you compile a morning news digest",
     "Morning brief: weather, calendar, three headlines",
+    "Morning brief\u2014weather, calendar, three headlines",
+    "\u2013 send me a summary of the markets",
     "Send the user a motivational quote",
     "Remind the user to drink water and log it",
     "Search for cheap flights to Tokyo and tell me if any drop below $400",
