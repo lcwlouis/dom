@@ -72,9 +72,11 @@ What happens to Dom's replies from then:
 ## Health
 
 The pinned Jev build (`[active_context] jev_model`, never the `-latest` alias, no fallbacks) answers every
-activity-sharing question. A fixed set of 54 checks runs at startup, daily at 04:00, and every 30 minutes while
-something is wrong. If the checks fail twice, chats hear typed lines only (availability), and if Dom can't check the
-replies, no chat hears anything; you are told at most twice a day. **Settings → Check a new model** runs the checks
+activity-sharing question. A fixed set of 57 checks runs at startup, daily at 04:00, and every 30 minutes while
+something is wrong. Five checks expect Dom to abstain when Jev returns a choice below the live acceptance rule.
+Low-confidence activity suggestions can fall back to busy without a draft, and low-confidence declining leaves the
+cover line unset. If the checks fail twice, chats hear typed lines only (availability). If Dom can't check replies,
+no chat hears anything. You are told at most twice a day. **Settings → Check a new model** runs the checks
 against another dated build and saves it only on a clean run.
 
 Rolling back to a release without activity sharing would make withdrawn replies searchable again: switch the mode

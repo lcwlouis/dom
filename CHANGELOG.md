@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Activity sharing handles clear updates more reliably.** Dom uses the pinned Jev classifier's lead over its next choice to recognise some updates about being out. The same rule runs in the activity-sharing check, now 57 cases, which uses clearer examples for work, finished activities and permission to share more detail.
+
 ## [0.9.13] - 2026-12-04
 
 - **Browse every sticker in a set.** Open a set in Chats to see the stickers, their emoji and Dom’s descriptions as they become available. The detail view also lets you open the set in Telegram or remove it.
