@@ -290,3 +290,21 @@ async def test_a_card_that_can_pass_later_stays(make_app, monkeypatch, trouble):
 def test_a_tidy_up_must_free_a_worthwhile_amount(old, new, filed):
     lines = parse_lines(NOTE, f"- {old}")
     assert bool(tidy_fixes(lines, [{"lines": [1], "new": new}])) is filed
+
+
+async def test_a_full_note_keeps_the_card_for_a_later_approval(make_app, monkeypatch):
+    app = _app(make_app)
+    proposal = await _key(app, await _propose(app, "K1", "K2"))
+
+    def full(*_):
+        raise memory_edit.NoteFull("over limit: 900 > 800 characters; merge or remove entries first")
+
+    monkeypatch.setattr(memory_edit, "check_size_bounds", full)
+    await app.proposals.approve_batch([proposal])
+    assert proposal in [row["id"] for row in await app.proposals.pending()]
+
+
+def test_a_chinese_reason_can_say_text_goes():
+    assert memory_edit._REMOVAL.search("删除绿茶")
+    assert memory_edit._REMOVAL.search("不再喝茶")
+    assert not memory_edit._REMOVAL.search("改成P2S")

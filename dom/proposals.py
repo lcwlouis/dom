@@ -20,7 +20,7 @@ from dom.cross_chat import CARD_LIFETIME
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.guard import check_local_private_text
 from dom.memory_edit import (
-    CHAT_SOURCE, CLOSED, DOCTOR_SOURCE, PENDING_LIMIT, NoteUnreadable, overtaken, same_lines,
+    CHAT_SOURCE, CLOSED, DOCTOR_SOURCE, PENDING_LIMIT, NoteFull, NoteUnreadable, overtaken, same_lines,
     apply_proposal as apply_memory_edit, format_summary as memory_edit_summary, prepare_proposal as prepare_memory_edit,
 )
 from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, Plugin, validate_name, validate_plugin
@@ -805,6 +805,8 @@ class Proposals:
             try:
                 apply_memory_edit(self.app.config, self.app.home, body)
             except NoteUnreadable as error:  # the same edit may pass in a moment
+                raise Refused(str(error)) from None
+            except NoteFull as error:  # the owner can make room and approve the same card again
                 raise Refused(str(error)) from None
             except ValueError as error:
                 raise Unapplicable(str(error)) from None

@@ -26,6 +26,7 @@ KINDS = ("chat", "memory", "brief", "reminder", "task", "skill", "plugin")
 PER_KIND = 8
 PREVIEW = 120
 SNIPPET = 160
+FIRST_MAX = 2000  # a single line longer than this is skipped rather than flooding the context
 WHOLE = 1200  # whole note lines one memory hit may carry to Dom (the first matching line always comes whole)
 MAX_FILE = 256 * 1024
 MAX_QUERY = 200
@@ -83,7 +84,7 @@ def whole_lines(text: str, tokens: list[str]) -> str:
     picked: list[int] = []
     size = 0
     for _, number in sorted(matching, key=lambda item: (-item[0], item[1])):
-        if picked and size + len(lines[number]) > WHOLE:
+        if (picked or len(lines[number]) > FIRST_MAX) and size + len(lines[number]) > WHOLE:
             continue
         picked.append(number)
         size += len(lines[number])
@@ -157,7 +158,7 @@ def _search_files(home: Home, tokens: list[str], whole: bool = False) -> tuple[l
     keep_days = home.scoped(allow_private=True).core_days()
     memory = [
         *_search_memory(home, tokens, excerpt),
-        *_search_archive(home.scoped(allow_private=True), tokens, keep_days, excerpt),
+        *_search_archive(home.scoped(allow_private=True), tokens, keep_days, snippet),  # never edit targets
     ]
     return memory, found_briefs, found_skills
 

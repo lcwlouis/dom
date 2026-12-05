@@ -55,6 +55,10 @@ class NoteUnreadable(ValueError):
     """A note an edit depends on could not be read just now: the same edit may pass later."""
 
 
+class NoteFull(ValueError):
+    """The note is at its size bound: the same edit may pass once the owner makes room."""
+
+
 def resolve_note_path(file: object) -> str:
     """Validate and normalize a note path to its canonical DOM_HOME-relative form."""
     if not isinstance(file, str):
@@ -218,10 +222,10 @@ def check_size_bounds(rel: str, current: str, new: str) -> None:
         if size > limit and size >= notes.visible_len(current):
             if has_room(rel) and make_room(rel, current, new, limit, date.today(), lambda *_: None) is not None:
                 return
-            raise ValueError(f"over limit: {size} > {limit} characters; merge or remove entries first")
+            raise NoteFull(f"over limit: {size} > {limit} characters; merge or remove entries first")
         return
     if len(new) > MAX_JOURNAL_CHARS and len(new) >= len(current):
-        raise ValueError(f"over limit: {len(new)} > {MAX_JOURNAL_CHARS} characters")
+        raise NoteFull(f"over limit: {len(new)} > {MAX_JOURNAL_CHARS} characters")
 
 
 def _added_lines(old: str, new: str) -> list[str]:
@@ -305,7 +309,8 @@ def check_owner_only(rel: str, old: str, new: str) -> None:
 # A reason that says text goes. "Dropped" is left out: it as often reports what an earlier card lost.
 _REMOVAL = re.compile(
     r"\b(?:remov(?:e|es|ed|ing|al)|delet(?:e|es|ed|ing|ion)|drop(?:s|ping)?|trim(?:s|med|ming)?|cut(?:s|ting)?|"
-    r"shorten(?:s|ed|ing)?|strip(?:s|ped|ping)?|forget(?:s|ting)?|no longer|take[sn]? out|taking out)\b", re.IGNORECASE)
+    r"shorten(?:s|ed|ing)?|strip(?:s|ped|ping)?|forget(?:s|ting)?|no longer|take[sn]? out|taking out)\b"
+    r"|删|去掉|移除|不再|忘", re.IGNORECASE)  # Chinese has no word boundaries
 _ELLIPSIS = re.compile(r"(?:\u2026|\.\.\.)\Z")
 _LIST_MARK = re.compile(r"\A[ \t]*[-*][ \t]+")
 
