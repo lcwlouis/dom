@@ -576,7 +576,7 @@ def render(report: Report) -> str:
     if report.frames:
         lines.append("what the frames show:\n" + "\n".join(report.frames)[:FRAMES_CHARS])
     if report.heard:
-        lines.append(f"what is said (speech-to-text, which can mishear): {report.heard}")
+        lines.append(f"what is said: {report.heard}")
     elif report.sound in ("no speech", "no sound"):
         lines.append("there is no speech in it" if report.sound == "no speech" else "it has no sound")
     if report.captions:

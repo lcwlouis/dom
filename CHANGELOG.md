@@ -6,11 +6,7 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
-- **Dom doesn't say he heard what never reached him.** A clip's words are now labelled as speech-to-text that can mishear, so a garbled stretch isn't pinned on the clip, and a silent, speechless, untranscribed or unreceived clip says so. A reply claiming Dom heard one anyway, a bare "yep" to "can you hear it" included, is put back or cut; captions alone don't count as hearing a linked video. Like the watched check, it covers plain English wording.
-- **Asking what Dom heard or saw gets a whole answer.** In a room of short messages, the length trim could squeeze "I only got a transcript" into "yep". Such a question now leaves room for a couple of sentences, and every trim is told to keep the meaning.
-- **No made-up specifics about people.** Dom is told not to invent a count, date or past event about someone, jokes included. This is guidance to the model; no check enforces it.
-- **Fewer false privacy holds in groups.** A term from your private notes that only combines a member's name with the group's title no longer counts as private in that group, since everyone there sees both. The title alone clears nothing.
-- **A held voice note or photo says so.** The note in the chat and your alert name the media that was held, instead of saying a reply was held while its text went out.
+- **A held voice note or photo is no longer reported as a held reply.** When the privacy check stops only the media, your alert and the chat's history say media was held, since the text may still have gone out.
 
 ## [0.9.15] - 2026-12-05
 

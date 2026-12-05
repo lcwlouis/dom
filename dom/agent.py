@@ -283,15 +283,6 @@ def picture_request(sentence: str) -> str:
     )
 
 
-def heard_request(sentence: str, why: str) -> str:
-    """What the model is told when a bubble says it heard something none of whose sound reached it."""
-    return (
-        f'Your reply says or implies you heard it ("{sentence}"), but you got no sound from it'
-        f"{f': {why}' if why else ''}. Don't claim to have heard it or say how it sounds; say plainly that you couldn't, "
-        "and go only by what did reach you. Answer with ONLY the required JSON."
-    )
-
-
 def tool_invocation(function: dict) -> tuple[str, str]:
     arguments = function.get("arguments") or "{}"
     try:
@@ -475,7 +466,7 @@ async def run_turn(
         if note_request:
             if issue := draft_issue(actions, ledger, requested, ctx, keep_word, reason_only="memory"):
                 return issue
-        for reason in ("video", "picture", "heard"):
+        for reason in ("video", "picture"):
             if issue := draft_issue(actions, ledger, requested, ctx, keep_word, reason_only=reason):
                 return issue
         return actions.completion_claim(unbacked())
@@ -499,9 +490,6 @@ async def run_turn(
         elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
                          reason_only="picture"):
             correction = picture_request(sentence)
-        elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
-                         reason_only="heard"):
-            correction = heard_request(sentence, ctx.clip_sound or "")
         else:
             correction = completion_request(sentence, tools_available=tools_available)
         return [

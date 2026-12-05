@@ -23,9 +23,7 @@ the picture and sound of live streams, and other sites are left out.
 
 Each result says what Dom actually got. If he could only read the title, or nothing at all, a reply that claims he
 watched it is put back or cut. With two links, "watched both" is cut when only one of them worked. When he only read
-captions or heard the sound, a reply that says how the video looks is put back or cut too. So is a reply that says he
-heard a video when only its captions reached him, or a clip sent in Telegram when none of its sound did (silent,
-no speech, or not transcribed). A bare "watched it" after
+captions or heard the sound, a reply that says how the video looks is put back or cut too. A bare "watched it" after
 one of two videos worked is let through, since it can mean that one. These checks cover plain English claims such as
 "watched it", "saw the clip" or "the editing is insane", in the reply being written, so treat them as a guard rail
 rather than a proof.

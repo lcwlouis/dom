@@ -2201,11 +2201,8 @@ class Dispatcher:
                 )
                 return actions.model_copy(update=dict.fromkeys(update))
             # Like text, media for the owner's own DM skips the model check: the owner may see anything Dom knows.
-            kinds = [name for field, name in (("voice", "voice note"), ("video_note", "video note"), ("image", "photo"))
-                     if update[field]]
             if scope != "owner_dm" and await self._hold_text_for_leak_check(
-                chat_id, "\n".join(texts), title, hold_if_unavailable=True, pac_turn=pac_turn,
-                media=" and ".join(kinds),
+                chat_id, "\n".join(texts), title, hold_if_unavailable=True, pac_turn=pac_turn, media=True,
             ):
                 turn_log.step("Held back media: possible leak")
                 return actions.model_copy(update=dict.fromkeys(update))
@@ -2221,10 +2218,8 @@ class Dispatcher:
 
     async def _hold_text_for_leak_check(
         self, chat_id: int, text: str, title: str, *, hold_if_unavailable: bool = False,
-        pac_turn: PacTurn | None = None, media: str = "",
+        pac_turn: PacTurn | None = None, media: bool = False,
     ) -> bool:
-        """Whether outbound text is held. `media`: it is what the named media would say or show, so a hold is told as
-        theirs (the bubbles are checked on their own and may still go out)."""
         app = self.app
         screened = pac_turn is not None and pac_turn.screened
         if self.jev is None or app.config.leak_cutoff is None:
@@ -2234,8 +2229,7 @@ class Dispatcher:
             with model_request("guard", chat_id, partial(self.model_allowed, chat_id)):
                 await check_model_allowed()
                 people = await app.store.chat_participant_names(chat_id)
-                chat_title = (await app.store.get_chat_auth_status(chat_id))["title"] or ""
-                terms = await asyncio.to_thread(guard.private_terms, app.home, people, chat_title)
+                terms = await asyncio.to_thread(guard.private_terms, app.home, people)
                 recent_msgs, _ = await app.store.get_recent_chat_messages(chat_id, 8)
                 recent = guard.format_recent_chat(reversed(recent_msgs))
                 # Times Dom offered this chat on the owner's behalf are public here; the rest of the text is scored.
@@ -2277,15 +2271,14 @@ class Dispatcher:
 
         if app.owner_id is not None:
             chat = title or (await app.store.get_chat_auth_status(chat_id))["title"] or str(chat_id)
-            what = f"a {media}" if media else "a message"
+            what = "media" if media else "a message"
             self._spawn(
                 guard.notify_held(app, f"Held back {what} in {chat} that looked like it leaked private info\n\n{text}"),
                 committed=True,
             )
-        held = f"A {media} was" if media else "A reply was"
         await self._note_failure(
-            chat_id, "media-leak-guard" if media else "leak-guard",
-            f"{held} held back because it looked like it exposed private information.",
+            chat_id, "media-leak-guard" if media else "leak-guard",  # the bubbles are checked apart and may still go out
+            f"{'Requested media' if media else 'A reply'} was held back because it looked like it exposed private information.",
         )
         return True
 
@@ -2827,7 +2820,6 @@ class Dispatcher:
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
             taint=attempt.repair_state.taint if attempt is not None else Taint(),
             unwatched_videos=await app.video_links.unwatched(chat_id, [item.text for item in unread], window),
-            clip_sound=await self.native.clip_sound([(item.msg_id, item.text) for item in unread], window),
         )
         if history_carries_outside_content(window):
             ctx.mark_untrusted()

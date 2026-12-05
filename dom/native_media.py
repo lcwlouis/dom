@@ -19,7 +19,6 @@ import asyncio
 import base64
 import json
 import logging
-import re
 from collections import OrderedDict
 from functools import partial
 from typing import TYPE_CHECKING, AsyncContextManager
@@ -31,7 +30,6 @@ from dom.media_files import MIME
 from dom.modalities import MODALITIES, MODALITY_OF, Attachment, Modalities, probe_image
 from dom.models import StoredMessage
 from dom.usage import ModelCallSkipped
-from dom.video_links import links_in
 
 if TYPE_CHECKING:
     from dom.dispatch import Dispatcher
@@ -54,27 +52,9 @@ STRIP_PROMPT = (
     "the mood, in at most 60 words."
 )
 SOUND_LINES = {
-    "no speech": "There is no speech in it, so you got no words from its sound.",
-    "no sound": "It has no sound, so you heard nothing from it.",
-    "not transcribed": "Its sound could not be transcribed, so you heard none of it.",
+    "no speech": "There is no speech in it.", "no sound": "It has no sound.",
+    "not transcribed": "Its sound could not be transcribed.",
 }
-# A transcript is what a speech-to-text model made of the sound, mistakes and all: said so, or Dom reads a garbled
-# stretch as something the clip did.
-TRANSCRIPT_LINE = "Heard by speech-to-text, which can mishear:"
-# A new attachment with no description, no strips and no bytes in this prompt: nothing of it reached the model.
-UNREACHED = {
-    "voice": "(not transcribed: you haven't heard it)", "audio": "(not transcribed: you haven't heard it)",
-    "video": "(none of it reached you: you haven't seen or heard it)",
-    "video_note": "(none of it reached you: you haven't seen or heard it)",
-    "animation": "(none of it reached you: you haven't seen it)",
-}
-SOUND_KINDS = VIDEO_KINDS | {"voice", "audio"}
-# A message about a clip's sound, so it is about the latest clip even without replying to it.
-_ABOUT_SOUND = re.compile(
-    r"\b(?:(?:hear|hears|heard|hearing)(?!\s+(?:about|of|from)\b)|listen\w*|audio|sound|sounds|sounded|voice\s?(?:note|message|msg))\b",
-    re.I,
-)
-RECENT_FOR_SOUND = 12  # user messages looked back over for the clip such a message means
 
 
 def _media(row: StoredMessage) -> dict:
@@ -95,38 +75,8 @@ def _providers(client: object) -> list[ChatClient]:
 def sound_line(watched: dict) -> str:
     """What was heard in a watched clip, or why nothing was."""
     if watched.get("sound") == "heard" and watched.get("transcript"):
-        return f'{TRANSCRIPT_LINE} "{watched["transcript"]}"'
+        return f'Heard: "{watched["transcript"]}"'
     return SOUND_LINES.get(str(watched.get("sound")), "")
-
-
-def unheard(media: dict, *, as_audio: bool) -> str:
-    """Why none of an attachment's sound reached Dom, as a clause; "" when it did, or may have. `as_audio`: the chat
-    model takes this one as it is."""
-    kind, watched, description = media.get("kind"), media.get("watched"), media.get("description")
-    if isinstance(watched, dict):
-        sound = str(watched.get("sound"))
-        if sound == "heard":
-            return ""
-        return {"no speech": "no speech was picked up in it", "no sound": "it has no sound"}.get(
-            sound, "its sound was not transcribed")
-    if kind == "animation":
-        return "a GIF has no sound"
-    if isinstance(description, str) and description.strip():
-        return "no speech was picked up in it" if description.strip().lower().startswith("(no speech") else ""
-    return "" if as_audio else "none of it reached you"
-
-
-def _unreached(window: list[StoredMessage], attached: set[int]) -> dict[int, str]:
-    """A `<media>` note for each new attachment nothing of which is in this prompt."""
-    last_reply = max((i for i, row in enumerate(window) if row.role == "assistant"), default=-1)
-    notes = {}
-    for row in window[last_reply + 1:]:
-        media = _media(row)
-        line = UNREACHED.get(media.get("kind"))
-        if (line and row.role == "user" and row.msg_id is not None and row.msg_id not in attached
-                and not media.get("watched") and not media.get("description")):
-            notes[row.msg_id] = line
-    return notes
 
 
 LOST_PICTURE = "(The picture of this video is no longer available.)"
@@ -361,7 +311,7 @@ class NativeMedia:
         ):  # a clip was watched, but his chat model can't be shown the frames: the media model's description stands in
             turn_log.step("clip described by the media model: his chat model takes no images")
         if not accepted:
-            return [], _unreached(window, set())
+            return [], {}
         left = {kind: count for kind, count in self._limits().items() if kind in accepted}
         picks: dict[int, tuple[StoredMessage, dict, str, bool, int]] = {}
         unseated: list[tuple[StoredMessage, dict]] = []  # watched clips with no image slot left this turn
@@ -463,39 +413,7 @@ class NativeMedia:
             turn_log.step("sees " + ", ".join(f"{n} {kind}" for kind, n in counts.items() if n))
         if notes:
             turn_log.step("media not loaded")
-        sent = {row.msg_id for row, *_ in picks.values()}
-        return attachments, _unreached(window, sent) | heard | notes
-
-    async def clip_sound(self, answered: list[tuple[int | None, str]], window: list[StoredMessage]) -> str | None:
-        """Whether Dom got any sound from the clip this turn is about, for the reply check (dom.turn_ledger): None
-        when it is about no clip, "" when sound reached him, else why none did. The clip is one of the messages
-        answered (`answered`: msg id and text) or one they reply to; else, when they talk about sound, the latest one
-        before a video link took its place."""
-        rows = {row.msg_id: row for row in window if row.msg_id is not None}
-
-        def clip(row: StoredMessage | None) -> bool:
-            return row is not None and row.role == "user" and _media(row).get("kind") in SOUND_KINDS
-
-        asked = [rows[msg_id] for msg_id, _ in answered if msg_id in rows]
-        about = [row for row in asked if clip(row)]
-        about += [rows[row.reply_to_msg_id] for row in asked if clip(rows.get(row.reply_to_msg_id))]
-        if not about and any(_ABOUT_SOUND.search(text) for _, text in answered):
-            for row in [row for row in window if row.role == "user"][::-1][:RECENT_FOR_SOUND]:
-                if clip(row) and _media(row).get("kind") != "animation":  # nobody asks after a GIF's audio
-                    about = [row]
-                if about or links_in(row.text or ""):
-                    break
-        if not about:
-            return None
-        reasons = []
-        for row in about:
-            media = _media(row)
-            native = not media.get("watched") and await self.takes(media)
-            reason = unheard(media, as_audio=native)
-            if not reason:
-                return ""
-            reasons.append(reason)
-        return reasons[0]
+        return attachments, heard | notes
 
 
     # --- a clip the chat model can't take as video: frame strips and a transcript ---

@@ -365,7 +365,7 @@ async def test_a_tiktok_is_downloaded_heard_and_looked_at(make_app, monkeypatch)
     result = await watch(app, TIKTOK)
     head, body = fenced(result)
     assert head.startswith("watched: you saw frames from all 0:45, heard all 0:45.")
-    assert "what is said (speech-to-text, which can mishear): we found a very small frog" in body and "a frog on a hand" in body and "(900 likes)" in body
+    assert "what is said: we found a very small frog" in body and "a frog on a hand" in body and "(900 likes)" in body
     (url, folder, kw), = tools.downloads
     assert url == TIKTOK and kw == {"info": tools.report, "seconds": 180, "max_mb": 25, "whole": True}
     assert not folder.exists()  # the clip is gone as soon as it was watched

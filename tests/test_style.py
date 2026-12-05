@@ -153,8 +153,7 @@ def test_every_message_answered_counts_together():
 def test_the_length_note_gives_sizes_in_words():
     note = style.length_request(["one two three four five six seven eight"], "how was it today", ROOM)
     assert note == (
-        "messages here run about 6 words; yours is 8. Say it in about that, one message, unless they asked for the detail. "
-        "Keep it true to what you wrote: never shorten a limit or a doubt into a plain yes."
+        "messages here run about 6 words; yours is 8. Say it in about that, one message, unless they asked for the detail."
     )
     long_answered = "so i went to the market and the queue was really long today"
     note = style.length_request(["x " * 40], long_answered, ROOM)
