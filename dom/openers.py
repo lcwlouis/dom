@@ -232,11 +232,13 @@ class Openers:
             if not owner_dm and await store.latest_chat_message(chat_id) != latest:
                 return
             # A plain opener is a good moment for a voice note or a photo of what he's up to (dom.studio.moments); a
-            # goal check-in is about the owner's goal, not Dom's day.
+            # goal check-in is about the owner's goal, not Dom's day. With proactive media off, openers stay text.
             actions = await dispatch._compose_turn(
                 chat_id, scope, None, None, window, until, 0, False, habits, extra_note=opener_note,
-                opener=goal_checkin is None,
+                opener=goal_checkin is None, allow_media=app.config.studio.proactive,
             )
+        if not app.config.studio.proactive:
+            actions = actions.model_copy(update={"voice": None, "video_note": None, "image": None, "image_place": None})
         # Media goes through the same screen as a reply's: kind switches, private text, the leak check.
         actions = await dispatch._screen_studio(chat_id, scope, actions, "")
         if actions.no_response or not (
@@ -295,8 +297,8 @@ class Openers:
             async def still_wanted() -> bool:
                 # Media is made after the dispatch slot is released: before each send it is checked again like a
                 # bubble (the group can still be written to, Dom is still around, nobody wrote meanwhile), and the
-                # chat's openers must still be on.
-                if not self._enabled(chat_id, scope):
+                # chat's openers and proactive media must still be on.
+                if not self._enabled(chat_id, scope) or not app.config.studio.proactive:
                     return False
                 try:
                     await authorize_message()
@@ -304,15 +306,19 @@ class Openers:
                     return False
                 return True
 
+            async def owner_media_wanted() -> bool:
+                return app.config.studio.proactive
+
             queue_studio = None
             queued = False
             if actions.voice or actions.video_note or actions.image:
                 def queue_studio() -> None:
                     nonlocal queued
-                    if not dispatch._closing:
+                    if not dispatch._closing and app.config.studio.proactive:
                         queued = True
                         dispatch._spawn(executor.deliver_studio(
-                            app, chat_id, scope, None, None, actions, on_sent, None if owner_dm else still_wanted,
+                            app, chat_id, scope, None, None, actions, on_sent,
+                            owner_media_wanted if owner_dm else still_wanted,
                         ))
 
             sent_ids = await executor.perform(

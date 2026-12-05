@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from time import monotonic
@@ -19,6 +20,10 @@ log = logging.getLogger("dom.intent")
 
 ASKED_MIN = 0.70
 DECLINED_MAX = 0.30
+# An unsure answer that still leans to "asked" counts as requested for checking claims only: a reply that says it is
+# done needs a receipt. It does not make a tool required (ASKED_MIN does that), so the cost is a put-back, never a
+# forced action. A false "got it" is worse than a question.
+LEANS_MIN = 0.50
 INTENT_WAIT = 3.0  # seconds from the Jev call's start; past it the regex verdict is used
 
 MAX_EARLIER = 4
@@ -47,7 +52,8 @@ QUESTIONS: dict[str, dict] = {
         "type": "choice",
         "instructions": (
             "Do the owner's new messages ask Dom to remind him of something at a time or occasion, in any wording "
-            "(\"remind me to\", \"send me a reminder\", \"ping me at 9\", \"another at 9\"), and how many reminders?"
+            "(\"remind me to\", \"send me a reminder\", \"ping me at 9\", \"another at 9\"), and how many new reminders? "
+            "Moving, cancelling, or asking about an existing reminder does not ask to create a new one."
             + _NOT_A_REQUEST
         ),
         "criteria": {
@@ -180,6 +186,31 @@ def regex_intent(unread: Sequence[UnreadText], newest: StoredMessage | None, rem
     return TurnIntent(requested=requested, reminders=reminders, source="regex")
 
 
+_SEARCH_REQUEST = re.compile(
+    r"(?:^|[.!?,;]\s*)\s*(?:(?:hey|please|pls|then|actually|now|can you|could you)\s+)*"
+    r"(?:search (?:for|it|that|online|the web|the internet|properly)|look (?:it|that) up|"
+    r"look up\b|check (?:online|the web)\b)",
+    re.I,
+)
+_REMINDER_HISTORY = re.compile(
+    r"(?:\b(?:did|when|has)\b[^.!?\n]{0,90}\b(?:remind\w*|ping\w*|nudge\w*|go off|fire\w*)\b"
+    r"|\b(?:reminder|ping|nudge)\b[^.!?\n]{0,55}\b(?:fired|gone off|sent|delivered)\b)",
+    re.I,
+)
+
+
+def required_lookup(unread: Sequence[UnreadText], offered: Collection[str]) -> tuple[str, str] | None:
+    for item in reversed(unread):
+        if not item.authored:
+            continue
+        if "web_search" in offered and _SEARCH_REQUEST.search(item.text):
+            return ("web_search", "The owner explicitly asked you to look it up. Search now, then say what you found or if the search failed.")
+        if "remind" in offered and _REMINDER_HISTORY.search(item.text):
+            return ("remind", "To check if a reminder fired, call remind with action=list and include_history=true. "
+                    "Look for confirmed delivery for that reminder. Say what is unknown if the history doesn't establish it.")
+    return None
+
+
 def _merge_with_unsure(
     jev_answers: Mapping[str, object] | None, fallback: TurnIntent, partial: bool = False,
 ) -> tuple[TurnIntent, list[str]]:
@@ -208,7 +239,7 @@ def _merge_with_unsure(
                 reminders = 0
         else:
             unsure.append(kind)
-            if kind in fallback_kinds:
+            if kind in fallback_kinds or (prob is not None and prob >= LEANS_MIN):
                 requested.append(action)
     if jev_decided == len(REQUESTED_ACTIONS):
         source: Literal["jev", "regex", "mixed"] = "jev"

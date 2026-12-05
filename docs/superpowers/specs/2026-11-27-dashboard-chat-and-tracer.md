@@ -38,8 +38,11 @@ the header. The panel reads `/api/home`, which already gathers this, so nothing 
 4. The stored row has `origin = 'dashboard'` (migration 0034). The dashboard shows a small 🖥 glyph on it. The prompt
    is unchanged: to Dom it's the owner talking.
 
-Messages starting with `/` are refused with "Commands work in Telegram". Commands are parsed in the Telegram handler,
-and a command can't safely half-run from the web.
+Owner slash commands typed on Talk (core `OWNER_COMMANDS` and approved owner-DM plugin commands) mirror into the
+owner DM and run through the shared command handler (`dom.telegram.handlers.handle_command`) with the same effect
+and reply as in Telegram. The command and Dom's reply are recorded with `is_command = 1` so both appear in Talk's
+transcript without counting as unread or entering the model's chat window. Unknown commands fall through to the
+normal owner-DM turn, just as they do in Telegram.
 
 ## How replies reach both places
 

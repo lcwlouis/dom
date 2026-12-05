@@ -106,7 +106,7 @@
 <Card.Root aria-labelledby="goals-title">
   <Card.Header>
     <div class="flex items-center gap-1.5">
-      <Card.Title id="goals-title" class="text-lg">Goals</Card.Title>
+      <Card.Title id="goals-title" class="scroll-mt-20 text-lg">Goals</Card.Title>
       <InfoGlyph label="About goals">What you want to keep an eye on. Dom checks in on each at its rhythm.</InfoGlyph>
     </div>
     <Card.Action>

@@ -176,7 +176,7 @@ def _workspace(home: Path) -> Check:
     if used > cap:
         return Check("fail", "workspace", f"{size}: over its cap, so the desktop refuses new work. Delete files in Work > Files.")
     if problem := workspace.mount_problem(home):
-        return Check("warn", "workspace", f"{size}. {problem} The desktop runs without the workspace; chown the folder to the desktop's uid, or run Dom as that user (docs/desktop.md).")
+        return Check("warn", "workspace", f"{size}. {problem} The desktop runs without the workspace; chown the folder to the desktop's uid, or run Dom as that user (docs/guides/desktop.md).")
     return Check("warn" if used > cap * 0.8 else "ok", "workspace", f"{size}.")
 
 
@@ -227,7 +227,7 @@ def _self_work(config: Config, home: Path) -> Check:
         return Check("ok", "self-directed work", "Off.")
     if not any(host.mode == "local" for host in config.desktop_hosts):
         return Check("ok", "self-directed work", "Inactive: it runs only on a local desktop host.")
-    hint = "Install the desktop firewall with sudo dom desktop-setup <home> --yes (see docs/desktop.md)."
+    hint = "Install the desktop firewall with sudo dom desktop-setup <home> --yes (see docs/guides/desktop.md)."
     try:
         with closing(sqlite3.connect(f"{(home / 'state.db').as_uri()}?mode=ro", uri=True, timeout=2)) as db:
             row = db.execute("SELECT value FROM kv WHERE key = ?", (GUARD_KEY,)).fetchone()

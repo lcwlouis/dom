@@ -302,7 +302,17 @@ _NOT_NOUN_SUBJECT = (
     r"|not|from|says?|said|arrive[ds]?|comes?|came|look(?:s|ed)?|seem(?:s|ed)?|costs?|works?|received"
     r"|will\s+(?:be|follow|have))\b)"
 )
-_CLAIM_LEAD = r"^\s*(?:(?:ok(?:ay)?|yep|yup|yeah|sure|alright|cool|great|perfect|nice|right)[\s,!]+)*"
+_CLAIM_LEAD = (
+    r"^\s*(?:(?:ok(?:ay)?|yep|yup|yeah|sure|alright|cool|great|perfect|nice|right)[\s,!]+)*"
+    # a short topic first: "Laundry, got it.", "Mum's call, done."
+    r"(?:(?!(?:no|not|nope|nah|never|if|when|once|after)\b)[^\W_][\w'-]*(?:\s+[\w'-]+){0,2},\s+)?"
+)
+
+
+_NOT_YET = (
+    r"but|or|what|when|which|how|whether|if|not|no|never|didn't|haven't|hasn't|isn't|wasn't|can't|cannot|couldn't|won't"
+    r"|yet|need|tell me|lmk|let me know"
+)
 
 
 @dataclass(frozen=True)
@@ -315,9 +325,15 @@ class RequestedAction:
     claim: re.Pattern[str]
 
 
-def _requested(kind: str, tools: set[str], request: str, verbs: str) -> RequestedAction:
+def _requested(kind: str, tools: set[str], request: str, verbs: str, acknowledged: str = "") -> RequestedAction:
+    """`acknowledged`: words that, standing alone after the request, say it is taken care of ("got it", "locked in")."""
     claim = (
         _CLAIM_LEAD + r"(?:"
+        # an acknowledgement that ends the sentence or adds a detail ("got it, 9pm"); never one that goes on to ask,
+        # offer a choice or say it isn't done ("noted, what time", "got it, 9 or 10", "noted, but it's past")
+        + (rf"(?:{acknowledged})(?=\W*$|\s*[,;:](?![^.!?\n]*\b(?:{_NOT_YET})\b)|\s+(?:and|now|for)\b)|"
+           if acknowledged else "")
+        +
         # "done", "all done ✅", "done, it's in for 9"; never "done for the day"
         r"(?:all\s+)?done(?=\W*$|\s*[,;:]|\s+(?:and|now)\b)"
         r"|(?:you(?:'re|\s+are)\s+)?all\s+set(?=\W*$|\s*[,;:])"
@@ -366,7 +382,10 @@ _CALENDAR_CONTINUATION = re.compile(_CALENDAR_JOIN, re.IGNORECASE)
 
 
 REQUESTED_ACTIONS = (
-    _requested("reminder", {"remind"}, _REMINDER_REQUEST, r"set|added|scheduled|created|made|put"),
+    _requested(
+        "reminder", {"remind"}, _REMINDER_REQUEST, r"set|added|scheduled|created|made|put",
+        r"got\s+it|locked\s+in|noted|sorted|you(?:'re|\s+are)\s+covered|consider\s+it\s+done|will\s+do",
+    ),
     _requested(
         "calendar", {"calendar"},
         _CALENDAR_REQUEST,
@@ -382,7 +401,7 @@ REQUESTED_ACTIONS = (
         r"sent|messaged|texted|emailed|forwarded|relayed|drafted|passed",
     ),
     _requested(
-        "delete", {"calendar", "files", "drive", "goals"},
+        "delete", {"calendar", "files", "drive", "goals", "remind", "desktop_task_control"},
         # "cancel that" or "scrap that" alone calls off the request itself
         r"(?:delete|remove)\b|get\s+rid\s+of\b"
         rf"|(?:cancel(?!\s+culture\s+(?:is|was)\b)|clear(?!\s+(?:skies|enough)\b)|scrap)\b"
@@ -628,3 +647,15 @@ class SendFile:
 
     filename: str
     data: bytes
+
+
+# The owner asks to change the time of a reminder that already exists: a moving verb whose own clause names the reminder
+# ("move it", "push back my 5pm reminder", "reschedule the plant one"). The clause stops at a comma or sentence end, so
+# "change of plan, remind me at 5 instead" and "change the bedsheets tomorrow, remind me to do it" are new reminders.
+MOVE_REMINDER_REQUEST = re.compile(
+    r"(?:^|[.!?\n,;])\s*(?:(?:please|(?:can|could|would|will) you)\s+)*"
+    r"(?:push\s+it\s+back\b|bring\s+it\s+forward\b|"
+    r"(?:move|reschedule|push\s+back|bring\s+forward|change|shift)\b"
+    r"(?!\s+of\b)[^.!?,;\n]{0,60}?\b(?:reminders?|ping|nudge|one|it)\b)",
+    re.IGNORECASE,
+)

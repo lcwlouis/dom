@@ -8,7 +8,7 @@ memory, and every failure is quiet: with no usable data there is no line.
 `memory/WORLD.md` is Dom's own life sheet (home, work, routine by weekday, regular spots, projects). The block shows
 the sheet, the routine slot for right now, what the visible notes say about the places in that slot, and a variety
 hint when Dom has just brought up one of his usual options. It reaches a chat through the same tag rules as every
-note (docs/memory-format.md): a line tagged to another chat never appears, and the block is built fresh for each turn
+note (docs/reference/memory-files.md): a line tagged to another chat never appears, and the block is built fresh for each turn
 after the chat window, so it can never touch the cached prefix.
 """
 

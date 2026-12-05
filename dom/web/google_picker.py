@@ -47,7 +47,7 @@ async def picker_page(request: Request, file: str = "") -> HTMLResponse:
     config = g.picker_config()
     problem = ""
     if config is None:
-        problem = "The file picker is not set up yet. Add GOOGLE_PICKER_API_KEY and GOOGLE_PROJECT_NUMBER to .env, then restart Dom (docs/google.md has the steps)."
+        problem = "The file picker is not set up yet. Add GOOGLE_PICKER_API_KEY and GOOGLE_PROJECT_NUMBER to .env, then restart Dom (docs/guides/google.md has the steps)."
     elif not await g.available("drive_files"):
         problem = "Turn on Files in Google Drive in Settings → Services → Google first."
     return HTMLResponse(templates.get_template("google_picker.html").render(

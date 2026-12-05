@@ -126,6 +126,54 @@ async def test_an_owner_role_swap_goes_to_jev_and_leaves_the_approved_fact_queue
     ]
 
 
+async def test_a_cross_clause_swap_goes_to_jev_and_settles_only_on_a_confident_yes(make_app):
+    fact = "Lives in Berlin and works in Munich"
+    swapped = "Lives in Munich and works in Berlin"
+
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", f"- {swapped}")
+    app.dispatch.jev = jev = JudgeJev()
+    await stage_all(app, fact)
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": swapped}]})]
+
+    await app.memory_import.tick()
+
+    assert jev.calls == [[(fact, swapped)]]
+    (item,) = await app.memory_import.staged()
+    assert (item["text"], item["disputed"]) == (fact, f"- {swapped}")
+
+    await app.store.kv_set(STAGED_KEY, "[]")
+    app.dispatch.jev = yes_jev = JudgeJev(yes={swapped})
+    await stage_all(app, fact)
+    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": swapped}]})]
+
+    await app.memory_import.tick()
+
+    assert yes_jev.calls == [[(fact, swapped)]]
+    assert await app.memory_import.staged() == []
+    assert "1 was already in your notes" in organized_notices(app)[-1]
+
+
+def test_carried_rejects_a_cross_clause_swap_split_over_two_organizer_lines(make_app):
+    from dom import memory_import
+
+    app = make_app()
+    fact = "Sister Mia lives in Paris; brother Leo lives in Rome"
+    plan = memory_import._Plan([{"text": fact}], private(app))
+    swapped = [
+        plan.line("private/NOTES.md", "Sister Mia lives in Rome", ids={0}),
+        plan.line("private/NOTES.md", "Brother Leo lives in Paris", ids={0}),
+    ]
+    assert not plan._carried(0, swapped)
+
+    matching = [
+        plan.line("private/NOTES.md", "Sister Mia lives in Paris", ids={0}),
+        plan.line("private/NOTES.md", "Brother Leo lives in Rome", ids={0}),
+    ]
+    assert plan._carried(0, matching)
+
+
 async def test_a_line_sharing_too_little_of_its_fact_is_refused_without_asking_jev(make_app):
     app = make_app()
     await downtime(app)

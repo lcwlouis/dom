@@ -509,10 +509,10 @@ def test_the_starter_plugin_is_valid(monkeypatch):
     from dom.plugins.manifest import read_plugin
 
     docs = Path(__file__).resolve().parents[1] / "docs"
-    starter = read_plugin(docs / "examples" / "plugins" / "units")
+    starter = read_plugin(docs / "plugins" / "examples" / "units")
     assert starter.manifest.tools[0].name == "length"
     assert [c.name for c in starter.manifest.commands] == ["km"] and [p.id for p in starter.manifest.panels] == ["summary"]
-    assert starter.files["plugin.toml"].decode() in (docs / "plugins.md").read_text()  # the guide shows it verbatim
+    assert starter.files["plugin.toml"].decode() in (docs / "plugins" / "reference.md").read_text()  # the guide shows it verbatim
     monkeypatch.setattr(dom_plugin, "_commands", {})
     monkeypatch.setattr(dom_plugin, "_panels", {})
     monkeypatch.setattr(dom_plugin, "_tools", {})

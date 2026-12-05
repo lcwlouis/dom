@@ -117,7 +117,11 @@ async def compose_and_deliver(
                 if reason := await interruption(latest):
                     return reason
             if minutes is not None:
-                await dispatch.presence.go_online(owner, habits, minutes)
+                # /sleep takes only the chat lock: check again and come online under it, so neither can undo the other.
+                async with app.locks[owner]:
+                    if reason := await interruption(latest):
+                        return reason
+                    await dispatch.presence.go_online(owner, habits, minutes)
 
             started = False
 

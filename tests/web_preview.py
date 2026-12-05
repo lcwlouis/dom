@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import io
 import json
 import os
 import sys
@@ -19,6 +20,7 @@ import tempfile
 import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import uvicorn
@@ -185,8 +187,6 @@ async def _memory_health(app, now: datetime) -> None:
 
 def _fictional_photo() -> bytes:
     """A made-up picture of a place: sky above, water below, a blue chair. No real photo is ever in the preview."""
-    import io
-
     from PIL import Image, ImageDraw
 
     image = Image.new("RGB", (480, 360), (190, 215, 235))
@@ -197,6 +197,56 @@ def _fictional_photo() -> bytes:
     out = io.BytesIO()
     image.save(out, "PNG")
     return out.getvalue()
+
+
+async def _sticker_previews(app) -> None:
+    from PIL import Image, ImageDraw
+
+    packs = {
+        "PocketCats_by_examplebot": ["lavender", "peachpuff", "lightcyan"],
+        "NightSky_by_examplebot": ["skyblue", "gold", "pink", "lightgreen", "plum"],
+        "TinyPlants_by_examplebot": [],
+    }
+    files = {}
+
+    async def get_set(name):
+        stickers = []
+        for index, color in enumerate(packs[name]):
+            image = Image.new("RGBA", (96, 96))
+            draw = ImageDraw.Draw(image)
+            if name.startswith("Pocket"):
+                draw.polygon([(17, 46), (20, 15), (40, 32), (57, 32), (77, 15), (80, 46)], fill=color)
+                draw.ellipse((14, 30, 83, 81), fill=color)
+                for x in (34, 60):
+                    draw.ellipse((x, 49, x + 5, 55), fill="midnightblue")
+                draw.arc((42, 54, 54, 66), 0, 180, fill="midnightblue", width=2)
+            else:
+                draw.polygon([(48, 10), (59, 34), (86, 38), (66, 57), (71, 84), (48, 71),
+                              (25, 84), (30, 57), (10, 38), (37, 34)], fill=color)
+                draw.ellipse((43, 43, 53, 53), fill="white")
+            out = io.BytesIO()
+            image.save(out, "WEBP")
+            key = f"{name}-{index}"
+            files[key] = out.getvalue()
+            stickers.append(SimpleNamespace(emoji="✨", file_id=key, file_size=len(files[key])))
+        if name == "NightSky_by_examplebot":
+            stickers.append(SimpleNamespace(emoji="🌙", file_id="night-sky-animation", is_animated=True))
+        return SimpleNamespace(stickers=stickers)
+
+    async def download(file_id):
+        return io.BytesIO(files[file_id])
+
+    app.stickers.bot = SimpleNamespace(get_sticker_set=get_set, download=download)
+    app.home.write_sticker_sets(list(packs))
+    app.home.write_sticker_descriptions({
+        "NightSky_by_examplebot-0": "A pale blue star with a white centre",
+        "NightSky_by_examplebot-1": "A golden star",
+        "NightSky_by_examplebot-2": "A pink star",
+        "NightSky_by_examplebot-3": "A green star with a bright centre",
+    })
+    await app.stickers.refresh()
+    app.stickers.dashboard_previews()
+    await app.stickers._preview_task
 
 
 def screenshot() -> bytes:
@@ -458,7 +508,7 @@ async def seed(app: handlers.App) -> None:
     listed = (now - timedelta(hours=26)).timestamp()
     for path in (workspace / "inbox" / "train-times.csv", workspace / "inbox", workspace / "notes.md", workspace / "harbour.png"):
         os.utime(path, (listed, listed))
-    app.home._write_regular("stickers.toml", 'sets = ["example_set_by_examplebot"]\n')
+    await _sticker_previews(app)
     await app.proposals.create(
         "memory_edit", "", {"file": "memory/MEMORY.md", "op": "add", "text": "- Check weekend times too.", "reason": "The next trip is on Saturday."},
         "chat", notify=False,

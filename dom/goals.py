@@ -99,27 +99,26 @@ def validate_status(value: object) -> str:
     return status
 
 
+def next_checkin(goal: dict) -> datetime | None:
+    interval = RHYTHM_INTERVALS.get(goal.get("check_in_rhythm") or "")
+    ref = goal.get("last_checkin_at") or goal.get("created_at")
+    if goal.get("status") == "active" and interval and ref:
+        try:
+            return _timestamp(ref) + interval
+        except ValueError:
+            pass
+    return None
+
+
 def due_for_checkin(goals: list[dict], now: datetime) -> dict | None:
     """Return at most one active goal whose check-in rhythm has elapsed, preferring the most overdue."""
     utc_now = now.astimezone(timezone.utc)
     eligible: list[tuple[float, int, dict]] = []
     for goal in goals:
-        if goal.get("status") != "active":
-            continue
-        rhythm = goal.get("check_in_rhythm") or ""
-        interval = RHYTHM_INTERVALS.get(rhythm)
-        if interval is None:
-            continue
-        ref_raw = goal.get("last_checkin_at") or goal.get("created_at")
-        if not ref_raw:
-            continue
-        try:
-            ref = _timestamp(ref_raw)
-        except ValueError:
-            continue
-        elapsed = utc_now - ref
-        if elapsed >= interval:
-            overdue_ratio = elapsed.total_seconds() / interval.total_seconds()
+        due = next_checkin(goal)
+        if due is not None and due <= utc_now:
+            interval = RHYTHM_INTERVALS[goal["check_in_rhythm"]]
+            overdue_ratio = (utc_now - due).total_seconds() / interval.total_seconds()
             eligible.append((overdue_ratio, -int(goal["id"]), goal))
     if not eligible:
         return None

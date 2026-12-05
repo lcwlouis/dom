@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html
 import binascii
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -28,6 +30,9 @@ from dom.tracer import redact_text
 from dom.web.api import _line
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, _title, owner_app
+
+# A task report keeps the worker's words wrapped as untrusted data for Dom's history; the page shows them plain.
+_UNTRUSTED = re.compile(r"<untrusted_tool_result>\n?(.*?)\n?</untrusted_tool_result>", re.S)
 
 router = APIRouter()
 log = logging.getLogger("dom.web")
@@ -77,7 +82,9 @@ def _message(row, full: bool = True) -> dict:
     are Dom's own context, not what anyone wrote."""
     if row.role == "event":
         return {
-            "id": row.id, "msg_id": None, "kind": "event", "mine": False, "who": "Note", "text": row.text,
+            "id": row.id, "msg_id": None, "kind": "event", "mine": False,
+            "who": "Task report" if row.origin == "task-report" else "Note",
+            "text": _UNTRUSTED.sub(lambda m: html.unescape(m.group(1)), row.text) if row.origin == "task-report" else row.text,
             "at": row.created_at, "origin": None, "edited": False, "media": None,
         }
     mine = row.role == "assistant"
@@ -132,16 +139,18 @@ async def read_talk(
     chat_id, full = shown["id"], shown["scope"] == "owner_dm"
     has_more = False
     if after is not None:
-        rows = await app.store.get_chat_messages_after(chat_id, after, include_events=not full)
+        rows = await app.store.get_chat_messages_after(chat_id, after, include_events=not full, include_reports=full)
     else:
-        newest, cursor = await app.store.get_recent_chat_messages(chat_id, FIRST_PAGE, before_id=before, include_events=not full)
+        newest, cursor = await app.store.get_recent_chat_messages(
+            chat_id, FIRST_PAGE, before_id=before, include_events=not full, include_reports=full,
+        )
         rows, has_more = list(reversed(newest)), cursor is not None
     data: dict = {
         "chat_id": chat_id,
         "full": full,
         "messages": [_message(row, full) for row in rows],
         "has_more": has_more,
-        "typing": app.dispatch.turn_running(chat_id),
+        "typing": app.dispatch.turn_running(chat_id) or (chat_id == app.owner_id and app.talk_commands_running > 0),
         "traced": app.traces is not None,
     }
     if after is None and before is None:
@@ -172,7 +181,7 @@ async def send(request: Request) -> dict:
     body = await _input(request, Send, MAX_SEND)
     photo, document = _decoded(body.photo, "photo"), _decoded(body.file, "file")
     try:
-        msg_id = await talk.send_from_dashboard(
+        outcome = await talk.send_from_dashboard(
             app, body.text, photo=photo, mime=body.mime, document=document, name=body.name,
         )
     except talk.TalkRefused as refusal:
@@ -180,7 +189,7 @@ async def send(request: Request) -> dict:
     except Exception as exc:
         log.warning("could not send the owner's dashboard message (%s)", type(exc).__name__, exc_info=True)
         raise HTTPException(502, "Telegram didn't take the message. Try again in a moment.") from None
-    return {"msg_id": msg_id}
+    return {"msg_id": outcome.msg_id, "command": outcome.command}
 
 
 @router.post("/api/talk/note")

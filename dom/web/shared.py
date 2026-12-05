@@ -23,6 +23,7 @@ from dom.agent import unfence
 from dom.style import scrub_dashes
 from dom.home import LOCAL, WORLD, MAX_SOUL, MAX_SOUL_EDIT, content_version, limit_for
 from dom.proposals import settled_outcome, soul_edit_problem, world_edit_problem
+from dom.presence import Habits
 from dom.skills import skill_diff
 from dom.store.store import AUTO_SENT_SOURCE, CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.telegram import gate, owner
@@ -112,11 +113,11 @@ def _title(chat: dict, owner_id: int | None) -> str:
     return "Your DM" if chat["chat_id"] == str(owner_id) else title
 
 
-async def _chats(app: App) -> dict:
+async def _chats(app: App, *, habits: Habits | None = None) -> dict:
     rows = await app.store.list_approved_chats()
     tz = ZoneInfo(app.config.timezone)
     chats = []
-    for row, (state, until) in zip(rows, app.dispatch.peek_presence(rows)):
+    for row, (state, until) in zip(rows, app.dispatch.peek_presence(rows, habits=habits)):
         chat_id = int(row["chat_id"])
         sliders, preset = await traits.for_chat(app.home, app.store, chat_id, app.dispatch.now())
         unread, _ = await app.store.get_unread(chat_id)
@@ -707,7 +708,7 @@ async def _memory_sections(app: App) -> list[tuple[str, list[tuple[str, str]]]]:
 
 
 async def entity_labels(app: App, content: str) -> dict[str, str]:
-    """The name to show for each entity a file's lines link through `{entities kind:key|...}` (docs/memory-format.md),
+    """The name to show for each entity a file's lines link through `{entities kind:key|...}` (docs/reference/memory-files.md),
     by its `kind:key` reference: a person by their name (else "Person <id>"), a place, project or goal by its key.
     The preview shows a link as a chip and hides the group; the raw text, groups included, stays in `content`."""
     refs = dict.fromkeys(ref for line in content.split("\n") for ref in notes.parse_line(line).entities)
