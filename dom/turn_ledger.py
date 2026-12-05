@@ -264,6 +264,26 @@ _MEMORY_REQUEST = re.compile(
     r"^\s*(?:please\s+)?(?:forget\s+|note\s+that\b|remember\s+|"
     r"(?:save|remove|delete|drop)\s+[^.!?\n]*\b(?:notes?|memory)\b)", re.I,
 )
+_NOTE_REMOVAL = re.compile(r"^\s*(?:please\s+)?(?:forget|remove|delete|drop)\b", re.I)
+_NOTE_PROMISE = re.compile(
+    r"\b(?:i'll|i will|let me|lemme|gonna)\s+(?:remember|note|jot|forget|keep that in mind|"
+    r"(?:save|remove|delete|drop) (?:it|that|the note))\b", re.I,
+)
+_NOTE_DENIAL = re.compile(
+    r"\b(?:can'?t|cannot|couldn'?t|unable to|no way|no (?:note|memory) tool|on you)\b", re.I,
+)
+
+
+def memory_request(ctx) -> str | None:
+    """The owner DM's background memory pass can act on an explicit note request."""
+    if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.sender_id not in (None, ctx.owner_id):
+        return None
+    for text in reversed(ctx.owner_texts or ()):
+        if _MEMORY_REQUEST.match(text):
+            return "remove" if _NOTE_REMOVAL.match(text) else "keep"
+    return None
+
+
 _MEMORY_COMPLETION = re.compile(
     r"\b(?:noted|saved|forgot|forgotten|removed|deleted|gone)\b|^\s*(?:both done|nothing kept)\b", re.I,
 )
@@ -401,6 +421,9 @@ def _verdict(
         or (memory_requested and (_claimed(_MEMORY_COMPLETION, clean) or _BARE_DONE.search(clean)))
     ):
         return False, "memory"
+    note_request = memory_request(ctx)
+    if note_request and _NOTE_DENIAL.search(clean):
+        return False, "memory"
     if _claimed(_CHECKED, clean) and not ledger.match("web_search", "run"):
         return False, "search"
 
@@ -480,6 +503,8 @@ def _verdict(
                 supporting += ledger.match(tool, "move", "delete", "create_calendar")
             return (None if supporting else False), kind
 
+    if note_request and _NOTE_PROMISE.search(clean):
+        return True, ""
     if keep_word and (promised_action(clean) or (_HOLD_ON.search(clean) and requested)):
         return _promise(clean, ledger, ctx)
     return True, ""
@@ -555,6 +580,8 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
     if "desktop" in reasons and ledger.match("desktop_task_control", "cancel"):
         return [Bubble(text="cancelled that task.")]
     if "memory" in reasons:
+        if request := memory_request(ctx):
+            return [Bubble(text="i'll drop that note." if request == "remove" else "got it, i'll jot that down.")]
         return [Bubble(text="i haven't changed the notes in this reply.")]
     if "search" in reasons:
         return [Bubble(text="i haven't got a search result to go on here.")]
@@ -584,13 +611,14 @@ def _receipt_line(item: Receipt) -> str:
     return f"done: {item.tool} {item.action}" + (f", {shorten(str(label), 80)}." if label else ".")
 
 
-def draft_issue(actions: Actions, ledger: TurnLedger, requested: tuple[RequestedAction, ...], ctx, keep_word: bool) -> str | None:
+def draft_issue(actions: Actions, ledger: TurnLedger, requested: tuple[RequestedAction, ...], ctx, keep_word: bool, *,
+                reason_only: str | None = None) -> str | None:
     """Fast first pass for a draft with a correction opportunity still available."""
     owner_text = "\n".join(ctx.owner_texts or ())
     for bubble in actions.bubbles:
         for sentence in _WORDS.split(bubble.text):
-            verdict, _ = _verdict(sentence, ledger, requested, owner_text, ctx, keep_word)
-            if verdict is False:
+            verdict, reason = _verdict(sentence, ledger, requested, owner_text, ctx, keep_word)
+            if verdict is False and (reason_only is None or reason == reason_only):
                 return sentence[:160]
     return None
 

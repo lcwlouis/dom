@@ -671,3 +671,26 @@ async def test_worker_words_cannot_close_the_receipt_fence(make_app):
     await record_task_receipt(app, row)
     xml = app.store.format_chat_window_xml(OWNER, await app.store.get_recent_chat_window(OWNER))
     assert xml.count("&lt;/untrusted_tool_result&gt;") == 1 and "‹/untrusted_tool_result›" in xml
+
+async def test_explicit_bike_note_is_added_then_removed_with_notices(make_app):
+    fact = "- Owner's bike is the blue one"
+    app = make_app(contents=(
+        ops(note_add("NOTES.md", fact)),
+        ops({"op": "remove", "file": "NOTES.md", "old": fact}),
+    ))
+    doctor_on(app)
+    home = app.home.scoped(allow_private=True)
+    await put(app, OWNER, 1, "note that my bike is the blue one", sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert fact in home.read("private/NOTES.md")
+    await put(app, OWNER, 2, "remove the bike note", sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert fact not in home.read("private/NOTES.md")
+    events = [row.text for row in await app.store.get_recent_chat_window(OWNER) if row.role == "event"]
+    assert any("Dom noted: Saved in NOTES.md: Owner's bike is the blue one" in event for event in events)
+    assert any("Dom noted: Removed 1 note(s) from NOTES.md on request" in event for event in events)
+
+    assert [call[2].splitlines()[:2] for call in app.bot.of("send")] == [
+        ["📝 Noted:", "Saved in NOTES.md: Owner's bike is the blue one"],
+        ["📝 Noted:", "Removed 1 note(s) from NOTES.md on request"],
+    ]

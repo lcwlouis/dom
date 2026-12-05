@@ -15,13 +15,13 @@ from pydantic import ValidationError
 
 from dom import turn_log
 from dom.adapters import WithheldTools
-from dom.actions import MAX_BUBBLES, Actions, RequestedAction
+from dom.actions import MAX_BUBBLES, Actions, Bubble, RequestedAction
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import style as tone
 from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Tool, TurnCtx
-from dom.turn_ledger import TurnLedger, backed, draft_issue, verify
+from dom.turn_ledger import TurnLedger, backed, draft_issue, memory_request, verify
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
@@ -326,6 +326,7 @@ async def run_turn(
     if repair_state is None:
         repair_state = TurnRepairState()
     ledger = repair_state.ledger
+    note_request = memory_request(ctx)
     invocation_counts: Counter[tuple[str, str]] = Counter()
     check_media_promises = media_offered is not None or media_nudge or repair_state.media_nudge_withdrawn
     offered = {t.name: t for t in tools if ctx.scope in t.scopes}
@@ -428,16 +429,31 @@ async def run_turn(
         return tuple(action for action in requested if not backed(ledger, action, owner_text))
 
     def completion_claim(actions: Actions) -> str | None:
-        return None if actions.no_response else actions.completion_claim(unbacked())
+        if actions.no_response:
+            return None
+        if note_request:
+            if issue := draft_issue(actions, ledger, requested, ctx, keep_word, reason_only="memory"):
+                return issue
+        return actions.completion_claim(unbacked())
 
     def completion_put_back(sentence: str, reply: dict | None, *, tools_available: bool) -> list[dict]:
         repair_state.put_back_used = True
         trace.append("completion claim")
         turn_log.step("Completion claim put back")
         log.info("requested action claimed done in chat %s with no tool result for it", ctx.chat_id)
+        if note_request and draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx,
+                                        keep_word, reason_only="memory"):
+            action = "remove the note" if note_request == "remove" else "remember it"
+            correction = (
+                "The background memory pass handles explicit owner note requests after the chat. "
+                f"Say naturally that you'll {action}. The Noted notice confirms any applied change. "
+                "Answer with ONLY the required JSON."
+            )
+        else:
+            correction = completion_request(sentence, tools_available=tools_available)
         return [
             {"role": "assistant", "content": (reply or {}).get("content") or ""},
-            {"role": "user", "content": completion_request(sentence, tools_available=tools_available)},
+            {"role": "user", "content": correction},
         ]
 
     async def settle(
