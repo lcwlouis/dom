@@ -250,9 +250,9 @@
             {/if}
           {/if}
           {#if view.picker_ready}
-            <p class="text-sm"><a class="underline" href={view.picker_path}>Hand Dom a file</a> with Google's file picker. Or send him the file's link in your DM.</p>
+            <p class="text-sm"><a class="underline" href={view.picker_path}>Hand Dom a file</a> with Google's file picker. Or send Dom the file's link in your DM.</p>
           {:else}
-            <p class="text-sm text-muted-foreground">To hand Dom files, add GOOGLE_PICKER_API_KEY and GOOGLE_PROJECT_NUMBER to .env and restart (docs/google.md).</p>
+            <p class="text-sm text-muted-foreground">To hand Dom files, add GOOGLE_PICKER_API_KEY and GOOGLE_PROJECT_NUMBER to .env and restart. <a class="underline" href="https://github.com/lcwlouis/dom/blob/main/docs/guides/google.md#set-up-the-picker-once">Google setup guide</a></p>
           {/if}
         </div>
       {/if}

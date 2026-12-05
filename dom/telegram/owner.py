@@ -9,8 +9,9 @@ import logging
 import secrets
 import sqlite3
 import subprocess
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
@@ -45,7 +46,12 @@ from dom.plugins.manifest import NETWORK_NOTICE, validate_name as validate_plugi
 from dom.telegram import cards
 from dom.telegram.cards import CLOSE_BUTTON
 from dom.notice import first_sentence, send_notice, sentences
-from dom.telegram.executor import retry_telegram, send_text
+from dom.telegram.executor import (
+    pause_command_reply_recording,
+    record_command_reply_if_active,
+    retry_telegram,
+    send_text,
+)
 from dom.traits import AUTO, GLOBAL_PRESET_KEY, ensure_pick, load_preset, vibe
 
 if TYPE_CHECKING:
@@ -129,7 +135,10 @@ async def send_view(bot, chat_id: int, view: View, *, sleep=None):
 
 async def show_view(app: App, chat_id: int, view: View) -> None:
     """Send an owner card and set it to expire."""
-    await cards.track(app, chat_id, await send_view(app.bot, chat_id, view, sleep=app.sleep))
+    async with pause_command_reply_recording():
+        sent = await send_view(app.bot, chat_id, view, sleep=app.sleep)
+    await cards.track(app, chat_id, sent)
+    await record_command_reply_if_active(app.bot, chat_id, view.plain)
 
 
 async def delete_message(bot, chat_id: int, message_id: int, *, sleep=None) -> None:
@@ -211,10 +220,12 @@ class PresenceChange:
     spend_paused: bool = False
 
 
-async def override_chat(app: App, chat_id: int, command: str, who: str) -> PresenceChange | None:
+async def override_chat(
+    app: App, chat_id: int, command: str, who: str, *, before_catch_up: Callable[[], Awaitable[None]] | None = None,
+) -> PresenceChange | None:
     resolved = int(await app.store.resolve_chat_id(chat_id))
     chat = next((c for c in await app.store.list_approved_chats() if c["chat_id"] == str(resolved)), None)
-    if chat is None or not await app.dispatch.override(resolved, command):
+    if chat is None or not await app.dispatch.override(resolved, command, before_catch_up=before_catch_up):
         return None
     title = display_title(chat, app.owner_id)
     if command == "/wake":
@@ -292,7 +303,8 @@ async def fresh_start(app: App, chat_id: int, who: str, *, undo: bool = False) -
     await record_event(app, f"{who} started {title} fresh")  # before the floor, so only Dom's own note is left in view
     first_id = await store.record_chat_event(resolved, FRESH_EVENT)
     await chat_window.start_fresh(store, resolved, first_id, created_at)
-    app.dispatch.request_memory_pass(resolved)  # what was never read into notes is read before it leaves the prompt
+    async with pause_command_reply_recording():
+        app.dispatch.request_memory_pass(resolved)  # what was never read into notes is read before it leaves the prompt
     return f"Started {title} fresh. Nothing was deleted; /fresh undo puts it back."
 
 
@@ -407,21 +419,21 @@ async def show_tasks(app: App) -> None:
         return
     rows = await app.store.desktop_tasks(app.owner_id)
     lines = [
-        f"#{row['public_id']} · {row['status'].replace('_', ' ')}{_container_tag(row)} · {_short(' '.join(row['brief'].split()), 120)}"
-        for row in rows
+        f"{number}. {_short(' '.join(row['brief'].split()), 120)}\n    {row['status'].replace('_', ' ').capitalize()}{_container_tag(row)}"
+        for number, row in enumerate(rows, 1)
     ]
     buttons = [
-        [InlineKeyboardButton(text=f"Cancel #{row['public_id']}", callback_data=f"desktop:cancel:{row['public_id']}")]
+        [InlineKeyboardButton(text=f"Cancel {number}", callback_data=f"desktop:cancel:{row['public_id']}")]
         if row["status"] in DESKTOP_ACTIVE else
         [InlineKeyboardButton(
-            text=f"Delete #{row['public_id']}", callback_data=f"desktop:del:{row['public_id']}:{stamp_token(row['created_at'])}",
+            text=f"Delete {number}", callback_data=f"desktop:del:{row['public_id']}:{stamp_token(row['created_at'])}",
         )]
-        for row in rows
+        for number, row in enumerate(rows, 1)
     ]
     if buttons:
         buttons.append([CLOSE_BUTTON])
     await _send(
-        app, "\n".join(lines) or "No desktop tasks yet.",
+        app, "\n\n".join(lines) or "No desktop tasks yet.", literal=True,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None,
     )
 
@@ -465,20 +477,20 @@ async def show_own_work(app: App) -> None:
         return
     for start in range(0, len(rows), 10):
         lines, buttons = [], []
-        for row in rows[start:start + 10]:
+        for number, row in enumerate(rows[start:start + 10], start + 1):
             goal = _short(" ".join(row["goal"].split()), 120)
-            lines.append(f"#{row['public_id']} · {row['status']} · {goal}")
+            lines.append(f"{number}. {goal}\n    {row['status'].capitalize()}")
             if row["status"] in ("planned", "running"):
-                buttons.append([InlineKeyboardButton(text=f"Cancel #{row['public_id']}", callback_data=f"own:cancel:{row['public_id']}")])
+                buttons.append([InlineKeyboardButton(text=f"Cancel {number}", callback_data=f"own:cancel:{row['public_id']}")])
             else:
                 buttons.append([InlineKeyboardButton(
-                    text=f"Delete #{row['public_id']}",
+                    text=f"Delete {number}",
                     callback_data=f"own:del:{row['public_id']}:{stamp_token(row['announced_at'])}",
                 )])
         if buttons:
             buttons.append([CLOSE_BUTTON])
         await _send(
-            app, "\n".join(lines),
+            app, "\n\n".join(lines), literal=True,
             reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None,
         )
 
@@ -717,7 +729,7 @@ async def send_delete_confirm(app: App, prompt: str, yes_data: str, no_data: str
         InlineKeyboardButton(text="Yes, delete", callback_data=yes_data),
         InlineKeyboardButton(text="Cancel", callback_data=no_data),
     ]])
-    await _send(app, prompt, reply_markup=markup)
+    await _send(app, prompt, literal=True, reply_markup=markup)
 
 
 async def render_status(app: App) -> View:
@@ -935,17 +947,17 @@ async def show_proposals(app: App, page: int = 1) -> None:
     shown = rows[start:start + PROPOSALS_PER_PAGE]
     lines = [f"Pending proposals ({page}/{pages})"]
     keyboard = []
-    for row in shown:
-        text = " ".join(proposals.summary(row).split())
+    for number, row in enumerate(shown, start + 1):
+        text = " ".join(proposals.summary(row, number=number).split())
         preview = text.encode("utf-16-le")[:720].decode("utf-16-le", errors="ignore")
-        controls = proposals.buttons(row["public_id"], numbered=len(shown) > 1)
+        controls = proposals.buttons(row["public_id"], number=number)
         unpicked_job = row["kind"] == "job" and not (json.loads(row["body_json"]).get("days"))
         if preview != text or row["kind"] == "cross_chat" or unpicked_job:
             if preview != text:
                 preview += "…"
             if row["kind"] in ("memory_edit", "cross_chat") or unpicked_job:  # review the exact draft or full diff
                 controls = [button for button in controls if not button.callback_data.startswith("prop:yes:")]
-            controls.append(InlineKeyboardButton(text=f"Details #{row['public_id']}", callback_data=f"prop:show:{row['public_id']}"))
+            controls.append(InlineKeyboardButton(text=f"Details {number}", callback_data=f"prop:show:{row['public_id']}"))
         if row["kind"] == "plugin" and (review := proposals.review_button(app, json.loads(row["body_json"]))):
             controls.append(review)
         lines.append(preview)
@@ -963,7 +975,7 @@ async def show_proposals(app: App, page: int = 1) -> None:
         keyboard.append(navigation)
     keyboard.append([CLOSE_BUTTON])
     await _send(
-        app, "\n\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
+        app, "\n\n".join(lines), literal=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
         disable_notification=True,
     )
 
@@ -1003,18 +1015,32 @@ async def show_settled_proposals(app: App) -> None:
         return
     for start in range(0, len(rows), 10):
         lines, buttons = [], []
-        for row in rows[start:start + 10]:
+        for number, row in enumerate(rows[start:start + 10], start + 1):
             title = _short(" ".join(row["title"].split()), 120)
-            lines.append(f"#{row['public_id']} · {proposals.settled_outcome(row)} · {title}")
+            lines.append(f"{number}. {title} · {proposals.settled_outcome(row)}")
             buttons.append([InlineKeyboardButton(
-                text=f"Delete #{row['public_id']}",
+                text=f"Delete {number}",
                 callback_data=f"prop:del:{row['public_id']}:{stamp_token(row['created_at'])}",
             )])
         buttons.append([CLOSE_BUTTON])
         await _send(
-            app, "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+            app, "\n".join(lines), literal=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
             disable_notification=True,
         )
+
+
+def reminder_time(due: datetime, now: datetime) -> str:
+    clock = f"{due.hour % 12 or 12}{due:%p}".lower()
+    if due.minute:
+        clock = f"{due.hour % 12 or 12}:{due.minute:02d}{due:%p}".lower()
+    if due.date() == now.date():
+        return f"Today {clock}"
+    if due.date() == now.date() + timedelta(days=1):
+        return f"Tomorrow {clock}"
+    day = f"{due:%a} {due.day} {due:%b}"
+    if due.year != now.year:
+        day += f" {due.year}"
+    return f"{day}, {clock}"
 
 
 async def show_reminders(app: App, *, include_settled: bool = False) -> None:
@@ -1023,30 +1049,32 @@ async def show_reminders(app: App, *, include_settled: bool = False) -> None:
         await _send(app, "No reminders." if include_settled else "No active reminders.")
         return
     tz = ZoneInfo(app.config.timezone)
+    now = app.dispatch.now().astimezone(tz)
     for start in range(0, len(reminders), 10):
         lines, buttons = [], []
-        for row in reminders[start:start + 10]:
+        for number, row in enumerate(reminders[start:start + 10], start + 1):
             due = datetime.fromisoformat(row["due_at"]).astimezone(tz)
-            repeat = f", {row['repeat']}" if row["repeat"] else ""
+            details = [reminder_time(due, now)]
+            if row["repeat"]:
+                details.append(row["repeat"])
+            if row["importance"] != "normal":
+                details.append(row["importance"])
             if row["status"] != "active":
-                status = f", {row['status']}"
+                details.append(row["status"])
             elif row.get("undeliverable"):
-                status = ", undeliverable"
-            else:
-                status = ""
-            preview = " ".join(row["text"].split())[:130]
-            lines.append(f"#{row['public_id']} {due:%Y-%m-%d %H:%M} ({row['importance']}{repeat}{status}) {preview}")
-            del_data = f"rem:del:{row['public_id']}:{stamp_token(row['created_at'])}"
+                details.append("undeliverable")
+            preview = _short(" ".join(row["text"].split()), 130)
+            lines.append(f"{number}. {preview}\n    {' · '.join(details)}")
+            actions = []
             if row["status"] == "active":
-                buttons.append([
-                    InlineKeyboardButton(text=f"Cancel #{row['public_id']}", callback_data=f"rem:cancel:{row['public_id']}"),
-                    InlineKeyboardButton(text=f"Delete #{row['public_id']}", callback_data=del_data),
-                ])
-            else:
-                buttons.append([InlineKeyboardButton(text=f"Delete #{row['public_id']}", callback_data=del_data)])
+                actions.append(InlineKeyboardButton(text=f"Cancel {number}", callback_data=f"rem:cancel:{row['public_id']}"))
+            actions.append(InlineKeyboardButton(
+                text=f"Delete {number}", callback_data=f"rem:del:{row['public_id']}:{stamp_token(row['created_at'])}",
+            ))
+            buttons.append(actions)
         buttons.append([CLOSE_BUTTON])
         await _send(
-            app, "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+            app, "\n\n".join(lines), literal=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
         )
 
 
@@ -1100,17 +1128,24 @@ async def export_memory(app: App) -> str | None:
         lambda: app.bot.send_document(app.owner_id, BufferedInputFile(data, filename=name), caption="Everything Dom remembers, as a zip."),
         sleep=app.sleep,
     )
+    await record_command_reply_if_active(
+        app.bot, app.owner_id, "Everything Dom remembers, as a zip.",
+        media={"kind": "document", "description": name},
+    )
     await record_event(app, "Ran /export")
     return None
 
 
-async def import_memory(app: App, message: Message, text: str) -> tuple[str, str, str | None]:
+async def import_memory(
+    app: App, message: Message | None, text: str, *, document: tuple[str, bytes] | None = None,
+) -> tuple[str, str, str | None]:
     """Prepare the DM response, the owner event and, for a bare /import, the prompt to send as a code block."""
     line, _, inline = text.partition("\n")
     args = line.split()[1:]
     event = "Ran /import"
     code = None
-    if not args and message.document is None:
+    has_doc = (message is not None and message.document is not None) or document is not None
+    if not args and not has_doc:
         response = (
             "Paste the prompt below into ChatGPT, Claude, Muse or any other assistant (tap it to copy). Reply here with /import <service> "
             "on the first line and the export below. You can also reply to the export with /import <service>, or "
@@ -1125,12 +1160,17 @@ async def import_memory(app: App, message: Message, text: str) -> tuple[str, str
     else:
         service = args[0].lower()
         try:
-            if message.document is not None:
+            if document is not None:
+                doc_name, doc_bytes = document
+                memory_import.validate_document_meta(doc_name, len(doc_bytes))
+                source = memory_import.decode_document(doc_bytes)
+            elif message is not None and message.document is not None:
                 source = await memory_import.download_text(app.bot, message.document)
             elif inline.strip():
                 source = inline
             elif (
-                (reply := message.reply_to_message) is not None
+                message is not None
+                and (reply := message.reply_to_message) is not None
                 and reply.chat.id == app.owner_id and reply.chat.type == "private" and reply.text
             ):
                 source = reply.text

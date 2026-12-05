@@ -1,0 +1,32 @@
+# Groups and friends
+
+Use this guide to choose which groups and friends can talk to Dom, and to send a message across chats from your DM.
+
+## Approve a chat
+
+When you add Dom to a group or someone new sends a DM, the chat starts pending. Use the buttons in your DM to
+decide, or send `/pending` to get the pending cards again. Dom stays quiet in a pending chat. Use **Chats** on the
+dashboard to see each chat's status and presence.
+
+Turn off Group Privacy in BotFather before inviting the bot so it can receive ordinary messages, or make the bot
+a group administrator. Bot-to-Bot Communication Mode in BotFather is optional. Dom limits bot-to-bot exchanges
+and waits for a human message after reaching that limit. [Telegram bot settings](https://core.telegram.org/bots/features).
+
+## Presence and conversation starters
+
+Send `/wake` or `/sleep` in your DM for that chat, or include an approved chat ID to apply it there. Use
+`/preset` to set a preset for one chat or for everywhere. Dom can start conversations when you enable openers
+in `[openers]`; the owner DM, groups and friends' DMs have separate switches. Group and friend openers apply to
+approved chats. See [Presence and openers in the configuration reference](../reference/configuration.md#presence).
+
+## Relays
+
+Send `/relay <chat> <text>` in your DM using the approved group's exact title. With `cross_chat_auto_send` on and
+the privacy check passed, Dom queues your exact text to send without an approval card. A draft Dom writes while answering you can go to
+an approved group or friend's DM after an undo window. Cancel it from your DM or **Waiting for you**. Drafts
+outside a reply and drafts that fail the check ask for approval. See [Privacy](../concepts/privacy.md#between-chats).
+
+If you enable `ephemeral_replies`, Dom can send a group reply only you can see when the bot is a group
+administrator. Without that permission, a private reply goes to your DM with a note explaining why.
+
+For the limited status lines you can share with selected chats, see [Activity sharing](activity-sharing.md).

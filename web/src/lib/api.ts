@@ -1,6 +1,24 @@
 import type { Activity } from "$lib/components/Orbit.svelte";
 import { toast } from "$lib/toast.svelte";
 
+export type Upcoming = {
+  at: string; when: string; kind: "reminder" | "calendar" | "checkin" | "sending"; text: string;
+};
+
+export type PresenceLink = { label: string; href: string };
+export type PresenceTile = { kind: "photo" | "voice" | "video_note"; when: string; label: string; src: string | null };
+export type PresenceEvent = {
+  at: string; when: string; minute: number;
+  kind: PresenceTile["kind"] | "reply" | "quiet" | "reminder" | "import" | "checkin"; text: string;
+};
+export type PresenceItem =
+  | { id: "now"; head: string; detail: string; chips: string[]; link: PresenceLink }
+  | { id: "coming"; rows: Upcoming[] }
+  | { id: "today"; events: PresenceEvent[]; count: number; now: number; clock: string; sleep: [number, number][]; sleep_label: string }
+  | { id: "memory"; head: string; when: string; meter: { file: string; percent: number } | null }
+  | { id: "media"; tiles: PresenceTile[]; count: number }
+  | { id: "spend"; amount: number; cap: number; estimated: boolean; top: string };
+
 /** GET /api/home (dom/web/api.py). */
 export type HomeData =
   | { setup: true }
@@ -14,6 +32,9 @@ export type HomeData =
       /** `activity` for the owner's DM alone, to read beside `dm_presence`. */
       dm_activity: Activity;
       provider_budget: string | null;
+      daily_cap_reached: boolean;
+      memory_failed: boolean;
+      surfacing: PresenceItem[];
       vibe: {
         mode: "auto" | "locked" | "none";
         title: string;
@@ -132,7 +153,7 @@ export type Endpoint = {
 };
 
 /**
- * Which controls a provider supports (dom/adapters.py Capabilities; docs/providers.md). `effort`: per_model offers the
+ * Which controls a provider supports (dom/adapters.py Capabilities; docs/reference/providers.md). `effort`: per_model offers the
  * reasoning effort for a model whose list entry says it reasons, with that entry's levels (a server whose list is
  * silent never gets it); fixed always offers `efforts`; unsupported never offers it. default_effort "none" means
  * thinking stays off when no effort is sent.
@@ -289,6 +310,7 @@ export type StudioLimitsView = {
   revision: string;
   limits: StudioLimits;
   spontaneity: Spontaneity;
+  proactive?: boolean;
   local_exempt_from_budget?: boolean;
   owner: MediaStanding;
 };

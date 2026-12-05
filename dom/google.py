@@ -31,7 +31,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from functools import partial
 from time import monotonic
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -201,6 +201,8 @@ class GoogleIntegration:
         self.contacts_warm = False  # the People API wants one empty search before the first real one
         self.agenda: tuple[float, str] | None = None
         self._agenda_refresh: asyncio.Task[None] | None = None
+        self.home_calendar: tuple[tuple[Ticket, date], float, list[dict]] | None = None
+        self.home_calendar_reads: dict[tuple[Ticket, date], asyncio.Task[list[dict]]] = {}
 
     @property
     def http(self) -> httpx.AsyncClient:

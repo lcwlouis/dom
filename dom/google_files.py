@@ -100,7 +100,7 @@ async def link_note(g: GoogleIntegration, scope: str, chat_id: int, text: str) -
     if g.picker_config() is None:
         return (
             "google files: the owner's message links a Google file. Dom cannot be handed files by link yet: the file picker is not "
-            "set up (GOOGLE_PICKER_API_KEY and GOOGLE_PROJECT_NUMBER in .env, see docs/google.md). Say so."
+            "set up (GOOGLE_PICKER_API_KEY and GOOGLE_PROJECT_NUMBER in .env, see docs/guides/google.md). Say so."
         )
     urls = [url for file_id in ids if (url := g.picker_url(file_id))]
     if not urls:

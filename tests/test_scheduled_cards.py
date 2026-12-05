@@ -211,7 +211,7 @@ async def test_propose_job_and_jobs_tools_are_owner_dm_only(make_app):
     # Off by default: neither tool is offered and calling them errors.
     app_off = jobs_app(make_app, enabled=False)
     assert [t.name for t in await enabled_tools(app_off, "owner_dm") if t.name in ("propose_job", "jobs")] == []
-    assert "plain message at a time" in REMIND_TOOL.description
+    assert "A reminder's text is a plain note" in REMIND_TOOL.description
     assert "propose_job" in REMIND_TOOL.description
     assert (await PROPOSE_JOB_TOOL.handler({"title": "x", "instruction": "y", "days": 1, "at": "08:00"}, _ctx(app_off))).startswith("error:")
     assert (await JOBS_TOOL.handler({"action": "list"}, _ctx(app_off))).startswith("error:")

@@ -203,8 +203,8 @@ APPROVE_ALL_KINDS = ("memory_edit", "memory_fact")
 APPROVE_ALL_MAX = 200  # ids in one Approve all request; the dashboard sends more as several, oldest first
 
 
-def buttons(public_id: str, *, numbered: bool = False) -> list[InlineKeyboardButton]:
-    suffix = f" #{public_id}" if numbered else ""
+def buttons(public_id: str, *, number: int | None = None) -> list[InlineKeyboardButton]:
+    suffix = f" {number}" if number is not None else ""
     return [
         InlineKeyboardButton(text=f"Approve{suffix}", callback_data=f"prop:yes:{public_id}"),
         InlineKeyboardButton(text=f"Reject{suffix}", callback_data=f"prop:no:{public_id}"),
@@ -219,9 +219,10 @@ def review_button(app: App, body: dict) -> InlineKeyboardButton | None:
     return link_button(app.config, plugin_review_path(body), REVIEW_LABEL)
 
 
-def summary(row: dict) -> str:
+def summary(row: dict, *, number: int | None = None) -> str:
     body = json.loads(row["body_json"])
-    heading = f"#{row['public_id']} {row['title']}"
+    prefix = f"{number}." if number is not None else f"#{row['public_id']}"
+    heading = f"{prefix} {row['title']}"
     if row["kind"] == "soul_edit":
         if edits_world(body):
             if not body["old"]:
@@ -259,7 +260,7 @@ def summary(row: dict) -> str:
         )
     if row["kind"] == "memory_fact":
         if row["title"] == body["text"]:
-            return f"#{row['public_id']} {body['file']}: {body['text']}"
+            return f"{prefix} {body['file']}: {body['text']}"
         return f"{heading}\n{body['file']}: {body['text']}"
     if row["kind"] == "memory_edit":
         return memory_edit_summary(heading, body)

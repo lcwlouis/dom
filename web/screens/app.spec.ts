@@ -547,7 +547,10 @@ for (const scheme of ["dark", "light"] as const) {
             if (device === "desktop") await workPane(page).evaluate((pane) => pane.parentElement!.scrollIntoView());
             else {
               await page.getByRole("button", { name: "See all (400)" }).click();
-              await expect(page.getByRole("dialog", { name: "Tasks" })).toBeVisible();
+              const fullList = page.getByRole("dialog", { name: "Tasks" });
+              await expect(fullList).toBeVisible();
+              // With screenshots skipped, Axe can measure partially transparent colors.
+              await expect(fullList).toHaveCSS("opacity", "1");
             }
             if (long) {
               // The end brings exactly one more page; then 2.2 screens down, back to top shows.
@@ -1260,18 +1263,22 @@ test.describe("interactions under the CSP", () => {
 
   test("Home's vibe strip shows each pick's mood as text, and Add the moods writes once and clears the notice", async ({ page }) => {
     const problems = await watch(page);
+    const now = new Date("2026-11-22T20:30:00Z");
+    await page.clock.install({ time: new Date(now.getTime() - 60_000) });
+    await page.clock.pauseAt(now);
+    const notice = "Your Classic preset lists no moods, so Dom picks it when nothing else suits and now and then at random. One tap adds a moods line.";
     let added = 0;
     await page.route("**/api/home", async (route) => {
       const response = await route.fetch();
       const data = await response.json();
-      if (!added) data.vibe.notice = "Your Classic preset lists no moods, so Dom picks it when nothing else suits and now and then at random. One tap adds a moods line.";
+      if (!added) data.vibe.notice = notice;
       await route.fulfill({ response, json: data });
     });
     await page.route("**/api/presets/classic-moods", async (route) => {
       added += 1;
       await route.fulfill({ json: { message: "Added the moods to Classic." } });
     });
-    for (const viewport of [viewports.phone, viewports.desktop]) {
+    for (const [layout, viewport] of Object.entries(viewports)) {
       added = 0;
       await page.setViewportSize(viewport);
       await page.goto("/app");
@@ -1280,12 +1287,118 @@ test.describe("interactions under the CSP", () => {
       await expect(strip.getByRole("listitem").first()).toContainText("sad");
       await expect(strip.getByRole("listitem").nth(1)).toContainText("switched");
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      const card = page.getByRole("region").filter({ has: strip });
+      const glyph = card.getByRole("button", { name: "About Classic moods" });
+      const tooltip = page.locator("[data-slot=tooltip-content]").filter({ hasText: notice });
+      await expect(page.getByText(notice, { exact: true })).toBeHidden();
+      await expect(card).toHaveScreenshot(`classic-moods-${layout}.png`);
+      await page.mouse.move(0, 0);
+      await glyph.click();
+      await expect(tooltip).toBeVisible();
+      await glyph.press("Escape");
+      await page.clock.runFor(300); // The pointer is still on the glyph when its 250 ms hover delay elapses.
+      await expect(tooltip).toBeHidden();
       await page.getByRole("button", { name: "Add the moods" }).click();
       await expect(page.getByRole("button", { name: "Add the moods" })).toHaveCount(0);
+      await expect(glyph).toHaveCount(0);
       expect(added).toBe(1);
     }
     expect(problems).toEqual([]);
   });
+
+  test("Chats previews sticker sets and removes just the confirmed set", async ({ page }) => {
+    const problems = await watch(page);
+    const original = await (await page.request.get("/api/chats")).json();
+    const [cats, sky, plants] = original.stickers;
+    const extra = "TinyComets_by_examplebot";
+    const shareLink = `https://t.me/addstickers/${extra}`;
+    const changes: { action: string; name: string }[] = [];
+    await page.route("**/api/stickers", async (route) => {
+      const change = route.request().postDataJSON();
+      changes.push(change);
+      const stickers = change.action === "remove" ? [cats, plants] : [cats, plants, extra];
+      await route.fulfill({ json: { ...original, stickers, changed: true, message: "Sticker sets updated." } });
+    });
+    for (const [layout, viewport] of Object.entries(viewports)) {
+      changes.length = 0;
+      await page.setViewportSize(viewport);
+      await page.goto("/app/chats");
+      const card = page.getByRole("region", { name: "Sticker sets" });
+      for (const name of [cats, sky]) {
+        const image = card.getByRole("img", { name: `Preview of ${name}` });
+        await expect(image).toBeVisible();
+        await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+      }
+      await expect(card.getByText("No preview yet")).toBeVisible();
+      await expect(card).toHaveScreenshot(`sticker-sets-${layout}.png`);
+
+      const input = card.getByRole("textbox", { name: "Set name or link" });
+      await input.fill(shareLink);
+      const remove = card.getByRole("button", { name: `Remove ${sky}`, exact: true });
+      await remove.focus();
+      await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: `Remove ${sky}` })).toBeVisible();
+      await remove.click();
+      const dialog = page.getByRole("alertdialog", { name: `Remove ${sky}?` });
+      await dialog.getByRole("button", { name: "Keep it" }).click();
+      await expect(dialog).toBeHidden();
+      expect(changes).toEqual([]);
+
+      const browse = card.getByRole("button", { name: `Browse ${sky}`, exact: true });
+      await browse.click();
+      const detail = page.getByRole("dialog", { name: sky, exact: true });
+      await expect(detail.getByRole("listitem")).toHaveCount(6);
+      await detail.getByRole("button", { name: "Remove set" }).click();
+      await dialog.getByRole("button", { name: "Keep it" }).click();
+      await expect(detail).toBeVisible();
+      await detail.getByRole("button", { name: "Remove set" }).click();
+      await dialog.getByRole("button", { name: "Remove set" }).click();
+      await expect(detail).toBeHidden();
+      await expect(remove).toHaveCount(0);
+      await expect(card.getByRole("button", { name: `Browse ${cats}` })).toBeVisible();
+      await expect(input).toHaveValue(shareLink);
+      await card.getByRole("button", { name: "Add", exact: true }).click();
+      await expect(input).toHaveValue("");
+      expect(changes).toEqual([{ action: "remove", name: sky }, { action: "add", name: shareLink }]);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  for (const [layout, viewport] of Object.entries(viewports)) {
+    for (const colorScheme of ["light", "dark"] as const) {
+      test(`Sticker set detail on ${layout} in ${colorScheme}`, async ({ page }) => {
+        const problems = await watch(page);
+        await page.setViewportSize(viewport);
+        await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+        const [, sky] = (await (await page.request.get("/api/chats")).json()).stickers;
+        const detailRequests: string[] = [];
+        page.on("request", (request) => {
+          if (request.url().includes("/api/stickers/sets/")) detailRequests.push(request.url());
+        });
+        await page.goto("/app/chats");
+        const browse = page.getByRole("button", { name: `Browse ${sky}`, exact: true });
+        await expect(browse).toBeVisible();
+        expect(detailRequests).toEqual([]);
+        await browse.click();
+        const detail = page.getByRole("dialog", { name: sky, exact: true });
+        await expect(detail.getByRole("heading", { name: sky })).toBeFocused();
+        await expect(detail.getByRole("listitem")).toHaveCount(6);
+        await expect(detail.getByText("A green star with a bright centre")).toBeVisible();
+        await expect(detail.getByText("Not described yet")).toHaveCount(2);
+        await expect(detail.getByRole("listitem").last()).toContainText("🌙");
+        await expect(detail.getByRole("listitem").last().locator("img")).toHaveCount(0);
+        await expect.poll(() => detail.locator("img").evaluateAll((images) =>
+          images.filter((image) => (image as HTMLImageElement).naturalWidth > 0).length,
+        )).toBe(5);
+        await expect(detail).toHaveScreenshot(`sticker-set-detail-${layout}-${colorScheme}.png`);
+        const axe = await new AxeBuilder({ page }).include("[data-dialog-content]").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+        expect(axe.violations.map((issue) => issue.id)).toEqual([]);
+        await detail.getByRole("button", { name: "Close sticker set" }).click();
+        await expect(detail).toBeHidden();
+        await expect(browse).toBeFocused();
+        expect(problems).toEqual([]);
+      });
+    }
+  }
 
   test("a server that doesn't say whether its model reasons gets no reasoning effort control", async ({ page }) => {
     const problems = await watch(page);
@@ -1471,9 +1584,10 @@ test.describe("interactions under the CSP", () => {
     // The preview sent a photo 14 minutes ago, inside the owner DM's 30-minute gap. Every studio switch is off there,
     // so the strip says so instead of when the gap ends.
     await expect(limits.getByRole("region", { name: "Left now in your DM" }).getByRole("listitem").filter({ hasText: "Photos" })).toHaveText(/Photos\s*1 used · \d+ left \(off\)/);
-    // Global limits sit with Your DM: the daily total, what is left of it, and cloud media spend against its limit.
+    // Global limits sit as one control per row: the daily limit, the local-studio switch, and one quiet status line.
     const global = limits.getByRole("group", { name: "Global limits" });
-    await expect(global.getByRole("spinbutton", { name: "All chats" })).toBeVisible();
+    await expect(global.getByRole("spinbutton", { name: "Global limit" })).toBeVisible();
+    await expect(global.getByRole("switch", { name: "Local studio doesn't count toward it" })).not.toBeChecked();
     await expect(global.getByText(/Cloud media this month: \$\d+\.\d\d of \$5\.00/)).toBeVisible();
     await expect(limits.getByText("Media is off in your DM.")).toBeVisible();
     // Special videos are for the owner's DM only.
@@ -1507,6 +1621,25 @@ test.describe("interactions under the CSP", () => {
     await saveMediaLimits();
     await expect(readiness.getByRole("radio", { name: /^Sometimes/ })).toBeChecked();
 
+    // Proactive media (on by default) and Local studio exemption (off by default): dashboard Switches that save at once.
+    const proactiveSwitch = limits.getByRole("switch", { name: "Proactive media" });
+    const localExemptSwitch = global.getByRole("switch", { name: "Local studio doesn't count toward it" });
+    await expect(proactiveSwitch).toBeChecked();
+    await expect(localExemptSwitch).not.toBeChecked();
+    await proactiveSwitch.click();
+    await localExemptSwitch.click();
+    await expect(save).toBeEnabled();
+    await saveMediaLimits();
+    await page.reload();
+    await page.getByRole("tab", { name: "What Dom may do" }).click();
+    await expect(proactiveSwitch).not.toBeChecked();
+    await expect(localExemptSwitch).toBeChecked();
+    await proactiveSwitch.click();
+    await localExemptSwitch.click();
+    await saveMediaLimits();
+    await expect(proactiveSwitch).toBeChecked();
+    await expect(localExemptSwitch).not.toBeChecked();
+
     const gap = limits.getByRole("spinbutton", { name: "Gap" }).first();
     await gap.fill("10081");
     await expect(limits.getByText("The gap is at most 10080 minutes", { exact: false })).toBeVisible();
@@ -1528,7 +1661,7 @@ test.describe("interactions under the CSP", () => {
     showRefreshedTotal = true;
     await groups.click();
     await expect(page.getByRole("status").filter({ hasText: "Private replies in groups: on." })).toBeVisible();
-    await expect(global.getByText("97 left today across all chats.")).toBeVisible();
+    await expect(global.getByText(/97 left today across all chats/)).toBeVisible();
     await expect(gap).toHaveValue("");
     // Back as it was.
     await gap.fill("30");
@@ -1555,7 +1688,7 @@ test.describe("interactions under the CSP", () => {
     await page.goto("/app/system");
     await page.getByRole("tab", { name: "What Dom may do" }).click();
     const limits = page.getByRole("region", { name: "Media limits" });
-    const daily = limits.getByRole("spinbutton", { name: "All chats" });
+    const daily = limits.getByRole("spinbutton", { name: "Global limit" });
     await expect(daily).not.toHaveValue("99");
     await limits.getByRole("radiogroup", { name: "Limits for" }).getByText("Groups").click();
     await expect(limits.locator('[data-row="voice"] td[data-scope="group"]')).toBeVisible();
@@ -3704,6 +3837,49 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("alert")).toHaveText("That file is over 20 MB.");
     await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
     expect(bodies).toHaveLength(1);
+    expect(problems).toEqual([]);
+  });
+
+  test("talk: owner commands send cleanly without a toast and show their reply in the log", async ({ page }) => {
+    const problems = await watch(page);
+    const bodies: Record<string, unknown>[] = [];
+    let polled = false;
+    await page.route("**/api/talk/send", async (route) => {
+      bodies.push(route.request().postDataJSON());
+      polled = true;
+      await route.fulfill({ json: { msg_id: 99, command: true } });
+    });
+    await page.route("**/api/talk?after=*", async (route) => {
+      if (!polled) {
+        await route.continue();
+        return;
+      }
+      const res = await route.fetch();
+      const data = await res.json();
+      const base = (data.messages?.at(-1)?.id ?? 100) + 1;
+      await route.fulfill({
+        json: {
+          ...data,
+          typing: false,
+          messages: [
+            ...(data.messages ?? []),
+            { id: base, msg_id: 99, kind: "message", mine: false, who: "You", text: "/wake", at: "2026-12-01T12:00:00Z", origin: "dashboard", edited: false, media: null },
+            { id: base + 1, msg_id: null, kind: "message", mine: true, who: "Dom", text: "Dom is up.", at: "2026-12-01T12:00:01Z", origin: null, edited: false, media: null },
+          ],
+        },
+      });
+    });
+    await page.goto("/app/talk");
+    const draft = page.getByRole("textbox", { name: "Message to Dom" });
+    await draft.fill("/wake");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => bodies.length).toBe(1);
+    expect(bodies[0]).toEqual({ text: "/wake" });
+    await expect(draft).toHaveValue("");
+    await expect(page.getByText("Commands work in Telegram.")).toHaveCount(0);
+    const log = page.getByRole("log", { name: "Conversation with Dom" });
+    await expect(log.getByText("/wake")).toBeVisible();
+    await expect(log.getByText("Dom is up.")).toBeVisible();
     expect(problems).toEqual([]);
   });
 

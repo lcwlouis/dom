@@ -3,14 +3,21 @@
 import asyncio
 import base64
 import hashlib
+import io
 import json
 from datetime import timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from dom import traits
 from dom.home import MAX_SOUL, limit_for
 from dom.memory_import import MAX_DOCUMENT_BYTES
+from dom.stickers import (
+    MAX_STICKERS, PREVIEW_CACHE_BYTES, PREVIEW_DIR, PREVIEW_SIDE, PREVIEW_SOURCE_BYTES,
+    THUMBNAIL_CACHE_BYTES, THUMBNAIL_DIR, Stickers,
+)
 
 from test_stickers import SET, sticker_bot
 from test_traits import put
@@ -645,6 +652,201 @@ async def test_sticker_sets_add_remove_and_refresh(make_app, browser):
         assert refreshed.status_code == 200 and "unavailable" in refreshed.json()["message"]
         removed = await send("remove", SET)
         assert removed.json()["stickers"] == [] and removed.json()["changed"] is True
+
+
+async def test_sticker_previews_use_background_thumbnails_and_stay_owner_only(make_app, browser):
+    app = make_app()
+    other = "example_cover_by_examplebot"
+    missing = "example_unavailable_by_examplebot"
+    sources = {
+        SET: SimpleNamespace(stickers=[
+            SimpleNamespace(emoji=None, file_id="static"),
+            SimpleNamespace(emoji="📚", file_id="animated", is_animated=True,
+                            thumbnail=SimpleNamespace(file_id="animated-thumb", file_size=0)),
+            SimpleNamespace(emoji="📚", file_id="video-no-thumb", is_video=True),
+            SimpleNamespace(emoji="📚", file_id="video", is_video=True,
+                            thumbnail=SimpleNamespace(file_id="video-thumb", file_size=0)),
+            SimpleNamespace(emoji="📚", file_id="over-count"),
+        ]),
+        other: SimpleNamespace(stickers=[SimpleNamespace(emoji=None, file_id="unused")],
+                               thumbnail=SimpleNamespace(file_id="cover", file_size=0)),
+        missing: SimpleNamespace(stickers=[SimpleNamespace(emoji=None, file_id="broken")]),
+    }
+    calls = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+    image = io.BytesIO()
+    Image.new("RGBA", (256, 192), (30, 70, 150, 170)).save(image, "WEBP")
+
+    async def get_sticker_set(name):
+        return sources[name]
+
+    async def download(file_id):
+        calls.append(file_id)
+        started.set()
+        await release.wait()
+        return io.BytesIO(b"unreadable" if file_id == "broken" else image.getvalue())
+
+    app.bot.get_sticker_set = get_sticker_set
+    app.bot.download = download
+    app.home.write_sticker_sets(list(sources))
+    await app.stickers.refresh()
+    assert not calls
+    listing = "/api/stickers/previews"
+    path = f"{listing}/{SET}"
+    async with browser(app) as client:
+        assert (await client.get(listing, headers={"Authorization": ""})).status_code == 403
+        assert (await client.get(listing)).json() == {"previews": {}, "pending": True}
+        await started.wait()
+        assert (await client.get(path)).status_code == 404
+        assert calls == ["static"]
+        release.set()
+        await app.stickers._preview_task
+        assert (await client.get(listing)).json() == {
+            "previews": {SET: path, other: f"{listing}/{other}"}, "pending": False,
+        }
+        assert calls == ["static", "animated-thumb", "video-thumb", "cover", "broken"]
+        assert (await client.get(path, headers={"Authorization": ""})).status_code == 403
+        assert (await client.get(path, headers={"Sec-Fetch-Site": "cross-site"})).status_code == 403
+        kept = await client.get(path)
+        assert kept.headers["content-type"] == "image/webp"
+        assert kept.headers["cache-control"] == "no-store"
+        assert len(kept.content) <= PREVIEW_CACHE_BYTES
+        with Image.open(io.BytesIO(kept.content)) as preview:
+            assert preview.size == (3 * PREVIEW_SIDE, PREVIEW_SIDE)
+        restarted = Stickers(app.home, app.bot, app.dispatch.now)
+        assert restarted.dashboard_previews() == ([SET, other], False)
+        assert restarted.preview(SET) == kept.content
+
+        cache = app.home.root / PREVIEW_DIR
+        assert len(list(cache.iterdir())) == 2
+        await client.post("/api/stickers", headers=JSON, json={"action": "remove", "name": SET})
+        assert (await client.get(path)).status_code == 404
+        assert len(list(cache.iterdir())) == 1
+
+
+async def test_sticker_set_detail_is_owner_only_and_caches_bounded_thumbnails(make_app, browser):
+    app = make_app()
+    app.home.write_sticker_sets([SET])
+    app.home.write_sticker_descriptions({"fourth-key": "Cat reading a book", "missing-thumb": ""})
+    rows = [
+        SimpleNamespace(emoji=None, file_id="static"),
+        SimpleNamespace(emoji="📚", file_id="missing-thumb", is_video=True),
+        SimpleNamespace(emoji="📚", file_id="over-limit", file_size=PREVIEW_SOURCE_BYTES + 1),
+        SimpleNamespace(emoji="📚", file_id="animated", file_unique_id="fourth-key", is_animated=True,
+                        thumbnail=SimpleNamespace(file_id="animated-still")),
+        SimpleNamespace(emoji="📚", file_id="oversize-download"),
+        *[SimpleNamespace(emoji=None, file_id=f"unpreviewable-{index}", is_animated=True)
+          for index in range(MAX_STICKERS)],
+    ]
+    calls, sets = [], []
+    started, release = asyncio.Event(), asyncio.Event()
+    image = io.BytesIO()
+    Image.new("RGBA", (256, 192), (30, 70, 150, 170)).save(image, "WEBP")
+
+    async def get_set(name):
+        sets.append(name)
+        return SimpleNamespace(stickers=rows)
+
+    async def download(file_id):
+        calls.append(file_id)
+        started.set()
+        await release.wait()
+        return io.BytesIO(b"?" * (PREVIEW_SOURCE_BYTES + 1) if file_id == "oversize-download" else image.getvalue())
+
+    app.bot.get_sticker_set, app.bot.download = get_set, download
+    path = f"/api/stickers/sets/{SET}"
+    thumbnail = f"{path}/thumbnail/3"
+    async with browser(app) as client:
+        assert (await client.get(path, headers={"Authorization": ""})).status_code == 403
+        assert (await client.get(path, headers={"Sec-Fetch-Site": "cross-site"})).status_code == 403
+        assert (await client.get("/api/stickers/sets/Unlisted")).status_code == 404
+        assert sets == calls == []
+        assert (await client.get(path)).json() == {"stickers": None, "pending": True}
+        await asyncio.wait_for(started.wait(), 2)
+        pending = (await client.get(path)).json()
+        assert pending["pending"] and len(pending["stickers"]) == MAX_STICKERS
+        assert pending["stickers"][:4] == [
+            {"emoji": None, "description": None, "thumbnail": None},
+            {"emoji": "📚", "description": None, "thumbnail": None},
+            {"emoji": "📚", "description": None, "thumbnail": None},
+            {"emoji": "📚", "description": "Cat reading a book", "thumbnail": None},
+        ]
+        assert (await client.get(thumbnail)).status_code == 404
+        release.set()
+        await app.stickers._thumbnail_tasks[SET]
+        result = (await client.get(path)).json()
+        assert not result["pending"]
+        assert result["stickers"][3]["thumbnail"] == thumbnail
+        for index in (-1, 1, 2, 4, MAX_STICKERS):
+            assert (await client.get(f"{path}/thumbnail/{index}")).status_code == 404
+        assert (await client.get(thumbnail, headers={"Authorization": ""})).status_code == 403
+        assert (await client.get(thumbnail, headers={"Sec-Fetch-Site": "cross-site"})).status_code == 403
+        kept = await client.get(thumbnail)
+        assert kept.headers["content-type"] == "image/webp" and kept.headers["cache-control"] == "no-store"
+        assert len(kept.content) <= THUMBNAIL_CACHE_BYTES
+        with Image.open(io.BytesIO(kept.content)) as preview:
+            assert preview.size == (PREVIEW_SIDE, PREVIEW_SIDE)
+        assert calls == ["static", "animated-still", "oversize-download"]
+        assert sets == [SET]
+
+        restarted = Stickers(app.home, app.bot, app.dispatch.now)
+        await restarted.refresh()
+        assert restarted.thumbnail(SET, 3) == kept.content
+        assert len(list((app.home.root / THUMBNAIL_DIR).iterdir())) == 2
+        await client.post("/api/stickers", headers=JSON, json={"action": "remove", "name": SET})
+        assert (await client.get(path)).status_code == 404
+        assert (await client.get(thumbnail)).status_code == 404
+        assert list((app.home.root / THUMBNAIL_DIR).iterdir()) == []
+
+
+async def test_in_flight_thumbnail_cannot_recreate_removed_set(make_app):
+    app = make_app()
+    sticker_bot(app, {SET: [("📚", "file-a")]})
+    started, release = asyncio.Event(), asyncio.Event()
+    image = io.BytesIO()
+    Image.new("RGBA", (48, 48), "red").save(image, "WEBP")
+
+    async def download(_):
+        started.set()
+        await release.wait()
+        return io.BytesIO(image.getvalue())
+
+    app.bot.download = download
+    await app.stickers.change("add", SET)
+    assert app.stickers.dashboard_set(SET)[1]
+    await asyncio.wait_for(started.wait(), 2)
+    job = app.stickers._thumbnail_tasks[SET]
+    await app.stickers.change("remove", SET)
+    release.set()
+    await job
+    assert app.stickers.dashboard_set(SET) is None
+    assert app.stickers.thumbnail(SET, 0) is None
+    assert not (app.home.root / THUMBNAIL_DIR).exists()
+
+
+async def test_sticker_preview_download_cannot_recreate_a_removed_set(make_app):
+    app = make_app()
+    sticker_bot(app, {SET: [("📚", "file-a")]})
+    started = asyncio.Event()
+    release = asyncio.Event()
+    image = io.BytesIO()
+    Image.new("RGBA", (48, 48), "red").save(image, "WEBP")
+
+    async def download(_):
+        started.set()
+        await release.wait()
+        return io.BytesIO(image.getvalue())
+
+    app.bot.download = download
+    await app.stickers.change("add", SET)
+    assert app.stickers.dashboard_previews() == ([], True)
+    await started.wait()
+    await app.stickers.change("remove", SET)
+    release.set()
+    await app.stickers._preview_task
+    assert app.stickers.dashboard_previews() == ([], False)
+    assert not (app.home.root / PREVIEW_DIR).exists()
 
 
 async def test_every_chats_and_memory_write_is_in_json_posts(make_app, browser):

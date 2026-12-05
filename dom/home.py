@@ -48,8 +48,8 @@ ROOM_NOTES = ("memory/places/*.md", "memory/projects/*.md", "memory/goals/*.md")
 # new line waits until an owner-side write or a tidy-up makes room. There is no setting for this.
 ROOM_GROWTH = 2  # a note whose every movable line is recent may grow to this many times its limit
 RECENT = timedelta(days=30)  # a line first seen this recently is recent (the memory doctor's record, `LineDates`)
-WORLD = "memory/WORLD.md"  # Dom's life sheet: owned by Dom, hand edits by the owner are pinned (docs/memory-format.md)
-LOCAL = "memory/LOCAL.md"  # the owner's everyday-local-knowledge pack (docs/memory-format.md): read in every chat, edited on the dashboard
+WORLD = "memory/WORLD.md"  # Dom's life sheet: owned by Dom, hand edits by the owner are pinned (docs/reference/memory-files.md)
+LOCAL = "memory/LOCAL.md"  # the owner's everyday-local-knowledge pack (docs/reference/memory-files.md): read in every chat, edited on the dashboard
 MAX_SOUL = 6000  # characters in SOUL.md after an approved edit
 MAX_SOUL_EDIT = 2000  # characters in the old or the new text of one soul edit
 # Writable through memory_write but not size-bounded (never loaded into chat prompts).
@@ -66,6 +66,7 @@ _NOTE_FILES = (
 )
 _MEMORY_WRITE_LOCK = Lock()
 _JOURNAL_HEADING = re.compile(r"^## \d{4}-\d{2}-\d{2}[ \t\r]*$", re.MULTILINE)
+_BULLET_PREFIX = re.compile(r"^(?:[-*+]\s+)+")
 
 
 
@@ -80,22 +81,30 @@ class WriteResult:
     error: str | None = None
     over_limit: bool = False
     moved: tuple[str, ...] = ()  # lines the write moved to the note's archive to make room, as the note held them
+    added: tuple[str, ...] = ()
+    removed: tuple[str, ...] = ()
 
 
 class LineDates:
     """The day each note line was first seen, by `notes.seen_key`: the memory doctor keeps this record (its `seen`
     state) and shares it here after each run and at start-up. Every Home scoped from the app's reads the same record,
-    so the write path tells old lines from recent ones without a database call under the memory lock. A line it has
-    no day for is new since the doctor last looked: recent."""
+    so the write path tells old lines from recent ones without a database call under the memory lock. Lines the
+    memory pass adds are marked with their day too (`mark`), so they read as recent even while the doctor is off.
+    Making room (`make_room`) treats a line with no day as new; the tidy-up guard (`Home.recently_saved`) as old."""
 
     def __init__(self) -> None:
         self._days: dict[str, str] = {}
+        self._written: dict[str, str] = {}  # lines this process added, kept across the doctor's `replace`
+
+    def mark(self, rel: str, raw: str, day: date) -> None:
+        self._written[notes.seen_key(rel, notes.fact_text(raw))] = day.isoformat()
 
     def replace(self, days: Mapping[str, str]) -> None:
         self._days = {key: day for key, day in days.items() if isinstance(key, str) and isinstance(day, str)}
 
     def first_seen(self, rel: str, raw: str) -> date | None:
-        day = self._days.get(notes.seen_key(rel, notes.fact_text(raw)))
+        key = notes.seen_key(rel, notes.fact_text(raw))
+        day = self._written.get(key) or self._days.get(key)
         try:
             return date.fromisoformat(day) if day else None
         except ValueError:
@@ -194,6 +203,15 @@ class Home:
         path = self._resolve(rel)
         return path.read_text() if path.is_file() else ""
 
+    def recently_saved(self, rel: str, raw: str, now: datetime) -> bool:
+        """Whether a line was saved in the last day: by the doctor's record or the memory pass's own adds. A line with
+        no recorded day is old for the write path (the file's mtime is no guide: one unrelated add made every line in
+        it look new)."""
+        seen = self.dates.first_seen(rel, raw)
+        if seen is None:
+            return False
+        return seen >= (now - timedelta(days=1)).date()
+
     def memory_write(
         self,
         rel: str,
@@ -206,6 +224,7 @@ class Home:
         today: date | None = None,
         owner_side: bool = False,
         hold_dated_plans: bool = False,
+        protect_recent: datetime | None = None,
     ) -> WriteResult:
         """`source` marks a write that came from the memory pass: the chat the facts came from. Such a write cannot
         pin a line (core marks in its text are dropped) and its lines get that chat's source tag unless it says `{any}`.
@@ -214,9 +233,12 @@ class Home:
         asks the owner about it instead (dom.memory_doctor.queue_dated_plan)."""
         # Proposal decisions run in the store worker. Serialize their edits with memory passes.
         with _MEMORY_WRITE_LOCK:
-            return self._memory_write(
-                rel, op, text, old, source, entities, today or date.today(), owner_side, hold_dated_plans,
-            )
+            day = today or date.today()
+            result = self._memory_write(rel, op, text, old, source, entities, day, owner_side, hold_dated_plans, protect_recent)
+            if result.ok:
+                for line in result.added:
+                    self.dates.mark(rel, line, day)
+            return result
 
     @contextmanager
     def writes_held(self) -> Iterator[None]:
@@ -237,6 +259,7 @@ class Home:
         today: date,
         owner_side: bool,
         hold_dated_plans: bool = False,
+        protect_recent: datetime | None = None,
     ) -> WriteResult:
         try:
             path = self._resolve(rel)
@@ -251,7 +274,9 @@ class Home:
         former: list[tuple[str, str]] = []
 
         if op == "add":
-            line = self._shaped(rel, f"- {text}", source, entities)
+            line = self._shaped(rel, "\n".join(
+                f"- {_BULLET_PREFIX.sub('', part.strip())}" for part in text.splitlines()
+            ), source, entities)
             if not text.strip() or any(notes.blank_body(part) for part in line.splitlines()):
                 return WriteResult(False, current, "add needs `text`")
             new = f"{current.rstrip(chr(10))}\n{line}" if current.strip() else line
@@ -272,13 +297,16 @@ class Home:
                 return WriteResult(False, current, "that line belongs to another chat's notes")
             if hold_dated_plans and any(notes.dated_plan(line) for line in touched):
                 return WriteResult(False, current, "the owner needs to settle a dated plan before it can change")
+            if protect_recent is not None and any(self.recently_saved(rel, line, protect_recent) for line in touched):
+                return WriteResult(False, current, "a recent note is protected from automatic tidy-up")
             if op == "replace":
                 line_start = current.rfind("\n", 0, start) + 1
                 line_end = current.find("\n", end)
                 before, after = current[line_start:start], current[end:len(current) if line_end == -1 else line_end]
                 if source is not None:  # the new line's tag comes from `text` alone, never from what the old line carried
                     before, after = notes.strip_meta(before), notes.strip_meta(after)
-                replaced = [self._shaped(rel, line, source, entities) for line in (before + text + after).split("\n")]
+                replaced = [self._shaped(rel, re.sub(r"^(\s*[-*+]\s+)(?:[-*+]\s+)+", r"\1", line), source, entities)
+                            for line in (before + text + after).split("\n")]
                 if any(line.strip() and notes.blank_body(line) for line in replaced):
                     return WriteResult(False, current, "replace needs `text`")
                 lines[first:last + 1] = replaced
@@ -346,7 +374,10 @@ class Home:
             self._commit(rel, current, new, list(former), today)
         for record in reconciles:  # kept, under a name that no longer flags the note
             record.replace(record.with_name(record.name.replace(notes.UNSETTLED, notes.SETTLED, 1)))
-        return WriteResult(True, new, moved=tuple(moved))
+        return WriteResult(
+            True, new, moved=tuple(moved), added=tuple(_missing_lines(new, current.split("\n"))),
+            removed=tuple(_missing_lines(current, new.split("\n"))),
+        )
 
     def _commit(self, rel: str, current: str, new: str, former: list[tuple[str, str]], today: date) -> None:
         """Write a note, and the lines it gives up (`former`: each line and why) to its `<file>.former.md`, newest last,
@@ -738,19 +769,19 @@ class Home:
             raise ValueError(f"{rel} is a link; expected a regular file")
         return path
 
-    def _write_regular(self, rel: str, content: str) -> None:
+    def _write_regular(self, rel: str, content: str | bytes) -> None:
         path = self._regular_path(rel)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
             pending = Path(temp.name)
             try:
-                temp.write(content)
+                temp.write(content.encode("utf-8") if isinstance(content, str) else content)
                 temp.close()
                 pending.replace(path)
             finally:
                 pending.unlink(missing_ok=True)
 
-    def write_file(self, rel: str, content: str) -> None:
+    def write_file(self, rel: str, content: str | bytes) -> None:
         """Write a regular file in the home as a temporary file moved into place, so a cancelled write leaves the old one."""
         self._write_regular(rel, content)
 

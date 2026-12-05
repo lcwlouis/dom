@@ -217,12 +217,13 @@ async def test_proposals_pages_ten_and_bulk_approval_targets_the_original_page(m
     assert "Fact 09" in page_one[2] and "Fact 10" not in page_one[2]
     await press(app, callbacks["Next"])
     page_two = app.bot.of("send", OWNER)[-1]
-    assert "Fact 10" in page_two[2] and "Fact 09" not in page_two[2]
+    assert "11. USER.md: Fact 10" in page_two[2] and "Fact 09" not in page_two[2]
 
     bulk = callbacks["Approve all on this page"]
     await press(app, bulk, FRIEND)
     assert len(await app.proposals.pending()) == 12
-    await press(app, callbacks[f"Reject #{ref(app, 'p', 1)}"])
+    assert callbacks["Reject 1"] == f"prop:no:{ref(app, 'p', 1)}"
+    await press(app, callbacks["Reject 1"])
     await press(app, bulk)
     assert app.bot.of("answer")[-1][2] == "Approved 9."
     assert [row["id"] for row in await app.proposals.pending()] == [11, 12]

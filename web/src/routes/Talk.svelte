@@ -145,9 +145,11 @@
       const stick = nearBottom();
       const data = await getJSON<TalkData>(`/api/talk?${chatParam()}after=${lastId()}${tracing ? `&trace=1&trace_after=${lastTrace()}` : ""}`, abort.signal);
       if (asked !== chatId) return;
+      const wasTyping = typing;
       const added = merge(data.messages);
       mergeTurns(data.turns);
       typing = data.typing;
+      if (wasTyping && !typing) loadHome();
       if ((added || data.turns?.length) && stick) await toBottom(true);
     } catch {
       // a missed poll is retried on the next one; the page keeps what it has
@@ -263,11 +265,12 @@
           : attachment
             ? { text, file: attachment.data, name: attachment.name }
             : { text };
-      await send("/api/talk/send", body);
+      const res = await send<{ msg_id: number; command?: boolean }>("/api/talk/send", body);
       draft = "";
       clearAttachment();
       typing = true;
       await poll();
+      if (res.command && !typing) loadHome();
       await toBottom(true);
     } catch {
       // send() showed the server's reason; the draft stays so nothing is lost

@@ -10,6 +10,42 @@ named `vX.Y.Z`.
 
 - **Scheduled jobs gain a background runner.** Owner-approved jobs can search fixed queries and send a screened text to the owner's DM. Jobs default to off and have daily, per-run and active-job limits. Approval cards and settings controls follow in separate changes.
 
+## [0.9.14] - 2026-12-05
+
+- **Done means done.** Dom checks his chat replies against what actually ran. A queued task, an approval still waiting and a failed action each get their real status. Slow replies start with Telegram typing.
+- **Manage reminders from the owner DM.** Ask what is pending, move an existing reminder or cancel it. Timed casual reminders get their own delivery, and a repeat needs an explicit request. Older casual reminders marked done without a delivery record show as unconfirmed. Migration `0051_reminder_delivery.sql`.
+- **Desktop work has a receipt.** See the outcome and a short result for desktop and self-directed tasks in Talk. Ask Dom to check or cancel a task by its current state.
+- **Memory notices reflect saved changes.** Dom reports the lines he actually added and removed, protects recent notes during automatic tidy-up, and keeps his own journal and personality distinct from the owner's notes.
+- **`/fresh` validates its arguments.** Use it by itself to start fresh or with `undo` to bring earlier messages back.
+- **No "got it" without a saved reminder.** A short acknowledgement of a reminder request ("Laundry, got it.") needs a saved reminder behind it, and a garbled reply gets another try with the tools on offer. Dom says plainly that every reminder, critical included, fires once and doesn't keep pinging until you say done. A reminder move is reported as a move, and a desktop task's full result reaches Dom.
+- **Activity sharing handles clear updates more reliably.** Dom uses the pinned Jev classifier's lead over its next choice to recognise some updates about being out. The same rule runs in the activity-sharing check, now 57 cases, which uses clearer examples for work, finished activities and permission to share more detail.
+
+## [0.9.13] - 2026-12-04
+
+- **`/sleep` and `/wake` take effect at once.** `/sleep` is acknowledged straight away and Dom drops any reply he hadn't sent yet; `/wake` says "Dom is up." before catching up, and a `/sleep` right after cancels the catch-up. Telegram and Talk behave the same.
+- **Browse every sticker in a set.** Open a set in Chats to see the stickers, their emoji and Dom’s descriptions as they become available. The detail view also lets you open the set in Telegram or remove it.
+- **Readable owner lists in Telegram.** Reminder cards show local dates and times, repeat schedules, and numbered Cancel and Delete buttons. Proposal, desktop task and self-directed task cards use numbered buttons too. Dom acknowledges a DM wake before catching up and gets clearer guidance for confirming reminders.
+
+## [0.9.12] - 2026-12-02
+
+- **The activity-sharing check backs off when it keeps failing.** While activity sharing is degraded, Dom re-runs its 54-case classifier check to see whether it recovered. It ran every 30 minutes around the clock, so a classifier that misses the same cases every time cost about 3,300 Jev calls a day (about $0.22) on a real home. Each failed run in a row now doubles the wait (30 minutes, 1 hour, 2 hours… up to a day); a clean run resets it, and the daily upkeep and the Retry checks button still run it as before.
+
+## [0.9.11] - 2026-12-02
+
+- **The project is Dom, "Definitely Overthinking Mate".** The repository moved to `https://github.com/lcwlouis/dom`; `/update` now looks for releases there (the old address still redirects, and an instance whose `config.toml` sets `update.repo_url` to the old address keeps working; change it when convenient).
+- **New README and reorganised documentation.** Start at the [docs home](docs/README.md) to find guides, concepts and reference pages at their new paths.
+
+## [0.9.10] - 2026-12-02
+
+- **Owner commands work on Talk too.** Typing `/wake`, `/sleep`, `/status`, `/assistant`, plugin slash commands and other owner commands on the dashboard's Talk page now runs the same command path as your Telegram DM instead of refusing with "Commands work in Telegram.". Both the command and Dom's reply appear in the Talk transcript and in Telegram without counting as unread or entering the model's chat window, and unknown commands are answered the same way they are in Telegram. Migration `0049_command_messages.sql`.
+- **Cross-clause role and value swaps go to Jev.** When a note line breaks up a clause or comma unit and pairs part of it with a value from another unit or an extra date, time or number (such as "Lives in Munich and works in Berlin" for "Lives in Berlin and works in Munich", or "Kids: Mia 4, Leo 7" for "Kids: Mia 7, Leo 4"), the word check sends it to Jev instead of clearing the fact, while clause reorders and added notes stay carried.
+
+## [0.9.9] - 2026-12-02
+
+- **See your sticker sets in Chats.** Each set shows a small Telegram preview when available and has its own remove button with a named confirmation. Today's vibe keeps the Classic moods hint behind an info icon beside Add the moods.
+- **Proactive media at every pace, and a tidier Media limits card.** Settings → What Dom may do → Media limits now has a **Proactive media** switch (`[studio] proactive`, on by default). When it's on, good-moment nudges and media in Dom's own openers work at Rarely, Sometimes and Often, scaled by the pace you pick (Rarely: 20% in a DM / 10% in a group, at most once every 6 hours; Sometimes: 35% / 15%, every 4 hours; Often: 50% / 25%, every 3 hours). Turn it off for no nudges and text-only openers at any pace while media you ask for and media Dom adds on his own in replies still follow your limits. The card's global limits section now uses the dashboard's own switches with one control per row, info tooltips instead of always-on text, and one quiet status line.
+- **Home brings timely updates into Presence.** Glyph tabs show what Dom is doing, what’s coming up, today’s activity, memory health, sent media and spend as those items become relevant. Home and its calendar API require same-origin browser reads in addition to owner authentication.
+
 ## [0.9.8] - 2026-12-02
 
 - **Jev judges which tool actions you asked for in your DM.** On every turn that answers your own DM words, Jev reads your new messages and up to four messages before them (never forwarded text, and never other chats) alongside the chat model to decide whether you asked Dom for a reminder (and whether one or several), a calendar change, a booking, a send, a deletion, or a goal, so follow-ups and reworded requests count, any authored reminder in the burst gets the scheduling check, and recall questions, plans or reported speech do not. With no Jev key, or when Jev cannot answer within three seconds or is unsure, Dom falls back to his built-in word patterns.

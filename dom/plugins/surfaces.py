@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -23,7 +24,7 @@ from dom.plugins.runner import PluginBusy, PluginError, PluginsUnavailable
 from dom.presence import read_habits
 from dom.skills import _visible
 from dom.telegram import gate
-from dom.telegram.executor import send_text
+from dom.telegram.executor import pause_command_reply_recording, send_text
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -92,15 +93,20 @@ async def _reply(app: App, chat_id: int, text: str) -> None:
     )
 
 
-async def handle_command(app: App, message: Message, msg: IncomingMessage, command: str) -> bool:
+async def handle_command(
+    app: App, message: Message | None, msg: IncomingMessage, command: str,
+    *, on_accept: Callable[[], Awaitable[None]] | None = None,
+) -> bool:
     """Run an approved plugin's `/command`. False (the message is handled as usual) if no plugin offers it here."""
-    if msg.is_bot or message.from_user is None or message.sender_chat is not None:
+    if msg.is_bot or (message is not None and (message.from_user is None or message.sender_chat is not None)):
         return False  # bots and channel posts never trigger plugins
     name = command.removeprefix("/")
     scope = app.store.scope_for(msg.chat_id, msg.chat_type)
     entry = next(((p, c) for p, c in await app.plugins.command_entries(scope) if c.name == name), None)
     if entry is None or await gate.decide(app.store, msg, app.owner_id) != "process":
         return False
+    if on_accept is not None:
+        await on_accept()
     plugin, declared = entry
     habits = read_habits(app.home)
     # peek, not state: this runs outside the chat lock, so it must not write the presence row
@@ -121,7 +127,8 @@ async def handle_command(app: App, message: Message, msg: IncomingMessage, comma
             await _note_failure(app, msg.chat_id, f"/{name} result from plugin {plugin.manifest.name}", error)
             raise
     if asleep:  # the owner woke him for this
-        await app.dispatch.grumble_after_command(msg.chat_id, declared.name, args)
+        async with pause_command_reply_recording():
+            await app.dispatch.grumble_after_command(msg.chat_id, declared.name, args)
     log.info("plugin command /%s (%s) ran in a %s chat", name, plugin.manifest.name, scope)
     return True
 

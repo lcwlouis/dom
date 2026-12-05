@@ -1,10 +1,10 @@
-"""Good moments for studio media (v0.9.5): code decides that a turn is one, and the turn note says so plainly.
+"""Good moments for studio media: code decides that a turn is one, and the turn note says so plainly.
 
-With `studio.spontaneity = "often"` the model was still choosing text every time, because nothing ever marked a moment
-as right for a voice note or a photo. `good_moment` reads the turn (who wrote, what they wrote, whether Dom already
-spoke today) and names the moment, or None; `NudgeGate` keeps the nudge itself rare: at most one per chat every
-NUDGE_SPACING, and then only on a draw. The kinds offered, their limits and gaps, the spend cap, the privacy screen
-and the private-reply rule are the studio policy's as always: a nudge only says that a kind already offered fits now.
+When `studio.proactive` is on, `good_moment` reads the turn (who wrote, what they wrote, whether Dom already spoke
+today) and names the moment, or None; `NudgeGate` rate-limits the nudge per chat using the pace table in
+`dom.studio.policy.NUDGE_PACE` (spacing and DM/group draw by `studio.spontaneity`). The kinds offered, their limits and
+gaps, the spend cap, the privacy screen and the private-reply rule are the studio policy's as always: a nudge only says
+that a kind already offered fits now.
 """
 
 from __future__ import annotations
@@ -19,13 +19,11 @@ from typing import Literal
 from dom.actions import asks_for_media
 from dom.models import Scope, StoredMessage
 from dom.store import Store
+from dom.studio.policy import NUDGE_PACE, Spontaneity
 from dom.style import asks, asks_for_detail
 
 Moment = Literal["greeting", "day", "photo", "relaxed", "opener"]
 
-NUDGE_SPACING = timedelta(hours=3)  # at most one nudge per chat in this long, whether or not Dom took it
-# The draw a good moment must also pass, by scope: a group hears a nudge half as often (its media limits are lower too).
-NUDGE_CHANCE: dict[Scope, float] = {"owner_dm": 0.5, "friend_dm": 0.5, "group": 0.25}
 RELAXED_GAP = timedelta(hours=3)  # a relaxed chat is a good moment once Dom has sent no studio media here for this long
 RELAXED_MAX_CHARS = 160  # longer messages are someone telling or asking something, not easy back-and-forth
 NUDGE_KEY = "studio:nudge:"  # + chat id: when a turn in this chat last claimed a nudge
@@ -118,26 +116,29 @@ def good_moment(
 
 
 class NudgeGate:
-    """The nudge's own rate limit: one per chat per NUDGE_SPACING (kept in the store, so a restart doesn't reset it),
-    and a draw of NUDGE_CHANCE for the chat's scope."""
+    """The nudge's own rate limit: per-chat spacing and scope draw from `NUDGE_PACE[spontaneity]` (kept in the store,
+    so a restart doesn't reset it)."""
 
     def __init__(self, store: Store, rng: Random):
         self.store, self.rng = store, rng
 
-    async def claim(self, chat_id: int, scope: Scope, now: datetime) -> bool:
+    async def claim(
+        self, chat_id: int, scope: Scope, now: datetime, spontaneity: Spontaneity,
+    ) -> bool:
         """Whether this turn may nudge. A True has already started the chat's spacing in the store, before the nudge
         reaches any note, so two turns at once (an opener and a reply, or a reply composed again after it was
         superseded) never both nudge inside one spacing. The window is kept even when the nudged turn ends up sending
         nothing: a nudge lost now and then is the safe side of that trade."""
+        pace = NUDGE_PACE[spontaneity]
         key = f"{NUDGE_KEY}{chat_id}"
         last = await self.store.kv_get(key)
         if last is not None:
             try:
-                if now - datetime.fromisoformat(last) < NUDGE_SPACING:
+                if now - datetime.fromisoformat(last) < pace.spacing:
                     return False
             except (TypeError, ValueError):  # an unreadable stamp: treat it as never, rather than never nudge again
                 pass
-        if self.rng.random() >= NUDGE_CHANCE[scope]:
+        if self.rng.random() >= pace.chance(scope):
             return False
         # Compare and set on the stamp just read: of two turns that read the same one, exactly one wins.
         stamp = now.isoformat()

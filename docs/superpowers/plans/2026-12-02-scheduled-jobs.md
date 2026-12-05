@@ -2,7 +2,7 @@
 
 **Outcome:** The owner can have Dom do a small piece of work on a schedule and send the result to the owner's DM, in Dom's own voice: "every weekday at 08:00, the top three tech headlines", "SGD/USD at 09:00, tell me only if it moves more than 1%". An imported ChatGPT task that Dom flags today as "Dom can't run this assistant task on a schedule yet" becomes a job card the owner can edit and approve. A job can only search the web and write one message to the owner. It can't send anywhere else, run a tool or take an action.
 
-Status: design only, for the owner's OK. Main will copy it to `docs/superpowers/plans/` and pick the version. Main is at migration 0048 (`PRAGMA user_version = 49`).
+Status: design only, for the owner's OK. Main will copy it to `docs/superpowers/plans/` and pick the version. Main was at migration 0048 (`PRAGMA user_version = 49`) when this was written; the jobs migration shipped as `0052_scheduled_jobs.sql`.
 
 ## Owner decisions (2 Dec)
 
@@ -140,7 +140,7 @@ Events go through `record_owner_event`, the owner-DM history line that Dom reads
 
 **Settings → What Dom may do.** The Jobs switch and the two budgets live here. The `[jobs]` config section is `enabled = false`, `day_usd = 0.30` and `run_usd = 0.10`, written to config.toml like assistant mode's settings (`0` blocks every run; `"unlimited"` removes the job-specific limit).
 
-## Data model: migration `0049_scheduled_jobs.sql` → `user_version = 50`
+## Data model: migration `0052_scheduled_jobs.sql` → `user_version = 53`
 
 ```sql
 -- usage: add 'job' to the kind CHECK (rebuild, as 0036/0038 did; keep ids, turn_id)
@@ -182,7 +182,7 @@ CREATE TABLE job_runs (
     UNIQUE (job_id, slot)
 );
 CREATE INDEX idx_job_runs_started ON job_runs (started_at);
-PRAGMA user_version = 50;
+PRAGMA user_version = 53;
 ```
 
 - Run rows are kept for 60 days and pruned by the existing `_prune_turn_log` upkeep.
@@ -215,7 +215,7 @@ PRAGMA user_version = 50;
 - **Failure UX:** one notice per run of failures; auto-pause after 3; `setup` pause when search or Jev goes away; resume refused until fixed; events land in the owner DM history.
 - **Cards:** `job` summary, buttons and Preview callback; approve creates a job and records an event; an edited card re-validates; an unsupported cadence can't be approved; imports with jobs on → `job` card, with jobs off → today's flag with the new wording; "Make it a job" settles the reminder card.
 - **Tools:** `propose_job` and `jobs` are owner-DM only; `jobs` pause/resume.
-- **Migration:** 0048 → 0049 keeps proposal and usage ids, the sequences and public ids; the `j` trigger.
+- **Migration:** 0051 → 0052 keeps proposal and usage ids, the sequences and public ids; the `j` trigger.
 - **Web:** the Jobs page (list, deep link, gone note, pause, delete confirm, preview); the Waiting job card edit form; svelte-check and vitest as the other Work pages have them.
 
 ## Rollout and verification
@@ -235,7 +235,7 @@ Off by default. Order: PR A merges with jobs unreachable (no card, tool or page 
 
 | PR | Contents | Review |
 |---|---|---|
-| A: jobs core | `dom/webread.py` (refactor from news), `dom/scheduled_send.py` (from assistant), migration 0049, store methods, `dom/scheduled.py` (tick, claim, run, vet, cost, failure UX), `[jobs]` config, usage kind `job`, background tick wiring, docs/privacy.md (search queries approved per job; results to Jev and the chat model; output only to the owner DM) | independent: at-most-once delivery, fail-closed screens, cap math, no side-effect path |
+| A: jobs core | `dom/webread.py` (refactor from news), `dom/scheduled_send.py` (from assistant), migration 0052, store methods, `dom/scheduled.py` (tick, claim, run, vet, cost, failure UX), `[jobs]` config, usage kind `job`, background tick wiring, docs/privacy.md (search queries approved per job; results to Jev and the chat model; output only to the owner DM) | independent: at-most-once delivery, fail-closed screens, cap math, no side-effect path |
 | B: cards and DM | `job` proposal kind (summary, Approve/Reject/Preview, decide → create), `propose_job` + `jobs` tools, import → job card, "Make it a job", ReminderDetail and a new JobDetail with the edit form, waiting routes | independent: approval semantics, import conversion never loses the fact |
 | C: Jobs tab and settings | Work → Jobs page, `/api/work/jobs*`, Settings switch and budgets, Usage/Spend show `job` | main |
 

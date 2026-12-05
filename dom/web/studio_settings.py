@@ -9,9 +9,10 @@ POST takes the settings revision and keeps dashboard/web/model_settings.py's rul
 with config.toml.bak, and a key variable never reaches a host config.toml doesn't already pair it with. Each returns
 ModelSettings (the list route returns ModelListView), and the running config takes the new chains at once.
 
-GET /api/studio/limits returns LimitsView: `[studio.limits]` and `studio.spontaneity` (rarely, sometimes or often: how
-readily Dom adds media, scaling every per-chat limit and gap inside the global daily total) as they are saved, and
-what is left (and used) now in the owner's DM, read from StudioQuota without reserving anything. `media_standing` is the same read for any chat; GET
+GET /api/studio/limits returns LimitsView: `[studio.limits]`, `studio.spontaneity` (rarely, sometimes or often: how
+readily Dom adds media, scaling every per-chat limit, gap and proactive nudge cadence inside the global daily total),
+`studio.proactive` (whether good-moment nudges and opener media are on) and `studio.local_exempt_from_budget` as they
+are saved, and what is left (and used) now in the owner's DM, read from StudioQuota without reserving anything. `media_standing` is the same read for any chat; GET
 /api/chats/{id}/media (dom/web/api_chats.py) serves it for a friend's DM or a group. POST /api/studio/limits takes LimitsSave, validated with the
 config's own bounds, writes only the values that changed (comments and other tables stay), and returns LimitsView. A
 weekly video or image limit writes `<kind>_daily = false` when the tier's daily default is set. A per-kind gap
@@ -182,6 +183,7 @@ class LimitsSave(BaseModel):
     revision: str = Field(pattern=REVISION)
     limits: LimitsInput
     spontaneity: Spontaneity | None = None  # null leaves it as saved
+    proactive: bool | None = None  # null leaves it as saved
     local_exempt_from_budget: bool | None = None  # null leaves it as saved
 
 
@@ -208,6 +210,7 @@ class LimitsView(BaseModel):
     revision: str
     limits: StudioLimits
     spontaneity: Spontaneity
+    proactive: bool = True
     local_exempt_from_budget: bool = False
     owner: MediaStanding
 
@@ -220,6 +223,8 @@ def _limits_saved(current: Snapshot, edit: LimitsSave) -> Snapshot:
     document = tomlkit.parse(current.text)
     if edit.spontaneity is not None and edit.spontaneity != current.config.studio.spontaneity:
         set_value(document, ("studio", "spontaneity"), edit.spontaneity)
+    if edit.proactive is not None and edit.proactive != current.config.studio.proactive:
+        set_value(document, ("studio", "proactive"), edit.proactive)
     if edit.local_exempt_from_budget is not None and edit.local_exempt_from_budget != current.config.studio.local_exempt_from_budget:
         set_value(document, ("studio", "local_exempt_from_budget"), edit.local_exempt_from_budget)
     if after.daily != before.daily:
@@ -269,7 +274,7 @@ async def _limits_view(app: App, snapshot: Snapshot) -> LimitsView:
     studio = snapshot.config.studio
     return LimitsView(
         revision=snapshot.revision, limits=studio.limits, spontaneity=studio.spontaneity,
-        local_exempt_from_budget=studio.local_exempt_from_budget, owner=owner,
+        proactive=studio.proactive, local_exempt_from_budget=studio.local_exempt_from_budget, owner=owner,
     )
 
 
@@ -592,11 +597,16 @@ async def read_limits(request: Request) -> LimitsView:
 
 @router.post(LIMITS_PATH)
 async def save_limits(request: Request) -> LimitsView:
-    """Save the media limits and spontaneity. The quota reads them on every turn, so a save applies at once, without
-    a restart."""
+    """Save the media limits, spontaneity, proactive switch and local-budget exemption. The quota and dispatch read
+    them on every turn, so a save applies at once, without a restart."""
     app = owner_app(request)
     edit = await _input(request, LimitsSave)
     saved = await _commit(app, lambda current: _limits_saved(current, edit),
                           "Could not save the media limits. Check config.toml and its permissions.",
-                          part=lambda studio: {"limits": studio.limits, "spontaneity": studio.spontaneity})
+                          part=lambda studio: {
+                              "limits": studio.limits,
+                              "spontaneity": studio.spontaneity,
+                              "proactive": studio.proactive,
+                              "local_exempt_from_budget": studio.local_exempt_from_budget,
+                          })
     return await _limits_view(app, saved)

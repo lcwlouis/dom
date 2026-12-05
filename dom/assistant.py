@@ -299,7 +299,8 @@ class Assistant:
         app = self.app
         went_off, open_now, tomorrow = [], [], []
         for row in await self._reminders():
-            due, fired = _stamp(row["due_at"]), _stamp(row.get("fired_at"))
+            due = _stamp(row["due_at"])
+            fired = _stamp(row.get("fired_at")) if row["delivery_confirmed"] else None
             if fired is not None and fired.astimezone(tz).date() == day:
                 went_off.append(f"- {self._clock(fired, tz, day)} {_clip(row['text'])}")
             if row["status"] != "active" or due is None:
