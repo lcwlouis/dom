@@ -104,6 +104,7 @@ async def _search(args: dict, ctx: TurnCtx) -> str:
     if ctx.scope == "owner_dm" and ctx.chat_id == ctx.owner_id and ctx.sender_id in (None, ctx.owner_id):
         found = await global_search.search_all(
             ctx.store, ctx.home, query, mode=mode, knowledge=ctx.app.knowledge if ctx.app else None,
+            whole_notes=True,
         )
         return json.dumps(
             [
@@ -164,7 +165,8 @@ SEARCH_TOOL = Tool(
         "this chat's own note, notes on the people here, and place, project and goal lines tagged for this chat or "
         "any chat), never private notes or other chats (a note for you in its history comes as an event, not a "
         "message); in the owner's DM it searches everything you hold: every "
-        "chat, memory files, briefs, reminders, desktop tasks, skills and plugins. Keyword is the fast default; use meaning when exact "
+        "chat, memory files, briefs, reminders, desktop tasks, skills and plugins, and a memory hit gives whole note lines. "
+        "Keyword is the fast default; use meaning when exact "
         "words miss, or entity to retrieve facts and linked people, places, projects and goals. A hit marked "
         "under_status is something you said under an earlier status of the owner, not what is true now. Your replies in "
         "chats that heard the owner's status aren't searchable from the owner's DM; carried_history shows what they heard."

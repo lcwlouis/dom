@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +26,7 @@ KINDS = ("chat", "memory", "brief", "reminder", "task", "skill", "plugin")
 PER_KIND = 8
 PREVIEW = 120
 SNIPPET = 160
+WHOLE = 1200  # whole note lines one memory hit may carry to Dom (the first matching line always comes whole)
 MAX_FILE = 256 * 1024
 MAX_QUERY = 200
 
@@ -71,6 +73,24 @@ def snippet(text: str, tokens: list[str]) -> str:
     return ("…" if start else "") + piece + ("…" if start + SNIPPET < len(flat) else "")
 
 
+def whole_lines(text: str, tokens: list[str]) -> str:
+    """The note lines that match, each one whole: the lines holding the most query words first, in the note's order,
+    as many as fit WHOLE. Dom quotes these when he edits a note, so a line is never cut: a cut one, copied back into
+    an edit, cuts the note."""
+    lines = [line.rstrip() for line in (text or "").splitlines() if line.strip()]
+    scored = [(sum(token in line.lower() for token in tokens), number) for number, line in enumerate(lines)]
+    matching = [item for item in scored if item[0]] or scored  # only the file's name matched: its first lines
+    picked: list[int] = []
+    size = 0
+    for _, number in sorted(matching, key=lambda item: (-item[0], item[1])):
+        if picked and size + len(lines[number]) > WHOLE:
+            continue
+        picked.append(number)
+        size += len(lines[number])
+    shown = "\n".join(lines[number] for number in sorted(picked))
+    return f"{shown}\n[more matching lines not shown]" if len(picked) < len(matching) else shown
+
+
 def _memory_paths(home: Path) -> list[str]:
     found = ["SOUL.md"]
     for folder in (
@@ -82,7 +102,7 @@ def _memory_paths(home: Path) -> list[str]:
     return [rel for rel in found if (home / rel).is_file()]
 
 
-def _search_memory(home: Home, tokens: list[str]) -> list[Hit]:
+def _search_memory(home: Home, tokens: list[str], excerpt: Callable[[str, list[str]], str]) -> list[Hit]:
     private = home.scoped(allow_private=True)
     hits = []
     for rel in _memory_paths(private.root):
@@ -91,11 +111,13 @@ def _search_memory(home: Home, tokens: list[str]) -> list[Hit]:
         except (OSError, ValueError):
             continue
         if _matches(tokens, rel, text):
-            hits.append(Hit("memory", rel, snippet(text, tokens), rel))
+            hits.append(Hit("memory", rel, excerpt(text, tokens), rel))
     return hits
 
 
-def _search_archive(home: Home, tokens: list[str], keep_days: frozenset[str]) -> list[Hit]:
+def _search_archive(
+    home: Home, tokens: list[str], keep_days: frozenset[str], excerpt: Callable[[str, list[str]], str],
+) -> list[Hit]:
     """Journal archive hits, one per matching entry (and per summary block), newest first. Both archives are
     owner-only: this module is, and the private one needs the private scope. Entries from a day a core memory was
     pinned do not fade in the order."""
@@ -108,7 +130,7 @@ def _search_archive(home: Home, tokens: list[str], keep_days: frozenset[str]) ->
             except (OSError, ValueError):
                 continue
             if _matches(tokens, preamble):
-                scored.append((2.0, rel, Hit("memory", rel, snippet(preamble, tokens), rel)))  # summaries first
+                scored.append((2.0, rel, Hit("memory", rel, excerpt(preamble, tokens), rel)))  # summaries first
             for entry in entries:
                 if not _matches(tokens, entry):
                     continue
@@ -117,12 +139,13 @@ def _search_archive(home: Home, tokens: list[str], keep_days: frozenset[str]) ->
                     weight = 1.0 if day in keep_days else recency_weight((today - date.fromisoformat(day)).days)
                 except ValueError:
                     weight = 0.5
-                scored.append((weight, day, Hit("memory", f"{rel} · {day}", snippet(entry, tokens), rel, day)))
+                scored.append((weight, day, Hit("memory", f"{rel} · {day}", excerpt(entry, tokens), rel, day)))
     scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
     return [hit for _, _, hit in scored]
 
 
-def _search_files(home: Home, tokens: list[str]) -> tuple[list[Hit], list[Hit], list[Hit]]:
+def _search_files(home: Home, tokens: list[str], whole: bool = False) -> tuple[list[Hit], list[Hit], list[Hit]]:
+    excerpt = whole_lines if whole else snippet
     found_briefs = [
         Hit("brief", item.title, snippet(item.markdown, tokens), item.filename)
         for item in briefs.list_briefs(home) if _matches(tokens, item.markdown)
@@ -132,14 +155,19 @@ def _search_files(home: Home, tokens: list[str]) -> tuple[list[Hit], list[Hit], 
         for item in skills.skills_inventory(home) if _matches(tokens, str(item["name"]), str(item["description"]), str(item["body"]))
     ]
     keep_days = home.scoped(allow_private=True).core_days()
-    return [*_search_memory(home, tokens), *_search_archive(home.scoped(allow_private=True), tokens, keep_days)], found_briefs, found_skills
+    memory = [
+        *_search_memory(home, tokens, excerpt),
+        *_search_archive(home.scoped(allow_private=True), tokens, keep_days, excerpt),
+    ]
+    return memory, found_briefs, found_skills
 
 
 async def search_all(
     store: Store, home: Home, query: str, chat_titles: dict[str, str] | None = None, *,
-    mode: str = "keyword", knowledge: KnowledgeIndex | None = None,
+    mode: str = "keyword", knowledge: KnowledgeIndex | None = None, whole_notes: bool = False,
 ) -> dict[str, list[Hit]]:
-    """Hits by kind (every kind present, maybe empty), at most PER_KIND each. Owner-only: callers check that first."""
+    """Hits by kind (every kind present, maybe empty), at most PER_KIND each. Owner-only: callers check that first.
+    `whole_notes` (Dom's own search) gives memory hits as whole note lines rather than the page's short snippets."""
     query = " ".join(query.split())[:MAX_QUERY]
     tokens = _tokens(query)
     result: dict[str, list[Hit]] = {kind: [] for kind in KINDS}
@@ -158,7 +186,7 @@ async def search_all(
             text if mine else _line(row["role"], row["media_json"], text), chat_id, row["created_at"], full=mine,
         ))
 
-    memory, found_briefs, found_skills = await asyncio.to_thread(_search_files, home, tokens)
+    memory, found_briefs, found_skills = await asyncio.to_thread(_search_files, home, tokens, whole_notes)
     result["memory"] = memory
 
     if knowledge is not None:
@@ -175,7 +203,8 @@ async def search_all(
             # Only a meaning search's blended score means the same from one search to the next.
             scored = {"score": round(hit.score, 3), "match": hit.match} if mode == "meaning" else {}
             if hit.file:
-                item = Hit("memory", hit.file, one_line(hit.text, SNIPPET), hit.file, hit.at, **scored)
+                text = hit.text if whole_notes else one_line(hit.text, SNIPPET)
+                item = Hit("memory", hit.file, text, hit.file, hit.at, **scored)
                 key = (item.ref, item.text, item.at)
                 if key not in seen_memory:
                     result["memory"].append(item)

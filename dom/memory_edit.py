@@ -25,6 +25,9 @@ REASON_LIMIT = 200
 MAX_JOURNAL_CHARS = 65536
 PENDING_LIMIT = 10  # Dom's own waiting edits; the memory doctor's fixes have their own cap (dom/memory_doctor.py)
 DOCTOR_SOURCE = "memory-doctor"  # the memory doctor's proposals
+CHAT_SOURCE = "chat"  # Dom's own proposals from the owner's DM
+# Why a waiting edit was closed without the owner deciding it: the word its history shows.
+CLOSED = {"superseded": "superseded", "done": "already in the note", "failed": "not applied"}
 
 _OPS = ("add", "replace", "remove", "set")
 _SHORT_NAMES = {
@@ -133,10 +136,29 @@ def _dashless_match(current: str, old: str) -> str:
     return "\n".join(lines)
 
 
-def apply_edit_op(rel: str, current: str, op: object, text: object = "", old: object = None) -> str:
+def _replace_in_line(current: str, within: str, old: str, text: str) -> str:
+    """`current` with `old` replaced by `text` inside the one line that holds `within`; the rest of the note, and of
+    that line, stays as it is."""
+    matched = _dashless_match(current, within)
+    lines = matched.split("\n")
+    hits = [number for number, line in enumerate(lines) if within in line]
+    if len(hits) != 1:
+        raise ValueError(f"`in_line` must be found on exactly one line, found {len(hits)}")
+    line = _dashless_match(lines[hits[0]], old)
+    if (count := line.count(old)) != 1:
+        raise ValueError(f"`old` must match exactly once in that line, found {count}")
+    lines[hits[0]] = line.replace(old, text, 1)
+    return "\n".join(lines)
+
+
+def apply_edit_op(
+    rel: str, current: str, op: object, text: object = "", old: object = None, in_line: object = None,
+) -> str:
     """Compute the proposed file content for an edit operation without writing anything."""
     if op not in _OPS:
         raise ValueError(f"op must be one of {', '.join(_OPS)}")
+    if in_line not in (None, "") and (op != "replace" or not isinstance(in_line, str) or "\n" in in_line):
+        raise ValueError("`in_line` is a few words of one line, and only goes with `replace`")
     if op == "add":
         if not isinstance(text, str) or not text.strip():
             raise ValueError("add needs non-empty `text`")
@@ -154,11 +176,15 @@ def apply_edit_op(rel: str, current: str, op: object, text: object = "", old: ob
             raise ValueError("replace needs `text`")
         old_norm = _normalize_newlines(old)
         text_norm = _normalize_newlines(text)
-        matched = _dashless_match(current, old_norm)
-        count = matched.count(old_norm)
-        if count != 1:
-            raise ValueError(f"`old` must match exactly once, found {count}")
-        new = matched.replace(old_norm, text_norm, 1)
+        if in_line:
+            new = _replace_in_line(current, in_line, old_norm, text_norm)
+        else:
+            matched = _dashless_match(current, old_norm)
+            count = matched.count(old_norm)
+            if count != 1:
+                hint = "; add `in_line` (words found only on the line you mean)" if count > 1 else ""
+                raise ValueError(f"`old` must match exactly once, found {count}{hint}")
+            new = matched.replace(old_norm, text_norm, 1)
     elif op == "remove":
         if not isinstance(old, str) or not old:
             raise ValueError("remove needs non-empty `old`")
@@ -276,6 +302,94 @@ def check_owner_only(rel: str, old: str, new: str) -> None:
                              "chat tag). Leave the line untagged.")
 
 
+# A reason that says text goes. "Dropped" is left out: it as often reports what an earlier card lost.
+_REMOVAL = re.compile(
+    r"\b(?:remov(?:e|es|ed|ing|al)|delet(?:e|es|ed|ing|ion)|drop(?:s|ping)?|trim(?:s|med|ming)?|cut(?:s|ting)?|"
+    r"shorten(?:s|ed|ing)?|strip(?:s|ped|ping)?|forget(?:s|ting)?|no longer|take[sn]? out|taking out)\b", re.IGNORECASE)
+_ELLIPSIS = re.compile(r"(?:\u2026|\.\.\.)\Z")
+_LIST_MARK = re.compile(r"\A[ \t]*[-*][ \t]+")
+
+
+def _words_of(line: str) -> str:
+    """A note line's own words: no bullet, tags or dash spelling, single spaces."""
+    return " ".join(_LIST_MARK.sub("", scrub_dashes(notes.strip_tags(line))).split())
+
+
+def _unclosed(text: str) -> int:
+    return max(text.count("(") - text.count(")"), 0) + max(text.count("[") - text.count("]"), 0)
+
+
+def _cut(old: str, new: str) -> tuple[str, bool] | None:
+    """Whether the line `new` is the line `old` with its end cut off, other changes before the cut allowed: what was
+    lost, and whether the cut is plainly broken (inside a word, at a "…", or leaving a bracket open). None when the
+    two lines end alike, end differently in new words, or `new` isn't a version of `old` at all."""
+    if new.startswith("\u2026") and not old.startswith("\u2026") and (piece := new.strip("\u2026 ")) in old and piece != old:
+        return old.replace(piece, "", 1).strip(), True  # a window from the middle of the line, cut mark and all
+    marked = bool(_ELLIPSIS.search(new)) and not _ELLIPSIS.search(old)
+    if marked:
+        new = _ELLIPSIS.sub("", new).rstrip()
+    old_words, new_words = old.split(), new.split()
+    if not old_words or not new_words:
+        return None
+    matcher = SequenceMatcher(None, old_words, new_words, autojunk=False)
+    opcodes = matcher.get_opcodes()
+    shared = sum(size for _, _, size in matcher.get_matching_blocks())
+    tag, i1, i2, j1, j2 = opcodes[-1]
+    inside = False
+    if tag == "delete":
+        lost = " ".join(old_words[i1:])
+    elif tag == "replace" and j2 - j1 <= i2 - i1:
+        at, last = i1 + (j2 - j1) - 1, new_words[j2 - 1]
+        word = old_words[at]
+        if len(last) >= len(word) or not word.startswith(last):
+            return None
+        rest, after = word[len(last):], old_words[at + 1:]
+        if not after and len(rest) <= 2:
+            return None  # the last word, a letter or two shorter: a correction ("cats" to "cat")
+        inside = bool(after) and rest[0].isalnum() and last[-1].isalnum()
+        lost = " ".join([rest, *after])
+        shared += 1
+    else:
+        return None
+    if shared * 2 < len(new_words) or not any(char.isalnum() for char in lost):
+        return None  # mostly other words: a rewrite, not this line cut short
+    return lost, marked or inside or _unclosed(new) > _unclosed(old)
+
+
+def _shared_words(first: str, second: str) -> int:
+    matcher = SequenceMatcher(None, first.split(), second.split(), autojunk=False)
+    return sum(size for _, _, size in matcher.get_matching_blocks())
+
+
+def check_no_cut_lines(current: str, new: str, reason: str) -> None:
+    """Refuse an edit of Dom's that cuts the end off a line it rewrites: a line retyped from a shortened copy. A cut
+    that is plainly broken is always refused; any other only when the reason doesn't say text is being removed. Text
+    that moved to another line isn't lost. The message quotes no note text, since refusals are logged."""
+    old_lines, new_lines = current.splitlines(), new.splitlines()
+    old_whole = " ".join(map(_words_of, old_lines))
+    new_whole = " ".join(map(_words_of, new_lines))
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+        if tag != "replace":
+            continue
+        replacements = [_words_of(line) for line in new_lines[j1:j2]]
+        for old in map(_words_of, old_lines[i1:i2]):
+            if old in replacements or not replacements:
+                continue
+            closest = max(replacements, key=lambda line: _shared_words(old, line))
+            if (found := _cut(old, closest)) is None:
+                continue
+            lost, broken = found
+            if new_whole.count(lost) >= old_whole.count(lost):
+                continue
+            if broken or not _REMOVAL.search(reason):
+                why = "leaves a line cut off mid-way" if broken else "drops the end of a line without saying so"
+                raise ValueError(
+                    f"That edit {why} ({len(lost)} characters lost). Don't retype the line: use replace with "
+                    "`old` = only the exact words that change and `text` = the new words. `search` gives whole "
+                    "note lines. If the end really should go, say so in the reason (\"Remove ...\")."
+                )
+
+
 MAX_DIFF_CHARS = 6000  # a full rewrite of a bounded note fits; a huge journal rewrite does not
 
 
@@ -294,7 +408,7 @@ def prepare_proposal(config: Config, home: Home, body: dict) -> tuple[str, dict]
     if body.get("expected_version", version) != version:
         raise ValueError(f"{rel} changed before the edit could be filed.")
     if "op" in body:
-        new = apply_edit_op(rel, current, body.get("op"), body.get("text", ""), body.get("old"))
+        new = apply_edit_op(rel, current, body.get("op"), body.get("text", ""), body.get("old"), body.get("in_line"))
     elif isinstance(body.get("new"), str):
         new = _normalize_newlines(body["new"])
         if new == current:
@@ -311,6 +425,8 @@ def prepare_proposal(config: Config, home: Home, body: dict) -> tuple[str, dict]
         raise ValueError("That edit makes no visible change.")
     if len(diff) > MAX_DIFF_CHARS:
         raise ValueError("That edit is too big to review on one card; propose a smaller change.")
+    if "op" in body:  # Dom's own edit, written by hand; the memory doctor's are built by code from whole lines
+        check_no_cut_lines(current, new, reason)
     title = f"{rel}: {reason}"
     normalized = {
         "file": rel,
@@ -379,6 +495,55 @@ def rebase_edit(base: str, proposed: str, current: str) -> str | None:
     return "\n".join(merged) + ("\n" if trailing_newline and merged else "")
 
 
+def _touched(old: str, new: str) -> tuple[set[str], set[str]]:
+    """The lines an edit rewrites or removes, and the lines it writes; blank lines, rules and headings don't count."""
+    before, after = old.splitlines(), new.splitlines()
+    removed: set[str] = set()
+    added: set[str] = set()
+    for start, end, lines in _hunks(before, after):
+        removed.update(before[start:end])
+        added.update(lines)
+
+    def counted(lines: set[str]) -> set[str]:
+        return {line.strip() for line in lines
+                if any(char.isalnum() for char in line) and not line.lstrip().startswith("#")}
+
+    return counted(removed), counted(added)
+
+
+def same_lines(first: dict, second: dict) -> bool:
+    """Whether two memory edit bodies change the same line of the same note (or both write the same new line)."""
+    if first.get("file") != second.get("file"):
+        return False
+    values = [body.get(key) for body in (first, second) for key in ("old", "new")]
+    if not all(isinstance(value, str) for value in values):
+        return False
+    (removed, added), (other_removed, other_added) = _touched(*values[:2]), _touched(*values[2:])
+    return bool(removed & other_removed or added & other_added)
+
+
+def overtaken(home: Home, body: dict) -> str | None:
+    """Why a waiting edit can no longer be approved: "done" when the note already holds every change, "superseded"
+    when the note changed in the very lines it touches or was deleted. None while it can still be approved, and when
+    that can't be told now (the note unreadable)."""
+    old, new, version = body.get("old"), body.get("new"), body.get("version")
+    if not isinstance(old, str) or not isinstance(new, str) or not isinstance(version, str):
+        return None
+    try:
+        existing = _read_note(home, resolve_note_path(body.get("file")))
+    except (OSError, ValueError):
+        return None
+    if existing is None and body.get("existed", bool(old)):
+        return "superseded"
+    current = existing or ""
+    if content_version(current) == version:
+        return None
+    rebased = rebase_edit(old, new, current)
+    if rebased is None:
+        return "superseded"
+    return "done" if rebased == current else None
+
+
 def apply_proposal(config: Config, home: Home, body: dict) -> None:
     """Apply an approved `memory_edit` proposal after re-checking path, version, privacy and bounds."""
     if not config.memory_self_edit:
@@ -409,8 +574,8 @@ def apply_proposal(config: Config, home: Home, body: dict) -> None:
     except PrivateAccessError:
         raise ValueError(f"{rel} is a link; notes must be regular files") from None
     if not result.ok:
-        if result.error and "changed since" in result.error:
-            raise ValueError(f"{rel} changed since this proposal was created.")
+        if result.error and "changed since" in result.error:  # written to between the read and the save
+            raise NoteUnreadable(f"{rel} changed just now; approve it again.")
         raise ValueError(f"{rel}: {result.error}")
 
 
@@ -426,16 +591,26 @@ async def _propose_memory_edit(args: dict, ctx: TurnCtx) -> str:
         return "error: memory edits can only be proposed in the owner's DM"
     if not app.config.memory_self_edit:
         return "error: memory self-edit is turned off"
-    pending = [row for row in await app.proposals.pending()
-               if row["kind"] == "memory_edit" and row["source"] != DOCTOR_SOURCE]
-    if len(pending) >= PENDING_LIMIT:
-        return f"error: {len(pending)} memory edit proposals already wait for the owner; wait for them to decide"
-    payload = {key: args[key] for key in ("file", "op", "text", "old", "reason") if key in args}
+    payload = {key: args[key] for key in ("file", "op", "text", "old", "in_line", "reason") if key in args}
+    replaced: list[dict] = []
     try:
-        proposal_id = await app.proposals.create("memory_edit", "", payload, "chat")
+        proposal_id = await app.proposals.create("memory_edit", "", payload, CHAT_SOURCE, replaced=replaced)
     except (OSError, ValueError) as error:
         return f"error: {error}"
-    return json.dumps({"id": await app.store.public_id("p", proposal_id), "status": "waiting for the owner's approval"})
+    answer = {"id": await app.store.public_id("p", proposal_id), "status": "waiting for the owner's approval"}
+    if replaced:
+        answer["replaced"] = [
+            {"id": row["public_id"], "changes": _changed_lines(json.loads(row["body_json"]))} for row in replaced
+        ]
+        answer["note"] = (
+            "Each replaced card waited on the same lines and is now closed. If it held a change that still applies "
+            "and this card lacks, propose one edit that holds both."
+        )
+    return json.dumps(answer, ensure_ascii=False)
+
+
+def _changed_lines(body: dict) -> list[str]:
+    return [line for line in memory_diff(body["file"], body["old"], body["new"])[2:] if line[:1] in "+-"]
 
 
 PROPOSE_MEMORY_EDIT_TOOL = Tool(
@@ -445,6 +620,10 @@ PROPOSE_MEMORY_EDIT_TOOL = Tool(
         "private/JOURNAL.md, memory/JOURNAL.md, memory/MEMORY.md, memory/people/<id>.md, memory/chats/<id>.md, or a "
         "place, project or goal note: memory/places/<slug>.md, memory/projects/<slug>.md, memory/goals/<slug>.md) "
         "with a one-line reason. Sends an approval card with a diff; nothing changes until the owner approves. "
+        "To change a detail, use replace with `old` = only the exact words that change (a name, a number, a model) and "
+        "`text` = the new words: the rest of the line stays as it is. Don't retype whole lines. If those words are on "
+        "several lines, add `in_line`. One card waits per line: a new edit to the same line replaces the waiting card, "
+        "so make one call that holds every change to that line. "
         "Never move private notes into public memory/ files. Place, project and goal notes are the owner's alone: "
         "never add {any} or {chat <id>} tags there. SOUL.md, HABITS.md, config, skills and plugins cannot "
         "be edited here."
@@ -464,12 +643,23 @@ PROPOSE_MEMORY_EDIT_TOOL = Tool(
                 "type": "string",
                 "enum": ["add", "replace", "remove", "set"],
                 "description": (
-                    "add: append a new entry; replace: replace one unique match of `old` with `text`; "
+                    "add: append a new entry; replace (preferred for any change): replace one unique match of `old`, "
+                    "which can be just a few words inside a line, with `text`; "
                     "remove: delete lines matching unique `old`; set: replace the whole file with `text`."
                 ),
             },
             "text": {"type": "string", "description": "Entry to add, replacement text, or full file content for `set`."},
-            "old": {"type": "string", "description": "Exact unique text in the file (required for `replace` and `remove`)."},
+            "old": {
+                "type": "string",
+                "description": (
+                    "Exact text to change (required for `replace` and `remove`), unique in the file or in the "
+                    "`in_line` line. For `replace`, keep it as short as the change."
+                ),
+            },
+            "in_line": {
+                "type": "string",
+                "description": "For `replace`: a few words found on only one line, when `old` is on several.",
+            },
             "reason": {"type": "string", "maxLength": REASON_LIMIT, "description": "One-line reason shown on the approval card."},
         },
         "required": ["file", "op", "reason"],

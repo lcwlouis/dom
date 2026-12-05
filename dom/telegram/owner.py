@@ -937,6 +937,7 @@ async def delete_plugin(app: App, name: str, expected_hash: str) -> str:
 
 
 async def show_proposals(app: App, page: int = 1) -> None:
+    await app.proposals.close_stale()  # never list a card that could only fail
     rows = await app.proposals.pending()
     if not rows:
         await _send(app, "No pending proposals.")

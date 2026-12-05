@@ -6,6 +6,10 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Note edits can't cut your lines.** Dom's search in your DM now gives him whole note lines rather than 160-character snippets, which he copied back into edits and so cut lines short. He can change just the words that differ (with `in_line` to pick the line), and an edit that cuts a line off mid-way, or drops its end without saying so, is refused.
+- **One card per line, and no card that can only fail.** A new edit from Dom replaces the card waiting on the same line, including the memory doctor's, and the doctor adds no second one. Cards the note has moved past are closed as superseded or already in the note, on approval and before the Waiting page or `/proposals` lists them. An approval that can't succeed says why and closes the card.
+- **Fewer trivial tidy-ups.** The memory doctor files a one-line rewording only when it saves at least 25 characters or 20% of the line.
+
 ## [0.9.14] - 2026-12-05
 
 - **Done means done.** Dom checks his chat replies against what actually ran. A queued task, an approval still waiting and a failed action each get their real status. Slow replies start with Telegram typing.

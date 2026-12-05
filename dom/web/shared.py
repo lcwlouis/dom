@@ -207,6 +207,7 @@ def _proposal_label(kind: str, source: str) -> str:
 
 
 async def _proposals(app: App, kind: str = "", source: str = "", linked: int | None = None) -> dict:
+    await app.proposals.close_stale()  # never list a card that could only fail
     rows = await app.proposals.pending()
     cards, imports = [], {}
     for raw in rows:
