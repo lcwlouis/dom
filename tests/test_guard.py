@@ -11,7 +11,7 @@ from dom.home import Home
 from dom.jev import JevUnavailable
 from test_traits import put
 from test_usage import chat, completion, deliver, jev, online, usage_rows
-from tghelpers import FRIEND, GROUP, OWNER, tg
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
 
 OUTGOING = '{"bubbles": [{"text": "the code is"}, {"text": "7319"}]}'
 
@@ -263,3 +263,22 @@ def test_headings_dates_and_two_word_lines_are_not_private_text(tmp_path):
     guard.check_local_private_text(config, home, ["a sunrise run with the city in the background on 2026-11-25, watches costs."])
     with pytest.raises(ValueError, match="private notes"):
         guard.check_local_private_text(config, home, ["he studied cs and felt the field was male-dominated."])
+
+
+@pytest.mark.parametrize(("media", "told", "owner_told"), [
+    (True, "Requested media was held back", "Held back media in Book Club"),
+    (False, "A reply was held back", "Held back a message in Book Club"),
+])
+async def test_a_hold_says_whether_media_or_a_reply_was_held(make_app, media, told, owner_told):
+    app = make_app()
+    await online(app)
+    await app.store.set_chat_title(GROUP, "Book Club")
+    app.config = app.config.model_copy(update={"leak_check": True})
+    app.dispatch.jev = FakeJev(3.0)
+    put(app.home, "private/USER.md", "# Access\nThe keypad number is 7319.\n")
+    assert await app.dispatch._hold_text_for_leak_check(GROUP, "it is 7319", "", media=media)
+    await drain_dispatch(app.dispatch)
+    notes = [row.text for row in await app.store.get_recent_chat_window(GROUP, 5) if row.role == "event"]
+    assert notes == [f"{told} because it looked like it exposed private information."]
+    [notice] = app.bot.of("send", OWNER)
+    assert owner_told in notice[2]

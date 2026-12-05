@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **A held voice note or photo is no longer reported as a held reply.** When the privacy check stops only the media, your alert and the chat's history say media was held, since the text may still have gone out.
+
 ## [0.9.15] - 2026-12-05
 
 - **Dom tells you when he shuts down or comes back.** A requested stop sends one short system notice to your private chat, saying whether he is restarting, updating or stopped. A start sends one only after an unexpected stop or a version change. Set `lifecycle_notices = false` in `config.toml` to turn them off.
