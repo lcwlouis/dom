@@ -33,6 +33,8 @@ _MUTATIONS = {
     "gmail": {"draft", "send"},
     "set_preferred_name": {"run"},
     "write_brief": {"run"},
+    "propose_job": {"run"},
+    "jobs": {"pause", "resume"},
 }
 _SUCCESS_PREFIX = {
     "calendar": ("created the calendar ", "added ", "moved ", "deleted "),
@@ -76,17 +78,20 @@ def receipt(function: dict, result: str) -> Receipt:
         if isinstance(data.get(key), list):
             facts[key] = [{field: row[field] for field in _RECEIPT_FIELDS if field in row}
                           for row in data[key] if isinstance(row, dict)]
+    if name == "jobs" and isinstance(parsed, list):
+        facts["jobs"] = [{field: row[field] for field in ("id", "title", "status", "schedule", "last_run") if field in row}
+                         for row in parsed if isinstance(row, dict)]
     lower = result.strip().lower()
     mutation = action in _MUTATIONS.get(name, ())
     outcome: Outcome = "done"
     if not lower or lower.startswith(_REFUSED_PREFIX) or data.get("error") or data.get("ok") is False:
         outcome = "refused"
-    elif (lower.startswith(_PENDING_PREFIX) or name in {"message_chat", "tell_owner", "start_desktop_task"}
+    elif (lower.startswith(_PENDING_PREFIX) or name in {"message_chat", "tell_owner", "start_desktop_task", "propose_job"}
           or str(data.get("status", "")).startswith(("pending", "waiting", "queued")) and action not in _READ_ACTIONS):
         outcome = "pending"
     elif mutation and name in _SUCCESS_PREFIX and not lower.startswith(_SUCCESS_PREFIX[name]):
         outcome = "refused"
-    elif mutation and name in {"remind", "goals", "desktop_task_control"} and not facts and "reminder_id" not in data:
+    elif mutation and name in {"remind", "goals", "desktop_task_control", "jobs"} and not facts and "reminder_id" not in data:
         outcome = "refused"
     if mutation and not facts and outcome == "done":
         facts["result"] = shorten(result, 200)
@@ -125,6 +130,10 @@ class TurnLedger:
 
     def reminder_created(self) -> bool:
         return bool(self.match("remind", "create"))
+
+    def job_proposed(self) -> bool:
+        """A job card went up for the owner's approval: nothing runs yet, but the scheduling request has been handled."""
+        return bool(self.match("propose_job", "run", outcome="pending"))
 
     def match(self, tool: str, *actions: str, outcome: Outcome = "done") -> list[Receipt]:
         return [item for item in self.entries if item.tool == tool and item.outcome == outcome and item.action in actions]
@@ -308,6 +317,57 @@ _OTHER_CLAIMS = {
 }
 
 
+# Scheduled jobs. Dom can propose, list, pause and resume them. Approval, edits and runs happen outside his reply, so
+# "i set up your brief" needs more than a card waiting for an ok.
+_JOB_THING = (
+    r"(?:(?:the|that|this|your|a|an|my)\s+(?:(?!(?:for|about|of|on|with|to|at|before|after|and|or|reminder|event|new|old|dream|day|side)\b)"
+    r"[\w'-]+\s+){0,3}?)?"
+    r"(?:(?:(?<=\s)|^)(?:(?:morning|daily|evening|nightly|weekly|news)\s+(?:brief|briefing|digest)|(?:scheduled\s+)?job)s?\b"
+    r"(?!\s+(?:interview|offer|application|hunt|search|posting|listing|title|description))|#?\bj[0-9a-f]{15}\b)"
+)
+_JOB_VERBS = {
+    "create": r"set up|set|created|scheduled|added",
+    "pause": r"paused|stopped|suspended|turned off|switched off",
+    "resume": r"resumed|restarted|unpaused|turned back on|switched back on",
+    "change": r"changed|updated|edited|moved|rescheduled|deleted|removed|cancell?ed",
+    "run": r"ran|run|sent",
+}
+_DID = r"(?:^\W*(?:(?:ok(?:ay)?|done|sorted|yep|sure|alright)[\s,.!]+)*|\bi(?:'ve| have)?\s+(?:(?:just|already|now|also)\s+)*)"
+_IS = r"(?:\s+(?:is|are|was|has been|have been|got)|'s)?\s+(?:(?:now|all|already)\s+)*"
+_JOB_DID = {kind: re.compile(rf"{_DID}(?:{verbs})\s+{_JOB_THING}", re.I) for kind, verbs in _JOB_VERBS.items()}
+_JOB_IS = {
+    kind: re.compile(rf"{_JOB_THING}{_IS}(?:{verbs})\b", re.I)
+    for kind, verbs in (_JOB_VERBS | {"resume": _JOB_VERBS["resume"] + "|live|active|running", "run": "ran|sent|run"}).items()
+}
+_ON_APPROVAL = re.compile(r"\b(?:once|when|if|after|until|unless)\b[^.!?\n]*\bapprov", re.I)
+
+
+def _unbacked_job_claim(clean: str, ledger: TurnLedger) -> bool:
+    if _ON_APPROVAL.search(clean):
+        return False
+    listed = [row for item in ledger.match("jobs", "list") for row in item.facts.get("jobs", ())]
+    folded = clean.casefold()
+    named = [row for row in listed if str(row.get("title", "")).casefold() in folded and row.get("title")]
+
+    def shown(test) -> bool:
+        return all(map(test, named)) if named else any(map(test, listed))
+
+    for kind in _JOB_VERBS:
+        did, state = _claimed(_JOB_DID[kind], clean), _claimed(_JOB_IS[kind], clean)
+        if not (did or state):
+            continue
+        if kind in ("pause", "resume"):
+            wanted = "paused" if kind == "pause" else "active"
+            backed_now = bool(ledger.match("jobs", kind)) or shown(lambda row: row.get("status") == wanted)
+        elif kind == "run":
+            backed_now = shown(lambda row: (row.get("last_run") or {}).get("state") == "sent")
+        else:  # no tool creates or edits a job; a listed one does show that it exists
+            backed_now = kind == "create" and not did and shown(lambda row: True)
+        if not backed_now:
+            return True
+    return False
+
+
 def _claimed(pattern: re.Pattern, text: str) -> bool:
     for match in pattern.finditer(text):
         before = _CLAUSE.split(text[:match.start()])[-1]
@@ -426,6 +486,8 @@ def _verdict(
         return False, "memory"
     if _claimed(_CHECKED, clean) and not ledger.match("web_search", "run"):
         return False, "search"
+    if ctx.scope == "owner_dm" and _unbacked_job_claim(clean, ledger):
+        return False, "job"
 
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
     move_requested = bool(ctx.active_reminders and MOVE_REMINDER_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
@@ -551,6 +613,12 @@ async def _judge(uncertain: list[tuple[int, int, str, str]], ledger: TurnLedger,
 
 
 def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
+    reminder_changes = ledger.match("remind", "create", "update", "cancel")
+    if ledger.job_proposed() and reasons <= {"job", "reminder", "unset reminder"} and not reminder_changes:
+        return [Bubble(text="that job card is waiting on your ok. nothing runs until you approve it.")]
+    if reasons == {"job"}:
+        done = [_receipt_line(item) for item in ledger.match("jobs", "pause", "resume")]
+        return [Bubble(text="\n".join(done) if done else "i haven't changed any scheduled job.")]
     if "reminder" in reasons:
         changes = ledger.match("remind", "create", "update", "cancel")
         if changes:
@@ -591,12 +659,16 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
     lines = [_receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done"]
     if any(item.tool == "message_chat" and item.outcome == "pending" for item in ledger.entries):
         lines.append("that message is waiting on your ok before it goes out.")
+    if ledger.job_proposed():
+        lines.append("the job card is waiting on your ok. nothing runs until you approve it.")
     if lines:
         return [Bubble(text="\n".join(dict.fromkeys(lines)))]
     return [Bubble(text="nah, i haven't got that done.")]
 
 
 def _receipt_line(item: Receipt) -> str:
+    if item.tool == "jobs":
+        return f"{'paused' if item.action == 'pause' else 'resumed'} {shorten(item.facts.get('title') or 'that job', 80)}."
     if item.tool == "remind":
         text = shorten(item.facts.get("text") or "that reminder", 100)
         if item.action == "cancel" or not item.facts.get("when"):
@@ -614,6 +686,8 @@ def _receipt_line(item: Receipt) -> str:
 def draft_issue(actions: Actions, ledger: TurnLedger, requested: tuple[RequestedAction, ...], ctx, keep_word: bool, *,
                 reason_only: str | None = None) -> str | None:
     """Fast first pass for a draft with a correction opportunity still available."""
+    if ctx.scheduled_job:
+        return None
     owner_text = "\n".join(ctx.owner_texts or ())
     for bubble in actions.bubbles:
         for sentence in _WORDS.split(bubble.text):
@@ -623,7 +697,28 @@ def draft_issue(actions: Actions, ledger: TurnLedger, requested: tuple[Requested
     return None
 
 
+# A scheduled job composes with no tools, so no receipt can back anything Dom says he did or will do. Only first-person
+# claims count: the rest of the message reports other people's news ("police searched the area", "a reminder went out").
+_JOB_CLAIM = re.compile(
+    r"\bi(?:'ve| have|'d| had)?\s+(?:(?:just|already|also|now)\s+)*"
+    r"(?:set\s+(?:up\b|a\b|an\b|the\b|that\b|your\b|it\b)|added|scheduled|created|booked|moved|rescheduled|cancell?ed|"
+    r"deleted|removed|saved|sent|emailed|paused|resumed|queued|ordered|bought|paid|updated|changed)\b"
+    r"|\bi(?:'ll| will|'m going to|'m gonna| am going to)\s+(?:(?:also|just|now)\s+)*"
+    r"(?:remind|nudge|ping|add|set|schedule|book|cancel|move|reschedule|pause|resume|save|email)\b"
+    r"|\byour\s+(?:reminder|alarm|job|booking)\s+(?:is|has been|'s been)\s+(?:now\s+)?"
+    r"(?:set|added|scheduled|created|updated|moved|paused|resumed|cancell?ed|booked)\b",
+    re.I,
+)
+
+
+def job_claim(text: str) -> bool:
+    """Whether a scheduled job's message claims or promises an action of Dom's own, outside quoted words."""
+    return _claimed(_JOB_CLAIM, _QUOTED.sub("", text.replace("\u2019", "'"))) or bool(UNSUPPORTED_NAG.search(text))
+
+
 async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[RequestedAction, ...], ctx, keep_word: bool) -> Actions:
+    if ctx.scheduled_job:
+        return actions  # the job runner holds a claim (job_claim) instead of rewriting reported news into chat lines
     owner_text = "\n".join(ctx.owner_texts or ())
     if ctx.scope == "owner_dm" and _LIST_REQUEST.fullmatch(owner_text):
         return Actions(bubbles=_fallback(ledger, {"reminder list"}, ctx))

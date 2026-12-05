@@ -23,6 +23,7 @@ from dom.agent import unfence
 from dom.style import scrub_dashes
 from dom.home import LOCAL, WORLD, MAX_SOUL, MAX_SOUL_EDIT, content_version, limit_for
 from dom.proposals import settled_outcome, soul_edit_problem, world_edit_problem
+from dom.reminders import HELD_SOURCE
 from dom.presence import Habits
 from dom.skills import skill_diff
 from dom.store.store import AUTO_SENT_SOURCE, CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
@@ -191,6 +192,8 @@ def _proposal_label(kind: str, source: str) -> str:
     if kind == "memory_edit":
         return "Memory edit"
     if kind == "reminder":
+        if source == HELD_SOURCE:
+            return "Held reminder"
         service = source.partition("import:")[2]
         return f"Reminder imported from {IMPORT_SERVICES.get(service, service)}" if service else "Imported reminder"
     if kind == "cross_chat":
@@ -201,6 +204,8 @@ def _proposal_label(kind: str, source: str) -> str:
         }.get(source, "Message to another chat")
     if kind == "skill":
         return "Skill proposed after a desktop task" if source == "desktop" else "Skill proposal"
+    if kind == "job":
+        return proposals.job_source_label(source)
     if kind == "lan_address":
         return "LAN address change"
     return "Plugin draft" if kind == "plugin" else kind.replace("_", " ").capitalize()
