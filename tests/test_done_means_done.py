@@ -712,7 +712,9 @@ async def test_a_note_request_does_not_remove_a_standing_line_to_make_room(make_
     await MemoryPass(app).run(OWNER)
     assert home.read("private/NOTES.md").splitlines() == [STANDING, "- Sam's bike is the blue one"]
     assert not home.read("private/NOTES.former.md")
-    assert [call[2] for call in app.bot.of("send", OWNER)] == ["📝 Noted:\nSaved in NOTES.md: Sam's bike is the blue one"]
+    assert [call[2] for call in app.bot.of("send", OWNER)] == [
+        f"📝 Noted:\nSaved in NOTES.md: Sam's bike is the blue one\nKept in NOTES.md: {STANDING.removeprefix('- ')}",
+    ]
     assert "Never remove one to make room ahead of time" in app.script.requests[0]["messages"][0]["content"]
 
 
@@ -746,7 +748,8 @@ async def test_the_first_pass_keeps_a_line_nothing_of_the_owners_touches(make_ap
     await put(app, OWNER, 1, said, sender=OWNER, authored=authored)
     await MemoryPass(app).run(OWNER)
     assert home.read("private/NOTES.md").strip() == STANDING
-    assert app.bot.of("send", OWNER) == []
+    told = f"📝 Noted:\nKept in NOTES.md: {STANDING.removeprefix('- ')}"
+    assert [call[2] for call in app.bot.of("send", OWNER)] == [told]
 
 
 async def _first_reply(make_app, lines, said, drops, *, media=None, authored=True, extra=()):
@@ -879,7 +882,62 @@ async def test_what_the_owner_asks_to_forget_is_always_removed(make_app, said, d
 
 
 @pytest.mark.parametrize("said", [
+    "ok forget it",
+    "please just forget that",
+    "Actually, forget what I said about her",
+    "忘记那个吧",
+    "那个忘掉吧",
+    "帮我删掉那条",
+    "把那个删除",
+    "这个别记",
+    "that one, delete it",
+    "just erase that",
+    "you can remove it now",
+    "don't remember that",
+])
+async def test_a_request_to_forget_counts_wherever_it_sits(make_app, said):
+    app = make_app(contents=(ops(
+        {"op": "remove", "file": "NOTES.md", "old": "- Sister is called Ana"},
+        {"op": "remove", "file": "NOTES.md", "old": "- Dentist is on Tuesdays"},
+    ),))
+    doctor_on(app)
+    home = app.home.scoped(allow_private=True)
+    home._write_regular("private/NOTES.md", f"- Sister is called Ana\n- Dentist is on Tuesdays\n{STANDING}\n")
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=1, sender_user_id=None, sender_name="Dom", role="assistant",
+        visibility_scope=app.store.visibility_for(OWNER), text="btw your dentist is tuesday right?",
+        created_at="2025-12-31T10:00:00+00:00",
+    ))
+    await put(app, OWNER, 2, said, sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert home.read("private/NOTES.md").splitlines() == [STANDING]
+    removed = "Removed 1 note(s) from NOTES.md on request"
+    assert [call[2] for call in app.bot.of("send", OWNER)] == [f"📝 Noted:\n{removed}\n{removed}"]
+
+
+async def test_a_refused_removal_is_told_to_the_owner(make_app):
+    park, locker = "- Parks on level 3", "- Gym locker is 214"
+    app = make_app(contents=(ops(
+        {"op": "remove", "file": "NOTES.md", "old": park},
+        {"op": "remove", "file": "NOTES.md", "old": locker},
+        {"op": "remove", "file": "NOTES.md", "old": locker},
+        {"op": "remove", "file": "NOTES.md", "old": "- No such line"},
+    ),))
+    home = app.home.scoped(allow_private=True)
+    home._write_regular("private/NOTES.md", f"{park}\n{locker}\n")
+    await put(app, OWNER, 1, "please forget the car park, it has moved", sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert home.read("private/NOTES.md").splitlines() == [locker]
+    assert [call[2] for call in app.bot.of("send", OWNER)] == [
+        "📝 Noted:\nRemoved 1 note(s) from NOTES.md on request\nKept in NOTES.md: Gym locker is 214",
+    ]
+    events = [row.text for row in await app.store.get_recent_chat_window(OWNER) if row.role == "event"]
+    assert any("Kept in NOTES.md: Gym locker is 214" in event for event in events)
+
+
+@pytest.mark.parametrize("said", [
     "don't forget to buy milk", "how could you forget my birthday", "did Dom forget my birthday?", "I always forget",
+    "别忘记买牛奶", "不要删除", "我特别记得那天",
 ])
 async def test_talk_of_forgetting_is_no_request_to_forget(make_app, said):
     assert await _first_reply(make_app, (STANDING,), said, (STANDING,)) == [STANDING]

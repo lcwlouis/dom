@@ -146,18 +146,28 @@ class _Applied:
     removed: tuple[str, ...]
 
 
-# How a request to forget begins: its own sentence, or words that put it to Dom.
-_ASKING = (r"(?:(?:^|[.!?\n]\s*)(?:(?:also|and also|oh and|hey|um|uh|dom)[,:]?\s+){0,3}|"
-    r"\b(?:please|pls|dom[,:]|(?<!how )(?:can|could|will|would) you(?: please| pls)?|(?:want|need) you to)\s+)")
-_FORGET_REQUEST = re.compile(_ASKING + r"(?:forget\s+(?!it\s+was\b|to\b)|"
-    r"(?:remove|delete|drop) (?:that|this|the) (?:[\w-]+ ){0,6}note\b|"
-    r"(?:remove|delete|drop) [^.!?\n]{1,60}?\bfrom (?:your |my |the )?notes\b|"
-    r"(?:the|our|my) (?:trip|meetup|appointment|plan)(?:'s| is) off\b)", re.I)
+# A request to forget: one of these verbs anywhere in what the owner says. A false match only lets that one pass act on
+# what its reply chose, while a missed one has Dom agree to forget a line that then stays.
+_CHINESE_FORGET = r"忘记|忘掉|删掉|删除|(?<![特分区])别记"
+_FORGET_REQUEST = re.compile(
+    r"(?<![a-z])(?:(?P<verb>forget(?!\s+(?:it\s+was|to)\b)|remove|delete|erase)(?![a-z])|"
+    r"(?:don't|dont|do not)\s+remember(?![a-z])|"
+    r"drop (?:that|this|the) (?:[\w-]+ ){0,6}note\b|"
+    r"drop [^.!?\n]{1,60}?\bfrom (?:your |my |the )?notes\b|"
+    r"(?:the|our|my) (?:trip|meetup|appointment|plan)(?:'s| is) off\b)|"
+    rf"(?P<chinese>{_CHINESE_FORGET})", re.I,
+)
+# Words just before such a verb that make it a reminder, a complaint or talk of a habit instead.
+_NOT_ASKED = re.compile(
+    r"(?:(?<![a-z])(?:(?:don't|dont|do not|never|how (?:could|can|did|would) (?:you|he|she|they)|did \w+|"
+    r"(?:i|we)(?: (?:always|often|usually|sometimes|still|keep|tend to))*)(?:\s+even)?\s+)|"
+    r"别|勿|不要|不能)$", re.I,
+)
 _SENTENCE_END = re.compile(r"[.!?\n。！？]")
 # Words of a request to forget that don't name what is to be forgotten.
 _REQUEST_WORDS = notes.topic_words(
-    "forget remove delete drop take me can could would will want need what said told mentioned saved something anything "
-    "everything all one info information detail fact line entry stuff earlier last bit part whole list"
+    "forget remove delete erase drop take me can could would will want need what said told mentioned saved something "
+    "anything everything all one info information detail fact line entry stuff earlier last bit part whole list"
 )
 _SPOKEN = ("voice", "audio")
 
@@ -191,8 +201,11 @@ def _forget_requests(messages: list[StoredMessage], owner_id: int) -> list[froze
         names = notes.topic_words(message.sender_name)
         for text in _said(message):
             for match in _FORGET_REQUEST.finditer(text):
+                if (match["verb"] or match["chinese"]) and _NOT_ASKED.search(text[:match.start()]):
+                    continue
                 end = _SENTENCE_END.search(text, match.end())
                 sentence = text[match.start():end.start() if end else len(text)]
+                sentence = re.sub(_CHINESE_FORGET, " ", sentence)  # or its characters pair up with the next ones
                 found.append(notes.topic_words(sentence) - _REQUEST_WORDS - names)
     return found
 
@@ -219,7 +232,7 @@ class _RemovalCheck:
             not any(notes.shared_words(words, request) for words in held) for request in self.requests
         ))
         self.today = today
-        self.refused = False
+        self.kept: tuple[str, ...] = ()  # the lines of the last remove it refused
 
     def wrote(self, lines: tuple[str, ...]) -> None:
         """A correction often shares its words with the line it replaces, not with what the owner said."""
@@ -228,14 +241,12 @@ class _RemovalCheck:
 
     def removable(self, line: str, staying: list[str], *, elsewhere: list[str]) -> bool:
         words = notes.topic_words(line)
-        allowed = (
+        return bool(
             self.any_line or line.lstrip().startswith("#") or notes.expired_until(line, self.today)
             or notes.same_topic(words, self.topics)
             or any(notes.shared_words(words, request) for request in self.requests)
             or (bool(words) and any(words <= notes.topic_words(other) for other in (*staying, *elsewhere)))
         )
-        self.refused = self.refused or not allowed
-        return allowed
 
 
 def _parse(reply: str | None) -> list[Any] | None:
@@ -330,11 +341,11 @@ class MemoryPass:
             return False
 
         parsed = _parse(reply)
-        applied, refused = [], []
+        applied, refused, kept = [], [], []
         if parsed is None:
             self._discarded(chat_id, reply, "first")
         else:
-            applied, refused = await self._apply(home, scope, chat_id, offered, parsed, status, messages, held)
+            applied, refused, kept = await self._apply(home, scope, chat_id, offered, parsed, status, messages, held)
         if refused:
             follow_up = [
                 *request, {"role": "assistant", "content": reply},
@@ -355,15 +366,21 @@ class MemoryPass:
                 if (again := _parse(second)) is None:
                     self._discarded(chat_id, second, "consolidation")
                 else:
-                    done, _ = await self._apply(home, scope, chat_id, offered, again, status, messages, held, consolidation=True)
+                    done, _, _ = await self._apply(
+                        home, scope, chat_id, offered, again, status, messages, held, consolidation=True,
+                    )
                     applied.extend(done)
         await store.advance_memory_cursor(chat_id, max(m.msg_id for m in messages if m.msg_id is not None))
         # The graph refresh and embeddings run beside this pass, never inside it: a first-time backlog can take long,
         # and a provider outage or database error only pauses the index.
         app.dispatch._spawn(app.knowledge.run_background())
 
-        if scope == "owner_dm" and applied:
-            await self._tell_owner(applied, forget=_asks_forget(messages, chat_id))
+        # A later write may have taken a line the first reply could not remove; only the ones still there are reported.
+        kept = [
+            (file, line) for file, line in dict.fromkeys(kept) if line in self._read(home, offered[file]).split("\n")
+        ]
+        if scope == "owner_dm" and (applied or kept):
+            await self._tell_owner(applied, forget=_asks_forget(messages, chat_id), kept=kept)
         return True
 
     @staticmethod
@@ -470,10 +487,11 @@ class MemoryPass:
     async def _apply(
         self, home, scope: Scope, chat_id: int, offered: dict[str, str], ops: list,
         status: frozenset[str] | None, messages: list[StoredMessage], held: bool = False, *, consolidation: bool = False,
-    ) -> tuple[list[_Applied], list[_Refused]]:
-        """Apply each op; returns the written changes and the ones refused for size. With `held`, a dated plan is
-        never replaced or removed: a question op asks the owner instead."""
-        applied, refused = [], []
+    ) -> tuple[list[_Applied], list[_Refused], list[tuple[str, str]]]:
+        """Apply each op; returns the written changes, the ones refused for size, and each (note name, line) the
+        removal check kept. With `held`, a dated plan is never replaced or removed: a question op asks the owner
+        instead."""
+        applied, refused, kept = [], [], []
         forget = scope == "owner_dm" and _asks_forget(messages, chat_id) and not consolidation
         # The first pass records what the owner said, so a line of his notes only goes if that touches it. Making room is
         # the tidy-up's job, which runs only after a write was refused for size and leaves recent lines alone.
@@ -496,13 +514,15 @@ class MemoryPass:
                     log.warning("memory op skipped in chat %s: %s", chat_id, op)
                     continue
             if check is not None:
-                check.refused = False
+                check.kept = ()
             receipt, problem = self._write(home, scope, chat_id, offered, op, refused, held, consolidation, forget, check)
-            if check is not None and check.refused and not again and queue:
+            if check is not None and check.kept and not again and queue:
                 queue.append((op, True))  # a line written later in this reply may be its correction
                 continue
-            if check is not None and receipt is not None:
-                check.wrote(receipt.added)
+            if check is not None:
+                kept.extend((op["file"], line) for line in check.kept)
+                if receipt is not None:
+                    check.wrote(receipt.added)
             turn_log.event(
                 "memory_op", op=op, result="written" if problem is None else "refused for size" if not problem else problem,
             )
@@ -510,7 +530,7 @@ class MemoryPass:
                 applied.append(receipt)
             if problem:
                 log.warning("memory op skipped in chat %s: %s", chat_id, problem)
-        return applied, refused
+        return applied, refused, kept
 
     async def _question(
         self, home, chat_id: int, offered: dict[str, str], op: dict, messages: list[StoredMessage],
@@ -596,6 +616,8 @@ class MemoryPass:
                 )
         except (OSError, ValueError) as exc:
             return None, str(exc)
+        if check is not None:
+            check.kept = result.kept
         if result.ok:
             if result.added or result.removed:
                 return _Applied(file, kind, result.added, result.removed), None
@@ -605,7 +627,9 @@ class MemoryPass:
             return None, ""
         return None, f"{file}: {result.error}"
 
-    async def _tell_owner(self, applied: list[_Applied], *, forget: bool) -> None:
+    async def _tell_owner(
+        self, applied: list[_Applied], *, forget: bool, kept: list[tuple[str, str]] | None = None,
+    ) -> None:
         """A silent note in the owner's DM; it joins the DM's history as an event, not a message."""
         app = self.app
         details = []
@@ -619,6 +643,7 @@ class MemoryPass:
                 details.append(f"Removed {len(change.removed)} note(s) from {change.file} on request")
             else:
                 details.extend(f"Removed from {change.file}: {shorten(notes.fact_text(line), 120)}" for line in change.removed)
+        details.extend(f"Kept in {file}: {shorten(notes.fact_text(line), 120)}" for file, line in kept or ())
         for start in range(0, len(details), 12):
             batch = details[start:start + 12]
             try:
