@@ -300,6 +300,15 @@ async def test_an_approval_while_the_desktop_is_busy_keeps_the_card(make_app):
     assert sorted(row["brief"] for row in await app.store.desktop_tasks(OWNER)) == [BRIEF["brief"], "something else"]
 
 
+async def test_a_held_desktop_task_card_expires_after_two_hours(make_app):
+    app, fleet, _ = await held_task(make_app)
+    [proposal] = await app.proposals.pending()
+    app.store._conn.execute("UPDATE proposals SET created_at = ? WHERE id = ?", ("2000-01-01T00:00:00+00:00", proposal["id"]))
+    assert await app.proposals.decide(proposal["id"], True) == "Expired"
+    assert (await app.store.get_proposal(proposal["id"]))["status"] == "expired"
+    assert await app.store.desktop_tasks(OWNER) == []
+
+
 async def test_a_desktop_task_in_a_clean_turn_starts_directly(make_app):
     app, fleet, out = await held_task(make_app, marked=False)
     assert json.loads(out)["status"] == "pending"

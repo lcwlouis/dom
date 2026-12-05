@@ -674,6 +674,10 @@ class Proposals:
         if row["kind"] == "activity_level":
             return await app.active_context.learning.decide(proposal_id, "allow" if approve else "notnow", via="dashboard")
         if row["kind"] == "desktop_task" and approve:
+            if now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME:  # a held brief goes stale fast
+                if await app.store.decide_proposal(proposal_id, "expired", at, self._apply):
+                    await app.store.record_owner_event(f"Expired proposal #{row['public_id']}")
+                return "Expired"
             return await self._start_task(row, body, at)
         try:
             if row["kind"] == "plugin":
@@ -727,8 +731,9 @@ class Proposals:
             if claimed:
                 await app.store.record_owner_event(f"Approved proposal #{row['public_id']}, but the desktop task did not start")
                 return f"Approved, but it did not start: {error}"[:200]  # a button answer holds 200
-            if str(error) == "already handled":
-                return "already handled"
+            again = await app.store.get_proposal(row["id"])
+            if str(error) == "already handled" or again is None or again["status"] != "pending":
+                return "already handled"  # another tap took it meanwhile
             return f"Still pending, not started: {error}"[:200]
         await app.store.record_owner_event(f"Approved proposal #{row['public_id']}")
         return "Approved"
