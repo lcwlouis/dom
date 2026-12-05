@@ -45,7 +45,7 @@ Memory self-edit (`memory_self_edit = false` by default) is an optional,
 owner-DM-only path alongside the background memory pass. When enabled, Dom can
 propose edits to notes (`USER.md`, `NOTES.md`, the private and public journals,
 `MEMORY.md`, people notes, chat notes, and place, project and goal notes) as a unified diff with a one-line
-reason on an approval card. Nothing is written until the owner approves, and
+reason on an approval card (a line with only a few words changed [shows once](memory.md), with both marked). Nothing is written until the owner approves, and
 approval rebases the proposal's change onto the file as it is by then (a line-by-line
 three-way merge that compares what the edits say, so several edits to one note can be approved in turn) and refuses
 if the same lines changed, if an insertion cannot be told from a repeat of one already there (including two that share lines where they

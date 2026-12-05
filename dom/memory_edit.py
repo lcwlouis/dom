@@ -20,6 +20,7 @@ from dom.config import Config
 from dom.home import UNBOUNDED, Home, PrivateAccessError, content_version, has_room, limit_for, make_room
 from dom.style import DASHES, scrub_dashes
 from dom.tools import Tool, TurnCtx
+from dom.word_diff import inline_rows, marked
 
 REASON_LIMIT = 200
 MAX_JOURNAL_CHARS = 65536
@@ -585,9 +586,10 @@ def apply_proposal(config: Config, home: Home, body: dict) -> None:
 
 
 def format_summary(heading: str, body: dict) -> str:
-    """Format a `memory_edit` proposal for Telegram cards and /proposals."""
+    """Format a `memory_edit` proposal for Telegram cards and /proposals: its diff, with a small edit to a line shown as
+    one line with the changed words marked (dom/word_diff.py)."""
     diff = body.get("diff") or "\n".join(memory_diff(body["file"], body["old"], body["new"]))
-    return f"{heading}\n\n{diff}" if diff else heading
+    return f"{heading}\n\n" + "\n".join(map(marked, inline_rows(diff.split("\n")))) if diff else heading
 
 
 async def _propose_memory_edit(args: dict, ctx: TurnCtx) -> str:

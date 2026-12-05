@@ -866,7 +866,7 @@ async def test_soul_chat_retries_once_when_the_edit_quote_is_loose(make_app, bro
         response = await client.post("/api/memory/soul", headers=JSON, json=said("He hates chicken rice"))
         assert response.status_code == 200
         assert response.json()["reply"] == "Chicken rice is dead to me."
-        assert "Hates chicken rice." in response.json()["proposal"]["diff"][-1]
+        assert response.json()["proposal"]["diff"] == [{"words": [["=", "An old line"], ["+", "\nHates chicken rice."]]}]
         retry = app.script.requests[1]["messages"]
         assert retry[-2]["role"] == "assistant" and "exactly once" in retry[-1]["content"]
     assert app.home.read("SOUL.md") == "An old line"

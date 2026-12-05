@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Small note edits read as one line.** When an edit changes only a few words, the card shows the line once with the changes marked: `[-old-]{+new+}` in Telegram, struck-through and underlined words in the dashboard (soul and world edits there too). A bigger rewrite still shows the old line and the new one.
+
 ## [0.9.15] - 2026-12-05
 
 - **Dom tells you when he shuts down or comes back.** A requested stop sends one short system notice to your private chat, saying whether he is restarting, updating or stopped. A start sends one only after an unexpected stop or a version change. Set `lifecycle_notices = false` in `config.toml` to turn them off.
