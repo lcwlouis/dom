@@ -182,6 +182,11 @@ class Run:
             self.usage_chat = self.chat_id
 
 
+def check_brief(brief: object) -> None:
+    if not isinstance(brief, str) or not brief.strip() or len(brief) > 2000:
+        raise ValueError("a task brief must be 1 to 2,000 characters")
+
+
 class DesktopWorker:
     def __init__(
         self, app: App, sandbox: LocalSandbox | RemoteSandbox, *,
@@ -338,8 +343,7 @@ class DesktopWorker:
         too little memory), or None; it runs once nothing else stands in the way."""
         if chat_id != self.app.owner_id:
             raise ValueError("desktop tasks are available only in the owner's DM")
-        if not isinstance(brief, str) or not brief.strip() or len(brief) > 2000:
-            raise ValueError("a task brief must be 1 to 2,000 characters")
+        check_brief(brief)
         if container not in (None, self.container):
             raise ValueError(f"this worker runs the {self.container} container")
         async with self.control:

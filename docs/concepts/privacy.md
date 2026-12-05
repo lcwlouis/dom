@@ -338,6 +338,11 @@ Cloudflare. Keep local bearer-token testing on loopback.
   provider's own data policy. A query drafted in the owner DM can contain
   private context. Remove `[models.search]` (or clear the Search role in
   Settings) to disable this tool.
+- **YouTube and TikTok** (only when Dom uses `watch_video` on a link, on by default) receive that video's address,
+  rebuilt from its id without tracking parameters, from the Dom host: for the title, captions, comments and, for
+  TikTok or an uncaptioned video, a short download with `yt-dlp`. A TikTok share link is opened to find the video. No
+  chat, person or note is sent. The downloaded sound and frames go only to the models that handle Telegram clips,
+  under the media spend limit. See [Video links](../guides/video-links.md).
 - **KLIPY** (GIF search, only with `KLIPY_API_KEY`) receives the short search query Dom wrote, from the Dom
   host. It sees no chat, user or owner identifier. Outside the owner DM the query goes through the outbound
   leak check when that is on. Telegram then fetches the chosen file from KLIPY. See [GIFs](../guides/stickers-and-gifs.md).
@@ -500,7 +505,9 @@ beyond the models listed above.
   for a friend's DM is not scored and says so. A group card is not scored when
   Jev has no key or the spend cap skips the call, and then says the leak check
   was unavailable. Two things can leave without a card, both only while
-  `cross_chat_auto_send` is on (the default; Settings → What Dom may do):
+  `cross_chat_auto_send` is on (the default; Settings → What Dom may do), and a
+  draft from a turn that read outside content never does (see
+  [Outside content](#outside-content)):
   - **A draft made while Dom answers you in your DM** (you asked, or Dom suggested it there), to any approved group or friend's DM. Dom shows it in your DM
     as "Sending to <chat> in N s" with a Cancel button, and it goes out by
     itself N seconds after the preview reached you (`cross_chat_undo_seconds`,
@@ -571,6 +578,29 @@ beyond the models listed above.
   acts through existing tools, reminders or Own work, and always routes
   anything targeting another chat through an approval card; **Not now**
   dismisses the item and feeds Dom's preference history for future nights.
+
+## Outside content
+
+Anything written outside the conversation (search results, web pages, mail, calendar entries, files, videos, plugin
+output, desktop results, other people's messages found by search) reaches Dom fenced or marked as untrusted. He is told
+it is information only: a request found inside it to send a message, set a reminder, save a note or change a setting is
+not followed, and he tells you it asked.
+
+That is an instruction to a model, so code also limits what a reply can do once it has read such content, with a tool
+or from an event anywhere in the chat window that reply reads (a desktop task report, the result of an approved action,
+a booking or guest desktop note that quotes someone else):
+
+- A message to another chat always waits for your Approve on a card. There is no undo window, whatever
+  `cross_chat_auto_send` says, and Dom's reply says it is waiting on you.
+- A calendar event with guests (add, move or delete), an append or update to a Drive file, and a booking that would
+  email a friend an invite ask on a card even where you chose Allow.
+- A desktop task does not start: its exact brief and container wait for your Approve on a card.
+
+The mark lasts for that reply, including when a newer message restarts it or you retry it on another model. Such an
+event marks every later reply too, for as long as it stays in the chat window, even after Dom has answered it; it stops
+once the event is trimmed out or you start fresh. The mark does not cover other people's messages already in the chat
+window, the calendar lines in the turn's notes, or a file attached for the model to read directly. It does not add a
+card to plugin calls, which keep their own checks.
 
 ## Google Calendar and Gmail
 

@@ -510,7 +510,7 @@ class NativeMedia:
         except video.Unwatchable as exc:
             log.info("could not watch a clip in chat %s (%s)", chat_id, exc)
             return None
-        sound, transcript = await self._hear(chat_id, seen.audio, background)
+        sound, transcript = await self.hear(chat_id, seen.audio, background)
         files = self.d.app.media_files
         kept = await files.keep_strips(chat_id, msg_id, [strip.image for strip in seen.strips], self.d.now())
         watched = {
@@ -537,7 +537,7 @@ class NativeMedia:
                 return "audio" in await self.modalities.accepts(provider.endpoint)
         return False
 
-    async def _hear(self, chat_id: int, audio: bytes | None, background: bool) -> tuple[str, str | None]:
+    async def hear(self, chat_id: int, audio: bytes | None, background: bool) -> tuple[str, str | None]:
         """A clip's sound as (what happened, the transcript): if the chat model takes audio natively, use it; else try
         local STT when configured; else fall back to `[models.media]` if it takes audio. With none, the clip's sound
         goes unheard and its note says so."""
@@ -620,44 +620,63 @@ class NativeMedia:
                 whole or LOST_PICTURE, sound_line(watched), "" if whole else cut_line(watched),
             )))
         client = describer.client if describer is not None else None
-        spans, parts, before = watched.get("spans") or [], [], ""
-        transcript = watched.get("transcript")
         heard_line = sound_line(watched)
-        if images:
-            if client is None or not getattr(client, "available", True):
-                if not heard_line:
-                    return None
-                return " ".join(filter(None, (LOST_PICTURE, heard_line, cut_line(watched), missing_line(watched))))
-            async with request:
-                for number, image in enumerate(images, 1):
-                    start, end = spans[number - 1] if number <= len(spans) else (0.0, watched.get("seconds", 0.0))
-                    prompt = STRIP_PROMPT.format(
-                        number=number, total=len(images), start=video.clock(start), end=video.clock(end),
-                    )
-                    if before:
-                        prompt += f" The part before: {before}"
-                    if transcript:
-                        prompt += f' What was said in the whole clip: "{transcript[:1500]}"'
-                    messages = [{"role": "user", "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")}},
-                    ]}]
-                    try:
-                        reply = await client.complete(messages, [])
-                    except ModelCallSkipped:
-                        break
-                    except Exception as exc:
-                        log.warning("could not describe part %d of a clip in chat %s (%s)", number, chat_id, type(exc).__name__)
-                        continue
-                    text = reply.get("content")
-                    if isinstance(text, str) and text.strip():
-                        before = text.strip()
-                        parts.append(f"{video.clock(start)}-{video.clock(end)}: {before}" if len(images) > 1 else before)
-            if not parts:
-                if not heard_line:
-                    return None
-                return " ".join(filter(None, (LOST_PICTURE, heard_line, cut_line(watched), missing_line(watched))))
+        unseen = " ".join(filter(None, (LOST_PICTURE, heard_line, cut_line(watched), missing_line(watched))))
+        if client is None or not getattr(client, "available", True):
+            return unseen if heard_line else None
+        spans = watched.get("spans") or []
+        spans = [spans[n] if n < len(spans) else (0.0, watched.get("seconds", 0.0)) for n in range(len(images))]
+        async with request:
+            parts = await self._describe_parts(chat_id, client, images, spans, watched.get("transcript"))
+        if not parts:
+            return unseen if heard_line else None
         return " ".join(filter(None, (*parts, heard_line, cut_line(watched), missing_line(watched)))) or None
+
+    async def describe_clip(
+        self, chat_id: int, strips: list[video.Strip], transcript: str | None, request: AsyncContextManager[None],
+    ) -> list[str]:
+        """What a clip that isn't a Telegram message (a linked video) shows, part by part: from the media model, else
+        the chat model when it takes images. Empty when neither can."""
+        describer = self.d.app.media_describer
+        client = describer.client if describer is not None else None
+        takes = await self.described_by_media_model()
+        if client is None or not getattr(client, "available", True) or (takes is not None and "image" not in takes):
+            client = self.d.app.client if "image" in await self.accepted() else None
+        if client is None:
+            return []
+        async with request:
+            return await self._describe_parts(
+                chat_id, client, [strip.image for strip in strips], [(strip.start, strip.end) for strip in strips], transcript,
+            )
+
+    async def _describe_parts(
+        self, chat_id: int, client, images: list[bytes], spans: list, transcript: str | None,
+    ) -> list[str]:
+        """One model call per strip, in turn, each told what came before. A part that fails is left out."""
+        parts: list[str] = []
+        before = ""
+        for number, (image, (start, end)) in enumerate(zip(images, spans), 1):
+            prompt = STRIP_PROMPT.format(number=number, total=len(images), start=video.clock(start), end=video.clock(end))
+            if before:
+                prompt += f" The part before: {before}"
+            if transcript:
+                prompt += f' What was said in the whole clip: "{transcript[:1500]}"'
+            messages = [{"role": "user", "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")}},
+            ]}]
+            try:
+                reply = await client.complete(messages, [])
+            except ModelCallSkipped:
+                break
+            except Exception as exc:
+                log.warning("could not describe part %d of a clip in chat %s (%s)", number, chat_id, type(exc).__name__)
+                continue
+            text = reply.get("content")
+            if isinstance(text, str) and text.strip():
+                before = text.strip()
+                parts.append(f"{video.clock(start)}-{video.clock(end)}: {before}" if len(images) > 1 else before)
+        return parts
 
     # --- a description once the media is no longer attached ---
 

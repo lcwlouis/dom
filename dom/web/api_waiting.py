@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dom.plugins.manifest import NETWORK_NOTICE
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
-from dom.proposals import APPROVE_ALL_KINDS, APPROVE_ALL_MAX, MEMORY_FILES, soul_edit_lines
+from dom.proposals import APPROVE_ALL_KINDS, APPROVE_ALL_MAX, MEMORY_FILES, desktop_task_detail, soul_edit_lines
 from dom.public_id import GONE
 from dom.reminders import import_proposal_detail
 from dom.telegram import owner
@@ -31,7 +31,7 @@ JSON_POSTS = {
 ID = Field(gt=0, lt=2**63)  # a pending send's number (not a proposal's: proposals are named by public ids)
 KINDS = (
     "soul_edit", "skill", "plugin", "memory_fact", "memory_edit", "lan_address", "cross_chat", "chat_approval",
-    "activity_draft", "activity_level", "reminder",
+    "activity_draft", "activity_level", "reminder", "desktop_task",
 )
 
 
@@ -102,6 +102,8 @@ def _card(row: dict) -> dict:
         }
     elif kind == "cross_chat":
         card |= {"text": body["text"], "reason": body["reason"], "leak_score": body.get("leak_score")}
+    elif kind == "desktop_task":
+        card["text"] = desktop_task_detail(body)
     elif kind == "memory_edit":
         card |= {"file": body["file"], "diff": row.get("changes", [])}
     elif kind == "activity_draft":

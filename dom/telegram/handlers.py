@@ -47,6 +47,7 @@ from dom.world import World
 from dom.llm import ChatClient, FallbackClient, routed_client
 from dom.media import MediaDescriber
 from dom.stt import SttClient
+from dom.video_links import VideoLinks
 from dom.media_files import MediaFiles
 from dom.memory_doctor import CALLBACK as DOCTOR_CALLBACK, MemoryDoctor
 from dom.memory_import import MemoryImport
@@ -134,6 +135,7 @@ class App:
     google: GoogleIntegration = field(init=False)
     booking: Booking = field(init=False)  # offers friends times inside the owner's windows (v0.8.6 W2)
     name_cards: NameCards = field(init=False)  # the owner's confirm cards for a preferred name
+    video_links: VideoLinks = field(init=False)  # watching YouTube and TikTok links (watch_video)
     plugin_command_times: dict[int, float] = field(default_factory=dict)  # per-chat cooldown outside the owner DM
     menu_dirty: bool = False  # True if set_my_commands failed and must be retried on the next background tick
     traces: TraceWriter | None = None  # the debug tracer (dom.tracer), opened by `dom run`
@@ -185,6 +187,7 @@ class App:
         self.google = GoogleIntegration(self)
         self.booking = Booking(self)
         self.name_cards = NameCards(self)
+        self.video_links = VideoLinks(self)
         if self.config.desktop_hosts:
             self.desktop_worker = DesktopFleet(self)
         if self.cloud_studio is not None and self.cloud_studio.running_chat_keys is None:

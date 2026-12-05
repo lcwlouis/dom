@@ -24,7 +24,7 @@ uv run python scripts/config_reference.py > docs/reference/configuration.md
 | `cap_owner_dm` | `false` | Make the owner's DM obey both spend caps. Off (the default), the owner's own chat is never paused by a cap, though what it spends still counts toward them. A cap is checked before each paid call and the cost counts once it returns, so calls already in flight (one per lane, the owner DM's included, plus background work) can finish past it by their own cost. |
 | `area_spend_caps_usd` | `{}` | Optional monthly USD limit per area (`chat`, `media`, `search`, `desktop`, `memory`), as a `[area_spend_caps_usd]` table. An area at its limit pauses that kind of work for the rest of the month while the others go on. An area left out, or set to zero, has no limit of its own. |
 | `ephemeral_replies` | `false` | Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group. In other groups the private reply goes to the owner's DM with a note explaining why. |
-| `cross_chat_auto_send` | `true` | Let a message for another chat go out without an approval card. Two paths qualify, and nothing else does. One: a message Dom drafts for an approved group or friend's DM while answering you in your DM (at your request or at Dom's suggestion) is shown in your DM first as "Sending to <chat> in N s" with a Cancel button, and goes out by itself when the time is up unless you cancel (`cross_chat_undo_seconds`). Two: your own /relay <chat> <text> in your DM sends your typed text, verbatim, to the approved group whose title matches exactly, at once. Either way the private-text check and a Jev leak score under 0.5 must pass: a draft that fails the score or has none (Jev down) gets the usual approval card instead, and /relay refuses. A draft Dom starts in your DM outside a reply to you (a noticing follow-up, an opener or a plan) always gets a card, and groups and friends' DMs can't draft one. Off, every message waits for your Approve or Reject. |
+| `cross_chat_auto_send` | `true` | Let a message for another chat go out without an approval card. Two paths qualify, and nothing else does. One: a message Dom drafts for an approved group or friend's DM while answering you in your DM (at your request or at Dom's suggestion) is shown in your DM first as "Sending to <chat> in N s" with a Cancel button, and goes out by itself when the time is up unless you cancel (`cross_chat_undo_seconds`). Two: your own /relay <chat> <text> in your DM sends your typed text, verbatim, to the approved group whose title matches exactly, at once. Either way the private-text check and a Jev leak score under 0.5 must pass: a draft that fails the score or has none (Jev down) gets the usual approval card instead, and /relay refuses. A draft Dom starts in your DM outside a reply to you (a noticing follow-up, an opener or a plan), or in a reply that read outside content such as web pages, mail or files, always gets a card, and groups and friends' DMs can't draft one. Off, every message waits for your Approve or Reject. |
 | `cross_chat_undo_seconds` | `30` | How long, in seconds, you can cancel a message Dom drafted before it goes out by itself (see `cross_chat_auto_send`). A pending send that is overdue when Dom restarts becomes an approval card instead. |
 | `memory_self_edit` | `false` | Allow Dom to propose edits to notes in the owner's DM. Each proposal appears on an approval card with a unified diff and a one-line reason; nothing changes until the owner approves. |
 | `core_memory_cap` | `30` | Most core memories (pinned note lines) across all of Dom's notes, the owner's pins included. Core memories never fade and the memory pass never rewrites them. At the cap Dom must unpin a line previously pinned by Dom before pinning another. |
@@ -370,6 +370,21 @@ Editable and testable in **Settings → Providers → Speech-to-text**. The serv
 | `workspace.share_with_chats` | `false` | Let groups and friends' DMs read the workspace's `shared/` folder: Dom may list and read files there for them, never write, and nothing else in the workspace. A document someone sends in such a chat then lands in `shared/inbox/<chat id>/`, readable only by that chat. Off, only your DM reaches the workspace. Settings → What Dom may do. |
 
 See [The shared workspace](../guides/desktop.md#the-shared-workspace) for what the folder is and who reaches it.
+
+## Video links
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `video_links.enabled` | `true` | Offer the `watch_video` tool in every chat, for YouTube and TikTok links: the title, YouTube's captions, a short download for clips without them, and top comments. Only the video's own address is sent out. |
+| `video_links.download` | `true` | Download a short low-resolution copy of a TikTok, or of a video without captions, with `yt-dlp` and `ffmpeg` (when both are installed), to hear it and look at its frames. Off, only titles, YouTube captions and comments are read. |
+| `video_links.max_minutes` | `3` | Most minutes downloaded from one video, from its start. |
+| `video_links.max_download_mb` | `25` | Largest download, in MB, for one video. |
+| `video_links.comments` | `10` | Most top comments read with a video. Zero reads none. |
+| `video_links.per_chat_daily` | `10` | New videos fetched for one chat per day in `timezone`; a cached one doesn't count. Zero fetches none. |
+| `video_links.daily` | `30` | New videos fetched across all chats per day. The owner's DM counts toward it but isn't stopped by it; zero fetches none anywhere else. |
+| `video_links.cache_hours` | `24` | Hours what was fetched about a video is reused before it is fetched again. Zero keeps nothing. |
+
+See the [video links guide](../guides/video-links.md) for what `watch_video` reads and how to install `yt-dlp`.
 
 ## Self-directed work
 
