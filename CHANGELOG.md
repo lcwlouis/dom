@@ -6,6 +6,7 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Dom tells you when he shuts down or comes back.** A requested stop sends one short system notice to your private chat, saying whether he is restarting, updating or stopped. A start sends one only after an unexpected stop or a version change. Set `lifecycle_notices = false` in `config.toml` to turn them off.
 - **Note edits can't cut your lines.** Dom's search in your DM now gives him whole note lines rather than 160-character snippets, which he copied back into edits and so cut lines short. He can change just the words that differ (with `in_line` to pick the line), and an edit that cuts a line off mid-way, or drops its end without saying so, is refused.
 - **One card per line, and no card that can only fail.** A new edit from Dom replaces the card waiting on the same line, including the memory doctor's, and the doctor adds no second one. Cards the note has moved past are closed as superseded or already in the note, on approval and before the Waiting page or `/proposals` lists them. An approval that can't succeed says why and closes the card.
 - **Fewer trivial tidy-ups.** The memory doctor files a one-line rewording only when it saves at least 25 characters or 20% of the line.

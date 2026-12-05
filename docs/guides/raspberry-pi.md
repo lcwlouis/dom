@@ -90,6 +90,17 @@ launchd agent restarts it the same way with `KeepAlive` set to `{ SuccessfulExit
 Pi's local time, with idle I/O scheduling. The backup command keeps the latest
 seven archives in `~/dom/backups`. Archives include `.env` and private data, and the owner's place photos (`media/places/`); the rest of `media/` is left out, since Telegram keeps those files.
 
+## Shutdown and start notices
+
+When Dom is asked to stop, he sends one system notice to your private chat before he exits, such as
+`⏻ Dom is shutting down (stopped)`. The reason is `restarting` for the dashboard's Restart, `updating to vX.Y.Z` while
+`/update` or `dom deploy` stops the service, and `stopped` otherwise: `systemctl restart` and a plain stop send Dom the
+same signal. The send gets three seconds, so an unreachable Telegram doesn't hold up the shutdown.
+
+A start is quiet after a requested stop on the same version. Dom says `⏻ Dom is back after an unexpected stop` after a
+crash, a kill or a power cut, and `⏻ Dom is back on vX.Y.Z` when another version ran last. To turn all of these off, set
+`lifecycle_notices = false` at the top of `config.toml` and restart.
+
 ## Memory used by downloads
 
 `yt-dlp`, Deno and `ffmpeg` run inside the bot service, so their memory counts toward its `MemoryHigh` and
