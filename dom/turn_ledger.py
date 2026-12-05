@@ -17,6 +17,7 @@ from dom.jev import JevUnavailable
 from dom.notice import shorten
 from dom.secrets import redact_secrets
 from dom.usage import ModelCallSkipped, model_request
+from dom.video_links import SAW_FRAMES, WATCHED, parse_link
 
 log = logging.getLogger(__name__)
 
@@ -77,8 +78,12 @@ def receipt(function: dict, result: str) -> Receipt:
             facts[key] = [{field: row[field] for field in _RECEIPT_FIELDS if field in row}
                           for row in data[key] if isinstance(row, dict)]
     lower = result.strip().lower()
-    if name == "watch_video":  # the result's first line is Dom's own code saying whether he saw or heard any of it
-        facts["watched"] = result.startswith("watched:")
+    if name == "watch_video":  # the result's first line is Dom's own code saying what he got of the video
+        first = result.split("\n", 1)[0]
+        facts["watched"] = first.startswith(WATCHED)
+        facts["saw"] = facts["watched"] and SAW_FRAMES in first  # the picture, not only captions or sound
+        if link := parse_link(args.get("url")):
+            facts["url"] = link.url
     mutation = action in _MUTATIONS.get(name, ())
     outcome: Outcome = "done"
     if not lower or lower.startswith(_REFUSED_PREFIX) or data.get("error") or data.get("ok") is False:
@@ -174,19 +179,56 @@ _AFFIRM = re.compile(
 )
 # Saying he watched a video: "watched it", "i've seen the clip", "i just watched." Not "i saw the title", nor "i
 # watched a film last night".
+_NOT_ITS_WORDS = r"(?!['\s]*(?:titles?|descriptions?|comments?|captions?|thumbnails?|links?)\b)"
 _SEEN_THING = (
-    r"(?:(?:(?:the|that|this|your)\s+(?:whole\s+|full\s+|entire\s+)?(?:thing|video|vid|clip|tik\s?tok|short|reel)"
-    r"|the whole thing|it(?!\s+coming\b))\b(?!\s+(?:title|description|comments?|captions?|thumbnail|link)\b)"
+    r"(?:(?:(?:the|that|this|your)\s+(?:whole\s+|full\s+|entire\s+)?"
+    r"(?:(?:youtube|yt)\s+(?:one|video|vid|clip|short)|tik\s?tok(?:\s+(?:one|video|vid|clip))?|thing|video|vid|clip|short|reel)"
+    rf"|the whole thing|all of it|it(?!\s+coming\b))\b{_NOT_ITS_WORDS}"
     r"|(?:that|this)(?=\s*(?:[.!,;)]|$)|\s+(?:one|already|lol|lmao|haha|earlier)\b))"
 )
+# More than one of them: "watched both", "seen them all", "watched the two clips".
+_SEEN_SEVERAL = (
+    r"(?:(?:(?:both|all|each)(?:\s+of)?(?:\s+(?:the|these|those|your))?(?:\s+(?:two|three|2|3))?"
+    r"|(?:the|these|those|your)(?:\s+(?:two|three|2|3|both))?)"
+    rf"\s+(?:videos|vids|clips|tik\s?toks|reels)\b{_NOT_ITS_WORDS}"
+    r"|(?:them\s+(?:both|all)|(?:both|all)\s+of\s+(?:them|these|those)|all\s+(?:two|three|2|3)|both|them|these|those)"
+    r"(?=\s*(?:[.!,;)]|$)|\s+(?:lol|lmao|haha|already|earlier|too)\b))"
+)
+_SEVERAL = re.compile(_SEEN_SEVERAL, re.I)
 _ADVERBS = r"(?:(?:just|already|finally|actually|totally|literally|ok|okay|did)\s+)*"
+_SEEN_ANY = rf"(?:{_SEEN_SEVERAL}|{_SEEN_THING})"
 _WATCHED_VIDEO = re.compile(
-    rf"\bi(?:'ve| have)?\s+{_ADVERBS}(?:(?:watched|saw|seen)\s+{_SEEN_THING}|watched(?=\s*(?:[.!,;)]|$)))"
+    rf"\bi(?:'ve| have)?\s+{_ADVERBS}(?:(?:watched|saw|seen)\s+{_SEEN_ANY}|watched(?=\s*(?:[.!,;)]|$)))"
     r"|(?:^|[,;:\u2014])\s*(?:(?:ok(?:ay)?|yeah|yea|yep|yes|ya|ha(?:ha)+|lol|lmao|alright|bro|omg|just|finally|already)\b[,!]?\s*)*"
-    rf"(?:(?:watched|saw)\s+{_SEEN_THING}|(?:finished|been)\s+watching\b|watched(?=\s*(?:[.!,;)]|$)))",
+    rf"(?:(?:watched|saw)\s+{_SEEN_ANY}|(?:finished|been)\s+watching\b(?:\s+{_SEEN_SEVERAL})?|watched(?=\s*(?:[.!,;)]|$)))",
     re.I,
 )
 _IF_WATCHED = re.compile(r"\b(?:if|once|when|after|until|before|unless|wish|should|would|could|will)\b|'ll\b", re.I)
+_NAMED_PLATFORM = {
+    "youtube.com": re.compile(r"\b(?:youtube|yt)\b", re.I),
+    "tiktok.com": re.compile(r"\btik\s?tok", re.I),
+}
+# Saying how it looks, which captions and sound can't tell him: "the editing is insane", "looks so good", "i saw him
+# fall".
+_PICTURE = r"(?:visuals?|footage|frames|cinematography|camera\s?work|editing|animation|choreo(?:graphy)?|outfits?|(?:facial\s+)?expressions?)"
+_HOW_MUCH = r"(?:so|really|super|pretty|kinda|insanely|actually)"
+_LOOKS_LIKE = r"(?:amazing|insane|beautiful|stunning|clean|sick|gorgeous|cursed|unreal|crazy|wild|fake|blurry|cinematic|smooth|fire)"
+_VISUAL_CLAIM = re.compile(
+    rf"\b(?:the|those|these|that|its|his|her|their)\s+(?:\w+\s+)?{_PICTURE}\s+(?:is|are|was|were|looks?|looked|goes|go|though|tho)\b"
+    rf"|\b(?:saw|seen|see|love[ds]?|loving|liked?)\s+(?:the|those|these|that|how\s+the)\s+(?:\w+\s+)?(?:{_PICTURE}|picture)\b"
+    r"|\b(?:visually|on[- ]?screen)\b|\bin the (?:frames?|footage)\b|\bfrom what i (?:saw|could see)\b"
+    rf"|\b(?:it|that|this|(?:the|that|this)\s+(?:video|vid|clip|tik\s?tok|short|reel))\s+(?:looks?|looked)\s+(?:{_HOW_MUCH}\s+)?"
+    rf"(?:good|great|nice|real|{_LOOKS_LIKE})\b"
+    rf"|(?:^|[,;:\u2014])\s*looks?\s+(?:{_HOW_MUCH}\s+(?:good|great|nice|real|{_LOOKS_LIKE})|{_LOOKS_LIKE})\b"
+    r"|\b(?:saw|seen)\s+(?:(?:him|her|them)\s+(?:\w+ing|do|jump|fall|dance|run|cry|laugh)|the\s+(?:part|bit|moment|scene))\b"
+    r"|\bthe (?:look on (?:his|her|their) face|way (?:he|she|they|it) (?:looks?|looked|moves?|moved|dances?|danced))\b",
+    re.I,
+)
+_GUESS = re.compile(
+    r"\b(?:probably|bet|guess|apparently|supposedly|sounds?|captions? says?|according|they say|if|would|might|must)\b"
+    r"|\b(?:can'?t|cannot|couldn'?t|didn'?t) (?:tell|see|say)\b|\bno idea\b",
+    re.I,
+)
 _HOLD_ON = re.compile(r"\b(?:hold on|give me a (?:sec|moment)|on it|checking now|let me search)\b", re.I)
 # Other mutations need a receipt for the same object and kind of change.
 _OTHER_OBJECT = {
@@ -325,21 +367,53 @@ _OTHER_CLAIMS = {
 }
 
 
-def _claims_watching(text: str) -> bool:
-    for match in _WATCHED_VIDEO.finditer(text):
+def _said(pattern: re.Pattern, text: str):
+    """The matches in a sentence that are said outright: not denied, reported of someone else, or conditional."""
+    for match in pattern.finditer(text):
         before = _CLAUSE.split(text[:match.start()])[-1]
         if not (_NEGATED.search(before) or _REPORTED.search(before) or _IF_WATCHED.search(before)):
-            return True
-    return False
+            yield match
 
 
-def _unwatched(ledger: TurnLedger, ctx) -> bool:
-    """Whether a claim of having watched has nothing behind it: no watch_video result this turn gave him any of a
-    video, and either one was tried or the turn is about a link he hasn't watched in this chat."""
-    tried = [item for item in ledger.entries if item.tool == "watch_video"]
-    if any(item.facts.get("watched") for item in tried):
+def _claims_watching(text: str) -> bool:
+    return any(_said(_WATCHED_VIDEO, text))
+
+
+def _claims_picture(text: str) -> bool:
+    return not _GUESS.search(text) and any(_said(_VISUAL_CLAIM, text))
+
+
+def _false_watch_claim(text: str, ledger: TurnLedger, ctx) -> bool:
+    """Whether a claim of having watched has nothing behind it. With no watch_video result this turn that gave him any
+    of a video, that is when one was tried or the turn is about a link he hasn't watched in this chat. With some
+    watched and others not (failed this turn, or in the turn and never tried), it is when the claim covers several of
+    them or names the site of one he missed; a bare "watched it" can be about the one he did watch."""
+    claims = [match[0] for match in _said(_WATCHED_VIDEO, text)]
+    if not claims:
         return False
-    return bool(tried or ctx.unwatched_videos)
+    tried = [item for item in ledger.entries if item.tool == "watch_video"]
+    if not any(item.facts.get("watched") for item in tried):
+        return bool(tried or ctx.unwatched_videos)
+    seen = {item.facts.get("url") for item in tried if item.facts.get("watched")} - {None}
+    failed = {item.facts.get("url") for item in tried if not item.facts.get("watched")} - {None}
+    missed = (failed | set(ctx.unwatched_videos)) - seen
+    if not missed:
+        return False
+
+    def on(site: str, urls: set[str]) -> bool:
+        return any(site in url for url in urls)
+
+    return any(
+        _SEVERAL.search(claim)
+        or any(named.search(claim) and on(site, missed) and not on(site, seen) for site, named in _NAMED_PLATFORM.items())
+        for claim in claims
+    )
+
+
+def _false_picture_claim(text: str, ledger: TurnLedger) -> bool:
+    """Whether a sentence says how a video looks when no watch_video result this turn showed him any picture."""
+    tried = [item for item in ledger.entries if item.tool == "watch_video"]
+    return bool(tried) and not any(item.facts.get("saw") for item in tried) and _claims_picture(text)
 
 
 def _claimed(pattern: re.Pattern, text: str) -> bool:
@@ -460,8 +534,10 @@ def _verdict(
         return False, "memory"
     if _claimed(_CHECKED, clean) and not ledger.match("web_search", "run"):
         return False, "search"
-    if _unwatched(ledger, ctx) and _claims_watching(clean):
+    if _false_watch_claim(clean, ledger, ctx):
         return False, "video"
+    if _false_picture_claim(clean, ledger):
+        return False, "picture"
 
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
     move_requested = bool(ctx.active_reminders and MOVE_REMINDER_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
@@ -621,9 +697,13 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
         return [Bubble(text="i haven't changed the notes in this reply.")]
     if "search" in reasons:
         return [Bubble(text="i haven't got a search result to go on here.")]
-    if reasons == {"video"} and not any(item.mutation and item.outcome != "refused" for item in ledger.entries):
-        tried = any(item.tool == "watch_video" for item in ledger.entries)
-        return [Bubble(text="couldn't actually watch that one." if tried else "i haven't watched that one yet.")]
+    if reasons <= {"video", "picture"} and not any(item.mutation and item.outcome != "refused" for item in ledger.entries):
+        tried = [item for item in ledger.entries if item.tool == "watch_video"]
+        if not any(item.facts.get("watched") for item in tried):
+            return [Bubble(text="couldn't actually watch that one." if tried else "i haven't watched that one yet.")]
+        if "video" in reasons:
+            return [Bubble(text="didn't manage to watch all of those.")]
+        return [Bubble(text="i didn't see the picture on that one, only got the words.")]
     if reasons == {"unset reminder"} and not ledger.match("remind", "create", "update", "cancel"):
         return [Bubble(text="i haven't set that reminder yet.")]
     # Never deny what a receipt shows went through: say what did, from the receipts alone.

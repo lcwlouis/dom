@@ -50,6 +50,7 @@ log = logging.getLogger("dom.video_links")
 
 TOOL_NAME = "watch_video"
 WATCHED = "watched:"  # how a result that gave Dom something of the video itself begins; the turn ledger looks for it
+SAW_FRAMES = "saw frames from"  # in that first line when Dom saw the picture, not only read or heard the words
 CALLS_PER_TURN = 2
 
 YOUTUBE_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"})
@@ -65,6 +66,8 @@ HTTP_SECONDS = 10
 INFO_SECONDS = 60  # yt-dlp reading a video's page (on a Pi this includes the JavaScript YouTube asks for)
 DOWNLOAD_SECONDS = 120
 LOOK_SECONDS = 200  # frames, transcript and descriptions of one downloaded clip
+FETCH_SECONDS = 300  # everything fetched about one video, all the steps together
+BUSY_SECONDS = 10  # how long a call waits for another video's fetch to finish before giving up
 REDIRECTS = 3
 META_BYTES = 256_000
 PLAYER_BYTES = 3_000_000
@@ -391,14 +394,28 @@ def _environment() -> dict[str, str]:
     return env
 
 
-def _folder_bytes(folder: Path) -> int:
-    total = 0
+_INFO_FILE = "info.json"  # the details handed back to yt-dlp for the download; not part of the clip
+_SOURCE = re.compile(r"clip\.f[^.]+\.\w+")  # one finished stream of a clip that comes as separate picture and sound
+_MERGING = re.compile(r"clip\.temp\.\w+")  # what ffmpeg is writing while it joins or repairs a clip
+_FINAL = re.compile(r"clip\.\w+")
+
+
+def _download_bytes(folder: Path) -> int:
+    """How big the download in `folder` is. While ffmpeg joins picture and sound, the two sources and the joined copy
+    are all there: that is one clip twice over, so the larger side is counted, not both."""
+    sizes: dict[str, int] = {}
     for path in folder.iterdir():
+        if path.name == _INFO_FILE:
+            continue
         try:
-            total += path.stat().st_size
+            sizes[path.name] = path.stat().st_size
         except OSError:
             pass  # renamed or removed while we looked
-    return total
+    joined = {name for name in sizes if _MERGING.fullmatch(name)}
+    if any(_SOURCE.fullmatch(name) for name in sizes):  # renamed into place, the sources not yet removed
+        joined |= {name for name in sizes if _FINAL.fullmatch(name)}
+    copy = sum(sizes[name] for name in joined)
+    return max(copy, sum(sizes.values()) - copy)
 
 
 def _kill(process: asyncio.subprocess.Process) -> None:
@@ -415,9 +432,9 @@ async def run_yt_dlp(
     binary: str, args: list[str], timeout: float, *, folder: Path | None = None, max_bytes: int = 0,
 ) -> tuple[int, bytes]:
     """One yt-dlp run as (exit code, output). It is killed, with what it started, on a timeout, a cancelled turn, or
-    once the files in `folder` pass `max_bytes` (its own size check doesn't cover every way it downloads)."""
+    once the download in `folder` passes `max_bytes` (its own size check doesn't cover every way it downloads)."""
     process = await asyncio.create_subprocess_exec(
-        binary, *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        *video.expendable(binary, *args), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE, env=_environment(), start_new_session=True,
     )
     done = asyncio.ensure_future(process.communicate())
@@ -425,7 +442,7 @@ async def run_yt_dlp(
         async with asyncio.timeout(timeout):
             while not done.done():
                 await asyncio.wait({done}, timeout=0.5)
-                if folder is not None and max_bytes and _folder_bytes(folder) > max_bytes:
+                if folder is not None and max_bytes and _download_bytes(folder) > max_bytes:
                     raise Refused("the clip was too big to download")
         output, errors = done.result()
     except BaseException:
@@ -441,28 +458,41 @@ async def run_yt_dlp(
 
 
 async def video_info(binary: str, url: str, comments: int) -> dict | None:
-    """yt-dlp's report on a video, with up to `comments` top comments. Asked again without them if that fails, so a
-    site that won't give comments doesn't cost the rest."""
+    """yt-dlp's report on a video, with up to `comments` top comments. Asked again without them if yt-dlp gives up, so
+    a site that won't give comments doesn't cost the rest; a run that timed out isn't repeated."""
     attempts = [["--write-comments", "--extractor-args", f"youtube:comment_sort=top;max_comments={comments},{comments},0,0"]] if comments else []
     for extra in (*attempts, []):
         try:
             code, output = await run_yt_dlp(binary, [*_BASE_ARGS, "--dump-single-json", *extra, "--", url], INFO_SECONDS)
-            if code == 0 and isinstance(info := json.loads(output), dict):
-                return info
+            if code:
+                continue
+            info = json.loads(output)
         except (OSError, ValueError, TimeoutError, Refused) as exc:
             log.warning("could not read a video's details with yt-dlp (%s)", type(exc).__name__)
+            return None
+        return info if isinstance(info, dict) else None
     return None
 
 
-async def download(binary: str, url: str, folder: Path, *, seconds: int, whole: bool, max_mb: int) -> Path:
+async def download(
+    binary: str, url: str, folder: Path, *, info: dict, seconds: int, whole: bool, max_mb: int,
+) -> Path:
     """A low-resolution copy of the clip in `folder`: all of it when it is short enough (`whole`), else its first
-    `seconds`. Raises Refused when nothing usable arrived within the size and time allowed."""
+    `seconds`. yt-dlp is handed `info`, its own report from video_info, so the video's page isn't read a second time
+    (it ignores the address then, and goes back to it only if the report no longer works). Raises Refused when nothing
+    usable arrived within the size and time allowed."""
+    saved = folder / _INFO_FILE
+    # The address it would go back to is ours, and no commenter is written to disk.
+    report = {key: value for key, value in info.items() if key != "comments"} | {"webpage_url": url}
     args = [
-        *_BASE_ARGS, "--no-progress", "-f", "bv*[height<=480]+ba/b[height<=480]/bv*+ba/b", "-S", "res:360,+size,+br",
+        *_BASE_ARGS, "--no-progress",
+        # One file that has picture and sound first: joining two streams costs ffmpeg time, memory and disk.
+        "-f", "b[height<=480]/bv*[height<=480]+ba/b/bv*+ba", "-S", "res:360,+size,+br",
         "--max-filesize", f"{max_mb}M", "--match-filters", "!is_live", "--merge-output-format", "mp4",
         *(() if whole else ("--download-sections", f"*0-{seconds}")),
-        "-o", str(folder / "clip.%(ext)s"), "--", url,
+        "-o", str(folder / "clip.%(ext)s"), "--load-info-json", str(saved), "--", url,
     ]
+    await asyncio.to_thread(saved.write_text, json.dumps(report), "utf-8")
     try:
         code, _ = await run_yt_dlp(binary, args, DOWNLOAD_SECONDS, folder=folder, max_bytes=max_mb * 1_048_576)
     except TimeoutError:
@@ -528,7 +558,7 @@ def status_line(report: Report) -> str:
         got.append("read its captions" + (" (only the first part)" if report.captions_cut else ""))
     stretch = f"{'the first' if report.clip_cut else 'all'} {video.clock(report.looked)}"
     if report.frames:
-        got.append(f"saw frames from {stretch}")
+        got.append(f"{SAW_FRAMES} {stretch}")
     if report.heard:
         got.append(f"heard {stretch}")
     unseen = "" if report.frames else " You did not see the picture."
@@ -577,12 +607,14 @@ class VideoLinks:
         tz = ZoneInfo(self.app.config.timezone)
         return datetime.combine(now.astimezone(tz).date(), time.min, tz).astimezone(timezone.utc)
 
-    async def _over_limit(self, chat_id: int, now: datetime) -> str | None:
+    async def _over_limit(self, ctx: TurnCtx, now: datetime) -> str | None:
+        """The daily limits. The owner's DM counts toward the total across chats but isn't stopped by it, so what is
+        asked for in other chats can't use up the owner's videos."""
         config = self.app.config.video_links
-        here, everywhere = await self.app.store.video_fetches(chat_id, self._day_start(now).isoformat())
+        here, everywhere = await self.app.store.video_fetches(ctx.chat_id, self._day_start(now).isoformat())
         if here >= config.per_chat_daily:
             return "this chat's limit of new videos for today is used up"
-        if everywhere >= config.daily:
+        if everywhere >= config.daily and not ctx.is_owner_dm():
             return "today's limit of new videos is used up"
         return None
 
@@ -600,11 +632,15 @@ class VideoLinks:
                 return _failed(str(exc))
         report = await self._cached(link)
         if report is None:
-            async with self._busy:
+            try:  # another chat's video must not hold this reply for as long as that one takes
+                await asyncio.wait_for(self._busy.acquire(), BUSY_SECONDS)
+            except TimeoutError:
+                return _failed("busy with another video, try again shortly")
+            try:
                 report = await self._cached(link)  # it may have been fetched while this call waited
                 if report is None:
                     now = self._now()
-                    if reason := await self._over_limit(ctx.chat_id, now):
+                    if reason := await self._over_limit(ctx, now):
                         return _failed(reason)
                     # Counted before the work, so a failed or interrupted fetch uses the allowance too.
                     await self.app.store.count_video_fetch(
@@ -613,6 +649,8 @@ class VideoLinks:
                     report, held_back = await self._fetch(link, ctx)
                     if report.anything and not held_back:
                         await self._keep(report)
+            finally:
+                self._busy.release()
         if not report.anything:
             return _failed("; ".join(report.missed) or "the site gave nothing back")
         if report.watched:  # under the link as it was shared too, so a share link counts as watched
@@ -646,10 +684,19 @@ class VideoLinks:
         )
 
     async def _fetch(self, link: Link, ctx: TurnCtx) -> tuple[Report, bool]:
-        """The tiers, cheapest first. The flag says something was held back only for this call (a spend limit, a
-        timeout), so the answer shouldn't be cached for others."""
+        """What can be had of a video within FETCH_SECONDS. The flag says something was held back only for this call (a
+        spend limit, a timeout), so the answer shouldn't be cached for others."""
+        report = Report(link.platform, link.url)  # filled in step by step, so running out of time keeps what there is
+        try:
+            async with asyncio.timeout(FETCH_SECONDS):
+                return report, await self._tiers(link, report, ctx)
+        except TimeoutError:
+            report.missed.append("fetching it took too long")
+            return report, True
+
+    async def _tiers(self, link: Link, report: Report, ctx: TurnCtx) -> bool:
+        """The tiers, cheapest first. True when something was held back only for this call."""
         config = self.app.config.video_links
-        report = Report(link.platform, link.url)
         await self._oembed(link, report)
         binary = yt_dlp()
         info = await video_info(binary, link.url, config.comments) if binary else None
@@ -675,12 +722,12 @@ class VideoLinks:
                 "yt-dlp couldn't open the video" if info is None else None
             )
             if reason is None:
-                reason, held_back = await self._look(binary, link, report, ctx)
+                reason, held_back = await self._look(binary, link, info, report, ctx)
             if not report.watched and link.platform == "tiktok" and track is not None:
                 await self._captions(link, track, report)
             if reason:
                 report.missed.insert(0, ("no captions; " if link.platform == "youtube" else "") + reason)
-        return report, held_back
+        return held_back
 
     async def _oembed(self, link: Link, report: Report) -> None:
         site = "youtube" if link.platform == "youtube" else "tiktok"
@@ -717,7 +764,9 @@ class VideoLinks:
         report.captions, report.captions_from = text[:TEXT_CHARS], track.label
         report.captions_cut = len(text) > TEXT_CHARS
 
-    async def _look(self, binary: str, link: Link, report: Report, ctx: TurnCtx) -> tuple[str | None, bool]:
+    async def _look(
+        self, binary: str, link: Link, info: dict, report: Report, ctx: TurnCtx,
+    ) -> tuple[str | None, bool]:
         """Download a short low-resolution clip, then hear it and look at its frames, under the media spend limits.
         Returns what went wrong (or None) and whether that holds for this call only. The files are gone on return."""
         config = self.app.config.video_links
@@ -732,14 +781,12 @@ class VideoLinks:
         try:
             with tempfile.TemporaryDirectory(prefix="dom-link-") as folder:
                 clip = await download(
-                    binary, link.url, Path(folder), seconds=seconds, max_mb=config.max_download_mb,
+                    binary, link.url, Path(folder), info=info, seconds=seconds, max_mb=config.max_download_mb,
                     whole=report.duration is not None and report.duration <= seconds,
                 )
                 async with asyncio.timeout(LOOK_SECONDS):
-                    async with native._watching:  # one clip in memory and ffmpeg at a time, Telegram's included
-                        seen = await video.watch(
-                            await asyncio.to_thread(clip.read_bytes), min(report.duration or seconds, seconds),
-                        )
+                    async with native._watching:  # one clip in ffmpeg at a time, Telegram's included
+                        seen = await video.watch(clip, min(report.duration or seconds, seconds))
                     report.looked = min(seen.seconds, float(seconds))
                     report.clip_cut = seen.cut or (
                         report.looked >= seconds - 1 if report.duration is None else report.duration > report.looked + 1.5

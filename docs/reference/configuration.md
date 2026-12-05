@@ -381,7 +381,7 @@ See [The shared workspace](../guides/desktop.md#the-shared-workspace) for what t
 | `video_links.max_download_mb` | `25` | Largest download, in MB, for one video. |
 | `video_links.comments` | `10` | Most top comments read with a video. Zero reads none. |
 | `video_links.per_chat_daily` | `10` | New videos fetched for one chat per day in `timezone`; a cached one doesn't count. Zero fetches none. |
-| `video_links.daily` | `30` | New videos fetched across all chats per day. Zero fetches none. |
+| `video_links.daily` | `30` | New videos fetched across all chats per day. The owner's DM counts toward it but isn't stopped by it; zero fetches none anywhere else. |
 | `video_links.cache_hours` | `24` | Hours what was fetched about a video is reused before it is fetched again. Zero keeps nothing. |
 
 See the [video links guide](../guides/video-links.md) for what `watch_video` reads and how to install `yt-dlp`.

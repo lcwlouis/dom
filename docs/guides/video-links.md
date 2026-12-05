@@ -22,8 +22,11 @@ and TikTok share links (`vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/t/...`). P
 the picture and sound of live streams, and other sites are left out.
 
 Each result says what Dom actually got. If he could only read the title, or nothing at all, a reply that claims he
-watched it is put back or cut. This check covers plain English claims such as "watched it" or "saw the clip", so treat
-it as a guard rail rather than a proof.
+watched it is put back or cut. With two links, "watched both" is cut when only one of them worked. When he only read
+captions or heard the sound, a reply that says how the video looks is put back or cut too. A bare "watched it" after
+one of two videos worked is let through, since it can mean that one. These checks cover plain English claims such as
+"watched it", "saw the clip" or "the editing is insane", in the reply being written, so treat them as a guard rail
+rather than a proof.
 
 ## Install the tools
 
@@ -35,6 +38,8 @@ needs a third:
   `brew install yt-dlp`;
 - [Deno](https://docs.deno.com/runtime/getting_started/installation/), which current `yt-dlp` uses to read YouTube.
 
+On a Pi these share the bot service's memory limit; see [Memory used by downloads](raspberry-pi.md#memory-used-by-downloads).
+
 Dom looks for `yt-dlp` in `~/.local/bin` first and then on `PATH`, and lets it find Deno in `~/.deno/bin` too, so the
 usual user installs work under the systemd service. Avoid the distribution's `apt` package, which is usually too old
 to work. The sites change often: when downloads start failing, run `uv tool upgrade yt-dlp`. `dom doctor` and Dom's
@@ -45,14 +50,18 @@ to work. The sites change often: when downloads start failing, run `uv tool upgr
 | Setting in `[video_links]` | Default | What it limits |
 | --- | --- | --- |
 | `per_chat_daily` | 10 | New videos for one chat per day |
-| `daily` | 30 | New videos across all chats per day |
+| `daily` | 30 | New videos across all chats per day; your DM counts toward it but isn't stopped by it |
 | `max_minutes` | 3 | Minutes downloaded from one video |
 | `max_download_mb` | 25 | Size of one download |
 | `comments` | 10 | Top comments read; `0` reads none |
 | `cache_hours` | 24 | How long a fetched video is reused |
 
 Dom watches at most two videos in one reply. A cached video costs nothing and does not count against the daily limits;
-a failed fetch does count. A partial answer is kept for 15 minutes only.
+a failed fetch does count. A partial answer is kept for 15 minutes only. Your DM still has its own `per_chat_daily`
+limit, and what strangers ask for in groups can't use up your videos.
+
+One video is fetched at a time. A call made while another is being fetched waits 10 seconds and then says Dom is busy;
+that costs nothing against the limits. One video gets five minutes in all, after which Dom answers with what he has.
 
 Reading details, captions and comments calls no extra model. Transcribing and describing a downloaded clip uses the
 same routes as Telegram clips (your chat model or [local speech-to-text](models-and-providers.md) for sound, the media

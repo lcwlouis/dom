@@ -441,7 +441,13 @@ class VideoLinksConfig(BaseModel):
     per_chat_daily: int = Field(
         10, ge=0, description="New videos fetched for one chat per day in `timezone`; a cached one doesn't count. Zero fetches none.",
     )
-    daily: int = Field(30, ge=0, description="New videos fetched across all chats per day. Zero fetches none.")
+    daily: int = Field(
+        30, ge=0,
+        description=(
+            "New videos fetched across all chats per day. The owner's DM counts toward it but isn't stopped by it; "
+            "zero fetches none anywhere else."
+        ),
+    )
     cache_hours: int = Field(
         24, ge=0, le=720, description="Hours what was fetched about a video is reused before it is fetched again. Zero keeps nothing.",
     )

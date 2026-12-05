@@ -87,7 +87,7 @@ default_outfit = ""
 enabled = true  # watch_video: Dom looks at YouTube and TikTok links in any chat
 download = true  # short downloads for TikTok and uncaptioned videos; needs yt-dlp and ffmpeg
 per_chat_daily = 10  # new videos per chat per day
-daily = 30  # new videos per day across all chats
+daily = 30  # new videos per day across all chats; your DM counts but isn't stopped by it
 
 [web]
 enabled = false

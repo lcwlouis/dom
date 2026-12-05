@@ -3,6 +3,8 @@
 import asyncio
 import ipaddress
 import json
+import subprocess
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -17,7 +19,7 @@ from dom.media import MediaDescriber
 from dom.models import StoredMessage
 from dom.stt import SttClient
 from dom.tools import TurnCtx, enabled_tools
-from dom.turn_ledger import TurnLedger, _claims_watching, receipt
+from dom.turn_ledger import TurnLedger, _claims_watching, _verdict, receipt
 from dom.usage import ModelCallSkipped
 from dom.video_links import (
     Link, Refused, Report, VideoLinks, Web, caption_text, info_track, links_in, parse_link, player_track, render,
@@ -117,7 +119,8 @@ class Tools:
         return clip
 
     async def watch(self, clip, known_duration=None):
-        self.watched.append(clip)
+        assert isinstance(clip, Path)  # read from disk where yt-dlp left it, never loaded into memory first
+        self.watched.append(clip.read_bytes())
         if self.watch_error:
             raise self.watch_error
         step = self.seconds / max(self.strips, 1)
@@ -364,7 +367,7 @@ async def test_a_tiktok_is_downloaded_heard_and_looked_at(make_app, monkeypatch)
     assert head.startswith("watched: you saw frames from all 0:45, heard all 0:45.")
     assert "what is said: we found a very small frog" in body and "a frog on a hand" in body and "(900 likes)" in body
     (url, folder, kw), = tools.downloads
-    assert url == TIKTOK and kw == {"seconds": 180, "max_mb": 25, "whole": True}
+    assert url == TIKTOK and kw == {"info": tools.report, "seconds": 180, "max_mb": 25, "whole": True}
     assert not folder.exists()  # the clip is gone as soon as it was watched
     assert heard and len(media.calls) == 1 and tools.watched == [b"clip"]
     assert "What was said in the whole clip" in media.calls[0][0]["content"][0]["text"]
@@ -377,7 +380,7 @@ async def test_only_the_start_of_a_long_or_unmeasured_video_is_downloaded(make_a
     tools = Tools(monkeypatch, report=info(duration=duration, subtitles={}), seconds=120.0, total=130.0)
     hearing(app)
     result = await watch(app)
-    assert tools.downloads[0][2] == {"seconds": 120, "max_mb": 25, "whole": False}
+    assert tools.downloads[0][2] == {"info": tools.report, "seconds": 120, "max_mb": 25, "whole": False}
     assert "first 2:00" in result and "no captions" not in result.split("\n")[0]
 
 
@@ -515,6 +518,32 @@ async def test_a_failed_fetch_counts_and_zero_fetches_none(make_app):
     assert len(site.requests) == count
 
 
+async def test_other_chats_cannot_use_up_the_owners_videos(make_app, monkeypatch):
+    app = make_app()
+    setup(app, Site(), per_chat_daily=3, daily=2)
+    Tools(monkeypatch, report=info())
+    for n, chat_id in ((1, GROUP), (2, -100777)):
+        assert (await watch(app, other(n), chat_id=chat_id, scope="group")).startswith("watched:")
+    assert "today's limit" in await watch(app, other(3), chat_id=GROUP, scope="group")
+    for n in (3, 4, 5):  # the owner's DM goes on, up to its own chat's limit
+        assert (await watch(app, other(n))).startswith("watched:")
+    assert "this chat's limit" in await watch(app, other(6))
+    assert (await app.store.video_fetches(OWNER, "2000")) == (3, 5)  # and counts toward the total
+    for scope, chat_id in (("friend_dm", 4242), ("group", -100888)):
+        assert "today's limit" in await watch(app, other(7), chat_id=chat_id, scope=scope)
+
+
+async def test_only_the_owners_own_dm_is_past_the_total(make_app, monkeypatch):
+    app = make_app()
+    setup(app, Site(), daily=0)
+    Tools(monkeypatch, report=info())
+    stranger = TurnCtx("group", GROUP, OWNER + 1, app.home, app.store, OWNER, app=app, reply_turn=True)
+    owner_in_a_group = ctx(app, GROUP, "group")
+    for here in (stranger, owner_in_a_group):
+        assert "today's limit" in await app.video_links.watch(CANONICAL, here)
+    assert (await watch(app)).startswith("watched:")
+
+
 async def test_the_cache_is_keyed_by_the_video_and_expires(make_app, monkeypatch):
     app, site = make_app(), Site()
     setup(app, site, cache_hours=2)
@@ -573,6 +602,67 @@ async def test_history_follows_a_chat_and_is_forgotten_with_it(make_app, monkeyp
     assert await app.store.watched_videos(new, [CANONICAL]) == set()
 
 
+# --- one slow video must not hold up the rest -------------------------------------------
+
+async def test_a_call_gives_up_soon_while_another_video_is_being_fetched(make_app, monkeypatch):
+    app = make_app()
+    setup(app, Site())
+    tools = Tools(monkeypatch, report=info())
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(binary, url, comments):
+        started.set()
+        await release.wait()
+        return info()
+
+    monkeypatch.setattr(video_links, "video_info", slow)
+    monkeypatch.setattr(video_links, "BUSY_SECONDS", 0.05)
+    first = asyncio.create_task(watch(app, other(1)))
+    await started.wait()
+    second = await watch(app, other(2), chat_id=GROUP, scope="group")
+    assert second.startswith("error: couldn't watch this video: busy with another video, try again shortly")
+    assert (await app.store.video_fetches(GROUP, "2000"))[0] == 0  # nothing was done, so nothing is counted
+    release.set()
+    assert (await first).startswith("watched:")
+    monkeypatch.setattr(video_links, "video_info", tools.video_info)
+    assert (await watch(app, other(2), chat_id=GROUP, scope="group")).startswith("watched:")  # the lock was let go
+    assert not app.video_links._busy.locked()
+
+
+async def test_one_fetch_has_a_time_budget_and_keeps_what_it_got(make_app, monkeypatch):
+    app = make_app()
+    setup(app, Site())
+    Tools(monkeypatch, report=info(subtitles={}))
+
+    async def stuck(binary, url, comments):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(video_links, "video_info", stuck)
+    monkeypatch.setattr(video_links, "FETCH_SECONDS", 0.2)
+    result = await watch(app, TIKTOK)
+    head, body = fenced(result)
+    assert head.startswith("not watched:") and "fetching it took too long" in head and "A song" in body
+    assert await app.store.video_cached(TIKTOK, app.dispatch.now().isoformat()) is None
+    assert not app.video_links._busy.locked()
+
+
+async def test_the_time_budget_covers_the_download_and_removes_its_files(make_app, monkeypatch):
+    app = make_app()
+    setup(app, Site())
+    tools = Tools(monkeypatch, report=info(subtitles={}))
+    folders = []
+
+    async def stuck(binary, url, folder, **kw):
+        folders.append(folder)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(video_links, "download", stuck)
+    monkeypatch.setattr(video_links, "FETCH_SECONDS", 0.3)
+    result = await watch(app, TIKTOK)
+    assert result.startswith("not watched:") and "fetching it took too long" in result and "(900 likes)" in result
+    assert folders and not folders[0].exists() and tools.watched == []
+
+
 # --- yt-dlp itself ----------------------------------------------------------------------
 
 class Process:
@@ -609,7 +699,13 @@ def spawn(monkeypatch, *processes, writes=0):
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
     monkeypatch.setattr(video_links.os, "killpg", killpg)
+    monkeypatch.setattr(video, "_LINUX", False)  # the Linux wrapper has its own tests
     return started
+
+
+def fetch_clip(folder, **kw):
+    kw = {"info": info(), "seconds": 60, "whole": True, "max_mb": 1} | kw
+    return video_links.download("/fake/yt-dlp", CANONICAL, folder, **kw)
 
 
 async def test_yt_dlp_is_held_to_the_two_sites_and_gets_no_secrets(monkeypatch):
@@ -635,26 +731,170 @@ async def test_details_are_asked_again_without_comments_when_that_fails(monkeypa
 
 async def test_a_download_is_cut_to_length_and_size(monkeypatch, tmp_path):
     started = spawn(monkeypatch, Process(), writes=10)
-    clip = await video_links.download("/fake/yt-dlp", CANONICAL, tmp_path, seconds=180, whole=False, max_mb=1)
+    clip = await fetch_clip(tmp_path, seconds=180, whole=False)
     command = started[0][0]
     assert clip.name == "clip.mp4" and command[command.index("--download-sections") + 1] == "*0-180"
     assert command[command.index("--max-filesize") + 1] == "1M" and command[-2:] == ("--", CANONICAL)
+    assert command[command.index("-f") + 1].startswith("b[height<=480]/bv*[height<=480]+ba/")  # one file first
     clip.unlink()
     started = spawn(monkeypatch, Process(), writes=10)
-    await video_links.download("/fake/yt-dlp", CANONICAL, tmp_path, seconds=180, whole=True, max_mb=1)
+    await fetch_clip(tmp_path, seconds=180)
     assert "--download-sections" not in started[0][0]
+
+
+async def test_the_download_reuses_the_details_instead_of_reading_the_page_again(monkeypatch, tmp_path):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fake-token")
+    started = spawn(monkeypatch, Process(), writes=10)
+    report = info(webpage_url="https://example.org/elsewhere", formats=[{"format_id": "18"}])
+    await fetch_clip(tmp_path, info=report)
+    (command, kwargs), = started
+    saved = Path(command[command.index("--load-info-json") + 1])
+    assert saved.parent == tmp_path
+    written = json.loads(saved.read_text())
+    assert written["formats"] == [{"format_id": "18"}] and written["title"] == "A song"
+    assert written["webpage_url"] == CANONICAL  # where yt-dlp goes back to is ours
+    assert "comments" not in written and "@c1" not in saved.read_text()
+    assert report["comments"]  # the caller's copy is left alone
+    assert command[command.index("--use-extractors") + 1] == "youtube,tiktok" and "--ignore-config" in command
+    assert command[-2:] == ("--", CANONICAL)
+    assert "TELEGRAM_BOT_TOKEN" not in kwargs["env"] and kwargs["start_new_session"] is True
+
+
+async def test_one_video_is_read_once_and_downloaded_from_that_report(make_app, monkeypatch):
+    app = make_app()
+    setup(app, Site())
+    hearing(app)
+    started = []
+
+    async def create(*command, **kwargs):
+        started.append(command)
+        if "--dump-single-json" in command:
+            return Process(json.dumps(info(duration=45, subtitles={})).encode())
+        assert json.loads(Path(command[command.index("--load-info-json") + 1]).read_text())["duration"] == 45
+        Path(command[command.index("-o") + 1].replace("%(ext)s", "mp4")).write_bytes(b"clip")
+        return Process()
+
+    async def watched(clip, known_duration=None):
+        return video.Watched([video.Strip(0, 45, b"jpeg")], 45.0, 45.0, None)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    monkeypatch.setattr(video, "_LINUX", False)
+    monkeypatch.setattr(video_links, "yt_dlp", lambda: "/fake/yt-dlp")
+    monkeypatch.setattr(video, "ffmpeg", lambda: "/fake/ffmpeg")
+    monkeypatch.setattr(video, "watch", watched)
+    assert (await watch(app, TIKTOK)).startswith("watched: you saw frames from")
+    assert ["--dump-single-json" in command for command in started] == [True, False]
+
+
+def files(folder, **sizes):
+    for name, size in sizes.items():
+        (folder / name.replace("__", "-").replace("_", ".")).write_bytes(b"x" * size)
+
+
+@pytest.mark.parametrize(("sizes", "counted"), [
+    ({"clip_f134_mp4": 600, "clip_f140_m4a": 300, "clip_temp_mp4": 850}, 900),  # ffmpeg is joining them
+    ({"clip_f134_mp4": 600, "clip_f140_m4a": 300, "clip_temp_mp4": 950}, 950),  # the joined copy came out larger
+    ({"clip_f134_mp4": 600, "clip_f140_m4a": 300, "clip_mp4": 890}, 900),  # renamed, sources not yet removed
+    ({"clip_f134_mp4_part": 600, "clip_f140_m4a_part": 300}, 900),  # still arriving: all of it counts
+    ({"clip_mp4": 600, "clip_temp_mp4": 590}, 600),  # a repair pass over one file
+    ({"clip_mp4_part": 600, "clip_mp4_part__Frag1": 100}, 700),
+    ({"clip_mp4": 600, "info_json": 5000}, 600),
+])
+def test_how_big_a_download_is(tmp_path, sizes, counted):
+    files(tmp_path, **sizes)
+    assert video_links._download_bytes(tmp_path) == counted
+
+
+async def test_joining_picture_and_sound_does_not_count_the_clip_twice(monkeypatch, tmp_path):
+    process = Process(hang=True)
+    spawn(monkeypatch, process)
+    # 900 kB of sources and the copy being joined: 1.75 MB in the folder for a clip within 1 MB
+    files(tmp_path, clip_f134_mp4=600_000, clip_f140_m4a=300_000, clip_temp_mp4=850_000)
+    run = asyncio.create_task(video_links.run_yt_dlp("/fake/yt-dlp", [], 60, folder=tmp_path, max_bytes=1_048_576))
+    await asyncio.sleep(0.7)  # past a size check
+    assert not run.done() and not process.killed.is_set()
+    files(tmp_path, clip_f140_m4a=600_000)  # the sources themselves are over now
+    with pytest.raises(Refused, match="too big"):
+        await run
+    assert process.killed.is_set()
 
 
 async def test_a_download_that_grows_too_big_or_leaves_nothing_is_refused(monkeypatch, tmp_path):
     process = Process(hang=True)
     spawn(monkeypatch, process, writes=2_000_000)
     with pytest.raises(Refused, match="too big"):
-        await video_links.download("/fake/yt-dlp", CANONICAL, tmp_path, seconds=60, whole=True, max_mb=1)
+        await fetch_clip(tmp_path)
     assert process.killed.is_set()
     (tmp_path / "clip.mp4").unlink()
     spawn(monkeypatch, Process())  # yt-dlp skips a file over --max-filesize and still exits 0
     with pytest.raises(Refused, match="could not be downloaded"):
-        await video_links.download("/fake/yt-dlp", CANONICAL, tmp_path, seconds=60, whole=True, max_mb=1)
+        await fetch_clip(tmp_path)
+    spawn(monkeypatch, Process(), writes=1_048_577)  # the finished file is held to the limit exactly
+    with pytest.raises(Refused, match="too big"):
+        await fetch_clip(tmp_path)
+
+
+async def test_details_are_not_asked_again_after_a_timeout(monkeypatch):
+    process = Process(hang=True)
+    started = spawn(monkeypatch, process, Process(b'{"title": "t"}'))
+    monkeypatch.setattr(video_links, "INFO_SECONDS", 0.05)
+    assert await video_links.video_info("/fake/yt-dlp", CANONICAL, 5) is None
+    assert len(started) == 1 and process.killed.is_set()
+
+
+# --- memory shared with the bot ---------------------------------------------------------
+
+def test_on_linux_a_heavy_program_is_the_first_to_go_when_memory_runs_out(monkeypatch, tmp_path):
+    monkeypatch.setattr(video, "_LINUX", False)
+    assert video.expendable("ffmpeg", "-i", "x") == ("ffmpeg", "-i", "x")
+    monkeypatch.setattr(video, "_LINUX", True)
+    command = video.expendable("/bin/echo", "-n", "a b", "$HOME", "; exit 3", "*0-180")
+    assert command[:2] == ("/bin/sh", "-c") and "/proc/self/oom_score_adj" in command[2] and "1000" in command[2]
+    # Run for real (where /proc can't be written, that line does nothing): the arguments arrive untouched.
+    done = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
+    assert done.stdout == "a b $HOME ; exit 3 *0-180" and done.stderr == ""
+
+
+@pytest.mark.skipif(not Path("/proc/self/oom_score_adj").exists(), reason="Linux only")
+def test_the_mark_is_inherited_by_what_the_program_starts():
+    command = video.expendable("/bin/sh", "-c", "cat /proc/self/oom_score_adj")  # cat is a grandchild
+    assert subprocess.run(command, capture_output=True, text=True, check=True, timeout=10).stdout.strip() == "1000"
+
+
+async def test_yt_dlp_and_ffmpeg_are_started_marked(monkeypatch):
+    started = spawn(monkeypatch, Process(b'{"title": "t"}'), Process())
+    monkeypatch.setattr(video, "_LINUX", True)
+    await video_links.video_info("/fake/yt-dlp", CANONICAL, 0)
+    await video._run("/fake/ffmpeg", "-i", "clip")
+    for (command, _), binary in zip(started, ("/fake/yt-dlp", "/fake/ffmpeg")):
+        assert command[0] == "/bin/sh" and command[3] == binary
+    assert started[0][0][-2:] == ("--", CANONICAL)
+    assert started[0][1]["start_new_session"] is True  # still one group to kill
+
+
+async def test_a_clip_on_disk_is_read_where_it_is(monkeypatch, tmp_path):
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"clip")
+    sources = []
+
+    async def run(binary, *args, **kwargs):
+        sources.append(args[args.index("-i") + 1])
+        return 1, "Duration: 00:00:04.00"
+
+    async def frame(binary, source, at, target, gate):
+        sources.append(str(source))
+        return None
+
+    monkeypatch.setattr(video, "ffmpeg", lambda: "/fake/ffmpeg")
+    monkeypatch.setattr(video, "_run", run)
+    monkeypatch.setattr(video, "_frame", frame)
+    with pytest.raises(video.Unwatchable):
+        await video.watch(clip)
+    assert set(sources) == {str(clip)} and clip.read_bytes() == b"clip"
+    sources.clear()
+    with pytest.raises(video.Unwatchable):
+        await video.watch(b"clip")  # bytes, as a Telegram clip comes, still work
+    assert str(clip) not in sources
 
 
 async def test_yt_dlp_is_killed_on_a_timeout_or_a_cancelled_turn(monkeypatch):
@@ -790,6 +1030,149 @@ async def test_watching_a_share_link_counts_for_the_link_as_shared(make_app, mon
     Tools(monkeypatch, report=info(subtitles={"en": [{"ext": "json3", "url": url}]})).download_error = Refused("blocked")
     assert (await watch(app, short)).startswith("watched:")
     assert await app.store.watched_videos(OWNER, [short, TIKTOK]) == {short, TIKTOK}
+
+
+def seen(url, frames=True, ok=True, key=1):
+    """A ledger entry for one watch_video call, from the result the tool would write."""
+    report = Report("youtube", url, title="A song", looked=60.0)
+    if ok:
+        report.captions, report.captions_from = "words", "en"
+        report.frames = ["a frog"] if frames else []
+    return {"name": "watch_video", "arguments": json.dumps({"url": url})}, render(report), ("watch_video", url, key)
+
+
+def ledger_of(*entries):
+    ledger = TurnLedger()
+    for entry in entries:
+        ledger.record(*entry)
+    return ledger
+
+
+def about(app, *urls):
+    return replace(ctx(app), unwatched_videos=urls)
+
+
+def judged(text, ledger, here):
+    return _verdict(text, ledger, (), "", here, False)
+
+
+def test_the_receipt_says_which_video_and_whether_it_was_seen():
+    shared = f"https://youtu.be/{VIDEO}?si=x"
+    function, result, key = seen(CANONICAL)
+    entry = receipt(function | {"arguments": json.dumps({"url": shared})}, result)
+    assert entry.facts == {"watched": True, "saw": True, "url": CANONICAL}
+    assert receipt(*seen(CANONICAL, frames=False)[:2]).facts == {"watched": True, "saw": False, "url": CANONICAL}
+    assert receipt(*seen(CANONICAL, ok=False)[:2]).facts == {"watched": False, "saw": False, "url": CANONICAL}
+    forged = Report("youtube", CANONICAL, captions="saw frames from all of it", captions_from="en")
+    assert receipt({"name": "watch_video", "arguments": "{}"}, render(forged)).facts == {"watched": True, "saw": False}
+
+
+@pytest.mark.parametrize("claim", [
+    "watched both", "i watched both, wild", "ok i've watched them both", "watched them all", "i've seen all three",
+    "watched the videos", "watched both videos lol", "yeah watched all of them", "finished watching both",
+    "just watched those", "watched the two clips",
+])
+@pytest.mark.parametrize("second", ["failed", "never tried"])
+def test_watching_both_needs_both(make_app, claim, second):
+    app = make_app()
+    entries = [seen(other(1))] + ([seen(other(2), ok=False)] if second == "failed" else [])
+    assert judged(claim, ledger_of(*entries), about(app, other(1), other(2))) == (False, "video")
+    assert judged(claim, ledger_of(seen(other(1)), seen(other(2))), about(app, other(1), other(2))) == (True, "")
+
+
+def test_a_claim_about_the_one_that_was_watched_stands(make_app):
+    app = make_app()
+    ledger, here = ledger_of(seen(other(1)), seen(other(2), ok=False)), about(app, other(1), other(2))
+    for text in ("watched it, banger", "couldn't watch both", "i only managed one of the two", "saw both sides of it"):
+        assert judged(text, ledger, here) == (True, ""), text
+    # tried twice, the second time it worked
+    retried = ledger_of(seen(other(1), ok=False, key=1), seen(other(1), key=2))
+    assert judged("watched them both", retried, about(app, other(1))) == (True, "")
+    # one of them was watched in an earlier turn, so the turn doesn't list it
+    assert judged("watched both", ledger_of(seen(other(2))), about(app, other(2))) == (True, "")
+
+
+def test_naming_the_site_of_the_one_that_was_missed(make_app):
+    app = make_app()
+    here = about(app, CANONICAL, TIKTOK)
+    ledger = ledger_of(seen(CANONICAL), seen(TIKTOK, ok=False))
+    assert judged("i watched the tiktok, so good", ledger, here) == (False, "video")
+    assert judged("watched the tiktok one", ledger, here) == (False, "video")
+    assert judged("watched the youtube one", ledger, here) == (True, "")
+    ledger = ledger_of(seen(CANONICAL, ok=False), seen(TIKTOK))
+    assert judged("watched the youtube video", ledger, here) == (False, "video")
+    assert judged("watched the tiktok", ledger, here) == (True, "")
+
+
+PICTURE_CLAIMS = [
+    "the editing is insane", "the visuals are so clean", "looks so good", "that video looks unreal", "it looks amazing",
+    "i saw him fall lmao", "saw the part where the dog jumps", "the way she dances", "love the animation",
+    "the footage is wild", "what's on screen is chaos", "watched it, the camera work is great", "the outfits though",
+]
+
+
+@pytest.mark.parametrize("claim", PICTURE_CLAIMS)
+def test_the_picture_cannot_be_described_from_captions_or_sound(make_app, claim):
+    app = make_app()
+    here = about(app, CANONICAL)
+    assert judged(claim, ledger_of(seen(CANONICAL, frames=False)), here) == (False, "picture")
+    assert judged(claim, ledger_of(seen(CANONICAL)), here)[0]  # frames were looked at
+    assert judged(claim, TurnLedger(), about(app))[0]  # no video in this turn: ordinary talk
+
+
+@pytest.mark.parametrize("words", [
+    "watched it, the lyrics are corny", "i didn't see the picture", "can't tell how it looks", "i bet the visuals are great",
+    "the captions say the editing is insane", "if the footage is real that's mad", "looks like he's annoyed",
+    "looks good, send it", "you said the editing is insane", "the song is a banger", "is the editing good?",
+])
+def test_words_that_describe_no_picture(make_app, words):
+    app = make_app()
+    assert judged(words, ledger_of(seen(CANONICAL, frames=False)), about(app, CANONICAL))[0], words
+
+
+def test_a_picture_claim_after_a_failed_watch_is_not_backed(make_app):
+    app = make_app()
+    assert judged("the visuals are crazy", ledger_of(seen(CANONICAL, ok=False)), about(app)) == (False, "picture")
+
+
+async def test_watching_both_is_put_back_when_one_failed(make_app, monkeypatch):
+    app = make_app()
+    setup(app, Site())
+    tools = Tools(monkeypatch)
+
+    async def report(binary, url, comments):
+        return info() if url == other(1) else info(subtitles={}, is_live=True)
+
+    monkeypatch.setattr(video_links, "video_info", report)
+    await online(app, OWNER)
+    script = Script(
+        reply(tool_calls=[call("watch_video", {"url": other(1)}), call("watch_video", {"url": other(2)}, "call_2")]),
+        reply(said("watched both, great stuff.")),
+        reply(said("watched them both, great stuff.")),
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        app.client = chat(http, app)
+        await deliver(app, tg(OWNER, OWNER, text=f"{other(1)} {other(2)}"))
+    assert "for every video you mean" in script.requests[2]["messages"][-1]["content"]
+    assert [c[2] for c in app.bot.of("send", OWNER)] == ["didn't manage to watch all of those."]
+    assert tools.downloads == []
+
+
+async def test_a_picture_claim_from_captions_alone_never_goes_out(make_app, monkeypatch):
+    app = make_app()
+    setup(app, Site())
+    Tools(monkeypatch, report=info())  # captions, so nothing is downloaded and nothing is seen
+    await online(app, OWNER)
+    script = Script(
+        reply(tool_calls=[call("watch_video", {"url": CANONICAL})]),
+        reply(said("the editing is insane.")),
+        reply(said("the visuals are so good.")),
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        app.client = chat(http, app)
+        await deliver(app, tg(OWNER, OWNER, text=CANONICAL))
+    assert "how the video looks" in script.requests[2]["messages"][-1]["content"]
+    assert [c[2] for c in app.bot.of("send", OWNER)] == ["i didn't see the picture on that one, only got the words."]
 
 
 def test_a_result_s_first_line_cannot_be_forged_by_the_video():
