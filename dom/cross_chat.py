@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 
-from dom import guard
+from dom import asked_send, guard
 from dom.actions import Actions, Bubble, VideoNote
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
 from dom.style import scrub_dashes
@@ -126,11 +126,15 @@ class CrossChat:
     async def message_chat(
         self, source: int, chat: object, text: object, reason: object, *,
         voice: bool = False, video_note: bool = False, scene: str = "", undo: bool = False, held: bool = False,
+        owner_texts: tuple[str, ...] | None = None, sent_as_asked: set[int] | None = None,
     ) -> str:
         """File a message Dom drafted for another chat. It waits for the owner's Approve on a card, unless `undo` (a
         draft made while answering the owner in his DM) and `cross_chat_auto_send` let it go out by itself after the
         owner's undo window, which only a clean private-text check and leak score allow. `held` (the turn read outside
-        content, which may have asked for this message) always means the card, whatever `undo` says."""
+        content, which may have asked for this message) means the card, whatever `undo` says, with one exception: the
+        owner's own messages in this turn (`owner_texts`, given only for a turn answering them in their DM) asked for a
+        send to this very chat (dom.asked_send). Then it goes the way an unheld draft would, undo window and checks
+        included, once per chat per turn (`sent_as_asked`, shared by the turn's compositions)."""
         if source != self.app.owner_id:
             raise ValueError("Only the owner can publish messages to other chats.")
         if voice and video_note:
@@ -141,11 +145,20 @@ class CrossChat:
             raise ValueError("Write a video note script of up to 200 characters.")
         target, title = await self._target(chat)
         config = self.app.config
-        undo_seconds = config.cross_chat_undo_seconds if undo and not held and config.cross_chat_auto_send else None
+        asked = None
+        if (
+            held and undo and config.cross_chat_auto_send and owner_texts and sent_as_asked is not None
+            and target not in sent_as_asked
+        ):
+            asked = await asked_send.owner_asked(self.dispatch, source, target, owner_texts)
+        may_send = undo and config.cross_chat_auto_send and (not held or asked is not None)
+        undo_seconds = config.cross_chat_undo_seconds if may_send else None
         if await self._file(
             source, target, title, text, reason, scene=clean_scene, voice=voice, video_note=video_note,
-            undo_seconds=undo_seconds, held=held,
+            undo_seconds=undo_seconds, held=held, asked=asked,
         ):
+            if asked is not None:
+                sent_as_asked.add(target)
             return (
                 f"Shown to the owner in his DM once this turn ends. It goes to {title} {undo_seconds} s after that unless "
                 "he cancels it, so don't say it has been sent yet."
@@ -155,7 +168,7 @@ class CrossChat:
     async def _file(
         self, source: int, target: int, title: str, text: str, reason: str, *,
         scene: str = "", voice: bool = False, video_note: bool = False, relay: bool = False, undo_seconds: int | None = None,
-        held: bool = False,
+        held: bool = False, asked: asked_send.Asked | None = None,
     ) -> bool:
         """Run the private-text and leak checks and file the message. `relay` (the owner's own /relay) sends it at once
         without a card and `undo_seconds` sends it by itself after that long unless the owner cancels; both need a
@@ -199,6 +212,8 @@ class CrossChat:
             if scene:
                 body["scene"] = scene
         undo = undo_seconds if cleared else None
+        if asked is not None and undo is not None:  # the record of why a turn that read outside content sent without a card
+            body["asked_by_owner"] = {"name": asked.name, "probability": round(asked.probability, 3)}
         await self.store.create_cross_chat_card(
             body, at.isoformat(), self.day_start(at), auto_approved=relay or undo is not None, undo_seconds=undo,
         )

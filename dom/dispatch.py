@@ -2691,8 +2691,10 @@ class Dispatcher:
         sliders, preset = await for_chat(app.home, app.store, chat_id, self.now())
         answered = ""  # every unread human message this turn answers
         unread = []
+        answers_unread = False  # `unread` holds unread messages, not the already answered newest one
         if not final_bot_turn and newest is not None:
             unread = await app.store.unread_human_turn(chat_id, newest.msg_id, newest.thread_id)
+            answers_unread = bool(unread)
             if not unread:
                 unread = [UnreadText(newest.text or "", newest.authored, newest.msg_id)]
             answered = "\n".join(item.text for item in unread)
@@ -2815,6 +2817,7 @@ class Dispatcher:
             desktop=app.desktop_worker, app=app, participant_ids=tuple(dict.fromkeys(participants)),
             reply_turn=attempt is not None,
             owner_texts=tuple(item.text for item in unread if item.authored),
+            owner_texts_unread=answers_unread and attempt is not None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
             taint=attempt.repair_state.taint if attempt is not None else Taint(),
             unwatched_videos=await app.video_links.unwatched(chat_id, [item.text for item in unread], window),
