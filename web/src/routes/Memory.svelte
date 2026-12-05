@@ -602,6 +602,7 @@
                     text={reminder.text}
                     canApprove={reminder.can_approve}
                     unavailable={reminder.unavailable}
+                    held={reminder.held}
                     canMakeJob={Boolean(reminder.can_make_job)}
                     busy={deciding}
                     onmakejob={() => makeJob(reminder.id)}
@@ -610,7 +611,7 @@
                     {#if !reminder.can_approve}
                       <Button variant="outline" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "reject" })}>Dismiss</Button>
                     {:else}
-                      <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "approve" })}>Approve</Button>
+                      <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "approve" })}>{reminder.held ? "Send as written" : "Approve"}</Button>
                       <Button variant="destructive" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "reject" })}>Reject</Button>
                     {/if}
                   {/snippet}

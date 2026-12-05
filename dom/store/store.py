@@ -4251,8 +4251,49 @@ class Store:
 
         return await self._run(insert)
 
-    async def approve_import_reminder(self, proposal_id: int, chat_id: int, due_at: str, at: str, limit: int,
-                                       matches: Callable[[sqlite3.Row], bool]) -> bool:
+    async def hold_reminder(self, chat_id: int, reminder: dict[str, Any], body: dict, source: str, at: str) -> int | None:
+        """Swap an active reminder for a pending review card. None if it changed or ended meanwhile."""
+        def hold() -> int | None:
+            with self._tx() as conn:
+                if conn.execute(
+                    "UPDATE reminders SET status = 'cancelled', cancelled_by_owner = 0 "
+                    "WHERE chat_id = ? AND id = ? AND status = 'active' AND text = ? AND due_at = ?",
+                    (str(chat_id), reminder["id"], reminder["text"], reminder["due_at"]),
+                ).rowcount != 1:
+                    return None
+                return conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('reminder', ?, ?, ?, ?)",
+                    (reminder["text"], json.dumps(body), source, at),
+                ).lastrowid
+
+        return await self._run(hold)
+
+    async def release_held_reminder(
+        self, proposal_id: int, chat_id: int, reminder_id: int, due_at: str, at: str, limit: int,
+        *, kv: tuple[str, Callable[[str | None], str]] | None,
+    ) -> bool:
+        """Approve a held reminder's card: the same reminder (id and goal link) is active again."""
+        def release(kind: str, body: dict) -> None:
+            if kind != "reminder" or body["unavailable"]:
+                raise ValueError("This reminder proposal can't be approved.")
+            count = self._conn.execute(
+                "SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active'", (str(chat_id),),
+            ).fetchone()[0]
+            if count >= limit:
+                raise ValueError(f"There are already {limit} active reminders.")
+            if self._conn.execute(
+                "UPDATE reminders SET status = 'active', due_at = ?, undeliverable = 0 "
+                "WHERE chat_id = ? AND id = ? AND status = 'cancelled' AND text = ?",
+                (due_at, str(chat_id), reminder_id, body["text"]),
+            ).rowcount != 1:
+                raise ValueError("That reminder is gone. Dismiss this card.")
+
+        return await self.decide_proposal(proposal_id, "approved", at, release, kv=kv)
+
+    async def approve_import_reminder(
+        self, proposal_id: int, chat_id: int, due_at: str, at: str, limit: int, matches: Callable[[sqlite3.Row], bool],
+        *, kv: tuple[str, Callable[[str | None], str]] | None = None,
+    ) -> bool:
         """Schedule and settle in the same transaction, even when two approvals arrive together."""
         def schedule(kind: str, body: dict) -> None:
             if kind != "reminder" or body["unavailable"]:
@@ -4266,7 +4307,7 @@ class Store:
                                      at, limit, body["source"]) is None:
                 raise ValueError(f"There are already {limit} active reminders.")
 
-        return await self.decide_proposal(proposal_id, "approved", at, schedule)
+        return await self.decide_proposal(proposal_id, "approved", at, schedule, kv=kv)
 
     async def active_reminders(self, chat_id: int) -> list[dict[str, Any]]:
         return await self._run(lambda: [

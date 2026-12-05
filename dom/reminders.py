@@ -26,6 +26,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from dom.agent import parse_actions
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
+from dom.instruction_text import reads_as_instruction, text_digest
 from dom.models import StoredMessage
 from dom.notice import send_notice, shorten
 from dom.prompt import build_messages
@@ -46,6 +47,9 @@ IMPORT_TASK_UNAVAILABLE = "Dom can't run this assistant task on a schedule yet."
 IMPORT_TASK_JOBS_OFF = "Turn on scheduled jobs in Settings to run this."
 IMPORT_TASK_UNVERIFIED = "Dom couldn't confirm whether this is a plain reminder or an assistant task."
 IMPORT_SCHEDULE_UNAVAILABLE = "Dom needs a supported schedule before he can set this reminder."
+HELD_TEXT = "This reads like an instruction for Dom, so he won't send it word for word unless you choose Send as written."
+HELD_SOURCE = "held"  # the proposal source of a reminder taken out of delivery for the owner's review
+AS_WRITTEN_PREFIX = "reminder_as_written:"  # + text digest: the owner saw these words and asked for them as they are
 MAX_ATTEMPTS = 10
 MAX_BACKOFF_MINUTES = 60
 UNDELIVERABLE_RETRY = timedelta(hours=6)  # a critical reminder is never given up; a gone destination is tried this slowly
@@ -95,12 +99,17 @@ def _text_key(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+def needs_review(body: dict) -> bool:
+    """Whether approving this reminder card would send an instruction for Dom to the owner word for word."""
+    return not body.get("unavailable") and reads_as_instruction(str(body.get("text") or ""))
+
+
 def import_proposal_detail(body: dict) -> str:
     when = body["when"].replace("T", " ", 1) if body["due_at"] else body["when"]
     cadence = body["repeat"].capitalize()
     importance = " (casual)" if body["importance"] == "casual" else ""
     schedule = f"{cadence}, starting {when}{importance}" if when and body["repeat"] else f"{when}{importance}"
-    return "\n".join(part for part in (schedule, body["unavailable"]) if part)
+    return "\n".join(part for part in (schedule, body["unavailable"], HELD_TEXT if needs_review(body) else "") if part)
 
 
 def reminder_proposal_view(body: dict, *, jobs_enabled: bool) -> dict[str, object]:
@@ -111,11 +120,14 @@ def reminder_proposal_view(body: dict, *, jobs_enabled: bool) -> dict[str, objec
         unavailable = IMPORT_TASK_UNAVAILABLE if jobs_enabled else IMPORT_TASK_JOBS_OFF
     else:
         unavailable = raw_unavailable
+    shown = {**body, "unavailable": unavailable}
+    held = needs_review(shown)
     return {
-        "text": import_proposal_detail({**body, "unavailable": unavailable}),
+        "text": import_proposal_detail(shown),
         "can_approve": not unavailable,
         "unavailable": unavailable,
-        "can_make_job": bool(jobs_enabled and (is_task or raw_unavailable == IMPORT_TASK_UNVERIFIED)),
+        "held": HELD_TEXT if held else "",
+        "can_make_job": bool(jobs_enabled and (held or is_task or raw_unavailable == IMPORT_TASK_UNVERIFIED)),
     }
 
 
@@ -361,14 +373,49 @@ class Reminders:
             raise ValueError(body["unavailable"])
         due = _parse_when(body["due_at"], tz)
         repeat = body["repeat"]
+        held_id = body.get("held_reminder")
         if due <= now:
-            if not repeat or (next_due := _next_due(due, repeat, now, tz)) is None:
+            if repeat and (next_due := _next_due(due, repeat, now, tz)) is not None:
+                due = datetime.fromisoformat(next_due)
+            elif held_id is not None:
+                due = now  # held when it came due: "Send as written" sends it at the next check
+            else:
                 raise ValueError("The proposed time has passed. You can reject this proposal and set a new reminder.")
-            due = datetime.fromisoformat(next_due)
+        # Approving a card that showed the warning is the owner asking for these words; it lands with the approval.
+        as_written = (AS_WRITTEN_PREFIX + text_digest(body["text"]), lambda _: "1") if needs_review(body) else None
+        if held_id is not None:
+            return await self.app.store.release_held_reminder(
+                proposal_id, owner, held_id, due.isoformat(), now.isoformat(), MAX_ACTIVE, kv=as_written,
+            )
         return await self.app.store.approve_import_reminder(
             proposal_id, owner, due.isoformat(), now.isoformat(), MAX_ACTIVE,
-            partial(_matches_import, text=body["text"], due=due, repeat=repeat, tz=tz),
+            partial(_matches_import, text=body["text"], due=due, repeat=repeat, tz=tz), kv=as_written,
         )
+
+    async def holds(self, text: str) -> bool:
+        """Whether `text` must not be sent word for word: it reads like an instruction and the owner has not asked
+        for those words."""
+        return reads_as_instruction(text) and not await self.app.store.kv_get(AS_WRITTEN_PREFIX + text_digest(text))
+
+    async def _hold(self, owner: int, row: dict) -> None:
+        """Take a reminder out of delivery and ask the owner what to do with it, in one transaction."""
+        app, tz = self.app, self._tz
+        async with self._delivery_lock:
+            if owner != app.owner_id:
+                return
+            body = {
+                "text": row["text"], "when": datetime.fromisoformat(row["due_at"]).astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
+                "due_at": row["due_at"], "repeat": row["repeat"], "importance": row["importance"], "source": row["source"],
+                "unavailable": "", "key": json.dumps((_text_key(row["text"]), row["due_at"], row["repeat"])),
+                "held_reminder": row["id"],
+            }
+            proposal_id = await app.store.hold_reminder(owner, row, body, HELD_SOURCE, self._now().isoformat())
+            if proposal_id is None:
+                return
+            self._deliveries.pop(row["id"], None)
+            await self._clear_retry_state(row["id"])
+        log.info("held reminder %s for review: its text reads like an instruction", row["id"])
+        await app.proposals.reminder_held(proposal_id, row, body)
 
     async def active(self) -> list[dict]:
         owner = self.app.owner_id
@@ -613,6 +660,9 @@ class Reminders:
             self._in_flight.add(reminder_id)
 
         try:
+            if not delivery.sent and await self.holds(row["text"]):  # every saved row is judged here, old ones too
+                await self._hold(owner, row)
+                return
             if not delivery.chunks:
                 styled = await self._in_character(owner, row["text"], row["due_at"])
                 text = _carry(styled, row["text"])

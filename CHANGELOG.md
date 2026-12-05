@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Instructions are never sent as reminders.** A reminder whose text reads like an instruction for Dom ("every morning send me a brief of…") is held when it comes due, saved ones included, and waits in Waiting for you: **Send as written**, **Make it a job** or **Dismiss**. Imported cards that read this way carry the same warning, Dom can't save such text as a reminder, a job that only hands its instruction back is held, and Dom's job claims need a matching result.
+
 - **Scheduled jobs add approval cards, DM proposals, and import conversion.** Dom can propose scheduled jobs via `propose_job` and list or pause active jobs via `jobs` in owner DM, and imported assistant routines turn into job approval cards when scheduled jobs are enabled (or offer a **Make it a job** conversion button when off). Both Telegram and the web dashboard let the owner inspect, edit, preview, approve, or reject a job card before anything runs.
 
 - **Scheduled jobs gain a background runner.** Owner-approved jobs can search fixed queries and send a screened text to the owner's DM. Jobs default to off and have daily, per-run and active-job limits. Approval cards and settings controls follow in separate changes.

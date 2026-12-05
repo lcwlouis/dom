@@ -264,6 +264,7 @@
           text={card.text}
           canApprove={card.can_approve !== false}
           unavailable={card.unavailable}
+          held={card.held}
           canMakeJob={Boolean(card.can_make_job)}
           busy={page.busy}
           onmakejob={() => makeJob(card.id)}
@@ -292,6 +293,9 @@
           <Button variant="outline" disabled={page.busy} onclick={() => decide(card.id, false)}>Not now</Button>
         {:else if card.kind === "reminder" && !card.can_approve}
           <Button variant="outline" disabled={page.busy} onclick={() => decide(card.id, false)}>Dismiss</Button>
+        {:else if card.kind === "reminder" && card.held}
+          <Button disabled={page.busy} onclick={() => decide(card.id, true)}>Send as written</Button>
+          <Button variant="destructive" disabled={page.busy} onclick={() => decide(card.id, false)}>Dismiss</Button>
         {:else if card.kind === "job"}
           {#if editingJob !== card.id}
             <Button disabled={page.busy || !card.can_approve} onclick={() => decide(card.id, true)}>Approve</Button>

@@ -6,6 +6,7 @@
     text = "",
     canApprove = true,
     unavailable = "",
+    held = "",
     canMakeJob = false,
     busy = false,
     onmakejob,
@@ -13,18 +14,15 @@
     text?: string;
     canApprove?: boolean;
     unavailable?: string;
+    held?: string;
     canMakeJob?: boolean;
     busy?: boolean;
     onmakejob?: () => void;
   } = $props();
 
-  const note = $derived(canApprove ? "" : unavailable || text);
+  const note = $derived(canApprove ? held : unavailable || text);
   const schedule = $derived(
-    canApprove
-      ? text
-      : unavailable && text.endsWith(unavailable)
-        ? text.slice(0, -unavailable.length).trim()
-        : "",
+    note && text.endsWith(note) ? text.slice(0, -note.length).trim() : canApprove ? text : "",
   );
 </script>
 

@@ -854,7 +854,7 @@ async def _toast(app: App, query: CallbackQuery, text: str | None = None) -> Non
 
 
 SETTLED = {"Expired": "Expired", "Approved": "✅ Approved", "Rejected": "❌ Rejected", "Cancelled": "Cancelled", "already handled": "Already handled"}
-_PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no|preview):([a-z0-9]+)$")
+_PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no|preview|job):([a-z0-9]+)$")
 _REMINDER_BUTTON = re.compile(r"^rem:cancel:([a-z0-9]+)$")
 _PROPOSAL_LABELS = {"approved": "✅ Approved", "rejected": "❌ Rejected", "expired": "Expired"}
 
@@ -1247,6 +1247,18 @@ async def _send_job_preview(app: App, proposal_id: int, *, reply_to: int | None)
         )
 
 
+async def _make_reminder_job(app: App, proposal_id: int) -> None:
+    """Turn a reminder card into a job card (one drafting call) and show the new card."""
+    try:
+        job_ref, _ = await app.proposals.convert_reminder_to_job(proposal_id)
+        row = await app.store.get_proposal(await app.store.resolve("p", job_ref))
+        await app.proposals.send(row, full=True)
+    except (LookupError, ValueError) as exc:
+        await send_notice(app, app.owner_id, "No job card was made", [str(exc)])
+    except Exception as exc:
+        log.warning("could not turn reminder proposal %s into a job (%s)", proposal_id, type(exc).__name__)
+
+
 async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
     action, _, payload = data.partition(":")
     if action == "all":
@@ -1268,6 +1280,17 @@ async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
         outcome = await app.proposals.decide(proposal_id, action == "yes")
         await _toast(app, query, outcome)
         await _settle_button(app, query, outcome)
+    elif action == "job" and not token:
+        row = await app.store.get_proposal(proposal_id)
+        if row is None or row["status"] != "pending" or row["kind"] != "reminder":
+            await _toast(app, query, "already handled")
+            await _settle_button(app, query, "already handled")
+            return
+        if not app.config.jobs.enabled:
+            await _toast(app, query, "Scheduled jobs are off.")
+            return
+        await _toast(app, query, "Making a job card…")
+        app.dispatch._spawn(_make_reminder_job(app, proposal_id))
     elif action == "preview" and not token:
         row = await app.store.get_proposal(proposal_id)
         if row is None or row["status"] != "pending" or row["kind"] != "job":

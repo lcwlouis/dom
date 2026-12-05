@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from dom import turn_log, webread
 from dom.actions import Actions
 from dom.config import PLAN_TIME
+from dom.instruction_text import repeats_instruction
 from dom.notice import send_notice
 from dom.presence import read_habits
 from dom.scheduled_send import WINDOW, compose_and_deliver, latest_slot, scheduled
@@ -600,6 +601,8 @@ class ScheduledJobs:
             elif any(not _known_links(bubble.text, {result.domain for result in found if result.domain})
                      for bubble in actions.bubbles):
                 reason = "the message linked outside the screened sources"
+            elif repeats_instruction(output, job["instruction"]):
+                reason = "the message repeated the job's instruction instead of carrying it out"
             elif any(job_claim(bubble.text) for bubble in actions.bubbles):
                 reason = "the message claimed an action Dom did not take"
             else:

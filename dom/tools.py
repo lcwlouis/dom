@@ -258,6 +258,8 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         if row is None or (isinstance(ref, str) and ref.startswith("r") and row["public_id"] != ref):
             return "error: reminder not found; use list to find its id"
         if action == "update":
+            if isinstance(new_text := args.get("text"), str) and new_text != row["text"] and await ctx.reminders.holds(new_text):
+                return INSTRUCTION_TEXT_REFUSED
             result = await ctx.reminders.update(reminder_id, args, expected_created_at=row["created_at"])
         elif await ctx.reminders.cancel(reminder_id, row["created_at"]):
             result = ctx.reminders.describe({**row, "status": "cancelled"})
@@ -270,6 +272,8 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         if ctx.app is None or (goal_id := await ctx.app.store.resolve("g", goal_ref)) is None or await ctx.app.goals.get(goal_id) is None:
             return f"error: Goal #{goal_ref} not found."
     text, repeat = args.get("text"), args.get("repeat", "")
+    if isinstance(text, str) and await ctx.reminders.holds(text):
+        return INSTRUCTION_TEXT_REFUSED
     try:
         reminder_id, due = await ctx.reminders.schedule(args.get("when"), text, args.get("importance", "normal"), repeat)
     except PastReminderTime:
@@ -287,6 +291,13 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         await ctx.app.goals.link_reminder(goal_id, reminder_id, source="dom")
         result["goal_id"] = await ctx.app.store.public_id("g", goal_id)
     return json.dumps(result)
+
+
+INSTRUCTION_TEXT_REFUSED = (
+    "error: this text reads like an instruction for you, and a reminder is sent word for word, so nothing was saved. "
+    "Write it as a note to the owner. For scheduled work that looks something up or composes something, use propose_job "
+    "if it is offered; otherwise say you can't schedule that."
+)
 
 
 NO_NAGGING = (
@@ -401,6 +412,11 @@ async def _jobs(args: dict, ctx: TurnCtx) -> str:
     action = args.get("action")
     if action == "list":
         rows = await app.store.list_jobs()
+        last_runs = {}
+        for row in rows:
+            runs = await app.store.job_runs(row["id"])
+            if run := next((run for run in runs if not run["slot"].startswith("preview:")), None):
+                last_runs[row["id"]] = {"date": run["slot"], "state": run["state"]}
         return json.dumps([
             {
                 "id": row["public_id"],
@@ -413,6 +429,7 @@ async def _jobs(args: dict, ctx: TurnCtx) -> str:
                 "status": row["status"],
                 "paused_reason": row["paused_reason"],
                 "failures": row["failures"],
+                "last_run": last_runs.get(row["id"]),
             }
             for row in rows
         ], ensure_ascii=False)

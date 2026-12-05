@@ -29,7 +29,7 @@ from dom import notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
 from dom.llm import ChatBudgetExhausted
 from dom.notice import REVIEW_LABEL, link_button, send_notice, shorten
-from dom.reminders import REPEATS, _next_due, _parse_when, _text_key, import_proposal_detail
+from dom.reminders import HELD_SOURCE, REPEATS, _next_due, _parse_when, _text_key, import_proposal_detail, needs_review
 from dom.scheduled import JobSpec, job_validation_message, parse_job_schedule, schedule_label, validate_job_fields
 from dom.store.store import CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.skills import BODY_LIMIT, Skill, skill_diff, skill_text, write_skill
@@ -678,6 +678,23 @@ class Proposals:
         except Exception:
             log.exception("could not notify the owner about proposal %s", proposal_id)
 
+    async def reminder_held(self, proposal_id: int, reminder: dict, body: dict) -> None:
+        """Tell the owner a reminder was held at delivery time, and keep a record Dom reads: it was not sent."""
+        event = (
+            f"Held reminder #{reminder['public_id']} instead of sending it: it reads like an instruction for Dom. "
+            "It was not sent and waits for the owner's review as #{ref}."
+        )
+        await self._notify(proposal_id, "reminder", reminder["text"], body, event=event)
+
+    def _held_keyboard(self, public_id: str) -> list[list[InlineKeyboardButton]]:
+        keyboard = [[
+            InlineKeyboardButton(text="Send as written", callback_data=f"prop:yes:{public_id}"),
+            InlineKeyboardButton(text="Dismiss", callback_data=f"prop:no:{public_id}"),
+        ]]
+        if self.app.config.jobs.enabled:
+            keyboard.append([InlineKeyboardButton(text="Make it a job", callback_data=f"prop:job:{public_id}")])
+        return keyboard
+
     async def send(self, row: dict, *, full: bool = False) -> None:
         """Tell the owner about a pending proposal. With a dashboard address it is a short notice with a link: the
         dashboard's Waiting page shows the whole proposal and decides it. `full` (the owner asked for the details
@@ -685,8 +702,11 @@ class Proposals:
         app = self.app
         path = plugin_review_path(json.loads(row["body_json"])) if row["kind"] == "plugin" else f"/app/waiting?proposal={row['public_id']}"
         if not full and link_button(app.config, path):
+            label = PROPOSAL_KINDS.get(row["kind"], row["kind"])
+            if row["kind"] == "reminder" and needs_review(json.loads(row["body_json"])):
+                label = "Held: this reads like an instruction for Dom, so it was not sent"
             sent = await send_notice(
-                app, app.owner_id, f"Proposal #{row['public_id']}: {row['title']}", [PROPOSAL_KINDS.get(row["kind"], row["kind"])],
+                app, app.owner_id, f"Proposal #{row['public_id']}: {shorten(row['title'], 250)}", [label],
                 path=path, label=REVIEW_LABEL, disable_notification=True,
             )
             if isinstance(message_id := getattr(sent, "message_id", None), int):
@@ -709,6 +729,8 @@ class Proposals:
         keyboard = [buttons(row["public_id"])]
         if kind == "reminder" and json.loads(row["body_json"])["unavailable"]:
             keyboard = [[InlineKeyboardButton(text="Dismiss", callback_data=f"prop:no:{row['public_id']}")]]
+        elif kind == "reminder" and needs_review(json.loads(row["body_json"])):
+            keyboard = self._held_keyboard(row["public_id"])
         elif kind == "job":
             keyboard = self._job_keyboard(row, json.loads(row["body_json"])).inline_keyboard
         if review is not None:
