@@ -338,6 +338,11 @@ Cloudflare. Keep local bearer-token testing on loopback.
   provider's own data policy. A query drafted in the owner DM can contain
   private context. Remove `[models.search]` (or clear the Search role in
   Settings) to disable this tool.
+- **YouTube and TikTok** (only when Dom uses `watch_video` on a link, on by default) receive that video's address,
+  rebuilt from its id without tracking parameters, from the Dom host: for the title, captions, comments and, for
+  TikTok or an uncaptioned video, a short download with `yt-dlp`. A TikTok share link is opened to find the video. No
+  chat, person or note is sent. The downloaded sound and frames go only to the models that handle Telegram clips,
+  under the media spend limit. See [Video links](../guides/video-links.md).
 - **KLIPY** (GIF search, only with `KLIPY_API_KEY`) receives the short search query Dom wrote, from the Dom
   host. It sees no chat, user or owner identifier. Outside the owner DM the query goes through the outbound
   leak check when that is on. Telegram then fetches the chosen file from KLIPY. See [GIFs](../guides/stickers-and-gifs.md).

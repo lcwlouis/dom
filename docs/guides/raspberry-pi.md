@@ -15,7 +15,20 @@ moving the database, notes or secrets.
 
 Studio cloud backups (voice and round video notes) encode media with `ffmpeg`, and Dom cuts the incoming videos into frame strips (see [Media Dom sees and sends](../concepts/privacy.md#media-dom-sees-and-sends)). Install it once with
 `sudo apt install ffmpeg`; check with `ffmpeg -hide_banner -encoders | grep -E 'libopus|libx264| aac'`. Dom uses the
-`ffmpeg` on `PATH`; no other tool is needed (the strips' time labels are drawn with Pillow, which Dom already installs).
+`ffmpeg` on `PATH`; no other tool is needed for those (the strips' time labels are drawn with Pillow, which Dom already installs).
+
+To let Dom download TikToks and uncaptioned videos from [links](video-links.md) and read their comments, also install
+`yt-dlp` and Deno for the account that runs Dom. Neither is a Python dependency of Dom, so releases don't pin them and
+you can update them on their own:
+
+```sh
+uv tool install "yt-dlp[default]"                      # later: uv tool upgrade yt-dlp
+curl -fsSL https://deno.land/install.sh | sh           # installs to ~/.deno/bin; needs unzip
+~/.local/bin/yt-dlp --version && ~/.deno/bin/deno --version
+```
+
+They run inside the bot service, so their memory counts toward its limits (below). Without them Dom still reads
+titles and YouTube captions.
 
 Run Python from `~/dom/app`. When you run `python -m dom` from your user home,
 the `~/dom` folder can shadow the installed `dom` package. Use a normal `cd` into

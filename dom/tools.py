@@ -35,6 +35,7 @@ from dom.telegram.executor import FloodBudget, FloodBudgetExhausted, retry_teleg
 from dom.telegram.format import format_text
 from dom.traits import AUTO, TASK_QUIET, clean_reason, global_preset_name
 from dom.usage import ModelCallSkipped, model_request
+from dom.video_links import watch_tool
 
 if TYPE_CHECKING:
     from dom.desktop.fleet import DesktopFleet
@@ -65,6 +66,7 @@ class TurnCtx:
     owner_texts: tuple[str, ...] | None = None  # authored messages in the current turn, supplied by dispatch
     active_reminders: tuple[dict, ...] = ()
     active_desktop_tasks: tuple[dict, ...] = ()
+    unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
 
     def is_owner_dm(self) -> bool:
         # A turn whose newest message is Dom's own bubble or an event has no sender. The owner's DM is a private chat
@@ -894,6 +896,7 @@ async def _self_inspect(args: dict, ctx: TurnCtx) -> str:
         "plugin_sandbox_failure": app.plugin_runner.last_failure,
         "desktop": desktop_status(app, "owner_dm"),
         "gifs": "on" if app.gifs is not None else "off (set KLIPY_API_KEY in .env to turn them on)",
+        "video_links": await asyncio.to_thread(app.video_links.status),
         "studio": app.studio.status if app.studio and app.config.studio.enabled else "off (configure [studio])",
         # Each switch as it really stands, cloud backups included.
         "studio_features": await asyncio.to_thread(
@@ -1189,6 +1192,8 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL, offered
 
     shared: list[Tool] = [tool for tool in _shared_core_tools(app.search_client) if scope in tool.scopes]
+    if app.config.video_links.enabled:  # a setting, so the tool list stays cache-stable
+        shared.append(watch_tool(app))
     if await global_preset_name(app.store) == AUTO and scope in SWITCH_VIBE_TOOL.scopes:
         shared.append(SWITCH_VIBE_TOOL)
     plugin_tools = sorted(await offered(app, scope), key=lambda tool: tool.name)

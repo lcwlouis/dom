@@ -77,6 +77,8 @@ def receipt(function: dict, result: str) -> Receipt:
             facts[key] = [{field: row[field] for field in _RECEIPT_FIELDS if field in row}
                           for row in data[key] if isinstance(row, dict)]
     lower = result.strip().lower()
+    if name == "watch_video":  # the result's first line is Dom's own code saying whether he saw or heard any of it
+        facts["watched"] = result.startswith("watched:")
     mutation = action in _MUTATIONS.get(name, ())
     outcome: Outcome = "done"
     if not lower or lower.startswith(_REFUSED_PREFIX) or data.get("error") or data.get("ok") is False:
@@ -170,6 +172,21 @@ _AFFIRM = re.compile(
     r"(?:\s+(?:la|lah|ah|bro|boss))?[.!, ]*",
     re.I,
 )
+# Saying he watched a video: "watched it", "i've seen the clip", "i just watched." Not "i saw the title", nor "i
+# watched a film last night".
+_SEEN_THING = (
+    r"(?:(?:(?:the|that|this|your)\s+(?:whole\s+|full\s+|entire\s+)?(?:thing|video|vid|clip|tik\s?tok|short|reel)"
+    r"|the whole thing|it(?!\s+coming\b))\b(?!\s+(?:title|description|comments?|captions?|thumbnail|link)\b)"
+    r"|(?:that|this)(?=\s*(?:[.!,;)]|$)|\s+(?:one|already|lol|lmao|haha|earlier)\b))"
+)
+_ADVERBS = r"(?:(?:just|already|finally|actually|totally|literally|ok|okay|did)\s+)*"
+_WATCHED_VIDEO = re.compile(
+    rf"\bi(?:'ve| have)?\s+{_ADVERBS}(?:(?:watched|saw|seen)\s+{_SEEN_THING}|watched(?=\s*(?:[.!,;)]|$)))"
+    r"|(?:^|[,;:\u2014])\s*(?:(?:ok(?:ay)?|yeah|yea|yep|yes|ya|ha(?:ha)+|lol|lmao|alright|bro|omg|just|finally|already)\b[,!]?\s*)*"
+    rf"(?:(?:watched|saw)\s+{_SEEN_THING}|(?:finished|been)\s+watching\b|watched(?=\s*(?:[.!,;)]|$)))",
+    re.I,
+)
+_IF_WATCHED = re.compile(r"\b(?:if|once|when|after|until|before|unless|wish|should|would|could|will)\b|'ll\b", re.I)
 _HOLD_ON = re.compile(r"\b(?:hold on|give me a (?:sec|moment)|on it|checking now|let me search)\b", re.I)
 # Other mutations need a receipt for the same object and kind of change.
 _OTHER_OBJECT = {
@@ -308,6 +325,23 @@ _OTHER_CLAIMS = {
 }
 
 
+def _claims_watching(text: str) -> bool:
+    for match in _WATCHED_VIDEO.finditer(text):
+        before = _CLAUSE.split(text[:match.start()])[-1]
+        if not (_NEGATED.search(before) or _REPORTED.search(before) or _IF_WATCHED.search(before)):
+            return True
+    return False
+
+
+def _unwatched(ledger: TurnLedger, ctx) -> bool:
+    """Whether a claim of having watched has nothing behind it: no watch_video result this turn gave him any of a
+    video, and either one was tried or the turn is about a link he hasn't watched in this chat."""
+    tried = [item for item in ledger.entries if item.tool == "watch_video"]
+    if any(item.facts.get("watched") for item in tried):
+        return False
+    return bool(tried or ctx.unwatched_videos)
+
+
 def _claimed(pattern: re.Pattern, text: str) -> bool:
     for match in pattern.finditer(text):
         before = _CLAUSE.split(text[:match.start()])[-1]
@@ -426,6 +460,8 @@ def _verdict(
         return False, "memory"
     if _claimed(_CHECKED, clean) and not ledger.match("web_search", "run"):
         return False, "search"
+    if _unwatched(ledger, ctx) and _claims_watching(clean):
+        return False, "video"
 
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
     move_requested = bool(ctx.active_reminders and MOVE_REMINDER_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
@@ -585,6 +621,9 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
         return [Bubble(text="i haven't changed the notes in this reply.")]
     if "search" in reasons:
         return [Bubble(text="i haven't got a search result to go on here.")]
+    if reasons == {"video"} and not any(item.mutation and item.outcome != "refused" for item in ledger.entries):
+        tried = any(item.tool == "watch_video" for item in ledger.entries)
+        return [Bubble(text="couldn't actually watch that one." if tried else "i haven't watched that one yet.")]
     if reasons == {"unset reminder"} and not ledger.match("remind", "create", "update", "cancel"):
         return [Bubble(text="i haven't set that reminder yet.")]
     # Never deny what a receipt shows went through: say what did, from the receipts alone.

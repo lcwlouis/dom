@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Dom can watch YouTube and TikTok links.** In any chat, the new `watch_video` tool reads the title, YouTube's captions and the top comments. A TikTok, or a video without captions, gets a short low-resolution download with `yt-dlp` that Dom hears and looks at like a Telegram clip, with no separate video model. Everything the video and its commenters say is treated as untrusted text, fetched videos are cached, new ones are limited per chat and per day under the media spend limit, and a reply claiming Dom watched something he didn't is put back or cut. `yt-dlp` and Deno are optional installs; without them Dom has titles and YouTube captions. Turn it off with `[video_links] enabled = false`. Migration `0052_video_links.sql`. See [Video links](docs/guides/video-links.md).
+
 ## [0.9.14] - 2026-12-05
 
 - **Done means done.** Dom checks his chat replies against what actually ran. A queued task, an approval still waiting and a failed action each get their real status. Slow replies start with Telegram typing.
