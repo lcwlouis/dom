@@ -64,7 +64,7 @@ async def test_the_cut_holds_between_trims_so_the_prompt_prefix_does_not_move(ma
     app = make_app()
     await talk(app, 1, 20)
     first = render(app, await load(app))
-    for last in range(21, 41):
+    for last in range(21, 38):  # up to 12 of his messages visible: under the re-cut point
         await talk(app, last, last)
         window = await load(app)
         assert window.trim_seq == 0
@@ -72,6 +72,19 @@ async def test_the_cut_holds_between_trims_so_the_prompt_prefix_does_not_move(ma
         later = render(app, window)
         assert later.xml.startswith(first.xml[: first.cuts[-1]])  # every earlier line, byte for byte
         assert later.cuts[: len(first.cuts)] == first.cuts
+
+
+async def test_too_many_of_his_own_lines_move_the_cut_without_dropping_anything(make_app):
+    app = make_app()
+    await talk(app, 1, 20)
+    await load(app)
+    await talk(app, 21, 38)  # his 13th visible message since the cut: past 3 x 4
+    window = await load(app)
+    assert window.trim_seq == 1  # counted as a trim, so the notes renew with the moved prefix
+    assert [m.msg_id for m in window.rows] == list(range(1, 39))  # nothing dropped
+    assert [m for m in shown(window) if m % 2 == 0] == [32, 34, 36, 38]
+    await talk(app, 39, 39)
+    assert (await load(app)).trim_seq == 1  # and it holds again
 
 
 async def test_a_trim_moves_the_cut_up_to_doms_last_four_again(make_app):
@@ -89,7 +102,9 @@ async def test_a_trim_moves_the_cut_up_to_doms_last_four_again(make_app):
         if previous is not None and window.trim_seq != previous.trim_seq:
             trims += 1
             own = [msg_id for msg_id in shown(window) if msg_id % 2 == 0]
-            assert len(own) == 4 and window.tokens <= KEEP
+            assert len(own) == 4
+            if window.rows[0].msg_id != previous.rows[0].msg_id:  # a real trim; a re-cut alone drops nothing
+                assert window.tokens <= KEEP
         elif previous is not None:
             assert hidden == {m.msg_id for m in previous.rows if m.prompt_hidden}
         previous = window

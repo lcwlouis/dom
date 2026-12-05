@@ -25,7 +25,9 @@ each turn would change an earlier part of the prompt every time he speaks and lo
 cut instead: his messages with a row id below it are hidden. The cut is chosen so that his last N stay, and chosen
 again only when the window trims, after a fresh start or its undo, when N changes, and the first time a window has
 none. Between those moments it holds still: everything he says after it stays in the prompt, so he sees N of his own
-messages right after a trim and more as the window grows toward the next one. Hidden messages cost no tokens, so a
+messages right after a trim and more as the window grows toward the next one. When more than `RECUT_FACTOR` times N of
+his messages are visible again, the cut moves anyway without dropping anything (counted as a trim, one cache miss),
+since a busy group can go days between trims. Hidden messages cost no tokens, so a
 trim comes later, and when moving the cut alone brings the prompt down to `window_keep_tokens` the trim drops nothing.
 """
 
@@ -46,6 +48,7 @@ log = logging.getLogger("dom.window")
 MIN_KEPT = 4  # a trim never leaves fewer messages than this, however large they are
 DEFAULT_FIXED = 6000  # tokens beyond the window until a real prompt has been measured
 FRAMING_BYTES = 100  # the <msg ...> markup around one message
+RECUT_FACTOR = 3  # between trims, once more than this many times `group_own_history` of Dom's own messages are visible again, the cut moves (one cache miss)
 FETCH_FACTOR = 2  # rows read per allowed message, so a window far past the cap is still seen as too long
 
 
@@ -228,15 +231,17 @@ async def load(
     if read.moved:
         await _save(store, chat_id, state, thread_id)
     held = Window(rows, tokens, trim_seq=state.trims)
-    if tokens < config.window_budget_tokens and len(rows) <= config.window_size:
-        return held
     own = _own_limit(chat_id, config)
+    over = tokens >= config.window_budget_tokens or len(rows) > config.window_size
+    visible_own = sum(1 for message in rows if message.role == "assistant" and not message.prompt_hidden)
+    if not over and visible_own <= own * RECUT_FACTOR:
+        return held
     cut = _pick_cut(rows, own)  # a trim moves the cut up, and only what it leaves visible still has to fit
     moves = bool(own) and cut != state.cut
     if own:
         rows = _hide([message.model_copy(update={"prompt_hidden": False}) for message in rows], cut)
         tokens = state.fixed + _prompt_tokens(rows)
-    dropped = _drop_count(rows, tokens, config)
+    dropped = _drop_count(rows, tokens, config) if over else 0  # a re-cut alone drops nothing
     if not dropped and not moves:
         return held
     cursor = await store.get_memory_cursor(chat_id)

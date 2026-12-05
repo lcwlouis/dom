@@ -23,8 +23,8 @@ approved chats. See [Presence and openers in the configuration reference](../ref
 
 In a group, Dom's prompt leaves out his older messages so he repeats his own jokes and bits less. Everyone else's
 messages stay. When the chat's window is trimmed, only his last 4 remain
-([`group_own_history`](../reference/configuration.md)), and what he says afterwards stays in view until the next trim.
-Starting the chat fresh or undoing it chooses again. Nothing is deleted: search and the memory pass still read every
+([`group_own_history`](../reference/configuration.md)), and what he says afterwards stays in view until the next trim,
+or until three times that many of his messages are in view again. Starting the chat fresh or undoing it chooses again. Nothing is deleted: search and the memory pass still read every
 message, and when someone replies to a hidden one, Dom sees how it began. DMs show his messages as before.
 
 ## Relays
