@@ -65,6 +65,7 @@ class TurnCtx:
     owner_texts: tuple[str, ...] | None = None  # authored messages in the current turn, supplied by dispatch
     active_reminders: tuple[dict, ...] = ()
     active_desktop_tasks: tuple[dict, ...] = ()
+    scheduled_job: bool = False  # a tool-free scheduled job: its text reports screened sources (turn_ledger.job_claim)
 
     def is_owner_dm(self) -> bool:
         # A turn whose newest message is Dom's own bubble or an event has no sender. The owner's DM is a private chat

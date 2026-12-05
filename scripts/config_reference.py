@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator, Set
 
 from pydantic import BaseModel
 
-from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
+from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
@@ -61,7 +61,7 @@ def render() -> str:
         "Regenerate this file from the checkout after changing an option.",
         "```sh\nuv run python scripts/config_reference.py > docs/reference/configuration.md\n```",
         "## Top-level keys",
-        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "stt", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"})),
+        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "jobs", "dispatch", "presence", "self_work", "stt", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"})),
         "## Models",
         table((f"models.{key}", default, meaning) for key, (default, meaning) in MODEL_ROLES.items()),
         "Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud providers. "
@@ -167,6 +167,9 @@ def render() -> str:
         "## Assistant mode",
         table(fields(AssistantConfig, "assistant.")),
         "A plan is sent at most once a day each, and late only within three hours of its time. See [Assistant mode](../guides/reminders-and-assistant.md#assistant-mode).",
+        "## Scheduled jobs",
+        table(fields(JobsConfig, "jobs.")),
+        'Each limit can be set to "unlimited" independently. Shared spend ceilings still apply.',
         "## Meaning search",
         table(fields(KnowledgeConfig, "knowledge.")),
         "Results are sorted strictly by score. Each meaning hit carries its score and a coarse label: `strong` (0.5 and up, "

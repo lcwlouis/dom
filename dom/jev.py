@@ -114,7 +114,7 @@ class JevClient:
             body["provider"] = {"zdr": True}  # the account's zero-data-retention rule holds for the classifier too
         try:
             with turn_log.model_call(
-                self.model, kind, messages, [], fallback=self.fallback, host=self.host, body=body, url=self.url,
+                self.model, kind, messages, [], fallback=self.fallback, host=self.host, body=body, url=self.url, decision=True,
             ) as call:
                 # httpx's timeout bounds each phase; this bounds the whole answer, a slow trickle included.
                 async with asyncio.timeout(ENDPOINT_TIMEOUT):

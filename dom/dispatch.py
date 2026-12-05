@@ -785,6 +785,7 @@ class Dispatcher:
         before = self.now() - timedelta(days=30)
         await self.app.store.prune_turn_history(before)
         await self.app.store.prune_cross_chat(before)
+        await self.app.store.prune_job_runs(self.now() - timedelta(days=60))
 
     async def _prune_traces(self) -> None:
         if self.app.traces is not None:
@@ -800,6 +801,7 @@ class Dispatcher:
         self._spawn(self.app.world.refresh())  # its own fetch, so a slow answer never holds up the jobs below
         self._spawn(self.app.chat_titles.refresh())  # a few Telegram asks, likewise on their own
         self._spawn(news.tick(self.app))  # the overnight news: searches and a call, so also on its own
+        self._spawn(self.app.scheduled.tick(self.now()))
         await self.jobs.tick()
         try:
             await self.app.active_context.tick()
@@ -2589,9 +2591,11 @@ class Dispatcher:
         minutes = max(0, (until - now).total_seconds() / 60)
         title = live.chat_title if live else ""
         where = f'chat "{title}"' if title else ("a group" if scope == "group" else "a direct message")
+        scheduled_job = tool_free and request_kind("chat") == "job"
         offered_tools = await enabled_tools(app, scope)
         tools = [] if tool_free else offered_tools
-        await self.native.accepted()  # so the capability sheet below knows what his chat model takes as it is
+        if not scheduled_job:
+            await self.native.accepted()  # so the capability sheet knows what his chat model takes as it is
         sheet = await capability_sheet(app, scope, offered_tools)  # what the scope offers even on a tool-free turn, so the cached prefix holds
         days = [now.date() + timedelta(days=offset) for offset in range(14)]
         weekdays = ", ".join(f"{day:%a} {day.day} {day:%b}" for day in days)
@@ -2608,7 +2612,7 @@ class Dispatcher:
             )
             if any(tool.name == "search" for tool in tools):
                 note += " Search the chat if you need what he said before."
-        if grants := await live_capabilities(app, scope, chat_id, tools=offered_tools, tool_free=tool_free):
+        if not scheduled_job and (grants := await live_capabilities(app, scope, chat_id, tools=offered_tools, tool_free=tool_free)):
             note += f"\n{grants}"
         if world := app.world.block(app.home, scope, chat_id, window, now):  # files and a cached forecast: no waiting
             note += f"\n{world}"
@@ -2649,12 +2653,14 @@ class Dispatcher:
                 active_reminders, active_desktop_tasks = await self._active_work(chat_id)
                 note += f"\n{self._active_work_note(active_reminders, active_desktop_tasks)}"
             briefing.append(await app.goals.turn_note(scope, chat_id))
-            briefing.append(await app.google.turn_note(scope, chat_id))
+            if not scheduled_job:
+                briefing.append(await app.google.turn_note(scope, chat_id))
             if newest is not None:
                 from dom.google_files import link_note
 
                 briefing.append(await link_note(app.google, scope, chat_id, newest.text or ""))
-            briefing.append(await app.assistant.turn_note(scope, chat_id))
+            if not scheduled_job:
+                briefing.append(await app.assistant.turn_note(scope, chat_id))
         briefing = [block for block in briefing if block]
         for block in briefing:
             note += f"\n{block}"
@@ -2673,11 +2679,13 @@ class Dispatcher:
             inbox_name = json.loads(newest.media_json).get("desktop_inbox")
             if inbox_name:
                 note += f"\nfile received: inbox/{inbox_name}"
-        if pending_files := self._landing_pending.get(chat_id):
-            note += "\nthe file is still arriving: a document was sent just now and is not saved yet. Say you will look when it is there; you will be told."
-            self._landing_missed.update((chat_id, msg_id) for msg_id in pending_files)
-        else:  # whatever a restarted turn finds already saved is not a late one
-            self._landing_missed -= {key for key in self._landing_missed if key[0] == chat_id}
+        pending_files = self._landing_pending.get(chat_id)
+        if not scheduled_job:
+            if pending_files:
+                note += "\nthe file is still arriving: a document was sent just now and is not saved yet. Say you will look when it is there; you will be told."
+                self._landing_missed.update((chat_id, msg_id) for msg_id in pending_files)
+            else:  # whatever a restarted turn finds already saved is not a late one
+                self._landing_missed -= {key for key in self._landing_missed if key[0] == chat_id}
         if attempt is not None and attempt.late_document:
             note += f"\n{attempt.late_document}"
         if extra_note:
@@ -2796,11 +2804,12 @@ class Dispatcher:
                 note += f"\n{FACT_INSTRUCTION}"
             if elsewhere := self.attention.elsewhere(chat_id, scope, self.now()):
                 note += f"\n{elsewhere}"
-        try:
-            attachments, media_notes = await self.native.prepare(chat_id, window)
-        except Exception:
-            log.exception("could not attach media to the prompt in chat %s", chat_id)
-            attachments, media_notes = [], {}
+        attachments, media_notes = [], {}
+        if not scheduled_job:
+            try:
+                attachments, media_notes = await self.native.prepare(chat_id, window)
+            except Exception:
+                log.exception("could not attach media to the prompt in chat %s", chat_id)
         rendered = app.store.render_chat_window(chat_id, window, self.presence.tz, media_notes)
         messages = build_messages(
             app.home, scope, chat_id, participants, rendered.xml, note,
@@ -2816,6 +2825,7 @@ class Dispatcher:
             reply_turn=attempt is not None,
             owner_texts=tuple(item.text for item in unread if item.authored),
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
+            scheduled_job=scheduled_job,
         )
         usage_mark = await app.store.last_usage_id()
         route = self._chat_route_id()
@@ -2885,6 +2895,8 @@ class Dispatcher:
             raise
         except NoFinalAnswer:  # run_turn has logged why; record an owner event and answer waiting friends in character
             turn_log.step("no answer")
+            if scheduled_job:
+                raise  # let the job distinguish model failure from an intentional no_response
             actions = await self._no_final_answer(chat_id, scope, newest, live, window)
         except Exception:
             if not final_bot_turn:
