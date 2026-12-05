@@ -54,7 +54,7 @@ from dom.memory_import import MemoryImport
 from dom.models import IncomingMessage, StoredMessage
 from dom.notice import shorten
 from dom.presence import Presence
-from dom.proposals import Proposals
+from dom.proposals import CLOSED_PREFIX, SETTLED_LABELS as _PROPOSAL_LABELS, Proposals
 from dom.plugins.registry import PluginRegistry
 from dom.plugins import surfaces
 from dom.plugins.runner import PluginRunner
@@ -855,7 +855,6 @@ async def _toast(app: App, query: CallbackQuery, text: str | None = None) -> Non
 SETTLED = {"Expired": "Expired", "Approved": "✅ Approved", "Rejected": "❌ Rejected", "Cancelled": "Cancelled", "already handled": "Already handled"}
 _PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no):([a-z0-9]+)$")
 _REMINDER_BUTTON = re.compile(r"^rem:cancel:([a-z0-9]+)$")
-_PROPOSAL_LABELS = {"approved": "✅ Approved", "rejected": "❌ Rejected", "expired": "Expired"}
 
 
 def _row_id(row: list[InlineKeyboardButton], pattern: re.Pattern) -> str | None:
@@ -886,7 +885,7 @@ async def _settle_button(app: App, query: CallbackQuery, outcome: str) -> None:
     """Show on the card what has been settled, on buttons that do nothing, so a stale Approve or Cancel cannot be
     tapped again. Every proposal and reminder row is rebuilt from the database, not from the tapped message alone:
     on a /proposals list two quick taps each carry the keyboard as it was before the other's edit."""
-    label = SETTLED.get(outcome)
+    label = SETTLED.get(outcome) or ("Not applied" if outcome.startswith(CLOSED_PREFIX) else None)
     message = query.message
     if label is None or message is None:
         return

@@ -3958,8 +3958,21 @@ class Store:
         marks = ",".join("?" * len(ids))
         return await self._run(lambda: {
             row["id"]: row["status"]
-            for row in self._conn.execute(f"SELECT id, status FROM proposals WHERE id IN ({marks})", ids)
+            for row in self._conn.execute(
+                # A note edit closed without a decision answers why (`close_proposal`) rather than "expired".
+                "SELECT id, CASE WHEN status = 'expired' AND kind = 'memory_edit' AND json_valid(body_json) "
+                "THEN COALESCE(json_extract(body_json, '$.closed'), status) ELSE status END AS status "
+                f"FROM proposals WHERE id IN ({marks})", ids,
+            )
         })
+
+    async def close_proposal(self, proposal_id: int, closed: str, at: str) -> bool:
+        """Settle a pending proposal nobody decided, because it was replaced or can no longer apply: status
+        `expired`, with `closed` in its body saying why. False when it isn't pending."""
+        return await self._run(lambda: self._conn.execute(
+            "UPDATE proposals SET status = 'expired', decided_at = ?, body_json = json_set(body_json, '$.closed', ?) "
+            "WHERE id = ? AND status = 'pending' AND json_valid(body_json)", (at, closed, proposal_id),
+        ).rowcount == 1)
 
     async def has_recent_proposal(self, kind: str, source: str, since: str) -> bool:
         return await self._run(lambda: self._conn.execute(

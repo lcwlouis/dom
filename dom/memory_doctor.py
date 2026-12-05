@@ -67,7 +67,7 @@ from dom import fact_judge, fact_match, notes
 from dom.capabilities import states_own_capability
 from dom.home import Home, content_version, has_room, limit_for
 from dom.jev import JevUnavailable
-from dom.memory_edit import DOCTOR_SOURCE, NoteUnreadable, read_regular_note
+from dom.memory_edit import DOCTOR_SOURCE, NoteUnreadable, read_regular_note, same_lines
 from dom.models import StoredMessage
 from dom.notice import send_notice, shorten
 from dom.usage import ModelCallSkipped, model_request
@@ -100,6 +100,9 @@ QUOTE = 70  # characters of a line quoted in a reason
 TIDY_SHARE = 0.95  # USER.md or NOTES.md this full gets a tidy-up
 TIDY_NOTES = ("private/USER.md", "private/NOTES.md")  # read in every owner-DM prompt: they stay tight
 MAX_TIDY_LINES = 4  # lines one tidy-up edit may merge
+# A tidy-up that rewords one line is worth the owner's tap only when it saves this many characters, or this much of it.
+TIDY_MIN_SAVING = 25
+TIDY_MIN_SHARE = 0.2
 
 # Kinds, in the order their fixes win when two touch one line.
 KINDS = ("contradiction", "capability", "residue", "duplicate", "expired", "stamp", "format", "tidy")
@@ -298,7 +301,8 @@ _TIDY_SYSTEM = (
 def tidy_fixes(lines: Sequence[NoteLine], edits: object, protected: frozenset[int] = frozenset()) -> list[Fix]:
     """The memory model's tidy-up edits (`lines`: ids from 1 into `lines`; `new`: the line that replaces them) that
     hold: at most MAX_TIDY_LINES lines, no line in two edits, never a core memory, every line under one heading with one
-    source tag (an edit never changes who may read a line), shorter than the lines it replaces, and keeping every
+    source tag (an edit never changes who may read a line), shorter than the lines it replaces (rewording a single
+    line: by TIDY_MIN_SAVING characters or TIDY_MIN_SHARE of it), and keeping every
     detail of each of them: every content word, name, number and date (`fact_match.keeps_every_detail`), with each
     line's words and numbers or dates together and in order (`fact_match.keeps_order`). The new line takes the first
     line's place, bullet and tag, and their entities."""
@@ -316,6 +320,8 @@ def tidy_fixes(lines: Sequence[NoteLine], edits: object, protected: frozenset[in
         if (len(text) < 3 or any(line.core for line in old) or len({line.heading for line in old}) != 1
                 or len({line.source for line in old}) != 1 or len(text) >= sum(len(line.body) for line in old)):
             continue
+        if len(old) == 1 and len(old[0].body) - len(text) < min(TIDY_MIN_SAVING, TIDY_MIN_SHARE * len(old[0].body)):
+            continue  # a rewording that frees next to nothing
         said = fact_match.tokens(text)
         if not all(fact_match.keeps_every_detail(line.tokens, said) and fact_match.keeps_order(line.tokens, said)
                    for line in old):
@@ -1063,7 +1069,8 @@ class MemoryDoctor:
                 unique.append(fix)
         keys = [finding_key(fix) for fix in unique]
         known = await app.store.doctor_known(keys)
-        waiting = sum(1 for row in await app.proposals.pending() if row["source"] == SOURCE)
+        edits = [row for row in await app.proposals.pending() if row["kind"] == "memory_edit"]
+        waiting = sum(1 for row in edits if row["source"] == SOURCE)
         room = min(MAX_FILED_PER_DAY - await app.store.doctor_filed_since(self._day_start()), MAX_WAITING - waiting)
         home = app.home.scoped(allow_private=True)
         filed: list[Fix] = []
@@ -1086,6 +1093,9 @@ class MemoryDoctor:
             reason = f"Memory doctor. {fix.reason}"
             new = _edited(text, fix.line.index, fix.new, (line.index for line in fix.merged))
             body = {"file": fix.line.file, "new": new, "reason": _short(reason, 200)}
+            if any(same_lines(json.loads(row["body_json"]), {**body, "old": text}) for row in edits):
+                unfinished.add(fix.line.file)  # one card per line: looked at again once that one is decided
+                continue
             settled = None
             try:
                 proposal_id = await app.proposals.create("memory_edit", "", body, SOURCE, notify=False)
@@ -1365,7 +1375,7 @@ class MemoryDoctor:
                     or (keep[0] is not None and self._still_there(keep[0], keep[1]) is False)):
                 await app.store.decide_proposal(proposal_id, "rejected", self._stamp(), lambda *_: None)
                 return "gone", "That line changed since I asked; nothing was changed."
-            return "answered", _short(outcome, 190)  # still pending on the Waiting page, which says why
+            return "answered", _short(outcome, 190)  # the outcome says whether it still waits on the Waiting page
         if keep[0] is None:
             await app.store.record_owner_event(f"The owner settled a dated plan in {_label(drop[0])}.")
             return "approved", f"Updated the plan in {_label(drop[0])}."
