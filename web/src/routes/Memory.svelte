@@ -256,7 +256,7 @@
   const bullet = (text: string) => text.replace(/^[ \t]*[-*][ \t]+/, "");
   const index_chat = (source: string) => (/^-?\d+$/.test(source) ? (index?.chat_names[source] ?? `chat ${source}`) : "");
 
-  // A person's preferred name is the owner's to set (docs/memory-format.md). The profile's ID goes with the request, never a path.
+  // A person's preferred name is the owner's to set (docs/reference/memory-files.md). The profile's ID goes with the request, never a path.
   const personId = $derived(file ? /^memory\/people\/(\d+)\.md$/.exec(file.file)?.[1] : undefined);
   async function setPreferredName(name: string) {
     if (!personId || dirty) return; // a name save reloads the note: never over an unsaved draft
@@ -357,6 +357,21 @@
           // the page keeps what it showed
         }
       }
+    } finally {
+      deciding = false;
+    }
+  }
+
+  async function makeJob(id: string) {
+    if (deciding) return;
+    deciding = true;
+    try {
+      const result = await send<{ ok: boolean; message: string; job_id: string }>("/api/waiting/reminder/to-job", { id });
+      toast.show("ok", result.message);
+      shell.refresh();
+      navigate(`/app/waiting?proposal=${result.job_id}`);
+    } catch {
+      // send() showed the error toast
     } finally {
       deciding = false;
     }
@@ -583,12 +598,20 @@
               <li id={`waiting-proposal-${reminder.id}`} tabindex="-1" class={linkedEdit === reminder.id ? LINKED : "rounded-xl outline-none"}>
                 <ReviewItem kind="Imported reminder" title={reminder.title} icon={Bell} id={reminder.id} problem={pending[reminder.id]}>
                   {#if reminder.label !== "Imported reminder"}<p class="text-meta text-muted-foreground">{reminder.label}</p>{/if}
-                  <ReminderDetail text={reminder.text} canApprove={reminder.can_approve} unavailable={reminder.unavailable} />
+                  <ReminderDetail
+                    text={reminder.text}
+                    canApprove={reminder.can_approve}
+                    unavailable={reminder.unavailable}
+                    held={reminder.held}
+                    canMakeJob={Boolean(reminder.can_make_job)}
+                    busy={deciding}
+                    onmakejob={() => makeJob(reminder.id)}
+                  />
                   {#snippet actions()}
                     {#if !reminder.can_approve}
                       <Button variant="outline" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "reject" })}>Dismiss</Button>
                     {:else}
-                      <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "approve" })}>Approve</Button>
+                      <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "approve" })}>{reminder.held ? "Send as written" : "Approve"}</Button>
                       <Button variant="destructive" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "reject" })}>Reject</Button>
                     {/if}
                   {/snippet}

@@ -11,7 +11,9 @@ polls.
 
 from __future__ import annotations
 
+import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
@@ -20,7 +22,7 @@ from aiogram.types import BufferedInputFile
 from dom import workspace
 from dom.models import IncomingMessage
 from dom.telegram.convert import _media
-from dom.telegram.executor import retry_telegram
+from dom.telegram.executor import insert_command_reply, retry_telegram, send_text
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -47,12 +49,16 @@ class TalkRefused(ValueError):
     """The message can't be sent as asked; the text says why, for the owner."""
 
 
+@dataclass(frozen=True)
+class SendOutcome:
+    msg_id: int
+    command: bool = False
+
+
 def check(text: str, photo: bytes | None, mime: str | None, document: bytes | None = None) -> str:
     text = text.strip()
     if not text and photo is None and document is None:
         raise TalkRefused("Write something first.")
-    if text.startswith("/"):
-        raise TalkRefused("Commands work in Telegram.")
     if photo is not None and document is not None:
         raise TalkRefused("Send a photo or a file, one at a time.")
     if document is not None:
@@ -74,20 +80,85 @@ def check(text: str, photo: bytes | None, mime: str | None, document: bytes | No
     return text
 
 
+async def _fallback_ordinary_message(
+    app: App, row_id: int, msg: IncomingMessage, *, document: bytes | None, name: str | None,
+) -> None:
+    """If a plugin command stopped being approved between lookup and run, process it as an ordinary message."""
+    from dom.telegram.handlers import _desktop_command, stage_desktop_document
+
+    if document is not None:
+        if app.config.desktop_mode != "off" and _desktop_command(msg.text, app.bot_username):
+            try:
+                staged = await stage_desktop_document(app, name, document)
+                if msg.media is not None:
+                    msg.media = {**msg.media, "desktop_inbox": staged}
+            except ValueError as error:
+                log.warning("could not stage a desktop document (%s)", error)
+        if (fields := await workspace.document_fields(app, msg, data=document)) is not None:
+            msg.media = {**msg.media, **fields}
+    media_json = json.dumps({"description": None, **msg.media}) if msg.media else None
+    await app.store.promote_command_to_message(row_id, media_json=media_json)
+    app.active_context.owner_message(row_id, msg)
+    if msg.media is not None:
+        app.dispatch.describe_media(msg)
+    app.dispatch.notify(msg)
+
+
+async def _run_dashboard_command(
+    app: App, row_id: int, msg: IncomingMessage, *, photo: bytes | None, document: bytes | None, name: str | None,
+) -> None:
+    from dom.telegram.handlers import handle_command
+
+    owner_id = msg.chat_id
+    try:
+        handled = await handle_command(
+            app,
+            msg,
+            owner_dm=True,
+            document=(name or "import.txt", document) if document is not None else None,
+            has_attachment=photo is not None or document is not None,
+            from_talk=True,
+            command_msg_id=msg.msg_id,
+        )
+        if not handled:
+            await _fallback_ordinary_message(app, row_id, msg, document=document, name=name)
+    except Exception:
+        log.warning("dashboard command %s failed", msg.text.split()[0], exc_info=True)
+        reply = "That command didn't finish: check the logs and try again."
+        try:
+            await send_text(app.bot, owner_id, reply, sleep=app.sleep)
+        except Exception:
+            log.warning("could not send dashboard command failure to Telegram", exc_info=True)
+        try:
+            await insert_command_reply(app, owner_id, msg.msg_id, reply, None, app.dispatch.now().isoformat())
+        except Exception:
+            log.exception("could not record dashboard command failure in the transcript")
+    finally:
+        app.talk_commands_running = max(0, app.talk_commands_running - 1)
+
+
 async def send_from_dashboard(
     app: App, text: str, *, photo: bytes | None = None, mime: str | None = None, document: bytes | None = None,
     name: str | None = None,
-) -> int:
-    """Mirror the message into the owner DM, then record it as the owner's and wake the dispatcher. Returns its
-    Telegram message id. Holds the owner DM's ingest lock throughout, as Telegram ingress does, so a message typed in
-    Telegram at the same moment is recorded strictly before or after this one."""
-    from dom.telegram.handlers import record_incoming
+) -> SendOutcome:
+    """Mirror the message into the owner DM, then start known commands in the background or record it as the owner's
+    and wake the dispatcher. Returns its Telegram message id and whether it ran as a command. Holds the owner DM's
+    ingest lock throughout the mirror and recording, as Telegram ingress does, so a message typed in Telegram at the
+    same moment is recorded strictly before or after this one."""
+    from dom.telegram.handlers import (
+        _desktop_command,
+        is_known_owner_command,
+        record_command_message,
+        record_incoming,
+        stage_desktop_document,
+    )
 
     owner_id = app.owner_id
     if owner_id is None:
         raise TalkRefused("Claim Dom in Telegram first.")
     text = check(text, photo, mime, document)
     mirror = f"{MIRROR} {text}" if text else MIRROR
+    row_id = 0
     async with app.ingest_locks[owner_id]:
         if photo is not None:
             upload = BufferedInputFile(photo, PHOTO_TYPES[mime or "image/jpeg"])
@@ -114,10 +185,27 @@ async def send_from_dashboard(
             is_bot=False, text=text, reply_to=None, media=_media(sent) if photo is not None or document is not None else None,
             date=_sent_at(app, sent),
         )
-        if document is not None:
-            # Kept from the bytes in hand, so the dispatcher has nothing to download and the turn reads where it is.
-            if (fields := await workspace.document_fields(app, msg, data=document)) is not None:
-                msg.media = {**msg.media, **fields}
-        await record_incoming(app, msg, origin=ORIGIN)
-    log.info("owner wrote from the dashboard (message %s)", sent.message_id)
-    return sent.message_id
+        is_command = await is_known_owner_command(app, msg.text)
+        if is_command:
+            row_id = await record_command_message(app, msg, msg_id=sent.message_id, origin=ORIGIN)
+        else:
+            if document is not None:
+                if app.config.desktop_mode != "off" and _desktop_command(msg.text, app.bot_username):
+                    try:
+                        staged = await stage_desktop_document(app, name, document)
+                        if msg.media is not None:
+                            msg.media = {**msg.media, "desktop_inbox": staged}
+                    except ValueError as error:
+                        log.warning("could not stage a desktop document (%s)", error)
+                # Kept from the bytes in hand, so the dispatcher has nothing to download and the turn reads where it is.
+                if (fields := await workspace.document_fields(app, msg, data=document)) is not None:
+                    msg.media = {**msg.media, **fields}
+            await record_incoming(app, msg, origin=ORIGIN)
+    if is_command:
+        app.talk_commands_running += 1
+        app.dispatch._spawn(
+            _run_dashboard_command(app, row_id, msg, photo=photo, document=document, name=name),
+            committed=True,
+        )
+    log.info("owner wrote from the dashboard (message %s, command=%s)", sent.message_id, is_command)
+    return SendOutcome(msg_id=sent.message_id, command=is_command)

@@ -11,6 +11,7 @@ from dom.config import JobsConfig, starter_config
 from dom.doctor import _scheduled_jobs
 from dom.jev import JevClient, JevUnavailable
 from dom.models import StoredMessage
+from dom.presence import read_habits
 from dom.scheduled import JobSpec, ScheduledJobs, _known_links
 from dom.scheduled_send import latest_slot, scheduled
 from dom.search import SearchOutcome
@@ -131,7 +132,7 @@ def test_migration_preserves_rows_links_public_ids_and_sequences(tmp_path):
     db = tmp_path / "state.db"
     with sqlite3.connect(db) as conn:
         for version, migration in MIGRATIONS:
-            if version <= 49:
+            if version <= 52:
                 conn.executescript((MIGRATIONS_DIR / migration).read_text())
         for proposal_id in (6, 40):
             conn.execute(
@@ -143,8 +144,8 @@ def test_migration_preserves_rows_links_public_ids_and_sequences(tmp_path):
             "INSERT INTO usage(id, at, kind, model, endpoint_host, input_tokens, output_tokens, cost_usd, fallback, "
             "settled, turn_id, cost_estimated) VALUES (14, 't', 'assistant', 'm', 'test.example', 20, 5, 0.02, 1, 1, 42, 1)"
         )
-    assert migrate_database(db) == 50
-    assert db.with_name("state.db.v49.bak").exists()
+    assert migrate_database(db) == 53
+    assert db.with_name("state.db.v52.bak").exists()
     with sqlite3.connect(db) as conn:
         conn.execute("PRAGMA foreign_keys=ON")
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -704,7 +705,7 @@ async def test_busy_and_asleep_deferrals_keep_retry_attempts_and_reuse_vetted_dr
     await tick(app)  # composes + vets, then owner writes -> deferred with draft
     run = await latest(app, job)
     assert (run["state"], run["detail"], run["attempts"], run["deferrals"]) == ("deferred", "busy", 0, 1)
-    assert run["output"] is None and json.loads(run["draft_json"]) == ["First bubble.", "Second bubble."]
+    assert run["output"] is None and json.loads(run["draft_json"])["bubbles"] == ["First bubble.", "Second bubble."]
     first_turn_id = run["turn_id"]
 
     # Mark the owner's message read, then flip presence to asleep right as compose_and_deliver checks it:
@@ -723,7 +724,7 @@ async def test_busy_and_asleep_deferrals_keep_retry_attempts_and_reuse_vetted_dr
         await tick(app, minutes=5)
     run = await latest(app, job)
     assert (run["state"], run["detail"], run["attempts"], run["deferrals"]) == ("deferred", "asleep", 0, 2)
-    assert json.loads(run["draft_json"]) == ["First bubble.", "Second bubble."]
+    assert json.loads(run["draft_json"])["bubbles"] == ["First bubble.", "Second bubble."]
 
     await tick(app, minutes=10)
     run = await latest(app, job)
@@ -785,3 +786,107 @@ async def test_zero_day_budget_blocks_every_run(make_app):
     run = await latest(app, job)
     assert run["state"] == "blocked" and "$0.00" in run["detail"]
     assert not app.script.requests and len(sends(app)) == 1
+
+
+async def test_edit_between_still_wanted_and_finish_discards_stale_draft(make_app, monkeypatch):
+    old_reply = json.dumps({"bubbles": [{"text": "Old brief."}]})
+    new_reply = json.dumps({"bubbles": [{"text": "New brief."}]})
+    app = await ready(make_app, old_reply, new_reply)
+    job = await create(app, instruction="Old instruction", at="08:00")
+
+    compose = app.dispatch._compose_turn
+    finish = app.store.finish_job_run
+    edited = False
+
+    async def write_during_compose(*args, **kwargs):
+        actions = await compose(*args, **kwargs)
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(OWNER), msg_id=9002, sender_user_id=OWNER, role="user",
+            visibility_scope="owner_private", text="hang on", created_at=app.dispatch.now().isoformat(),
+        ))
+        return actions
+
+    async def edit_before_finish(*args, **kwargs):
+        nonlocal edited
+        if not edited:
+            edited = True
+            app.dispatch.now.at = NOW + timedelta(minutes=1)
+            assert await app.scheduled.update(
+                job["public_id"], job["updated_at"], spec(instruction="New instruction", at="08:20"),
+            )
+        return await finish(*args, **kwargs)
+
+    monkeypatch.setattr(app.dispatch, "_compose_turn", write_during_compose)
+    monkeypatch.setattr(app.store, "finish_job_run", edit_before_finish)
+    await tick(app)
+    assert (await latest(app, job))["state"] == "deferred" and not sends(app)
+
+    monkeypatch.setattr(app.dispatch, "_compose_turn", compose)
+    monkeypatch.setattr(app.store, "finish_job_run", finish)
+    await app.store.mark_chat_read(OWNER, 9002)
+    await tick(app, minutes=21)  # 08:21 after edit to 08:20
+
+    run = await latest(app, job)
+    assert (run["state"], run["output"], run["draft_json"]) == ("sent", "New brief.", None)
+    assert [m[2] for m in sends(app)] == ["New brief."]
+    assert len(app.script.requests) == 2 and "New instruction" in json.dumps(app.script.requests[1])
+    assert len(app.jev.calls) == 2
+
+
+@pytest.mark.parametrize("text", [
+    "Police searched the area overnight.",
+    "Windows removed the desktop widgets in the latest update.",
+    "The council set a new reminder rule for parking.",
+    "Apple sent reminders to users about the update.",
+])
+async def test_reported_news_is_not_rewritten_as_a_claim_of_doms(make_app, text):
+    reply = json.dumps({"bubbles": [{"text": text}]})
+    app = await ready(make_app, reply)
+    job = await create(app, queries=["news"])
+    await tick(app)
+    run = await latest(app, job)
+    assert (run["state"], run["output"]) == ("sent", text)
+    assert len(app.script.requests) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "I've set a reminder for 9.",
+    "i added it to your calendar",
+    "I'll remind you tomorrow.",
+    "Your job has been paused.",
+    "I just emailed Sam about it.",
+])
+async def test_a_job_claiming_an_action_of_its_own_is_held(make_app, text):
+    app = await ready(make_app, json.dumps({"bubbles": [{"text": text}]}))
+    job = await create(app)
+    await tick(app)
+    run = await latest(app, job)
+    assert (run["state"], run["detail"]) == ("held", "the message claimed an action Dom did not take")
+    assert all(text not in str(call) for call in sends(app))
+
+
+async def test_sleep_landing_as_a_job_comes_online_holds_the_message(make_app, monkeypatch):
+    app = await ready(make_app, BRIEF)
+    job = await create(app)
+    await app.store.set_presence(
+        OWNER, observed_at=app.dispatch.now(), is_sleeping=False, sleep_until=None, is_offline=True,
+        offline_until=(NOW + timedelta(hours=1)).isoformat(), online_until=None,
+    )
+    commands = []
+    go_online = app.dispatch.presence.go_online
+
+    async def sleep_first(*args, **kwargs):
+        commands.append(asyncio.create_task(app.dispatch.override(OWNER, "/sleep")))
+        await asyncio.sleep(0.05)
+        return await go_online(*args, **kwargs)
+
+    async def typing(_seconds):
+        await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(app.dispatch.presence, "go_online", sleep_first)
+    monkeypatch.setattr(app, "sleep", typing)
+    await tick(app)
+    await asyncio.gather(*commands)
+    assert commands and (await latest(app, job))["state"] == "deferred"
+    assert not sends(app)
+    assert app.dispatch.presence.peek(await app.store.get_presence(OWNER), read_habits(app.home))[0] == "asleep"

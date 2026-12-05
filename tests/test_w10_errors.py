@@ -884,8 +884,10 @@ async def test_undeliverable_critical_reminder_shown_in_dm_dashboard_and_exclude
     # Restore send so /reminders can render the undeliverable reminder.
     app.bot.send_message = orig_send
     await owner.show_reminders(app)
-    dm_text = app.bot.of("send", OWNER)[-1][2]
-    assert f"#{ref(app, 'r', rem_id)}" in dm_text and "undeliverable" in dm_text
+    _, _, dm_text, options = app.bot.of("send", OWNER)[-1]
+    assert dm_text == "1. Take meds\n    Today 12:01pm · critical · undeliverable"
+    cancel = options["reply_markup"].inline_keyboard[0][0]
+    assert cancel.text == "Cancel 1" and cancel.callback_data == f"rem:cancel:{ref(app, 'r', rem_id)}"
 
     async with browser(app) as client:
         # The reminders API lists it as undeliverable.
@@ -903,6 +905,7 @@ async def test_undeliverable_critical_reminder_shown_in_dm_dashboard_and_exclude
 
 async def test_remaining_telegram_send_paths_retry_on_flood_control(make_app):
     from types import SimpleNamespace
+    from dom.memory_pass import _Applied
     from dom.plugins import surfaces
     from dom.t3.tools import Bridge
     from dom.tools import WRITE_BRIEF_TOOL, TurnCtx
@@ -945,8 +948,8 @@ async def test_remaining_telegram_send_paths_retry_on_flood_control(make_app):
 
     # 3. memory_pass._tell_owner
     fail_next = True
-    await MemoryPass(app)._tell_owner("likes oolong")
-    assert any("Noted: likes oolong" in c[2] for c in app.bot.of("send", OWNER))
+    await MemoryPass(app)._tell_owner([_Applied("USER.md", "add", ("- likes oolong",), ())], forget=False)
+    assert any("Noted:\nSaved in USER.md: likes oolong" in c[2] for c in app.bot.of("send", OWNER))
 
     # 4. t3/tools: notify, stage, remind, show
     bridge = Bridge(app)

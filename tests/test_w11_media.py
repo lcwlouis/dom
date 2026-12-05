@@ -52,6 +52,7 @@ def test_the_turn_note_leads_with_the_level_and_keeps_the_rules(level, phrase):
 def test_the_default_level_is_todays_note():
     assert turn_note({"photo": 3}, ()) == turn_note({"photo": 3}, (), spontaneity="sometimes")
     assert StudioConfig().spontaneity == "sometimes"
+    assert StudioConfig().proactive is True
 
 
 def test_scaling_rounds_down_but_never_turns_a_limit_off_or_on():
@@ -179,6 +180,38 @@ async def test_the_dashboard_reads_and_saves_the_level(dashboard):
         bad = {"revision": current["revision"], "limits": current["limits"], "spontaneity": "constantly"}
         assert (await client.post(LIMITS, headers=ORIGIN_HEADER, json=bad)).status_code == 422
     assert app.config.studio.spontaneity == "often"
+
+
+async def test_the_dashboard_reads_and_saves_proactive_and_local_exempt(dashboard):
+    app, path, browser = dashboard
+    path.write_text(START + STUDIO)
+    async with browser() as client:
+        current = (await client.get(LIMITS)).json()
+        assert current["proactive"] is True
+        assert current["local_exempt_from_budget"] is False
+        body = {
+            "revision": current["revision"],
+            "limits": current["limits"],
+            "proactive": False,
+            "local_exempt_from_budget": True,
+        }
+        response = await client.post(LIMITS, headers=ORIGIN_HEADER, json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["proactive"] is False
+        assert response.json()["local_exempt_from_budget"] is True
+        saved = tomllib.loads(path.read_text())["studio"]
+        assert saved["proactive"] is False and saved["local_exempt_from_budget"] is True
+        # Both apply at once to the running config without a restart.
+        assert app.config.studio.proactive is False
+        assert app.config.studio.local_exempt_from_budget is True
+        # A limits-only save that omits proactive and local_exempt_from_budget keeps both as saved.
+        response = await _save(client, lambda limits: limits.update(daily=11))
+        assert response.status_code == 200
+        assert response.json()["proactive"] is False and response.json()["local_exempt_from_budget"] is True
+        current = (await client.get(LIMITS)).json()
+        bad = {"revision": current["revision"], "limits": current["limits"], "proactive": "yes"}
+        assert (await client.post(LIMITS, headers=ORIGIN_HEADER, json=bad)).status_code == 422
+    assert app.config.studio.proactive is False and app.config.studio.local_exempt_from_budget is True
 
 
 # --- E116: frame timing maths ----------------------------------------------------------------------------------------

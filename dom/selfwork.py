@@ -39,6 +39,7 @@ from dom.desktop.files import safe_filename
 from dom.desktop.sandbox import SELF_WORK, Refused
 from dom.desktop.worker import GuardRefused, PlanBreach, Progress
 from dom.home import PrivateAccessError
+from dom.desktop.receipts import LINK, record_task_receipt
 from dom.notice import REVIEW_LABEL, first_sentence, send_notice
 from dom.traits import decode
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -59,14 +60,6 @@ GUARD_KEY = "self_work:guard"  # JSON {ok, at, detail}: the last guard verificat
 FILES_DIR = "self-work"  # under DOM_HOME: self-work/<public id>/<screenshot>.png (before v0.9.2: <integer id>)
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.png")
 UNANNOUNCED = datetime(9000, 1, 1, tzinfo=timezone.utc)  # the start time of a task whose plan was not announced yet
-# Links in a summary of web content: any scheme:// address, www. names, bare domain names in any script (with an
-# optional port or path, punycode included) and user mentions.
-LINK = re.compile(
-    r"\b[a-z][a-z0-9+.-]*://\S+|www\.\S+"
-    r"|(?:[^\W_](?:[\w-]*[^\W_])?\.)+(?:xn--[a-z0-9-]+|[^\W\d_]{2,})\b(?::\d+)?(?:/\S*)?"
-    r"|@\w+",
-    re.IGNORECASE,
-)
 PLAN_FRAME = (
     "You are Dom, daydreaming before sleep. You may plan up to three small things to do on your own little computer "
     "tomorrow: research a topic you are curious about by reading a few named public sites in the browser, and keep "
@@ -239,7 +232,11 @@ class SelfWork:
             await app.store.schedule_self_tasks([row["id"] for row in rows], start)
             return
         for row in rows:
-            await app.store.update_self_task(row["id"], ("planned",), "refused", error="the plan could not be announced in the owner's DM")
+            refused = await app.store.update_self_task(
+                row["id"], ("planned",), "refused", error="the plan could not be announced in the owner's DM",
+            )
+            if refused is not None:
+                await record_task_receipt(app, refused, own_work=True)
 
     async def _announce(self, announcement: str, rows: list[dict], start: datetime) -> bool:
         """Send the plan to the owner's DM as a short notice; False if it was not delivered. The reasons, tools,
@@ -269,7 +266,7 @@ class SelfWork:
         if not self._recovered:
             self._recovered = True
             for row in await store.self_tasks("running"):  # a previous process stopped mid-task
-                await store.update_self_task(row["id"], ("running",), "failed", error="Dom restarted")
+                await self._finish(row["id"], "failed", error="Dom restarted")
         if self.busy():
             return
         now = self.app.dispatch.now()
@@ -300,14 +297,14 @@ class SelfWork:
             return "the desktop is busy"
         return None
 
-    async def cancel(self, task_id: int) -> bool:
-        row = await self.app.store.update_self_task(task_id, ("planned", "running"), "cancelled")
+    async def cancel(self, task_id: int, *, expected_ref: str | None = None) -> bool:
+        row = await self.app.store.update_self_task(task_id, ("planned", "running"), "cancelled", expected_ref=expected_ref)
         if row is None:
             return False
         if self._running == task_id and self.busy():
             self._job.cancel()
             await asyncio.gather(self._job, return_exceptions=True)
-        await self.app.store.record_owner_event(f"Cancelled self-directed task #{row['public_id']}")
+        await record_task_receipt(self.app, row, own_work=True)
         return True
 
     async def delete(self, task_id: int, expected_announced_at: str) -> tuple[bool, str]:
@@ -496,14 +493,8 @@ class SelfWork:
         else:
             lead, details = f"Stopped: {title}", [row["error"] or "no reason given"]
         app = self.app
+        await record_task_receipt(app, row, own_work=True)
         try:
             await send_notice(app, app.owner_id, lead, details, path=path, tag=tag)
         except Exception as exc:
             log.warning("could not report self-directed task %s (%s)", row["id"], type(exc).__name__)
-        # What Dom remembers of the outcome. The worker's summary is untrusted web content, so it stays out of his history.
-        if row["status"] == "done":
-            outcome = "done in part (it ran out of steps)" if row["error"] == PARTIAL else "done"
-            outcome += "; Dom sent the owner a summary of what the pages said, and the full result is on the dashboard"
-        else:
-            outcome = f"{row['status']}: {_clip(row['error'] or 'no reason given', 200)}"
-        await app.store.record_owner_event(f"Self-directed task #{row['public_id']} ({_clip(row['goal'], 120)}) {outcome}")

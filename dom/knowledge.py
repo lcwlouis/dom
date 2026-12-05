@@ -311,7 +311,7 @@ class KnowledgeIndex:
     def _sync_chunk(self) -> bool:
         """Mirror the next messages past the cursor, and the ones edited since they were read. One short transaction;
         True when more is waiting."""
-        columns = "id, chat_id, visibility_scope, role, text, created_at, is_deleted, pac_seen"
+        columns = "id, chat_id, visibility_scope, role, text, created_at, is_deleted, pac_seen, is_command"
         with self.store._tx() as conn:
             cursor = conn.execute("SELECT last_message_id FROM knowledge_sync WHERE id = 1").fetchone()[0]
             fresh = conn.execute(
@@ -329,7 +329,7 @@ class KnowledgeIndex:
             for row in [*edited, *fresh]:
                 conn.execute("DELETE FROM knowledge_facts WHERE message_id = ?", (row["id"],))
                 # A reply composed under a status is never mirrored, like a deleted one (PAC §6.5).
-                if row["is_deleted"] or row["pac_seen"] or row["role"] == "event" or not row["text"].strip():
+                if row["is_deleted"] or row["pac_seen"] or row["is_command"] or row["role"] == "event" or not row["text"].strip():
                     continue
                 private = int(row["visibility_scope"] in _PRIVATE_SCOPES)
                 fact_id = self._insert_fact(conn, "message", {

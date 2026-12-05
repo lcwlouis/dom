@@ -1,0 +1,54 @@
+# Reminders and assistant mode
+
+Set reminders from your DM with Dom and use assistant mode for a morning plan and an evening wrap-up.
+
+## Assistant mode
+
+Off by default. Turn it on with `/assistant on` in the owner DM or in Settings → What Dom may do → Assistant; it
+applies at once, with no restart. On, Dom keeps your day in view, in your DM only:
+
+- A **morning plan** (`[assistant] morning`, default `08:00`) with today's calendar, the reminders due today, your
+  active goals, the weather and any holiday, and an **evening wrap-up** (`evening`, default `21:30`) with how the day
+  went, what was missed, what is due tomorrow and a short check-in on anything left open. Each time is in your
+  `timezone`; an empty time turns that message off. The calendar is included only while Google is connected and
+  Calendar read is on ([Google](../guides/google.md)).
+- Each message is one text-only chat-model call in Dom's voice (no tools, media, stickers or GIFs), sent as a normal DM
+  message. It goes out once a day, restarts included, and late only within three hours of its time. It is composed and
+  sent in your DM's turn, so it never overlaps one of your own turns, and it holds back if you write meanwhile. A
+  message waits while Dom is asleep (and is sent when Dom wakes, inside that window) but not while Dom is offline: like an opener, it brings Dom online. It covers the day it was
+  scheduled for, even when it goes out just after midnight. With nothing worth saying Dom sends nothing and no model
+  is called. The call counts as background work (the monthly cap and the area limits apply,
+  not the daily cap) and shows as **Assistant** in Usage. A message held back by a cap is not retried that day.
+- **Follow-through:** in your DM Dom is also shown reminders due within a day or overdue and goals with no update for
+  a week, and may check in on them when it fits. An item counts as raised only once a delivered reply mentions it, and
+  is then left out for the rest of the day.
+
+Settings shows both times and, for each message, when it was last sent or why not. When assistant mode is off, the morning plan and evening wrap-up stop.
+Nothing from assistant mode reaches groups or friends' DMs. Booking is separate: see [Booking within your windows](../guides/google.md#booking-within-your-windows).
+
+## Reminders that read like instructions
+
+A reminder is sent word for word, so text that reads like an instruction for Dom, such as "every morning send me a
+brief of the news", is not sent. When it comes due Dom takes it out of the active reminders and asks you in
+**Waiting for you** and your DM: **Send as written** brings the same reminder back and keeps sending those words,
+**Make it a job** (with scheduled jobs on) opens a job card to review, and **Dismiss** drops it. This covers reminders
+saved before the check existed. An imported card that reads this way shows the same warning before you approve it, and
+Dom is refused if he tries to save such text himself. The check is a fixed rule with no model, so it can miss unusual
+wording or hold a note you meant literally.
+
+## Skills, reminders and history cleanup
+
+Approved skills live under `<home>/skills/<name>/SKILL.md`. On the dashboard's
+Work → Own work page or with `/skills`, the owner can retire a skill (its files stay on
+disk, Dom stops listing or using it, and it stays retired across approved edits
+until explicitly restored) or delete it. To schedule a reminder, ask Dom in your DM, for example
+"remind me to stretch at 9pm". A task such as "to stretch" or timing such as "at 9pm" marks it
+as a scheduling request. If the tool hasn't succeeded, Dom gets one more chance to schedule the
+reminder or ask for missing details. Check, cancel or delete reminders on the dashboard's Reminders page or via
+`/reminders`. Finished desktop tasks,
+finished self-directed tasks (with their saved screenshots) and settled
+approval cards can be deleted from their dashboard pages and via `/tasks`,
+`/ownwork` and `/proposals`. Every delete moves the item's files and writes its
+database rows into `<backups>/deleted/<UTC time>-<kind>-<name or id>/` (pruned
+after 30 days or 50 entries), refuses if the item is active or changed since
+confirmation, and records an owner event in the owner DM history.

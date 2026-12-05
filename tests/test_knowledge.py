@@ -711,11 +711,12 @@ async def test_a_group_pass_may_only_add_to_an_entity_file_it_was_not_offered(ma
     pass_ = MemoryPass(app)
     refused: list = []
     offered: dict = {}
-    problem = pass_._write(
+    receipt, problem = pass_._write(
         app.home, "group", GROUP, offered,
         {"file": "projects/secret.md", "op": "replace", "old": "Hidden launch", "text": "Known"}, refused,
+        held=False, consolidation=False, forget=False,
     )
-    assert problem is not None and "not offered" in problem
+    assert receipt is None and problem is not None and "not offered" in problem
     assert "Hidden launch" in app.home.read("memory/projects/secret.md")
 
 
@@ -735,11 +736,12 @@ async def test_a_group_pass_never_sees_or_changes_the_owners_untagged_entity_lin
     shown = "\n".join(pass_._files(app.home, offered, "group", GROUP))
     assert "Shared hours" in shown and "Group's table" in shown and "Owner's own note" not in shown
     refused: list = []
-    problem = pass_._write(
+    receipt, problem = pass_._write(
         app.home, "group", GROUP, offered,
         {"file": "places/cafe.md", "op": "remove", "old": "- Owner's own note on the cafe"}, refused,
+        held=False, consolidation=False, forget=False,
     )
-    assert problem is not None and "another chat" in problem
+    assert receipt is None and problem is not None and "another chat" in problem
     assert "Owner's own note" in app.home.read("memory/places/cafe.md")
 
 

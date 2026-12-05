@@ -1,10 +1,13 @@
+import json
 import re
 from datetime import time, timedelta
 
 import pytest
 
+from dom.memory_doctor import SOURCE, STATE_KEY
 from dom.models import StoredMessage
 from dom.presence import read_habits
+from dom.store import store as storage
 from dom.web.api import APP_INDEX, activity
 
 from tghelpers import FRIEND, GROUP, OWNER
@@ -187,3 +190,205 @@ async def test_home_api_reads_the_dm_activity_from_the_dm_alone(make_app, browse
     async with browser(app) as client:
         body = (await client.get("/api/home")).json()
     assert body["dm_activity"] == "asleep" and body["activity"] == "idle"
+
+
+async def test_home_presence_uses_relevant_sources_and_keeps_other_chat_content_out(make_app, browser):
+    app = make_app()
+    now = app.dispatch.now()
+    app.config = app.config.model_copy(update={"daily_spend_cap_usd": 1.0})
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
+    await app.store.set_chat_auth_status(FRIEND, "ignored", title="Hidden chat")
+    async with browser(app) as client:
+        assert (await client.get("/api/home")).json()["surfacing"] == []
+        assert (await client.get("/api/home", headers={"Sec-Fetch-Site": "same-site"})).status_code == 403
+
+        await reply(app, OWNER, "Keep this DM reply", 1, now - timedelta(minutes=20))
+        await reply(app, GROUP, "Omit this group reply", 2, now - timedelta(minutes=15))
+        await reply(app, FRIEND, "Omit this chat", 3, now - timedelta(minutes=10))
+        await reply(app, OWNER, "Omit yesterday", 4, now - timedelta(days=1))
+        await reply(app, OWNER, "Omit future", 5, now + timedelta(minutes=1))
+        for chat_id, kind, msg_id in ((OWNER, "photo", 6), (GROUP, "voice", 7)):
+            await app.store.record_new_message(StoredMessage(
+                chat_id=str(chat_id), role="assistant", text="Omit the media script", msg_id=msg_id, is_bot=True,
+                created_at=(now - timedelta(minutes=2)).isoformat(), visibility_scope=app.store.visibility_for(chat_id),
+                media_json=json.dumps({"kind": kind, "file": "example.png", "scene": "Omit the scene"}),
+            ))
+        await app.dispatch.reminders.create((now + timedelta(minutes=30)).isoformat(), "Water the plants")
+        await app.dispatch.reminders.create((now + timedelta(days=4)).isoformat(), "Outside the window")
+        await app.goals.create("Practice scales", check_in_rhythm="daily")
+        await app.goals.create("Read monthly", check_in_rhythm="monthly")
+        await app.store.kv_set(STATE_KEY, json.dumps({
+            "last_run": now.isoformat(),
+            "near_full": [{"file": "memory/NOTES.md", "used": 87, "limit": 100}],
+        }))
+        await app.store.record_usage(now.isoformat(), "chat", "example-model", "example.org", GROUP, 2, 3, 0.70, 0)
+        async with app.dispatch._turn_slot(GROUP):
+            body = (await client.get("/api/home")).json()
+        items = {item["id"]: item for item in body["surfacing"]}
+        assert list(items) == ["now", "coming", "today", "memory", "media", "spend"]
+        assert items["now"]["head"] == "Replying in Book Club"
+        assert [(row["kind"], row["text"]) for row in items["coming"]["rows"]] == [
+            ("reminder", "Water the plants"), ("checkin", "Practice scales"),
+        ]
+        assert items["today"]["count"] == 4
+        assert {event["text"] for event in items["today"]["events"]} == {
+            "Keep this DM reply", "Replied in Book Club", "Sent a photo to you", "Sent a voice note in Book Club",
+        }
+        assert items["memory"]["meter"] == {"file": "NOTES.md", "percent": 87}
+        assert [(row["kind"], row["src"]) for row in items["media"]["tiles"]] == [
+            ("voice", None), ("photo", f"/api/media/files/{OWNER}/6"),
+        ]
+        assert items["spend"]["top"] == "Replies" and items["spend"]["amount"] == .7
+
+
+async def test_home_presence_keeps_failures_and_reached_caps_out_of_rotation(make_app, browser):
+    app = make_app()
+    app.config = app.config.model_copy(update={"daily_spend_cap_usd": 1.0})
+    now = app.dispatch.now()
+    await app.store.kv_set(STATE_KEY, json.dumps({"failure": "internal details"}))
+    await app.store.record_usage(now.isoformat(), "chat", "example-model", "example.org", OWNER, 1, 1, .69, 0)
+    async with browser(app) as client:
+        first = (await client.get("/api/home")).json()
+        assert first["memory_failed"] and not first["daily_cap_reached"]
+        assert first["surfacing"] == [] and "internal details" not in json.dumps(first)
+        await app.store.record_usage(now.isoformat(), "chat", "example-model", "example.org", OWNER, 1, 1, .31, 0)
+        second = (await client.get("/api/home")).json()
+        assert second["daily_cap_reached"] and second["surfacing"] == []
+
+
+async def test_home_day_track_merges_quiet_turns_deliveries_imports_and_checkins(make_app, browser):
+    app = make_app()
+    now = app.dispatch.now()
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
+    await app.store.set_chat_auth_status(FRIEND, "approved", title="Reader")
+    await app.store.record_turn(now - timedelta(minutes=6), GROUP, "group", 1, [], "m", False, 5, "Stayed quiet")
+    await app.store.record_turn(now - timedelta(minutes=4), GROUP, "group", 1, [], "m", False, 5, "Stayed quiet")
+    await app.store.record_turn(now - timedelta(minutes=5), FRIEND, "friend_dm", 1, [], "m", False, 5, "Stayed quiet")
+    async with browser(app) as client:
+        before = (await client.get("/api/home")).json()
+    assert before["today"]["turns"] == 3 and not before["surfacing"]
+    await app.dispatch.reminders.create((now + timedelta(minutes=1)).isoformat(), "Water the plants")
+    reminder = (await app.dispatch.reminders.active())[0]
+    await app.store.finish_reminder(reminder["id"], (now - timedelta(minutes=3)).isoformat(), None)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), role="event", text="Filed 4 imported facts into your notes during downtime. Updated: private/NOTES.md.",
+        created_at=(now - timedelta(minutes=2)).isoformat(), visibility_scope=app.store.visibility_for(OWNER),
+    ))
+    goal = await app.goals.create("Practice scales")
+    await app.goals.record_checkin(goal["id"], now - timedelta(minutes=1))
+    async with browser(app) as client:
+        items = (await client.get("/api/home")).json()["surfacing"]
+    today = next(item for item in items if item["id"] == "today")
+    assert today["count"] == 3
+    assert [(event["kind"], event["text"]) for event in today["events"]] == [
+        ("checkin", "Checked in: Practice scales"),
+        ("import", "Filed 4 imported facts"),
+        ("reminder", "Reminded you: Water the plants"),
+        ("quiet", "Read messages in Book Club · 2 quiet turns"),
+        ("quiet", "Read messages in DM with Reader · 1 quiet turn"),
+    ]
+    assert today["events"][3]["at"] == (now - timedelta(minutes=4)).isoformat()
+
+
+@pytest.mark.parametrize(("source", "pane"), [
+    ("sleep habits", "today"), ("carried history", "now"), ("memory health", "memory"),
+])
+async def test_home_presence_keeps_other_panes_when_a_source_fails(make_app, browser, monkeypatch, caplog, source, pane):
+    app = make_app()
+    now = app.dispatch.now()
+    await reply(app, OWNER, "A reply", 1, now - timedelta(minutes=2))
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), role="assistant", text="", msg_id=2, is_bot=True, created_at=now.isoformat(),
+        visibility_scope=app.store.visibility_for(OWNER), media_json=json.dumps({"kind": "photo", "file": "example.png"}),
+    ))
+    await app.dispatch.reminders.create((now + timedelta(minutes=30)).isoformat(), "Water the plants")
+    await app.store.kv_set(STATE_KEY, json.dumps({"near_full": [{"file": "private/NOTES.md", "used": 87, "limit": 100}]}))
+
+    async def fail(*_args, **_kwargs):
+        raise OSError("internal details")
+
+    async with app.dispatch._turn_slot(OWNER), browser(app) as client:
+        initial = await client.get("/api/home")
+        expected = ["now", "coming", "today", "memory", "media"]
+        assert [item["id"] for item in initial.json()["surfacing"]] == expected
+        if source == "sleep habits":
+            # The same underlying read used by the day track and by the core presence summary.
+            view = type(app.home.scoped(allow_private=False))
+            read = view.read
+
+            def read_failing_habits(self, rel):
+                if rel == "memory/HABITS.md":
+                    raise OSError("internal details")
+                return read(self, rel)
+
+            monkeypatch.setattr(view, "read", read_failing_habits)
+        elif source == "carried history":
+            monkeypatch.setattr(app.store, "pac_read", fail)
+        else:
+            monkeypatch.setattr(app.memory_doctor, "summary", fail)
+        response = await client.get("/api/home")
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["surfacing"]] == [key for key in expected if key != pane]
+    assert response.json()["activity"] == "replying"
+    assert f"Home {source} unavailable (OSError)" in caplog.text
+    assert "internal details" not in caplog.text
+
+
+async def test_home_memory_fixes_only_count_in_waiting(make_app, browser):
+    app = make_app()
+    await app.proposals.create(
+        "memory_edit", "Tidy a note", {"file": "private/NOTES.md", "new": "- A tidier note", "reason": "Tidy duplicate wording"},
+        SOURCE, notify=False,
+    )
+    async with browser(app) as client:
+        body = (await client.get("/api/home")).json()
+        assert body["waiting"]["count"] == 1
+        assert not any(item["id"] == "memory" for item in body["surfacing"])
+        await app.store.kv_set(STATE_KEY, json.dumps({"near_full": [{"file": "private/NOTES.md", "used": 87, "limit": 100}]}))
+        body = (await client.get("/api/home")).json()
+    memory = next(item for item in body["surfacing"] if item["id"] == "memory")
+    assert memory["head"] == "A note is nearly full" and body["waiting"]["count"] == 1
+
+
+async def test_home_upcoming_ignores_overdue_reminders_and_checkins_after_two_hours(make_app, browser):
+    app = make_app()
+    now = app.dispatch.now()
+    for text, hours in (("Old reminder", -3), ("Recent reminder", -2), ("Future reminder", 1)):
+        due = now + timedelta(hours=hours)
+        await app.store.create_reminder(OWNER, text, due.isoformat(), "normal", "", now.isoformat(), 10)
+    for text, hours in (("Old check-in", -27), ("Recent check-in", -25)):
+        created = now + timedelta(hours=hours)
+        await app.store.create_goal(text, "", None, "daily", created.isoformat(), 10)
+    async with browser(app) as client:
+        items = (await client.get("/api/home")).json()["surfacing"]
+    coming = next(item for item in items if item["id"] == "coming")
+    assert [(row["text"], row["when"], row["kind"]) for row in coming["rows"]] == [
+        ("Recent reminder", "Due now", "reminder"),
+        ("Recent check-in", "Due now", "checkin"),
+        ("Future reminder", "13:00", "reminder"),
+    ]
+
+
+async def test_goal_checkin_index_migration_preserves_history_and_serves_the_day_range(tmp_path, monkeypatch):
+    with monkeypatch.context() as before:
+        before.setattr(storage, "MIGRATIONS", [entry for entry in storage.MIGRATIONS if entry[0] <= 49])
+        before.setattr(storage, "TARGET_VERSION", 49)
+        old = storage.Store(tmp_path, owner_id=OWNER)
+        goal = await old.create_goal("Practise scales", "", None, "daily", "2026-01-01T09:00:00+00:00", 10)
+        await old.mark_goal_checkin(goal["id"], "2026-01-02T09:00:00+00:00")
+        old.close()
+    upgraded = storage.Store(tmp_path, owner_id=OWNER)
+    try:
+        query = ("SELECT h.created_at, g.text FROM goal_history h JOIN goals g ON h.goal_id = g.id "
+                 "WHERE h.kind = 'checkin' AND h.created_at BETWEEN ? AND ?")
+        bounds = ("2026-01-02T00:00:00+00:00", "2026-01-02T12:00:00+00:00")
+        plan = upgraded._conn.execute("EXPLAIN QUERY PLAN " + query, bounds).fetchall()
+        assert any("idx_goal_history_checkin_at" in row[3] for row in plan)
+        assert [tuple(row) for row in upgraded._conn.execute(query, bounds)] == [
+            ("2026-01-02T09:00:00+00:00", "Practise scales"),
+        ]
+        assert storage.migrate_database(upgraded.db_path) == storage.TARGET_VERSION
+        assert upgraded.db_path.with_name("state.db.v49.bak").exists()
+    finally:
+        upgraded.close()

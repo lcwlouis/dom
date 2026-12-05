@@ -1007,7 +1007,7 @@ ACP_DESCRIPTION = (
     "{agent} on your {plan} plan, through {command}, for escalation and drafting in your DM only. Not zero data "
     "retention: {provider} keeps your prompts under its consumer terms and may train on them unless you opt out. "
     "Running a bot on a subscription may break {provider}'s terms. Install it and sign in on the machine that runs "
-    "it first; see docs/acp-agents.md."
+    "it first; see docs/guides/models-and-providers.md#subscription-agents-pilot."
 )
 # What Dom may do: switches the owner flips from the dashboard. Each is read from app.config on every use, so a save
 # applies at once, without a restart.

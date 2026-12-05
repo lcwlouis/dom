@@ -472,6 +472,8 @@ async def test_self_work_delete_dashboard_and_ownwork_dm_command(make_app, brows
         b for row in sent[3]["reply_markup"].inline_keyboard for b in row
         if b.callback_data.startswith(f"own:del:{done_dm['public_id']}:")
     )
+    assert "DM delete" in sent[2] and done_dm["public_id"] not in sent[2]
+    assert del_btn.text.startswith("Delete ") and del_btn.text.split()[-1].isdecimal()
     await press(app, del_btn.callback_data)
     yes_btn = app.bot.of("send", OWNER)[-1][3]["reply_markup"].inline_keyboard[0][0]
     # Stale token refused
@@ -732,6 +734,6 @@ async def test_owner_delete_flow_retries_on_telegram_retry_after(make_app):
     rem_ref = ref(app, "r", rem_id)
     await press(app, yes_btn.callback_data)
     settled_del = app.bot.of("markup")[-1][3].inline_keyboard[0][0]
-    assert settled_del.text == f"Deleted #{rem_ref}" and settled_del.callback_data == "noop"
+    assert settled_del.text == "Deleted" and settled_del.callback_data == "noop"
     assert await app.store.get_reminder(OWNER, rem_id) is None
     assert sleeps.count(1.0) == 5 and sleeps.count(2.0) == 2

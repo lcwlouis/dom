@@ -6,7 +6,7 @@ one short question to the owner in the DM instead, because only the owner knows 
 files the edit and approves it in the same tap, and an answer in words reaches Dom's chat turn like any message, where
 `propose_memory_edit` takes it with the usual approval.
 
-What it checks, cheapest first (docs/memory-format.md, "The memory doctor"):
+What it checks, cheapest first (docs/concepts/memory.md#the-memory-doctor):
 
 - **format**: a double bullet (`- - text`);
 - **export stamps**: when many approved facts from one import end with the same date (`(Sep 2026)`), that is the day
@@ -91,6 +91,7 @@ QUESTION_SPACING = timedelta(hours=3)
 QUESTION_QUIET = timedelta(minutes=15)  # the DM must be this quiet before a question
 QUESTION_OPEN = timedelta(days=2)  # a question unanswered this long stops waiting, so the next can come
 WARN_SHARE, REARM_SHARE = 0.9, 0.85  # a note this full warns once; it warns again only after dropping below the second
+NEAR_FULL_SHARE = 0.85  # Home surfaces a nearly full note before the doctor sends a warning
 STALE_RELATIVE = timedelta(days=21)  # "next week" in a line at least this old
 STALE_STATUS = timedelta(days=30)  # "pending" in a line at least this old
 TEXT_KEPT = timedelta(days=30)  # a settled finding's note text is blanked after this; its key stays
@@ -294,7 +295,7 @@ _TIDY_SYSTEM = (
 )
 
 
-def tidy_fixes(lines: Sequence[NoteLine], edits: object) -> list[Fix]:
+def tidy_fixes(lines: Sequence[NoteLine], edits: object, protected: frozenset[int] = frozenset()) -> list[Fix]:
     """The memory model's tidy-up edits (`lines`: ids from 1 into `lines`; `new`: the line that replaces them) that
     hold: at most MAX_TIDY_LINES lines, no line in two edits, never a core memory, every line under one heading with one
     source tag (an edit never changes who may read a line), shorter than the lines it replaces, and keeping every
@@ -307,7 +308,8 @@ def tidy_fixes(lines: Sequence[NoteLine], edits: object) -> list[Fix]:
         ids, new = (edit.get("lines"), edit.get("new")) if isinstance(edit, dict) else (None, None)
         if not isinstance(ids, list) or not isinstance(new, str) or not 0 < len(ids) <= MAX_TIDY_LINES:
             continue
-        if any(type(i) is not int or not 0 < i <= len(lines) for i in ids) or len(set(ids)) != len(ids) or used & set(ids):
+        if (any(type(i) is not int or not 0 < i <= len(lines) or i in protected for i in ids)
+                or len(set(ids)) != len(ids) or used & set(ids)):
             continue
         old = [lines[i - 1] for i in sorted(ids)]
         text = " ".join(notes.fact_text(new).split())
@@ -811,6 +813,7 @@ class MemoryDoctor:
             same, _ = candidate_pairs(every, changed)
             fixes += self._duplicates(same)
             status = "no-jev"
+        app.home.dates.replace(seen)  # The tidy-up uses the per-line dates from this scan.
         tidy, held = await self._tidy(files, lines_by_file, state)
         fixes += tidy
         if held and status in ("done", "no-jev"):
@@ -818,7 +821,7 @@ class MemoryDoctor:
 
         filed, unfinished = await self._file(fixes)
         asked = await self._queue(questions)
-        warnings, newly_full = self._warnings(files, state)
+        warnings, newly_full, near_full = self._warnings(files, state)
         if newly_full:
             await self._warn(newly_full)
         # A note counts as checked only after a full run with Jev: without Jev (it may come with a config reload) the
@@ -827,12 +830,12 @@ class MemoryDoctor:
         if status == "done":
             state["notes"] = {rel: content_version(text) for rel, (text, _) in files.items() if rel not in unfinished}
         state["seen"] = seen
-        app.home.dates.replace(seen)  # the write path's view of which lines are old (dom.home.make_room)
         state["last_run"] = self._now().isoformat()
         state["status"] = status
         state["counts"] = {"notes": len(files), "lines": len(every), "checked": len(changed), "filed": len(filed),
                            "questions": asked, "decisions": self._decisions}
         state["full"] = warnings
+        state["near_full"] = near_full
         await self._save_state(state)
         await app.store.settle_doctor_findings(self._stamp())
         await app.store.forget_doctor_text((self._now() - TEXT_KEPT).astimezone(timezone.utc).isoformat())
@@ -862,20 +865,23 @@ class MemoryDoctor:
         waiting = {json.loads(row["body_json"]).get("file") for row in await self.app.proposals.pending()
                    if row["source"] == SOURCE}
         fixes: list[Fix] = []
+        home = self.app.home.scoped(allow_private=True)
+        now = self._now()
         for rel in TIDY_NOTES:
             if rel not in files or rel in waiting:
                 continue
             text, limit = files[rel][0], limit_for(rel) or 0
             used, version = notes.visible_len(text), content_version(text)
             lines = [line for line in lines_by_file.get(rel, []) if not line.core and notes.is_bullet(line.raw)]
+            protected = frozenset(n for n, line in enumerate(lines, 1) if home.recently_saved(rel, line.raw, now))
             answered = state["tidied"].get(rel)
             if isinstance(answered, dict) and answered.get("version") == version:
-                fixes += tidy_fixes(lines, answered.get("edits"))
+                fixes += tidy_fixes(lines, answered.get("edits"), protected)
                 continue
-            if answered == version or used < TIDY_SHARE * limit or not lines:
+            if answered == version or used < TIDY_SHARE * limit or len(lines) == len(protected):
                 continue  # (a bare version: v0.9.5's first build kept no answer, and this version was asked for)
             listed = "\n".join(f"<line id=\"{n}\" heading={quoteattr(line.heading)}>{escape(line.body)}</line>"
-                               for n, line in enumerate(lines, 1))
+                               for n, line in enumerate(lines, 1) if n not in protected)
             system = _TIDY_SYSTEM.format(name=rel, used=used, limit=limit, most=MAX_TIDY_LINES)
             try:
                 reply = await self.app.memory_import.ask(system, f"<note>\n{listed}\n</note>")
@@ -885,7 +891,10 @@ class MemoryDoctor:
                 log.warning("the memory doctor could not get a tidy-up of %s (%s); asked again next run", rel, error)
                 continue
             edits = reply.get("edits")
-            kept = [edit for edit in edits if tidy_fixes(lines, [edit])] if isinstance(edits, list) else []
+            if not isinstance(edits, list):
+                log.warning("the memory doctor discarded an unreadable tidy-up of %s", rel)
+                continue
+            kept = [edit for edit in edits if tidy_fixes(lines, [edit], protected)]
             state["tidied"][rel] = {"version": version, "edits": kept}
             found = tidy_fixes(lines, kept)
             log.info("memory doctor tidy-up of %s (%s of %s characters): %s edits", rel, used, limit, len(found))
@@ -1155,17 +1164,21 @@ class MemoryDoctor:
 
     # -- early warnings --------------------------------------------------------------------------------------------
 
-    def _warnings(self, files: dict[str, tuple[str, float]], state: dict[str, Any]) -> tuple[list[dict], list[dict]]:
-        """Every bounded note past WARN_SHARE of its cap, and the ones that crossed it since the last warning."""
+    def _warnings(
+        self, files: dict[str, tuple[str, float]], state: dict[str, Any],
+    ) -> tuple[list[dict], list[dict], list[dict]]:
+        """Full notes, new warnings to send, and notes at the dashboard's earlier threshold."""
         warned = set(state["warned"])
-        full, newly = [], []
+        full, newly, near_full = [], [], []
         for rel, (text, _) in files.items():
             limit = limit_for(rel)
             if not limit or has_room(rel):
                 continue  # a place, project or goal note makes room instead of filling (dom.home.make_room)
             used = notes.visible_len(text)
+            item = {"file": rel, "used": used, "limit": limit}
+            if used >= NEAR_FULL_SHARE * limit:
+                near_full.append(item)
             if used >= WARN_SHARE * limit:
-                item = {"file": rel, "used": used, "limit": limit}
                 full.append(item)
                 if rel not in warned:
                     newly.append(item)
@@ -1173,7 +1186,7 @@ class MemoryDoctor:
             elif used < REARM_SHARE * limit:
                 warned.discard(rel)
         state["warned"] = sorted(warned)
-        return full, newly
+        return full, newly, near_full
 
     async def _warn(self, items: list[dict]) -> None:
         app = self.app
@@ -1372,7 +1385,7 @@ class MemoryDoctor:
 
     # -- the Memory page -------------------------------------------------------------------------------------------
 
-    async def summary(self) -> dict[str, Any]:
+    async def summary(self, *, include_archives: bool = True) -> dict[str, Any]:
         state = await self._state()
         pending = [row for row in await self.app.proposals.pending() if row["source"] == SOURCE]
         questions = await self.app.store.doctor_findings(("question", "asked"))
@@ -1389,7 +1402,8 @@ class MemoryDoctor:
             "fix_notes": len({json.loads(row["body_json"]).get("file") for row in pending}),
             "questions": len(questions),
             "full": state.get("full", []),
-            "archives": await asyncio.to_thread(self._archives),
+            "near_full": state.get("near_full", state.get("full", [])),
+            "archives": await asyncio.to_thread(self._archives) if include_archives else [],
             # Notes an interrupted change left for the owner's look: no more lines move to their archives until he
             # saves the note on the dashboard (dom.home.Home.needs_look).
             "needs_look": await asyncio.to_thread(self.app.home.scoped(allow_private=True).notes_needing_look),

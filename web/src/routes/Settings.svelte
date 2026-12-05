@@ -341,7 +341,7 @@
       id: "media", label: "Media", icon: ImageIcon, panels: 2,
       summary: "What Dom may send from the studio, and how often.",
       ids: ["studio_voice", "studio_video", "studio_images", "studio_special", "studio_profile"],
-      words: "media limits voice notes video photos gap per day week left spend event days special trip birthday",
+      words: "media limits voice notes video photos gap per day week left spend event days special trip birthday proactive nudge spontaneity pace local studio exempt",
     },
     {
       id: "desktop", label: "Desktop", icon: Monitor, panels: 1, ids: [],

@@ -26,11 +26,13 @@ from pydantic import TypeAdapter, ValidationError
 
 from dom.agent import parse_actions
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
+from dom.instruction_text import reads_as_instruction, text_digest
 from dom.models import StoredMessage
-from dom.notice import send_notice
+from dom.notice import send_notice, shorten
 from dom.prompt import build_messages
 from dom.telegram.executor import FloodBudget, send_chunk, send_text
 from dom.telegram.format import TextChunk, format_delivery
+from dom.turn_ledger import UNSUPPORTED_NAG, clock_times
 from dom.usage import check_model_allowed, model_request
 
 if TYPE_CHECKING:
@@ -42,11 +44,16 @@ MAX_ACTIVE = 50
 IMPORTANCE = ("critical", "normal", "casual")
 REPEATS = ("", "daily", "weekdays", "weekly")
 IMPORT_TASK_UNAVAILABLE = "Dom can't run this assistant task on a schedule yet."
+IMPORT_TASK_JOBS_OFF = "Turn on scheduled jobs in Settings to run this."
 IMPORT_TASK_UNVERIFIED = "Dom couldn't confirm whether this is a plain reminder or an assistant task."
 IMPORT_SCHEDULE_UNAVAILABLE = "Dom needs a supported schedule before he can set this reminder."
+HELD_TEXT = "This reads like an instruction for Dom, so he won't send it word for word unless you choose Send as written."
+HELD_SOURCE = "held"  # the proposal source of a reminder taken out of delivery for the owner's review
+AS_WRITTEN_PREFIX = "reminder_as_written:"  # + text digest: the owner saw these words and asked for them as they are
 MAX_ATTEMPTS = 10
 MAX_BACKOFF_MINUTES = 60
 UNDELIVERABLE_RETRY = timedelta(hours=6)  # a critical reminder is never given up; a gone destination is tried this slowly
+CASUAL_STALE = timedelta(hours=3)  # a casual reminder further behind than this is skipped, not sent "(late)"
 RETRY_STATE_PREFIX = "reminder_retry:"
 _UNDELIVERABLE = re.compile(
     r"chat not found|user not found|user is deactivated|bot was blocked|can't initiate conversation", re.IGNORECASE,
@@ -92,12 +99,36 @@ def _text_key(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+def needs_review(body: dict) -> bool:
+    """Whether approving this reminder card would send an instruction for Dom to the owner word for word."""
+    return not body.get("unavailable") and reads_as_instruction(str(body.get("text") or ""))
+
+
 def import_proposal_detail(body: dict) -> str:
     when = body["when"].replace("T", " ", 1) if body["due_at"] else body["when"]
     cadence = body["repeat"].capitalize()
     importance = " (casual)" if body["importance"] == "casual" else ""
     schedule = f"{cadence}, starting {when}{importance}" if when and body["repeat"] else f"{when}{importance}"
-    return "\n".join(part for part in (schedule, body["unavailable"]) if part)
+    return "\n".join(part for part in (schedule, body["unavailable"], HELD_TEXT if needs_review(body) else "") if part)
+
+
+def reminder_proposal_view(body: dict, *, jobs_enabled: bool) -> dict[str, object]:
+    """Dashboard state for a pending imported reminder card, reflecting `[jobs] enabled`."""
+    raw_unavailable = str(body.get("unavailable") or "")
+    is_task = raw_unavailable in (IMPORT_TASK_UNAVAILABLE, IMPORT_TASK_JOBS_OFF)
+    if is_task:
+        unavailable = IMPORT_TASK_UNAVAILABLE if jobs_enabled else IMPORT_TASK_JOBS_OFF
+    else:
+        unavailable = raw_unavailable
+    shown = {**body, "unavailable": unavailable}
+    held = needs_review(shown)
+    return {
+        "text": import_proposal_detail(shown),
+        "can_approve": not unavailable,
+        "unavailable": unavailable,
+        "held": HELD_TEXT if held else "",
+        "can_make_job": bool(jobs_enabled and (held or is_task or raw_unavailable == IMPORT_TASK_UNVERIFIED)),
+    }
 
 
 def _matches_import(row: sqlite3.Row, *, text: str, due: datetime | None, repeat: str, tz: ZoneInfo) -> bool:
@@ -156,6 +187,10 @@ class _Delivery:
 
 
 _SAVED_ENTITIES = TypeAdapter(list[list[MessageEntity]])
+
+
+class PastReminderTime(ValueError):
+    pass
 
 
 class Reminders:
@@ -278,7 +313,7 @@ class Reminders:
         due = _parse_when(when, tz)
         now = self._now()
         if due <= now:
-            raise ValueError("when must be in the future")
+            raise PastReminderTime("when must be in the future")
         reminder_id, created = await app.store.create_reminder(
             app.owner_id, text.strip(), due.isoformat(), importance, repeat, now.isoformat(), MAX_ACTIVE, source,
         )
@@ -296,6 +331,8 @@ class Reminders:
         """Put an imported schedule in Waiting for you. An unverified schedule cannot be approved to run."""
         if self.app.owner_id is None:
             raise ValueError("there is no owner")
+        if assistant_task is True and self.app.config.jobs.enabled:
+            return await self.app.proposals.propose_import_job(when, text, repeat, source=source)
         now, tz = self._now(), self._tz
         valid_repeat = repeat in REPEATS
         stored_repeat = repeat if valid_repeat else ""
@@ -304,7 +341,7 @@ class Reminders:
         except ValueError:
             due = None
         if assistant_task is True:
-            unavailable = IMPORT_TASK_UNAVAILABLE
+            unavailable = IMPORT_TASK_JOBS_OFF
         elif not valid_repeat or due is None:
             unavailable = IMPORT_SCHEDULE_UNAVAILABLE
         elif assistant_task is not False:
@@ -336,14 +373,49 @@ class Reminders:
             raise ValueError(body["unavailable"])
         due = _parse_when(body["due_at"], tz)
         repeat = body["repeat"]
+        held_id = body.get("held_reminder")
         if due <= now:
-            if not repeat or (next_due := _next_due(due, repeat, now, tz)) is None:
+            if repeat and (next_due := _next_due(due, repeat, now, tz)) is not None:
+                due = datetime.fromisoformat(next_due)
+            elif held_id is not None:
+                due = now  # held when it came due: "Send as written" sends it at the next check
+            else:
                 raise ValueError("The proposed time has passed. You can reject this proposal and set a new reminder.")
-            due = datetime.fromisoformat(next_due)
+        # Approving a card that showed the warning is the owner asking for these words; it lands with the approval.
+        as_written = (AS_WRITTEN_PREFIX + text_digest(body["text"]), lambda _: "1") if needs_review(body) else None
+        if held_id is not None:
+            return await self.app.store.release_held_reminder(
+                proposal_id, owner, held_id, due.isoformat(), now.isoformat(), MAX_ACTIVE, kv=as_written,
+            )
         return await self.app.store.approve_import_reminder(
             proposal_id, owner, due.isoformat(), now.isoformat(), MAX_ACTIVE,
-            partial(_matches_import, text=body["text"], due=due, repeat=repeat, tz=tz),
+            partial(_matches_import, text=body["text"], due=due, repeat=repeat, tz=tz), kv=as_written,
         )
+
+    async def holds(self, text: str) -> bool:
+        """Whether `text` must not be sent word for word: it reads like an instruction and the owner has not asked
+        for those words."""
+        return reads_as_instruction(text) and not await self.app.store.kv_get(AS_WRITTEN_PREFIX + text_digest(text))
+
+    async def _hold(self, owner: int, row: dict) -> None:
+        """Take a reminder out of delivery and ask the owner what to do with it, in one transaction."""
+        app, tz = self.app, self._tz
+        async with self._delivery_lock:
+            if owner != app.owner_id:
+                return
+            body = {
+                "text": row["text"], "when": datetime.fromisoformat(row["due_at"]).astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
+                "due_at": row["due_at"], "repeat": row["repeat"], "importance": row["importance"], "source": row["source"],
+                "unavailable": "", "key": json.dumps((_text_key(row["text"]), row["due_at"], row["repeat"])),
+                "held_reminder": row["id"],
+            }
+            proposal_id = await app.store.hold_reminder(owner, row, body, HELD_SOURCE, self._now().isoformat())
+            if proposal_id is None:
+                return
+            self._deliveries.pop(row["id"], None)
+            await self._clear_retry_state(row["id"])
+        log.info("held reminder %s for review: its text reads like an instruction", row["id"])
+        await app.proposals.reminder_held(proposal_id, row, body)
 
     async def active(self) -> list[dict]:
         owner = self.app.owner_id
@@ -352,6 +424,49 @@ class Reminders:
     async def list_all(self, limit: int = 50) -> list[dict]:
         owner = self.app.owner_id
         return await self.app.store.list_reminders(owner, limit=limit) if owner is not None else []
+
+    def describe(self, row: dict) -> dict:
+        def local(value: str) -> str:
+            return datetime.fromisoformat(value).astimezone(self._tz).isoformat()
+
+        return {
+            "id": row["public_id"], "text": row["text"], "when": local(row["due_at"]),
+            "status": "delivery unconfirmed" if row["status"] == "done" and not row["delivery_confirmed"] else row["status"],
+            "repeat": row["repeat"], "importance": row["importance"],
+            "last_fired": local(row["fired_at"]) if row["fired_at"] and row["delivery_confirmed"] else None,
+            "undeliverable": bool(row["undeliverable"]),
+        }
+
+    async def update(self, reminder_id: int, fields: dict, *, expected_created_at: str) -> dict:
+        app = self.app
+        async with self._delivery_lock:
+            previous = await app.store.get_reminder(app.owner_id, reminder_id)
+            if previous is None or previous["status"] != "active" or previous["created_at"] != expected_created_at:
+                raise ValueError("that reminder is no longer active")
+            if self.is_delivering(reminder_id):
+                raise ValueError("that reminder is being delivered already")
+            text = fields.get("text", previous["text"])
+            importance = fields.get("importance", previous["importance"])
+            repeat = fields.get("repeat", previous["repeat"])
+            if not isinstance(text, str) or not text.strip() or importance not in IMPORTANCE or repeat not in REPEATS:
+                raise ValueError("invalid reminder text, importance or repeat")
+            due_at = previous["due_at"]
+            if "when" in fields:
+                due = _parse_when(fields["when"], self._tz)
+                if due <= self._now():
+                    raise PastReminderTime("when must be in the future")
+                due_at = due.isoformat()
+            text = text.strip()
+            if (text, due_at, importance, repeat) == tuple(previous[key] for key in ("text", "due_at", "importance", "repeat")):
+                raise ValueError("that reminder already has those settings")
+            row = await app.store.update_reminder(
+                app.owner_id, reminder_id, previous, text=text, due_at=due_at, importance=importance, repeat=repeat,
+            )
+            if row is None:
+                raise ValueError("the reminder changed already or another reminder has that schedule; check the list")
+            self._deliveries.pop(reminder_id, None)
+            await self._clear_retry_state(reminder_id)
+        return self.describe(row)
 
     async def cancel(self, reminder_id: int, expected_created_at: str | None = None) -> bool:
         """Cancel one reminder; with `expected_created_at`, only if it is still the one created then."""
@@ -379,7 +494,7 @@ class Reminders:
             return False, STALE_MESSAGE
         ref = row["public_id"]
         if self.is_delivering(reminder_id):
-            return False, f"Cannot delete reminder #{ref} while it is being delivered."
+            return False, "Cannot delete this reminder while it is being delivered."
         event_at = datetime.now(timezone.utc).isoformat()
         event_text = f"Deleted reminder #{ref}"
         retry_key = self._retry_key(reminder_id)
@@ -403,11 +518,11 @@ class Reminders:
         async with self._delivery_lock:
             if self.is_delivering(reminder_id):
                 await asyncio.to_thread(archive.rollback)
-                return False, f"Cannot delete reminder #{ref} while it is being delivered."
+                return False, "Cannot delete this reminder while it is being delivered."
             latest_row = await app.store.get_reminder(owner, reminder_id)
             if latest_row is None:
                 await asyncio.to_thread(archive.rollback)
-                return False, f"Reminder #{ref} not found."
+                return False, "Reminder not found."
             if not stamp_matches(latest_row["created_at"], expected_created_at):
                 await asyncio.to_thread(archive.rollback)
                 return False, STALE_MESSAGE
@@ -432,7 +547,7 @@ class Reminders:
                 return False, "Could not delete reminder."
             if result != "deleted":
                 await asyncio.to_thread(archive.rollback)
-                return False, STALE_MESSAGE if result == "stale" else f"Reminder #{ref} not found."
+                return False, STALE_MESSAGE if result == "stale" else "Reminder not found."
             self._deliveries.pop(reminder_id, None)
             await asyncio.to_thread(archive.commit)
         await asyncio.to_thread(prune_deletions, app.home.root)
@@ -443,22 +558,19 @@ class Reminders:
         next_due = _next_due(due, row["repeat"], now, self._tz)
         await self.app.store.finish_reminder(row["id"], now.isoformat(), next_due)
 
-    async def casual_note(self) -> tuple[str, list[int]]:
-        """The note for the casual reminders that are due, and their ids. They stay due until `consume` is called."""
-        now = self._now()
-        due = [
-            row for row in await self.active()
-            if row["importance"] == "casual" and datetime.fromisoformat(row["due_at"]) <= now
-        ]
-        return "\n".join(f"reminder: {escape(row['text'])}" for row in due), [row["id"] for row in due]
-
-    async def consume(self, ids: list[int]) -> None:
-        """Mark casual reminders as brought up: finish a one-off, move a repeating one to its next time."""
+    async def _skip(self, row: dict, now: datetime) -> None:
         async with self._delivery_lock:
-            now = self._now()
-            for row in await self.active():
-                if row["id"] in ids and row["importance"] == "casual" and datetime.fromisoformat(row["due_at"]) <= now:
-                    await self._advance(row, now)
+            if row["id"] in self._in_flight:
+                return
+            next_due = _next_due(datetime.fromisoformat(row["due_at"]), row["repeat"], now, self._tz)
+            if not await self.app.store.skip_reminder(row["id"], row["due_at"], next_due):
+                return
+            self._deliveries.pop(row["id"], None)
+        log.info("skipped casual reminder %s: overdue since %s", row["id"], row["due_at"])
+        await self.app.store.record_owner_event(
+            f"Casual reminder #{row['public_id']} was skipped, not sent: it was more than "
+            f"{int(CASUAL_STALE.total_seconds() // 3600)} hours overdue ({shorten(row['text'], 120)})."
+        )
 
     async def tick(self, *, startup: bool = False) -> None:
         app = self.app
@@ -475,7 +587,7 @@ class Reminders:
             pending = []
             for row in await self.active():
                 due = datetime.fromisoformat(row["due_at"])
-                if due > now or row["importance"] == "casual":
+                if due > now:
                     continue
                 delivery = self._deliveries.get(row["id"])
                 if delivery is not None and delivery.due_at != row["due_at"]:
@@ -487,14 +599,20 @@ class Reminders:
                 if delivery is not None and delivery.retry_at and delivery.retry_at > now:
                     continue
                 missed = self._started_at is not None and due < self._started_at
-                if row["importance"] == "normal" and asleep and not missed:
+                if row["importance"] == "casual" and missed and self._started_at - due > CASUAL_STALE:
+                    # A casual one that came due while Dom was down (an upgrade's backlog) and is this far behind has had
+                    # its moment: pass over it quietly instead of a "(late)" ping, at night or in a burst.
+                    await self._skip(row, now)
+                    continue
+                if row["importance"] != "critical" and asleep and (not missed or row["importance"] == "casual"):
                     continue
                 late = missed or now - due > timedelta(minutes=30)
                 pending.append(self._deliver(owner, row, late))
             await asyncio.gather(*pending)
 
-    async def _in_character(self, owner: int, text: str) -> str | None:
+    async def _in_character(self, owner: int, text: str, due_at: str) -> str | None:
         app = self.app
+        due = datetime.fromisoformat(due_at).astimezone(self._tz)
         try:
             async with asyncio.timeout(MODEL_TIMEOUT):
                 prompt_cache = getattr(app.dispatch, "prompt_cache", None)
@@ -502,7 +620,8 @@ class Reminders:
                 messages = build_messages(
                     app.home, "owner_dm", owner, [], "",
                     "Send one short in-character reminder using the reminder text below as content. "
-                    "Include what the owner asked to remember.\n"
+                    "Include what the owner asked to remember. Do not invent a clock time or promise another nudge. "
+                    f"This occurrence was scheduled for {due.isoformat()}.\n"
                     f"<reminder>{escape(text)}</reminder>",
                     memory_text=mem_text,
                 )
@@ -511,7 +630,9 @@ class Reminders:
                     reply = await app.client.complete(messages, [], once=True)
             actions = parse_actions(reply.get("content"))
             if actions and not actions.no_response and actions.bubbles:
-                return "\n".join(bubble.text for bubble in actions.bubbles)
+                styled = "\n".join(bubble.text for bubble in actions.bubbles)
+                if not UNSUPPORTED_NAG.search(styled) and not clock_times(styled) - {(due.hour, due.minute)}:
+                    return styled
         except Exception as error:  # the stored reminder still goes out if the model path fails
             log.warning("reminder model unavailable (%s)", type(error).__name__)
         return None
@@ -519,12 +640,13 @@ class Reminders:
     async def _deliver(self, owner: int, row: dict, late: bool) -> None:
         app = self.app
         reminder_id = row["id"]
-        # Claim delivery under _delivery_lock, then style, send, and retry outside it so flood waits never block cancel/consume.
+        # Claim the same occurrence under the lock, then style and send outside it so flood waits never block cancellation.
         async with self._delivery_lock:
+            current = await app.store.get_reminder(owner, reminder_id)
             if (
                 reminder_id in self._in_flight
                 or owner != app.owner_id
-                or not await app.store.reminder_is_active(reminder_id)
+                or current != row
             ):
                 return
             delivery = self._deliveries.get(reminder_id)
@@ -538,8 +660,11 @@ class Reminders:
             self._in_flight.add(reminder_id)
 
         try:
+            if not delivery.sent and await self.holds(row["text"]):  # every saved row is judged here, old ones too
+                await self._hold(owner, row)
+                return
             if not delivery.chunks:
-                styled = await self._in_character(owner, row["text"])
+                styled = await self._in_character(owner, row["text"], row["due_at"])
                 text = _carry(styled, row["text"])
                 if late:
                     text += " (late)"

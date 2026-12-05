@@ -214,17 +214,15 @@ class DesktopFleet:
             await self.drop_idle()
 
     async def _lane_of(self, chat_id: int, task_id: int) -> Lane | None:
-        for row in await self.app.store.desktop_tasks(chat_id, active=True):
-            if row["id"] == task_id:
-                return self.lanes.get(row["container"])
-        return None
+        row = await self.app.store.get_desktop_task(chat_id, task_id)
+        return self.lanes.get(row["container"]) if row is not None and row["status"] in ACTIVE else None
 
-    async def cancel(self, chat_id: int, task_id: int) -> bool:
+    async def cancel(self, chat_id: int, task_id: int, *, expected_ref: str | None = None, wait_report: bool = True) -> bool:
         lane = await self._lane_of(chat_id, task_id)
         if lane is None:
             return False
         try:
-            return await lane.worker.cancel(chat_id, task_id)
+            return await lane.worker.cancel(chat_id, task_id, expected_ref=expected_ref, wait_report=wait_report)
         finally:
             await self.drop_idle()
 

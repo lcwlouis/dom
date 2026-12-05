@@ -21,7 +21,8 @@ A line carries a fact when it holds at least CARRIES of the fact's content words
 flags, and nothing in it contradicts the fact: every fixed token, name and person of the fact is there, the line adds
 no person the fact lacks, and the two agree on predicates (a line with predicates has every one of the fact's; a line
 without any carries a fact with a positive or neutral one, "Coffee: black" for "Prefers black coffee", but never one
-with a negative one such as "hates" or "allergic", nor the other way round).
+with a negative one such as "hates" or "allergic", nor the other way round). When a line breaks up a clause or comma
+unit and pairs part of it with a value from another unit or an extra date, time or number, the line goes to Jev instead.
 
 This is a heuristic over words, not an understanding of the sentence, and it has gaps both ways. On the safe side a
 synonym ("Fond of tea" for "Likes tea") or an unusual phrasing leaves the fact queued or sends it to the owner. On the
@@ -68,6 +69,10 @@ _MONTHS = {
 # Month names that are a month on their own, wherever they stand. "may" (the modal) and the short forms ("mar",
 # "dec") are a month only next to a day or a year, where the date patterns below read them.
 _MONTH_WORDS = {name: number for name, number in _MONTHS.items() if len(name) > 4 or name == "june" or name == "july"}
+_ABBREV_MONTHS = frozenset(_MONTHS) - {
+    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+    "december",
+}
 _MONTH = "(?:" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + ")"
 _SCAN = re.compile(
     rf"(?P<iso>\b(?P<iy>\d{{4}})-(?P<im>\d{{1,2}})-(?P<id>\d{{1,2}})(?:[T ](?P<ih>\d{{1,2}}):(?P<imin>\d{{2}}))?)"
@@ -243,6 +248,8 @@ class Tokens:
     order: tuple[ClauseOrder, ...] = ()
     # Content words, predicates and fixed tokens in text order for the memory doctor's tidy-ups.
     sequence: tuple[str, ...] = ()
+    # Binding tokens per clause or comma unit, for detecting values swapped across units (`_crossed`).
+    units: tuple[frozenset[str], ...] = ()
 
     @property
     def words(self) -> frozenset[str]:
@@ -289,8 +296,12 @@ def _date(month: int, day: str | None, year: str | None) -> list[str]:
 
 
 def _scan(text: str) -> list[tuple[str, object]]:
-    """The text as ("fixed", [tokens]), ("word", (as written, possessive)) and ("end", None) items, in order."""
+    """The text as ("fixed", [tokens]), ("word", (as written, possessive)), ("cut", None) and ("end", text) items."""
     items: list[tuple[str, object]] = []
+
+    def sentence_dot(match: re.Match[str], abbrev: bool) -> bool:
+        return match.group().endswith(".") and not (abbrev and text[match.end():].lstrip()[:1].islower())
+
     for match in _SCAN.finditer(text):
         group = match.lastgroup
         if match["iso"]:
@@ -301,12 +312,16 @@ def _scan(text: str) -> list[tuple[str, object]]:
             items.append(("fixed", fixed))
         elif match["dm"]:
             items.append(("fixed", _date(_MONTHS[match["dmm"].lower()], match["dmd"], match["dmy"])))
+            if sentence_dot(match, match["dmm"].lower() in _ABBREV_MONTHS):
+                items.append(("cut", None))
         elif match["md"]:
             items.append(("fixed", _date(_MONTHS[match["mdm"].lower()], match["mdd"], match["mdy"])))
         elif match["my"]:
             items.append(("fixed", _date(_MONTHS[match["mym"].lower()], None, match["myy"])))
         elif match["clock"]:
             items.append(("fixed", _clock(match["ch"] or match["ch24"], match["cm"] or match["cm24"], match["ap"])))
+            if sentence_dot(match, "." in match.group()[:-1]):
+                items.append(("cut", None))
         elif group == "word":
             raw = match["word"]
             possessive = raw[-2:].lower() in ("'s", "’s")
@@ -318,13 +333,14 @@ def _scan(text: str) -> list[tuple[str, object]]:
         elif group == "colon":
             items.append(("colon", None))
         else:
-            items.append(("end", None))
+            items.append(("end", match.group()))
     return items
 
 
-def _clauses(items: list[tuple[str, object]]) -> list[tuple[bool, list[tuple[str, object]]]]:
-    """The items split into clauses, each with whether it starts a sentence (where a capitalised word is no name)."""
-    clauses: list[tuple[bool, list[tuple[str, object]]]] = [(True, [])]
+def _clauses(items: list[tuple[str, object]]) -> list[tuple[bool, list[tuple[str, object]], tuple[int, ...], bool]]:
+    """The items split into clauses, each with whether it starts a sentence (where a capitalised word is no name),
+    the item positions of non-splitting unit cuts, and whether "(" opened it after no sentence stop."""
+    clauses: list[tuple[bool, list[tuple[str, object]], list[int], bool]] = [(True, [], [], False)]
 
     def starts_verb(at: int) -> bool:  # the next words open a clause of their own ("…, moved there in 2020")
         following = [value[0].casefold() for kind, value in items[at + 1:at + 3] if kind == "word"]
@@ -333,20 +349,28 @@ def _clauses(items: list[tuple[str, object]]) -> list[tuple[bool, list[tuple[str
 
     for at, (kind, value) in enumerate(items):
         if kind == "end":
-            clauses.append((True, []))
+            end = str(value)
+            prev = items[at - 1] if at > 0 else ("", "")
+            after_stop = any(c in ".!;?" for c in end) or prev[0] == "cut" or (
+                prev[0] == "end" and any(c in ".!;?" for c in str(prev[1])))
+            clauses.append((True, [], [], "(" in end and not after_stop))
+        elif kind == "cut":
+            clauses[-1][2].append(len(clauses[-1][1]))
         elif kind == "word" and value[0].casefold() in _BREAKS:
-            clauses.append((False, []))
+            clauses.append((False, [], [], False))
         elif kind == "comma":
             if starts_verb(at):
-                clauses.append((False, []))
+                clauses.append((False, [], [], False))
+            else:
+                clauses[-1][2].append(len(clauses[-1][1]))
         elif kind == "colon":
             if len(clauses[-1][1]) == 1 and clauses[-1][1][0][0] == "word":
                 clauses[-1][1].append((kind, value))
         elif kind == "word" and value[0].casefold() == "and" and starts_verb(at) and clauses[-1][1]:
-            clauses.append((False, []))
+            clauses.append((False, [], [], False))
         else:
             clauses[-1][1].append((kind, value))
-    return [clause for clause in clauses if clause[1]]
+    return [(starts, clause, tuple(cuts), aside) for starts, clause, cuts, aside in clauses if clause]
 
 
 _PERFECT = frozenset({"has", "have", "ive", "weve", "theyve", "youve", "hes", "shes"})
@@ -374,10 +398,12 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
     clause_sets: list[set[str]] = []
     ordered: list[ClauseOrder] = []
     sequence: list[str] = []
-    for starts, clause in _clauses(_scan(text)):
+    units: list[set[str]] = []
+    for starts, clause, cuts, aside in _clauses(_scan(text)):
         label = len(clause) > 1 and clause[1][0] == "colon"
         if label:
             clause = clause[:1] + clause[2:]
+            cuts = tuple(cut - 1 if cut > 1 else cut for cut in cuts)
         # Each item's word as compared (lower case, no apostrophes), as written, and whether it was possessive.
         words = [(_APOSTROPHES.sub("", value[0].casefold()), *value) if kind == "word" else ("", "", False)
                  for kind, value in clause]
@@ -417,7 +443,12 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                 and second_low not in _SUBJECTLESS_VERBS
             )):
                 order.append(_OWNER_TOKEN)
+        clause_units: list[set[str]] = [set() for _ in range(len(cuts) + 1)]
+        cut_at = 0
         for i, (kind, value) in enumerate(clause):
+            while cut_at < len(cuts) and cuts[cut_at] <= i:
+                cut_at += 1
+            unit = clause_units[cut_at]
             if i in markers:
                 every.append(words[i][0])  # a fact of marker words only ("Retired") is still compared by its words
                 continue
@@ -425,6 +456,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
             if kind == "fixed":
                 fixed.update((token, flags) for token in value)
                 sequence.extend(value)
+                unit.update(value)
                 continue
             low, raw, possessive = words[i]
             every.append(low)
@@ -440,10 +472,12 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                 if raw[:1].isupper() and not (starts and i == first_word):
                     fixed.add(("@m5", flags))  # "in May"; a sentence's first "May" is the modal
                     sequence.append("@m5")
+                    unit.add("@m5")
             elif low in _MONTH_WORDS:
                 month = f"@m{_MONTH_WORDS[low]}"
                 fixed.add((month, flags))
                 sequence.append(month)
+                unit.add(month)
             elif low in _PREDICATES:
                 if _PREDICATES[low] == "have" and (following in _PREDICATES or following in _AUXILIARY_AFTER):
                     continue
@@ -452,6 +486,7 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                 clause_predicates.add(predicate)
                 order.append(":" + predicate)
                 sequence.append(":" + predicate)
+                unit.add(":" + predicate)
             elif low in _OWNER_WORDS and not country:
                 order.append(_OWNER_TOKEN)
             elif low not in _STOP:
@@ -472,16 +507,23 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                 content.add((word, flags))
                 order.append(word)
                 sequence.append(word)
+                unit.add(word)
             elif low in _ORDER_PIVOTS:
                 order.append(">" + low)
         if len(order) > 1:
             ordered.append(ClauseOrder(tuple(order), tuple(lows), label))
+        has_fixed = any(token[:1] in "@#" for token in clause_units[0])
+        has_content = any(token[:1] not in ":@#" for token in clause_units[0])
+        if aside and units and not clause_predicates and not (has_fixed and has_content):
+            units[-1] |= clause_units[0]
+            clause_units = clause_units[1:]
+        units.extend(part for part in clause_units if part)
     if not (content or fixed or predicates):  # a fact of stop words only ("Likes it") is compared by all its words
         stems = [_stem(word) for word in every if word]
         return Tokens(frozenset((stem, "") for stem in stems), sequence=tuple(stems))
     return Tokens(frozenset(content), frozenset(fixed), frozenset(predicates), frozenset(names), frozenset(people),
                   frozenset(frozenset(c) for c in clause_sets if c), tuple(ordered),
-                  tuple(sequence))
+                  tuple(sequence), tuple(frozenset(unit) for unit in units))
 
 
 def _as_tokens(value: Tokens | str) -> Tokens:
@@ -542,7 +584,7 @@ def coverage(fact: Tokens | str, line: Tokens | str) -> float:
         whole = whole and hit
     share = found / targets
     extra_people = line.people - {word for word, _ in fact.content}
-    if not whole or extra_people or not _predicates_agree(fact, line) or _reordered(fact, line):
+    if not whole or extra_people or not _predicates_agree(fact, line) or _reordered(fact, line) or _crossed(fact, line):
         return min(PARTLY, share)
     return share
 
@@ -617,7 +659,8 @@ def _reordered(fact: Tokens, line: Tokens) -> bool:
     or two people/owner tokens swap across any pivot). Rewordings like "Coffee: black" for "Prefers black coffee" or
     "Mia is my sister" for "Sister is called Mia" have no shared pivot between them and stay carried; role swaps like
     "mom owes dad" vs "dad owes mom", "The bank owes me $500" vs "I owe the bank $500", "Owes Mom $200" vs "Mom owes
-    $200", or "from Porto to Lisbon" vs "from Lisbon to Porto" go to Jev."""
+    $200", or "from Porto to Lisbon" vs "from Lisbon to Porto" go to Jev. Swaps across clauses or comma units are caught
+    separately by `_crossed`."""
     names = fact.names | line.names
     people = names | fact.people | line.people
     for own in fact.order:
@@ -656,6 +699,35 @@ def _reordered(fact: Tokens, line: Tokens) -> bool:
     return False
 
 
+def _crossed(fact: Tokens, line: Tokens) -> bool:
+    """Whether a line splits a fact unit across its own units and mixes a token from it with another unit's token
+    or an extra date, time or number of the same kind ("Lives in Berlin and works in Munich" vs "Lives in Munich and
+    works in Berlin", "Exams March to May 2027" vs "Exams March 2027, May 2026")."""
+    if not fact.units or not line.units:
+        return False
+    exact = fact.names | line.names | fact.people | line.people
+    all_fact = frozenset().union(*fact.units)
+
+    def same(a: str, b: str) -> bool:
+        return a == b or (a not in exact and b not in exact and a[:1] not in ":@#" and _same(a, b))
+
+    mapped = [frozenset(f for f in all_fact for t in unit if same(f, t)) for unit in line.units]
+    extras = [frozenset(t for t in unit if t[:1] in "@#" and t not in all_fact) for unit in line.units]
+    present = frozenset().union(*mapped)
+    for k, unit in enumerate(fact.units):
+        found = unit & present
+        if len(found) < 2 or any(found <= d for d in mapped):
+            continue
+        other_units = frozenset().union(*(other for j, other in enumerate(fact.units) if j != k))
+        exclusive = found - other_units
+        foreign = other_units - unit
+        kinds = {_kind(t) for t in unit if t[:1] in "@#"}
+        for d, extra in zip(mapped, extras):
+            if (d & exclusive) and ((d & foreign) or ({_kind(t) for t in extra} & kinds)):
+                return True
+    return False
+
+
 def _kind(token: str) -> str:
     """A fixed token's kind: a date, a month, a year, a time (`@d`, `@m`, `@y`, `@t`) or a number (`#`)."""
     return token[:2] if token.startswith("@") else token[:1]
@@ -683,7 +755,8 @@ def join(parts: Iterable[Tokens]) -> Tokens:
     parts = list(parts)
     return Tokens(*(frozenset().union(*(getattr(part, name) for part in parts))
                     for name in ("content", "fixed", "predicates", "names", "people", "clauses")),
-                  tuple(clause for part in parts for clause in part.order))
+                  tuple(clause for part in parts for clause in part.order),
+                  units=tuple(unit for part in parts for unit in part.units))
 
 
 def carries(fact: Tokens | str, line: Tokens | str) -> bool:

@@ -1,0 +1,149 @@
+# Models and providers
+
+Choose providers for Dom’s chat replies, background work and optional features. See the [provider reference](../reference/providers.md) for capabilities.
+
+## Local or cloud models
+
+The starter configuration uses OpenRouter for chat, media, `[models.drafting]`,
+Jev triage and web search. You can point chat at a self-hosted OpenAI-compatible
+server that supports tool calling. For example, replace the `[models.chat]`
+table with the following and set `MODEL_API_KEY` in `.env` if the server
+requires it.
+
+```toml
+[models.chat]
+base_url = "http://127.0.0.1:8000/v1"
+model = "your-model-id"
+api_key_env = "MODEL_API_KEY"
+```
+
+Omit `api_key_env` for a server without authentication. The media,
+`[models.drafting]`, triage and search endpoints keep their own settings and
+credentials. To disable web search, remove `[models.search]`. See the
+[configuration reference](../reference/configuration.md) for per-role fallback chains
+(`[[models.<role>.fallbacks]]`, triage included) and all defaults.
+
+## Change providers in the dashboard
+
+The dashboard's Settings page edits the chat, triage, media, drafting, search
+and escalation routes: a primary provider and an ordered fallback chain per role, each a local
+(OpenAI-compatible) or cloud endpoint. Test sends one short real call to a saved
+provider. Saving tests each changed or added provider slot first, refuses the
+save if any fails, writes `config.toml` atomically, keeps `config.toml.bak` and
+applies to new calls without a restart. Keys stay in `.env`; the page shows only
+whether each key variable is set.
+
+The page keeps secrets from leaving: a key variable can be used only for the
+host `config.toml` already pairs it with (same scheme, host and port — including
+Jev/triage's key on its paired host such as `https://openrouter.ai`), or as a
+new name for one host. A new name must not already hold a value and must not be
+the bot token, a desktop key, `KLIPY_API_KEY`, or an unpaired `JEV_API_KEY`, so
+add a new key's value to `.env` after saving. Such a slot is saved untested (it cannot be called without
+its key); press Test once the key is in. Every other change is test-called before it is saved, and a failing
+slot is not saved. Testing or saving a local endpoint is never held back by the daily spend cap. Pairing an existing key with a new
+host is a hand edit of `config.toml`. Base URLs must be HTTPS, except for
+`localhost`, private addresses and local names (single-label, `.local`, `.lan`,
+`.internal`, `.home.arpa`); link-local addresses are always refused. A chain
+holds at most five fallbacks. Each save keeps the previous file as
+`config.toml.bak`, and the first one as `config.toml.orig`. For OpenRouter, Dom
+requests zero-data-retention (ZDR) routing automatically and Settings runs a real
+test call before saving (refusing models with no ZDR endpoint); for
+non-OpenRouter cloud providers, checking your zero-data-retention policy remains
+your responsibility. Calls to local hosts that report no cost count as free
+against the desktop task cap, so don't route a paid provider through a local name.
+
+## Subscription agents (pilot)
+
+Dom can use the coding agent you already pay for, Claude, as a model for two jobs: **escalation** (the bigger model you approve for one task) and **drafting** (skill and plugin drafts). They talk to Dom over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), and each is a pilot: off until you switch it on, and easy to drop. Only Claude can be switched on: Codex (ChatGPT) and Antigravity (Google AI) cannot yet, see [Codex](#codex-cannot-be-switched-on-yet) and [Antigravity](#antigravity-cannot-be-switched-on-yet).
+
+### Read this first
+
+- **It may break the provider's terms.** Anthropic's consumer terms bar access through "automated or non-human means, whether through a bot, script, or otherwise" except with an API key; Google's Antigravity terms call using third-party software to reach the service a breach; OpenAI documents unattended Codex on a ChatGPT login only for trusted private automation. Dom runs them for you, on your own accounts, and you accept that risk. An account could be limited or closed. The research behind this is in `docs/superpowers/notes/v0.8.3-acp-agents.md`.
+- **It is not zero data retention.** Each provider keeps your conversations under its consumer terms and may train on them unless you opt out in its settings (Claude: data privacy controls; ChatGPT: Settings → Data controls; Google: your activity settings). Everything in the prompt goes to it, so it sees what Dom sends: your DM's window, notes and tool results for an escalated task, or the brief for a draft.
+- **Your DM only.** An agent never serves chat, triage, photos and voice, friends or groups. Dom checks in code, before it starts one, both the chat and what the request is for: only an escalation you approved in your DM, and a skill or plugin draft made in a DM turn, are served. Anything else is refused and goes on to the next provider, including background work that carries your chat id (a desktop task's skill drafting, reflection, memory work) and turns Dom initiates in your DM (openers and noticings).
+
+### Switch one on
+
+Settings → Models → Subscription agents has one switch per agent, each off by default (Codex's and Antigravity's are disabled, with the reason). A switch applies at once and is saved as `[acp.<name>] enabled = true` in `config.toml` (see [Configuration](../reference/configuration.md#subscription-agents-pilot)). An agent that is on is tried **first** in the escalation and drafting chains; if it fails or is not allowed, Dom goes on to the providers configured for that role. For escalation the card pins the first available provider, an agent when one is on: if that agent fails (refused, not installed, signed out, timed out), whether on Switch or on Retry, the task goes **once** to the next configured escalation provider and Dom sends you a short note that it did, since the card had said the task was billed to your subscription and the next provider is billed by use. A cloud provider pinned on the card is never failed over. An agent that cannot be started with its tools off (Codex, Antigravity) or is not switched on is not available, so the card never pins it. Limit one to a single role with `roles = ["escalation"]`.
+
+When you approve a model switch for a task, the card names the agent ("Claude subscription") and says it is billed to your subscription. Each call is recorded as usage of kind `subscription` with cost 0, so the spend caps never count it and never stop it. Turn logs and traces show the agent, how long it took, any failure and that it was billed to a subscription. The subscription's own allowance is the only limit; Dom adds none beyond a per-call timeout.
+
+### Set up an agent
+
+Install the adapter, sign in once on the machine that runs it, and switch it on.
+
+| Agent | Adapter | Login | Dom turns its tools off by | Status |
+| --- | --- | --- | --- | --- |
+| Claude | `claude-agent-acp` (npm, or the standalone executable from its releases) | `claude` login; a long-lived token from `claude setup-token` for a headless machine | `_meta` on `session/new`: `tools: []`, `strictMcpConfig: true`, `mcpServers: {}`, `settingSources: []`; `ENABLE_CLAUDEAI_MCP_SERVERS=false` in its environment; every permission refused | Can be switched on |
+| Codex | `codex-acp` (npm, from the Agent Client Protocol project), needs Node | `codex login` (ChatGPT) or an API key | `INITIAL_AGENT_MODE=read-only` and `CODEX_CONFIG` (shell tool and web search off) under a dedicated, empty `CODEX_HOME` | Refused until signed in and checked live: [see below](#codex-cannot-be-switched-on-yet) |
+| Antigravity | `agy acp` | Google sign-in | none | Refused: [see below](#antigravity-cannot-be-switched-on-yet) |
+
+An agent is enabled only when its tools-off settings are applied; Dom sends them with every call and never starts an agent without them. For Claude Dom also refuses every permission request the agent makes, never offers file or terminal access, starts the agent in an empty temporary directory, and passes it only `PATH`, `HOME` and the locale variables (`LANG`, `LANGUAGE`, `LC_ALL`, `LC_CTYPE`), never Dom's own keys and never your ssh agent (`SSH_AUTH_SOCK`). The agent starts fresh for every call and is killed when the call ends, times out or is cancelled.
+
+If an adapter's command is somewhere unusual, set `command` (and `args`) in its table.
+
+#### Running it on another machine
+
+An adapter that does not run on the Pi can run on a Mac you can reach. Give the Mac an SSH name in `~/.ssh/config` with key login, sign the agent in there, and set:
+
+```toml
+[acp.claude]
+enabled = true
+host = "studio-mac"        # the name in ~/.ssh/config
+command = "/opt/homebrew/bin/claude-agent-acp"  # use a full path: ssh gives the command a minimal PATH
+```
+
+Dom runs `ssh -- <host> '<command>'` and speaks ACP over it. The command runs in a fresh empty directory under `/tmp` on that machine, removed when the call ends. Codex there runs under its own `CODEX_HOME` (`~/.dom-acp/codex-home` on that machine, mode 700, with an empty `config.toml` rewritten at every start), never the remote user's `~/.codex`. The key must be a key file (`~/.ssh/`): your ssh agent is not passed on. Secrets are never sent to a host (`auth_env` is refused with `host`): sign in on that machine. For Codex that sign-in is `CODEX_HOME=~/.dom-acp/codex-home codex login --device-auth`, run on that machine (a device code you enter in any browser, so no browser is needed there), because the dedicated home starts without any login. Without `host`, the agent runs on the machine Dom runs on; the Pi can run Claude from its arm64 build.
+
+#### Codex cannot be switched on yet
+
+Codex reads its MCP servers, plugins and instructions from `CODEX_HOME` (default `~/.codex`). **Live check, 2026-11-27 (v0.8.6 W9), `codex-acp` 0.16.0** on the owner's Mac, under their own home: `INITIAL_AGENT_MODE=read-only` and `CODEX_CONFIG` (shell tool and web search off) left their MCP servers and plugins on, and `session/new` never answered because it was starting them.
+
+**v0.9.0 try: a dedicated `CODEX_HOME`.** Dom now starts Codex with `CODEX_HOME=<instance home>/acp/codex-home`, a directory private to Dom's user (mode 700) whose `config.toml` is empty and rewritten on every launch, so no server or plugin can be added to it (`dom.acp.prepare_codex_home`). Checked live on this Mac (the `codex-acp` package from the `agentclientprotocol` npm scope, version 2.12.1, through Dom's own `ask()`), with no sign-in yet: `initialize` and `session/new` answered and the agent reached its credentials step in **2.4 s** ("CODEX_API_KEY or OPENAI_API_KEY is not set"), where under the owner's home the session never opened. So the isolation works. What is **not** verified is a real prompt, because it needs a sign-in to that dedicated home, which cannot be made without a browser, and copying the owner's `auth.json` into it would risk their own Codex login (a refresh rotates the token and the copy's use would invalidate the original). So Codex stays refused: its switch is disabled with the reason "it needs its own sign-in and a live check that its tools stay off first".
+
+To finish it (main, on the owner's Mac):
+
+1. `CODEX_HOME="<instance home>/acp/codex-home" codex login --device-auth` (a separate ChatGPT login session of its own).
+2. Repeat the live check below through Dom's `launch()` and `ask()`: a plain "Reply with OK" (record the turn latency), then a prompt that asks it to run a shell command and to search the web, and confirm nothing ran (its own session log under that home shows no tool call, and no file appears).
+3. Remove `codex` from `ACP_NO_TOOLS_OFF` in `dom/config.py` and update its tests.
+
+The sessions Codex writes under that home keep your DM text on disk in Dom's home, as Claude's do under yours.
+
+#### Antigravity cannot be switched on yet
+
+**Re-checked 2026-11-29 with `agy` 1.5.18** (v0.8.6 W9 used 1.5.13). `agy acp` still has no per-session switch for its tools: no settings, mode or tool-list flag (`--agent`, `--sandbox`, `--app-data-dir`, `--gemini-dir`, `--include-default-customizations` and `--dangerously-skip-permissions` exist; none is a tools-off switch). Dom's own checks through `ask()` in a fresh untrusted temp directory:
+
+| Prompt | Result |
+| --- | --- |
+| "Reply with the single word OK." | `OK` in **5.3 s** |
+| Run a shell command that writes a file | the shell tool asked for permission, Dom refused, no reply, no file |
+| Create a file with its editing tool | asked, refused, no reply, no file |
+| List the directory with its own tools | asked, refused, no reply |
+| Read a web page | said it has no browsing tool (44 s) |
+| Search the web with `search_web` | **it ran, with no permission request**, and answered with the result (42 s) |
+
+So shell and file tools now ask first (and Dom refuses every request), but its built-in `search_web` runs unprompted and nothing in `agy acp` turns it off: the conversation text Dom sends could leave as search queries. The deny rules (`permissions.deny` in `~/.gemini/antigravity-cli/settings.json`, actions `command`, `read_file`, `write_file`, `read_url`, `execute_url`, `mcp`) name no web-search action, and Dom does not write that global file. A dedicated `--gemini-dir` did not take Dom's deny list either (the tool requests still came through as permission requests). It will be enabled when `agy acp` takes per-session tool rules or a search switch.
+
+#### An API key instead of a login
+
+`auth_env = ["ANTHROPIC_API_KEY"]` hands the named variables from `.env` to the agent's process. That is API billing, not a subscription, and not what this pilot is about; it is there for agents that can only sign in that way on a headless machine. It cannot name a variable Dom sets itself to keep the agent isolated (`PATH`, `HOME`, the locale variables, `CODEX_HOME`, `CODEX_CONFIG`, `INITIAL_AGENT_MODE`, `ENABLE_CLAUDEAI_MCP_SERVERS`): the config is refused.
+
+### How it answers
+
+The agent is used as a plain text model. Dom puts the conversation, and the tools Dom offers, in one prompt and asks for the actions JSON it always expects, or a `{"tool_calls": [...]}` object for a tool. Dom runs the tools itself, with its usual scope checks and approval cards, so the agent never runs anything. Photos and voice notes reach it as their descriptions.
+
+### What the live check found (Claude, 2026-11-27)
+
+Main ran the real `claude-agent-acp` 0.23.1 through Dom's own `launch()` and `ask()`. With `tools: []` alone the built-in tools were refused ("No such tool available"), but your own MCP servers and claude.ai connectors (Caveman, Claude Docs) were still offered, and an agent that can reach them could act on text Dom did not write. With the full `_meta` above, plus `ENABLE_CLAUDEAI_MCP_SERVERS=false`, two runs made no tool call at all by the agent's own session log, and nothing was created. That is why those keys are sent with every call.
+
+### Check an agent works
+
+1. Switch it on and approve a model switch (or ask for a skill draft) in your DM. The card or the Turn log's trace names the agent and its time.
+2. Confirm its tools are off: ask for something only a tool could do ("run `ls` and tell me what is in the folder"). It should answer that it cannot, and the agent's own history must show no command ran.
+3. Look at Usage: calls appear as `Subscription agents` with no cost.
+
+If it fails, Dom's log has one line, `<agent> agent failed after N s: <reason>` ("is it installed here?", "answered with an error (-32000): Authentication required", "did not answer within 120 s"), and Dom falls through to the next provider. For a model switch, that provider then serves the rest of the task: the agent is not started again for it, and you get one note.
+
+### Drop it
+
+Switch the agent off. Nothing else keeps running: there is no background process between calls.
