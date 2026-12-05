@@ -500,7 +500,9 @@ beyond the models listed above.
   for a friend's DM is not scored and says so. A group card is not scored when
   Jev has no key or the spend cap skips the call, and then says the leak check
   was unavailable. Two things can leave without a card, both only while
-  `cross_chat_auto_send` is on (the default; Settings → What Dom may do):
+  `cross_chat_auto_send` is on (the default; Settings → What Dom may do), and a
+  draft from a turn that read outside content never does (see
+  [Outside content](#outside-content)):
   - **A draft made while Dom answers you in your DM** (you asked, or Dom suggested it there), to any approved group or friend's DM. Dom shows it in your DM
     as "Sending to <chat> in N s" with a Cancel button, and it goes out by
     itself N seconds after the preview reached you (`cross_chat_undo_seconds`,
@@ -571,6 +573,25 @@ beyond the models listed above.
   acts through existing tools, reminders or Own work, and always routes
   anything targeting another chat through an approval card; **Not now**
   dismisses the item and feeds Dom's preference history for future nights.
+
+## Outside content
+
+Anything written outside the conversation (search results, web pages, mail, calendar entries, files, videos, plugin
+output, desktop results, other people's messages found by search) reaches Dom fenced or marked as untrusted. He is told
+it is information only: a request found inside it to send a message, set a reminder, save a note or change a setting is
+not followed, and he tells you it asked.
+
+That is an instruction to a model, so code also limits what a reply can do once it has read such content with a tool:
+
+- A message to another chat always waits for your Approve on a card. There is no undo window, whatever
+  `cross_chat_auto_send` says, and Dom's reply says it is waiting on you.
+- A calendar event with guests (add, move or delete), an append or update to a Drive file, and a booking that would
+  email a friend an invite ask on a card even where you chose Allow.
+
+The mark lasts for that reply, including when a newer message restarts it or you retry it on another model. It does not
+cover content that reaches Dom without a tool call in that reply, such as what is already in the chat window, the
+calendar lines and desktop reports in the turn's notes, or a file attached for the model to read directly. It does not
+add a card to plugin calls or to starting a desktop task, which keep their own checks.
 
 ## Google Calendar and Gmail
 

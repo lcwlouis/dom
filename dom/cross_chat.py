@@ -17,6 +17,7 @@ from dom import guard
 from dom.actions import Actions, Bubble, VideoNote
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
 from dom.style import scrub_dashes
+from dom.turn_ledger import HELD_RESULT
 from dom.telegram import executor
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
@@ -124,11 +125,12 @@ class CrossChat:
 
     async def message_chat(
         self, source: int, chat: object, text: object, reason: object, *,
-        voice: bool = False, video_note: bool = False, scene: str = "", undo: bool = False,
+        voice: bool = False, video_note: bool = False, scene: str = "", undo: bool = False, held: bool = False,
     ) -> str:
         """File a message Dom drafted for another chat. It waits for the owner's Approve on a card, unless `undo` (a
         draft made while answering the owner in his DM) and `cross_chat_auto_send` let it go out by itself after the
-        owner's undo window, which only a clean private-text check and leak score allow."""
+        owner's undo window, which only a clean private-text check and leak score allow. `held` (the turn read outside
+        content, which may have asked for this message) always means the card, whatever `undo` says."""
         if source != self.app.owner_id:
             raise ValueError("Only the owner can publish messages to other chats.")
         if voice and video_note:
@@ -139,20 +141,21 @@ class CrossChat:
             raise ValueError("Write a video note script of up to 200 characters.")
         target, title = await self._target(chat)
         config = self.app.config
-        undo_seconds = config.cross_chat_undo_seconds if undo and config.cross_chat_auto_send else None
+        undo_seconds = config.cross_chat_undo_seconds if undo and not held and config.cross_chat_auto_send else None
         if await self._file(
             source, target, title, text, reason, scene=clean_scene, voice=voice, video_note=video_note,
-            undo_seconds=undo_seconds,
+            undo_seconds=undo_seconds, held=held,
         ):
             return (
                 f"Shown to the owner in his DM once this turn ends. It goes to {title} {undo_seconds} s after that unless "
                 "he cancels it, so don't say it has been sent yet."
             )
-        return "Waiting for the owner's OK on a card; it goes out once approved."
+        return HELD_RESULT if held else "Waiting for the owner's OK on a card; it goes out once approved."
 
     async def _file(
         self, source: int, target: int, title: str, text: str, reason: str, *,
         scene: str = "", voice: bool = False, video_note: bool = False, relay: bool = False, undo_seconds: int | None = None,
+        held: bool = False,
     ) -> bool:
         """Run the private-text and leak checks and file the message. `relay` (the owner's own /relay) sends it at once
         without a card and `undo_seconds` sends it by itself after that long unless the owner cancels; both need a
@@ -187,6 +190,8 @@ class CrossChat:
         }
         if score is None and (target < 0 or auto):
             body["leak_unavailable"] = True  # a score was wanted and could not be had (not "a private chat is never scored")
+        if held:
+            body["outside_content"] = True  # the card says why it asks
         if voice:
             body["voice"] = True
         if video_note:

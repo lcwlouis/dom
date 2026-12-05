@@ -20,6 +20,13 @@ from dom.usage import ModelCallSkipped, model_request
 
 log = logging.getLogger(__name__)
 
+# What `message_chat` answers in a turn that read outside content (dom.cross_chat): the draft waits on a card.
+HELD_RESULT = (
+    "Waiting for the owner's OK on a card: this turn read outside content, so it goes out only if he taps Approve. "
+    "It has not been sent. Tell him it is waiting on his OK."
+)
+WAITING_LINE = "that message is waiting on your ok before it goes out."
+
 Outcome = Literal["done", "pending", "refused"]
 _READ_ACTIONS = {"list", "status", "read", "search", "get", "calendars", "freebusy", "windows", "context"}
 _MUTATIONS = {
@@ -76,6 +83,8 @@ def receipt(function: dict, result: str) -> Receipt:
         if isinstance(data.get(key), list):
             facts[key] = [{field: row[field] for field in _RECEIPT_FIELDS if field in row}
                           for row in data[key] if isinstance(row, dict)]
+    if name == "message_chat" and result == HELD_RESULT:
+        facts["held"] = True
     lower = result.strip().lower()
     mutation = action in _MUTATIONS.get(name, ())
     outcome: Outcome = "done"
@@ -122,6 +131,10 @@ class TurnLedger:
                 continue
             return True
         return False
+
+    def held(self) -> bool:
+        """A message for another chat waits on its card because the turn read outside content: nothing was sent."""
+        return any(item.facts.get("held") for item in self.entries)
 
     def reminder_created(self) -> bool:
         return bool(self.match("remind", "create"))
@@ -308,6 +321,33 @@ _OTHER_CLAIMS = {
 }
 
 
+# A claim that a message went out. While a draft is held on its card nothing was sent, whatever the owner asked for.
+_SENT = re.compile(
+    r"(?:^\W*(?:(?:ok(?:ay)?|yep|yup|yeah|ya|sure|alright|cool|done)\b\W*)*(?:i(?:'ve| have)?\s+)?(?:(?:just|already|now)\s+)?"
+    r"|\bi(?:'ve| have)?\s+(?:(?:just|already|also|now)\s+)?)"
+    r"(?:sent|messaged|texted|relayed|forwarded|posted|told|passed\s+(?:it|that|this|the\s+message)\s+(?:on|along))\b"
+    r"(?!\s+(?:you|u|ya)\b)"
+    r"|\b(?:it|that|this|message|msg)(?:'s|\s+is|\s+has\s+been|\s+was|'s\s+been)?\s+(?:(?:now|already|just)\s+)?"
+    r"(?:sent|delivered|posted|gone\s+(?:out|through|off))\b"
+    r"|\b(?:sent|delivered)(?=\W*$)",
+    re.I,
+)
+_WAITING = re.compile(r"\b(?:waiting|approv\w*)\b", re.I)
+_NOT_SENT_YET = re.compile(r"\b(?:once|after|when|until|till|before|if|unless|will|would|gets?|can\s+be|to\s+be)\b|'ll\b", re.I)
+_SENT_CLAUSE_END = re.compile(r"[,;\u2014]|\b(?:and|but|then)\b")
+
+
+def _claims_sent(text: str) -> bool:
+    for match in _SENT.finditer(text):
+        before = text[:match.start()]
+        clause = _CLAUSE.split(before)[-1]
+        rest = _SENT_CLAUSE_END.split(text[match.end():])[0]
+        if not (_NEGATED.search(clause) or _REPORTED.search(clause) or _USER_ACTION.search(clause + match.group())
+                or _NOT_SENT_YET.search(before + match.group() + rest)):
+            return True
+    return False
+
+
 def _claimed(pattern: re.Pattern, text: str) -> bool:
     for match in pattern.finditer(text):
         before = _CLAUSE.split(text[:match.start()])[-1]
@@ -413,6 +453,11 @@ def _verdict(
         "?" in owner_text and UNSUPPORTED_NAG.search(owner_text) and _AFFIRM.fullmatch(clean)
     ):
         return False, "continued reminders"
+    if ledger.held() and (
+        _claims_sent(clean)
+        or (_BARE_DONE.search(clean) and not any(item.mutation and item.outcome == "done" for item in ledger.entries))
+    ):
+        return False, "held send"
     # The asynchronous memory pass reports applied writes itself. Chat replies have no receipt for those writes.
     memory_requested = _MEMORY_REQUEST.search(owner_text)
     if (
@@ -590,7 +635,7 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
     # Never deny what a receipt shows went through: say what did, from the receipts alone.
     lines = [_receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done"]
     if any(item.tool == "message_chat" and item.outcome == "pending" for item in ledger.entries):
-        lines.append("that message is waiting on your ok before it goes out.")
+        lines.append(WAITING_LINE)
     if lines:
         return [Bubble(text="\n".join(dict.fromkeys(lines)))]
     return [Bubble(text="nah, i haven't got that done.")]
@@ -651,4 +696,6 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
         for b, bubble in enumerate(actions.bubbles)
         if (remainder := [part for s, part in enumerate(sentences[b]) if (b, s) not in bad and part.strip()])
     ]
+    if kept and "held send" in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
+        kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{WAITING_LINE}"})
     return actions.model_copy(update={"bubbles": kept or _fallback(ledger, set(bad.values()), ctx)})

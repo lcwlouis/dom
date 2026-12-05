@@ -45,6 +45,14 @@ log = logging.getLogger(__name__)
 ALL_SCOPES: set[Scope] = {"owner_dm", "friend_dm", "group"}
 
 
+@dataclass
+class Taint:
+    """Whether a turn has read content written outside it (web pages, mail, files, other people's messages). Every
+    composition of one turn shares it, since a restarted or retried turn reuses the tool results it already has."""
+
+    outside: bool = False
+
+
 @dataclass(frozen=True)
 class TurnCtx:
     scope: Scope
@@ -65,6 +73,17 @@ class TurnCtx:
     owner_texts: tuple[str, ...] | None = None  # authored messages in the current turn, supplied by dispatch
     active_reminders: tuple[dict, ...] = ()
     active_desktop_tasks: tuple[dict, ...] = ()
+    taint: Taint = field(default_factory=Taint)
+
+    @property
+    def tainted(self) -> bool:
+        """The turn read outside content: nothing may reach anyone but the owner without his tap."""
+        return self.taint.outside
+
+    def mark_untrusted(self) -> None:
+        """For a tool that returned outside content. `execute_tool_call` calls it for any result fenced with
+        `untrusted()`; a tool whose outside content has no fence calls it itself."""
+        self.taint.outside = True
 
     def is_owner_dm(self) -> bool:
         # A turn whose newest message is Dom's own bubble or an event has no sender. The owner's DM is a private chat
@@ -105,6 +124,8 @@ async def _search(args: dict, ctx: TurnCtx) -> str:
         found = await global_search.search_all(
             ctx.store, ctx.home, query, mode=mode, knowledge=ctx.app.knowledge if ctx.app else None,
         )
+        if any(h.kind == "task" or (h.kind == "chat" and not h.full) for hits in found.values() for h in hits):
+            ctx.mark_untrusted()  # other people's messages, and desktop results from web pages, come back unfenced
         return json.dumps(
             [
                 {"kind": h.kind, "title": h.title, "text": h.text, "at": h.at, **({"match": f"{h.match} match"} if h.match else {})}
@@ -531,6 +552,13 @@ START_DESKTOP_TASK = Tool(
 )
 
 
+def _task_status(row: dict, ctx: TurnCtx) -> dict:
+    task = describe_task(row, ctx.app.config, result=True)
+    if "unchecked_result" in task or "reason" in task:
+        ctx.mark_untrusted()  # the worker's words about web pages
+    return task
+
+
 async def _desktop_task_control(args: dict, ctx: TurnCtx) -> str:
     if not ctx.is_owner_dm():
         return "error: desktop tasks are available only in the owner's DM"
@@ -539,7 +567,7 @@ async def _desktop_task_control(args: dict, ctx: TurnCtx) -> str:
         desktop = await ctx.store.desktop_tasks(ctx.chat_id, limit=15)
         own_work = await ctx.store.self_tasks(limit=10)
         return json.dumps({"action": action, "tasks": [
-            describe_task(row, ctx.app.config, result=True) for row in [*desktop, *own_work]
+            _task_status(row, ctx) for row in [*desktop, *own_work]
         ]}, ensure_ascii=False)
     if action not in ("status", "cancel") or not isinstance(ref, str):
         return "error: use status to find the task id, then pass it to status or cancel"
@@ -553,7 +581,7 @@ async def _desktop_task_control(args: dict, ctx: TurnCtx) -> str:
     if row is None or row["public_id"] != ref:
         return "error: task not found; use status to check its id"
     if action == "status":
-        return json.dumps({"action": action, **describe_task(row, ctx.app.config, result=True)}, ensure_ascii=False)
+        return json.dumps({"action": action, **_task_status(row, ctx)}, ensure_ascii=False)
     if own_work:
         changed = await ctx.app.self_work.cancel(task_id, expected_ref=ref)
     else:
@@ -1044,7 +1072,7 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
         voice=bool(args.get("voice")),
         video_note=bool(args.get("video_note")),
         scene=str(args.get("scene") or ""),
-        undo=ctx.reply_turn,
+        undo=ctx.reply_turn, held=ctx.tainted,
     )
 
 
@@ -1064,7 +1092,8 @@ MESSAGE_CHAT = Tool(
         "Draft one message, voice note, or round video note (telebubble) to an approved group or friend's DM. "
         "Set voice=true for a voice note or video_note=true (with optional scene) for a round video note. "
         "While you are answering the owner in his DM, the exact text is shown to him first and goes out by itself after a short "
-        "undo window unless he cancels it, if it passes the privacy checks; otherwise, or from anywhere else, it waits on an approval card. "
+        "undo window unless he cancels it, if it passes the privacy checks; otherwise, from anywhere else, or once this turn has "
+        "read outside content (web, mail, files, other people's messages), it waits on an approval card. "
         "The result says which. Never tell him it is sent until it is. "
         "Write as you would text or speak to that chat yourself. Only say the owner asked if he wants that said."
     ),

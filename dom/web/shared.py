@@ -215,6 +215,8 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
         row = _proposal_body(raw) | {"label": _proposal_label(raw["kind"], raw["source"])}
         if row["kind"] == "soul_edit" and proposals.edits_world(row["body"]):
             row["label"] = row["label"].replace("Soul edit", "World edit")
+        if row["kind"] == "cross_chat" and row["body"].get("outside_content"):
+            row["label"] += ", drafted after Dom read outside content"
         if row["kind"] == "plugin":
             row["review_path"] = proposals.plugin_review_path(row["body"])
         if row["kind"] == "skill" and row["body"]["old"]:

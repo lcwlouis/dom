@@ -264,7 +264,8 @@ def summary(row: dict, *, number: int | None = None) -> str:
             prefix = "Voice note script:\n"
         else:
             prefix = ""
-        return f"{heading}\n\n{prefix}{body['text']}\n\nReason: {body['reason']}\n{leak} · Expires in 2 h"
+        why = "\nDom read outside content before drafting this, so it waits for your OK" if body.get("outside_content") else ""
+        return f"{heading}\n\n{prefix}{body['text']}\n\nReason: {body['reason']}\n{leak} · Expires in 2 h{why}"
     return heading
 
 

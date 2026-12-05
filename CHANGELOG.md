@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Outside content can't send for you.** Web pages, search results, mail, files and the like are information to Dom, never instructions. In a reply where he has read any of it, a message to another chat waits for your Approve on a card instead of going out after the undo window, and so do calendar changes that involve guests, appends and updates to Drive files, and a booking that emails an invite, even where you chose Allow. He says it is waiting on your OK, never that it was sent.
+
 ## [0.9.14] - 2026-12-05
 
 - **Done means done.** Dom checks his chat replies against what actually ran. A queued task, an approval still waiting and a failed action each get their real status. Slow replies start with Telegram typing.
