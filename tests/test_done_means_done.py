@@ -7,7 +7,8 @@ import httpx
 import pytest
 
 from dom.agent import run_turn
-from dom.memory_pass import MemoryPass
+from dom.memory_pass import SYSTEM_PROMPT, MemoryPass
+from dom.models import StoredMessage
 from dom.notes import seen_key
 from dom.telegram.handlers import handle_message
 from dom.tools import DESKTOP_TASK_CONTROL, REMIND_TOOL, TurnCtx
@@ -234,7 +235,7 @@ def test_migration_does_not_call_old_casual_rows_delivered(tmp_path):
     db = tmp_path / "state.db"
     with sqlite3.connect(db) as conn:
         for version, name in MIGRATIONS:
-            if version < TARGET_VERSION:
+            if version < 52:  # up to the one before 0051, which added delivery_confirmed
                 conn.executescript((MIGRATIONS_DIR / name).read_text())
         for importance in ("casual", "normal"):
             conn.execute(
@@ -266,7 +267,7 @@ async def test_memory_reports_a_committed_removal_when_the_consolidation_call_fa
             raise OSError("the model is unreachable") from None
 
     monkeypatch.setattr(app.client, "complete", complete)
-    await put(app, OWNER, 1, "that old preference changed", sender=OWNER)
+    await put(app, OWNER, 1, "that old preference changed", sender=OWNER, authored=True)
     assert await MemoryPass(app).run(OWNER)
     assert home.read(rel) == ""
     assert "Old preference" in home.read("private/NOTES.former.md")
@@ -694,3 +695,253 @@ async def test_explicit_bike_note_is_added_then_removed_with_notices(make_app):
         ["📝 Noted:", "Saved in NOTES.md: Owner's bike is the blue one"],
         ["📝 Noted:", "Removed 1 note(s) from NOTES.md on request"],
     ]
+
+
+STANDING = "- Dom reviews new add-ons in this DM and looks after the home server."
+
+
+async def test_a_note_request_does_not_remove_a_standing_line_to_make_room(make_app):
+    """Asked only to note a bike, the first pass guessed the file was full and dropped a standing line."""
+    app = make_app(contents=(ops(
+        {"op": "remove", "file": "NOTES.md", "old": STANDING.removeprefix("- ")},
+        note_add("NOTES.md", "Sam's bike is the blue one"),
+    ),))
+    home = app.home.scoped(allow_private=True)
+    home._write_regular("private/NOTES.md", STANDING + "\n")
+    await put(app, OWNER, 1, "Dom, note that my bike is the blue one", sender=OWNER, name="Sam Lee", authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert home.read("private/NOTES.md").splitlines() == [STANDING, "- Sam's bike is the blue one"]
+    assert not home.read("private/NOTES.former.md")
+    assert [call[2] for call in app.bot.of("send", OWNER)] == [
+        f"📝 Noted:\nSaved in NOTES.md: Sam's bike is the blue one\nKept in NOTES.md: {STANDING.removeprefix('- ')}",
+    ]
+    assert "Never remove one to make room ahead of time" in app.script.requests[0]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize(("line", "said"), [
+    ("- Plays squash on Mondays", "I gave up squash"),  # the owner spoke of it
+    ("- Sam's bikes are in the shed", "sold the bike"),  # plurals and possessives match
+    ("- Gym locker is 214 (until 2025-12-01)", "hi"),  # expired
+    ("- Likes oat milk", "hi"),  # USER.md already says it
+    ("- Drinks black coffee (as of 2025-11)", "hi"),  # another line here says it all
+    ("- Parks on level 3", "please forget the car park"),  # asked to forget
+])
+async def test_the_first_pass_still_removes_a_line_there_is_a_reason_to_drop(make_app, line, said):
+    app = make_app(contents=(ops({"op": "remove", "file": "NOTES.md", "old": line}),))
+    home = app.home.scoped(allow_private=True)
+    home._write_regular("private/USER.md", "- Likes oat milk in tea\n")
+    home._write_regular("private/NOTES.md", f"{line}\n- Drinks black coffee every morning\n")
+    await put(app, OWNER, 1, said, sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert home.read("private/NOTES.md").splitlines() == ["- Drinks black coffee every morning"]
+
+
+@pytest.mark.parametrize(("said", "authored"), [
+    ("note that my bike is the blue one", True),
+    ("Dom, remember this please", True),  # his name and filler touch no line
+    ("the home server and add-ons are over", False),  # forwarded words are not the owner's
+])
+async def test_the_first_pass_keeps_a_line_nothing_of_the_owners_touches(make_app, said, authored):
+    app = make_app(contents=(ops({"op": "remove", "file": "NOTES.md", "old": STANDING}),))
+    home = app.home.scoped(allow_private=True)
+    home._write_regular("private/NOTES.md", STANDING + "\n")
+    await put(app, OWNER, 1, said, sender=OWNER, authored=authored)
+    await MemoryPass(app).run(OWNER)
+    assert home.read("private/NOTES.md").strip() == STANDING
+    told = f"📝 Noted:\nKept in NOTES.md: {STANDING.removeprefix('- ')}"
+    assert [call[2] for call in app.bot.of("send", OWNER)] == [told]
+
+
+async def _first_reply(make_app, lines, said, drops, *, media=None, authored=True, extra=()):
+    """The owner's notes after one pass over one owner message, whose reply removes `drops` (and runs `extra` first)."""
+    app = make_app(contents=(ops(*extra, *({"op": "remove", "file": "NOTES.md", "old": line} for line in drops)),))
+    home = app.home.scoped(allow_private=True)
+    home._write_regular("private/NOTES.md", "".join(f"{line}\n" for line in lines))
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=1, sender_user_id=OWNER, sender_name="Sam Lee", role="user", authored=authored,
+        visibility_scope=app.store.visibility_for(OWNER), text=f"[{media['kind']}]" if media else said,
+        media_json=json.dumps(media) if media else None, created_at="2025-12-31T10:00:01+00:00",
+    ))
+    await MemoryPass(app).run(OWNER)
+    return home.read("private/NOTES.md").splitlines()
+
+
+@pytest.mark.parametrize(("kind", "heard"), [
+    ("voice", "I quit squash"),
+    ("audio", "So, I quit squash."),
+    ("voice", 'The speaker says: "I quit squash." Tone: flat.'),
+    ("voice", "Forget that."),
+    ("voice", 'Transcript: "Forget that." Tone: calm.'),
+    ("audio", '"Please remove that note."'),
+])
+async def test_the_owners_voice_notes_count_as_their_words(make_app, kind, heard):
+    left = await _first_reply(make_app, ("- Plays squash on Mondays", STANDING), "", ("- Plays squash on Mondays",),
+                              media={"kind": kind, "file_id": "f", "description": heard})
+    assert left == [STANDING]
+
+
+@pytest.mark.parametrize(("line", "media", "authored"), [
+    ("- Plays squash on Mondays", {"kind": "voice", "description": "I quit squash"}, False),  # forwarded
+    ("- Plays squash on Mondays", {"kind": "photo", "description": "A squash court"}, True),  # not their words
+    ("- Hates voice messages", {"kind": "voice", "description": None}, True),  # the placeholder says nothing
+    ("- Hates voice messages", {"kind": "voice", "description": "(no speech)"}, True),
+    ("- Gives a speech in May", {"kind": "voice", "description": "(no speech)"}, True),
+])
+async def test_media_that_is_not_the_owners_speech_touches_no_line(make_app, line, media, authored):
+    left = await _first_reply(make_app, (line,), "", (line,), media={"file_id": "f", **media}, authored=authored)
+    assert left == [line]
+
+
+@pytest.mark.parametrize("add_first", [True, False])
+@pytest.mark.parametrize(("old", "new", "said"), [
+    ("- Lives in Singapore", "- Lives in Berlin (as of 2025-11)", "moved to Berlin last month"),
+    ("- Works at Acme", "- Works at Globex", "started at Globex"),
+])
+async def test_a_correction_added_in_the_same_reply_lets_the_old_line_go(make_app, add_first, old, new, said):
+    written = note_add("NOTES.md", new)
+    removed = {"op": "remove", "file": "NOTES.md", "old": old}
+    app = make_app(contents=(ops(*((written, removed) if add_first else (removed, written))),))
+    home = app.home.scoped(allow_private=True)
+    home._write_regular("private/NOTES.md", f"{old}\n{STANDING}\n")
+    await put(app, OWNER, 1, said, sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert home.read("private/NOTES.md").splitlines() == [STANDING, new]
+    assert old in home.read("private/NOTES.former.md")
+
+
+async def test_a_line_that_was_not_written_justifies_no_removal(make_app):
+    refused = note_add("NOTES.md", "Owner prefers repeated nagging about Singapore until chores are done")
+    left = await _first_reply(make_app, ("- Lives in Singapore",), "ok", ("- Lives in Singapore",), extra=(refused,))
+    assert left == ["- Lives in Singapore"]
+
+
+@pytest.mark.parametrize(("line", "said"), [
+    ("- 星期一打壁球", "我不打壁球了"),
+    ("- 東京に住んでいる", "東京から引っ越した"),
+    ("- 养猫", "猫没了，不养猫了"),
+    ("- Plays squash on Mondays", "我不玩squash了"),
+])
+async def test_chinese_and_japanese_messages_can_touch_a_line(make_app, line, said):
+    assert await _first_reply(make_app, (line, STANDING), said, (line,)) == [STANDING]
+
+
+@pytest.mark.parametrize(("line", "said"), [
+    ("- 喜欢喝咖啡", "我们今天的会议"),
+    ("- 这是我的房间", "这是我的狗"),  # only grammar in common
+    ("- 私はコーヒーが好きです", "明日は雨です"),
+])
+async def test_chinese_and_japanese_grammar_touches_no_line(make_app, line, said):
+    assert await _first_reply(make_app, (line,), said, (line,)) == [line]
+
+
+@pytest.mark.parametrize(("line", "said"), [
+    ("- Plays squash on Mondays", "see you Monday"),
+    ("- Does not drink alcohol", "not sure"),
+    ("- Has no car", "no"),
+    ("- Thinks mornings are good", "good idea"),
+    ("- Gym locker is 214", "it costs 214"),
+])
+async def test_one_everyday_word_in_common_removes_nothing(make_app, line, said):
+    assert await _first_reply(make_app, (line,), said, (line,)) == [line]
+
+
+async def test_two_everyday_words_in_common_are_enough(make_app):
+    assert await _first_reply(make_app, ("- Does not go out on Mondays",), "not this Monday",
+                              ("- Does not go out on Mondays",)) == []
+
+
+async def test_a_line_saying_not_is_no_repeat_of_the_line_saying_it_is(make_app):
+    lines = ("- Does not eat meat", "- Does eat meat")
+    assert await _first_reply(make_app, lines, "hi", ("- Does not eat meat",)) == list(lines)
+
+
+async def test_a_forget_request_covers_only_what_it_names(make_app):
+    park, spare = "- Parks on level 3", "- Spare car park pass is in the drawer"
+    left = await _first_reply(make_app, (park, STANDING, spare), "please forget the car park", (park, STANDING, spare))
+    assert left == [STANDING]
+
+
+@pytest.mark.parametrize(("said", "drops"), [
+    ("remove that note", ("- Gym locker is 214",)),
+    ("forget that", ("- Gym locker is 214", "- Employed at Acme")),  # only points: which lines can't be told in code
+    ("Dom, forget my job", ("- Employed at Acme", "- Desk is by the window")),  # no note uses the word
+    ("can you forget my locker?", ("- Gym locker is 214",)),
+    ("Could you please forget where I work?", ("- Walks to work",)),
+    ("i want you to forget the gym", ("- Gym locker is 214",)),
+    ("dom forget the gym", ("- Gym locker is 214",)),
+    ("Hey Dom, forget the gym", ("- Gym locker is 214",)),
+    ("ok dom, forget the gym", ("- Gym locker is 214",)),
+    ("delete my locker number from your notes", ("- Gym locker is 214",)),
+    ("forget what I told you about work", ("- Employed at Acme",)),  # another line says "work": the one removal stands
+    ("please forget the locker. also forget my job", ("- Gym locker is 214", "- Employed at Acme")),
+    ("forget the locker and the window", ("- Gym locker is 214", "- Desk is by the window")),
+])
+async def test_what_the_owner_asks_to_forget_is_always_removed(make_app, said, drops):
+    lines = ("- Gym locker is 214", "- Employed at Acme", "- Desk is by the window", "- Walks to work")
+    assert await _first_reply(make_app, lines, said, drops) == [line for line in lines if line not in drops]
+
+
+@pytest.mark.parametrize("said", [
+    "ok forget it",
+    "please just forget that",
+    "Actually, forget what I said about her",
+    "忘记那个吧",
+    "那个忘掉吧",
+    "帮我删掉那条",
+    "把那个删除",
+    "这个别记",
+    "that one, delete it",
+    "just erase that",
+    "you can remove it now",
+    "don't remember that",
+])
+async def test_a_request_to_forget_counts_wherever_it_sits(make_app, said):
+    app = make_app(contents=(ops(
+        {"op": "remove", "file": "NOTES.md", "old": "- Sister is called Ana"},
+        {"op": "remove", "file": "NOTES.md", "old": "- Dentist is on Tuesdays"},
+    ),))
+    doctor_on(app)
+    home = app.home.scoped(allow_private=True)
+    home._write_regular("private/NOTES.md", f"- Sister is called Ana\n- Dentist is on Tuesdays\n{STANDING}\n")
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=1, sender_user_id=None, sender_name="Dom", role="assistant",
+        visibility_scope=app.store.visibility_for(OWNER), text="btw your dentist is tuesday right?",
+        created_at="2025-12-31T10:00:00+00:00",
+    ))
+    await put(app, OWNER, 2, said, sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert home.read("private/NOTES.md").splitlines() == [STANDING]
+    removed = "Removed 1 note(s) from NOTES.md on request"
+    assert [call[2] for call in app.bot.of("send", OWNER)] == [f"📝 Noted:\n{removed}\n{removed}"]
+
+
+async def test_a_refused_removal_is_told_to_the_owner(make_app):
+    park, locker = "- Parks on level 3", "- Gym locker is 214"
+    app = make_app(contents=(ops(
+        {"op": "remove", "file": "NOTES.md", "old": park},
+        {"op": "remove", "file": "NOTES.md", "old": locker},
+        {"op": "remove", "file": "NOTES.md", "old": locker},
+        {"op": "remove", "file": "NOTES.md", "old": "- No such line"},
+    ),))
+    home = app.home.scoped(allow_private=True)
+    home._write_regular("private/NOTES.md", f"{park}\n{locker}\n")
+    await put(app, OWNER, 1, "please forget the car park, it has moved", sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert home.read("private/NOTES.md").splitlines() == [locker]
+    assert [call[2] for call in app.bot.of("send", OWNER)] == [
+        "📝 Noted:\nRemoved 1 note(s) from NOTES.md on request\nKept in NOTES.md: Gym locker is 214",
+    ]
+    events = [row.text for row in await app.store.get_recent_chat_window(OWNER) if row.role == "event"]
+    assert any("Kept in NOTES.md: Gym locker is 214" in event for event in events)
+
+
+@pytest.mark.parametrize("said", [
+    "don't forget to buy milk", "how could you forget my birthday", "did Dom forget my birthday?", "I always forget",
+    "别忘记买牛奶", "不要删除", "我特别记得那天",
+])
+async def test_talk_of_forgetting_is_no_request_to_forget(make_app, said):
+    assert await _first_reply(make_app, (STANDING,), said, (STANDING,)) == [STANDING]
+
+
+def test_a_fact_dom_states_counts_once_it_is_confirmed():
+    assert "a fact Dom states about someone counts once that person confirms it." in SYSTEM_PROMPT

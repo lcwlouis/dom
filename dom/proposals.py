@@ -19,13 +19,16 @@ from dom.config import replace_host
 from dom.cross_chat import CARD_LIFETIME
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.guard import check_local_private_text
-from dom.memory_edit import apply_proposal as apply_memory_edit, format_summary as memory_edit_summary, prepare_proposal as prepare_memory_edit
+from dom.memory_edit import (
+    CHAT_SOURCE, CLOSED, DOCTOR_SOURCE, PENDING_LIMIT, NoteFull, NoteUnreadable, overtaken, same_lines,
+    apply_proposal as apply_memory_edit, format_summary as memory_edit_summary, prepare_proposal as prepare_memory_edit,
+)
 from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, Plugin, validate_name, validate_plugin
 from dom.plugins.trial import STORAGE_NOTICE, test_run_summary
 from dom import notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
 from dom.llm import ChatBudgetExhausted
-from dom.notice import REVIEW_LABEL, link_button, send_notice
+from dom.notice import REVIEW_LABEL, link_button, send_notice, shorten
 from dom.reminders import import_proposal_detail
 from dom.store.store import CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.skills import BODY_LIMIT, Skill, skill_diff, skill_text, write_skill
@@ -38,7 +41,12 @@ MEMORY_FILES = {"USER.md": "private/USER.md", "NOTES.md": "private/NOTES.md", "M
 REFLECTION_SOURCE = "reflection"
 REFLECTION_INTERVAL = timedelta(days=7)
 CARDS_KEY = "proposal-cards"  # {proposal id: [Telegram message ids of its cards with buttons]}
-SETTLED_LABELS = {"approved": "✅ Approved", "rejected": "❌ Rejected", "expired": "Expired"}
+SETTLED_LABELS = {
+    "approved": "✅ Approved", "rejected": "❌ Rejected", "expired": "Expired",
+    # A note edit closed without a decision (dom.memory_edit.CLOSED).
+    "superseded": "Superseded", "done": "Already in the note", "failed": "Not applied",
+}
+CLOSED_PREFIX = "Closed, not applied: "  # what an approval that can't succeed answers
 PLUGIN_DRAFT_FORMAT = (
     "Put plugin.toml in manifest_toml and main.py in files. The manifest starts with name, description and version. "
     "The description must match the JSON description. Optional network, storage, timeout_seconds and memory_mb "
@@ -58,10 +66,16 @@ class Refused(ValueError):
     """The proposal remains pending because its change could not be applied."""
 
 
+class Unapplicable(Refused):
+    """The change can't be applied, so its card is closed rather than left to fail again."""
+
+
 def settled_outcome(row: dict) -> str:
     """The word a settled proposal's history shows. A message Dom sent by itself after an undo window was never
     approved by the owner, so it says what happened: sent with undo, cancelled, or (a draft that could not go out by
     itself and was decided on its card) became a card."""
+    if row["kind"] == "memory_edit" and row["status"] == "expired":
+        return CLOSED.get(_body(row).get("closed"), row["status"])
     if row["source"] == CARD_AFTER_UNDO_SOURCE:
         return f"Became a card, then {row['status']}"
     if row["source"] == UNDO_SENT_SOURCE:
@@ -170,7 +184,7 @@ PROPOSAL_KINDS = {
     "memory_fact": "Something to remember", "memory_edit": "An edit to my notes", "lan_address": "A change of LAN address",
     "cross_chat": "A message for another chat · expires in 2 h",
     "activity_draft": "A new activity sentence", "activity_level": "Let a chat hear more",
-    "reminder": "Imported reminder",
+    "reminder": "Imported reminder", "desktop_task": "A desktop task",
 }
 # Activity sharing's cards: each is a sentence chats would hear, so neither is ever in Approve all, and each is
 # decided by its own commit-path transaction (dom.active_context), not by `_apply`.
@@ -198,6 +212,11 @@ def plugin_review_path(body: dict) -> str:
 
 def review_button(app: App, body: dict) -> InlineKeyboardButton | None:
     return link_button(app.config, plugin_review_path(body), REVIEW_LABEL)
+
+
+def desktop_task_detail(body: dict) -> str:
+    """Everything the owner approves: the desktop it runs on and the exact brief."""
+    return f"Desktop: {body['container']}\nBrief:\n{body['brief']}"
 
 
 def summary(row: dict, *, number: int | None = None) -> str:
@@ -247,6 +266,8 @@ def summary(row: dict, *, number: int | None = None) -> str:
         return memory_edit_summary(heading, body)
     if row["kind"] == "reminder":
         return f"{heading}\n\n{import_proposal_detail(body)}".strip()
+    if row["kind"] == "desktop_task":
+        return f"{heading}\n\n{desktop_task_detail(body)}\n\nDom read outside content before asking for this, so it waits for your OK"
     if row["kind"] in ACTIVITY_KINDS:
         return heading
     if row["kind"] == "cross_chat":
@@ -264,8 +285,18 @@ def summary(row: dict, *, number: int | None = None) -> str:
             prefix = "Voice note script:\n"
         else:
             prefix = ""
-        return f"{heading}\n\n{prefix}{body['text']}\n\nReason: {body['reason']}\n{leak} · Expires in 2 h"
+        why = "\nDom read outside content before drafting this, so it waits for your OK" if body.get("outside_content") else ""
+        return f"{heading}\n\n{prefix}{body['text']}\n\nReason: {body['reason']}\n{leak} · Expires in 2 h{why}"
     return heading
+
+
+def _body(row: dict) -> dict:
+    """A proposal's body, {} when it can't be read."""
+    try:
+        body = json.loads(row.get("body_json") or "{}")
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
 
 
 class Proposals:
@@ -274,8 +305,10 @@ class Proposals:
 
     async def create(
         self, kind: str, title: str, body: dict, source: str, *, notify: bool = True, draft: bool = True,
+        replaced: list[dict] | None = None,
     ) -> int:
-        """`draft=False` proposes a skill as written, without the drafting model's pass."""
+        """`draft=False` proposes a skill as written, without the drafting model's pass. A note edit of Dom's own
+        replaces whatever waits on the same lines; the rows it closed are added to `replaced`."""
         from_brief = kind in ("plugin", "skill") and "brief" in body
         if from_brief:
             name, brief = body.get("name"), body.get("brief")
@@ -324,14 +357,63 @@ class Proposals:
                 }
             except ValueError:
                 raise ValueError("a LAN address change needs old and new IPv4 addresses") from None
+        elif kind == "desktop_task":
+            if self.app.desktop_worker is None:
+                raise ValueError("desktop is unavailable")
+            container = self.app.desktop_worker.check_task(body.get("brief"), body.get("container"))
+            body = {"brief": body["brief"].strip(), "container": container}
         else:
             raise ValueError("unknown proposal kind")
+        older: list[dict] = []
+        if kind == "memory_edit" and source == CHAT_SOURCE:
+            older = await self._replaceable(body)
         at = self.app.dispatch.now().astimezone(timezone.utc).isoformat()
         proposal_id = await self.app.store.create_proposal(kind, title, body, source, at)
         assert proposal_id is not None
+        closed = [row for row in older if await self._close(row, "superseded")]
+        if replaced is not None:
+            replaced.extend(closed)
         if notify:
             await self._notify(proposal_id, kind, title, body)
+        if closed:
+            await self.settle_cards()
         return proposal_id
+
+    async def _replaceable(self, body: dict) -> list[dict]:
+        """The waiting note edits, Dom's or the memory doctor's, on the lines a new edit of Dom's changes: one card per
+        line. Raises ValueError when Dom's own waiting edits are at their limit even without them."""
+        await self.close_stale()
+        waiting = [row for row in await self.app.store.pending_proposals() if row["kind"] == "memory_edit"]
+        older = [row for row in waiting if same_lines(_body(row), body)]
+        own = sum(row["source"] != DOCTOR_SOURCE and row not in older for row in waiting)
+        if own >= PENDING_LIMIT:
+            raise ValueError(f"{own} memory edit proposals already wait for the owner; wait for them to decide")
+        return older
+
+    async def _close(self, row: dict, why: str) -> bool:
+        """Settle a waiting note edit the owner didn't decide (`why`: a key of CLOSED)."""
+        at = self.app.dispatch.now().astimezone(timezone.utc).isoformat()
+        if not await self.app.store.close_proposal(row["id"], why, at):
+            return False
+        try:
+            await self.app.store.record_owner_event(f"Closed proposal #{row['public_id']}: {CLOSED[why]}")
+        except Exception:  # the history note failing never reopens the card
+            log.exception("could not note that proposal %s was closed", row["id"])
+        return True
+
+    async def close_stale(self) -> list[int]:
+        """Close the waiting note edits that could only fail now, or have nothing left to do (`memory_edit.overtaken`),
+        and settle their Telegram cards. Answers the ids closed."""
+        closed = []
+        for row in await self.app.store.pending_proposals():
+            if row["kind"] != "memory_edit":
+                continue
+            why = await asyncio.to_thread(overtaken, self.app.home, _body(row))
+            if why is not None and await self._close(row, why):
+                closed.append(row["id"])
+        if closed:
+            await self.settle_cards()
+        return closed
 
     def _plugin_from_draft(self, body: dict) -> Plugin:
         name, description = body.get("name"), body.get("description")
@@ -435,7 +517,7 @@ class Proposals:
         from dom.telegram.executor import FloodBudget, send_text
 
         kind = row["kind"]
-        if kind in ("cross_chat", "memory_edit"):
+        if kind in ("cross_chat", "memory_edit", "desktop_task"):
             options = {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
         keyboard = [buttons(row["public_id"])]
         if kind == "reminder" and json.loads(row["body_json"])["unavailable"]:
@@ -445,8 +527,8 @@ class Proposals:
         sent = await send_text(
             app.bot, app.owner_id, text, sleep=app.sleep,
             budget=FloodBudget() if kind == "cross_chat" else None,
-            # Keep the exact cross-chat text visible for approval, including any link destinations.
-            literal=kind == "cross_chat", pre=kind == "memory_edit",
+            # Keep the exact cross-chat text or task brief visible for approval, including any link destinations.
+            literal=kind in ("cross_chat", "desktop_task"), pre=kind == "memory_edit",
             disable_notification=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard), **options,
         )
         message_id = getattr(sent, "message_id", None)
@@ -630,12 +712,18 @@ class Proposals:
                     outcome = "Approved" if await self._status(proposal_id) == "approved" else "Could not approve it. It is still pending."
                 if outcome == "Approved":
                     approved.append(proposal_id)
-                elif outcome == "already handled":
+                elif outcome == "already handled":  # an edit approved earlier in this batch may have closed it
+                    skipped.append({"id": proposal_id, "reason": await self._closed_word(proposal_id) or outcome})
+                elif outcome.startswith(CLOSED_PREFIX):  # not pending any more, so not among the failed
                     skipped.append({"id": proposal_id, "reason": outcome})
                 else:
                     failed.append({"id": proposal_id, "message": outcome})
         await self.settle_cards()
         return {"approved": approved, "failed": failed, "skipped": skipped}
+
+    async def _closed_word(self, proposal_id: int) -> str | None:
+        status = (await self.app.store.proposal_statuses([proposal_id])).get(proposal_id)
+        return f"closed: {CLOSED[status]}" if status in CLOSED else None
 
     async def _status(self, proposal_id: int) -> str | None:
         try:
@@ -660,6 +748,12 @@ class Proposals:
             )
         if row["kind"] == "activity_level":
             return await app.active_context.learning.decide(proposal_id, "allow" if approve else "notnow", via="dashboard")
+        if row["kind"] == "desktop_task" and approve:
+            if now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME:  # a held brief goes stale fast
+                if await app.store.decide_proposal(proposal_id, "expired", at, self._apply):
+                    await app.store.record_owner_event(f"Expired proposal #{row['public_id']}")
+                return "Expired"
+            return await self._start_task(row, body, at)
         try:
             if row["kind"] == "plugin":
                 return await app.plugins.decide(body["name"], body["hash"], "approve" if approve else "reject")
@@ -678,6 +772,9 @@ class Proposals:
                     changed = await app.store.decide_proposal(proposal_id, status, at, self._apply, kv=kv)
             else:
                 changed = await app.store.decide_proposal(proposal_id, status, at, self._apply)
+        except Unapplicable as error:
+            await self._close(row, await asyncio.to_thread(overtaken, app.home, body) or "failed")
+            return shorten(f"{CLOSED_PREFIX}{error}", 190)  # a callback toast holds 200 characters
         except (OSError, ValueError) as error:
             await app.store.record_owner_event(f"Could not approve proposal #{row['public_id']}")
             return str(error) if isinstance(error, Refused) else "Could not write the proposal. It is still pending."
@@ -691,10 +788,41 @@ class Proposals:
                 await cross_chat.rejected(body["item_id"])
         else:
             await app.store.record_owner_event(f"{status.capitalize()} proposal #{row['public_id']}")
+        if approve and row["kind"] in ("memory_edit", "memory_fact"):  # the note changed: other edits to it may be moot
+            try:
+                await self.close_stale()
+            except Exception:  # the approval stands whatever happens to the others
+                log.exception("could not close the edits proposal #%s overtook", proposal_id)
         return status.capitalize()
 
+    async def _start_task(self, row: dict, body: dict, at: str) -> str:
+        """Start an approved desktop task. The approval is taken only once the desktop can start it, so a busy desktop
+        leaves the card pending, and only once, so two taps start one task."""
+        app = self.app
+        claimed = False
+
+        async def claim() -> str | None:
+            nonlocal claimed
+            claimed = await app.store.decide_proposal(row["id"], "approved", at, self._apply)
+            return None if claimed else "already handled"
+
+        try:
+            if app.desktop_worker is None:
+                raise ValueError("desktop is unavailable")
+            await app.desktop_worker.enqueue(app.owner_id, body["brief"], body["container"], claim=claim)
+        except ValueError as error:
+            if claimed:
+                await app.store.record_owner_event(f"Approved proposal #{row['public_id']}, but the desktop task did not start")
+                return f"Approved, but it did not start: {error}"[:200]  # a button answer holds 200
+            again = await app.store.get_proposal(row["id"])
+            if str(error) == "already handled" or again is None or again["status"] != "pending":
+                return "already handled"  # another tap took it meanwhile
+            return f"Still pending, not started: {error}"[:200]
+        await app.store.record_owner_event(f"Approved proposal #{row['public_id']}")
+        return "Approved"
+
     def _apply(self, kind: str, body: dict) -> None:
-        if kind == "cross_chat":
+        if kind in ("cross_chat", "desktop_task"):  # carried out by their own paths once claimed
             return
         if kind == "soul_edit":
             if edits_world(body):
@@ -717,10 +845,16 @@ class Proposals:
                 raise Refused(f"{body['file']}: {result.error}")
             return
         if kind == "memory_edit":
+            if not self.app.config.memory_self_edit:  # switched back on, the same card works
+                raise Refused("memory self-edit is turned off")
             try:
                 apply_memory_edit(self.app.config, self.app.home, body)
-            except ValueError as error:
+            except NoteUnreadable as error:  # the same edit may pass in a moment
                 raise Refused(str(error)) from None
+            except NoteFull as error:  # the owner can make room and approve the same card again
+                raise Refused(str(error)) from None
+            except ValueError as error:
+                raise Unapplicable(str(error)) from None
             return
         if kind == "skill":
             try:
@@ -741,6 +875,7 @@ class Proposals:
     async def expire(self) -> None:
         now = self.app.dispatch.now().astimezone(timezone.utc)
         await self.app.store.expire_proposals((now - timedelta(days=14)).isoformat(), now.isoformat())
+        await self.close_stale()
         await self.settle_cards()
 
 

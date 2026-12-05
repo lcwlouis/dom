@@ -116,13 +116,13 @@ async def test_video_note_hear_uses_local_stt_and_falls_back_to_media(make_app):
         app.media_describer = MediaDescriber(ChatClient(media_ep, "fake-key", cloud_http), FakeDownload())
         async with httpx.AsyncClient(transport=httpx.MockTransport(ok_handler)) as http:
             app.stt = SttClient(http, "http://127.0.0.1:8000/v1")
-            sound, text = await app.dispatch.native._hear(-1001, b"m4a-bytes", background=False)
+            sound, text = await app.dispatch.native.hear(-1001, b"m4a-bytes", background=False)
             assert (sound, text) == ("heard", "video note speech")
             assert not cloud_calls
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(fail_handler)) as http:
             app.stt = SttClient(http, "http://127.0.0.1:8000/v1")
-            sound, text = await app.dispatch.native._hear(-1001, b"m4a-bytes", background=False)
+            sound, text = await app.dispatch.native.hear(-1001, b"m4a-bytes", background=False)
             assert (sound, text) == ("heard", "cloud clip transcript")
             assert len(cloud_calls) == 1
 

@@ -17,8 +17,22 @@ from dom.jev import JevUnavailable
 from dom.notice import shorten
 from dom.secrets import redact_secrets
 from dom.usage import ModelCallSkipped, model_request
+from dom.video_links import SAW_FRAMES, WATCHED, parse_link
 
 log = logging.getLogger(__name__)
+
+# What `message_chat` answers in a turn that read outside content (dom.cross_chat): the draft waits on a card.
+HELD_RESULT = (
+    "Waiting for the owner's OK on a card: this turn read outside content, so it goes out only if he taps Approve. "
+    "It has not been sent. Tell him it is waiting on his OK."
+)
+WAITING_LINE = "that message is waiting on your ok before it goes out."
+# The same for `start_desktop_task` (dom.tools): the task waits on a card and nothing has started.
+HELD_TASK_RESULT = (
+    "Waiting for the owner's OK on a card: this turn read outside content, so the task starts only if he taps Approve. "
+    "It has not started and is not queued. Tell him it is waiting on his OK."
+)
+WAITING_TASK_LINE = "that task is waiting on your ok before it starts."
 
 Outcome = Literal["done", "pending", "refused"]
 _READ_ACTIONS = {"list", "status", "read", "search", "get", "calendars", "freebusy", "windows", "context"}
@@ -76,7 +90,17 @@ def receipt(function: dict, result: str) -> Receipt:
         if isinstance(data.get(key), list):
             facts[key] = [{field: row[field] for field in _RECEIPT_FIELDS if field in row}
                           for row in data[key] if isinstance(row, dict)]
+    if name == "message_chat" and result == HELD_RESULT:
+        facts["held"] = True
+    if name == "start_desktop_task" and result == HELD_TASK_RESULT:
+        facts["held_task"] = True
     lower = result.strip().lower()
+    if name == "watch_video":  # the result's first line is Dom's own code saying what he got of the video
+        first = result.split("\n", 1)[0]
+        facts["watched"] = first.startswith(WATCHED)
+        facts["saw"] = facts["watched"] and SAW_FRAMES in first  # the picture, not only captions or sound
+        if link := parse_link(args.get("url")):
+            facts["url"] = link.url
     mutation = action in _MUTATIONS.get(name, ())
     outcome: Outcome = "done"
     if not lower or lower.startswith(_REFUSED_PREFIX) or data.get("error") or data.get("ok") is False:
@@ -123,6 +147,18 @@ class TurnLedger:
             return True
         return False
 
+    def held(self) -> bool:
+        """A message for another chat waits on its card because the turn read outside content: nothing was sent."""
+        return any(item.facts.get("held") for item in self.entries)
+
+    def held_task(self) -> bool:
+        """A desktop task waits on its card because the turn read outside content: nothing started."""
+        return any(item.facts.get("held_task") for item in self.entries)
+
+    def queued_tasks(self) -> list[Receipt]:
+        """The desktop tasks this turn really queued (a held one is pending too, but only on its card)."""
+        return [item for item in self.match("start_desktop_task", "run", outcome="pending") if not item.facts.get("held_task")]
+
     def reminder_created(self) -> bool:
         return bool(self.match("remind", "create"))
 
@@ -168,6 +204,58 @@ UNSUPPORTED_NAG = re.compile(
 _AFFIRM = re.compile(
     r"(?:yeah|yea|yep|yup|yes|ya|sure|of course|definitely|absolutely|correct|that's right|you bet|will do)"
     r"(?:\s+(?:la|lah|ah|bro|boss))?[.!, ]*",
+    re.I,
+)
+# Saying he watched a video: "watched it", "i've seen the clip", "i just watched." Not "i saw the title", nor "i
+# watched a film last night".
+_NOT_ITS_WORDS = r"(?!['\s]*(?:titles?|descriptions?|comments?|captions?|thumbnails?|links?)\b)"
+_SEEN_THING = (
+    r"(?:(?:(?:the|that|this|your)\s+(?:whole\s+|full\s+|entire\s+)?"
+    r"(?:(?:youtube|yt)\s+(?:one|video|vid|clip|short)|tik\s?tok(?:\s+(?:one|video|vid|clip))?|thing|video|vid|clip|short|reel)"
+    rf"|the whole thing|all of it|it(?!\s+coming\b))\b{_NOT_ITS_WORDS}"
+    r"|(?:that|this)(?=\s*(?:[.!,;)]|$)|\s+(?:one|already|lol|lmao|haha|earlier)\b))"
+)
+# More than one of them: "watched both", "seen them all", "watched the two clips".
+_SEEN_SEVERAL = (
+    r"(?:(?:(?:both|all|each)(?:\s+of)?(?:\s+(?:the|these|those|your))?(?:\s+(?:two|three|2|3))?"
+    r"|(?:the|these|those|your)(?:\s+(?:two|three|2|3|both))?)"
+    rf"\s+(?:videos|vids|clips|tik\s?toks|reels)\b{_NOT_ITS_WORDS}"
+    r"|(?:them\s+(?:both|all)|(?:both|all)\s+of\s+(?:them|these|those)|all\s+(?:two|three|2|3)|both|them|these|those)"
+    r"(?=\s*(?:[.!,;)]|$)|\s+(?:lol|lmao|haha|already|earlier|too)\b))"
+)
+_SEVERAL = re.compile(_SEEN_SEVERAL, re.I)
+_ADVERBS = r"(?:(?:just|already|finally|actually|totally|literally|ok|okay|did)\s+)*"
+_SEEN_ANY = rf"(?:{_SEEN_SEVERAL}|{_SEEN_THING})"
+_WATCHED_VIDEO = re.compile(
+    rf"\bi(?:'ve| have)?\s+{_ADVERBS}(?:(?:watched|saw|seen)\s+{_SEEN_ANY}|watched(?=\s*(?:[.!,;)]|$)))"
+    r"|(?:^|[,;:\u2014])\s*(?:(?:ok(?:ay)?|yeah|yea|yep|yes|ya|ha(?:ha)+|lol|lmao|alright|bro|omg|just|finally|already)\b[,!]?\s*)*"
+    rf"(?:(?:watched|saw)\s+{_SEEN_ANY}|(?:finished|been)\s+watching\b(?:\s+{_SEEN_SEVERAL})?|watched(?=\s*(?:[.!,;)]|$)))",
+    re.I,
+)
+_IF_WATCHED = re.compile(r"\b(?:if|once|when|after|until|before|unless|wish|should|would|could|will)\b|'ll\b", re.I)
+_NAMED_PLATFORM = {
+    "youtube.com": re.compile(r"\b(?:youtube|yt)\b", re.I),
+    "tiktok.com": re.compile(r"\btik\s?tok", re.I),
+}
+# Saying how it looks, which captions and sound can't tell him: "the editing is insane", "looks so good", "i saw him
+# fall".
+_PICTURE = r"(?:visuals?|footage|frames|cinematography|camera\s?work|editing|animation|choreo(?:graphy)?|outfits?|(?:facial\s+)?expressions?)"
+_HOW_MUCH = r"(?:so|really|super|pretty|kinda|insanely|actually)"
+_LOOKS_LIKE = r"(?:amazing|insane|beautiful|stunning|clean|sick|gorgeous|cursed|unreal|crazy|wild|fake|blurry|cinematic|smooth|fire)"
+_VISUAL_CLAIM = re.compile(
+    rf"\b(?:the|those|these|that|its|his|her|their)\s+(?:\w+\s+)?{_PICTURE}\s+(?:is|are|was|were|looks?|looked|goes|go|though|tho)\b"
+    rf"|\b(?:saw|seen|see|love[ds]?|loving|liked?)\s+(?:the|those|these|that|how\s+the)\s+(?:\w+\s+)?(?:{_PICTURE}|picture)\b"
+    r"|\b(?:visually|on[- ]?screen)\b|\bin the (?:frames?|footage)\b|\bfrom what i (?:saw|could see)\b"
+    rf"|\b(?:it|that|this|(?:the|that|this)\s+(?:video|vid|clip|tik\s?tok|short|reel))\s+(?:looks?|looked)\s+(?:{_HOW_MUCH}\s+)?"
+    rf"(?:good|great|nice|real|{_LOOKS_LIKE})\b"
+    rf"|(?:^|[,;:\u2014])\s*looks?\s+(?:{_HOW_MUCH}\s+(?:good|great|nice|real|{_LOOKS_LIKE})|{_LOOKS_LIKE})\b"
+    r"|\b(?:saw|seen)\s+(?:(?:him|her|them)\s+(?:\w+ing|do|jump|fall|dance|run|cry|laugh)|the\s+(?:part|bit|moment|scene))\b"
+    r"|\bthe (?:look on (?:his|her|their) face|way (?:he|she|they|it) (?:looks?|looked|moves?|moved|dances?|danced))\b",
+    re.I,
+)
+_GUESS = re.compile(
+    r"\b(?:probably|bet|guess|apparently|supposedly|sounds?|captions? says?|according|they say|if|would|might|must)\b"
+    r"|\b(?:can'?t|cannot|couldn'?t|didn'?t) (?:tell|see|say)\b|\bno idea\b",
     re.I,
 )
 _HOLD_ON = re.compile(r"\b(?:hold on|give me a (?:sec|moment)|on it|checking now|let me search)\b", re.I)
@@ -308,6 +396,91 @@ _OTHER_CLAIMS = {
 }
 
 
+# A claim that a message went out. While a draft is held on its card nothing was sent, whatever the owner asked for.
+_SENT = re.compile(
+    r"(?:^\W*(?:(?:ok(?:ay)?|yep|yup|yeah|ya|sure|alright|cool|done)\b\W*)*(?:i(?:'ve| have)?\s+)?(?:(?:just|already|now)\s+)?"
+    r"|\bi(?:'ve| have)?\s+(?:(?:just|already|also|now)\s+)?)"
+    r"(?:sent|messaged|texted|relayed|forwarded|posted|told|passed\s+(?:it|that|this|the\s+message)\s+(?:on|along))\b"
+    r"(?!\s+(?:you|u|ya)\b)"
+    r"|\b(?:it|that|this|message|msg)(?:'s|\s+is|\s+has\s+been|\s+was|'s\s+been)?\s+(?:(?:now|already|just)\s+)?"
+    r"(?:sent|delivered|posted|gone\s+(?:out|through|off))\b"
+    r"|\b(?:sent|delivered)(?=\W*$)",
+    re.I,
+)
+# The same for a held desktop task: nothing is queued or running.
+_TASK_BEGUN = re.compile(
+    r"(?:^\W*(?:(?:ok(?:ay)?|yep|yup|yeah|ya|sure|alright|cool|done)\b\W*)*(?:i(?:'ve| have|'m| am)?\s+)?(?:(?:just|already|now)\s+)?"
+    r"|\bi(?:'ve| have|'m| am)?\s+(?:(?:just|already|also|now)\s+)?)"
+    r"(?:started|queued|launched|kicked\s+(?:it|that|this)?\s*off|running|working\s+on|on\s+(?:it|that))\b"
+    r"|\b(?:it|that|this|task)(?:'s|\s+is|\s+has\s+been|\s+was|'s\s+been)?\s+(?:(?:now|already|just)\s+)?"
+    r"(?:started|queued|launched|running|underway|on\s+the\s+desktop)\b"
+    r"|\b(?:started|queued|running)(?=\W*$)",
+    re.I,
+)
+_WAITING = re.compile(r"\b(?:waiting|approv\w*)\b", re.I)
+_NOT_SENT_YET = re.compile(r"\b(?:once|after|when|until|till|before|if|unless|will|would|gets?|can\s+be|to\s+be)\b|'ll\b", re.I)
+_SENT_CLAUSE_END = re.compile(r"[,;\u2014]|\b(?:and|but|then)\b")
+
+
+def _claims_held(pattern: re.Pattern, text: str) -> bool:
+    """Whether `text` says a thing held on its card already happened (`_SENT`, `_TASK_BEGUN`)."""
+    for match in pattern.finditer(text):
+        before = text[:match.start()]
+        clause = _CLAUSE.split(before)[-1]
+        rest = _SENT_CLAUSE_END.split(text[match.end():])[0]
+        if not (_NEGATED.search(clause) or _REPORTED.search(clause) or _USER_ACTION.search(clause + match.group())
+                or _NOT_SENT_YET.search(before + match.group() + rest)):
+            return True
+    return False
+def _said(pattern: re.Pattern, text: str):
+    """The matches in a sentence that are said outright: not denied, reported of someone else, or conditional."""
+    for match in pattern.finditer(text):
+        before = _CLAUSE.split(text[:match.start()])[-1]
+        if not (_NEGATED.search(before) or _REPORTED.search(before) or _IF_WATCHED.search(before)):
+            yield match
+
+
+def _claims_watching(text: str) -> bool:
+    return any(_said(_WATCHED_VIDEO, text))
+
+
+def _claims_picture(text: str) -> bool:
+    return not _GUESS.search(text) and any(_said(_VISUAL_CLAIM, text))
+
+
+def _false_watch_claim(text: str, ledger: TurnLedger, ctx) -> bool:
+    """Whether a claim of having watched has nothing behind it. With no watch_video result this turn that gave him any
+    of a video, that is when one was tried or the turn is about a link he hasn't watched in this chat. With some
+    watched and others not (failed this turn, or in the turn and never tried), it is when the claim covers several of
+    them or names the site of one he missed; a bare "watched it" can be about the one he did watch."""
+    claims = [match[0] for match in _said(_WATCHED_VIDEO, text)]
+    if not claims:
+        return False
+    tried = [item for item in ledger.entries if item.tool == "watch_video"]
+    if not any(item.facts.get("watched") for item in tried):
+        return bool(tried or ctx.unwatched_videos)
+    seen = {item.facts.get("url") for item in tried if item.facts.get("watched")} - {None}
+    failed = {item.facts.get("url") for item in tried if not item.facts.get("watched")} - {None}
+    missed = (failed | set(ctx.unwatched_videos)) - seen
+    if not missed:
+        return False
+
+    def on(site: str, urls: set[str]) -> bool:
+        return any(site in url for url in urls)
+
+    return any(
+        _SEVERAL.search(claim)
+        or any(named.search(claim) and on(site, missed) and not on(site, seen) for site, named in _NAMED_PLATFORM.items())
+        for claim in claims
+    )
+
+
+def _false_picture_claim(text: str, ledger: TurnLedger) -> bool:
+    """Whether a sentence says how a video looks when no watch_video result this turn showed him any picture."""
+    tried = [item for item in ledger.entries if item.tool == "watch_video"]
+    return bool(tried) and not any(item.facts.get("saw") for item in tried) and _claims_picture(text)
+
+
 def _claimed(pattern: re.Pattern, text: str) -> bool:
     for match in pattern.finditer(text):
         before = _CLAUSE.split(text[:match.start()])[-1]
@@ -338,7 +511,7 @@ def _active(ctx, ledger: TurnLedger, kind: str) -> list[dict]:
                 by_id.pop(entry.facts.get("id"), None)
             elif entry.action in ("create", "update"):
                 by_id[entry.facts["id"]] = entry.facts
-        elif kind == "desktop" and entry.tool == "start_desktop_task" and entry.outcome == "pending":
+        elif kind == "desktop" and entry in ledger.queued_tasks():
             by_id[entry.facts.get("id")] = entry.facts
     return list(by_id.values())
 
@@ -413,6 +586,16 @@ def _verdict(
         "?" in owner_text and UNSUPPORTED_NAG.search(owner_text) and _AFFIRM.fullmatch(clean)
     ):
         return False, "continued reminders"
+    if ledger.held() and (
+        _claims_held(_SENT, clean)
+        or (_BARE_DONE.search(clean) and not any(item.mutation and item.outcome == "done" for item in ledger.entries))
+    ):
+        return False, "held send"
+    if ledger.held_task() and (
+        _claims_held(_TASK_BEGUN, clean)
+        or (_BARE_DONE.search(clean) and not any(item.mutation and item.outcome == "done" for item in ledger.entries))
+    ) and not (re.search(r"\b(?:other|earlier|still)\b", clean, re.I) and _active(ctx, ledger, "desktop")):
+        return False, "held task"
     # The asynchronous memory pass reports applied writes itself. Chat replies have no receipt for those writes.
     memory_requested = _MEMORY_REQUEST.search(owner_text)
     if (
@@ -426,6 +609,10 @@ def _verdict(
         return False, "memory"
     if _claimed(_CHECKED, clean) and not ledger.match("web_search", "run"):
         return False, "search"
+    if _false_watch_claim(clean, ledger, ctx):
+        return False, "video"
+    if _false_picture_claim(clean, ledger):
+        return False, "picture"
 
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
     move_requested = bool(ctx.active_reminders and MOVE_REMINDER_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
@@ -575,7 +762,7 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
         return [Bubble(text="nothing's active on the desktop right now. the task reports are on Talk.")]
     if "continued reminders" in reasons:
         return [Bubble(text="i can do a one-off or a fixed repeat. i can't keep pinging until you say done.")]
-    if "desktop" in reasons and ledger.match("start_desktop_task", "run", outcome="pending"):
+    if "desktop" in reasons and ledger.queued_tasks():
         return [Bubble(text="i've queued it on the desktop. i'll let you know how it goes.")]
     if "desktop" in reasons and ledger.match("desktop_task_control", "cancel"):
         return [Bubble(text="cancelled that task.")]
@@ -585,12 +772,21 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
         return [Bubble(text="i haven't changed the notes in this reply.")]
     if "search" in reasons:
         return [Bubble(text="i haven't got a search result to go on here.")]
+    if reasons <= {"video", "picture"} and not any(item.mutation and item.outcome != "refused" for item in ledger.entries):
+        tried = [item for item in ledger.entries if item.tool == "watch_video"]
+        if not any(item.facts.get("watched") for item in tried):
+            return [Bubble(text="couldn't actually watch that one." if tried else "i haven't watched that one yet.")]
+        if "video" in reasons:
+            return [Bubble(text="didn't manage to watch all of those.")]
+        return [Bubble(text="i didn't see the picture on that one, only got the words.")]
     if reasons == {"unset reminder"} and not ledger.match("remind", "create", "update", "cancel"):
         return [Bubble(text="i haven't set that reminder yet.")]
     # Never deny what a receipt shows went through: say what did, from the receipts alone.
     lines = [_receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done"]
     if any(item.tool == "message_chat" and item.outcome == "pending" for item in ledger.entries):
-        lines.append("that message is waiting on your ok before it goes out.")
+        lines.append(WAITING_LINE)
+    if ledger.held_task():
+        lines.append(WAITING_TASK_LINE)
     if lines:
         return [Bubble(text="\n".join(dict.fromkeys(lines)))]
     return [Bubble(text="nah, i haven't got that done.")]
@@ -651,4 +847,7 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
         for b, bubble in enumerate(actions.bubbles)
         if (remainder := [part for s, part in enumerate(sentences[b]) if (b, s) not in bad and part.strip()])
     ]
+    for reason, line in (("held send", WAITING_LINE), ("held task", WAITING_TASK_LINE)):
+        if kept and reason in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
+            kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     return actions.model_copy(update={"bubbles": kept or _fallback(ledger, set(bad.values()), ctx)})

@@ -16,11 +16,12 @@ from pydantic import ValidationError
 from dom import turn_log
 from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, Actions, Bubble, RequestedAction
+from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import style as tone
-from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Tool, TurnCtx
+from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
 from dom.turn_ledger import TurnLedger, backed, draft_issue, memory_request, verify
 from dom.usage import ModelCallSkipped
 
@@ -75,6 +76,7 @@ class TurnRepairState:
     media_nudge_withdrawn: bool = False
     tools_succeeded: set[str] = field(default_factory=set)  # offered tools that returned a result, not an error
     ledger: TurnLedger = field(default_factory=TurnLedger)
+    taint: Taint = field(default_factory=Taint)
     intent: PendingIntent | None = None
     intent_for: int | None = None
 
@@ -203,6 +205,8 @@ async def execute_tool_call(call: dict, offered: dict[str, Tool], ctx: TurnCtx) 
             result = await tool.handler(args, ctx)
     except Exception as exc:  # a failing tool is reported to the model, not fatal to the turn
         result = f"error: {exc}"
+    if carries_outside_content(result):
+        ctx.mark_untrusted()
     turn_log.event(
         "tool", name=tool.name, call_id=call.get("id"), arguments=function.get("arguments"), result=result,
         offered=True, error=result.startswith("error:"), duration_ms=round((monotonic() - start) * 1000),
@@ -254,6 +258,29 @@ def completion_request(sentence: str, *, tools_available: bool) -> str:
     if tools_available:
         correction += "If the owner asked for it and your tool can do it, call it now. "
     return correction + "If you can't do it, say what is still needed. Answer with ONLY the required JSON."
+
+
+def watched_request(sentence: str, *, tools_available: bool) -> str:
+    """What the model is told when a bubble says it watched a video that no result this turn shows it did."""
+    correction = (
+        f'Your reply says you watched it ("{sentence}"), but no watch_video result this turn shows that for every video '
+        "you mean. "
+    )
+    if tools_available:
+        correction += "If you haven't tried the link yet, call watch_video with it now. "
+    return correction + (
+        "If you can't watch it, don't claim to or describe what is in it; say so plainly, or react only to what a "
+        "result gave you. Answer with ONLY the required JSON."
+    )
+
+
+def picture_request(sentence: str) -> str:
+    """What the model is told when a bubble says how a video looks and it never saw the picture."""
+    return (
+        f'Your reply says how the video looks ("{sentence}"), but no watch_video result this turn shows that you saw '
+        "its picture. Don't claim or describe anything visual; go only by the captions, sound and details a result gave "
+        "you. Answer with ONLY the required JSON."
+    )
 
 
 def tool_invocation(function: dict) -> tuple[str, str]:
@@ -426,13 +453,21 @@ async def run_turn(
 
     def unbacked() -> tuple[RequestedAction, ...]:
         owner_text = "\n".join(ctx.owner_texts or ())
-        return tuple(action for action in requested if not backed(ledger, action, owner_text))
+        # A draft held on its card is as far as a send can go this turn: asking the model again would file a second one.
+        # The final ledger check still cuts any claim that it went out.
+        return tuple(
+            action for action in requested
+            if not (action.kind == "send" and ledger.held()) and not backed(ledger, action, owner_text)
+        )
 
     def completion_claim(actions: Actions) -> str | None:
         if actions.no_response:
             return None
         if note_request:
             if issue := draft_issue(actions, ledger, requested, ctx, keep_word, reason_only="memory"):
+                return issue
+        for reason in ("video", "picture"):
+            if issue := draft_issue(actions, ledger, requested, ctx, keep_word, reason_only=reason):
                 return issue
         return actions.completion_claim(unbacked())
 
@@ -449,6 +484,12 @@ async def run_turn(
                 f"Say naturally that you'll {action}. The Noted notice confirms any applied change. "
                 "Answer with ONLY the required JSON."
             )
+        elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
+                         reason_only="video"):
+            correction = watched_request(sentence, tools_available=tools_available and "watch_video" in offered)
+        elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
+                         reason_only="picture"):
+            correction = picture_request(sentence)
         else:
             correction = completion_request(sentence, tools_available=tools_available)
         return [
@@ -666,6 +707,8 @@ async def run_turn(
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
             # After tool results the model tends to answer in prose, so say the format again here.
             format_note = TOOLS_DONE
+            if ctx.tainted:
+                format_note += f" {OUTSIDE_RULE}"
             if any(call["function"]["name"] == "remind" for call in calls) and "remind" in offered:
                 format_note += f" {REMIND_RESULT}"
             if media_nudge and tools_called and not media_requested and not repair_state.media_nudge_withdrawn:
