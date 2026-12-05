@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, tzinfo
 
 from dom.active_context import db
-from dom.active_context.picker import CONFIDENT, choice, confidence, confident
+from dom.active_context.picker import CONFIDENT, accepts, choice, confidence, confident
 from dom.active_context.seeds import BUSY, COVER_FAMILIES, MAX_LIFETIME_MINUTES
 
 DIRECTIVE_KINDS = ("media", "pace", "tone")
@@ -146,7 +146,7 @@ def plan_corrections(
 def plan_cover(plan: ReadPlan, answers: dict, *, covers_on: bool, current_family: str | None) -> None:
     """§3.5: only with the switch on, a confident `declining = yes`, a pick in at_home or resting (or none), and no
     typed `away` line."""
-    if not covers_on or not confident(answers.get("declining"), "yes"):
+    if not covers_on or not accepts("declining", answers.get("declining"), "yes"):
         return
     family = plan.pick_family if plan.pick == "set" else (None if plan.pick == "clear" else current_family)
     if family is not None and family not in COVER_FAMILIES:
