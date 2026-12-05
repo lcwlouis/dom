@@ -126,6 +126,16 @@ async def test_spend_view_shows_today_the_month_each_area_and_a_30_day_series(da
     assert set(view["help"]) == {"daily_spend_cap_usd", "monthly_spend_cap_usd", "cap_owner_dm", "area_caps"}
 
 
+async def test_spend_counts_job_usage_under_chat_area(dashboard):
+    app, _, browser = dashboard
+    await app.dispatch.usage.record("job", "m", "h", {"cost": 0.04}, chat_id=OWNER)
+    async with browser() as client:
+        view = (await client.get("/api/spend")).json()
+    chat = next(item for item in view["areas"] if item["area"] == "chat")
+    assert chat["spent"] == pytest.approx(0.04)
+    assert "scheduled jobs" in chat["help"].lower()
+
+
 async def test_a_late_cost_shows_in_the_view_once_it_is_set(dashboard):
     app, _, browser = dashboard
     row = await app.dispatch.usage.record("studio_image", "m", "h", {"cost": 0})

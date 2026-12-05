@@ -810,7 +810,8 @@ async def test_imported_assistant_task_is_flagged_and_cannot_be_approved(make_ap
 
     async with browser(app) as client:
         (card,) = (await client.get("/api/waiting?kind=reminder")).json()["cards"]
-        assert not card["can_approve"] and "can't run this assistant task on a schedule yet" in card["text"]
+        assert not card["can_approve"] and "Turn on scheduled jobs in Settings to run this." in card["text"]
+        assert card["can_make_job"] is False
         reply = await client.post("/api/waiting/decide", headers=POST_HEADERS, json={"id": card["id"], "decision": "approve"})
         assert reply.json()["ok"] is False
         rejected = await client.post("/api/waiting/decide", headers=POST_HEADERS, json={"id": card["id"], "decision": "reject"})
@@ -892,8 +893,9 @@ async def test_memory_review_shows_and_decides_imported_reminders_and_flags_assi
         plain, task = page["reminders"]
         assert plain["title"] == "Stretching" and plain["can_approve"] is True and "Daily" in plain["text"]
         assert task["title"] == "Send a morning brief with market headlines" and task["can_approve"] is False
-        assert "can't run this assistant task on a schedule yet" in task["text"]
-        assert "can't run this assistant task on a schedule yet" in task["unavailable"]
+        assert "Turn on scheduled jobs in Settings to run this." in task["text"]
+        assert "Turn on scheduled jobs in Settings to run this." in task["unavailable"]
+        assert task["can_make_job"] is False
 
         refused = await client.post("/api/memory/proposal", headers=POST_HEADERS, json={"id": task["id"], "decision": "approve"})
         assert refused.status_code == 409

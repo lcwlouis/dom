@@ -967,6 +967,86 @@ async def seed_activities(app: handlers.App) -> None:
     tx(health)
 
 
+async def seed_jobs(app: handlers.App) -> None:
+    """Three fictional scheduled jobs: one active brief, one already run today and moved later, one paused with a held message."""
+    store, now = app.store, NOW  # Sunday 2026-11-22 20:30 UTC
+    created = (now - timedelta(days=5)).isoformat()
+    brief = await store.create_job(
+        {
+            "title": "Morning tech brief",
+            "instruction": "Send the top three tech headlines in two short sentences.",
+            "queries": ["top tech headlines {today}"],
+            "days": 31,  # Weekdays
+            "at": "08:00",
+        },
+        "dm", created, "unlimited",
+    )
+    fx = await store.create_job(
+        {
+            "title": "SGD/USD check",
+            "instruction": "Check SGD/USD and message only if it moved more than 1% today.",
+            "queries": ["SGD USD exchange rate {today}"],
+            "days": 127,  # Daily
+            "at": "22:00",  # moved later today after 09:00 slot ran -> waits for tomorrow
+        },
+        "import:chatgpt", created, "unlimited",
+    )
+    nudge = await store.create_job(
+        {
+            "title": "Sunday reading nudge",
+            "instruction": "Send a short reminder to pick a chapter for tonight.",
+            "queries": [],
+            "days": 64,  # Sun
+            "at": "09:00",
+        },
+        "dashboard", created, "unlimited",
+    )
+
+    # Morning tech brief: sent Friday morning.
+    fri = now - timedelta(days=2)
+    run_brief = await store.claim_job_run(brief, fri.date().isoformat(), fri.replace(hour=8, minute=1).isoformat())
+    await store.record_usage(
+        fri.replace(hour=8, minute=1).isoformat(), "job", "example/chat-model", "llm.example.org",
+        OWNER, 820, 95, 0.03, 0, job_run_id=run_brief["id"],
+    )
+    await store.finish_job_run(
+        run_brief, "sent", fri.replace(hour=8, minute=2).isoformat(),
+        output="Three quick ones this morning: chip supply tightened again, a new open-source browser engine hit beta, and transit cards go tap-only next quarter.",
+        job_stamp=brief["updated_at"],
+    )
+
+    # SGD/USD check: ran today at 09:00 (sent), then owner moved time to 22:00 today -> waits for tomorrow.
+    run_fx = await store.claim_job_run(fx, now.date().isoformat(), now.replace(hour=9, minute=1).isoformat())
+    await store.record_usage(
+        now.replace(hour=9, minute=1).isoformat(), "job", "example/chat-model", "llm.example.org",
+        OWNER, 760, 70, 0.04, 0, job_run_id=run_fx["id"],
+    )
+    await store.finish_job_run(
+        run_fx, "sent", now.replace(hour=9, minute=2).isoformat(),
+        output="SGD/USD moved 1.2% since yesterday morning (1.34 → 1.32).",
+        job_stamp=fx["updated_at"],
+    )
+
+    # Sunday reading nudge: held today and paused after 3 failures.
+    run_nudge = await store.claim_job_run(nudge, now.date().isoformat(), now.replace(hour=9, minute=3).isoformat())
+    await store.record_usage(
+        now.replace(hour=9, minute=3).isoformat(), "job", "example/chat-model", "llm.example.org",
+        OWNER, 540, 60, 0.01, 0, job_run_id=run_nudge["id"],
+    )
+    await store.finish_job_run(
+        run_nudge, "held", now.replace(hour=9, minute=4).isoformat(),
+        detail="the output screen flagged the message",
+        output="Tap the voucher link to claim a free ebook before tonight.",
+        job_stamp=nudge["updated_at"],
+    )
+    fresh_nudge = await store.get_job(nudge["id"])
+    await store.set_job_status(
+        nudge["id"], fresh_nudge["updated_at"], "paused", "failures", now.replace(hour=9, minute=5).isoformat(),
+    )
+    store._conn.execute("UPDATE jobs SET public_id = 'j' || printf('%015x', id)")
+    store._conn.commit()
+
+
 async def main(port: int) -> None:
     os.environ[TOKEN_ENV] = TOKEN
     with tempfile.TemporaryDirectory() as tmp:
@@ -977,6 +1057,7 @@ async def main(port: int) -> None:
         await seed_system(app)
         await seed_talk(app)
         await seed_activities(app)
+        await seed_jobs(app)
         # The seeded rows stand for rows that existed before v0.9.2, so the screens' `?task=2` style links also
         # exercise the plain-number form of an old link (the public-id form has its own test in app.spec.ts).
         # Their public ids are fixed too (a kind letter and the number in hex), so the screens that show one never change.

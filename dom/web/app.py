@@ -36,6 +36,9 @@ from dom.web.api_talk import (
 )
 from dom.web.api_waiting import JSON_POSTS as WAITING_POSTS, router as waiting_router
 from dom.web.api_work import JSON_POSTS as WORK_POSTS, router as work_router
+from dom.web.api_jobs import (
+    GUARDED_GETS as JOBS_GETS, GUARDED_PREFIX as JOBS_GET_PREFIX, JSON_POSTS as JOBS_POSTS, router as jobs_router,
+)
 from dom.web.auth import Auth, fetch_site_ok, request_origin, same_origin
 from dom.web.desktop import VIEWER_JSON_POSTS, VNC_PATH, VNC_SOCKET, router as desktop_router
 from dom.web.google_picker import PICKER_HEADERS, router as picker_router
@@ -87,17 +90,19 @@ def create_app(dom: App, auth: Auth) -> FastAPI:
             # dom/web/api_google.py). With Access configured the callback needs an Access identity like any request.
             response = await call_next(request)
         elif (
-            request.url.path in HOME_GETS | MEMORY_GETS | SEARCH_GETS | TALK_GETS
+            request.url.path in HOME_GETS | MEMORY_GETS | SEARCH_GETS | TALK_GETS | JOBS_GETS
             or request.url.path == STICKER_PREVIEWS
-            or request.url.path.startswith((MEDIA_GET_PREFIX, TRACE_GET_PREFIX, WORLD_GET_PREFIX, FILES_GET_PREFIX,
-                                           GUEST_FILES_GET_PREFIX, f"{STICKER_PREVIEWS}/", f"{STICKER_SETS}/"))
+            or request.url.path.startswith((
+                MEDIA_GET_PREFIX, TRACE_GET_PREFIX, WORLD_GET_PREFIX, FILES_GET_PREFIX, GUEST_FILES_GET_PREFIX, JOBS_GET_PREFIX,
+                f"{STICKER_PREVIEWS}/", f"{STICKER_SETS}/",
+            ))
         ) and not fetch_site_ok(request, identity):
             response = PlainTextResponse("Forbidden", status_code=403)
         elif request.method not in ("GET", "HEAD") and not (
             request.method == "POST"
             and request.url.path in (
                 JSON_POSTS | PROVIDER_POSTS | STUDIO_POSTS | SPEND_POSTS | SERVICES_POSTS | VIEWER_JSON_POSTS | CHAT_POSTS
-                | MEMORY_POSTS | ACTIVITY_POSTS | WORK_POSTS | WAITING_POSTS | SYSTEM_POSTS | GOALS_POSTS | NOTICINGS_POSTS | MEDIA_POSTS
+                | MEMORY_POSTS | ACTIVITY_POSTS | WORK_POSTS | JOBS_POSTS | WAITING_POSTS | SYSTEM_POSTS | GOALS_POSTS | NOTICINGS_POSTS | MEDIA_POSTS
                 | WORLD_POSTS | TALK_POSTS | ACCESS_POSTS | GOOGLE_POSTS | ASSISTANT_POSTS | FILES_POSTS | GUEST_FILES_POSTS
             )
             and is_json(request) and "Origin" in request.headers
@@ -141,6 +146,7 @@ def create_app(dom: App, auth: Auth) -> FastAPI:
     web.include_router(world_router)
     web.include_router(search_router)
     web.include_router(work_router)
+    web.include_router(jobs_router)
     web.include_router(files_router)
     web.include_router(guest_files_router)
     web.include_router(waiting_router)

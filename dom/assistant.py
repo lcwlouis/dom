@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from typing import TYPE_CHECKING, Literal
 from xml.sax.saxutils import escape
@@ -36,8 +36,8 @@ from dom import turn_log
 from dom.google import GoogleError
 from dom.models import Scope
 from dom.presence import read_habits
-from dom.telegram import executor
-from dom.usage import ModelCallSkipped, check_model_allowed, model_request
+from dom.scheduled_send import WINDOW, compose_and_deliver, latest_slot, scheduled
+from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -45,7 +45,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 Kind = Literal["morning", "evening"]
 KINDS: tuple[Kind, ...] = ("morning", "evening")
-WINDOW = timedelta(hours=3)  # how late after its time a message may still go out
 STALE_GOAL = timedelta(days=7)  # an active goal with no update for this long gets a check-in
 SOON = timedelta(hours=24)  # reminders due within this (or overdue) are followed up
 MAX_LINES = 8
@@ -96,14 +95,6 @@ def _stamp(value: str | None) -> datetime | None:
     return parsed if parsed is None or parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def scheduled(day: date, clock: str, tz: ZoneInfo) -> datetime:
-    """The instant `clock` on `day` is in `tz`, as a UTC datetime. A time that does not exist (the hour skipped at a
-    spring-forward) counts from the offset before the change, so it lands an hour later on the wall; a time that happens
-    twice (fall-back) is the first one. Everything after this compares instants, never wall-clock times."""
-    wall = datetime.combine(day, time.fromisoformat(clock)).replace(tzinfo=tz, fold=0)
-    return wall.astimezone(timezone.utc)
-
-
 def _phrase(text: object) -> str:
     """What the reply must contain for an item to count as raised: the start of its text, case-insensitive."""
     return " ".join(str(text).split()).lower()[:25].rstrip()
@@ -136,12 +127,7 @@ class Assistant:
             return
         tz = ZoneInfo(app.config.timezone)
         now = now.astimezone(timezone.utc)
-        # The latest scheduled instant that has passed: today's, or yesterday's just after midnight.
-        day = now.astimezone(tz).date()
-        due = scheduled(day, clock, tz)
-        if now < due:
-            day -= timedelta(days=1)
-            due = scheduled(day, clock, tz)
+        day, due = latest_slot(now, clock, tz)
         claim = f"assistant:{kind}:{day.isoformat()}"
         held = await app.store.kv_get(claim)
         if held not in (None, "deferred"):
@@ -235,55 +221,14 @@ class Assistant:
             f"{INSTRUCTIONS[kind]}\nIt is about {day:%A %d %B}.\n"
             f"<assistant_plan kind=\"{kind}\">\n{facts}\n</assistant_plan>\n{FORMAT}"
         )
-        habits = read_habits(app.home)
-        with dispatch.protect_send() as commit:
-            async with turn_log.capture(store, now, owner, "owner_dm"):
-                # The owner DM's turn slot, as an owner turn holds it from compose to delivery: a plan and an owner
-                # turn never compose at once, and `assistant:offered` is read and written by one of them at a time.
-                async with dispatch._dispatch_slot(owner, wait_media=False):
-                    if (await store.get_unread(owner))[0] > 0:
-                        return "busy"  # the owner wrote while the slot was being taken: their reply comes first
-                    latest = await store.latest_chat_message(owner)
-                    async with app.locks[owner]:
-                        window = await dispatch._window(owner)
-                        state, until = dispatch.presence.peek(await store.get_presence(owner), habits)
-                    minutes = None  # an offline Dom comes online by texting first, as with an opener
-                    if state != "online" or until is None:
-                        minutes = dispatch.presence.session_minutes(habits)
-                        until = dispatch.now() + timedelta(minutes=minutes)
-                    with model_request("assistant", owner, partial(dispatch.background_allowed, owner)):
-                        await check_model_allowed()
-                        actions = await dispatch._compose_turn(
-                            owner, "owner_dm", None, None, window, until, 0, False, habits, extra_note=note,
-                            tool_free=True,
-                        )
-                    # Text only, to the owner: a plan never carries media, a sticker or a private reply.
-                    actions = actions.model_copy(update={
-                        "react": None, "sticker": None, "gif": None, "voice": None, "video_note": None, "image": None,
-                        "image_place": None, "outfit": None, "elsewhere": None, "private": False,
-                    })
-                    if actions.no_response or not actions.bubbles:
-                        turn_log.outcome(f"Nothing to say in the {kind} plan")
-                        return "nothing"
-                    # The model call took a while: check again, right before delivery, that this is still wanted.
-                    if not app.config.assistant.enabled or self._owner() != owner:
-                        turn_log.outcome(f"Dropped the {kind} plan: assistant mode was turned off")
-                        return "off"
-                    state, _ = dispatch.presence.peek(await store.get_presence(owner), habits)
-                    if state == "asleep":
-                        return "asleep"
-                    if await store.latest_chat_message(owner) != latest:  # the owner wrote while it was composed
-                        turn_log.outcome(f"Held the {kind} plan: the owner wrote while it was composed")
-                        return "busy"
-                    if minutes is not None:
-                        await dispatch.presence.go_online(owner, habits, minutes)
-                    sent = await executor.perform(
-                        app.bot, store, owner, None, actions, sleep=app.sleep, now=dispatch.now, before_send=commit,
-                    )
-                    turn_log.outcome(f"Sent the {kind} plan" if sent else f"Could not send the {kind} plan")
-                    if sent:
-                        await self.delivered(owner, "owner_dm", [bubble.text for bubble in actions.bubbles])
-                    return "sent" if sent else "failed"
+        async def still_wanted() -> bool:
+            return app.config.assistant.enabled and self._owner() == owner
+
+        async with turn_log.capture(store, now, owner, "owner_dm"):
+            return await compose_and_deliver(
+                app, note, f"{kind} plan", owner=owner, kind="assistant",
+                allowed=partial(dispatch.background_allowed, owner), still_wanted=still_wanted, delivered=self.delivered,
+            )
 
     # ---- what each message is about -------------------------------------------------------------------------------
 

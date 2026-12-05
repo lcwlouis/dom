@@ -121,6 +121,12 @@ def search_provider_kind(endpoint: ProviderEndpoint) -> SearchProvider:
     return endpoint.provider or "openrouter"
 
 
+def search_provider_available(endpoint: ProviderEndpoint, api_key: str | None) -> bool:
+    if search_provider_kind(endpoint) in ("deepseek", "tavily", "firecrawl"):
+        return bool(api_key)
+    return bool(api_key) or not endpoint.api_key_env
+
+
 def _escaped_prefix(value: str, limit: int, entities: dict[str, str] | None = None) -> str:
     if limit <= 0:
         return ""
@@ -230,9 +236,7 @@ class SearchClient:
 
     @property
     def available(self) -> bool:
-        if self.provider in ("deepseek", "tavily", "firecrawl"):
-            return bool(self.api_key)
-        return bool(self.api_key) or not self.endpoint.api_key_env
+        return search_provider_available(self.endpoint, self.api_key)
 
     @property
     def usage_model(self) -> str:
