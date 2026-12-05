@@ -38,10 +38,18 @@ date has passed to the former file. Core lines never expire.
 
 ### When the memory pass removes a line
 
-On its first reply the memory pass may remove a line of your `private/` notes only when you asked it to forget or remove
-something, your new messages use a word the line uses, the line has expired, or another line in those two files already
-holds all its words. Anything else stays. Room is made only in the tidy-up that follows a write refused for size, which
-leaves recent lines alone.
+On its first reply the memory pass may remove a line of your `private/` notes only when one of these holds:
+
+- your new messages, typed or spoken, or a line it writes in the same pass, share two words with the line, or one that
+  is not an everyday word
+- you asked it to forget or remove something, and the line uses a word of that request. When no note uses the request's
+  words ("forget that"), or the reply removes only one line, the model's choice of line stands
+- the line has expired
+- another line in those two files already holds all its words
+
+Anything else stays. Room is made only in the tidy-up that follows a write refused for size, which leaves recent lines
+alone. The word check reads Chinese and Japanese as pairs of characters, and it cannot match a line written in one
+language with a message in another.
 
 The pass reads your notes and the new messages, never Dom's journal. It is told that what Dom says about his own life in
 those messages is no fact about anyone else.

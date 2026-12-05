@@ -258,24 +258,55 @@ def fact_text(raw: str) -> str:
 _FILLER = frozenset("""
     a about after again all also am an and any are as at be because been being but by can could did do does dom for from
     get go got had has have he her here hers him his how i if in into is it its just know like likes may me might more
-    most much must my need new no not note notes now of off old on once only or other our out over owner please pls
+    most much must my need new note notes now of off old on once only or other our out over owner please pls
     really remember save she should so some still such than that the their them then there these they thing this those
     to too up user very want wants was we were what when where which while who why will with would yes you your today
     tonight tomorrow day week month year time
 """.split())
+# Words too ordinary for one of them alone to say two texts are about the same thing (`same_topic`), in the form
+# `topic_words` gives them.
+_COMMON = frozenset("""
+    no not never none nothing maybe sure ok okay yeah well good bad great nice fine cool love loved hate hated
+    go going gone went come coming came make making made take taking took see seeing saw say saying said tell told
+    think thinking thought feel feeling felt look looking use using used give giving gave keep keeping kept put
+    start started stop stopped try trying tried find found let done doe don't can't won't isn't didn't doesn't
+    i'm i've i'll it's that's lot bit way back down around every always usually sometimes often actually pretty
+    same next first last later soon already yet even both few many one two three something anything everything
+    someone anyone everyone people morning afternoon evening night weekend yesterday monday tuesday wednesday
+    thursday friday saturday sunday january february march april june july august september october november
+    december forget remove delete drop
+    今天 明天 昨天 现在 已经 什么 怎么 因为 所以 但是 可以 没有 不是 喜欢 知道 觉得 时候 今日 明日 昨日
+""".split())
 _TOPIC_WORD = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
+# Chinese and Japanese put no spaces between words, so a run of their characters is read as overlapping pairs.
+_CJK_RUN = re.compile("([\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003ffff]+)")
+_CJK_GRAMMAR = frozenset("的了是我你他她它在就也都很吗呢啊吧哦和与这那个们")
+_HIRAGANA = re.compile("[\u3040-\u309f]+")
 
 
 def topic_words(text: str) -> frozenset[str]:
     """The words that say what a line or a message is about: no tags, date stamps or filler, plurals and possessives
-    folded."""
+    folded; Chinese and Japanese as pairs of characters."""
     found = set()
-    for word in _TOPIC_WORD.findall(_UNTIL.sub("", _AS_OF.sub("", fact_text(text))).casefold()):
-        word = word.replace("\u2019", "'").removesuffix("'s")
-        if len(word) < 2 or word in _FILLER:
-            continue
-        found.add(word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word)
+    for token in _TOPIC_WORD.findall(_UNTIL.sub("", _AS_OF.sub("", fact_text(text))).casefold()):
+        for index, word in enumerate(_CJK_RUN.split(token.replace("\u2019", "'").removesuffix("'s"))):
+            if index % 2:  # a Chinese or Japanese run
+                found.update(word[at:at + 2] for at in range(max(len(word) - 1, 1)))
+            elif len(word) >= 2 and word not in _FILLER:
+                found.add(word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word)
     return frozenset(found)
+
+
+def shared_words(words: frozenset[str], others: frozenset[str]) -> frozenset[str]:
+    """The topic words two texts share, leaving out pairs of Chinese or Japanese characters that are only grammar."""
+    return frozenset(w for w in words & others if not (set(w) <= _CJK_GRAMMAR or _HIRAGANA.fullmatch(w)))
+
+
+def same_topic(words: frozenset[str], others: frozenset[str]) -> bool:
+    """Whether two texts' topic words say they are about the same thing: two words in common, or one that is not an
+    everyday word or a number."""
+    shared = shared_words(words, others)
+    return len(shared) >= 2 or any(w not in _COMMON and not w.isdigit() and not set(w) & _CJK_GRAMMAR for w in shared)
 
 
 def seen_key(rel: str, body: str) -> str:
