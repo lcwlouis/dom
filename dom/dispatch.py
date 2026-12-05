@@ -2665,7 +2665,7 @@ class Dispatcher:
                 'It goes at the top level, next to "bubbles", never inside a bubble: '
                 '{"private": true, "bubbles": [{"text": "..."}]}.'
             )
-        if not final_bot_turn and not tool_free and (sticker_note := app.stickers.turn_note()):
+        if not final_bot_turn and not tool_free and (sticker_note := app.stickers.turn_note(newest.text if newest else "")):
             note += f"\n{sticker_note}"
         if not final_bot_turn and not tool_free and app.gifs is not None:
             note += f"\n{GIF_NOTE}"
