@@ -2817,6 +2817,7 @@ class Dispatcher:
             owner_texts=tuple(item.text for item in unread if item.authored),
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
             taint=attempt.repair_state.taint if attempt is not None else Taint(),
+            unwatched_videos=await app.video_links.unwatched(chat_id, [item.text for item in unread], window),
         )
         if history_carries_outside_content(window):
             ctx.mark_untrusted()

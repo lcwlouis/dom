@@ -260,6 +260,29 @@ def completion_request(sentence: str, *, tools_available: bool) -> str:
     return correction + "If you can't do it, say what is still needed. Answer with ONLY the required JSON."
 
 
+def watched_request(sentence: str, *, tools_available: bool) -> str:
+    """What the model is told when a bubble says it watched a video that no result this turn shows it did."""
+    correction = (
+        f'Your reply says you watched it ("{sentence}"), but no watch_video result this turn shows that for every video '
+        "you mean. "
+    )
+    if tools_available:
+        correction += "If you haven't tried the link yet, call watch_video with it now. "
+    return correction + (
+        "If you can't watch it, don't claim to or describe what is in it; say so plainly, or react only to what a "
+        "result gave you. Answer with ONLY the required JSON."
+    )
+
+
+def picture_request(sentence: str) -> str:
+    """What the model is told when a bubble says how a video looks and it never saw the picture."""
+    return (
+        f'Your reply says how the video looks ("{sentence}"), but no watch_video result this turn shows that you saw '
+        "its picture. Don't claim or describe anything visual; go only by the captions, sound and details a result gave "
+        "you. Answer with ONLY the required JSON."
+    )
+
+
 def tool_invocation(function: dict) -> tuple[str, str]:
     arguments = function.get("arguments") or "{}"
     try:
@@ -443,6 +466,9 @@ async def run_turn(
         if note_request:
             if issue := draft_issue(actions, ledger, requested, ctx, keep_word, reason_only="memory"):
                 return issue
+        for reason in ("video", "picture"):
+            if issue := draft_issue(actions, ledger, requested, ctx, keep_word, reason_only=reason):
+                return issue
         return actions.completion_claim(unbacked())
 
     def completion_put_back(sentence: str, reply: dict | None, *, tools_available: bool) -> list[dict]:
@@ -458,6 +484,12 @@ async def run_turn(
                 f"Say naturally that you'll {action}. The Noted notice confirms any applied change. "
                 "Answer with ONLY the required JSON."
             )
+        elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
+                         reason_only="video"):
+            correction = watched_request(sentence, tools_available=tools_available and "watch_video" in offered)
+        elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
+                         reason_only="picture"):
+            correction = picture_request(sentence)
         else:
             correction = completion_request(sentence, tools_available=tools_available)
         return [

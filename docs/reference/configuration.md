@@ -371,6 +371,21 @@ Editable and testable in **Settings → Providers → Speech-to-text**. The serv
 
 See [The shared workspace](../guides/desktop.md#the-shared-workspace) for what the folder is and who reaches it.
 
+## Video links
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `video_links.enabled` | `true` | Offer the `watch_video` tool in every chat, for YouTube and TikTok links: the title, YouTube's captions, a short download for clips without them, and top comments. Only the video's own address is sent out. |
+| `video_links.download` | `true` | Download a short low-resolution copy of a TikTok, or of a video without captions, with `yt-dlp` and `ffmpeg` (when both are installed), to hear it and look at its frames. Off, only titles, YouTube captions and comments are read. |
+| `video_links.max_minutes` | `3` | Most minutes downloaded from one video, from its start. |
+| `video_links.max_download_mb` | `25` | Largest download, in MB, for one video. |
+| `video_links.comments` | `10` | Most top comments read with a video. Zero reads none. |
+| `video_links.per_chat_daily` | `10` | New videos fetched for one chat per day in `timezone`; a cached one doesn't count. Zero fetches none. |
+| `video_links.daily` | `30` | New videos fetched across all chats per day. The owner's DM counts toward it but isn't stopped by it; zero fetches none anywhere else. |
+| `video_links.cache_hours` | `24` | Hours what was fetched about a video is reused before it is fetched again. Zero keeps nothing. |
+
+See the [video links guide](../guides/video-links.md) for what `watch_video` reads and how to install `yt-dlp`.
+
 ## Self-directed work
 
 | Key | Default | Meaning |

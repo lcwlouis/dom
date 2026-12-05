@@ -417,6 +417,42 @@ class SttConfig(BaseModel):
         return bool(self.base_url.strip())
 
 
+class VideoLinksConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = Field(
+        True,
+        description=(
+            "Offer the `watch_video` tool in every chat, for YouTube and TikTok links: the title, YouTube's captions, "
+            "a short download for clips without them, and top comments. Only the video's own address is sent out."
+        ),
+    )
+    download: bool = Field(
+        True,
+        description=(
+            "Download a short low-resolution copy of a TikTok, or of a video without captions, with `yt-dlp` and "
+            "`ffmpeg` (when both are installed), to hear it and look at its frames. Off, only titles, YouTube captions "
+            "and comments are read."
+        ),
+    )
+    max_minutes: int = Field(3, ge=1, le=5, description="Most minutes downloaded from one video, from its start.")
+    max_download_mb: int = Field(25, ge=1, le=100, description="Largest download, in MB, for one video.")
+    comments: int = Field(10, ge=0, le=30, description="Most top comments read with a video. Zero reads none.")
+    per_chat_daily: int = Field(
+        10, ge=0, description="New videos fetched for one chat per day in `timezone`; a cached one doesn't count. Zero fetches none.",
+    )
+    daily: int = Field(
+        30, ge=0,
+        description=(
+            "New videos fetched across all chats per day. The owner's DM counts toward it but isn't stopped by it; "
+            "zero fetches none anywhere else."
+        ),
+    )
+    cache_hours: int = Field(
+        24, ge=0, le=720, description="Hours what was fetched about a video is reused before it is fetched again. Zero keeps nothing.",
+    )
+
+
 class KnowledgeConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -1135,6 +1171,7 @@ class Config(BaseModel):
     dispatch: DispatchConfig = Field(default_factory=DispatchConfig)
     presence: PresenceConfig = Field(default_factory=PresenceConfig)
     stt: SttConfig = Field(default_factory=SttConfig)
+    video_links: VideoLinksConfig = Field(default_factory=VideoLinksConfig)
     self_work: SelfWorkConfig = Field(default_factory=SelfWorkConfig)
     studio: StudioConfig = Field(default_factory=StudioConfig)
     knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)

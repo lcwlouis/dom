@@ -15,7 +15,7 @@
 | [Back up and restore](guides/back-up-and-restore.md) | [Activity sharing](guides/activity-sharing.md) | [Studio](guides/studio.md) |
 | [Dashboard](guides/dashboard.md) | [Reminders and assistant mode](guides/reminders-and-assistant.md) | [Desktop](guides/desktop.md) |
 | [Spend limits](guides/spend-limits.md) | [Stickers and GIFs](guides/stickers-and-gifs.md) | [T3 Code](guides/t3-code.md) |
-| [Troubleshooting](guides/troubleshooting.md) | | |
+| [Troubleshooting](guides/troubleshooting.md) | [Video links](guides/video-links.md) | |
 
 ## Concepts
 

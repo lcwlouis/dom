@@ -11,7 +11,7 @@ Set a cap to zero to turn it off. Your DM counts toward the totals and is exempt
 `cap_owner_dm = true`. Dom checks limits before requests. Calls already in flight can finish after a cap is reached.
 
 `[area_spend_caps_usd]` sets an optional monthly limit per area: `chat` (replies, triage,
-the leak check, escalation), `media` (reading attachments, studio voice, photos and
+the leak check, escalation), `media` (reading attachments and [linked videos](video-links.md), studio voice, photos and
 video), `search` (web search, and the overnight news), `desktop` and `memory` (the memory pass, reflection, summaries,
 embeddings). An area at its limit pauses that work until the 1st while the others
 go on. One-offs such as event days draw only on the month's unused budget and never pass the

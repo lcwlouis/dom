@@ -22,6 +22,7 @@ import io
 import logging
 import re
 import shutil
+import sys
 import tempfile
 from dataclasses import dataclass
 from math import ceil
@@ -46,6 +47,10 @@ MIN_READ = 0.5  # a clip is watched only if at least this share of its planned f
 FRAME_SECONDS = 30  # for one ffmpeg call
 WATCH_SECONDS = 240  # for a whole clip
 _PARALLEL = 3  # frames cut at once
+_LINUX = sys.platform.startswith("linux")
+# Run by /bin/sh, which then becomes the program: it asks the kernel to be killed first when memory runs out, and what
+# it starts inherits that. A kernel that refuses changes nothing.
+_KILL_FIRST = 'echo 1000 2>/dev/null >/proc/self/oom_score_adj; exec "$0" "$@"'
 
 Route = Literal["native", "strips", "described", "clip"]
 Listener = Literal["media", "chat"]
@@ -140,9 +145,15 @@ def parse_probe(stderr: str) -> tuple[float | None, bool]:
     return duration, bool(_AUDIO.search(stderr))
 
 
+def expendable(*command: str) -> tuple[str, ...]:
+    """The command as Dom starts a heavy program (ffmpeg, yt-dlp). On Linux it shares the bot's memory limit, so it is
+    marked as the one the OOM killer takes before Dom. Arguments are passed as they are: no shell reads them."""
+    return ("/bin/sh", "-c", _KILL_FIRST, *command) if _LINUX else command
+
+
 async def _run(binary: str, *args: str, timeout: float = FRAME_SECONDS) -> tuple[int, str]:
     process = await asyncio.create_subprocess_exec(
-        binary, "-hide_banner", "-nostdin", *args,
+        *expendable(binary, "-hide_banner", "-nostdin", *args),
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
     )
     try:
@@ -251,8 +262,9 @@ async def _audio(binary: str, source: Path, target: Path, seconds: float) -> byt
     return data or None
 
 
-async def watch(clip: bytes, known_duration: float | None = None) -> Watched:
-    """Strips and the sound of a clip. `known_duration` (Telegram's own figure) is used when ffmpeg can't tell.
+async def watch(clip: bytes | Path, known_duration: float | None = None) -> Watched:
+    """Strips and the sound of a clip, given as its bytes or as a file that is read where it is (so a downloaded one is
+    never held in memory). `known_duration` (Telegram's own figure) is used when ffmpeg can't tell.
     Raises Unwatchable when there is no ffmpeg, the clip can't be read or yields no frame; never blocks the loop."""
     binary = ffmpeg()
     if binary is None:
@@ -263,10 +275,13 @@ async def watch(clip: bytes, known_duration: float | None = None) -> Watched:
         raise Unwatchable("watching the clip took too long") from None
 
 
-async def _watch(binary: str, clip: bytes, known_duration: float | None) -> Watched:
+async def _watch(binary: str, clip: bytes | Path, known_duration: float | None) -> Watched:
     with tempfile.TemporaryDirectory(prefix="dom-video-") as folder:
-        source = Path(folder, "clip")
-        await asyncio.to_thread(source.write_bytes, clip)
+        if isinstance(clip, Path):
+            source = clip
+        else:
+            source = Path(folder, "clip")
+            await asyncio.to_thread(source.write_bytes, clip)
         _, report = await _run(binary, "-i", str(source))  # no output file: ffmpeg reports the streams and exits 1
         duration, has_sound = parse_probe(report)
         if duration is None:
