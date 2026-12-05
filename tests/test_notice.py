@@ -6,10 +6,13 @@ from dom import notice
 from dom.config import WebConfig
 from dom.telegram import handlers
 from dom.actions import utf16_len
+from test_cross_chat import approve_chat, process_ready
+from test_desktop_fleet import fleet_for
 from test_proposals import soul_edit
 from dom.selfwork import parse_task
 from test_selfwork import NOTES, TASK, plan_reply, self_app
-from tghelpers import OWNER, ref, tg
+from test_web_auth import POST_HEADERS
+from tghelpers import GROUP, OWNER, ref, tg
 
 
 def with_url(app, url="https://example.org"):
@@ -106,23 +109,86 @@ async def test_a_finished_task_links_to_its_own_dashboard_item(make_app):
     assert kwargs["reply_markup"].inline_keyboard[0][0].url == f"https://example.org/app/work/own-work?own={row['public_id']}"
 
 
-async def test_a_proposal_is_a_short_notice_with_a_dashboard_link_when_one_is_set(make_app):
+def keyboard(kwargs):
+    return [[(b.text, b.callback_data or b.url) for b in row] for row in kwargs["reply_markup"].inline_keyboard]
+
+
+def card_keyboard(ref_):
+    return [
+        [("Approve", f"prop:yes:{ref_}"), ("Reject", f"prop:no:{ref_}")],
+        [("Review on dashboard", f"https://example.org/app/waiting?proposal={ref_}")],
+    ]
+
+
+async def test_a_short_proposal_is_a_full_card_with_buttons_and_a_dashboard_link(make_app):
     app = make_app()
     with_url(app)
     proposal_id = await soul_edit(app)
     [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
     ref_ = ref(app, "p", proposal_id)
-    assert text == f"Proposal #{ref_}: A gentler voice\nA change to my soul"
-    [button] = kwargs["reply_markup"].inline_keyboard[0]
-    assert (button.text, button.url) == ("Review on dashboard", f"https://example.org/app/waiting?proposal={ref_}")
-    assert "curious" not in text and kwargs["disable_notification"] is True
-    # Asking for the details in Telegram still gives the whole card with its buttons.
+    assert "curious" in text and "thoughtful" in text and kwargs["disable_notification"] is True
+    assert keyboard(kwargs) == card_keyboard(ref_) and kwargs["link_preview_options"].is_disabled
+
+
+async def test_a_cross_chat_card_reaches_telegram_with_buttons_and_the_dashboard_link(make_app, browser):
+    app = make_app()
+    with_url(app)
+    await approve_chat(app, GROUP, "Book club")
+    words = "lunch is at 2, see [the menu](https://evil.example)"
+    await app.dispatch.cross_chat.message_chat(OWNER, "Book club", words, "Dom noticed")
+    await process_ready(app)
+    [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
+    [proposal] = await app.proposals.pending()
+    assert words in text  # the exact draft, its link's destination included
+    assert keyboard(kwargs) == card_keyboard(proposal["public_id"])
+
+    async with browser(app) as client:
+        decided = await client.post(
+            "/api/waiting/decide", headers=POST_HEADERS, json={"id": proposal["public_id"], "decision": "reject"},
+        )
+    assert decided.status_code == 200
+    [(_, _, _, markup)] = app.bot.of("markup", OWNER)  # no stale Approve once the dashboard decided it
+    assert [[(b.text, b.callback_data) for b in row] for row in markup.inline_keyboard] == [[("❌ Rejected", "noop")]]
+
+
+async def test_a_desktop_task_card_reaches_telegram_with_buttons_and_the_dashboard_link(make_app):
+    app = make_app()
+    with_url(app)
+    fleet_for(app)
+    brief = "check the opening hours. " * 70  # a long brief still fits one message
+    proposal_id = await app.proposals.create("desktop_task", "Start a desktop task", {"brief": brief}, "start_desktop_task")
+    [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
+    assert brief.strip() in text and keyboard(kwargs) == card_keyboard(ref(app, "p", proposal_id))
+    await app.proposals.decide(proposal_id, False)
+    [(_, _, _, markup)] = app.bot.of("markup", OWNER)
+    assert [[b.text for b in row] for row in markup.inline_keyboard] == [["❌ Rejected"]]
+
+
+async def test_a_card_too_long_for_one_message_stays_a_notice_with_a_link(make_app):
+    app = make_app()
+    with_url(app)
+    body = {"file": "USER.md", "text": "likes long walks " * 300}
+    proposal_id = await app.proposals.create("memory_fact", "A long fact", body, "example")
+    [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
+    ref_ = ref(app, "p", proposal_id)
+    assert text == f"Proposal #{ref_}: A long fact\nSomething to remember"
+    assert keyboard(kwargs) == [card_keyboard(ref_)[1]]
+    # Asking for the details in Telegram still gives the whole card, its buttons on the last message.
     app.bot.calls.clear()
     await app.proposals.send((await app.proposals.pending())[0], full=True)
-    [(_, _, full, kwargs)] = app.bot.of("send", OWNER)
-    assert "curious" in full and [b.callback_data for b in kwargs["reply_markup"].inline_keyboard[0]] == [
-        f"prop:yes:{ref_}", f"prop:no:{ref_}",
-    ]
+    sent = app.bot.of("send", OWNER)
+    assert len(sent) > 1 and keyboard(sent[-1][3]) == card_keyboard(ref_)
+
+
+async def test_a_skill_stays_a_notice_since_its_procedure_is_not_in_the_card(make_app):
+    app = make_app()
+    with_url(app)
+    skill = {"name": "tea", "description": "Brew tea", "body": "Boil water."}
+    proposal_id = await app.proposals.create("skill", "Skill: tea", skill, "chat")
+    [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
+    ref_ = ref(app, "p", proposal_id)
+    assert text == f"Proposal #{ref_}: Skill: tea\nA skill I drafted"
+    assert keyboard(kwargs) == [card_keyboard(ref_)[1]] and app.bot.of("document") == []
 
 
 async def test_without_a_public_url_a_proposal_keeps_its_full_card(make_app):
