@@ -254,6 +254,30 @@ def fact_text(raw: str) -> str:
     return _BULLETS.sub("", strip_tags(raw)).strip()
 
 
+# Words that name no particular fact: grammar, and the everyday words of talking to Dom about his notes.
+_FILLER = frozenset("""
+    a about after again all also am an and any are as at be because been being but by can could did do does dom for from
+    get go got had has have he her here hers him his how i if in into is it its just know like likes may me might more
+    most much must my need new no not note notes now of off old on once only or other our out over owner please pls
+    really remember save she should so some still such than that the their them then there these they thing this those
+    to too up user very want wants was we were what when where which while who why will with would yes you your today
+    tonight tomorrow day week month year time
+""".split())
+_TOPIC_WORD = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
+
+
+def topic_words(text: str) -> frozenset[str]:
+    """The words that say what a line or a message is about: no tags, date stamps or filler, plurals and possessives
+    folded."""
+    found = set()
+    for word in _TOPIC_WORD.findall(_UNTIL.sub("", _AS_OF.sub("", fact_text(text))).casefold()):
+        word = word.replace("\u2019", "'").removesuffix("'s")
+        if len(word) < 2 or word in _FILLER:
+            continue
+        found.add(word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word)
+    return frozenset(found)
+
+
 def seen_key(rel: str, body: str) -> str:
     """The key of a line's first-seen day in the memory doctor's record: its note and its words (`fact_text`)."""
     return hashlib.sha256(f"{rel}\x00{body}".encode()).hexdigest()[:24]

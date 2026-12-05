@@ -36,6 +36,16 @@ takes the new line's tag from the new text alone (the old line's `{any}` or `{ch
 `(as of YYYY-MM)` and `(until YYYY-MM-DD)` are plain text in the line. The daily upkeep job moves a line whose `until`
 date has passed to the former file. Core lines never expire.
 
+### When the memory pass removes a line
+
+On its first reply the memory pass may remove a line of your `private/` notes only when you asked it to forget or remove
+something, your new messages use a word the line uses, the line has expired, or another line in those two files already
+holds all its words. Anything else stays. Room is made only in the tidy-up that follows a write refused for size, which
+leaves recent lines alone.
+
+The pass reads your notes and the new messages, never Dom's journal. It is told that what Dom says about his own life in
+those messages is no fact about anyone else.
+
 ### What notes never hold
 
 Notes hold facts about people and Dom's life, never about what Dom can or cannot do (the available tools, what Dom

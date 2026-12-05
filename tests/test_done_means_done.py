@@ -266,7 +266,7 @@ async def test_memory_reports_a_committed_removal_when_the_consolidation_call_fa
             raise OSError("the model is unreachable") from None
 
     monkeypatch.setattr(app.client, "complete", complete)
-    await put(app, OWNER, 1, "that old preference changed", sender=OWNER)
+    await put(app, OWNER, 1, "that old preference changed", sender=OWNER, authored=True)
     assert await MemoryPass(app).run(OWNER)
     assert home.read(rel) == ""
     assert "Old preference" in home.read("private/NOTES.former.md")
@@ -694,3 +694,55 @@ async def test_explicit_bike_note_is_added_then_removed_with_notices(make_app):
         ["📝 Noted:", "Saved in NOTES.md: Owner's bike is the blue one"],
         ["📝 Noted:", "Removed 1 note(s) from NOTES.md on request"],
     ]
+
+
+STANDING = "- Dom reviews new add-ons in this DM and looks after the home server."
+
+
+async def test_a_note_request_does_not_remove_a_standing_line_to_make_room(make_app):
+    """Asked only to note a bike, the first pass guessed the file was full and dropped a standing line."""
+    app = make_app(contents=(ops(
+        {"op": "remove", "file": "NOTES.md", "old": STANDING.removeprefix("- ")},
+        note_add("NOTES.md", "Sam's bike is the blue one"),
+    ),))
+    home = app.home.scoped(allow_private=True)
+    home._write_regular("private/NOTES.md", STANDING + "\n")
+    await put(app, OWNER, 1, "Dom, note that my bike is the blue one", sender=OWNER, name="Sam Lee", authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert home.read("private/NOTES.md").splitlines() == [STANDING, "- Sam's bike is the blue one"]
+    assert not home.read("private/NOTES.former.md")
+    assert [call[2] for call in app.bot.of("send", OWNER)] == ["📝 Noted:\nSaved in NOTES.md: Sam's bike is the blue one"]
+    assert "Never remove one to make room ahead of time" in app.script.requests[0]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize(("line", "said"), [
+    ("- Plays squash on Mondays", "I gave up squash"),  # the owner spoke of it
+    ("- Sam's bikes are in the shed", "sold the bike"),  # plurals and possessives match
+    ("- Gym locker is 214 (until 2025-12-01)", "hi"),  # expired
+    ("- Likes oat milk", "hi"),  # USER.md already says it
+    ("- Drinks black coffee (as of 2025-11)", "hi"),  # another line here says it all
+    ("- Parks on level 3", "please forget the car park"),  # asked to forget
+])
+async def test_the_first_pass_still_removes_a_line_there_is_a_reason_to_drop(make_app, line, said):
+    app = make_app(contents=(ops({"op": "remove", "file": "NOTES.md", "old": line}),))
+    home = app.home.scoped(allow_private=True)
+    home._write_regular("private/USER.md", "- Likes oat milk in tea\n")
+    home._write_regular("private/NOTES.md", f"{line}\n- Drinks black coffee every morning\n")
+    await put(app, OWNER, 1, said, sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert home.read("private/NOTES.md").splitlines() == ["- Drinks black coffee every morning"]
+
+
+@pytest.mark.parametrize(("said", "authored"), [
+    ("note that my bike is the blue one", True),
+    ("Dom, remember this please", True),  # his name and filler touch no line
+    ("the home server and add-ons are over", False),  # forwarded words are not the owner's
+])
+async def test_the_first_pass_keeps_a_line_nothing_of_the_owners_touches(make_app, said, authored):
+    app = make_app(contents=(ops({"op": "remove", "file": "NOTES.md", "old": STANDING}),))
+    home = app.home.scoped(allow_private=True)
+    home._write_regular("private/NOTES.md", STANDING + "\n")
+    await put(app, OWNER, 1, said, sender=OWNER, authored=authored)
+    await MemoryPass(app).run(OWNER)
+    assert home.read("private/NOTES.md").strip() == STANDING
+    assert app.bot.of("send", OWNER) == []
