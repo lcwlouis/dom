@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Dom tells you when he shuts down or comes back.** A requested stop sends one short system notice to your private chat, saying whether he is restarting, updating or stopped. A start sends one only after an unexpected stop or a version change. Set `lifecycle_notices = false` in `config.toml` to turn them off.
+
 ## [0.9.14] - 2026-12-05
 
 - **Done means done.** Dom checks his chat replies against what actually ran. A queued task, an approval still waiting and a failed action each get their real status. Slow replies start with Telegram typing.

@@ -96,6 +96,7 @@ class App:
     # Once set, no new desktop task, model switch card or T3 send card starts (each admission checks it).
     restart_requested: bool = False
     restart_gate: asyncio.Lock = field(default_factory=asyncio.Lock)  # one restart decision at a time
+    shutdown_announced: bool = False  # dom.lifecycle: one shutdown notice per process
     bot_id: int | None = None
     media_describer: MediaDescriber | None = None
     stt: SttClient | None = None
