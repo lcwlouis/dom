@@ -6,6 +6,11 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **A request to add a note no longer costs you another.** Dom's memory pass removes a line of your private notes on its first reply only when you asked, your new messages touch it, it has expired or another line repeats it. Tidying for room still happens only after a note is refused for size.
+- **Dom's own day stays his.** The memory pass is told that what Dom says about his meals, work and journal in a chat is never a fact about you or anyone else.
+- **Stickers cost far less per reply.** Dom still sees every sticker emoji, with six descriptions picked to fit your message and rotated, in place of the whole list (about 1,700 tokens down to 150 for a 94-sticker collection). Any sticker he reads a number for can still be sent.
+- **A steadier test run.** A Home calendar cache test no longer depends on how long the test machine has been up.
+
 ## [0.9.14] - 2026-12-05
 
 - **Done means done.** Dom checks his chat replies against what actually ran. A queued task, an approval still waiting and a failed action each get their real status. Slow replies start with Telegram typing.
