@@ -11,7 +11,7 @@ from dom.home import Home
 from dom.jev import JevUnavailable
 from test_traits import put
 from test_usage import chat, completion, deliver, jev, online, usage_rows
-from tghelpers import FRIEND, GROUP, OWNER, tg
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
 
 OUTGOING = '{"bubbles": [{"text": "the code is"}, {"text": "7319"}]}'
 
@@ -263,3 +263,49 @@ def test_headings_dates_and_two_word_lines_are_not_private_text(tmp_path):
     guard.check_local_private_text(config, home, ["a sunrise run with the city in the background on 2026-11-25, watches costs."])
     with pytest.raises(ValueError, match="private notes"):
         guard.check_local_private_text(config, home, ["he studied cs and felt the field was male-dominated."])
+
+
+def test_a_name_beside_the_chats_title_is_no_secret_there_but_the_title_alone_clears_nothing(make_app):
+    from dom.guard import private_terms
+
+    app = make_app()
+    put(app.home, "private/NOTES.md", "- Bart's Allotment visit declined.\n- Allotment Fund holds code 7319.\n- Glorbina's Allotment.\n")
+    everyone = set(private_terms(app.home).splitlines())
+    assert {"Bart's Allotment", "Allotment Fund", "Glorbina's Allotment", "7319"} <= everyone
+    # Bart wrote in the chat and "Allotment" is its title, so the two together are on screen for everyone.
+    there = set(private_terms(app.home, [["Bartholomew Quince", "@newbie"]], "Allotment").splitlines())
+    assert there == everyone - {"Bart's Allotment"}
+    assert set(private_terms(app.home, [], "Allotment Fund 7319").splitlines()) == everyone
+
+
+async def test_the_leak_check_reads_the_stored_chat_title(make_app):
+    app = make_app(contents=(OUTGOING,))
+    await online(app)
+    await app.store.set_chat_title(GROUP, "The Group")
+    app.config = app.config.model_copy(update={"leak_check": True})
+    app.dispatch.jev = fake = FakeJev(0.1)
+    put(app.home, "private/NOTES.md", "- Fran's Group supper declined. Glorbina's keypad code is 7319.\n")
+    await deliver(app, tg())  # sent by Fran, in the chat titled "The Group"
+
+    [(state, _)] = fake.scored
+    terms = state.split("<private_terms>\n")[1].split("\n</private_terms>")[0].splitlines()
+    assert "Fran's Group" not in terms and "7319" in terms
+
+
+@pytest.mark.parametrize(("media", "told", "category"), [
+    ("voice note", "A voice note was held back", "a voice note"),
+    ("", "A reply was held back", "a message"),
+])
+async def test_a_hold_names_what_was_held(make_app, media, told, category):
+    app = make_app()
+    await online(app)
+    await app.store.set_chat_title(GROUP, "Book Club")
+    app.config = app.config.model_copy(update={"leak_check": True})
+    app.dispatch.jev = FakeJev(3.0)
+    put(app.home, "private/USER.md", "# Access\nThe keypad number is 7319.\n")
+    assert await app.dispatch._hold_text_for_leak_check(GROUP, "it is 7319", "", media=media)
+    await drain_dispatch(app.dispatch)
+    notes = [row.text for row in await app.store.get_recent_chat_window(GROUP, 5) if row.role == "event"]
+    assert notes == [f"{told} because it looked like it exposed private information."]
+    [notice] = app.bot.of("send", OWNER)
+    assert f"Held back {category} in Book Club" in notice[2]

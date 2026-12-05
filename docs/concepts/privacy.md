@@ -372,7 +372,8 @@ Cloudflare. Keep local bearer-token testing on loopback.
   [Gemini API terms](https://ai.google.dev/gemini-api/terms).
 - **Jev** can receive recent chat context for triage. The outbound leak check sends proposed text and a
   bounded selection of headings, names, numbers and other terms from owner notes
-  to the configured Jev endpoint. At or above the configured threshold Dom holds
+  to the configured Jev endpoint. A term that only names someone who has written in that chat, with or without words
+  of the chat's title beside the name, is left out. At or above the configured threshold Dom holds
   back the text and alerts the owner. If Jev cannot score the text, Dom may send
   it and record that the check was unavailable. `leak_scan` (`strict`, `standard`,
   `relaxed` or `off`; see [the leak scan](privacy.md#the-privacy-check)) sets the threshold,

@@ -90,10 +90,12 @@ class _Person:
             if not name.startswith("@"):
                 self.name_words |= words
 
-    def named_by(self, term: str) -> bool:
-        """True when every word of the term is one of this person's names, or a short form of a name word."""
+    def named_by(self, term: str, title_words: frozenset[str] = frozenset()) -> bool:
+        """True when every word of the term is one of this person's names, or a short form of a name word. Words of the
+        chat's title may fill in beside at least one of those ("Bart's Allotment" in the chat "Allotment")."""
         words = [_POSSESSIVE.sub("", word) for word in _WORDS.findall(term)]
-        return bool(words) and all(self._matches(word) for word in words)
+        named = [self._matches(word) for word in words]
+        return any(named) and all(own or word.casefold() in title_words for own, word in zip(named, words))
 
     def _matches(self, word: str) -> bool:
         folded = word.casefold()
@@ -136,10 +138,12 @@ def private_term_set(home: Home) -> tuple[frozenset[str], bool]:
     return frozenset(term.casefold() for term in terms), complete
 
 
-def private_terms(home: Home, people_in_chat: Iterable[Iterable[str]] = ()) -> str:
-    """Keywords from the private files. A term that is only a name of someone in the chat is left out: everyone
-    there already sees it, and listing it would make any reply that addresses that person look like a leak."""
+def private_terms(home: Home, people_in_chat: Iterable[Iterable[str]] = (), chat_title: str = "") -> str:
+    """Keywords from the private files. A term that is only a name of someone in the chat, alone or beside words of the
+    chat's title, is left out: everyone there already sees both, and listing it would make any reply that addresses
+    that person look like a leak. The title alone never clears a term."""
     people = [_Person(names) for names in people_in_chat]
+    title_words = frozenset(_POSSESSIVE.sub("", word).casefold() for word in _WORDS.findall(chat_title))
     private = home.scoped(allow_private=True)
     files = []
     for name in ("USER", "NOTES"):
@@ -167,7 +171,7 @@ def private_terms(home: Home, people_in_chat: Iterable[Iterable[str]] = ()) -> s
     for term in dict.fromkeys(candidates):
         if not term or len(term) > remaining:
             continue
-        if not term.isdigit() and any(person.named_by(term) for person in people):
+        if not term.isdigit() and any(person.named_by(term, title_words) for person in people):
             continue
         terms.append(term)
         remaining -= len(term) + 1

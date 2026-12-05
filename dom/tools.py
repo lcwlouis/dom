@@ -75,6 +75,7 @@ class TurnCtx:
     active_reminders: tuple[dict, ...] = ()
     active_desktop_tasks: tuple[dict, ...] = ()
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
+    clip_sound: str | None = None  # the clip this turn is about: None for none, "" if sound reached him, else why not
     taint: Taint = field(default_factory=Taint)
 
     @property

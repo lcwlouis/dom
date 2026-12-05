@@ -244,6 +244,22 @@ _DETAIL = re.compile(
 )
 
 
+# Asked what he got of something ("u can't hear this one can u", "did you actually watch it"): the honest answer
+# says what reached him (a transcript, not the sound), and cut to a few words it comes out as a plain yes.
+PERCEPTION_ROOM = 200  # characters such an answer may run to, however short the question and the room are
+_PERCEPTION = re.compile(
+    r"\b(?:can|can't|cant|could|couldn't|couldnt|did|didn't|didnt|have|haven't)\s+(?:u|you|ya)\s+(?:(?:actually|even|really)\s+)?"
+    r"(?:hear|heard|listen|see|seen|watch|read|open)\w*"
+    r"|\b(?:u|you|ya)\s+(?:can|can't|cant|could|couldn't|couldnt|did|didn't|didnt)\s*(?:not\s+)?(?:(?:actually|even|really)\s+)?"
+    r"(?:hear|listen|see|watch|read|open)\w*",
+    re.IGNORECASE,
+)
+
+
+def asks_what_he_got(text: str) -> bool:
+    return _PERCEPTION.search(text.replace("\u2019", "'")) is not None
+
+
 def asks(text: str) -> int:
     """How many questions the messages answered ask, by their question marks."""
     return len(_QUESTION.findall(text))
@@ -271,7 +287,10 @@ def too_long(texts: Sequence[str], answered: str, style: RoomStyle, factor: floa
     answered = answered.strip()
     if asks_for_detail(answered):
         return False
-    return len(reply_text(texts)) > factor * max(style.median_length, len(answered))
+    allowed = factor * max(style.median_length, len(answered))
+    if asks_what_he_got(answered):
+        allowed = max(allowed, PERCEPTION_ROOM)
+    return len(reply_text(texts)) > allowed
 
 
 def length_request(texts: Sequence[str], answered: str, style: RoomStyle) -> str:
@@ -282,7 +301,10 @@ def length_request(texts: Sequence[str], answered: str, style: RoomStyle) -> str
         size = f"what you're answering is about {max(1, len(answered.split()))} words"
     else:
         size = f"messages here run about {max(1, round(style.median_length / 5))} words"
-    return f"{size}; yours is {words}. Say it in about that, one message, unless they asked for the detail."
+    return (
+        f"{size}; yours is {words}. Say it in about that, one message, unless they asked for the detail. Keep it true "
+        "to what you wrote: never shorten a limit or a doubt into a plain yes."
+    )
 
 
 REPEAT_REQUEST = "this reuses a bit you've used a lot lately; say it a new way."

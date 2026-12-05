@@ -99,6 +99,8 @@ def receipt(function: dict, result: str) -> Receipt:
         first = result.split("\n", 1)[0]
         facts["watched"] = first.startswith(WATCHED)
         facts["saw"] = facts["watched"] and SAW_FRAMES in first  # the picture, not only captions or sound
+        if facts["watched"] and _HEARD_RESULT.search(first):
+            facts["heard"] = True  # its sound, not only captions
         if link := parse_link(args.get("url")):
             facts["url"] = link.url
     mutation = action in _MUTATIONS.get(name, ())
@@ -258,6 +260,49 @@ _GUESS = re.compile(
     r"|\b(?:can'?t|cannot|couldn'?t|didn'?t) (?:tell|see|say)\b|\bno idea\b",
     re.I,
 )
+# Saying he heard it: "heard it", "i listened to the voice note", "the narration is clean". Not "i heard it's closing"
+# nor "did you hear about".
+_HEARD_THING = (
+    r"(?:(?:the|that|this|your)\s+(?:whole\s+|full\s+|entire\s+)?"
+    r"(?:audio|voice\s?(?:note|message|msg)?|vn|clip|video|vid|recording|song|track|sound|narration|voice\s?over)\b"
+    rf"{_NOT_ITS_WORDS}"
+    r"|(?:the\s+whole\s+thing|all\s+of\s+it)\b"
+    r"|(?:it|that|this)(?=\s*(?:[.!,;)]|$)|\s+(?:one|already|lol|lmao|haha|earlier|too|all|fine|clearly|properly)\b))"
+)
+_HEARD = rf"(?:(?:heard|listened\s+to)\s+{_HEARD_THING}|listened(?=\s*(?:[.!,;)]|$)))"
+_HEARD_CLAIM = re.compile(
+    rf"\bi(?:'ve| have)?\s+{_ADVERBS}{_HEARD}"
+    r"|(?:^|[,;:\u2014])\s*(?:(?:ok(?:ay)?|yeah|yea|yep|yes|ya|ha(?:ha)+|lol|lmao|alright|bro|omg|just|finally|already)\b[,!]?\s*)*"
+    rf"{_HEARD}"
+    r"|\bi\s+(?:can|could)\s+(?:actually\s+|totally\s+|still\s+)?hear\s+(?:it|that|you|him|her|them|the)\b",
+    re.I,
+)
+# Saying how it sounds, which is as much a claim of having heard it.
+_SOUND_VERDICT = re.compile(
+    r"\b(?:the|that|this|your|his|her|their)\s+(?:\w+\s+)?(?:audio|narration|voice(?:\s?over|\s?note)?|soundtrack|music|beat|"
+    r"accent|singing)\s+(?:is|was|sounds?|sounded|slaps|goes|though|tho)\b",
+    re.I,
+)
+_NO_SOUND = re.compile(
+    r"\b(?:no|not|never|can't|cannot|couldn't|didn't|isn't|wasn't|nothing|missing|gone|silent|muted|broken|dead|empty)\b",
+    re.I,
+)
+_MAYBE = re.compile(r"\b(?:probably|bet|guess|apparently|supposedly|maybe|if|would|might|must)\b", re.I)
+# Being asked whether he heard it ("can u hear this", "u can't hear this one can u"), and an answer that says yes.
+_ASKS_HEARD = re.compile(
+    r"\b(?:u|you|ya)(?:\s+(?:can|can't|cant|could|couldn't|couldnt|did|didn't|didnt|do|have|haven't|actually|even|really|not))*"
+    r"\s+(?:hear|heard|listen\w*)\b(?!\s+(?:about|of|from)\b)"
+    r"|\b(?:can|can't|could|couldn't|did|didn't|have|haven't)\s+(?:u|you|ya)\s+(?:(?:actually|even|really)\s+)?"
+    r"(?:hear|heard|listen\w*)\b(?!\s+(?:about|of|from)\b)"
+    r"|^\s*(?:heard|listened)\b[^.!\n]{0,30}\?",
+    re.I | re.M,
+)
+_SAYS_YES = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|ha(?:ha)+|lol|lmao)\b[,! ]*)*"
+    r"(?:yeah|yea|yep|yup|yes|ya|of course|sure|can|could|did|i did|i can|i could)\b",
+    re.I,
+)
+_HEARD_RESULT = re.compile(r"(?:\byou|,) heard ")  # a watch_video status line that says he heard its sound
 _HOLD_ON = re.compile(r"\b(?:hold on|give me a (?:sec|moment)|on it|checking now|let me search)\b", re.I)
 # Other mutations need a receipt for the same object and kind of change.
 _OTHER_OBJECT = {
@@ -481,6 +526,30 @@ def _false_picture_claim(text: str, ledger: TurnLedger) -> bool:
     return bool(tried) and not any(item.facts.get("saw") for item in tried) and _claims_picture(text)
 
 
+def _claims_hearing(text: str) -> bool:
+    if any(_said(_HEARD_CLAIM, text)):
+        return True
+    if _MAYBE.search(text):
+        return False
+    return any(not _NO_SOUND.search(text[match.end():]) for match in _said(_SOUND_VERDICT, text))
+
+
+def _false_heard_claim(text: str, ledger: TurnLedger, ctx, owner_text: str) -> bool:
+    """Whether a sentence says Dom heard something none of whose sound reached him: the clip this turn is about
+    (`ctx.clip_sound`), a link he tried or has not watched. A bare yes to being asked whether he heard it counts."""
+    tried = [item for item in ledger.entries if item.tool == "watch_video"]
+    if ctx.clip_sound == "" or any(item.facts.get("heard") for item in tried):
+        return False
+    if not (ctx.clip_sound or tried or ctx.unwatched_videos):
+        return False
+    if _claims_hearing(text):
+        return True
+    return bool(
+        _ASKS_HEARD.search(owner_text.replace("\u2019", "'"))
+        and _SAYS_YES.match(text) and not _NO_SOUND.search(text)
+    )
+
+
 def _claimed(pattern: re.Pattern, text: str) -> bool:
     for match in pattern.finditer(text):
         before = _CLAUSE.split(text[:match.start()])[-1]
@@ -613,6 +682,8 @@ def _verdict(
         return False, "video"
     if _false_picture_claim(clean, ledger):
         return False, "picture"
+    if _false_heard_claim(clean, ledger, ctx, owner_text):
+        return False, "heard"
 
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
     move_requested = bool(ctx.active_reminders and MOVE_REMINDER_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
@@ -772,7 +843,9 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
         return [Bubble(text="i haven't changed the notes in this reply.")]
     if "search" in reasons:
         return [Bubble(text="i haven't got a search result to go on here.")]
-    if reasons <= {"video", "picture"} and not any(item.mutation and item.outcome != "refused" for item in ledger.entries):
+    if reasons == {"heard"} and not any(item.mutation and item.outcome != "refused" for item in ledger.entries):
+        return [Bubble(text="didn't get any sound from that one, so i can't say i heard it.")]
+    if reasons <= {"video", "picture", "heard"} and not any(item.mutation and item.outcome != "refused" for item in ledger.entries):
         tried = [item for item in ledger.entries if item.tool == "watch_video"]
         if not any(item.facts.get("watched") for item in tried):
             return [Bubble(text="couldn't actually watch that one." if tried else "i haven't watched that one yet.")]

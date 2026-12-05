@@ -518,7 +518,7 @@ async def test_a_clip_for_a_model_that_sees_images_goes_as_a_strip_and_a_transcr
     # the turn carries the strip as an image, and what was heard as text; never the clip itself
     seen = wire(app)
     assert '"image_url"' in seen and "video_url" not in seen and "input_audio" not in seen
-    assert 'Heard: \\"hello there\\"' in seen and "shown as a frame strip" in seen
+    assert 'Heard by speech-to-text, which can mishear: \\"hello there\\"' in seen and "shown as a frame strip" in seen
     assert "data:image/jpeg;base64," in seen
 
 
@@ -529,7 +529,7 @@ async def test_after_the_turn_the_strip_is_described_for_later_turns(make_app, m
     part = scribe.sent[1][0]["content"]
     assert part[1]["type"] == "image_url" and part[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     description = json.loads((await app.store.get_message(OWNER, 5)).media_json)["description"]
-    assert description == 'A man waves at a door. Heard: "hello there"'
+    assert description == 'A man waves at a door. Heard by speech-to-text, which can mishear: "hello there"'
 
 
 async def test_a_chat_model_that_takes_video_gets_the_clip_and_no_strip_is_made(make_app, monkeypatch):
@@ -549,7 +549,7 @@ async def test_no_image_model_has_the_media_model_describe_the_strips_and_the_tu
     )
     assert calls  # watched: the chat model can't see, but the media model reads the strips, not the whole clip
     assert not scribe.of("video_url") and len(scribe.of("image_url")) == 1
-    assert json.loads((await app.store.get_message(OWNER, 5)).media_json)["description"] == 'A cat jumps. Heard: "hello there"'
+    assert json.loads((await app.store.get_message(OWNER, 5)).media_json)["description"] == 'A cat jumps. Heard by speech-to-text, which can mishear: "hello there"'
     [row] = await app.store.recent_turns()
     assert "clip described by the media model: his chat model takes no images" in json.loads(row["trace"])
 
@@ -585,18 +585,18 @@ async def test_with_no_model_that_hears_the_note_says_the_sound_went_untranscrib
     assert not scribe.of("input_audio")
     row = json.loads((await app.store.get_message(OWNER, 5)).media_json)["watched"]
     assert row["sound"] == "not transcribed" and row["transcript"] is None
-    assert "Its sound could not be transcribed." in wire(app)
+    assert "Its sound could not be transcribed, so you heard none of it." in wire(app)
 
 
 async def test_a_clip_without_sound_says_so_and_asks_no_model_to_listen(make_app, monkeypatch):
     app, scribe, _ = await arrive(make_app, monkeypatch, audio=None)
     assert not scribe.of("input_audio")
-    assert "It has no sound." in wire(app)
+    assert "It has no sound, so you heard nothing from it." in wire(app)
 
 
 async def test_silence_is_noted_not_invented(make_app, monkeypatch):
     app, _, _ = await arrive(make_app, monkeypatch, replies=("(no speech)",))
-    assert "There is no speech in it." in wire(app)
+    assert "There is no speech in it, so you got no words from its sound." in wire(app)
 
 
 async def test_a_long_clip_goes_to_the_chat_model_as_one_image_per_strip(make_app, monkeypatch):
@@ -604,7 +604,7 @@ async def test_a_long_clip_goes_to_the_chat_model_as_one_image_per_strip(make_ap
     seen = wire(app)
     assert len(image_parts(app)) == 2  # both strips, each its own image part, in the chat model's own turn
     assert "frame strip 1 of 2" in seen and "frame strip 2 of 2" in seen and "0:00 to 0:50" in seen and "0:50 to 1:40" in seen
-    assert 'Heard: \\"hi all\\"' in seen
+    assert 'Heard by speech-to-text, which can mishear: \\"hi all\\"' in seen
     row = json.loads((await app.store.get_message(OWNER, 5)).media_json)
     assert row["watched"]["strips"] == 2 and len(row["strips"]) == 2
     assert len(scribe.of("input_audio")) == 1  # nothing described the clip for this turn: no media model call but the sound
@@ -662,9 +662,9 @@ async def test_a_clip_with_no_image_slot_gets_its_description_in_the_turn_when_i
     app = await clip_losing_its_slot(make_app, monkeypatch, Scribe("hi", strip_reply="A man waves."))
     assert len(image_parts(app)) == 1  # the newer photo took the only slot
     seen = json.dumps(turn_requests(app)[0]["messages"][-1]["content"])
-    assert 'A man waves. Heard: \\"hi\\"' in seen  # the picture, as text, within the catch-up wait
+    assert 'A man waves. Heard by speech-to-text, which can mishear: \\"hi\\"' in seen  # the picture, as text, within the catch-up wait
     assert "its frames don't fit" not in seen
-    assert json.loads((await app.store.get_message(OWNER, 5)).media_json)["description"] == 'A man waves. Heard: "hi"'
+    assert json.loads((await app.store.get_message(OWNER, 5)).media_json)["description"] == 'A man waves. Heard by speech-to-text, which can mishear: "hi"'
     [row] = await app.store.recent_turns()
     assert "clip described by the media model: no free image slot" in json.loads(row["trace"])
 
@@ -696,11 +696,11 @@ async def test_a_clip_with_no_slot_keeps_its_note_when_the_description_is_late_a
     app = await asyncio.wait_for(clip_losing_its_slot(make_app, monkeypatch, scribe), 60)  # returns once the background job has finished too
     await releaser
     seen = json.dumps(turn_requests(app)[0]["messages"][-1]["content"])
-    assert "its frames don't fit this turn's images" in seen and 'Heard: \\"hi\\"' in seen  # the note stands
+    assert "its frames don't fit this turn's images" in seen and 'Heard by speech-to-text, which can mishear: \\"hi\\"' in seen  # the note stands
     assert "A man waves." not in seen  # the turn went ahead without waiting longer
     assert len(scribe.strips()) == 1  # one media-model call for the strip, however many wanted it
     description = json.loads((await app.store.get_message(OWNER, 5)).media_json)["description"]
-    assert description == 'A man waves. Heard: "hi"'  # the job went on and later turns have it
+    assert description == 'A man waves. Heard by speech-to-text, which can mishear: "hi"'  # the job went on and later turns have it
 
 
 async def test_callers_that_want_the_same_clip_summarised_share_one_set_of_media_model_calls(make_app, monkeypatch):
@@ -761,7 +761,7 @@ async def test_strips_gone_from_disk_leave_the_description_and_the_sound(make_ap
     native._strips.clear()
     (app.home.root / row["strips"][0]).unlink()
     assert await native._strip_images(OWNER, 5, row) == []
-    assert await native.takes(row) and row["description"] == 'A man waves. Heard: "hello there"'
+    assert await native.takes(row) and row["description"] == 'A man waves. Heard by speech-to-text, which can mishear: "hello there"'
 
 
 # --- review round: tall clips, partial decodes, lost strips, shared work, memory -----------------------------------------
@@ -872,7 +872,7 @@ async def test_lost_strips_use_the_whole_clip_when_it_can_still_be_fetched(make_
     native, row = await lose_the_strips(app)
     scribe.replies[:] = ["A cat sits."]
     text = await native.describe(OWNER, 5, row, nullcontext())
-    assert text == 'A cat sits. Heard: "hello there"'
+    assert text == 'A cat sits. Heard by speech-to-text, which can mishear: "hello there"'
     assert [part["type"] for part in scribe.sent[-1][0]["content"]] == ["text", "video_url"]
 
 
@@ -884,7 +884,7 @@ async def test_lost_strips_with_no_whole_clip_say_the_picture_is_gone_not_that_i
     native, row = await lose_the_strips(app)
     await app.store.update_media(OWNER, 5, {"file_size": 25_000_000})  # over what the media model takes whole
     text = await native.describe(OWNER, 5, row, nullcontext())
-    assert text == '(The picture of this video is no longer available.) Heard: "hello there"'
+    assert text == '(The picture of this video is no longer available.) Heard by speech-to-text, which can mishear: "hello there"'
     assert "no sound" not in text
 
 
