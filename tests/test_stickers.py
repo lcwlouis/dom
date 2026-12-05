@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +10,9 @@ from pydantic import ValidationError
 
 from dom.actions import Actions, Bubble
 from dom.media import MAX_BYTES, MediaDescriber, STICKER_PREVIEW_PROMPT
-from dom.stickers import DESCRIPTIONS_FILE, MAX_DESCRIPTIONS_PER_PASS, MAX_EMOJI, PERMANENT_SKIP, Stickers
+from dom.stickers import (
+    DESCRIPTIONS_FILE, MAX_DESCRIPTIONS_PER_PASS, MAX_EMOJI, NOTE_PICKS, PERMANENT_SKIP, Stickers, resolve_sticker,
+)
 from dom.telegram import executor, handlers
 from test_owner_events import events
 from test_traits import put
@@ -585,3 +588,54 @@ async def test_a_reply_inside_the_sticker_cooldown_still_sends_its_text_without_
     app.dispatch._last_sticker[GROUP] = app.dispatch.now()  # a sticker went out a moment ago
     await deliver(app, tg())
     assert [call[0] for call in app.bot.calls if call[0] != "action"] == ["send"]  # the text, and no sticker
+
+
+async def test_the_turn_note_spells_out_a_few_stickers_of_a_big_collection(make_app):
+    """A lopsided collection: 94 stickers under 7 emoji, 88 of them under one. Listing them all cost about 1,700 tokens."""
+    app = make_app()
+    others = [chr(0x1F680 + i) for i in range(6)]
+    items = [("🫥", f"file-{i}") for i in range(88)] + [(emoji, f"file-{88 + i}") for i, emoji in enumerate(others)]
+    sticker_bot(app, {SET: items})
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    texts = {file_id: f"Orange cat number {i} in a green scarf, paws up, looking playful"
+             for i, (_, file_id) in enumerate(items)}
+    texts["file-40"] = "Sleepy penguin under a quilt"
+    put(app.home, DESCRIPTIONS_FILE, json.dumps(texts))
+    await app.stickers.refresh()
+
+    def tokens(text):
+        return (len(text) + 3) // 4
+
+    before = tokens("; ".join(f"🫥{n} {texts[file_id]}" for n, (_, file_id) in enumerate(items, 1)))
+    note = app.stickers.turn_note()
+    assert before > 1500
+    assert tokens(note) <= 200
+    assert len(re.findall(r"Orange cat number|Sleepy penguin", note)) == NOTE_PICKS
+    assert all(emoji in note for emoji in ("🫥", *others)) and "more)" in note
+    assert app.stickers.turn_note() == note  # steady until the picks rotate
+
+    # What the message is about comes first, and the number Dom reads sends that very sticker.
+    about = app.stickers.turn_note("so sleepy, going under the quilt")
+    assert "🫥41 Sleepy penguin under a quilt" in about
+    assert resolve_sticker(app.stickers.sendable(), "🫥41") == (["file-40"], "🫥")
+
+    seen = set()
+    for _ in range(150):  # a day of rotations brings every sticker round, and any of them stays sendable
+        app.dispatch.now.advance(minutes=10)
+        seen |= set(re.findall(r"(?:number \d+|penguin)", app.stickers.turn_note()))
+    assert len(seen) == len(items)
+    assert all(f"🫥{n}" in app.stickers.sendable() for n in range(1, 89))
+    assert tokens(app.stickers.turn_note()) <= 200
+
+
+async def test_a_turn_ranks_the_picks_by_the_message_it_answers(make_app):
+    app = make_app(contents=('{"bubbles":[{"text":"night"}]}',))
+    items = [("📚", f"file-{i}") for i in range(30)]
+    sticker_bot(app, {SET: items})
+    put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
+    put(app.home, DESCRIPTIONS_FILE, json.dumps(
+        {file_id: "Sleepy penguin under a quilt" if file_id == "file-17" else f"Cat {file_id}" for _, file_id in items}))
+    await app.stickers.refresh()
+    await online(app)
+    await deliver(app, tg(msg_id=1, text="penguin time"))
+    assert "📚18 Sleepy penguin under a quilt" in turn_requests(app)[0]["messages"][1]["content"]

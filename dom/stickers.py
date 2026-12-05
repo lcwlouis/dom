@@ -21,6 +21,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from PIL import Image
 
+from dom import notes
 from dom.home import Home
 from dom.media import MAX_BYTES, PermanentMediaSkip, download
 from dom.usage import ModelCallSkipped
@@ -32,6 +33,9 @@ log = logging.getLogger(__name__)
 MAX_SETS = 10
 MAX_STICKERS = 120
 MAX_EMOJI = 40  # emoji offered in the turn note
+NOTE_PICKS = 6  # described stickers the turn note spells out: listing every one cost about 1,700 tokens a turn
+NOTE_PICK_CHARS = 56  # of each description
+PICK_ROTATION = timedelta(minutes=10)  # how long one choice of picks lasts
 MAX_DESCRIPTIONS_PER_PASS = 40  # media-model calls in one background pass; the rest wait for the next pass
 MAX_DESCRIPTION_CHARS = 80
 MAX_CONSECUTIVE_DESC_FAILURES = 3
@@ -674,25 +678,47 @@ class Stickers:
                         result[f"{emoji}{number}"] = [item.file_id]
         return result
 
-    def turn_note(self) -> str:
+    def _picks(self, emojis: list[str], about: str) -> set[tuple[str, int]]:
+        """The (emoji, number) of the few described stickers the note spells out: those whose description shares the
+        most words with `about` (the message being answered), the rest drawn afresh every PICK_ROTATION so each one
+        comes round. Every sticker stays sendable whether or not it is spelt out."""
+        words = notes.topic_words(about)
+        turn = int(self._now().timestamp() // PICK_ROTATION.total_seconds())
+        ranked = sorted(
+            (-len(words & notes.topic_words(desc)), sha256(f"{turn}:{item.key}".encode()).digest(), emoji, number)
+            for emoji in emojis
+            for number, item in enumerate(self._variants[emoji], 1)
+            if (desc := self._descriptions.get(item.key))
+        )
+        return {(emoji, number) for _, _, emoji, number in ranked[:NOTE_PICKS]}
+
+    def turn_note(self, about: str = "") -> str:
+        """The stickers on offer: every emoji and a few descriptions, with how many more an emoji holds beside them."""
         if not self._descriptions_loaded:
             self._load_descriptions()
         emojis = list(self._variants)[:MAX_EMOJI]
         if not emojis:
             return ""
+        picks = self._picks(emojis, about)
         offered, described_any, numbered = [], False, False
         for emoji in emojis:
             items = self._variants[emoji]
-            described = [(n, desc) for n, item in enumerate(items, 1) if (desc := self._descriptions.get(item.key))]
-            if not described:
+            shown = [
+                (n, _short(desc)) for n, item in enumerate(items, 1)
+                if (emoji, n) in picks and (desc := self._descriptions.get(item.key))
+            ]
+            if not shown:
                 offered.append(emoji)
                 continue
             described_any = True
             if len(items) == 1:
-                offered.append(f"{emoji} ({described[0][1]})")
-            else:
-                numbered = True
-                offered.append(f"{emoji} ({'; '.join(f'{emoji}{n} {desc}' for n, desc in described)})")
+                offered.append(f"{emoji} ({shown[0][1]})")
+                continue
+            numbered = True
+            listed = [f"{emoji}{n} {desc}" for n, desc in shown]
+            if len(items) > len(shown):
+                listed.append(f"{len(items) - len(shown)} more")
+            offered.append(f"{emoji} ({'; '.join(listed)})")
         note = (
             'Optional action "sticker": choose one of these emoji to send after the bubbles: '
             + ("; " if described_any else ", ").join(offered)
@@ -701,6 +727,13 @@ class Stickers:
             note += ('. Put the emoji alone in "sticker" for any of its stickers, or the emoji with its number in "sticker" '
                      "for that exact one; never write these in a bubble")
         return note
+
+
+def _short(description: str) -> str:
+    """A description cut at a word to fit the turn note."""
+    if len(description) > NOTE_PICK_CHARS:
+        description = description[:NOTE_PICK_CHARS + 1].rsplit(" ", 1)[0][:NOTE_PICK_CHARS]
+    return description.rstrip(" .,;:")
 
 
 _NUMBERED = re.compile(r"^(?P<emoji>\D+?)\s*\d+$")
