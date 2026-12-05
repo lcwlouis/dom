@@ -234,7 +234,7 @@ def test_migration_does_not_call_old_casual_rows_delivered(tmp_path):
     db = tmp_path / "state.db"
     with sqlite3.connect(db) as conn:
         for version, name in MIGRATIONS:
-            if version < TARGET_VERSION:
+            if version < 52:  # up to the one before 0051, which added delivery_confirmed
                 conn.executescript((MIGRATIONS_DIR / name).read_text())
         for importance in ("casual", "normal"):
             conn.execute(

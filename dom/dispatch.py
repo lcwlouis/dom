@@ -32,7 +32,7 @@ from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, malformed_shape, parse_actions, run_turn, tool_invocation
 from dom.desktop.receipts import describe_task, record_task_receipt
 from dom.desktop.sandbox import DEFAULT
-from dom.desktop.tools import OUTSIDE_RULE, untrusted
+from dom.desktop.tools import OUTSIDE_RULE, history_carries_outside_content, untrusted
 from dom.escalation import MODEL_FAILURES, Escalation, EscalationTurn, RetryTask
 from dom.gifs import GIF_NOTE
 from dom.capabilities import live as live_capabilities, sheet as capability_sheet
@@ -2818,6 +2818,8 @@ class Dispatcher:
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
             taint=attempt.repair_state.taint if attempt is not None else Taint(),
         )
+        if history_carries_outside_content(window):
+            ctx.mark_untrusted()
         usage_mark = await app.store.last_usage_id()
         route = self._chat_route_id()
         escalation = None

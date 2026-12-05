@@ -26,6 +26,12 @@ HELD_RESULT = (
     "It has not been sent. Tell him it is waiting on his OK."
 )
 WAITING_LINE = "that message is waiting on your ok before it goes out."
+# The same for `start_desktop_task` (dom.tools): the task waits on a card and nothing has started.
+HELD_TASK_RESULT = (
+    "Waiting for the owner's OK on a card: this turn read outside content, so the task starts only if he taps Approve. "
+    "It has not started and is not queued. Tell him it is waiting on his OK."
+)
+WAITING_TASK_LINE = "that task is waiting on your ok before it starts."
 
 Outcome = Literal["done", "pending", "refused"]
 _READ_ACTIONS = {"list", "status", "read", "search", "get", "calendars", "freebusy", "windows", "context"}
@@ -85,6 +91,8 @@ def receipt(function: dict, result: str) -> Receipt:
                           for row in data[key] if isinstance(row, dict)]
     if name == "message_chat" and result == HELD_RESULT:
         facts["held"] = True
+    if name == "start_desktop_task" and result == HELD_TASK_RESULT:
+        facts["held_task"] = True
     lower = result.strip().lower()
     mutation = action in _MUTATIONS.get(name, ())
     outcome: Outcome = "done"
@@ -135,6 +143,14 @@ class TurnLedger:
     def held(self) -> bool:
         """A message for another chat waits on its card because the turn read outside content: nothing was sent."""
         return any(item.facts.get("held") for item in self.entries)
+
+    def held_task(self) -> bool:
+        """A desktop task waits on its card because the turn read outside content: nothing started."""
+        return any(item.facts.get("held_task") for item in self.entries)
+
+    def queued_tasks(self) -> list[Receipt]:
+        """The desktop tasks this turn really queued (a held one is pending too, but only on its card)."""
+        return [item for item in self.match("start_desktop_task", "run", outcome="pending") if not item.facts.get("held_task")]
 
     def reminder_created(self) -> bool:
         return bool(self.match("remind", "create"))
@@ -332,13 +348,24 @@ _SENT = re.compile(
     r"|\b(?:sent|delivered)(?=\W*$)",
     re.I,
 )
+# The same for a held desktop task: nothing is queued or running.
+_TASK_BEGUN = re.compile(
+    r"(?:^\W*(?:(?:ok(?:ay)?|yep|yup|yeah|ya|sure|alright|cool|done)\b\W*)*(?:i(?:'ve| have|'m| am)?\s+)?(?:(?:just|already|now)\s+)?"
+    r"|\bi(?:'ve| have|'m| am)?\s+(?:(?:just|already|also|now)\s+)?)"
+    r"(?:started|queued|launched|kicked\s+(?:it|that|this)?\s*off|running|working\s+on|on\s+(?:it|that))\b"
+    r"|\b(?:it|that|this|task)(?:'s|\s+is|\s+has\s+been|\s+was|'s\s+been)?\s+(?:(?:now|already|just)\s+)?"
+    r"(?:started|queued|launched|running|underway|on\s+the\s+desktop)\b"
+    r"|\b(?:started|queued|running)(?=\W*$)",
+    re.I,
+)
 _WAITING = re.compile(r"\b(?:waiting|approv\w*)\b", re.I)
 _NOT_SENT_YET = re.compile(r"\b(?:once|after|when|until|till|before|if|unless|will|would|gets?|can\s+be|to\s+be)\b|'ll\b", re.I)
 _SENT_CLAUSE_END = re.compile(r"[,;\u2014]|\b(?:and|but|then)\b")
 
 
-def _claims_sent(text: str) -> bool:
-    for match in _SENT.finditer(text):
+def _claims_held(pattern: re.Pattern, text: str) -> bool:
+    """Whether `text` says a thing held on its card already happened (`_SENT`, `_TASK_BEGUN`)."""
+    for match in pattern.finditer(text):
         before = text[:match.start()]
         clause = _CLAUSE.split(before)[-1]
         rest = _SENT_CLAUSE_END.split(text[match.end():])[0]
@@ -378,7 +405,7 @@ def _active(ctx, ledger: TurnLedger, kind: str) -> list[dict]:
                 by_id.pop(entry.facts.get("id"), None)
             elif entry.action in ("create", "update"):
                 by_id[entry.facts["id"]] = entry.facts
-        elif kind == "desktop" and entry.tool == "start_desktop_task" and entry.outcome == "pending":
+        elif kind == "desktop" and entry in ledger.queued_tasks():
             by_id[entry.facts.get("id")] = entry.facts
     return list(by_id.values())
 
@@ -454,10 +481,15 @@ def _verdict(
     ):
         return False, "continued reminders"
     if ledger.held() and (
-        _claims_sent(clean)
+        _claims_held(_SENT, clean)
         or (_BARE_DONE.search(clean) and not any(item.mutation and item.outcome == "done" for item in ledger.entries))
     ):
         return False, "held send"
+    if ledger.held_task() and (
+        _claims_held(_TASK_BEGUN, clean)
+        or (_BARE_DONE.search(clean) and not any(item.mutation and item.outcome == "done" for item in ledger.entries))
+    ) and not (re.search(r"\b(?:other|earlier|still)\b", clean, re.I) and _active(ctx, ledger, "desktop")):
+        return False, "held task"
     # The asynchronous memory pass reports applied writes itself. Chat replies have no receipt for those writes.
     memory_requested = _MEMORY_REQUEST.search(owner_text)
     if (
@@ -620,7 +652,7 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
         return [Bubble(text="nothing's active on the desktop right now. the task reports are on Talk.")]
     if "continued reminders" in reasons:
         return [Bubble(text="i can do a one-off or a fixed repeat. i can't keep pinging until you say done.")]
-    if "desktop" in reasons and ledger.match("start_desktop_task", "run", outcome="pending"):
+    if "desktop" in reasons and ledger.queued_tasks():
         return [Bubble(text="i've queued it on the desktop. i'll let you know how it goes.")]
     if "desktop" in reasons and ledger.match("desktop_task_control", "cancel"):
         return [Bubble(text="cancelled that task.")]
@@ -636,6 +668,8 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
     lines = [_receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done"]
     if any(item.tool == "message_chat" and item.outcome == "pending" for item in ledger.entries):
         lines.append(WAITING_LINE)
+    if ledger.held_task():
+        lines.append(WAITING_TASK_LINE)
     if lines:
         return [Bubble(text="\n".join(dict.fromkeys(lines)))]
     return [Bubble(text="nah, i haven't got that done.")]
@@ -696,6 +730,7 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
         for b, bubble in enumerate(actions.bubbles)
         if (remainder := [part for s, part in enumerate(sentences[b]) if (b, s) not in bad and part.strip()])
     ]
-    if kept and "held send" in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
-        kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{WAITING_LINE}"})
+    for reason, line in (("held send", WAITING_LINE), ("held task", WAITING_TASK_LINE)):
+        if kept and reason in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
+            kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     return actions.model_copy(update={"bubbles": kept or _fallback(ledger, set(bad.values()), ctx)})

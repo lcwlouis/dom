@@ -16,7 +16,7 @@ from aiogram.types import BufferedInputFile
 
 from dom import global_search, own_code
 from dom.actions import MOVE_REMINDER_REQUEST
-from dom.turn_ledger import UNSUPPORTED_NAG
+from dom.turn_ledger import HELD_TASK_RESULT, UNSUPPORTED_NAG
 from dom.active_context import history as _carried
 from dom._version import VERSION
 from dom.briefs import LIMITS as BRIEF_LIMITS, write_brief
@@ -524,11 +524,24 @@ def _web_search_tool(client: SearchClient | SearchRouter) -> Tool:
 async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.desktop is None:
         return "error: desktop tasks are available only in the owner's DM"
+    if ctx.tainted:  # outside content may have asked for this task: it waits for the owner's Approve
+        return await _hold_desktop_task(args, ctx)
     try:
         task_id = await ctx.desktop.enqueue(ctx.chat_id, args.get("brief"), args.get("container"))
     except ValueError as exc:  # nothing waits for a slot, so say so: the model once told the owner it was "on the waiting list"
         return f"error: Not started and not queued: {exc}. Tell the owner it did not start; they can ask again later."
     return json.dumps({"id": await ctx.store.public_id("d", task_id), "status": "pending"})
+
+
+async def _hold_desktop_task(args: dict, ctx: TurnCtx) -> str:
+    if ctx.app is None:
+        return "error: Not started and not queued: it needs the owner's OK and no card could be made."
+    body = {"brief": args.get("brief"), "container": args.get("container")}
+    try:
+        await ctx.app.proposals.create("desktop_task", "Start a desktop task", body, "start_desktop_task")
+    except ValueError as exc:
+        return f"error: Not started and not queued: {exc}. Tell the owner it did not start."
+    return HELD_TASK_RESULT
 
 
 START_DESKTOP_TASK = Tool(
@@ -542,7 +555,9 @@ START_DESKTOP_TASK = Tool(
         "Never ask the owner for a password, code or other secret in chat, and never offer to type one in. "
         "Give a container name (lowercase letters, digits, hyphens) to keep a project's work and logins on its own "
         "desktop; leave it out for the main one. Each container runs one task at a time, and a host refuses "
-        "(with a reason) when it is full or short of memory."
+        "(with a reason) when it is full or short of memory. Once this turn has read outside content (web, mail, files, "
+        "other people's messages, a desktop result), the task waits on an approval card instead; the result says so. "
+        "Never tell him it has started until it has."
     ),
     schema={"type": "object", "properties": {
         "brief": {"type": "string", "maxLength": 2000},

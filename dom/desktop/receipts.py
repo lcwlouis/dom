@@ -2,6 +2,7 @@
 
 import re
 
+from dom.desktop.tools import UNTRUSTED_CLOSE, UNTRUSTED_OPEN
 from dom.notice import first_sentence, shorten
 from dom.secrets import redact_secrets
 
@@ -21,7 +22,7 @@ def _fenced(text: str) -> str:
     escaping here too turned "no <h1>" into "no &amp;lt;h1&amp;gt;". Angle brackets become look-alikes instead: nothing
     in the worker's words can open or close a tag anywhere the receipt is shown, and they stay readable."""
     plain = text.replace("<", "\u2039").replace(">", "\u203a")
-    return f"<untrusted_tool_result>\n{plain}\n</untrusted_tool_result>"
+    return f"{UNTRUSTED_OPEN}\n{plain}\n{UNTRUSTED_CLOSE}"
 
 
 def describe_task(row: dict, config, *, result: bool = False) -> dict:
