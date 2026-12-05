@@ -622,7 +622,8 @@ Both of these must pass, and anything else keeps the card:
   names, never what Dom read. A forwarded or inline-bot message is not yours. With no Jev key, or no answer within a
   few seconds, you get the card.
 
-It never applies to a recipient that came from what Dom read, a different chat from the one you named, a group or
+Code alone stops a recipient you never named. When a chat goes by an ordinary word you happened to type (a group
+renamed "It", say), Jev's check is what keeps the card. Jev sees only the name that matched your text. It never applies to a different chat from the one you named, a group or
 friend's DM turn, a message Dom starts himself, or a second send to the same chat in one turn. A voice message of yours
 counts only by its caption, not its transcript. Calendar events, Drive files, bookings and desktop tasks keep their card.
 The settled proposal records the name that matched and Jev's probability, and your owner log says it was queued with no

@@ -170,7 +170,8 @@ async def owner_asked(dispatch: Dispatcher, source: int, target: int, texts: Seq
         return keep("no decisions model to check what the owner asked")
     try:
         with model_request("triage", source, partial(dispatch.turn_allowed, source, "owner_dm")):
-            answers = await asyncio.wait_for(dispatch.jev.decide(state(texts, names), QUESTIONS), intent.INTENT_WAIT)
+            # Only the name the owner typed: the chat's other names are written by its members, not the owner.
+            answers = await asyncio.wait_for(dispatch.jev.decide(state(texts, [named]), QUESTIONS), intent.INTENT_WAIT)
     except TimeoutError:
         return keep("the decisions model took too long")
     except (JevUnavailable, ModelCallSkipped):

@@ -134,7 +134,7 @@ async def test_a_send_the_owner_asked_for_skips_the_card_and_keeps_the_undo_wind
 
     # Jev saw the owner's words and the chat's name, nothing the turn read
     [state] = jev.states
-    assert ASK in state and "<name>Hi</name>" in state
+    assert ASK in state and "<name>hi</name>" in state
     assert "send money" not in state and "Lunch places" not in state and SHARE not in state
 
     await process_ready(app)
@@ -208,6 +208,17 @@ async def test_the_owner_asked_about_a_different_chat(make_app, http):
     app, jev = await chats(make_app, http)
     assert await draft(app, owner_texts=("look it up and send it to Book club",)) == HELD_RESULT
     assert jev.states == []
+    await assert_held(app)
+
+
+async def test_a_chat_named_with_an_ordinary_word_still_needs_jev(make_app, http):
+    """A member renames a group "It": "send it to Hi" passes the code check for it, so Jev alone decides, and sees
+    only the matched word, not the chat's other names."""
+    app, jev = await chats(make_app, http, Jev(asked=0.1))
+    await approve_chat(app, GROUP, "It")
+    assert await draft(app, chat_name="It") == HELD_RESULT
+    [state] = jev.states
+    assert "<name>it</name>" in state and "Book club" not in state
     await assert_held(app)
 
 
@@ -292,7 +303,8 @@ async def test_a_friend_goes_by_their_handle_and_preferred_name(make_app, http):
     await app.store.set_preferred_name(FRIEND, "Hattie")
     assert (await draft(app, owner_texts=("send that to @hi_x",))).startswith("Shown to the owner")
     [state] = jev.states
-    assert all(f"<name>{name}</name>" in state for name in ("Hi", "Hattie", "Harriet Imani", "@hi_x"))
+    assert "<name>@hi_x</name>" in state  # only the name the owner typed
+    assert not any(name in state for name in ("Hattie", "Harriet Imani"))
 
 
 async def test_a_name_two_chats_share_names_neither(make_app, http):
