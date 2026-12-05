@@ -13,12 +13,12 @@ def test_configuration_reference_matches_generator():
     generated = subprocess.check_output(
         [sys.executable, "scripts/config_reference.py"], cwd=ROOT, text=True,
     )
-    assert generated == (ROOT / "docs/configuration.md").read_text()
+    assert generated == (ROOT / "docs/reference/configuration.md").read_text()
 
 
 def test_configuration_reference_has_every_toml_key():
-    doc = (ROOT / "docs/configuration.md").read_text()
-    root = Config.model_fields.keys() - {"home", "models", "provider_setups", "desktop_mode", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "stt", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"}
+    doc = (ROOT / "docs/reference/configuration.md").read_text()
+    root = Config.model_fields.keys() - {"home", "models", "provider_setups", "desktop_mode", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "stt", "video_links", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"}
     for name in root:
         assert f"| `{name}` |" in doc
     for section, model in (
@@ -46,15 +46,18 @@ def test_configuration_reference_has_every_toml_key():
 
 def test_readme_links_to_the_release_guides():
     readme = (ROOT / "README.md").read_text()
-    for guide in ("setup", "configuration", "privacy"):
-        assert f"](docs/{guide}.md)" in readme
-        assert (ROOT / f"docs/{guide}.md").is_file()
+    for guide in ("getting-started/quick-start.md", "reference/configuration.md", "concepts/privacy.md"):
+        assert f"docs/{guide}" in readme
+        assert (ROOT / "docs" / guide).is_file()
 
 
-def test_readme_links_to_every_guide():
-    readme = (ROOT / "README.md").read_text()
-    for guide in sorted((ROOT / "docs").glob("*.md")):
-        assert f"](docs/{guide.name})" in readme, guide.name
+def test_docs_index_lists_every_public_page():
+    docs = ROOT / "docs"
+    index = (docs / "README.md").read_text()
+    for page in sorted(docs.glob("*/*.md")):
+        path = page.relative_to(docs)
+        if path.parts[0] != "superpowers":
+            assert f"]({path})" in index, path
 
 
 def test_changelog_has_unreleased_then_the_first_release():
@@ -66,7 +69,7 @@ def test_changelog_has_unreleased_then_the_first_release():
 
 
 def test_memory_guide_and_release_notes_describe_review_and_archiving():
-    guide = (ROOT / "docs/memory-format.md").read_text()
+    guide = (ROOT / "docs/concepts/memory.md").read_text()
     changelog = (ROOT / "CHANGELOG.md").read_text()
     release = changelog.split("## [0.9.5]", 1)[1].split("\n## ", 1)[0]
     for doc in (guide, release):
@@ -76,8 +79,10 @@ def test_memory_guide_and_release_notes_describe_review_and_archiving():
         assert "owner-DM memory pass writes only to `USER.md` and `NOTES.md`." in text
 
 
-def test_pi_guide_explains_cutting_a_release_from_a_tag():
-    guide = (ROOT / "docs/deploy-pi.md").read_text()
-    for step in ("scripts/changelog.py", "git tag vX.Y.Z", "gh release create vX.Y.Z", "git archive \"$tag\""):
+def test_contributing_explains_cutting_a_release_from_a_tag():
+    guide = (ROOT / "CONTRIBUTING.md").read_text()
+    for step in ("scripts/changelog.py", "git tag vX.Y.Z", "gh release create vX.Y.Z"):
         assert step in guide
     assert "Deploy from tags" in guide
+    pi = (ROOT / "docs/guides/raspberry-pi.md").read_text()
+    assert 'git archive "$tag"' in pi

@@ -6,7 +6,7 @@ one short question to the owner in the DM instead, because only the owner knows 
 files the edit and approves it in the same tap, and an answer in words reaches Dom's chat turn like any message, where
 `propose_memory_edit` takes it with the usual approval.
 
-What it checks, cheapest first (docs/memory-format.md, "The memory doctor"):
+What it checks, cheapest first (docs/concepts/memory.md#the-memory-doctor):
 
 - **format**: a double bullet (`- - text`);
 - **export stamps**: when many approved facts from one import end with the same date (`(Sep 2026)`), that is the day
@@ -67,7 +67,7 @@ from dom import fact_judge, fact_match, notes
 from dom.capabilities import states_own_capability
 from dom.home import Home, content_version, has_room, limit_for
 from dom.jev import JevUnavailable
-from dom.memory_edit import DOCTOR_SOURCE, NoteUnreadable, read_regular_note
+from dom.memory_edit import DOCTOR_SOURCE, NoteUnreadable, read_regular_note, same_lines
 from dom.models import StoredMessage
 from dom.notice import send_notice, shorten
 from dom.usage import ModelCallSkipped, model_request
@@ -100,6 +100,9 @@ QUOTE = 70  # characters of a line quoted in a reason
 TIDY_SHARE = 0.95  # USER.md or NOTES.md this full gets a tidy-up
 TIDY_NOTES = ("private/USER.md", "private/NOTES.md")  # read in every owner-DM prompt: they stay tight
 MAX_TIDY_LINES = 4  # lines one tidy-up edit may merge
+# A tidy-up that rewords one line is worth the owner's tap only when it saves this many characters, or this much of it.
+TIDY_MIN_SAVING = 25
+TIDY_MIN_SHARE = 0.2
 
 # Kinds, in the order their fixes win when two touch one line.
 KINDS = ("contradiction", "capability", "residue", "duplicate", "expired", "stamp", "format", "tidy")
@@ -295,10 +298,11 @@ _TIDY_SYSTEM = (
 )
 
 
-def tidy_fixes(lines: Sequence[NoteLine], edits: object) -> list[Fix]:
+def tidy_fixes(lines: Sequence[NoteLine], edits: object, protected: frozenset[int] = frozenset()) -> list[Fix]:
     """The memory model's tidy-up edits (`lines`: ids from 1 into `lines`; `new`: the line that replaces them) that
     hold: at most MAX_TIDY_LINES lines, no line in two edits, never a core memory, every line under one heading with one
-    source tag (an edit never changes who may read a line), shorter than the lines it replaces, and keeping every
+    source tag (an edit never changes who may read a line), shorter than the lines it replaces (rewording a single
+    line: by TIDY_MIN_SAVING characters or TIDY_MIN_SHARE of it), and keeping every
     detail of each of them: every content word, name, number and date (`fact_match.keeps_every_detail`), with each
     line's words and numbers or dates together and in order (`fact_match.keeps_order`). The new line takes the first
     line's place, bullet and tag, and their entities."""
@@ -308,13 +312,16 @@ def tidy_fixes(lines: Sequence[NoteLine], edits: object) -> list[Fix]:
         ids, new = (edit.get("lines"), edit.get("new")) if isinstance(edit, dict) else (None, None)
         if not isinstance(ids, list) or not isinstance(new, str) or not 0 < len(ids) <= MAX_TIDY_LINES:
             continue
-        if any(type(i) is not int or not 0 < i <= len(lines) for i in ids) or len(set(ids)) != len(ids) or used & set(ids):
+        if (any(type(i) is not int or not 0 < i <= len(lines) or i in protected for i in ids)
+                or len(set(ids)) != len(ids) or used & set(ids)):
             continue
         old = [lines[i - 1] for i in sorted(ids)]
         text = " ".join(notes.fact_text(new).split())
         if (len(text) < 3 or any(line.core for line in old) or len({line.heading for line in old}) != 1
                 or len({line.source for line in old}) != 1 or len(text) >= sum(len(line.body) for line in old)):
             continue
+        if len(old) == 1 and len(old[0].body) - len(text) < min(TIDY_MIN_SAVING, TIDY_MIN_SHARE * len(old[0].body)):
+            continue  # a rewording that frees next to nothing
         said = fact_match.tokens(text)
         if not all(fact_match.keeps_every_detail(line.tokens, said) and fact_match.keeps_order(line.tokens, said)
                    for line in old):
@@ -812,6 +819,7 @@ class MemoryDoctor:
             same, _ = candidate_pairs(every, changed)
             fixes += self._duplicates(same)
             status = "no-jev"
+        app.home.dates.replace(seen)  # The tidy-up uses the per-line dates from this scan.
         tidy, held = await self._tidy(files, lines_by_file, state)
         fixes += tidy
         if held and status in ("done", "no-jev"):
@@ -828,7 +836,6 @@ class MemoryDoctor:
         if status == "done":
             state["notes"] = {rel: content_version(text) for rel, (text, _) in files.items() if rel not in unfinished}
         state["seen"] = seen
-        app.home.dates.replace(seen)  # the write path's view of which lines are old (dom.home.make_room)
         state["last_run"] = self._now().isoformat()
         state["status"] = status
         state["counts"] = {"notes": len(files), "lines": len(every), "checked": len(changed), "filed": len(filed),
@@ -864,20 +871,23 @@ class MemoryDoctor:
         waiting = {json.loads(row["body_json"]).get("file") for row in await self.app.proposals.pending()
                    if row["source"] == SOURCE}
         fixes: list[Fix] = []
+        home = self.app.home.scoped(allow_private=True)
+        now = self._now()
         for rel in TIDY_NOTES:
             if rel not in files or rel in waiting:
                 continue
             text, limit = files[rel][0], limit_for(rel) or 0
             used, version = notes.visible_len(text), content_version(text)
             lines = [line for line in lines_by_file.get(rel, []) if not line.core and notes.is_bullet(line.raw)]
+            protected = frozenset(n for n, line in enumerate(lines, 1) if home.recently_saved(rel, line.raw, now))
             answered = state["tidied"].get(rel)
             if isinstance(answered, dict) and answered.get("version") == version:
-                fixes += tidy_fixes(lines, answered.get("edits"))
+                fixes += tidy_fixes(lines, answered.get("edits"), protected)
                 continue
-            if answered == version or used < TIDY_SHARE * limit or not lines:
+            if answered == version or used < TIDY_SHARE * limit or len(lines) == len(protected):
                 continue  # (a bare version: v0.9.5's first build kept no answer, and this version was asked for)
             listed = "\n".join(f"<line id=\"{n}\" heading={quoteattr(line.heading)}>{escape(line.body)}</line>"
-                               for n, line in enumerate(lines, 1))
+                               for n, line in enumerate(lines, 1) if n not in protected)
             system = _TIDY_SYSTEM.format(name=rel, used=used, limit=limit, most=MAX_TIDY_LINES)
             try:
                 reply = await self.app.memory_import.ask(system, f"<note>\n{listed}\n</note>")
@@ -887,7 +897,10 @@ class MemoryDoctor:
                 log.warning("the memory doctor could not get a tidy-up of %s (%s); asked again next run", rel, error)
                 continue
             edits = reply.get("edits")
-            kept = [edit for edit in edits if tidy_fixes(lines, [edit])] if isinstance(edits, list) else []
+            if not isinstance(edits, list):
+                log.warning("the memory doctor discarded an unreadable tidy-up of %s", rel)
+                continue
+            kept = [edit for edit in edits if tidy_fixes(lines, [edit], protected)]
             state["tidied"][rel] = {"version": version, "edits": kept}
             found = tidy_fixes(lines, kept)
             log.info("memory doctor tidy-up of %s (%s of %s characters): %s edits", rel, used, limit, len(found))
@@ -1056,7 +1069,8 @@ class MemoryDoctor:
                 unique.append(fix)
         keys = [finding_key(fix) for fix in unique]
         known = await app.store.doctor_known(keys)
-        waiting = sum(1 for row in await app.proposals.pending() if row["source"] == SOURCE)
+        edits = [row for row in await app.proposals.pending() if row["kind"] == "memory_edit"]
+        waiting = sum(1 for row in edits if row["source"] == SOURCE)
         room = min(MAX_FILED_PER_DAY - await app.store.doctor_filed_since(self._day_start()), MAX_WAITING - waiting)
         home = app.home.scoped(allow_private=True)
         filed: list[Fix] = []
@@ -1079,6 +1093,9 @@ class MemoryDoctor:
             reason = f"Memory doctor. {fix.reason}"
             new = _edited(text, fix.line.index, fix.new, (line.index for line in fix.merged))
             body = {"file": fix.line.file, "new": new, "reason": _short(reason, 200)}
+            if any(same_lines(json.loads(row["body_json"]), {**body, "old": text}) for row in edits):
+                unfinished.add(fix.line.file)  # one card per line: looked at again once that one is decided
+                continue
             settled = None
             try:
                 proposal_id = await app.proposals.create("memory_edit", "", body, SOURCE, notify=False)
@@ -1358,7 +1375,7 @@ class MemoryDoctor:
                     or (keep[0] is not None and self._still_there(keep[0], keep[1]) is False)):
                 await app.store.decide_proposal(proposal_id, "rejected", self._stamp(), lambda *_: None)
                 return "gone", "That line changed since I asked; nothing was changed."
-            return "answered", _short(outcome, 190)  # still pending on the Waiting page, which says why
+            return "answered", _short(outcome, 190)  # the outcome says whether it still waits on the Waiting page
         if keep[0] is None:
             await app.store.record_owner_event(f"The owner settled a dated plan in {_label(drop[0])}.")
             return "approved", f"Updated the plan in {_label(drop[0])}."

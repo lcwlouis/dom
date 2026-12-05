@@ -516,8 +516,8 @@ async def test_owner_task_list_and_status_name_the_container(make_app):
     await fleet.enqueue(OWNER, "read manuals", "shop")
     await owner.show_tasks(app)
     text = app.bot.of("send", OWNER)[-1][2]
-    assert "· queued · look at prices" in text or "· running · look at prices" in text
-    assert "on shop · " in text and "read manuals" in text
+    assert "2. look at prices\n    Queued" in text or "2. look at prices\n    Running" in text
+    assert "1. read manuals\n    Queued on shop" in text or "1. read manuals\n    Running on shop" in text
     view = await owner.render_status(app)
     first, second = ref(app, "d", 1), ref(app, "d", 2)
     assert f"Desktop task #{second} on shop" in view.plain and f"Desktop task #{first} ·" in view.plain
@@ -636,9 +636,9 @@ async def test_a_refused_start_tells_the_model_nothing_was_queued(make_app):
     fleet = fleet_for(app)
     await fleet.enqueue(OWNER, "one")
     await fleet.enqueue(OWNER, "two", "second")
-    ctx = SimpleNamespace(scope="owner_dm", chat_id=OWNER, owner_id=OWNER, desktop=fleet)
+    ctx = SimpleNamespace(scope="owner_dm", chat_id=OWNER, owner_id=OWNER, desktop=fleet, tainted=False)
     result = await _start_desktop_task({"brief": "three", "container": "third"}, ctx)
-    assert result.startswith("Not started and not queued:")
+    assert result.startswith("error: Not started and not queued:")
     assert "already runs its limit" in result
     await settle(app, fleet)
 

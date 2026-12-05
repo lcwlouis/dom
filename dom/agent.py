@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from time import monotonic
@@ -14,12 +15,14 @@ from pydantic import ValidationError
 
 from dom import turn_log
 from dom.adapters import WithheldTools
-from dom.actions import MAX_BUBBLES, Actions, RequestedAction
+from dom.actions import MAX_BUBBLES, Actions, Bubble, RequestedAction
+from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import style as tone
-from dom.tools import REMIND_REQUEST, REMIND_SEVERAL, Tool, TurnCtx
+from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
+from dom.turn_ledger import TurnLedger, backed, draft_issue, memory_request, verify
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
@@ -72,6 +75,8 @@ class TurnRepairState:
     put_back_used: bool = False
     media_nudge_withdrawn: bool = False
     tools_succeeded: set[str] = field(default_factory=set)  # offered tools that returned a result, not an error
+    ledger: TurnLedger = field(default_factory=TurnLedger)
+    taint: Taint = field(default_factory=Taint)
     intent: PendingIntent | None = None
     intent_for: int | None = None
 
@@ -200,6 +205,8 @@ async def execute_tool_call(call: dict, offered: dict[str, Tool], ctx: TurnCtx) 
             result = await tool.handler(args, ctx)
     except Exception as exc:  # a failing tool is reported to the model, not fatal to the turn
         result = f"error: {exc}"
+    if carries_outside_content(result):
+        ctx.mark_untrusted()
     turn_log.event(
         "tool", name=tool.name, call_id=call.get("id"), arguments=function.get("arguments"), result=result,
         offered=True, error=result.startswith("error:"), duration_ms=round((monotonic() - start) * 1000),
@@ -253,18 +260,48 @@ def completion_request(sentence: str, *, tools_available: bool) -> str:
     return correction + "If you can't do it, say what is still needed. Answer with ONLY the required JSON."
 
 
-def _succeeded(messages: list[dict], offered: dict[str, Tool]) -> set[str]:
-    """Offered tools whose results are already in `messages` and are not errors."""
-    names = {
-        str(call.get("id") or ""): (call.get("function") or {}).get("name")
+def watched_request(sentence: str, *, tools_available: bool) -> str:
+    """What the model is told when a bubble says it watched a video that no result this turn shows it did."""
+    correction = (
+        f'Your reply says you watched it ("{sentence}"), but no watch_video result this turn shows that for every video '
+        "you mean. "
+    )
+    if tools_available:
+        correction += "If you haven't tried the link yet, call watch_video with it now. "
+    return correction + (
+        "If you can't watch it, don't claim to or describe what is in it; say so plainly, or react only to what a "
+        "result gave you. Answer with ONLY the required JSON."
+    )
+
+
+def picture_request(sentence: str) -> str:
+    """What the model is told when a bubble says how a video looks and it never saw the picture."""
+    return (
+        f'Your reply says how the video looks ("{sentence}"), but no watch_video result this turn shows that you saw '
+        "its picture. Don't claim or describe anything visual; go only by the captions, sound and details a result gave "
+        "you. Answer with ONLY the required JSON."
+    )
+
+
+def tool_invocation(function: dict) -> tuple[str, str]:
+    arguments = function.get("arguments") or "{}"
+    try:
+        arguments = json.dumps(json.loads(arguments), sort_keys=True)
+    except (ValueError, TypeError):
+        arguments = str(arguments)
+    return function["name"], arguments
+
+
+def _existing_results(messages: list[dict], offered: dict[str, Tool]):
+    functions = {
+        str(call.get("id") or ""): function
         for message in messages if message.get("role") == "assistant"
         for call in message.get("tool_calls") or () if isinstance(call, dict)
+        if isinstance(function := call.get("function"), dict) and function.get("name") in offered
     }
-    return {
-        name for message in messages
-        if message.get("role") == "tool" and (name := names.get(str(message.get("tool_call_id") or ""))) in offered
-        and not str(message.get("content") or "error:").startswith("error:")
-    }
+    for message in messages:
+        if message.get("role") == "tool" and (function := functions.get(str(message.get("tool_call_id") or ""))):
+            yield function, str(message.get("content") or "")
 
 
 async def run_turn(
@@ -296,14 +333,8 @@ async def run_turn(
     after that chance is cut.
 
     With `keep_word`, final bubbles that say Dom is about to do something ("i'll add it", "let me check") on a turn
-    that offered tools and called none are put back once with the tools still on offer: nothing runs after the
-    answer, so the promise is either kept by a tool call or reworded. A second answer is sent as it stands.
-    With `requested` (the tool actions the owner's message plainly asks for, dom.actions.requested_actions), a reply
-    that claims one done ("added it", "done") while none of its offered tools succeeded this turn uses the same
-    put-back, tools on offer. A claim still standing after it has only its sentences cut. If that would leave no
-    bubble, the answer goes out as written and the Turn log says so. A required reminder gets its own put-back
-    whenever it hasn't succeeded, including when the answer asks a question. The reminder path logs an unset
-    reminder. It leaves the reminder wording to the model and checks completion claims for other requested actions.
+    that offered tools and called none are put back once with the tools still on offer. All drafts, including style
+    or recovery drafts, go through the final ledger verification. Unsupported claims are cut or replaced.
 
     With `style` (a turn that answers someone), the reply keeps to D24's bubble limit, and is put back once when it
     runs long against the room and the messages answered, or reuses a phrase Dom has used a lot lately (dom.style).
@@ -321,21 +352,32 @@ async def run_turn(
     promises. Explicitly requested media (`media_requested`) stays on the normal path."""
     if repair_state is None:
         repair_state = TurnRepairState()
+    ledger = repair_state.ledger
+    note_request = memory_request(ctx)
+    invocation_counts: Counter[tuple[str, str]] = Counter()
     check_media_promises = media_offered is not None or media_nudge or repair_state.media_nudge_withdrawn
     offered = {t.name: t for t in tools if ctx.scope in t.scopes}
-    repair_state.tools_succeeded |= _succeeded(messages, offered)
+    def record(function: dict, result: str) -> None:
+        invocation = tool_invocation(function)
+        invocation_counts[invocation] += 1
+        entry = ledger.record(function, result, (*invocation, invocation_counts[invocation]))
+        if entry.tool in offered and entry.outcome == "done":
+            repair_state.tools_succeeded.add(entry.tool)
+
+    for function, result in _existing_results(messages, offered):
+        record(function, result)
     required_reminder = False
 
     def apply(raw_requested: tuple[RequestedAction, ...], req_tool: tuple[str, str] | None) -> None:
         nonlocal required_reminder, requested, required_tool
         required_tool = req_tool
-        required_reminder = required_tool is not None and required_tool[0] == "remind" and "remind" in offered
-        # only what a tool here does; a photo, voice note or video the owner asked for is sent by the reply itself
-        # The required-tool path owns the reminder itself. Other requested actions still need their own results.
+        required_reminder = (
+            required_tool is not None and required_tool[0] == "remind" and "remind" in offered
+            and required_tool[1].startswith(REMIND_REQUEST)
+        )
         requested = tuple(
             action for action in raw_requested
-            if (action.tools & offered.keys() and not (media_requested and action.kind == "send")
-                and not (required_reminder and action.kind == "reminder"))
+            if not (media_requested and action.kind == "send")
         )
 
     apply(requested, required_tool)
@@ -348,7 +390,7 @@ async def run_turn(
     )
     messages = list(messages)
     trace: list[str] = []  # one entry per model call, logged once per turn
-    tools_called = required_reminder and "remind" in repair_state.tools_succeeded
+    tools_called = required_reminder and ledger.reminder_created()
     called: set[str] = set()  # every tool the model called this turn
     intent_resolved = False
 
@@ -363,7 +405,7 @@ async def run_turn(
             suffix = f" {REMIND_SEVERAL}" if verdict.reminders > 1 else ""
             next_required = ("remind", f"{REMIND_REQUEST}{suffix}")
         apply(verdict.requested, next_required)
-        tools_called = tools_called or (required_reminder and "remind" in repair_state.tools_succeeded)
+        tools_called = tools_called or (required_reminder and ledger.reminder_created())
 
     failed_over = False  # an answer came from a fallback after the primary failed (a stalled home lab): no style round
 
@@ -381,10 +423,11 @@ async def run_turn(
         failed_over = failed_over or getattr(client, "last_fallback_at", None) != before
         return reply
 
-    def succeed(actions: Actions) -> Actions:
-        if required_reminder and "remind" not in repair_state.tools_succeeded:
+    async def succeed(actions: Actions) -> Actions:
+        if required_reminder and not ledger.reminder_created():
             turn_log.step("Reminder not set")
             log.info("chat %s: reminder not set", ctx.chat_id)
+        actions = await verify(actions, ledger, requested, ctx, keep_word and bool(offered or requested))
         trace.append("final")
         turn_log.step("final")
         turn_log.event("actions", actions=actions.model_dump(mode="json", exclude_none=True))
@@ -409,28 +452,49 @@ async def run_turn(
         return notes
 
     def unbacked() -> tuple[RequestedAction, ...]:
-        return tuple(action for action in requested if not action.tools & repair_state.tools_succeeded)
+        owner_text = "\n".join(ctx.owner_texts or ())
+        # A draft held on its card is as far as a send can go this turn: asking the model again would file a second one.
+        # The final ledger check still cuts any claim that it went out.
+        return tuple(
+            action for action in requested
+            if not (action.kind == "send" and ledger.held()) and not backed(ledger, action, owner_text)
+        )
 
     def completion_claim(actions: Actions) -> str | None:
-        return None if actions.no_response else actions.completion_claim(unbacked())
-
-    def without_claims(actions: Actions) -> Actions:
-        """The answer with its unbacked completion sentences cut, or as it is when nothing else would remain."""
-        if (cut := actions.without_completion_claims(unbacked())) is not None:
-            turn_log.step("Unbacked completion cut")
-            return cut
-        turn_log.step("Unbacked completion kept")
-        log.info("an unbacked completion claim in chat %s was the whole answer; sent as it is", ctx.chat_id)
-        return actions
+        if actions.no_response:
+            return None
+        if note_request:
+            if issue := draft_issue(actions, ledger, requested, ctx, keep_word, reason_only="memory"):
+                return issue
+        for reason in ("video", "picture"):
+            if issue := draft_issue(actions, ledger, requested, ctx, keep_word, reason_only=reason):
+                return issue
+        return actions.completion_claim(unbacked())
 
     def completion_put_back(sentence: str, reply: dict | None, *, tools_available: bool) -> list[dict]:
         repair_state.put_back_used = True
         trace.append("completion claim")
         turn_log.step("Completion claim put back")
         log.info("requested action claimed done in chat %s with no tool result for it", ctx.chat_id)
+        if note_request and draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx,
+                                        keep_word, reason_only="memory"):
+            action = "remove the note" if note_request == "remove" else "remember it"
+            correction = (
+                "The background memory pass handles explicit owner note requests after the chat. "
+                f"Say naturally that you'll {action}. The Noted notice confirms any applied change. "
+                "Answer with ONLY the required JSON."
+            )
+        elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
+                         reason_only="video"):
+            correction = watched_request(sentence, tools_available=tools_available and "watch_video" in offered)
+        elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
+                         reason_only="picture"):
+            correction = picture_request(sentence)
+        else:
+            correction = completion_request(sentence, tools_available=tools_available)
         return [
             {"role": "assistant", "content": (reply or {}).get("content") or ""},
-            {"role": "user", "content": completion_request(sentence, tools_available=tools_available)},
+            {"role": "user", "content": correction},
         ]
 
     async def settle(
@@ -452,8 +516,6 @@ async def run_turn(
                     fixed = None
                 if fixed is not None:
                     actions = fixed
-            if completion_claim(actions):
-                actions = without_claims(actions)
         nudge_withdrawn = repair_state.media_nudge_withdrawn and not media_requested
         if nudge_withdrawn:
             actions = actions.without_studio_media()
@@ -465,8 +527,8 @@ async def run_turn(
             actions = capped(actions)
             notes = style_faults(actions) if restyle and not failed_over else []
             if not notes:
-                return succeed(actions)
-            return succeed(await restyled(actions, reply, notes))
+                return await succeed(actions)
+            return await succeed(await restyled(actions, reply, notes))
         repair_state.put_back_used = True
         trace.append("media promise")
         turn_log.step("media promise")
@@ -480,13 +542,11 @@ async def run_turn(
         except Exception as exc:  # the promise is a lesser fault than losing the reply
             log.warning("media promise nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
             fixed = None
-        if fixed is not None and completion_claim(fixed):
-            fixed = without_claims(fixed)
         result = capped(actions if fixed is None else fixed)
         if result.unkept_media_promises():  # one repair only: a promise still standing is cut out, never sent
             turn_log.step("media promise cut")
             result = result.without_unkept_media_promises()
-        return succeed(result)
+        return await succeed(result)
 
     async def restyled(actions: Actions, reply: dict | None, notes: list[str]) -> Actions:
         """The first answer with the bubbles of the answer to one style put-back, sent as they stand (capped, and with
@@ -526,11 +586,46 @@ async def run_turn(
             result = result.without_unkept_media_promises()
         return result
 
+    def required_tool_missing() -> bool:
+        """A required tool that is offered and has not done its job this turn."""
+        if required_tool is None or required_tool[0] not in offered:
+            return False
+        name = required_tool[0]
+        if name == "remind":
+            return not (ledger.reminder_created() if required_reminder else any(
+                item.facts.get("include_history") for item in ledger.match("remind", "list")
+            ))
+        return name not in repair_state.tools_succeeded and name not in called
+
+    malformed_put_back = False
+
+    def put_back_malformed(reply: dict) -> bool:
+        """A malformed final while something asked for is still undone is asked again once with the tools on offer. The
+        recovery below withholds them, so a model that wrote its plan ("set the reminder for 01:14") as prose could
+        then only answer in words, and claimed it done with nothing behind it. Like that recovery, this is a format
+        correction: it leaves the turn's one put-back for the answer (an escalated retry on another model needs it)."""
+        nonlocal malformed_put_back
+        if malformed_put_back or not offered or not (required_tool_missing() or unbacked()):
+            return False
+        malformed_put_back = True
+        trace.append("malformed put back")
+        turn_log.step("Malformed reply put back")
+        log.info("malformed reply in chat %s with a request still undone; put back once with tools", ctx.chat_id)
+        task = required_tool[1] if required_tool_missing() else (
+            "What the owner asked for has not been done yet: no tool has done it this turn. If one of your tools "
+            "does it, call it now; if not, or if a detail is missing, say so plainly."
+        )
+        messages.append({"role": "assistant", "content": reply.get("content") or ""})
+        messages.append({"role": "user", "content": (
+            f"Your last reply was not the required JSON object ({malformed_shape(reply)}). {task} Never say it is "
+            "done, set or saved unless a tool result this turn shows it. When you answer, reply with ONLY the JSON "
+            "object described in the instructions, and nothing else."
+        )})
+        return True
+
     def put_back_required_tool(reply: dict | None) -> bool:
         """Give a required tool one put-back. A reminder needs a successful call, including on a recomposed turn."""
-        if (required_tool is None or repair_state.put_back_used or required_tool[0] not in offered
-                or required_tool[0] in repair_state.tools_succeeded
-                or (not required_reminder and required_tool[0] in called)):
+        if repair_state.put_back_used or not required_tool_missing():
             return False
         repair_state.put_back_used = True
         trace.append("required tool")
@@ -584,7 +679,14 @@ async def run_turn(
         return True
 
     def put_back(actions: Actions, reply: dict) -> bool:
-        return put_back_required_tool(reply) or put_back_action(actions, reply) or put_back_untaken_nudge(actions, reply)
+        if put_back_required_tool(reply) or put_back_action(actions, reply):
+            return True
+        if not actions.no_response and not repair_state.put_back_used and not tools_called:
+            sentence = draft_issue(actions, ledger, requested, ctx, keep_word and bool(offered or requested))
+            if sentence:
+                messages.extend(completion_put_back(sentence, reply, tools_available=bool(offered)))
+                return True
+        return put_back_untaken_nudge(actions, reply)
 
     for _ in range(max_steps):
         reply = await complete(messages, schemas)
@@ -601,38 +703,44 @@ async def run_turn(
             called.update(call["function"]["name"] for call in calls)
             for call in calls:
                 result = await run_tool(call, offered, ctx)
-                if call["function"]["name"] in offered and not result.startswith("error:"):
-                    repair_state.tools_succeeded.add(call["function"]["name"])
+                record(call["function"], result)
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
             # After tool results the model tends to answer in prose, so say the format again here.
+            format_note = TOOLS_DONE
+            if ctx.tainted:
+                format_note += f" {OUTSIDE_RULE}"
+            if any(call["function"]["name"] == "remind" for call in calls) and "remind" in offered:
+                format_note += f" {REMIND_RESULT}"
             if media_nudge and tools_called and not media_requested and not repair_state.media_nudge_withdrawn:
                 repair_state.media_nudge_withdrawn = True
                 turn_log.step("Media nudge withdrawn")
-                messages.append({"role": "user", "content": f"{TOOLS_DONE} {NUDGE_WITHDRAWN}"})
-            else:
-                messages.append({"role": "user", "content": TOOLS_DONE})
+                format_note += f" {NUDGE_WITHDRAWN}"
+            messages.append({"role": "user", "content": format_note})
             continue
         if not calls:
             await resolve()
-            if (actions := parse_actions(reply.get("content"))) is not None:
-                if put_back(actions, reply):
-                    continue
-                return await settle(actions, reply)
-            if rescue is not None and (saved := await rescue(reply.get("content"))) is not None:
+            actions = parse_actions(reply.get("content"))
+            if actions is None and rescue is not None and (saved := await rescue(reply.get("content"))) is not None:
+                actions = saved.actions
                 trace.append("salvaged")
                 turn_log.step("salvaged")
                 log.info(
                     "salvaged prose reply in chat %s: %d bubbles, jev confidence %.2f",
                     ctx.chat_id, len(saved.actions.bubbles), saved.confidence,
                 )
-                if put_back(saved.actions, reply):
+            if actions is not None:
+                if put_back(actions, reply):
                     continue
-                return await settle(saved.actions, reply)
+                return await settle(actions, reply)
         trace.append("malformed")
         if escalation is not None:
             escalation.failed()
         turn_log.step("malformed")
         log.info("malformed reply in chat %s: %s", ctx.chat_id, malformed_shape(reply))
+        if not calls:
+            await resolve()
+            if put_back_malformed(reply):
+                continue
         settled = list(messages)
         if not calls:  # malformed tool calls are kept out of the history and handled like a malformed final
             messages.append(reply)

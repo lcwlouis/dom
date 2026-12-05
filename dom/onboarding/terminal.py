@@ -105,7 +105,7 @@ class Terminal:
         self.say(f"\n{step.title}")
         if step.id == "google.client":
             redirect = google_redirect(ctx)
-            self.say("Enable the Google APIs and configure OAuth consent as described in docs/google.md.")
+            self.say("Enable the Google APIs and configure OAuth consent as described in docs/guides/google.md.")
             self.say(f"Create a Web application OAuth client with this redirect URI: {safe_text(redirect, ctx.config)}")
         values = dict(presets or {})
         # Re-read the fields after each answer so the renderer never asks for a hidden or irrelevant field.
@@ -282,7 +282,7 @@ class Terminal:
                 return
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             pass
-        self.say("Verify the dashboard origin and Cloudflare Access redirect using docs/deploy-dashboard.md.")
+        self.say("Verify the dashboard origin and Cloudflare Access redirect using docs/guides/dashboard.md.")
 
 
 def _user_systemd(platform: str) -> bool:

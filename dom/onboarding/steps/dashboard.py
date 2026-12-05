@@ -94,7 +94,7 @@ async def _probe(ctx: Context, values: Values) -> TestResult:
     await auth._reload()
     if not auth._keys:
         raise SetupError("Cloudflare Access did not return a usable signing key. Check the team and application.")
-    return TestResult(detail="Cloudflare Access returned a signing key. Configure the tunnel using docs/deploy-dashboard.md.")
+    return TestResult(detail="Cloudflare Access returned a signing key. Configure the tunnel using docs/guides/dashboard.md.")
 
 
 def _save(ctx: Context, values: Values) -> Changes:
@@ -125,7 +125,7 @@ def _save(ctx: Context, values: Values) -> Changes:
     if web.dev_token_env:
         detail = "Loopback authentication configured."
     else:
-        detail = "After starting, verify the Access origin and login from docs/deploy-dashboard.md."
+        detail = "After starting, verify the Access origin and login from docs/guides/dashboard.md."
     return Changes(changed, detail)
 
 

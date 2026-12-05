@@ -12,6 +12,7 @@ import posixpath
 import secrets
 import shlex
 from collections.abc import Awaitable, Callable
+from contextvars import Context
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
@@ -25,6 +26,7 @@ from dom.actions import SendFile
 from dom.agent import _well_formed
 from dom.desktop import guest_files, network, tools
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, SandboxClient, SandboxError, url_host
+from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
     OUTBOX_DIR, bind_inbox, discard_bound, download_results, drop_stale, inbox_dir, safe_filename, upload_inbox,
 )
@@ -178,6 +180,11 @@ class Run:
         self.base_steps = self.max_steps
         if self.usage_chat is None:
             self.usage_chat = self.chat_id
+
+
+def check_brief(brief: object) -> None:
+    if not isinstance(brief, str) or not brief.strip() or len(brief) > 2000:
+        raise ValueError("a task brief must be 1 to 2,000 characters")
 
 
 class DesktopWorker:
@@ -336,8 +343,7 @@ class DesktopWorker:
         too little memory), or None; it runs once nothing else stands in the way."""
         if chat_id != self.app.owner_id:
             raise ValueError("desktop tasks are available only in the owner's DM")
-        if not isinstance(brief, str) or not brief.strip() or len(brief) > 2000:
-            raise ValueError("a task brief must be 1 to 2,000 characters")
+        check_brief(brief)
         if container not in (None, self.container):
             raise ValueError(f"this worker runs the {self.container} container")
         async with self.control:
@@ -364,7 +370,6 @@ class DesktopWorker:
 
     def _launch(self, task_id: int, chat_id: int, *, guest: bool = False) -> None:
         # Do not inherit the caller's chat request or turn-log context.
-        from contextvars import Context
         run = self._run_guest_task if guest else self._run
         self._job = asyncio.create_task(run(task_id, chat_id), context=Context())
 
@@ -411,9 +416,9 @@ class DesktopWorker:
             await asyncio.gather(self._job, return_exceptions=True)
         await asyncio.gather(*self._chores, return_exceptions=True)
 
-    async def cancel(self, chat_id: int, task_id: int) -> bool:
+    async def cancel(self, chat_id: int, task_id: int, *, expected_ref: str | None = None, wait_report: bool = True) -> bool:
         async with self.control:
-            row = await self.app.store.update_desktop_task(task_id, chat_id, ACTIVE, "cancelled")
+            row = await self.app.store.update_desktop_task(task_id, chat_id, ACTIVE, "cancelled", expected_ref=expected_ref)
             if row is None:
                 return False
             if self._job is not None and not self._job.done():
@@ -428,7 +433,13 @@ class DesktopWorker:
                 await self._finish_handoff()
         finally:
             self._stopping -= 1
-        await self._report(row)
+        if wait_report:
+            await self._report(row)
+        else:  # a chat tool already holds the dispatch slot the report needs
+            await record_task_receipt(self.app, row)
+            chore = asyncio.create_task(self._report(row), context=Context())
+            self._chores.add(chore)
+            chore.add_done_callback(self._chores.discard)
         return True
 
     async def _stop_sandbox(self) -> None:

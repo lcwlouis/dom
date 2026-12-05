@@ -101,15 +101,17 @@ async def send_notice_to(
     **options,
 ):
     """Send one notice. Without a public dashboard address it is the same short text with no link."""
-    from dom.telegram.executor import send_chunk  # imported here: the executor's own imports reach modules that send notices
+    from dom.telegram.executor import record_command_reply_if_active, send_chunk  # imported here: the executor's own imports reach modules that send notices
 
     text, entities = compose(
         lead, details, tag=tag, bullets=bullets, max_lines=max_lines, line_limit=line_limit,
     )
     options.setdefault("link_preview_options", LinkPreviewOptions(is_disabled=True))
-    return await send_chunk(
+    sent = await send_chunk(
         bot, chat_id, (text, entities), reply_markup=markup(config, path, label=label, buttons=buttons), **options,
     )
+    await record_command_reply_if_active(bot, chat_id, text)
+    return sent
 
 
 async def send_notice(app, chat_id: int, lead: str, details: Sequence[str] = (), **options):

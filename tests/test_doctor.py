@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+import subprocess
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -563,3 +564,69 @@ def test_format_check_omits_dead_troubleshooting_link_and_ids_stay_unique(home, 
         doctor.Check("ok", "OpenRouter spend (key)", "openrouter.spend.key", "models", "ok"),
     ])
     assert [c.id for c in deduped] == ["openrouter.spend.key", "openrouter.spend.key.2"]
+
+
+@pytest.fixture
+def linux_unit(tmp_path, monkeypatch):
+    """A Linux host with an installed user unit; nothing here asks the real systemd."""
+    unit = tmp_path / "config" / "systemd" / "user" / "dom.service"
+    unit.parent.mkdir(parents=True)
+    unit.touch()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(doctor.sys, "platform", "linux")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/" + name)
+    return unit
+
+
+def fake_systemctl(monkeypatch, result):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if isinstance(result, Exception):
+            raise result
+        return SimpleNamespace(returncode=0, stdout=result)
+
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    return calls
+
+
+@pytest.mark.parametrize(("shown", "status"), [
+    ("OOMPolicy=continue\n", "ok"),
+    ("OOMPolicy=stop\n", "warn"),
+    ("OOMPolicy=kill\n", "warn"),
+])
+def test_doctor_checks_the_installed_services_oom_policy(home, linux_unit, monkeypatch, capsys, shown, status):
+    calls = fake_systemctl(monkeypatch, shown)
+    monkeypatch.setattr(doctor.video_links, "describe_tools", lambda download: "on: captions")
+    assert main(["doctor", str(home)]) == 0
+    out = capsys.readouterr().out
+    assert calls == [["systemctl", "--user", "show", "dom.service", "-p", "OOMPolicy"]]
+    line = next(line for line in out.splitlines() if "service OOMPolicy:" in line)
+    assert line.startswith(f"{status} ")
+    if status == "warn":
+        for hint in ("OOMPolicy=continue under [Service]", "daemon-reload", "restart dom.service"):
+            assert hint in line
+
+
+@pytest.mark.parametrize("missing", ["macos", "unit", "systemctl"])
+def test_oom_policy_check_is_skipped_without_a_linux_user_service(linux_unit, monkeypatch, missing):
+    calls = fake_systemctl(monkeypatch, "OOMPolicy=stop\n")
+    if missing == "macos":
+        monkeypatch.setattr(doctor.sys, "platform", "darwin")
+    elif missing == "unit":
+        linux_unit.unlink()
+    else:
+        monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    assert doctor._oom_policy() is None
+    assert calls == []
+
+
+@pytest.mark.parametrize("error", [
+    FileNotFoundError("systemctl"),
+    subprocess.CalledProcessError(1, "systemctl"),
+    subprocess.TimeoutExpired("systemctl", 10),
+])
+def test_oom_policy_check_is_skipped_when_systemd_cannot_answer(linux_unit, monkeypatch, error):
+    fake_systemctl(monkeypatch, error)
+    assert doctor._oom_policy() is None

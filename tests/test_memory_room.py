@@ -3,7 +3,8 @@ take a new one, at the shared write path, in one crash-safe change; the archive 
 rules; USER.md and NOTES.md get the memory doctor's tidy-ups instead."""
 
 import json
-from datetime import date, timedelta
+import os
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -324,6 +325,12 @@ async def test_entity_notes_never_warn_and_the_health_line_counts_what_moved(mak
 TIGHT = "private/NOTES.md"
 
 
+def put_old_note(home, rel, text):
+    put(home, rel, text)
+    modified = datetime(OLD.year, OLD.month, OLD.day, tzinfo=timezone.utc).timestamp()
+    os.utime(home.root / rel, (modified, modified))
+
+
 def tight_notes() -> str:
     filler: list[str] = []
     while notes.visible_len("\n".join(filler)) < 1900:  # lines that share no word, so no two look alike
@@ -339,7 +346,7 @@ async def test_a_nearly_full_notes_md_gets_tidy_up_proposals_once_per_version(ma
     app = doctor_app(make_app)
     text = tight_notes()
     assert notes.visible_len(text) >= 0.95 * home_module.limit_for(TIGHT)
-    put(app.home, TIGHT, text)
+    put_old_note(app.home, TIGHT, text)
     listed = [raw for raw in text.splitlines() if raw.startswith("- ") and "core" not in raw]
     ids = {notes.fact_text(raw): n for n, raw in enumerate(listed, 1)}
     edits = [
@@ -376,6 +383,16 @@ async def test_a_nearly_full_notes_md_gets_tidy_up_proposals_once_per_version(ma
         ("- Likes oat milk in coffee", "replaced"),
         ("- Takes oat milk in coffee most mornings", "replaced"),
     ]
+
+
+async def test_the_doctor_leaves_recently_written_notes_out_of_tidy_up(make_app):
+    app = doctor_app(make_app)
+    text = tight_notes()
+    put(app.home, TIGHT, text)
+    await app.memory_doctor.run()
+    assert app.home.scoped(allow_private=True).read(TIGHT) == text
+    assert not await doctor_rows(app)
+    assert not app.script.requests
 
 
 async def test_a_notes_md_under_95_percent_is_not_tidied(make_app):
@@ -544,7 +561,7 @@ ALLERGY = "Allergic to peanuts, cashews, almonds, walnuts, pecans, hazelnuts and
 async def test_a_tidy_up_that_drops_one_detail_is_never_filed(make_app):
     app = doctor_app(make_app)
     text = tight_notes().replace("- Allergic to peanuts and cashews", f"- {ALLERGY}")
-    put(app.home, TIGHT, text)
+    put_old_note(app.home, TIGHT, text)
     listed = [raw for raw in text.splitlines() if raw.startswith("- ") and "core" not in raw]
     number = next(n for n, raw in enumerate(listed, 1) if ALLERGY in raw)
     dropped = "Allergic to peanuts, cashews, almonds, walnuts, hazelnuts, pistachios"  # no pecans
@@ -568,8 +585,8 @@ async def test_a_spend_hold_after_one_tidy_up_keeps_its_paid_fixes(make_app, mon
     from dom.usage import ModelCallSkipped
 
     app = doctor_app(make_app)
-    put(app.home, "private/USER.md", tight_user())
-    put(app.home, TIGHT, tight_notes())
+    put_old_note(app.home, "private/USER.md", tight_user())
+    put_old_note(app.home, TIGHT, tight_notes())
     asked: list[str] = []
 
     async def ask(system, user):
@@ -590,7 +607,7 @@ async def test_a_tidy_up_the_days_room_leaves_unfiled_is_filed_later_without_ask
     from dom import memory_doctor
 
     app = doctor_app(make_app)
-    put(app.home, "private/USER.md", tight_user())
+    put_old_note(app.home, "private/USER.md", tight_user())
     asked: list[str] = []
 
     async def ask(system, user):
@@ -727,11 +744,14 @@ OWES = "ben owes anna 40 for the concert tickets"
     ("anna owes ben 40 for concert tickets", False),  # the roles swap: every word kept, never filed
     ("ben owes anna 40 for concert tickets", True),  # only a function word dropped
 ])
-async def test_a_tidy_up_that_swaps_lower_case_roles_is_never_filed(make_app, new, filed):
+async def test_a_tidy_up_that_swaps_lower_case_roles_is_never_filed(make_app, monkeypatch, new, filed):
     """Second review of PR #164: both names lower case, so the capitalised-name order check never saw the swap."""
+    from dom import memory_doctor
+
+    monkeypatch.setattr(memory_doctor, "TIDY_MIN_SHARE", 0)  # this is about the word check, not the saving
     app = doctor_app(make_app)
     text = tight_notes().replace("- Allergic to peanuts and cashews", f"- {OWES}")
-    put(app.home, TIGHT, text)
+    put_old_note(app.home, TIGHT, text)
     listed = [raw for raw in text.splitlines() if raw.startswith("- ") and "core" not in raw]
     number = next(n for n, raw in enumerate(listed, 1) if OWES in raw)
     app.script.contents = [json.dumps({"edits": [{"lines": [number], "new": new}]})]

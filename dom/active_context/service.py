@@ -601,7 +601,7 @@ class ActiveContext:
             await self.screen_miss()
             return True
         await self.app.store.pac_tx(_reset_misses)
-        return picker.choice(answer) == "yes" and picker.confidence(answer) >= 0.5
+        return picker.accepts("beyond", answer, "yes")
 
     async def screen_miss(self) -> None:
         """One more reply whose screen gave no answer or couldn't run (§6.4); 3 in a row degrade with `screen`."""
@@ -645,7 +645,7 @@ class ActiveContext:
         st = await self.app.store.pac_read(db.state)
         if st["degraded"]:
             last = db.parse(st["canary_at"])
-            if last is None or now - last >= timedelta(minutes=30):
+            if last is None or now - last >= degraded_recheck_after(st["notices"].get("canary_streak", 1)):
                 self._spawn(self.canary.run(reason="degraded"))
 
     def effective_mode(self) -> str:
@@ -668,6 +668,17 @@ class ActiveContext:
 # ---- row readers (run under the store's lock) --------------------------------------------------------------------
 
 _CAP_WORDS = {"read": "reads", "observe": "group checks", "draft": "new-activity drafts"}
+
+
+def degraded_recheck_after(streak: object) -> timedelta:
+    """How long a degraded feature waits before the canary runs again: 30 minutes after the first failed run, then
+    doubling with each failed run in a row, at most a day (the daily upkeep runs it too, and the owner's Retry checks
+    runs it at once)."""
+    try:
+        failures = max(1, int(streak))
+    except (TypeError, ValueError):
+        failures = 1
+    return min(timedelta(minutes=30) * 2 ** min(failures - 1, 6), timedelta(days=1))
 
 
 class _suppress:

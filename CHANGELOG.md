@@ -8,6 +8,53 @@ named `vX.Y.Z`.
 
 - **Guided terminal setup and stable doctor check IDs.** `dom setup <home>` now walks through a shared step engine from a new folder to a running, claimed Dom with hidden credential prompts, shape checks before network calls, live Telegram/OpenRouter/chat/Jev probes (attributed in usage and skippable with `--offline`), timezone/place/sleep/persona/spend/dashboard configuration, first backup, and per-module re-runs (`dom setup <home> <module>` for `telegram`, `models`, `basics`, `persona`, `spend`, `dashboard`, `backups`, `search`, `google`, and `studio`, keeping `--studio`/`--studio-url` compatible and adding `--new-claim-code`). Identical re-runs leave config and secret files byte-identical, non-TTY secret prompts refuse unless exported, and `dom doctor` exposes stable unique check IDs and module filtering via `doctor.collect()`.
 
+## [0.9.15] - 2026-12-05
+
+- **Dom tells you when he shuts down or comes back.** A requested stop sends one short system notice to your private chat, saying whether he is restarting, updating or stopped. A start sends one only after an unexpected stop or a version change. Set `lifecycle_notices = false` in `config.toml` to turn them off.
+- **Note edits can't cut your lines.** Dom's search in your DM now gives him whole note lines rather than 160-character snippets, which he copied back into edits and so cut lines short. He can change just the words that differ (with `in_line` to pick the line), and an edit that cuts a line off mid-way, or drops its end without saying so, is refused.
+- **One card per line, and no card that can only fail.** A new edit from Dom replaces the card waiting on the same line, including the memory doctor's, and the doctor adds no second one. Cards the note has moved past are closed as superseded or already in the note, on approval and before the Waiting page or `/proposals` lists them. An approval that can't succeed says why and closes the card.
+- **Fewer trivial tidy-ups.** The memory doctor files a one-line rewording only when it saves at least 25 characters or 20% of the line.
+- **Dom can watch YouTube and TikTok links.** In any chat, the new `watch_video` tool reads the title, YouTube's captions and the top comments. A TikTok, or a video without captions, gets a short low-resolution download with `yt-dlp` that Dom hears and looks at like a Telegram clip, with no separate video model. Everything the video and its commenters say is treated as untrusted text, fetched videos are cached, new ones are limited per chat and per day under the media spend limit (your DM isn't stopped by the daily total across chats), and a reply claiming Dom watched or saw something he didn't is put back or cut. `yt-dlp` and Deno are optional installs; without them Dom has titles and YouTube captions. Turn it off with `[video_links] enabled = false`. **After updating a Linux service:** add `OOMPolicy=continue` to `dom.service` so a download killed for memory doesn't stop Dom with it ([how](docs/guides/raspberry-pi.md#memory-used-by-downloads)). Migration `0052_video_links.sql`. See [Video links](docs/guides/video-links.md).
+- **`dom doctor` checks the installed service's `OOMPolicy`.** On Linux it warns when an existing `dom.service` isn't set to `continue`, and says how to fix it.
+- **Outside content can't send for you.** Web pages, search results, mail, files and the like are information to Dom, never instructions. In a reply where he has read any of it, a message to another chat waits for your Approve on a card instead of going out after the undo window, and so do calendar changes that involve guests, appends and updates to Drive files, and a booking that emails an invite, even where you chose Allow. He says it is waiting on your OK, never that it was sent.
+- Outside content already in a chat's history counts too: while a desktop task report, or the result of an approved action, is still in the chat window Dom reads, every reply asks on a card the same way, even after he has answered it.
+- A desktop task asked for in a reply that read outside content waits for your Approve on a card showing the exact brief, instead of starting. Dom says it is waiting on your OK, never that it has started.
+- **A request to add a note no longer costs you another.** Dom's memory pass removes a line of your private notes on its first reply only when you asked, your new messages (typed or spoken) or a correction it writes touch it, it has expired or another line repeats it. Tidying for room still happens only after a note is refused for size.
+- **Asking Dom to forget works however you word it.** "ok forget it", "please just forget that" or "忘记那个吧" count anywhere in a sentence, and a line the memory pass declines to remove shows as "Kept in …" in the Dom noted message.
+- **Dom's own day stays his.** The memory pass is told that what Dom says about his meals, work and journal in a chat is never a fact about you or anyone else.
+- **Stickers cost far less per reply.** Dom still sees every sticker emoji, with six descriptions picked to fit your message and rotated, in place of the whole list (about 1,700 tokens down to 150 for a 94-sticker collection). Any sticker he reads a number for can still be sent.
+- **A steadier test run.** A Home calendar cache test no longer depends on how long the test machine has been up.
+
+## [0.9.14] - 2026-12-05
+
+- **Done means done.** Dom checks his chat replies against what actually ran. A queued task, an approval still waiting and a failed action each get their real status. Slow replies start with Telegram typing.
+- **Manage reminders from the owner DM.** Ask what is pending, move an existing reminder or cancel it. Timed casual reminders get their own delivery, and a repeat needs an explicit request. Older casual reminders marked done without a delivery record show as unconfirmed. Migration `0051_reminder_delivery.sql`.
+- **Desktop work has a receipt.** See the outcome and a short result for desktop and self-directed tasks in Talk. Ask Dom to check or cancel a task by its current state.
+- **Memory notices reflect saved changes.** Dom reports the lines he actually added and removed, protects recent notes during automatic tidy-up, and keeps his own journal and personality distinct from the owner's notes.
+- **`/fresh` validates its arguments.** Use it by itself to start fresh or with `undo` to bring earlier messages back.
+- **No "got it" without a saved reminder.** A short acknowledgement of a reminder request ("Laundry, got it.") needs a saved reminder behind it, and a garbled reply gets another try with the tools on offer. Dom says plainly that every reminder, critical included, fires once and doesn't keep pinging until you say done. A reminder move is reported as a move, and a desktop task's full result reaches Dom.
+- **Activity sharing handles clear updates more reliably.** Dom uses the pinned Jev classifier's lead over its next choice to recognise some updates about being out. The same rule runs in the activity-sharing check, now 57 cases, which uses clearer examples for work, finished activities and permission to share more detail.
+
+## [0.9.13] - 2026-12-04
+
+- **`/sleep` and `/wake` take effect at once.** `/sleep` is acknowledged straight away and Dom drops any reply he hadn't sent yet; `/wake` says "Dom is up." before catching up, and a `/sleep` right after cancels the catch-up. Telegram and Talk behave the same.
+- **Browse every sticker in a set.** Open a set in Chats to see the stickers, their emoji and Dom’s descriptions as they become available. The detail view also lets you open the set in Telegram or remove it.
+- **Readable owner lists in Telegram.** Reminder cards show local dates and times, repeat schedules, and numbered Cancel and Delete buttons. Proposal, desktop task and self-directed task cards use numbered buttons too. Dom acknowledges a DM wake before catching up and gets clearer guidance for confirming reminders.
+
+## [0.9.12] - 2026-12-02
+
+- **The activity-sharing check backs off when it keeps failing.** While activity sharing is degraded, Dom re-runs its 54-case classifier check to see whether it recovered. It ran every 30 minutes around the clock, so a classifier that misses the same cases every time cost about 3,300 Jev calls a day (about $0.22) on a real home. Each failed run in a row now doubles the wait (30 minutes, 1 hour, 2 hours… up to a day); a clean run resets it, and the daily upkeep and the Retry checks button still run it as before.
+
+## [0.9.11] - 2026-12-02
+
+- **The project is Dom, "Definitely Overthinking Mate".** The repository moved to `https://github.com/lcwlouis/dom`; `/update` now looks for releases there (the old address still redirects, and an instance whose `config.toml` sets `update.repo_url` to the old address keeps working; change it when convenient).
+- **New README and reorganised documentation.** Start at the [docs home](docs/README.md) to find guides, concepts and reference pages at their new paths.
+
+## [0.9.10] - 2026-12-02
+
+- **Owner commands work on Talk too.** Typing `/wake`, `/sleep`, `/status`, `/assistant`, plugin slash commands and other owner commands on the dashboard's Talk page now runs the same command path as your Telegram DM instead of refusing with "Commands work in Telegram.". Both the command and Dom's reply appear in the Talk transcript and in Telegram without counting as unread or entering the model's chat window, and unknown commands are answered the same way they are in Telegram. Migration `0049_command_messages.sql`.
+- **Cross-clause role and value swaps go to Jev.** When a note line breaks up a clause or comma unit and pairs part of it with a value from another unit or an extra date, time or number (such as "Lives in Munich and works in Berlin" for "Lives in Berlin and works in Munich", or "Kids: Mia 4, Leo 7" for "Kids: Mia 7, Leo 4"), the word check sends it to Jev instead of clearing the fact, while clause reorders and added notes stay carried.
+
 ## [0.9.9] - 2026-12-02
 
 - **See your sticker sets in Chats.** Each set shows a small Telegram preview when available and has its own remove button with a named confirmation. Today's vibe keeps the Classic moods hint behind an info icon beside Add the moods.

@@ -396,6 +396,56 @@ async def test_owner_wake_command_only_in_owner_dm(setup_dispatch):
     assert (await dispatch.presence.state(FRIEND, parse_habits("")))[0] == "asleep"
 
 
+@pytest.mark.parametrize("commands", [
+    ("/sleep",), ("/wake",), ("/wake", "/sleep"), ("/sleep", "/wake"),
+])
+async def test_owner_override_during_reply(setup_dispatch, monkeypatch, commands):
+    app, dispatch, _ = await setup_dispatch(FakeJev(urgency=3), chat_id=OWNER)
+    await dispatch.presence.wake(OWNER, dispatch._habits())
+    entered, release = asyncio.Event(), asyncio.Event()
+    acknowledged = asyncio.Queue()
+    complete, send = app.client.complete, app.bot.send_message
+
+    async def held_complete(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                # Keep the slot occupied through both commands while the turn unwinds.
+                await release.wait()
+                raise
+        return await complete(*args, **kwargs)
+
+    async def observed_send(chat_id, text, **kwargs):
+        result = await send(chat_id, text, **kwargs)
+        if text in ("Dom is up.", "Dom is asleep."):
+            acknowledged.put_nowait(text)
+        return result
+
+    monkeypatch.setattr(app.client, "complete", held_complete)
+    monkeypatch.setattr(app.bot, "send_message", observed_send)
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER))
+    pending = []
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        for msg_id, command in enumerate(commands, 2):
+            pending.append(asyncio.create_task(handle_message(
+                app, tg(msg_id=msg_id, chat_id=OWNER, sender=OWNER, text=command),
+            )))
+            ack = await asyncio.wait_for(acknowledged.get(), 2)
+            assert ack == ("Dom is up." if command == "/wake" else "Dom is asleep.")
+        if commands[-1] == "/sleep":
+            await handle_message(app, tg(msg_id=4, chat_id=OWNER, sender=OWNER, text="did i break you"))
+    finally:
+        release.set()
+        await asyncio.gather(*pending)
+        await drain_dispatch(dispatch)
+    awake = commands[-1] == "/wake"
+    assert (await dispatch.presence.state(OWNER, dispatch._habits()))[0] == ("online" if awake else "asleep")
+    assert [c[2] for c in app.bot.of("send") if c[2] == "hey"] == (["hey"] if awake else [])
+
+
 async def test_awake_is_per_chat_whoever_summons_dom(setup_dispatch):
     """Summoned in one chat at night (an urgent DM, the owner's /wake, a group's pull), Dom is awake only there."""
     jev = FakeJev(urgency=3, kapoh=2.0)
@@ -1121,7 +1171,7 @@ async def test_restart_cap_finishes_the_third_attempt_and_queues_a_followup(setu
 
 
 
-async def test_only_long_owner_dm_requests_get_a_rotating_ack(setup_dispatch):
+async def test_long_owner_dm_requests_use_typing_without_an_ack(setup_dispatch):
     jev = FakeJev(done=1, long=True)
     app, dispatch, clock = await setup_dispatch(jev, chat_id=OWNER)
     await app.store.set_chat_auth_status(GROUP, "approved")
@@ -1136,7 +1186,7 @@ async def test_only_long_owner_dm_requests_get_a_rotating_ack(setup_dispatch):
     await deliver(app, 4, chat_id=OWNER, sender=OWNER)
     jev.long = True
     await deliver(app, 1, chat_id=GROUP)
-    assert [c[2] for c in app.bot.of("send", OWNER)] == ["On it.", "hey", "hey", "Give me a moment.", "hey", "hey"]
+    assert [c[2] for c in app.bot.of("send", OWNER)] == ["hey", "hey", "hey", "hey"]
     assert [c[2] for c in app.bot.of("send", GROUP)] == ["hey"]
 
 
@@ -1748,6 +1798,7 @@ async def test_an_explicit_reminder_requires_its_tool_after_a_final_reply(setup_
 
 @pytest.mark.parametrize("answer", ["noted", "got it, 9pm", "9pm stretch, noted", "will do"])
 async def test_a_reminder_still_unset_after_the_put_back_is_logged(setup_dispatch, answer, caplog):
+    """Dev edge re-test (5 Dec): with no reminder row, an acknowledgement is a false "got it" and never goes out."""
     from test_agent import said
 
     app, _, _ = await online_with(setup_dispatch, said(answer), said(answer), chat_id=OWNER)
@@ -1755,7 +1806,7 @@ async def test_a_reminder_still_unset_after_the_put_back_is_logged(setup_dispatc
         await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
 
     assert len(turn_requests(app)) == 2
-    assert [call[2] for call in app.bot.of("send")] == [answer]
+    assert [call[2] for call in app.bot.of("send")] == ["i haven't set that reminder yet."]
     assert "reminder not set" in caplog.text
     assert await app.dispatch.reminders.active() == []
 
@@ -1974,7 +2025,7 @@ async def test_8_dev_3_wake_catchup_burst_with_earlier_dom_reply_and_several_rem
     requests = turn_requests(app)
     assert len(requests) == 2
     assert REMIND_SEVERAL in requests[1]["messages"][-1]["content"]
-    assert "What days for both reminders?" in [call[2] for call in app.bot.of("send", OWNER)]
+    assert [call[2] for call in app.bot.of("send", OWNER)] == ["Dom is up.", "What days for both reminders?"]
 
 
 async def test_9_recall_questions_are_not_put_back(setup_dispatch):

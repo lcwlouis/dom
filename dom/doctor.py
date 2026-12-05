@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import tomllib
@@ -26,7 +27,7 @@ from pydantic import BaseModel
 
 from dom.backup import ARCHIVE_NAME
 from dom.config import Config, DesktopConfig, ProviderEndpoint, validate_config
-from dom import workspace
+from dom import service, video_links, workspace
 from dom.desktop.sandbox import desktop_profile_path, valid_remote_url
 from dom.embedding import EmbeddingProvider
 from dom.home import LIMITS, MAX_SOUL, Home
@@ -150,7 +151,7 @@ def _workspace(home: Path) -> Check:
     if used > cap:
         return Check("fail", "workspace", "workspace", "desktop", f"{size}: over its cap, so the desktop refuses new work. Delete files in Work > Files.")
     if problem := workspace.mount_problem(home):
-        return Check("warn", "workspace", "workspace", "desktop", f"{size}. {problem} The desktop runs without the workspace; chown the folder to the desktop's uid, or run Dom as that user (docs/desktop.md).")
+        return Check("warn", "workspace", "workspace", "desktop", f"{size}. {problem} The desktop runs without the workspace; chown the folder to the desktop's uid, or run Dom as that user (docs/guides/desktop.md).")
     return Check("warn" if used > cap * 0.8 else "ok", "workspace", "workspace", "desktop", f"{size}.")
 
 
@@ -201,7 +202,7 @@ def _self_work(config: Config, home: Path) -> Check:
         return Check("ok", "self-directed work", "self-work", "desktop", "Off.")
     if not any(host.mode == "local" for host in config.desktop_hosts):
         return Check("ok", "self-directed work", "self-work", "desktop", "Inactive: it runs only on a local desktop host.")
-    hint = "Install the desktop firewall with sudo dom desktop-setup <home> --yes (see docs/desktop.md)."
+    hint = "Install the desktop firewall with sudo dom desktop-setup <home> --yes (see docs/guides/desktop.md)."
     try:
         with closing(sqlite3.connect(f"{(home / 'state.db').as_uri()}?mode=ro", uri=True, timeout=2)) as db:
             row = db.execute("SELECT value FROM kv WHERE key = ?", (GUARD_KEY,)).fetchone()
@@ -214,6 +215,39 @@ def _self_work(config: Config, home: Path) -> Check:
     if ok is not True:
         return Check("warn", "self-directed work", "self-work", "desktop", f"Network guard NOT verified at {at}: {detail}. Tasks are refused. {hint}")
     return Check("ok", "self-directed work", "self-work", "desktop", f"Network guard verified from inside the sandbox at {at}.")
+
+
+def _video_links(config: Config) -> Check:
+    """Whether watch_video can do more than read titles and captions here."""
+    settings = config.video_links
+    if not settings.enabled:
+        return Check("ok", "video links", "video-links", "home", "Off.")
+    detail = video_links.describe_tools(settings.download).removeprefix("on: ")
+    if "not installed" in detail:
+        return Check("warn", "video links", "video-links", "home", f"{detail[0].upper()}{detail[1:]}. See docs/guides/video-links.md.")
+    return Check("ok", "video links", "video-links", "home", f"{detail[0].upper()}{detail[1:]}.")
+
+
+def _oom_policy() -> Check | None:
+    """The installed Linux service's OOMPolicy: an update leaves an existing unit as it was, and without `continue`
+    systemd stops Dom when a download is killed for memory."""
+    if sys.platform != "linux" or not (service.user_unit_folder() / "dom.service").is_file():
+        return None
+    if not shutil.which("systemctl"):
+        return None
+    command = ["systemctl", "--user", "show", "dom.service", "-p", "OOMPolicy"]
+    try:
+        shown = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None  # no user manager to ask, so the value is unknown
+    if shown == "OOMPolicy=continue":
+        return Check("ok", "service OOMPolicy", "service.oom-policy", "home", "continue.")
+    return Check(
+        "warn", "service OOMPolicy", "service.oom-policy", "home",
+        "Not continue, so a download killed for memory stops Dom: add OOMPolicy=continue under [Service] "
+        "(systemctl --user edit dom.service), then run systemctl --user daemon-reload && "
+        "systemctl --user restart dom.service.",
+    )
 
 
 def _bot_change(home: Path) -> Check | None:
@@ -570,6 +604,11 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
             checks.append(_self_work(config, home))
     if wanted("telegram") and (bot_change := _bot_change(home)) is not None:
         checks.append(bot_change)
+    if wanted("home"):
+        if config is not None:
+            checks.append(_video_links(config))
+        if (oom_policy := _oom_policy()) is not None:
+            checks.append(oom_policy)
     if wanted("plugins"):
         runner = PluginRunner(home=home)
         if bwrap_available(runner):

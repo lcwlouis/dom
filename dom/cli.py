@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 from aiogram import Bot, Dispatcher
 
-from dom import doctor, habits, journal_archive, reflection, release, service, setup, tracer
+from dom import doctor, habits, journal_archive, lifecycle, reflection, release, service, setup, tracer
 from dom.backup import backup, restore
 from dom.claim import write_claim_code
 from dom.config import Config, load_config
@@ -335,11 +335,16 @@ async def run(home: Path) -> bool:
                 except OSError:
                     logging.getLogger("dom").warning("could not write the ready marker for deploys")
                 owner.watch_update(app)
+                if notice := await lifecycle.mark_started(app):
+                    app.dispatch._spawn(lifecycle.announce(app, notice))
                 try:
                     await dispatcher.start_polling(
                         bot, allowed_updates=ALLOWED_UPDATES,
                         tasks_shutdown_timeout=SHUTDOWN_DRAIN_SECONDS, close_bot_session=False,
                     )
+                    # Polling returns only for a requested stop (SIGTERM, SIGINT); a crash raises past this. Said
+                    # before the slower teardown below, which a service manager's stop timeout could cut off.
+                    await lifecycle.stopping(app)
                 finally:
                     if app.cloud_studio is not None:
                         await app.cloud_studio.aclose()
