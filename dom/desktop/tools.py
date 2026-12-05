@@ -330,15 +330,11 @@ def carries_outside_content(text: str) -> bool:
 
 
 def history_carries_outside_content(window: Iterable[Any]) -> bool:
-    """Whether an event since Dom's last message in this chat window holds fenced outside content (a desktop receipt, an
-    approved action's result): the reply being composed reads it without any tool call. Takes the stored messages, since
-    rendering them escapes the fence."""
-    for message in reversed(list(window)):
-        if message.role == "assistant":
-            break
-        if message.role == "event" and carries_outside_content(message.text):
-            return True
-    return False
+    """Whether any event in this chat window holds fenced outside content (a desktop receipt, an approved action's
+    result): the reply being composed reads it without any tool call, whether or not Dom has replied since. Pass the
+    very list the prompt renders, so the mark and the prompt can't drift. Takes the stored messages, since rendering
+    them escapes the fence."""
+    return any(message.role == "event" and carries_outside_content(message.text) for message in window)
 
 
 def untrusted(value: Any, *, limit: int = RESULT_LIMIT) -> str:

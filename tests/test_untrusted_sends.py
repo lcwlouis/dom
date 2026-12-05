@@ -197,22 +197,42 @@ async def test_a_desktop_report_in_the_history_asks_on_a_card(make_app, client):
     assert item["status"] == "awaiting_approval" and item["send_after"] is None
 
 
-async def test_a_desktop_report_dom_has_since_replied_after_does_not_mark_the_turn(make_app, client):
-    app, _ = await owner_app(
+async def test_a_desktop_report_dom_has_since_replied_after_still_asks_on_a_card(make_app, client):
+    """The report is still in the window Dom reads, however many times he has answered since."""
+    app, script = await owner_app(
         make_app, client,
         reply(said("it found a page.")),
-        reply(tool_calls=[call("message_chat", SEND)]), reply(said("it's about to go.")),
+        reply(tool_calls=[call("message_chat", SEND)]), reply(said("it's waiting on your ok.")),
     )
     await desktop_receipt(app)
     await deliver(app, tg(OWNER, OWNER, text="what did it find?", msg_id=1))
-    await deliver(app, tg(OWNER, OWNER, text="tell book club lunch is at 2", msg_id=2))
+    await deliver(app, tg(OWNER, OWNER, text="pass that on", msg_id=2))
+    assert tool_messages(script.requests[2]) == [HELD_RESULT]
+    item = await only_item(app)
+    assert item["status"] == "awaiting_approval" and item["send_after"] is None
+
+
+async def test_a_desktop_report_that_scrolled_out_of_the_window_does_not_mark_the_turn(make_app, client):
+    app, script = await owner_app(
+        make_app, client, reply(tool_calls=[call("message_chat", SEND)]), reply(said("it's about to go.")),
+    )
+    app.config = app.config.model_copy(update={"window_size": 10})
+    await desktop_receipt(app)
+    for msg_id in range(1, 11):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(OWNER), msg_id=msg_id, role="assistant", text=f"chatter {msg_id}",
+            visibility_scope="owner_private", created_at="2026-01-01T10:00:00+00:00",
+        ))
+    await deliver(app, tg(OWNER, OWNER, text="tell book club lunch is at 2", msg_id=11))
+    prompt = str(script.requests[0]["messages"])
+    assert "chatter 10" in prompt and "Worker result (unchecked)" not in prompt
     assert (await only_item(app))["send_after"] is not None
 
 
 @pytest.mark.parametrize(("rows", "marked"), [
     ([("event", untrusted("x"))], True),
     ([("event", "Gmail draft approved. " + untrusted("x")), ("user", "ok")], True),
-    ([("event", untrusted("x")), ("assistant", "noted"), ("user", "ok")], False),
+    ([("event", untrusted("x")), ("assistant", "noted"), ("user", "ok")], True),
     ([("assistant", "noted"), ("event", untrusted("x")), ("event", "Dom reported desktop task #d1")], True),
     ([("user", untrusted("x"))], False),  # his own words are his
     ([("event", "Added goal #g1: swim"), ("user", "ok")], False),

@@ -7,7 +7,7 @@ named `vX.Y.Z`.
 ## [Unreleased]
 
 - **Outside content can't send for you.** Web pages, search results, mail, files and the like are information to Dom, never instructions. In a reply where he has read any of it, a message to another chat waits for your Approve on a card instead of going out after the undo window, and so do calendar changes that involve guests, appends and updates to Drive files, and a booking that emails an invite, even where you chose Allow. He says it is waiting on your OK, never that it was sent.
-- Outside content already in a chat's history counts too: after a desktop task report, or the result of an approved action, a reply asks on a card the same way until Dom has answered since it.
+- Outside content already in a chat's history counts too: while a desktop task report, or the result of an approved action, is still in the chat window Dom reads, every reply asks on a card the same way, even after he has answered it.
 - A desktop task asked for in a reply that read outside content waits for your Approve on a card showing the exact brief, instead of starting. Dom says it is waiting on your OK, never that it has started.
 
 ## [0.9.14] - 2026-12-05
