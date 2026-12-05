@@ -1,6 +1,7 @@
 """Plain prose from the chat model is rescued by Jev (dom.salvage) instead of being asked for again."""
 
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -328,3 +329,23 @@ async def test_rescued_prose_has_its_dashes_rewritten():
     """P1: rescued prose is a reply the model composed, so its dashes go as they do in parsed actions."""
     saved = await rescue(FakeJev(), "Honestly — I loved it. Pages 3–5 were the best — The ending too.")
     assert texts(saved) == ["Honestly, I loved it. Pages 3-5 were the best. The ending too."]
+
+
+@pytest.mark.parametrize(("request_text", "prose", "fallback"), [
+    ('note that my bike is the blue one", then "actually remove the bike note',
+     "both done, bike noted, then gone. nothing kept.", "i haven't changed the notes in this reply."),
+    ("note that my bike is blue", "Noted.", "i haven't changed the notes in this reply."),
+    ("note that my bike is blue", "Saved it.", "i haven't changed the notes in this reply."),
+    ("forget the bike note", "Forgot it.", "i haven't changed the notes in this reply."),
+    ("remove the bike note", "Removed that note.", "i haven't changed the notes in this reply."),
+    ("remind me to check the bike at 8 tonight", "I set the reminder.", "nah, i haven't got that done."),
+])
+async def test_salvaged_action_claim_needs_a_receipt(env, request_text, prose, fallback):
+    script = Script(reply(content=prose), reply(content=prose))
+    ctx = replace(ctx_for(env, scope="owner_dm"), owner_texts=(request_text,))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": request_text}], core_tools(), ctx,
+        rescue=rescuer(FakeJev(ready=("yes", 0.86)), scope="owner_dm"), keep_word=True,
+    )
+    assert [bubble.text for bubble in actions.bubbles] == [fallback]
+    assert len(script.requests) == 2

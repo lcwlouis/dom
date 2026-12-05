@@ -660,20 +660,19 @@ async def run_turn(
             continue
         if not calls:
             await resolve()
-            if (actions := parse_actions(reply.get("content"))) is not None:
-                if put_back(actions, reply):
-                    continue
-                return await settle(actions, reply)
-            if rescue is not None and (saved := await rescue(reply.get("content"))) is not None:
+            actions = parse_actions(reply.get("content"))
+            if actions is None and rescue is not None and (saved := await rescue(reply.get("content"))) is not None:
+                actions = saved.actions
                 trace.append("salvaged")
                 turn_log.step("salvaged")
                 log.info(
                     "salvaged prose reply in chat %s: %d bubbles, jev confidence %.2f",
                     ctx.chat_id, len(saved.actions.bubbles), saved.confidence,
                 )
-                if put_back(saved.actions, reply):
+            if actions is not None:
+                if put_back(actions, reply):
                     continue
-                return await settle(saved.actions, reply)
+                return await settle(actions, reply)
         trace.append("malformed")
         if escalation is not None:
             escalation.failed()

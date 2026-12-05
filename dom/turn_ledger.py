@@ -260,7 +260,14 @@ def _reminder_claim(text: str, entries: list[Receipt], ctx) -> bool | None:
 
 
 _TASK_REQUEST = re.compile(r"\b(?:stop|abort|cancel|kill|check)\b[^.!?\n]{0,45}\b(?:task|that|it)\b", re.I)
-_MEMORY_REQUEST = re.compile(r"^\s*(?:please\s+)?forget\s+", re.I)
+_MEMORY_REQUEST = re.compile(
+    r"^\s*(?:please\s+)?(?:forget\s+|note\s+that\b|remember\s+|"
+    r"(?:save|remove|delete|drop)\s+[^.!?\n]*\b(?:notes?|memory)\b)", re.I,
+)
+_MEMORY_COMPLETION = re.compile(
+    r"\b(?:noted|saved|forgot|forgotten|removed|deleted|gone)\b|^\s*(?:both done|nothing kept)\b", re.I,
+)
+_NOTE_OBJECT = re.compile(r"\b(?:notes?|memory)\b", re.I)
 _BARE_DONE = re.compile(r"^\s*(?:all\s+)?(?:done|sorted|all set)[.! ,]*$", re.I)
 _NO_DESKTOP = re.compile(r"\b(?:nothing(?:'s| is)? running|no (?:active|running) (?:desktop )?tasks)\b", re.I)
 _NO_RESULT = re.compile(r"\b(?:came back (?:with nothing|empty)|(?:task|desktop) returned nothing)\b", re.I)
@@ -386,7 +393,13 @@ def _verdict(
         "?" in owner_text and UNSUPPORTED_NAG.search(owner_text) and _AFFIRM.fullmatch(clean)
     ):
         return False, "continued reminders"
-    if _claimed(_MEMORY, clean) or (_MEMORY_REQUEST.search(owner_text) and _BARE_DONE.search(clean)):
+    # The asynchronous memory pass reports applied writes itself. Chat replies have no receipt for those writes.
+    memory_requested = _MEMORY_REQUEST.search(owner_text)
+    if (
+        _claimed(_MEMORY, clean)
+        or (_NOTE_OBJECT.search(clean) and _claimed(_MEMORY_COMPLETION, clean))
+        or (memory_requested and (_claimed(_MEMORY_COMPLETION, clean) or _BARE_DONE.search(clean)))
+    ):
         return False, "memory"
     if _claimed(_CHECKED, clean) and not ledger.match("web_search", "run"):
         return False, "search"
