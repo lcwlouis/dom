@@ -103,7 +103,7 @@ cost the download and not Dom:
 
 A service installed before `OOMPolicy=continue` was added needs it once: run `systemctl --user edit dom.service`, add
 the two lines below, then `systemctl --user restart dom.service`. Check with
-`systemctl --user show dom.service -p OOMPolicy`.
+`systemctl --user show dom.service -p OOMPolicy`; `dom doctor` also warns when it isn't `continue`.
 
 ```ini
 [Service]
