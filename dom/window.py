@@ -17,13 +17,23 @@ topic of the chat, and an undo puts back the floor it replaced.
 
 A trim never drops a message the memory pass has not read yet: it waits (`Window.blocked`) while the caller starts
 the pass, so the pass rewrites the notes and the trim moves the window start in the same turn.
+
+In a group the prompt also leaves out Dom's own older messages (`group_own_history`), since a window full of his own
+lines teaches him to repeat them. They stay in `Window.rows`, flagged `prompt_hidden`, so code that reads the window
+(whether a message replies to him, triage) still sees them, and nothing is deleted. Hiding "all but his last N" afresh
+each turn would change an earlier part of the prompt every time he speaks and lose the cached prefix, so it is a stored
+cut instead: his messages with a row id below it are hidden. The cut is chosen so that his last N stay, and chosen
+again only when the window trims, after a fresh start or its undo, when N changes, and the first time a window has
+none. Between those moments it holds still: everything he says after it stays in the prompt, so he sees N of his own
+messages right after a trim and more as the window grows toward the next one. Hidden messages cost no tokens, so a
+trim comes later, and when moving the cut alone brings the prompt down to `window_keep_tokens` the trim drops nothing.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from dom.models import StoredMessage
@@ -46,14 +56,37 @@ def estimate_tokens(message: StoredMessage) -> int:
     return -(-size // 3)
 
 
+def _prompt_tokens(messages: list[StoredMessage]) -> int:
+    """The estimated size of the messages the prompt carries: a hidden one costs nothing."""
+    return sum(estimate_tokens(message) for message in messages if not message.prompt_hidden)
+
+
+def _own_limit(chat_id: int, config: Config) -> int:
+    """How many of Dom's own messages a cut keeps here; 0 hides none. Only groups (negative chat ids) hide any."""
+    return max(0, config.group_own_history) if chat_id < 0 else 0
+
+
+def _pick_cut(rows: list[StoredMessage], limit: int) -> int:
+    """The row id below which Dom's messages are hidden so that his last `limit` stay; 0 when none need hiding."""
+    own = [message.id for message in rows if message.role == "assistant"]
+    return own[-limit] if limit and len(own) > limit else 0
+
+
+def _hide(rows: list[StoredMessage], cut: int) -> list[StoredMessage]:
+    return [
+        message.model_copy(update={"prompt_hidden": True}) if message.role == "assistant" and message.id < cut else message
+        for message in rows
+    ]
+
+
 def _key(chat_id: int, thread_id: int | None = None) -> str:
     return f"window:{chat_id}" if thread_id is None else f"window:{chat_id}:{thread_id}"
 
 
 @dataclass(frozen=True)
 class Window:
-    rows: list[StoredMessage]
-    tokens: int  # estimated prompt size with these rows
+    rows: list[StoredMessage]  # everything from the window's start, the ones the prompt leaves out flagged
+    tokens: int  # estimated prompt size with the rows the prompt carries
     blocked: bool = False  # a trim is due but would drop messages the memory pass has not read
     trim_seq: int = 0  # increments on every trim so the prompt cache knows when to swap notes
 
@@ -101,27 +134,42 @@ async def undo_fresh(store: Store, chat_id: int) -> bool:
 
 async def _renew_notes(store: Store, chat_id: int) -> None:
     """The window changed under the prompt cache, as a trim would: the next prompt takes fresh notes."""
-    start, fixed, trims = await _state(store, chat_id)
-    await _save(store, chat_id, start, fixed, trims + 1)
+    state = await _state(store, chat_id)
+    await _save(store, chat_id, replace(state, trims=state.trims + 1))
 
 
-async def _state(store: Store, chat_id: int, thread_id: int | None = None) -> tuple[tuple[int, str] | None, int, int]:
+@dataclass(frozen=True)
+class _State:
+    """What the kv store keeps for one window."""
+
+    start: tuple[int, str] | None = None
+    fixed: int = DEFAULT_FIXED
+    trims: int = 0
+    cut: int = 0  # Dom's messages with a row id below this are hidden
+    cut_for: str = ""  # the trim count, fresh-start floor and limit the cut was chosen under
+
+
+async def _state(store: Store, chat_id: int, thread_id: int | None = None) -> _State:
     try:
         raw = json.loads(await store.kv_get(_key(chat_id, thread_id)) or "{}")
-        start = (int(raw["id"]), str(raw["at"])) if "id" in raw else None
-        return start, max(0, int(raw.get("fixed", DEFAULT_FIXED))), max(0, int(raw.get("trims", 0)))
+        return _State(
+            (int(raw["id"]), str(raw["at"])) if "id" in raw else None,
+            max(0, int(raw.get("fixed", DEFAULT_FIXED))), max(0, int(raw.get("trims", 0))),
+            int(raw.get("cut", 0)), str(raw.get("cut_for", "")),
+        )
     except (ValueError, TypeError, AttributeError, KeyError):
-        return None, DEFAULT_FIXED, 0
+        return _State()
 
 
-async def _save(
-    store: Store, chat_id: int, start: tuple[int, str] | None, fixed: int, trims: int = 0,
-    thread_id: int | None = None,
-) -> None:
-    state: dict[str, int | str] = {"fixed": fixed} if start is None else {"id": start[0], "at": start[1], "fixed": fixed}
-    if trims:
-        state["trims"] = trims
-    await store.kv_set(_key(chat_id, thread_id), json.dumps(state))
+async def _save(store: Store, chat_id: int, state: _State, thread_id: int | None = None) -> None:
+    raw: dict[str, int | str] = {"fixed": state.fixed}
+    if state.start is not None:
+        raw.update(id=state.start[0], at=state.start[1])
+    if state.trims:
+        raw["trims"] = state.trims
+    if state.cut_for:
+        raw.update(cut=state.cut, cut_for=state.cut_for)
+    await store.kv_set(_key(chat_id, thread_id), json.dumps(raw))
 
 
 def _drop_count(rows: list[StoredMessage], tokens: int, config: Config) -> int:
@@ -130,49 +178,77 @@ def _drop_count(rows: list[StoredMessage], tokens: int, config: Config) -> int:
     for message in rows[: max(0, len(rows) - MIN_KEPT)]:
         if excess <= 0 and len(rows) - dropped <= keep_rows:
             break
-        excess -= estimate_tokens(message)
+        excess -= _prompt_tokens([message])
         dropped += 1
     return dropped
 
 
-async def _read(
-    store: Store, chat_id: int, config: Config, through_id: int | None, thread_id: int | None,
-) -> tuple[list[StoredMessage], int, int, int]:
-    """The rows from the window's start, the prompt's estimated size with them, its fixed part and the trim count."""
-    start, fixed, trims = await _state(store, chat_id, thread_id)
-    if (floor := await _floor(store, chat_id)) is not None and (start is None or floor[0] > start[0]):
+@dataclass(frozen=True)
+class _Read:
+    rows: list[StoredMessage]  # from the window's start, hidden ones flagged
+    tokens: int  # estimated prompt size with them
+    state: _State  # with the cut these rows were read under
+    floor: int  # the fresh-start floor's row id, 0 without one
+    moved: bool  # the stored cut was out of date, so a new one was picked and not saved yet
+
+
+def _cut_mark(trims: int, floor: int, limit: int) -> str:
+    return f"{trims}:{floor}:{limit}"
+
+
+async def _read(store: Store, chat_id: int, config: Config, through_id: int | None, thread_id: int | None) -> _Read:
+    state = await _state(store, chat_id, thread_id)
+    start, floor = state.start, await _floor(store, chat_id)
+    if floor is not None and (start is None or floor[0] > start[0]):
         start = floor
     limit = config.window_size * (FETCH_FACTOR if start else 1)  # with no start yet, begin from the newest `window_size`
     rows = await store.get_window_from(chat_id, start, limit, through_id=through_id, thread_id=thread_id, filter_thread=True)
-    return rows, fixed + sum(estimate_tokens(message) for message in rows), fixed, trims
+    floor_id, own, moved = floor[0] if floor else 0, _own_limit(chat_id, config), False
+    if own and state.cut_for != (mark := _cut_mark(state.trims, floor_id, own)):
+        state, moved = replace(state, cut=_pick_cut(rows, own), cut_for=mark), True
+    if own:
+        rows = _hide(rows, state.cut)
+    return _Read(rows, state.fixed + _prompt_tokens(rows), state, floor_id, moved)
 
 
 async def peek(store: Store, chat_id: int, config: Config, thread_id: int | None = None) -> tuple[Window, int]:
     """The window as it stands (a forum topic's own, or the chat's with no topic), with its fixed part (everything in
-    the prompt but the messages). Reads only: it never trims, so the dashboard can show a chat's context without
-    moving it."""
-    rows, tokens, fixed, trims = await _read(store, chat_id, config, None, thread_id)
-    return Window(rows, tokens, trim_seq=trims), fixed
+    the prompt but the messages). Reads only: it never trims or saves a cut, so the dashboard can show a chat's context
+    without moving it."""
+    read = await _read(store, chat_id, config, None, thread_id)
+    return Window(read.rows, read.tokens, trim_seq=read.state.trims), read.state.fixed
 
 
 async def load(
     store: Store, chat_id: int, config: Config, *, through_id: int | None = None, thread_id: int | None = None,
 ) -> Window:
     """The messages the model reads for this chat (or forum topic), trimming first if the prompt has reached its budget."""
-    rows, tokens, fixed, trims = await _read(store, chat_id, config, through_id, thread_id)
+    read = await _read(store, chat_id, config, through_id, thread_id)
+    rows, tokens, state = read.rows, read.tokens, read.state
+    if read.moved:
+        await _save(store, chat_id, state, thread_id)
+    held = Window(rows, tokens, trim_seq=state.trims)
     if tokens < config.window_budget_tokens and len(rows) <= config.window_size:
-        return Window(rows, tokens, trim_seq=trims)
+        return held
+    own = _own_limit(chat_id, config)
+    cut = _pick_cut(rows, own)  # a trim moves the cut up, and only what it leaves visible still has to fit
+    moves = bool(own) and cut != state.cut
+    if own:
+        rows = _hide([message.model_copy(update={"prompt_hidden": False}) for message in rows], cut)
+        tokens = state.fixed + _prompt_tokens(rows)
     dropped = _drop_count(rows, tokens, config)
-    if not dropped:
-        return Window(rows, tokens, trim_seq=trims)
+    if not dropped and not moves:
+        return held
     cursor = await store.get_memory_cursor(chat_id)
     if any(m.role != "event" and m.msg_id is not None and m.msg_id > cursor for m in rows[:dropped]):
-        return Window(rows, tokens, blocked=True, trim_seq=trims)
-    first = rows[dropped]
-    trims += 1
-    await _save(store, chat_id, (first.id, first.created_at), fixed, trims, thread_id)
-    log.info("trimmed chat %s: dropped %d messages (about %d tokens)", chat_id, dropped, tokens)
-    return Window(rows[dropped:], tokens - sum(estimate_tokens(m) for m in rows[:dropped]), trim_seq=trims)
+        return replace(held, blocked=True)
+    first, trims = rows[dropped], state.trims + 1
+    kept = replace(state, start=(first.id, first.created_at), trims=trims)
+    if own:
+        kept = replace(kept, cut=cut, cut_for=_cut_mark(trims, read.floor, own))
+    await _save(store, chat_id, kept, thread_id)
+    log.info("trimmed chat %s: dropped %d messages (about %d tokens)", chat_id, dropped, held.tokens)
+    return Window(rows[dropped:], tokens - _prompt_tokens(rows[:dropped]), trim_seq=trims)
 
 
 async def measure(
@@ -181,7 +257,7 @@ async def measure(
     """Remember how much of a real prompt was not the window: its reported size minus the window's estimate."""
     if prompt_tokens <= 0:
         return
-    start, _, trims = await _state(store, chat_id, thread_id)
-    if start is None and sent:  # the first turn of a chat: from here the window starts where this one did
-        start = (sent[0].id, sent[0].created_at)
-    await _save(store, chat_id, start, max(0, prompt_tokens - sum(estimate_tokens(m) for m in sent)), trims, thread_id)
+    state = await _state(store, chat_id, thread_id)
+    if state.start is None and sent:  # the first turn of a chat: from here the window starts where this one did
+        state = replace(state, start=(sent[0].id, sent[0].created_at))
+    await _save(store, chat_id, replace(state, fixed=max(0, prompt_tokens - _prompt_tokens(sent))), thread_id)

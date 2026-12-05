@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Fewer reruns of his own jokes in groups.** In a group, Dom now reads only his last 4 messages from the older part of the chat, plus what he has said since, so he copies himself less. Everyone else's messages stay, nothing is deleted, and he can still search what's left out; a reply to one of those messages shows him its start. The older part is cut again only when the chat's window is trimmed or started fresh. DMs are unchanged. Set `group_own_history = 0` in `config.toml` to show him everything.
+
 ## [0.9.15] - 2026-12-05
 
 - **Dom tells you when he shuts down or comes back.** A requested stop sends one short system notice to your private chat, saying whether he is restarting, updating or stopped. A start sends one only after an unexpected stop or a version change. Set `lifecycle_notices = false` in `config.toml` to turn them off.

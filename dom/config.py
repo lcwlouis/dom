@@ -1158,6 +1158,12 @@ class Config(BaseModel):
         500, ge=10, description="Safety bound on the messages in one chat's window, for chats of very short messages: "
         "past it a trim also happens, down to 60% of it. Not the normal trigger.",
     )
+    group_own_history: int = Field(
+        4, description="How many of Dom's latest messages in a group's window stay in the prompt when the window trims "
+        "or starts fresh; his older ones are left out so he copies himself less. Everyone else's messages stay, and "
+        "his own newer ones pile up again until the next trim. Nothing is deleted: search and the memory pass still "
+        "read them, and a reply to one of them quotes its start. DMs are not affected. Zero or less shows them all.",
+    )
     daily_spend_cap_usd: float = Field(1.0, ge=0, allow_inf_nan=False, description="Daily USD cap, the normal pace: once today's paid calls reach it, friends' and groups' chats and their background work pause until midnight in `timezone`. The owner's DM is exempt unless `cap_owner_dm` is on, and so is background work done for it (reflection, the memory pass, the look before a send, aged media), which obeys only the monthly cap and the area limits. Zero disables the cap.")
     monthly_spend_cap_usd: float = Field(0.0, ge=0, allow_inf_nan=False, description="Monthly USD ceiling for the calendar month in `timezone`, over every paid call: chat, media, search, desktop tasks, embeddings, summaries and studio cloud backups. Once reached, friends' and groups' chats and all background work, the owner's included, pause until the 1st; one-offs such as event days draw only on the month's unused budget and never pass it. The owner's own turns in the DM are exempt unless `cap_owner_dm` is on. Zero disables the cap.")
     cap_owner_dm: bool = Field(False, description="Make the owner's DM obey both spend caps. Off (the default), the owner's own chat is never paused by a cap, though what it spends still counts toward them. A cap is checked before each paid call and the cost counts once it returns, so calls already in flight (one per lane, the owner DM's included, plus background work) can finish past it by their own cost.")
