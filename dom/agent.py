@@ -16,11 +16,12 @@ from pydantic import ValidationError
 from dom import turn_log
 from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, Actions, Bubble, RequestedAction
+from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
 from dom.salvage import Salvaged
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import style as tone
-from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Tool, TurnCtx
+from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
 from dom.turn_ledger import TurnLedger, backed, draft_issue, memory_request, verify
 from dom.usage import ModelCallSkipped
 
@@ -75,6 +76,7 @@ class TurnRepairState:
     media_nudge_withdrawn: bool = False
     tools_succeeded: set[str] = field(default_factory=set)  # offered tools that returned a result, not an error
     ledger: TurnLedger = field(default_factory=TurnLedger)
+    taint: Taint = field(default_factory=Taint)
     intent: PendingIntent | None = None
     intent_for: int | None = None
 
@@ -203,6 +205,8 @@ async def execute_tool_call(call: dict, offered: dict[str, Tool], ctx: TurnCtx) 
             result = await tool.handler(args, ctx)
     except Exception as exc:  # a failing tool is reported to the model, not fatal to the turn
         result = f"error: {exc}"
+    if carries_outside_content(result):
+        ctx.mark_untrusted()
     turn_log.event(
         "tool", name=tool.name, call_id=call.get("id"), arguments=function.get("arguments"), result=result,
         offered=True, error=result.startswith("error:"), duration_ms=round((monotonic() - start) * 1000),
@@ -426,7 +430,12 @@ async def run_turn(
 
     def unbacked() -> tuple[RequestedAction, ...]:
         owner_text = "\n".join(ctx.owner_texts or ())
-        return tuple(action for action in requested if not backed(ledger, action, owner_text))
+        # A draft held on its card is as far as a send can go this turn: asking the model again would file a second one.
+        # The final ledger check still cuts any claim that it went out.
+        return tuple(
+            action for action in requested
+            if not (action.kind == "send" and ledger.held()) and not backed(ledger, action, owner_text)
+        )
 
     def completion_claim(actions: Actions) -> str | None:
         if actions.no_response:
@@ -666,6 +675,8 @@ async def run_turn(
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
             # After tool results the model tends to answer in prose, so say the format again here.
             format_note = TOOLS_DONE
+            if ctx.tainted:
+                format_note += f" {OUTSIDE_RULE}"
             if any(call["function"]["name"] == "remind" for call in calls) and "remind" in offered:
                 format_note += f" {REMIND_RESULT}"
             if media_nudge and tools_called and not media_requested and not repair_state.media_nudge_withdrawn:
