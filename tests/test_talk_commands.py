@@ -501,7 +501,7 @@ def test_command_message_migration_preserves_existing_rows(tmp_path):
             "INSERT INTO messages (chat_id, msg_id, role, visibility_scope, text, created_at) "
             "VALUES ('111', 1, 'user', 'owner_private', 'hi', '2026-01-01T00:00:00+00:00')"
         )
-    assert migrate_database(db) == TARGET_VERSION == 51
+    assert migrate_database(db) == TARGET_VERSION
     with sqlite3.connect(db) as conn:
         row = conn.execute("SELECT text, is_command FROM messages WHERE chat_id = '111'").fetchone()
     assert row == ("hi", 0)

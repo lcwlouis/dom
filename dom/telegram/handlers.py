@@ -662,8 +662,11 @@ async def _execute_core_owner_command(
         await owner.show_presets(app)
         return
     if command == "/fresh":
-        undo = msg.text.split()[1:2] == ["undo"]
-        reply = await owner.fresh_start(app, msg.chat_id, who, undo=undo)
+        args = msg.text.split()[1:]
+        if args not in ([], ["undo"]):
+            await _send(app, msg.chat_id, "Use /fresh to start fresh, or /fresh undo to bring the earlier messages back.")
+            return
+        reply = await owner.fresh_start(app, msg.chat_id, who, undo=bool(args))
         await _send(app, msg.chat_id, reply or "unknown chat")
         return
     if command == "/update":

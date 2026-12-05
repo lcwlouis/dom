@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html
 import binascii
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -28,6 +30,9 @@ from dom.tracer import redact_text
 from dom.web.api import _line
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, _title, owner_app
+
+# A task report keeps the worker's words wrapped as untrusted data for Dom's history; the page shows them plain.
+_UNTRUSTED = re.compile(r"<untrusted_tool_result>\n?(.*?)\n?</untrusted_tool_result>", re.S)
 
 router = APIRouter()
 log = logging.getLogger("dom.web")
@@ -77,7 +82,9 @@ def _message(row, full: bool = True) -> dict:
     are Dom's own context, not what anyone wrote."""
     if row.role == "event":
         return {
-            "id": row.id, "msg_id": None, "kind": "event", "mine": False, "who": "Note", "text": row.text,
+            "id": row.id, "msg_id": None, "kind": "event", "mine": False,
+            "who": "Task report" if row.origin == "task-report" else "Note",
+            "text": _UNTRUSTED.sub(lambda m: html.unescape(m.group(1)), row.text) if row.origin == "task-report" else row.text,
             "at": row.created_at, "origin": None, "edited": False, "media": None,
         }
     mine = row.role == "assistant"
@@ -132,9 +139,11 @@ async def read_talk(
     chat_id, full = shown["id"], shown["scope"] == "owner_dm"
     has_more = False
     if after is not None:
-        rows = await app.store.get_chat_messages_after(chat_id, after, include_events=not full)
+        rows = await app.store.get_chat_messages_after(chat_id, after, include_events=not full, include_reports=full)
     else:
-        newest, cursor = await app.store.get_recent_chat_messages(chat_id, FIRST_PAGE, before_id=before, include_events=not full)
+        newest, cursor = await app.store.get_recent_chat_messages(
+            chat_id, FIRST_PAGE, before_id=before, include_events=not full, include_reports=full,
+        )
         rows, has_more = list(reversed(newest)), cursor is not None
     data: dict = {
         "chat_id": chat_id,

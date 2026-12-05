@@ -1,6 +1,7 @@
 """Plain prose from the chat model is rescued by Jev (dom.salvage) instead of being asked for again."""
 
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -10,7 +11,7 @@ from dom.actions import MAX_BUBBLES, Actions, Bubble
 from dom.agent import run_turn
 from dom.jev import JevUnavailable
 from dom.tools import core_tools
-from test_agent import FINAL, Script, ctx_for, env, make_client, reply  # noqa: F401  (env is a fixture)
+from test_agent import FINAL, OWNER, Script, ctx_for, env, make_client, reply  # noqa: F401  (env is a fixture)
 from test_guard import OUTGOING
 from test_usage import deliver, online
 from tghelpers import FRIEND, GROUP, OWNER, tg
@@ -328,3 +329,38 @@ async def test_rescued_prose_has_its_dashes_rewritten():
     """P1: rescued prose is a reply the model composed, so its dashes go as they do in parsed actions."""
     saved = await rescue(FakeJev(), "Honestly — I loved it. Pages 3–5 were the best — The ending too.")
     assert texts(saved) == ["Honestly, I loved it. Pages 3-5 were the best. The ending too."]
+
+
+@pytest.mark.parametrize(("request_text", "prose", "fallback"), [
+    ('note that my bike is the blue one", then "actually remove the bike note',
+     "both done, bike noted, then gone. nothing kept.", "got it, i'll jot that down."),
+    ("note that my bike is blue", "Noted.", "got it, i'll jot that down."),
+    ("note that my bike is blue", "Saved it.", "got it, i'll jot that down."),
+    ("forget the bike note", "Forgot it.", "i'll drop that note."),
+    ("remove the bike note", "Removed that note.", "i'll drop that note."),
+    ("remind me to check the bike at 8 tonight", "I set the reminder.", "nah, i haven't got that done."),
+])
+async def test_salvaged_action_claim_needs_a_receipt(env, request_text, prose, fallback):
+    script = Script(reply(content=prose), reply(content=prose))
+    ctx = replace(ctx_for(env, scope="owner_dm", chat_id=OWNER, sender=OWNER), owner_texts=(request_text,))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": request_text}], core_tools(), ctx,
+        rescue=rescuer(FakeJev(ready=("yes", 0.86)), scope="owner_dm"), keep_word=True,
+    )
+    assert [bubble.text for bubble in actions.bubbles] == [fallback]
+    assert len(script.requests) == 2
+
+@pytest.mark.parametrize(("request_text", "prose", "repaired"), [
+    ("note that my bike is the blue one", "Noted, blue bike saved.", "got it, i'll remember that."),
+    ("remove the bike note", "Removed the bike note.", "i'll drop that note."),
+    ("note that my bike is the blue one", "can't actually save that one myself.", "i'll jot that down."),
+])
+async def test_salvaged_note_reply_promises_background_write(env, request_text, prose, repaired):
+    script = Script(reply(content=prose), reply(content=json.dumps({**FINAL, "bubbles": [{"text": repaired}]})))
+    ctx = replace(ctx_for(env, scope="owner_dm", chat_id=OWNER, sender=OWNER), owner_texts=(request_text,))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": request_text}], core_tools(), ctx,
+        rescue=rescuer(FakeJev(ready=("yes", 0.90)), scope="owner_dm"), keep_word=True,
+    )
+    assert [bubble.text for bubble in actions.bubbles] == [repaired]
+    assert "background memory pass" in script.requests[1]["messages"][-1]["content"]

@@ -6,10 +6,19 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.9.14] - 2026-12-05
+
+- **Done means done.** Dom checks his chat replies against what actually ran. A queued task, an approval still waiting and a failed action each get their real status. Slow replies start with Telegram typing.
+- **Manage reminders from the owner DM.** Ask what is pending, move an existing reminder or cancel it. Timed casual reminders get their own delivery, and a repeat needs an explicit request. Older casual reminders marked done without a delivery record show as unconfirmed. Migration `0051_reminder_delivery.sql`.
+- **Desktop work has a receipt.** See the outcome and a short result for desktop and self-directed tasks in Talk. Ask Dom to check or cancel a task by its current state.
+- **Memory notices reflect saved changes.** Dom reports the lines he actually added and removed, protects recent notes during automatic tidy-up, and keeps his own journal and personality distinct from the owner's notes.
+- **`/fresh` validates its arguments.** Use it by itself to start fresh or with `undo` to bring earlier messages back.
+- **No "got it" without a saved reminder.** A short acknowledgement of a reminder request ("Laundry, got it.") needs a saved reminder behind it, and a garbled reply gets another try with the tools on offer. Dom says plainly that every reminder, critical included, fires once and doesn't keep pinging until you say done. A reminder move is reported as a move, and a desktop task's full result reaches Dom.
 - **Activity sharing handles clear updates more reliably.** Dom uses the pinned Jev classifier's lead over its next choice to recognise some updates about being out. The same rule runs in the activity-sharing check, now 57 cases, which uses clearer examples for work, finished activities and permission to share more detail.
 
 ## [0.9.13] - 2026-12-04
 
+- **`/sleep` and `/wake` take effect at once.** `/sleep` is acknowledged straight away and Dom drops any reply he hadn't sent yet; `/wake` says "Dom is up." before catching up, and a `/sleep` right after cancels the catch-up. Telegram and Talk behave the same.
 - **Browse every sticker in a set.** Open a set in Chats to see the stickers, their emoji and Dom’s descriptions as they become available. The detail view also lets you open the set in Telegram or remove it.
 - **Readable owner lists in Telegram.** Reminder cards show local dates and times, repeat schedules, and numbered Cancel and Delete buttons. Proposal, desktop task and self-directed task cards use numbered buttons too. Dom acknowledges a DM wake before catching up and gets clearer guidance for confirming reminders.
 

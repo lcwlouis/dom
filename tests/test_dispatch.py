@@ -1171,7 +1171,7 @@ async def test_restart_cap_finishes_the_third_attempt_and_queues_a_followup(setu
 
 
 
-async def test_only_long_owner_dm_requests_get_a_rotating_ack(setup_dispatch):
+async def test_long_owner_dm_requests_use_typing_without_an_ack(setup_dispatch):
     jev = FakeJev(done=1, long=True)
     app, dispatch, clock = await setup_dispatch(jev, chat_id=OWNER)
     await app.store.set_chat_auth_status(GROUP, "approved")
@@ -1186,7 +1186,7 @@ async def test_only_long_owner_dm_requests_get_a_rotating_ack(setup_dispatch):
     await deliver(app, 4, chat_id=OWNER, sender=OWNER)
     jev.long = True
     await deliver(app, 1, chat_id=GROUP)
-    assert [c[2] for c in app.bot.of("send", OWNER)] == ["On it.", "hey", "hey", "Give me a moment.", "hey", "hey"]
+    assert [c[2] for c in app.bot.of("send", OWNER)] == ["hey", "hey", "hey", "hey"]
     assert [c[2] for c in app.bot.of("send", GROUP)] == ["hey"]
 
 
@@ -1798,6 +1798,7 @@ async def test_an_explicit_reminder_requires_its_tool_after_a_final_reply(setup_
 
 @pytest.mark.parametrize("answer", ["noted", "got it, 9pm", "9pm stretch, noted", "will do"])
 async def test_a_reminder_still_unset_after_the_put_back_is_logged(setup_dispatch, answer, caplog):
+    """Dev edge re-test (5 Dec): with no reminder row, an acknowledgement is a false "got it" and never goes out."""
     from test_agent import said
 
     app, _, _ = await online_with(setup_dispatch, said(answer), said(answer), chat_id=OWNER)
@@ -1805,7 +1806,7 @@ async def test_a_reminder_still_unset_after_the_put_back_is_logged(setup_dispatc
         await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
 
     assert len(turn_requests(app)) == 2
-    assert [call[2] for call in app.bot.of("send")] == [answer]
+    assert [call[2] for call in app.bot.of("send")] == ["i haven't set that reminder yet."]
     assert "reminder not set" in caplog.text
     assert await app.dispatch.reminders.active() == []
 
