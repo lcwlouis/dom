@@ -170,7 +170,7 @@ PROPOSAL_KINDS = {
     "memory_fact": "Something to remember", "memory_edit": "An edit to my notes", "lan_address": "A change of LAN address",
     "cross_chat": "A message for another chat · expires in 2 h",
     "activity_draft": "A new activity sentence", "activity_level": "Let a chat hear more",
-    "reminder": "Imported reminder",
+    "reminder": "Imported reminder", "desktop_task": "A desktop task",
 }
 # Activity sharing's cards: each is a sentence chats would hear, so neither is ever in Approve all, and each is
 # decided by its own commit-path transaction (dom.active_context), not by `_apply`.
@@ -198,6 +198,11 @@ def plugin_review_path(body: dict) -> str:
 
 def review_button(app: App, body: dict) -> InlineKeyboardButton | None:
     return link_button(app.config, plugin_review_path(body), REVIEW_LABEL)
+
+
+def desktop_task_detail(body: dict) -> str:
+    """Everything the owner approves: the desktop it runs on and the exact brief."""
+    return f"Desktop: {body['container']}\nBrief:\n{body['brief']}"
 
 
 def summary(row: dict, *, number: int | None = None) -> str:
@@ -247,6 +252,8 @@ def summary(row: dict, *, number: int | None = None) -> str:
         return memory_edit_summary(heading, body)
     if row["kind"] == "reminder":
         return f"{heading}\n\n{import_proposal_detail(body)}".strip()
+    if row["kind"] == "desktop_task":
+        return f"{heading}\n\n{desktop_task_detail(body)}\n\nDom read outside content before asking for this, so it waits for your OK"
     if row["kind"] in ACTIVITY_KINDS:
         return heading
     if row["kind"] == "cross_chat":
@@ -264,7 +271,8 @@ def summary(row: dict, *, number: int | None = None) -> str:
             prefix = "Voice note script:\n"
         else:
             prefix = ""
-        return f"{heading}\n\n{prefix}{body['text']}\n\nReason: {body['reason']}\n{leak} · Expires in 2 h"
+        why = "\nDom read outside content before drafting this, so it waits for your OK" if body.get("outside_content") else ""
+        return f"{heading}\n\n{prefix}{body['text']}\n\nReason: {body['reason']}\n{leak} · Expires in 2 h{why}"
     return heading
 
 
@@ -324,6 +332,11 @@ class Proposals:
                 }
             except ValueError:
                 raise ValueError("a LAN address change needs old and new IPv4 addresses") from None
+        elif kind == "desktop_task":
+            if self.app.desktop_worker is None:
+                raise ValueError("desktop is unavailable")
+            container = self.app.desktop_worker.check_task(body.get("brief"), body.get("container"))
+            body = {"brief": body["brief"].strip(), "container": container}
         else:
             raise ValueError("unknown proposal kind")
         at = self.app.dispatch.now().astimezone(timezone.utc).isoformat()
@@ -435,7 +448,7 @@ class Proposals:
         from dom.telegram.executor import FloodBudget, send_text
 
         kind = row["kind"]
-        if kind in ("cross_chat", "memory_edit"):
+        if kind in ("cross_chat", "memory_edit", "desktop_task"):
             options = {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
         keyboard = [buttons(row["public_id"])]
         if kind == "reminder" and json.loads(row["body_json"])["unavailable"]:
@@ -445,8 +458,8 @@ class Proposals:
         sent = await send_text(
             app.bot, app.owner_id, text, sleep=app.sleep,
             budget=FloodBudget() if kind == "cross_chat" else None,
-            # Keep the exact cross-chat text visible for approval, including any link destinations.
-            literal=kind == "cross_chat", pre=kind == "memory_edit",
+            # Keep the exact cross-chat text or task brief visible for approval, including any link destinations.
+            literal=kind in ("cross_chat", "desktop_task"), pre=kind == "memory_edit",
             disable_notification=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard), **options,
         )
         message_id = getattr(sent, "message_id", None)
@@ -660,6 +673,12 @@ class Proposals:
             )
         if row["kind"] == "activity_level":
             return await app.active_context.learning.decide(proposal_id, "allow" if approve else "notnow", via="dashboard")
+        if row["kind"] == "desktop_task" and approve:
+            if now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME:  # a held brief goes stale fast
+                if await app.store.decide_proposal(proposal_id, "expired", at, self._apply):
+                    await app.store.record_owner_event(f"Expired proposal #{row['public_id']}")
+                return "Expired"
+            return await self._start_task(row, body, at)
         try:
             if row["kind"] == "plugin":
                 return await app.plugins.decide(body["name"], body["hash"], "approve" if approve else "reject")
@@ -693,8 +712,34 @@ class Proposals:
             await app.store.record_owner_event(f"{status.capitalize()} proposal #{row['public_id']}")
         return status.capitalize()
 
+    async def _start_task(self, row: dict, body: dict, at: str) -> str:
+        """Start an approved desktop task. The approval is taken only once the desktop can start it, so a busy desktop
+        leaves the card pending, and only once, so two taps start one task."""
+        app = self.app
+        claimed = False
+
+        async def claim() -> str | None:
+            nonlocal claimed
+            claimed = await app.store.decide_proposal(row["id"], "approved", at, self._apply)
+            return None if claimed else "already handled"
+
+        try:
+            if app.desktop_worker is None:
+                raise ValueError("desktop is unavailable")
+            await app.desktop_worker.enqueue(app.owner_id, body["brief"], body["container"], claim=claim)
+        except ValueError as error:
+            if claimed:
+                await app.store.record_owner_event(f"Approved proposal #{row['public_id']}, but the desktop task did not start")
+                return f"Approved, but it did not start: {error}"[:200]  # a button answer holds 200
+            again = await app.store.get_proposal(row["id"])
+            if str(error) == "already handled" or again is None or again["status"] != "pending":
+                return "already handled"  # another tap took it meanwhile
+            return f"Still pending, not started: {error}"[:200]
+        await app.store.record_owner_event(f"Approved proposal #{row['public_id']}")
+        return "Approved"
+
     def _apply(self, kind: str, body: dict) -> None:
-        if kind == "cross_chat":
+        if kind in ("cross_chat", "desktop_task"):  # carried out by their own paths once claimed
             return
         if kind == "soul_edit":
             if edits_world(body):

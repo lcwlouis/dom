@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING
@@ -16,7 +16,7 @@ from dom.config import HOST_NAME
 from dom.desktop.client import SandboxError
 from dom.desktop.files import drop_stale
 from dom.desktop.sandbox import DEFAULT, GUEST, Host, LocalSandbox, RemoteSandbox, read_free_memory_mb
-from dom.desktop.worker import ACTIVE, DesktopWorker
+from dom.desktop.worker import ACTIVE, DesktopWorker, check_brief
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -44,6 +44,9 @@ class Lane:
 
     def idle(self) -> bool:
         return not self.worker.busy() and self.status() in ("stopped", "error")
+
+
+GUEST_ONLY = "that desktop is kept for tasks that groups and friends ask for"
 
 
 class DesktopFleet:
@@ -203,13 +206,33 @@ class DesktopFleet:
         finally:
             await self.drop_idle()
 
-    async def enqueue(self, chat_id: int, brief: str, container: str | None = None) -> int:
+    def check_task(self, brief: object, container: object = None) -> str:
+        """The container an owner task with this brief would run in, or ValueError saying why it never could. Starts
+        nothing and creates no container; whether it can run right now is `enqueue`'s call."""
+        check_brief(brief)
+        name, host = self._resolve(container)
+        if name == GUEST or host.config.guest:
+            raise ValueError(GUEST_ONLY)
+        return name
+
+    async def enqueue(
+        self, chat_id: int, brief: str, container: str | None = None, *,
+        claim: Callable[[], Awaitable[str | None]] | None = None,
+    ) -> int:
+        """`claim` is asked last, once nothing else stands in the way: it takes an approval that may be used only once,
+        or returns why the task must not start."""
         await self.drop_idle()
         lane = self.lane(container)
         if self.for_guests(lane):
-            raise ValueError("that desktop is kept for tasks that groups and friends ask for")
+            raise ValueError(GUEST_ONLY)
+
+        async def admit() -> str | None:
+            if reason := await self._refusal(lane):
+                return reason
+            return await claim() if claim is not None else None
+
         try:
-            return await lane.worker.enqueue(chat_id, brief, admit=lambda: self._refusal(lane))
+            return await lane.worker.enqueue(chat_id, brief, admit=admit)
         finally:
             await self.drop_idle()
 

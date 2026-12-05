@@ -896,3 +896,18 @@ async def test_every_note_writing_prompt_carries_the_capability_rule():
     assert NO_CAPABILITY_NOTES in SYSTEM_PROMPT
     assert NO_CAPABILITY_NOTES in memory_import._ORGANIZE_SYSTEM
     assert NO_CAPABILITY_NOTES in journal_archive._FRAME.format(cap=100)
+
+
+async def test_doms_own_journal_never_reaches_the_pass_and_his_lines_are_marked_his(make_app, tmp_path):
+    """Meals from Dom's own journal must not become facts about the owner."""
+    for rel in ("memory/JOURNAL.md", "private/JOURNAL.md", "memory/journal/RECENT.md", "private/journal/RECENT.md"):
+        files(tmp_path, rel, "entry: canteen noodles and barley tea\n")
+    app = make_app(contents=(ops(),))
+    await put(app, OWNER, 1, "what did you do today?", sender=OWNER, authored=True)
+    await put(app, OWNER, 2, "standup, then a long bus ride", role="assistant")
+    await MemoryPass(app).run(OWNER)
+    sent = request_text(app)
+    assert "canteen noodles" not in sent and "long bus ride" in sent
+    system = app.script.requests[0]["messages"][0]["content"]
+    assert 'Messages with role="assistant" are Dom\'s own' in system
+    assert "never a fact about anyone else" in system

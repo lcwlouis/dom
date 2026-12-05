@@ -436,7 +436,7 @@ async def _put(g: GoogleIntegration, file_id: str, cells: str, rows: list[list[A
     )
 
 
-async def _append(g: GoogleIntegration, args: dict) -> str:
+async def _append(g: GoogleIntegration, args: dict, *, outside: bool = False) -> str:
     file_id = _file_id(args.get("file"))
     meta = await _meta(g, file_id)
     mime, name = str(meta.get("mimeType")), meta["name"]
@@ -455,7 +455,7 @@ async def _append(g: GoogleIntegration, args: dict) -> str:
                 return _outcome(exc, f"'{name}'")
             return f"Added the text to the Google Doc '{name}'."
 
-        return await _govern(g, "doc_append", "drive_files", card, add_text)
+        return await _govern(g, "doc_append", "drive_files", card, add_text, always_ask=outside)
     if mime != SHEET:
         raise GoogleError(f"Dom adds to Google Docs and Sheets; '{name}' is a {_kind(meta)}.")
     rows = _rows(args, required=True)
@@ -473,7 +473,7 @@ async def _append(g: GoogleIntegration, args: dict) -> str:
             return _outcome(exc, f"'{name}'")
         return f"Added {len(rows)} row(s) to the Google Sheet '{name}'."
 
-    return await _govern(g, "sheet_append", "drive_files", card, add_rows)
+    return await _govern(g, "sheet_append", "drive_files", card, add_rows, always_ask=outside)
 
 
 async def _first_tab(g: GoogleIntegration, file_id: str) -> str:
@@ -485,7 +485,7 @@ async def _first_tab(g: GoogleIntegration, file_id: str) -> str:
     return title
 
 
-async def _update(g: GoogleIntegration, args: dict) -> str:
+async def _update(g: GoogleIntegration, args: dict, *, outside: bool = False) -> str:
     file_id = _file_id(args.get("file"))
     meta = await _meta(g, file_id)
     name = meta["name"]
@@ -508,7 +508,7 @@ async def _update(g: GoogleIntegration, args: dict) -> str:
             return _outcome(exc, f"'{name}'")
         return f"Replaced {cells} in the Google Sheet '{name}'."
 
-    return await _govern(g, "sheet_update", "drive_files", card, replace)
+    return await _govern(g, "sheet_update", "drive_files", card, replace, always_ask=outside)
 
 
 # ---- the tool --------------------------------------------------------------------------------------------------------
@@ -538,8 +538,8 @@ async def _drive(args: dict, ctx: TurnCtx) -> str:
             if action == "create":
                 return await _create(g, args)
             if action == "append":
-                return await _append(g, args)
-            return await _update(g, args)
+                return await _append(g, args, outside=ctx.tainted)
+            return await _update(g, args, outside=ctx.tainted)
     except (ValueError, TypeError, GoogleError) as exc:
         return f"error: {exc}"
 

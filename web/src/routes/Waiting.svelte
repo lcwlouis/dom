@@ -58,6 +58,7 @@
     activity_draft: "New activity",
     activity_level: "Let a chat hear more",
     reminder: "Imported reminder",
+    desktop_task: "Desktop task",
   };
   const ICONS: Record<string, Component> = {
     soul_edit: Sparkles,
@@ -70,6 +71,7 @@
     activity_draft: Radio,
     activity_level: Lightbulb,
     reminder: Bell,
+    desktop_task: Monitor,
   };
   const MEMORY_KINDS = new Set(["memory_edit", "memory_fact"]);
   // What other chats may know (PAC): each is a sentence chats would hear, so each gets its own answer and Approve all
@@ -218,6 +220,8 @@
         {#if card.places?.length}<p>Used in {card.places.join(", ")}.</p>{/if}
         {#if card.macs?.length}<p class="text-muted-foreground">Device {card.macs.join(", ")}</p>{/if}
         <p class="text-muted-foreground">Dom uses the new address after his next restart.</p>
+      {:else if card.kind === "desktop_task"}
+        <pre class="max-h-64 overflow-auto rounded-lg border bg-raised/50 p-3 font-mono text-[0.8rem] break-words whitespace-pre-wrap">{card.text}</pre>
       {:else if card.kind === "cross_chat"}
         <pre class="max-h-64 overflow-auto rounded-lg border bg-raised/50 p-3 font-mono text-[0.8rem] break-words whitespace-pre-wrap">{card.text}</pre>
         <p>{card.reason}</p>
