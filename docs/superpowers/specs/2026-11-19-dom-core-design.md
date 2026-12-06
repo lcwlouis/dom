@@ -206,6 +206,7 @@ Edits are handled, including edits made while Dom was offline.
 | `find_devices` | owner DM, read-only: LAN devices; a moved configured host becomes a `lan_address` proposal |
 | `task_mode` | owner DM: `start` or `end` assistant mode for planning, research or admin |
 | `propose_memory_edit` | owner DM, only when `memory_self_edit` is on (§4) |
+| `memory_checkup` | owner DM, only when `memory_self_edit` is on, read-only: the memory doctor's look at one chat's notes and recent messages when the owner says Dom seems off |
 | `start_desktop_task` | owner DM, only when a desktop host is usable (§9) |
 | `coding_overview` / `coding_thread` / `coding_search` / `coding_send` | owner DM, only when the T3 bridge is available; `coding_send` asks the owner to confirm the exact text |
 | ~~`memory`~~ | replaced by the background memory pass (`dom/memory_pass.py`): after an online session ends, or when unprocessed messages are about to leave the chat window (since W17: when a trim would drop messages the pass has not read, the trim waits for the pass), one model call turns new messages into add / replace / remove ops on the scope's note files, limits enforced; `private/` files in `owner_dm` only. Replies never write notes. |
