@@ -256,7 +256,7 @@
                   "Clear the activity",
                   "activity",
                   undefined,
-                  pick.source_msg ? { href: `/app/talk?message=${pick.source_msg}`, text: `from your DM, ${pick.source_at}` } : undefined,
+                  pick.source_msg ? { href: `/app?message=${pick.source_msg}`, text: `from your DM, ${pick.source_at}` } : undefined,
                 )}
               {/if}
               {#each data.now.typed as line (line.position)}

@@ -13,6 +13,7 @@
   import ChatMedia from "$lib/components/ChatMedia.svelte";
   import ChatMessages from "$lib/components/ChatMessages.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
+  import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import StickerSetDialog from "$lib/components/StickerSetDialog.svelte";
   import IconButton from "$lib/components/kit/IconButton.svelte";
@@ -26,11 +27,11 @@
   import { Label } from "$lib/components/ui/label";
   import * as Select from "$lib/components/ui/select";
   import { Slider } from "$lib/components/ui/slider";
-  import type { Destination } from "$lib/nav";
+  import type { Destination, Tab } from "$lib/nav";
   import { toast } from "$lib/toast.svelte";
   import { cn } from "$lib/utils";
 
-  let { destination }: { destination: Destination } = $props();
+  let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   type Written = ChatsData & { message: string; changed?: boolean };
 
@@ -174,13 +175,14 @@
   const changed = (chat: Chat) => chat.sliders.filter((slider) => slider.custom).length;
 </script>
 
-<PageHeader kicker="Conversations" title="Chats" subtitle={destination.blurb}>
+<PageHeader kicker={destination.label} title="Chats" subtitle={tab.blurb}>
   {#snippet aside()}
     {#if data && data.pending}
       <Button href="/app/waiting" variant="secondary" size="sm">{data.pending} waiting for approval</Button>
     {/if}
   {/snippet}
 </PageHeader>
+<PageTabs {destination} {tab} />
 
 {#if data === null && failed}
   <StatusNote tone="error" title="Couldn't load chats" detail={`Dom's dashboard answered: ${failed}.`}>

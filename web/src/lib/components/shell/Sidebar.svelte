@@ -86,9 +86,9 @@
   </Tooltip.Root>
 {/snippet}
 
-<!-- Desktop only: the kit's sidebar, folding to a rail of icons. Control surface is the six destinations of the phone
-     menu; their own pages are the tabs under each page's header, so the sidebar doesn't repeat them. Waiting for you
-     sits at the foot, with its count, one click from anywhere. -->
+<!-- Desktop only: the kit's sidebar, folding to a rail of icons. The four destinations of the phone menu, Chat first
+     (where the dashboard opens); their own pages are the tabs under each page's header, so the sidebar doesn't repeat
+     them. Waiting for you sits at the foot, with its count, one click from anywhere. -->
 <div class="relative z-40 hidden border-r bg-rail lg:block">
 <aside
   class={cn(
@@ -136,8 +136,7 @@
   </div>
 
   <nav id="sidebar-nav" aria-label="Main" class={cn("flex w-full flex-1 flex-col", compact ? "mt-6 items-center" : "mt-8")}>
-    <h2 id="nav-control" class={cn("kicker mb-2 px-3", compact && "sr-only")}>Control surface</h2>
-    <ul aria-labelledby="nav-control" class={cn("flex flex-col gap-1", !compact && "w-full")}>
+    <ul class={cn("flex flex-col gap-1", !compact && "w-full")}>
       {#each destinations as destination (destination.id)}
         {@const here = destination.id === current.id && path !== waiting.href}
         <li>{@render link(destination.href, destination.label, destination.icon, here, path === destination.href ? "page" : here ? "location" : undefined)}</li>

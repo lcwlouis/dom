@@ -12,6 +12,7 @@
   import { getJSON, send, type HomeData, type TalkChat, type TalkData, type TalkMessage, type TraceSummary } from "$lib/api";
   import { ACTIVITY_LABELS } from "$lib/components/Orbit.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
+  import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import AppPicker from "$lib/components/kit/AppPicker.svelte";
   import IconButton from "$lib/components/kit/IconButton.svelte";
@@ -24,7 +25,11 @@
   import * as Sheet from "$lib/components/ui/sheet";
   import { Switch } from "$lib/components/ui/switch";
   import { toast } from "$lib/toast.svelte";
+  import type { Destination, Tab } from "$lib/nav";
   import { cn } from "$lib/utils";
+
+  // Where the dashboard opens (/app): Chat's first tab.
+  let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   // The owner DM, written to from the dashboard (dom/talk.py): the same conversation as Telegram. The page polls
   // /api/talk with a cursor, every second while Dom is composing and every few seconds otherwise, and not at all
@@ -466,8 +471,10 @@
 <!-- On a phone the page's header gives its room to the conversation: the card's own bar names the chat. The heading
      stays for screen readers and for the router, which moves focus to it. -->
 <div class="max-lg:sr-only">
-  <PageHeader kicker="Talk" title="Dom" subtitle="The same conversation as your Telegram DM. What you write here goes there too. Pick another chat to read it and its traces, or to leave Dom a note there." />
+  <PageHeader kicker={destination.label} title="Dom" subtitle="The same conversation as your Telegram DM. What you write here goes there too. Pick another chat to read it and its traces, or to leave Dom a note there." />
 </div>
+<!-- Chat's tabs (Talk, Chats) on a wide screen; on a phone the menu has them, and the conversation keeps the room. -->
+<div class="max-lg:hidden"><PageTabs {destination} {tab} /></div>
 
 {#if !loaded && failed}
   <StatusNote tone="error" title="Couldn't load the conversation" detail={`Dom's dashboard answered: ${failed}.`}>

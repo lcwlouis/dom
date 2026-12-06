@@ -247,7 +247,7 @@
               <div class="col-span-full grid gap-1">
                 <p class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-muted-foreground">
                   {#if status.source_msg}
-                    <a href={`/app/talk?message=${status.source_msg}`} class="text-signal-strong underline underline-offset-2 hover:decoration-2">from your DM, {stamp(status.started)}</a>
+                    <a href={`/app?message=${status.source_msg}`} class="text-signal-strong underline underline-offset-2 hover:decoration-2">from your DM, {stamp(status.started)}</a>
                     <span aria-hidden="true">·</span>
                   {/if}
                   <span>{span(status.started, status.ended_at)}</span>
@@ -285,7 +285,7 @@
                     </div>
                     <div class="flex flex-wrap items-center gap-2 sm:justify-end">
                       {#if replies}
-                        <a href={`/app/talk?chat=${row.chat_id}`} class="inline-flex items-center gap-1 text-meta text-signal-strong underline underline-offset-2 hover:decoration-2">
+                        <a href={`/app?chat=${row.chat_id}`} class="inline-flex items-center gap-1 text-meta text-signal-strong underline underline-offset-2 hover:decoration-2">
                           <MessageSquare class="size-3.5" aria-hidden="true" />{plural(replies, "reply", "replies")} in {row.title}
                         </a>
                         {#if row.replies.hidden}

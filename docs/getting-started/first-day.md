@@ -33,7 +33,7 @@ per-area limits for chat, media, search, desktop and memory. Your DM still adds 
 It is exempt from caps by default, so set `cap_owner_dm = true` if you want those limits to apply in your DM too.
 
 Edit `~/dom-home/config.toml` and restart Dom to apply file changes. With the dashboard enabled, you can make these
-changes in **System → Spend** without restarting. See [Spend limits](../guides/spend-limits.md).
+changes in **Settings → Spend** without restarting. See [Spend limits](../guides/spend-limits.md).
 
 ## Try the dashboard on your machine
 
@@ -43,7 +43,7 @@ the token in an HTTP header on each request, including requests from a browser. 
 check access.
 
 Home shows presence and what is waiting for you. Use **Chats** to see conversations, **Memory** to inspect notes
-and **System → Spend** to review costs. To open the dashboard from another device, follow the
+and **Settings → Spend** to review costs. To open the dashboard from another device, follow the
 [Cloudflare Access setup](../guides/dashboard.md).
 
 ## Make a first backup

@@ -497,7 +497,7 @@ async def check_cap(app: App, *, fresh: bool = False) -> bool:
     return full
 
 
-FULL_MESSAGE = "The workspace is full, so the desktop stopped. Delete some files in Work → Files, then ask again."
+FULL_MESSAGE = "The workspace is full, so the desktop stopped. Delete some files in Library → Files, then ask again."
 
 
 def mount_problem(home: Path) -> str | None:

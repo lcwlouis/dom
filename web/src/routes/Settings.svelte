@@ -699,7 +699,7 @@
   {/if}
 {/snippet}
 
-<PageHeader kicker="System / Configuration" title="Settings" subtitle="Fine-tune how Dom thinks and what he may do." />
+<PageHeader kicker={`${destination.label} / Configuration`} title="Settings" subtitle="Fine-tune how Dom thinks and what he may do." />
 <PageTabs {destination} {tab} />
 
 {#if models === null && failed}

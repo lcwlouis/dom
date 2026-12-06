@@ -262,7 +262,7 @@
   </li>
 {/snippet}
 
-<PageHeader kicker="Home" title="Waiting for you" subtitle="Everything Dom won't do until you say so." />
+<PageHeader kicker="For you" title="Waiting for you" subtitle="Everything Dom won't do until you say so." />
 
 {#if gone}<GoneNote text="That proposal is gone. It may have been deleted." ondismiss={() => (gone = false)} />{/if}
 

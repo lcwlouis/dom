@@ -29,7 +29,7 @@ Nothing from assistant mode reaches groups or friends' DMs. Booking is separate:
 ## Skills, reminders and history cleanup
 
 Approved skills live under `<home>/skills/<name>/SKILL.md`. On the dashboard's
-Work → Own work page or with `/skills`, the owner can retire a skill (its files stay on
+Today → Own work page or with `/skills`, the owner can retire a skill (its files stay on
 disk, Dom stops listing or using it, and it stays retired across approved edits
 until explicitly restored) or delete it. To schedule a reminder, ask Dom in your DM, for example
 "remind me to stretch at 9pm". A task such as "to stretch" or timing such as "at 9pm" marks it

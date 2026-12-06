@@ -17,11 +17,16 @@
   import { money, withCalendar } from "$lib/components/home/presence";
   import Orbit, { ACTIVITY_LABELS } from "$lib/components/Orbit.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
+  import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import { Badge } from "$lib/components/ui/badge";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
   import { Progress } from "$lib/components/ui/progress";
+  import type { Destination, Tab } from "$lib/nav";
+
+  // Today's Overview: the day at a glance, under Today's tabs (Tasks, Reminders, Own work).
+  let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   const REFRESH_MS = 15_000; // the orbit follows Dom's activity this closely
   const CALENDAR_REFRESH_MS = 60_000;
@@ -84,29 +89,35 @@
   const stateWord = { online: "Online", asleep: "Asleep", offline: "Offline" } as const;
 </script>
 
+{#if data?.setup}
+  <PageHeader kicker="Setup" title="Claim Dom in Telegram" subtitle="Once Dom knows his owner, reload this page." />
+{:else}
+  <!-- One header while loading, after a failure and once the day is in, so the heading the router focuses on arrival
+       stays the same element (and keeps focus) when the greeting replaces "Today". -->
+  <PageHeader
+    kicker={data ? `${destination.label} / ${data.now.date}` : destination.label}
+    title={data ? `${data.now.greeting}.` : "Today"}
+    subtitle={data
+      ? data.waiting.count
+        ? `${data.waiting.count} ${data.waiting.count === 1 ? "thing is" : "things are"} waiting for you. Here's what Dom has been up to.`
+        : "All quiet. Here's what Dom has been up to."
+      : failed
+        ? undefined
+        : "Loading what Dom has been up to…"}
+  />
+  <PageTabs {destination} {tab} />
 {#if data === null && failed}
-  <PageHeader kicker="Overview" title="Home" />
-  <StatusNote tone="error" title="Couldn't load Home" detail={`Dom's dashboard answered: ${failed}.`}>
+  <StatusNote tone="error" title="Couldn't load Today" detail={`Dom's dashboard answered: ${failed}.`}>
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
 {:else if data === null}
-  <PageHeader kicker="Overview" title="Home" subtitle="Loading what Dom has been up to…" />
   <div class="grid gap-4 lg:grid-cols-[1.45fr_1fr]" aria-hidden="true">
     {#each [0, 1, 2, 3] as index (index)}
       <div class="h-52 animate-pulse rounded-xl border bg-surface"></div>
     {/each}
   </div>
-{:else if data.setup}
-  <PageHeader kicker="Setup" title="Claim Dom in Telegram" subtitle="Once Dom knows his owner, reload this page." />
 {:else}
   {@const home = data}
-  <PageHeader
-    kicker={`Overview / ${home.now.date}`}
-    title={`${home.now.greeting}.`}
-    subtitle={home.waiting.count
-      ? `${home.waiting.count} ${home.waiting.count === 1 ? "thing is" : "things are"} waiting for you. Here's what Dom has been up to.`
-      : "All quiet. Here's what Dom has been up to."}
-  />
 
   {#if failed}
     <StatusNote tone="error" title="Couldn't refresh" detail={`Showing what Dom said at ${home.now.clock}.`} class="mb-4">
@@ -327,4 +338,4 @@
     </Card.Root>
   </div>
 {/if}
-
+{/if}

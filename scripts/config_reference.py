@@ -133,7 +133,7 @@ def render() -> str:
         table(fields(DesktopHost, "desktop.hosts[].")),
         "### Desktop tasks for groups and friends",
         "A group or a friend may ask Dom for a web lookup that needs the desktop. Each one waits for your Allow once on a "
-        "card in your DM (there is no Allow always, and Never in System → Access turns it off). Each one runs in a "
+        "card in your DM (there is no Allow always, and Never in Settings → Access turns it off). Each one runs in a "
         "fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. "
         "A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. "
         "See [Desktop](../guides/desktop.md#desktop-tasks-for-groups-and-friends).",
@@ -306,7 +306,7 @@ def render() -> str:
         table(fields(UpdateConfig, "update.")),
         "## Activity sharing",
         "What chats you've turned on may know about what you're doing: one short sentence you approved, never your "
-        "words (see [Activity sharing](../guides/activity-sharing.md)). System → Settings → What other chats may know edits these; "
+        "words (see [Activity sharing](../guides/activity-sharing.md)). Settings → What other chats may know edits these; "
         "`on` needs the leak guard.",
         table(fields(ActiveContextConfig, "active_context.")),
         "See [Update and roll back](../guides/update-and-roll-back.md) for how `/update` and `dom deploy` switch releases.",

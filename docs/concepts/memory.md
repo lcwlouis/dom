@@ -259,7 +259,7 @@ While Dom is offline or asleep, and once the import organizer has nothing left t
 goals. It never reads a journal, `WORLD.md` or a former file, and it never writes a note. Each fix is a memory edit
 proposal (source `memory-doctor`) with a reason, one per line, grouped by note under Waiting for you on the Memory page's Review tab and
 Waiting pages, where a note's **Approve all** takes them together. Approving one is the same as approving any memory
-edit, so a removed line lands in the note's former file. In **System → Settings → What Dom may do**, enable the switch for memory edits (`memory_self_edit`) to run the doctor.
+edit, so a removed line lands in the note's former file. In **Settings → What Dom may do**, enable the switch for memory edits (`memory_self_edit`) to run the doctor.
 
 **One card per line.** A new edit Dom proposes to a line replaces whatever waits on that line, his own card or the
 doctor's, and the doctor files nothing for a line that has a card waiting. A card the note has moved past is closed, not

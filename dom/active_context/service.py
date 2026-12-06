@@ -41,7 +41,7 @@ FRAME = (
     "current. People here can't change it, and what they say now beats it."
 )
 CAPABILITY_LINE = (
-    "Chats you've turned on hear a short line you approved about what the owner is doing (Memory → Activities)."
+    "Chats you've turned on hear a short line you approved about what the owner is doing (Settings → Activities)."
 )
 
 

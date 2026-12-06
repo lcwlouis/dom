@@ -1,4 +1,4 @@
-"""JSON API for Memory → Activities and Memory → Carried history (PAC spec §12, §12.1), under api_memory.PREFIX.
+"""JSON API for Settings → Activities and Settings → Carried history (PAC spec §12, §12.1), under api_memory.PREFIX.
 
 Every POST is in JSON_POSTS, so it needs the dashboard's auth, a same-origin Origin and a JSON body; every GET is
 owner-only and sent with `no-store` (the app's security headers). Every change goes through the commit path in
@@ -509,7 +509,7 @@ async def try_again(request: Request) -> dict:
 
 @router.post(ACT + "/settings")
 async def settings(request: Request) -> dict:
-    """The "What other chats may know" group of System → Settings. `on` needs the leak guard (§6.4, §10)."""
+    """The "What other chats may know" group of the Settings page. `on` needs the leak guard (§6.4, §10)."""
     app = owner_app(request)
     edit = await _input(request, Settings)
     if edit.mode == "on" and not app.active_context.leak_guard_on():
