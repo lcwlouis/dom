@@ -4,6 +4,8 @@ ALTER TABLE desktop_tasks ADD COLUMN outcome TEXT CHECK(outcome IN ('done', 'par
 ALTER TABLE desktop_tasks ADD COLUMN auto_extra_steps INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE self_tasks ADD COLUMN outcome TEXT CHECK(outcome IN ('done', 'partial', 'blocked'));
 UPDATE desktop_tasks SET outcome = 'partial' WHERE status = 'done' AND error = 'Partial: it ran out of steps before it finished.';
-UPDATE self_tasks SET outcome = 'partial' WHERE status = 'done' AND error = 'Partial: it ran out of steps before it finished.';
+UPDATE self_tasks SET outcome = 'partial' WHERE status = 'done' AND error IN (
+    'Partial: it ran out of steps before it finished.', 'Partial: it stopped early because you were up.'
+);
 
 PRAGMA user_version = 55;

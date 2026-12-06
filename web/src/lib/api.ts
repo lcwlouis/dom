@@ -669,6 +669,7 @@ export type PendingPermission = {
   can_allow_always?: boolean;
   // A guest desktop request that may be allowed for a timed session; an owner-started run may not.
   can_allow_session?: boolean;
+  session_hours?: number; // how long the screenshot window of that button lasts
   dashboard_only?: boolean;
 };
 export type PermissionHistoryRow = {

@@ -266,6 +266,8 @@ class DesktopPermissions:
             raise ValueError("This one is always asked: choose Ask or Never.")
         await self.app.store.set_desktop_action_policy(action, policy, self._now())
         await self.app.store.record_owner_event(f"Set desktop permission '{action}' to {policy}")
+        if action == "guest_desktop" and policy == "never":  # no chat keeps a pass for something that is turned off
+            await self.app.guest_desktop.clear_passes()
         return await self.get_policies()
 
     async def list_site_rules(self) -> list[dict[str, Any]]:
@@ -500,9 +502,10 @@ class DesktopPermissions:
         lines: Sequence[str] = (),
         dashboard_only: bool = False,
         offer_session: bool = True,
+        quiet: bool = False,
     ) -> str:
         """Send an owner-DM approval card (Reject / Allow once / Allow always) and wait for the decision. A guest desktop
-        card also offers a timed session unless `offer_session` is False.
+        card also offers a timed session unless `offer_session` is False. A `quiet` card arrives without a sound.
 
         Returns one of: 'allowed_once', 'allowed_always', 'rejected', 'expired', 'cancelled'.
         """
@@ -517,11 +520,11 @@ class DesktopPermissions:
             action=action, site=site, detail=detail, task_id=task_id, self_task_id=self_task_id,
             dashboard_only=dashboard_only, offer_session=offer_session,
         )
-        return await self.ask(request, action, site, detail, container, lines, timeout_seconds, dashboard_only)
+        return await self.ask(request, action, site, detail, container, lines, timeout_seconds, dashboard_only, quiet)
 
     async def ask(
         self, request: _Request, action: DesktopAction, site: str, detail: str, container: str,
-        lines: Sequence[str], timeout_seconds: float, dashboard_only: bool,
+        lines: Sequence[str], timeout_seconds: float, dashboard_only: bool, quiet: bool = False,
     ) -> str:
         """Send the card of a registered request and wait for its decision."""
         app, request_id = self.app, request.id
@@ -529,7 +532,7 @@ class DesktopPermissions:
             if request.future.done():  # cancelled between registering and here: no card for a request that is over
                 return request.future.result()
             sent = await self._send_card(
-                request_id, action, site, detail, request.token, container, lines, dashboard_only,
+                request_id, action, site, detail, request.token, container, lines, dashboard_only, quiet,
             )
             if not sent:
                 row = await app.store.decide_desktop_permission_request(request_id, "expired", "timeout", self._now())
@@ -574,6 +577,7 @@ class DesktopPermissions:
         container: str,
         lines: Sequence[str] = (),
         dashboard_only: bool = False,
+        quiet: bool = False,
     ) -> bool:
         app = self.app
         assert app.owner_id is not None
@@ -605,6 +609,7 @@ class DesktopPermissions:
                 tag="Google approval" if action in GOOGLE_ACTIONS else "desktop permission",
                 bullets=bool(lines),
                 buttons=buttons,
+                **({"disable_notification": True} if quiet else {}),
                 **({"max_lines": CARD_LINES, "line_limit": CARD_LINE_LIMIT} if lines else {}),
             )
             if isinstance(message_id := getattr(sent, "message_id", None), int):
@@ -824,6 +829,7 @@ class DesktopPermissions:
                 and (row["action"] in GLOBAL_ACTIONS or normalize_site(row["site"]) is not None),
                 "dashboard_only": row["id"] in self._dashboard_only,
                 "can_allow_session": self.offers_session(row["id"], row["action"]),
+                "session_hours": self.app.config.desktop.guest.session_hours,
             }
             for row in rows
         ]

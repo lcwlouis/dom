@@ -3,11 +3,12 @@ note on every result and the shortening of old results."""
 
 import asyncio
 import itertools
+from datetime import datetime, timezone
 
 from dom.anthropic_api import CONTENT_KEY
 from dom.config import DesktopConfig, GuestDesktopConfig
 from dom.desktop import worker as worker_module
-from dom.desktop.worker import ENDED_SHORT, KEEP_RESULTS, NOT_RUN, DesktopWorker
+from dom.desktop.worker import ENDED_SHORT, KEEP_RESULTS, NOT_RUN, TRIM_BATCH, DesktopWorker
 from test_desktop_worker import Sandbox, call, task_row, wait_task, worker_for
 from tghelpers import OWNER, ref
 
@@ -155,6 +156,59 @@ async def test_scrolling_counts_as_a_repeat_only_while_the_screen_stays_the_same
         assert (row["outcome"], row["steps"]) == (outcome, steps)
 
 
+class Waiting(Same):
+    async def bash(self, command):
+        return {"stdout": "still waiting"}
+
+
+async def test_an_explicit_wait_is_not_a_repeat(make_app):
+    app = make_app()
+    nap = call("run_shell", command="sleep 30; ls /tmp/done")
+    worker = await worker_for(app, *[nap] * 8, call("finish", result="It arrived."), INVALID)
+    app.sandbox.__class__ = Waiting
+    _, row = await run(app, worker)
+    assert (row["status"], row["outcome"], row["steps"]) == ("done", "done", 9)
+    assert not any("times in a row" in text for text in results(app.client.requests[8]))
+    # The same call without a sleep is a loop.
+    app = make_app()
+    worker = await worker_for(app, *[call("run_shell", command="ls /tmp/done")] * 6, call("finish", result="x"), INVALID)
+    app.sandbox.__class__ = Waiting
+    _, row = await run(app, worker)
+    assert (row["outcome"], row["steps"]) == ("blocked", 6)
+
+
+# ---- the cost cap ------------------------------------------------------------------------------------------------------
+
+
+async def test_the_cost_cap_keeps_back_enough_for_the_wrap_up(make_app):
+    app = make_app()
+    app.config = app.config.model_copy(update={"daily_spend_cap_usd": 0})  # only the task's own cap is in play
+
+    async def spending():
+        await app.store.record_usage(datetime.now(timezone.utc).isoformat(), "desktop", "m", "example.org", OWNER, 0, 0, 0.46, 0)
+        return call("read_page")
+
+    worker = await worker_for(app, spending, call("finish", result="Found half of it."), INVALID)  # the cap is $0.50
+    _, row = await run(app, worker)
+    assert (row["status"], row["outcome"], row["error"], row["steps"]) == ("done", "partial", ENDED_SHORT["cost"], 1)
+    assert row["result"] == "Found half of it."
+    assert [schema["function"]["name"] for schema in app.client.requests[1][1]] == ["finish"]  # the wrap-up call
+    assert last_notice(app).startswith("Partly done: Example\nFound half of it.")
+
+
+async def test_a_task_past_its_whole_cost_cap_still_fails_without_a_report(make_app):
+    app = make_app()
+    app.config = app.config.model_copy(update={"daily_spend_cap_usd": 0})
+
+    async def spending():
+        await app.store.record_usage(datetime.now(timezone.utc).isoformat(), "desktop", "m", "example.org", OWNER, 0, 0, 0.6, 0)
+        return call("read_page")
+
+    worker = await worker_for(app, spending, call("finish", result="Never asked."), INVALID)
+    _, row = await run(app, worker)
+    assert row["status"] == "failed" and "cost cap" in row["error"] and len(app.client.requests) == 1
+
+
 # ---- the finish outcome ------------------------------------------------------------------------------------------------
 
 
@@ -209,19 +263,20 @@ async def test_old_tool_results_are_shortened_in_one_batch(make_app):
     def thinking(item):
         return {**item, CONTENT_KEY: {"model": "m", "blocks": []}}
 
+    top = KEEP_RESULTS + TRIM_BATCH
     app = make_app()
-    worker = await worker_for(app, *[thinking(call("read_page"))] * 20, call("finish", result="Read them."), INVALID)
+    worker = await worker_for(app, *[thinking(call("read_page"))] * (top + 3), call("finish", result="Read them."), INVALID)
     app.sandbox.__class__ = Long
     await run(app, worker)
     whole = lambda request: [len(text) > 2000 for text in results(request)]  # noqa: E731
-    assert whole(app.client.requests[2 * KEEP_RESULTS]) == [True] * 16  # nothing is rewritten until twice N are whole
-    assert whole(app.client.requests[2 * KEEP_RESULTS + 1]) == [False] * 9 + [True] * KEEP_RESULTS
-    final = app.client.requests[20]
-    assert whole(final) == [False] * 9 + [True] * 11
+    assert whole(app.client.requests[top]) == [True] * top  # nothing is rewritten until a whole batch is waiting
+    old = top + 1 - KEEP_RESULTS
+    assert whole(app.client.requests[top + 1]) == [False] * old + [True] * KEEP_RESULTS
+    final = app.client.requests[top + 3]
+    assert whole(final) == [False] * old + [True] * (KEEP_RESULTS + 2)  # and then not again for a whole batch
     short = results(final)[0]
     assert "Page 0 " in short and "(older result, shortened)" in short and len(short) < 800
     assert short.startswith("<untrusted_tool_result>") and "</untrusted_tool_result>" in short
-    # Signed thinking after the first edit is dropped: it was bound to the history as it was.
-    kept = [CONTENT_KEY in message for message in final[0] if message["role"] == "assistant"]
-    assert kept == [True] + [False] * 16 + [True] * 3
-    assert whole(app.client.requests[2 * KEEP_RESULTS]) == [True] * 16  # a request already sent is left as it was
+    # Only the results are shortened: every reply of the model goes back with its stored thinking.
+    assert all(CONTENT_KEY in message for message in final[0] if message["role"] == "assistant")
+    assert whole(app.client.requests[top]) == [True] * top  # a request already sent is left as it was

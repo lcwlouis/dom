@@ -689,7 +689,8 @@ async def test_the_guest_step_limit_is_enforced_and_a_partial_report_still_count
     assert (row["steps"], row["outcome"], row["error"], row["result"]) == (
         10, "partial", ENDED_SHORT["steps"], "Only found the front page.",
     )
-    assert await settled(app) == ["It opens at 9, closes at 6."]
+    # Whatever Dom wrote, code adds the last line: the chat is never left thinking it finished.
+    assert await settled(app, count=2) == ["It opens at 9, closes at 6.", "I only got part of the way."]
     assert "never claim you finished" in str(app.client.requests[-1][0])
     notice = app.bot.of("send", OWNER)[-1][2]
     assert notice.startswith("Partly done: guest task #") and "extended itself once without asking (+5 steps)" in notice
@@ -1248,3 +1249,74 @@ async def test_a_session_stored_by_an_earlier_version_still_reads(make_app):
             json.dumps({"until": "2026-03-04T13:00:00+00:00", "screenshots": shots}),
         )
         assert (await app.guest_desktop.session_grant(GROUP))["screenshots"] is shots
+
+
+async def test_a_chat_is_told_in_code_when_a_task_got_only_part_of_the_way_or_stuck(make_app):
+    for outcome, line in (("partial", "I only got part of the way."), ("blocked", "I got stuck.")):
+        app = guest_app(make_app, call("finish", result="The front page.", outcome=outcome), SAY)
+        await approve(app)
+        task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
+        await finished(app, task_id)
+        assert await settled(app, count=2) == ["It opens at 9, closes at 6.", line]
+    done = guest_app(make_app, call("finish", result="Opens at 9."), SAY)
+    await approve(done)
+    await finished(done, await done.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam"))
+    assert await settled(done) == ["It opens at 9, closes at 6."]
+
+
+async def test_no_day_pass_is_given_when_the_allowed_task_could_not_be_queued(make_app):
+    app = guest_app(make_app, call("finish", result="Open 9 to 6."), SAY)
+    await approve(app)
+
+    async def busy(*args, **kwargs):
+        raise ValueError("I'm already on a task for someone else")
+
+    app.desktop_worker.enqueue_guest = busy
+    assert "Asked the owner" in await request(app)
+    assert (await app.desktop_permissions.decide((await cards(app))["id"], "once", via="dashboard"))[0]
+    assert await settled(app) == [guest_desktop.NO]
+    assert await app.guest_desktop.session_grant(GROUP) is None and passes(app) == []
+
+
+async def test_revoking_a_day_pass_cancels_the_tasks_still_waiting_to_start(make_app):
+    from test_desktop_budget import tap
+
+    app = guest_app(make_app, call("finish", result="Open 9 to 6."), SAY)
+    await approve(app)
+    await app.guest_desktop.grant_day_pass(GROUP)
+    fleet = app.desktop_worker
+    owner_lane = fleet.lane()
+    await owner_lane.sandbox.ensure_running()
+    owner_lane.worker._job = asyncio.ensure_future(asyncio.sleep(30))  # the owner's task holds the desktop
+    task_id = await fleet.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
+    other = await app.store.enqueue_desktop_task(OWNER, "another", "pi", guest=(FRIEND, "A friend", "Sam"))
+    assert (await finished(app, task_id, "queued"))["status"] == "queued"
+    await tap(app, f"gpass:revoke:{GROUP}")
+    assert (await finished(app, task_id, "cancelled"))["status"] == "cancelled"
+    assert await app.guest_desktop.session_grant(GROUP) is None
+    assert (await app.store.get_desktop_task(OWNER, other))["status"] == "queued"  # another chat's task is left alone
+    assert await settled(app) == [guest_desktop.NO]  # the chat is told kindly that it cannot be done now
+    assert "stopped 1 waiting task" in str(await app.store.get_recent_chat_window(str(OWNER), 40))
+    owner_lane.worker._job.cancel()
+
+
+async def test_turning_guest_tasks_off_ends_every_day_pass(make_app):
+    app = guest_app(make_app)
+    await app.guest_desktop.grant_day_pass(GROUP)
+    await app.guest_desktop.grant_day_pass(FRIEND, screenshot_hours=3)
+    await app.desktop_permissions.set_policy("guest_desktop", "ask")
+    assert await app.guest_desktop.session_grant(GROUP) is not None
+    await app.desktop_permissions.set_policy("guest_desktop", "never")
+    assert await app.guest_desktop.session_grant(GROUP) is None and await app.guest_desktop.session_grant(FRIEND) is None
+
+
+async def test_the_dashboard_card_tells_the_screenshot_window_the_owner_configured(make_app):
+    app = guest_app(make_app, call("finish", result="x"), SAY)
+    app.config = app.config.model_copy(update={"desktop": app.config.desktop.model_copy(update={
+        "guest": app.config.desktop.guest.model_copy(update={"session_hours": 5}),
+    })})
+    await approve(app)
+    await request(app)
+    await cards(app)
+    [card] = await app.desktop_permissions.pending_requests()
+    assert card["can_allow_session"] is True and card["session_hours"] == 5

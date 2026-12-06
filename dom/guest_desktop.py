@@ -34,7 +34,7 @@ from dom.secrets import redact_secrets
 from dom.telegram import executor
 from dom.tools import MAX_GUEST_BRIEF as MAX_BRIEF
 from dom.traits import for_chat
-from dom.usage import ModelCallSkipped, check_model_allowed, local_hosts, model_request
+from dom.usage import ModelCallSkipped, check_model_allowed, local_hosts, model_request, task_cost_pause
 
 if TYPE_CHECKING:
     from dom.desktop.worker import SendFile
@@ -73,6 +73,8 @@ NOTE_SHORT = {
     "partial": " You only got part of the way: say plainly what is still missing, and never claim you finished.",
     "blocked": " You could not get through to an answer: say so plainly, and never claim you finished.",
 }
+# Written by code, not by the model, and always the last bubble: the chat is never told a task that fell short finished.
+SHORT_LINES = {"partial": "I only got part of the way.", "blocked": "I got stuck."}
 REQUEST_TOOL_NOTE = (
     "Asked the owner. Tell them you'll check, in your own words, and carry on. Do not promise the task will run, "
     "and do not say who must approve it. If it goes ahead you will send the answer in this chat."
@@ -179,13 +181,25 @@ class GuestDesktop:
     def revoke_button(chat_id: int) -> InlineKeyboardButton:
         return InlineKeyboardButton(text="Revoke day pass", callback_data=f"{REVOKE_CALLBACK}:revoke:{chat_id}")
 
+    async def clear_passes(self) -> None:
+        """Every chat's grant ends: the owner turned guest desktop tasks off."""
+        for key, _ in await self.app.store.kv_prefix(SESSION_KEY_PREFIX):
+            await self.app.store.kv_delete(key)
+
     async def revoke_pass(self, chat_id: int) -> bool:
-        """The owner's Revoke day pass button. False when the chat had no running grant."""
+        """The owner's Revoke day pass button: the pass ends and so do the chat's tasks still waiting to start (the
+        chat is told it cannot be done right now). False when there was neither a running grant nor a waiting task."""
+        app = self.app
         had = await self.session_grant(chat_id) is not None
         await self.revoke_session(chat_id)
-        if had:
-            await self.app.store.record_owner_event(f"Revoked the guest desktop day pass of chat {chat_id}")
-        return had
+        stopped = 0
+        for row in await app.store.desktop_tasks(app.owner_id, active=True, limit=50):
+            if row["guest_chat_id"] == chat_id and row["status"] == "queued":
+                stopped += bool(await app.desktop_worker.cancel(app.owner_id, row["id"], wait_report=False))
+        if had or stopped:
+            extra = f" and stopped {stopped} waiting task{'s' * (stopped != 1)}" if stopped else ""
+            await app.store.record_owner_event(f"Revoked the guest desktop day pass of chat {chat_id}{extra}")
+        return had or bool(stopped)
 
     async def _tell_pass(self, chat_id: int, title: str) -> None:
         if (grant := await self.session_grant(chat_id)) is None:
@@ -370,6 +384,14 @@ class GuestDesktop:
                 if not owner_run:
                     await self.say(chat_id, NOTE_NO, NO)
                 return
+            try:
+                task_id = await app.desktop_worker.enqueue_guest(brief, chat_id, title, asker)
+            except ValueError as exc:  # the host went away, or another guest task got there first: no pass for nothing
+                log.info("guest desktop task not queued: %s", exc)
+                await app.store.record_owner_event(f"A guest desktop request was allowed but could not start: {exc}. {fenced}"[:600])
+                if not owner_run:
+                    await self.say(chat_id, NOTE_NO, NO)
+                return
             if not owner_run:
                 shots = settings.session_hours if outcome == "allowed_session" else 0
                 until = await self.grant_day_pass(chat_id, screenshot_hours=shots)
@@ -378,14 +400,6 @@ class GuestDesktop:
                     f"Gave {title} a guest desktop day pass until {until.isoformat()}{extra}"
                 )
                 await self._tell_pass(chat_id, title)
-            try:
-                task_id = await app.desktop_worker.enqueue_guest(brief, chat_id, title, asker)
-            except ValueError as exc:  # the host went away, or another guest task got there first
-                log.info("guest desktop task not queued: %s", exc)
-                await app.store.record_owner_event(f"A guest desktop request was allowed but could not start: {exc}. {fenced}"[:600])
-                if not owner_run:
-                    await self.say(chat_id, NOTE_NO, NO)
-                return
             await app.store.record_owner_event(f"Allowed guest desktop task #{await app.store.public_id('d', task_id)}. {fenced}")
         except Exception as exc:
             log.warning("guest desktop request failed (%s)", type(exc).__name__)
@@ -401,7 +415,7 @@ class GuestDesktop:
             app.config.desktop.fallback_usd_per_1k_tokens, local_hosts(app.config),
         )
 
-    async def pause(self, chat_id: int, started_at: str | None) -> str | None:
+    async def pause(self, chat_id: int, started_at: str | None, final: bool = False) -> str | None:
         """Why a paid call for a task this chat asked for must not be made, or None: the chat must still be approved
         and within its spend limits, the area within its caps, and the task (from `started_at`; none for a call made
         before any task ran) and the day within the guest caps. The task's steps and what Dom says about it share these."""
@@ -412,8 +426,10 @@ class GuestDesktop:
             return "paused by a spend cap"
         fallback, free = app.config.desktop.fallback_usd_per_1k_tokens, local_hosts(app.config)
         cap = settings.task_cost_cap_usd
-        if cap and started_at and await app.store.usage_cost("desktop", chat_id, started_at, fallback, free) >= cap:
-            return f"task cost cap of ${cap:.2f} reached"
+        if cap and started_at and (reason := task_cost_pause(
+            await app.store.usage_cost("desktop", chat_id, started_at, fallback, free), cap, final=final,
+        )):
+            return reason
         if settings.daily_cost_cap_usd and await self.spent_today(chat_id) >= settings.daily_cost_cap_usd:
             return "this chat's desktop budget for today is used"
         return None
@@ -456,9 +472,13 @@ class GuestDesktop:
         chat_id, app = row["guest_chat_id"], self.app
         result = redact_secrets(row["result"] or "", app.config)
         note = NOTE_ANSWER.format(request=untrusted(row["brief"], limit=700), found=untrusted(result, limit=2500))
+        closing = ""
         if (shown := shown_status(row)) in SHORT_OF_DONE:
             note += NOTE_SHORT[shown]
-        return await self.say(chat_id, note, COULD_NOT, filtered=True, started_at=row["started_at"], files=files)
+            closing = SHORT_LINES[shown]
+        return await self.say(
+            chat_id, note, COULD_NOT, filtered=True, started_at=row["started_at"], files=files, closing=closing,
+        )
 
     async def _keep(self, row: dict, sent: list[SendFile]) -> None:
         """Keep the screenshots the chat received where the owner can look at them (Work, Files, Guest desktop). Only
@@ -484,13 +504,13 @@ class GuestDesktop:
 
     async def say(
         self, chat_id: int, note: str, fallback: str, *, filtered: bool = False,
-        started_at: str | None = None, files: tuple[SendFile, ...] = (),
+        started_at: str | None = None, files: tuple[SendFile, ...] = (), closing: str = "",
     ) -> list[SendFile]:
         """One short message from Dom to the chat, in his voice from `note`; `fallback`, a fixed line that costs
         nothing, when it cannot be written. The call is paid, so it runs under the same limits as the task's steps
         (`pause`, for the task that began at `started_at`): at a cap the chat gets the fallback and no call is made.
         With `filtered`, the text came from web content: web addresses go and the private-text check runs on it.
-        Returns the screenshots of `files` that reached the chat."""
+        `closing` is a fixed line sent after them. Returns the screenshots of `files` that reached the chat."""
         app, dispatch = self.app, self.app.dispatch
         if not await dispatch._approved(chat_id):
             return []
@@ -517,6 +537,8 @@ class GuestDesktop:
                 log.warning("could not write a guest desktop reply (%s)", type(exc).__name__)
             if filtered:
                 texts = self._clean(texts) or [fallback]
+            if closing:
+                texts = [*texts, closing]
             await executor.perform(
                 app.bot, app.store, chat_id, None, Actions(bubbles=[Bubble(text=text) for text in texts]),
                 sleep=app.sleep, link_previews=False,

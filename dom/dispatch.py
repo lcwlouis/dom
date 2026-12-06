@@ -67,7 +67,7 @@ from dom.telegram import executor, gate
 from dom.tools import Taint, Tool, TurnCtx, enabled_tools
 from dom.traits import ASSISTANT, for_chat, keep_task_mode, switch_blocker, task_mode
 from dom.triage import Triage, chat_state, persona_card, triage_offline, triage_online, triage_stay, triage_urgency
-from dom.usage import ModelCallSkipped, Usage, check_model_allowed, local_hosts, model_request, request_kind
+from dom.usage import ModelCallSkipped, Usage, check_model_allowed, local_hosts, model_request, request_kind, task_cost_pause
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -878,18 +878,20 @@ class Dispatcher:
     async def turn_allowed(self, chat_id: int, scope: Scope) -> bool:
         return (scope != "owner_dm" or chat_id == self.app.owner_id) and await self.model_allowed(chat_id)
 
-    async def desktop_pause(self, chat_id: int, started_at: str) -> str | None:
-        """Why the desktop worker must stop before its next model call, or None. Desktop spend counts toward the daily cap."""
+    async def desktop_pause(self, chat_id: int, started_at: str, final: bool = False) -> str | None:
+        """Why the desktop worker must stop before its next model call, or None. Desktop spend counts toward the daily cap.
+        `final` is the wrap-up call, which may use what the task's cost cap keeps back for it."""
         if not await self.turn_allowed(chat_id, "owner_dm"):
             return "model calls are not allowed"
         if await self.usage.over_cap(self.app.config, self.app.bot, sleep=self.app.sleep, area="desktop"):
             return "paused by a spend cap"
         settings = self.app.config.desktop
         cap = settings.task_cost_cap_usd
-        if cap and await self.app.store.usage_cost(
-            "desktop", chat_id, started_at, settings.fallback_usd_per_1k_tokens, local_hosts(self.app.config),
-        ) >= cap:
-            return f"task cost cap of ${cap:.2f} reached"
+        if cap:
+            spent = await self.app.store.usage_cost(
+                "desktop", chat_id, started_at, settings.fallback_usd_per_1k_tokens, local_hosts(self.app.config),
+            )
+            return task_cost_pause(spent, cap, final=final)
         return None
 
     async def migrate_chat(self, old_chat_id: int, new_chat_id: int, title: str = "") -> str:
