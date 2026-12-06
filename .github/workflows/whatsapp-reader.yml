@@ -1,0 +1,34 @@
+name: WhatsApp reader
+
+# The Mac's WhatsApp reader (mac/whatsapp-reader) is Swift and macOS-only, so it runs on a macOS runner, and only when
+# the reader or its build changes. The build check links nothing it must not and signs with the hardened runtime. The
+# runner's toolchain differs from the one imports.txt was made with, so unlisted imports are reported, not failed;
+# banned names still fail.
+on:
+  push:
+    branches: [main]
+    paths: ["mac/whatsapp-reader/**", "scripts/build_whatsapp_reader.py", ".github/workflows/whatsapp-reader.yml"]
+  pull_request:
+    paths: ["mac/whatsapp-reader/**", "scripts/build_whatsapp_reader.py", ".github/workflows/whatsapp-reader.yml"]
+
+# A newer push to a pull request stops the run it replaces; main keeps every run.
+concurrency:
+  group: whatsapp-reader-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  reader:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test the reader on synthetic databases
+        working-directory: mac/whatsapp-reader
+        run: swift test
+      - name: Build, check and sign it without installing
+        run: python3 scripts/build_whatsapp_reader.py --check --advisory-imports
