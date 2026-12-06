@@ -303,7 +303,45 @@ task ceiling only; the daily cap counts reported cost. Set the price above what
 your model really costs, so the ceiling errs towards stopping. A call to a model
 endpoint on your own network (a private or loopback address, or a `.local`, `.lan`
 or `.home.arpa` name, such as a home-lab vLLM) costs nothing, so a task on a local
-model is bounded by its step budget (`max_steps`), not by the dollar ceiling.
+model is bounded by its step and time budgets, not by the dollar ceiling.
+
+## Budgets and how a task ends
+
+A desktop task has a step budget (a step is a tool call or a model turn) and a working-time budget:
+
+| Task | Steps | Working time |
+| --- | --- | --- |
+| Yours | `[desktop] max_steps` (50) | `[desktop] max_minutes` (20) |
+| A group's or friend's | `[desktop.guest] max_steps` (unset: yours) | `[desktop.guest] max_minutes` (10) |
+| Dom's own | as planned | as planned |
+
+Time spent waiting for you (a log-in handoff, a permission card, a budget card) is not working time. With each result the
+model is told what is left, such as `[step 12 of 50, 8 min left]`, so it can plan and finish in time.
+
+**Extensions.** The first time one of your tasks, or a guest task, runs out of steps or time, it extends itself without
+asking: it gets its starting step budget again, with the matching working time. The owner events record it, and the final
+report says so. The next time, you get a card in your DM with **Keep going** and **Wrap up now**; no answer wraps up. A
+task never gets more than three times its starting budget, and never more than 150 steps in all, so a budget of 100 gets
+one extension of 50. Spend ceilings are not extended. Self-directed tasks are never extended.
+
+**Wrapping up.** A task that is out of steps with no extension left, or close to the end of its working time (the last
+15% of its starting time is kept back, at most 3 minutes; a tool still running then is stopped), makes one last call, which
+may only report: what it found, how far it got and what is left. If even that call gives nothing, the task fails with the
+reason.
+
+**Repeating itself.** The same tool call with the same arguments and the same result three times in a row, and the model
+is told so. At six, the task is wrapped up as blocked, with no extension. For `click`, `press`, `scroll` and
+`save_screenshot`, whose replies only say that they ran, the screen afterwards must be unchanged too.
+
+**Done, partly done, blocked.** A task finishes by saying which: done (everything the brief asked, checked), partial
+(some of it is left) or blocked (it could not do it). A task that was wrapped up is never done, whatever it says. Reports,
+`/tasks`, `/ownwork`, the Work page and what Dom remembers show **Partly done** or **Blocked**; under Dom's own report of
+such a task a plain line says it too. A skill is proposed only from a task that finished as done.
+
+**Long tasks.** The newest 8 tool results are sent to the model whole. Once 16 are whole, all but the newest 8 are cut to
+their first 600 characters, in one batch so that the prompt cache is rewritten rarely; an approved skill the task opened
+stays whole. Claude's signed thinking from after the first shortened result is left out of later requests, because it is
+bound to the history as it was.
 
 ## Dashboard handoff
 
@@ -378,11 +416,21 @@ never in your DM). The asker hears "let me check" in Dom's own words, and you ge
 
 - the chat, who asked, and their request (marked as untrusted text);
 - the limits: steps, minutes, and spend per task and per day for that chat;
-- **Allow once** and **Reject**. There is no Allow always, and `guest_desktop` under System → Access can only be
-  Ask or Never (Never turns the feature off). A card nobody answers expires after 15 minutes. On Reject or expiry the
-  asker hears a kind, vague no, with no reason and no mention of you.
+- **Allow for today**, **Today + 3h screenshots** and **Reject**. There is no Allow always, and `guest_desktop` under
+  System → Access can only be Ask or Never (Never turns the feature off). A card nobody answers expires after 15 minutes.
+  On Reject or expiry the asker hears a kind, vague no, with no reason and no mention of you.
 
-Only after Allow once does the task run, one at a time: a guest task waits behind an owner task, but a second guest request while one runs is declined (the asker hears the same kind no).
+Only after you allow it does the task run, one at a time: a guest task waits behind an owner task, but a second guest request while one runs is declined (the asker hears the same kind no).
+
+**Day pass.** Allowing a chat's request also gives that chat a day pass: until midnight in your timezone, its further
+requests run without a card. A pass adds nothing a guest task can do: every guest task is read-only, and logging in,
+uploading, downloading and forms other than a search box stay impossible (see below). The limits stay too: one task at a
+time, six requests a day for a chat, and the chat's spend ceilings. **Today + 3h screenshots** also lets its tasks send
+screenshots for `[desktop.guest] session_hours` (3), and a pass that would end sooner lasts that long. You get a short
+notice with a **Revoke day pass** button when a pass starts, and the notice at the end of each of the chat's tasks shows it
+with the same button while it runs. In your DM, Dom's `guest_desktop_access` tool can also check, revoke, or grant a pass
+of its own for a few hours. A pass is stored, so it survives a restart, and each task it starts is listed in the
+permission history under System → Access.
 
 **Where it runs.**
 
@@ -411,23 +459,23 @@ scrolling keys, and reads pages as text (no screenshots or `look`). It has no sh
 page action, so a link or a redirect to one ends in a refusal and a closed page, and the model never reads its text. Ask counts as Never
 for a guest task: it never raises a card.
 
-**Limits.** `[desktop.guest]`: `max_steps` (unset: the same as your desktop's `max_steps`, set it to give guest tasks their own), `max_minutes` (5), `task_cost_cap_usd` (0.25) and
+**Limits.** `[desktop.guest]`: `max_steps` (unset: the same as your desktop's `max_steps`, set it to give guest tasks their own), `max_minutes` (10), `task_cost_cap_usd` (0.25) and
 `daily_cost_cap_usd` (1.0, per chat), plus `queue_minutes` and `enabled`. Spend is recorded under kind `desktop` for the
 asking chat and counts toward `daily_spend_cap_usd`, `monthly_spend_cap_usd` and the `desktop` area limit; when any is
 reached the task stops, and what Dom says about it (the answer, or a kind failure) is held to the same limits: at a cap the chat gets a fixed line and no model call is made. A chat can have one request waiting at a time and six a day, and three cards can wait for you at
 once. The limits show on the Desktop hosts line of Settings.
 
 **What comes back.** Only a final answer that Dom writes from the task's result, as text, in the chat, and at most two PNG
-screenshots of a public page when the chat has them allowed (`allow_screenshots`, or a timed session with screenshots).
+screenshots of a public page when the chat has them allowed (`allow_screenshots`, or a screenshot window you gave it).
 Never another file, page text or the browser's history; web addresses are stripped from the answer, and it is checked against your
 private notes before it is sent. If it cannot be written the chat gets a plain "couldn't get you a good answer". **You** see the whole task on
-Work → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that uses its steps before it is done asks you first, as one of yours does: a card in your DM with **Keep going** (adds the starting budget again, up to three times it in all) and **Wrap up now**; no answer wraps up with what it found.
+Work → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that runs out of steps or time is extended as one of yours is (once by itself, then a card in your DM), and a task that only got part of the way tells the chat so ([Budgets and how a task ends](#budgets-and-how-a-task-ends)).
 
 **Starting one yourself.** In your DM, Dom's `guest_desktop_access` tool has a `run` action: Dom proposes a task for a named
 group or friend's chat from a brief Dom writes. The brief goes through the same checks as one a chat asked for, and then
 **you get a card** in your DM showing the chat (its title, group or friend's DM, and its id, so two chats with one title
-are told apart) and the exact brief, with **Allow once** and **Reject**. It offers no timed session, on Telegram or on
-the dashboard's Waiting and Access pages, and Dom refuses one if asked:
+are told apart) and the exact brief, with **Allow once** and **Reject**. It gives no day pass and offers no screenshot
+window, on Telegram or on the dashboard's Waiting and Access pages, and Dom refuses one if asked:
 the brief goes to a public web search, so a private detail must not ride along unseen. Only a brief you allow is queued,
 exactly as written on the card; a rejected or unanswered card queues nothing and the chat is told nothing. The same limits
 and one-at-a-time rule apply, and it always runs on the guest container, never on yours. Use it to retry a guest task from
@@ -480,13 +528,13 @@ task starts no sooner than `delay_hours` after the announcement, and only while 
 is awake and idle: your DM is not asleep, no chat is online or mid-reply, and no
 desktop task is running. A task that has not started within a day expires, and the
 next night's plan replaces any leftovers. Results, with any screenshots, appear in
-the task list; your DM gets one short notice ("Done: <task>" or "Stopped: <task>", the first sentence of the result tagged as an unchecked web summary, and a link). Finished tasks (and their
+the task list; your DM gets one short notice ("Done: <task>", "Partly done: <task>", "Blocked: <task>" or "Stopped: <task>", the first sentence of the result tagged as an unchecked web summary, and a link). Finished tasks (and their
 saved screenshots) can be deleted from the task list or with `/ownwork`
 after moving them into the deletion archive; planned or running tasks must be
-cancelled first. A task that runs out of steps
-gets one last call to report what it found; with a report it ends as done, marked
-partial, and keeps the screenshots it names. Self-directed tasks never message
-anyone else.
+cancelled first. A task that runs out of steps or
+time, or repeats itself, gets one last call to report what it found; with a report
+it ends partly done (or blocked), and keeps the screenshots it names. Self-directed
+tasks never message anyone else.
 
 **What is enforced in code, not just asked for in the prompt:**
 

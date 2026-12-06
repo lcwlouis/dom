@@ -616,15 +616,18 @@ class GuestDesktopConfig(BaseModel):
 
     enabled: bool = Field(
         True,
-        description="Let Dom offer a desktop task to a group or a friend's DM. Each one still waits for your Allow once; "
-        "there is no Allow always. Inert without a desktop host with room for another container.",
+        description="Let Dom offer a desktop task to a group or a friend's DM. The first one waits for your Allow, which also "
+        "lets that chat run more read-only tasks until midnight in your timezone; there is no Allow always. Inert without a "
+        "desktop host with room for another container.",
     )
     max_steps: int | None = Field(
         None, ge=5, le=MAX_DESKTOP_STEPS,
         description="Step budget (tool calls and model turns) of one guest task. Unset: the same as desktop.max_steps. "
-        "When a task is about to run out, you may extend it, up to three times this budget in all.",
+        "A task that runs out is extended once without asking, then you are asked, up to three times this budget and 150 steps in all.",
     )
-    max_minutes: int = Field(5, ge=1, le=30, description="Working-time limit of one guest task, in minutes.")
+    max_minutes: int = Field(
+        10, ge=1, le=30, description="Working-time budget of one guest task, in minutes. Each extension adds a matching share.",
+    )
     task_cost_cap_usd: float = Field(
         0.25, ge=0, allow_inf_nan=False, description="Per-guest-task USD limit, counting its model calls and the reply. Zero disables this limit.",
     )
@@ -664,10 +667,16 @@ class DesktopConfig(BaseModel):
     subnet: str = Field("172.30.0.0/24", description="IPv4 CIDR of the desktop bridge. Choose a subnet separate from your LAN and other bridges.")
     port: int = Field(18080, ge=1, le=65535, description="Loopback host port for the default local container. Further containers take the next free ports.")
     max_steps: int = Field(
-        30, ge=MIN_DESKTOP_STEPS, le=MAX_DESKTOP_STEPS,
-        description="Step budget (tool calls and model turns) of a desktop task the owner asked for. When a task is about "
-        "to run out, the owner may extend it, up to three times this budget in all. Guest tasks follow this budget too "
-        "while [desktop.guest] max_steps is unset. Dom's own tasks keep their planned budgets.",
+        50, ge=MIN_DESKTOP_STEPS, le=MAX_DESKTOP_STEPS,
+        description="Step budget (tool calls and model turns) of a desktop task the owner asked for. A task that runs out of "
+        "steps or time is extended once without asking, then the owner is asked, up to three times this budget and 150 steps "
+        "in all. Guest tasks follow this budget too while [desktop.guest] max_steps is unset. Dom's own tasks keep their "
+        "planned budgets.",
+    )
+    max_minutes: int = Field(
+        20, ge=5, le=60,
+        description="Working-time budget, in minutes, of a desktop task the owner asked for; waiting for the owner does not "
+        "count. The task is wrapped up shortly before it ends, and each extension adds a matching share.",
     )
     task_cost_cap_usd: float = Field(0.5, ge=0, allow_inf_nan=False, description="Per-desktop-task USD limit. Zero disables this limit.")
     lan_probes: list[str] = Field([], description="LAN targets local mode must prove it cannot reach, as IPv4:port or <name>.local:port (resolved on every check). Required in local mode.")

@@ -1,6 +1,8 @@
 import type { Component } from "svelte";
 import Ban from "@lucide/svelte/icons/ban";
 import CircleCheck from "@lucide/svelte/icons/circle-check";
+import CircleAlert from "@lucide/svelte/icons/circle-alert";
+import CircleSlash from "@lucide/svelte/icons/circle-slash";
 import Clock from "@lucide/svelte/icons/clock";
 import CircleDashed from "@lucide/svelte/icons/circle-dashed";
 import CirclePause from "@lucide/svelte/icons/circle-pause";
@@ -9,10 +11,12 @@ import Hourglass from "@lucide/svelte/icons/hourglass";
 import ShieldHalf from "@lucide/svelte/icons/shield-half";
 
 /** What a task, turn, message or reminder is doing. Each has a word, a glyph and a colour token. */
-export type Status = "done" | "running" | "queued" | "waiting" | "failed" | "held" | "paused" | "cancelled";
+export type Status = "done" | "partial" | "blocked" | "running" | "queued" | "waiting" | "failed" | "held" | "paused" | "cancelled";
 
 export const STATUS: Record<Status, { label: string; icon: Component; tone: string }> = {
   done: { label: "Done", icon: CircleCheck, tone: "text-status-done" },
+  partial: { label: "Partly done", icon: CircleAlert, tone: "text-status-held" },
+  blocked: { label: "Blocked", icon: CircleSlash, tone: "text-status-failed" },
   running: { label: "Running", icon: CircleDashed, tone: "text-status-running" },
   queued: { label: "Queued", icon: Clock, tone: "text-status-paused" },
   waiting: { label: "Waiting for you", icon: Hourglass, tone: "text-status-waiting" },

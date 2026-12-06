@@ -6,6 +6,14 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Longer desktop tasks.** Your tasks now get 50 steps (was 30) and 20 minutes (was a fixed 10), set with `[desktop] max_steps` and the new `max_minutes`. Tasks for groups and friends get 10 minutes (was 5). Cost limits and the budgets of Dom's own tasks are unchanged.
+- **One extension without asking.** The first time a task runs out of steps or time it extends itself, and the report says so. The second time you get the Keep going card. A task never gets more than three times its starting budget or 150 steps.
+- **Running out of time ends cleanly.** Shortly before the time limit a task stops and reports how far it got, as it already did for steps, in place of ending with no report.
+- **Done means done.** A task now ends as done, partly done or blocked, and reports, `/tasks`, the Work page and what Dom remembers show which. A task that was cut short is never called done, including one that ran out of steps, which used to show as failed on your desktop and done in a chat.
+- **Less going round in circles.** A task that repeats the same call with the same result is told at three and stopped as blocked at six.
+- **Long tasks stay lean and aware.** Each result tells the model how many steps and minutes are left, and old tool results are shortened so a long task doesn't keep resending whole pages.
+- **A day pass for chats.** After you allow one desktop task for a group or a friend, that chat can run more of them without a card until midnight in your timezone. They are read-only as before: no logins, uploads, downloads or forms other than a search box. Revoke it from the notice in your DM. A run you start from your own DM gives no pass. Migration `0054_desktop_outcome.sql`.
+
 ## [0.9.15] - 2026-12-05
 
 - **Dom tells you when he shuts down or comes back.** A requested stop sends one short system notice to your private chat, saying whether he is restarting, updating or stopped. A start sends one only after an unexpected stop or a version change. Set `lifecycle_notices = false` in `config.toml` to turn them off.

@@ -37,9 +37,9 @@ from dom.desktop import tools as desktop_tools
 from dom.desktop.client import SandboxError
 from dom.desktop.files import safe_filename
 from dom.desktop.sandbox import SELF_WORK, Refused
-from dom.desktop.worker import GuardRefused, PlanBreach, Progress
+from dom.desktop.worker import ENDED_SHORT, GuardRefused, LimitReached, PlanBreach, Progress
 from dom.home import PrivateAccessError
-from dom.desktop.receipts import LINK, record_task_receipt
+from dom.desktop.receipts import LINK, SHORT_OF_DONE, STATUS_LABELS, record_task_receipt, shown_status
 from dom.notice import REVIEW_LABEL, first_sentence, send_notice
 from dom.traits import decode
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -55,7 +55,7 @@ MAX_SITES = 4
 READING = ("browse", "read_page", "list_elements", "scroll", "look", "save_screenshot")
 MIN_STEPS = 10  # a live 4-step task ran out before it read a single page
 EXPIRY = timedelta(hours=24)
-PARTIAL = "Partial: it ran out of steps before it finished."
+LIMIT_REASONS = {"steps": "step budget reached", "time": "time budget reached", "loop": "it kept repeating the same step"}
 GUARD_KEY = "self_work:guard"  # JSON {ok, at, detail}: the last guard verification, read by `dom doctor`
 FILES_DIR = "self-work"  # under DOM_HOME: self-work/<public id>/<screenshot>.png (before v0.9.2: <integer id>)
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.png")
@@ -195,7 +195,7 @@ class SelfWork:
             entries = public.journal_entries()
         except (PrivateAccessError, ValueError):
             entries = []
-        earlier = "\n".join(f"- {row['goal']} ({row['status']})" for row in await app.store.self_tasks(limit=6))
+        earlier = "\n".join(f"- {row['goal']} ({shown_status(row)})" for row in await app.store.self_tasks(limit=6))
         context = (
             f"<soul>\n{escape(soul)}\n</soul>\n<journal>\n{escape(chr(10).join(entries[-3:]))}\n</journal>\n"
             f"<earlier_tasks>\n{escape(earlier)}\n</earlier_tasks>"
@@ -437,13 +437,18 @@ class SelfWork:
             error = "time budget reached" if isinstance(exc, TimeoutError) else str(exc)
             if isinstance(exc, ModelCallSkipped):
                 error = progress.paused or "paused by a spend cap"
-            if "step limit" in error:
-                error = "step budget reached"
-            if error == "step budget reached" and progress.wrapped:  # out of steps, but it reported what it found
+            why = exc.why if isinstance(exc, LimitReached) else ""
+            if why and progress.wrapped:  # cut short, but it reported what it found
                 saved = await asyncio.to_thread(self._save_files, row["public_id"], progress.files)
-                await self._finish(task_id, "done", result=progress.note, error=PARTIAL, files=saved, steps=progress.steps)
+                await self._finish(
+                    task_id, "done", result=progress.note, error=ENDED_SHORT[why], outcome=progress.outcome,
+                    files=saved, steps=progress.steps,
+                )
                 return
-            await self._finish(task_id, "failed", result=progress.note or None, error=error[:500], steps=progress.steps)
+            await self._finish(
+                task_id, "failed", result=progress.note or None, error=LIMIT_REASONS.get(why, error)[:500],
+                outcome="blocked" if why == "loop" else None, steps=progress.steps,
+            )
         except asyncio.CancelledError:
             if self._running == task_id:
                 await asyncio.shield(store.update_self_task(task_id, ("running",), "failed", error="stopped"))
@@ -453,7 +458,7 @@ class SelfWork:
             await self._finish(task_id, "failed", result=progress.note or None, error="task failed", steps=progress.steps)
         else:
             saved = await asyncio.to_thread(self._save_files, row["public_id"], files)
-            await self._finish(task_id, "done", result=result, files=saved, steps=progress.steps)
+            await self._finish(task_id, "done", result=result, outcome=progress.outcome, files=saved, steps=progress.steps)
         finally:
             await fleet.drop_idle()
 
@@ -479,19 +484,20 @@ class SelfWork:
         title = row["goal"]
         path = f"/app/work/own-work?own={row['public_id']}"
         tag = None
+        shown = shown_status(row)
         if row["status"] == "done":
             # The result is the worker's account of web pages: say so, and keep its links off Telegram.
             takeaway = first_sentence(LINK.sub("[link removed]", row["result"] or ""))
-            partial = row["error"] == PARTIAL
-            lead = f"{'Partly done' if partial else 'Done'}: {title}"
+            lead = f"{STATUS_LABELS.get(shown, 'Done')}: {title}"
             details = [takeaway or "The result is on the dashboard."]
-            if partial:
-                details.append("It ran out of steps.")
+            if shown in SHORT_OF_DONE and row["error"]:
+                details.append(row["error"])
             tag = "web summary, unchecked"
         elif row["status"] == "refused":
             lead, details = f"Didn't start: {title}", [row["error"] or "no reason given", "Nothing ran."]
         else:
-            lead, details = f"Stopped: {title}", [row["error"] or "no reason given"]
+            lead = f"{'Blocked' if shown == 'blocked' else 'Stopped'}: {title}"
+            details = [row["error"] or "no reason given"]
         app = self.app
         await record_task_receipt(app, row, own_work=True)
         try:

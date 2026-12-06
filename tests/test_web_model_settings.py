@@ -945,7 +945,7 @@ async def test_desktop_steps_save_writes_config_and_applies_to_the_next_task(das
     app, path, browser = dashboard
     async with browser() as client:
         initial = (await client.get(PERMISSIONS)).json()
-        assert initial["desktop_steps"] == {"value": 30, "min": 10, "max": 100}
+        assert initial["desktop_steps"] == {"value": 50, "min": 10, "max": 100}
         result = await client.post(DESKTOP_STEPS, headers=ORIGIN_HEADER, json={"revision": initial["revision"], "max_steps": 45})
         assert result.status_code == 200, result.text
         assert result.json()["desktop_steps"]["value"] == 45
