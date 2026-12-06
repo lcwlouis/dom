@@ -14,5 +14,5 @@ The dashboard lets you see the outcome of those steps.
    such as reflection and memory checks in the background. Limits apply according to the work and chat.
    [Spend limits](../guides/spend-limits.md).
 
-In the dashboard, **Home** shows presence and **System → Turn log** shows what each turn did. See the
+In the dashboard, **Today** shows presence and **Settings → Turn log** shows what each turn did. See the
 [dashboard reference](../reference/dashboard.md) for where to review work and memory changes.

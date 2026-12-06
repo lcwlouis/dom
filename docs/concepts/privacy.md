@@ -9,7 +9,7 @@ records. Protect both the database and the transcripts as conversation data.
 
 Saved desktop logins, owner-provided secrets (via `request_secret`), and integration
 tokens are encrypted at rest with AES-256-GCM using `DOM_MASTER_KEY` in `.env`
-(mode `0600`, rotatable via **System → Access** while Dom runs or `dom rotate-key <home>`
+(mode `0600`, rotatable via **Settings → Access** while Dom runs or `dom rotate-key <home>`
 while Dom is stopped). E101 secrets and saved-login credentials are owner-only and
 unreachable from groups or friends' DMs. Dom never sends a saved password or E101 secret
 through Telegram chat, any model prompt or tool argument, any traced sandbox HTTP API

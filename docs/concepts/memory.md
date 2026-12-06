@@ -207,7 +207,7 @@ your notes before its Jev decision, so if you remove the line meanwhile, the fac
 check and the queue's rewrite are one step (one store transaction, with note writes held), so a save of the note
 can't slip between them: it waits the moment it takes, and lands after.
 
-An imported routine with a schedule is always filed in your notes through the normal organizer path (room, judge and all), and an extra proposal card goes to **Waiting for you** (and **Memory → Review**).
+An imported routine with a schedule is always filed in your notes through the normal organizer path (room, judge and all), and an extra proposal card goes to **Waiting for you** (and **Library → Review**).
 Approve a plain reminder to schedule it (a repeating card whose first time has passed moves to its next occurrence; a one-off past its time is refused). A card whose text [reads like an instruction](../guides/reminders-and-assistant.md#reminders-that-read-like-instructions) carries a warning, and approving it is **Send as written**. A routine that asked another assistant to do work, such as preparing a brief or monitoring a price, becomes a **scheduled job** proposal card when scheduled jobs are enabled; when scheduled jobs are off, the reminder card says to turn on scheduled jobs in Settings to run it and offers a **Make it a job** action (or can be dismissed without losing the note). Rejecting, dismissing or letting a card expire loses nothing, and only pending cards count as existing duplicates. When a cancelled reminder has the same text and schedule,
 Dom keeps the imported fact in your notes and skips the proposal. Recurring reminders match by their local time and
 cadence, including the weekday for weekly reminders. The queue records the proposal when it is filed so a later retry
@@ -258,7 +258,7 @@ While Dom is offline or asleep, and once the import organizer has nothing left t
 goals. It never reads a journal, `WORLD.md` or a former file, and it never writes a note. Each fix is a memory edit
 proposal (source `memory-doctor`) with a reason, one per line, grouped by note under Waiting for you on the Memory page's Review tab and
 Waiting pages, where a note's **Approve all** takes them together. Approving one is the same as approving any memory
-edit, so a removed line lands in the note's former file. In **System → Settings → What Dom may do**, enable the switch for memory edits (`memory_self_edit`) to run the doctor.
+edit, so a removed line lands in the note's former file. In **Settings → What Dom may do**, enable the switch for memory edits (`memory_self_edit`) to run the doctor.
 
 **One card per line.** A new edit Dom proposes to a line replaces whatever waits on that line, his own card or the
 doctor's, and the doctor files nothing for a line that has a card waiting. A card the note has moved past is closed, not

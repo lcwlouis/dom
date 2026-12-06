@@ -6,9 +6,10 @@ import { PREVIEW_PORT as PORT } from "./preview";
 const PREVIEW_NOW = new Date("2026-11-22T20:30:00Z");
 const viewports = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;
 const pages: { name: string; path: string; heading: string; tab?: string; click?: string; fill?: [string, string]; link?: string; menu?: boolean; phoneOnly?: boolean; desktopOnly?: boolean; folded?: boolean; soul?: string; region?: string; sending?: boolean; strip?: string; peek?: boolean; long?: boolean; all?: boolean; full?: boolean }[] = [
-  // The shell on a page that shows where the utility pages live (Work's tabs) and Waiting for you at the sidebar's foot.
+  // The shell on a page that shows where the utility pages live (Today's tabs) and Waiting for you at the sidebar's foot.
   { name: "shell", path: "/app/work/reminders", heading: "Reminders" },
-  { name: "home", path: "/app", heading: "Good evening." },
+  // Today, its own place in the chat-first navigation: the day at a glance, with Tasks, Reminders and Own work beside it.
+  { name: "home", path: "/app/today", heading: "Good evening." },
   // The desktop sidebar folded to its rail of icons; the page takes back the room.
   { name: "sidebar-folded", path: "/app/work/reminders", heading: "Reminders", folded: true, desktopOnly: true },
   // The gallery, captured as a full page: its Work list is a pane on a desktop and ten strips with See all on a phone.
@@ -43,9 +44,9 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "settings-services", path: "/app/system", heading: "Settings", tab: "Services" },
   // Spend (E86): today and the month against the caps, each area, 30 days by area and the cap editor.
   { name: "system-spend", path: "/app/system/spend", heading: "Spend" },
-  // The Library (R9): kept media as strips, one opened with its photo, task files and exports.
-  { name: "work-library", path: "/app/work/library", heading: "Library" },
-  { name: "work-library-detail", path: "/app/work/library", heading: "Library", strip: "Dom on a park bench" },
+  // Library → Media (R9): kept media as strips, one opened with its photo, task files and exports.
+  { name: "work-library", path: "/app/work/library", heading: "Media" },
+  { name: "work-library-detail", path: "/app/work/library", heading: "Media", strip: "Dom on a park bench" },
   // Search by meaning: the mode switch in the field set to Meaning, and what it found.
   { name: "search-meaning", path: "/app/search?q=train&mode=meaning", heading: "Search" },
   { name: "chats", path: "/app/chats", heading: "Chats" },
@@ -94,10 +95,10 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "system-turn-detail", path: "/app/system/turns", heading: "Turn log", strip: "Replied in 2 bubbles" },
   // One turn's full trace on its own page (the Turn log's link for any chat).
   { name: "system-turn-trace", path: "/app/system/turns/900", heading: "Turn 900" },
-  // Talk: the owner DM with a message typed on the dashboard, then the same conversation with Trace on and the
-  // turn's audit open (tests/web_preview.py seed_talk).
-  { name: "talk", path: "/app/talk", heading: "Dom" },
-  { name: "talk-trace", path: "/app/talk?trace=1&turn=900", heading: "Dom" },
+  // Talk, where the dashboard opens: the owner DM with a message typed on the dashboard, then the same conversation
+  // with Trace on and the turn's audit open (tests/web_preview.py seed_talk).
+  { name: "talk", path: "/app", heading: "Dom" },
+  { name: "talk-trace", path: "/app?trace=1&turn=900", heading: "Dom" },
   { name: "waiting", path: "/app/waiting", heading: "Waiting for you" },
   // A message Dom drafted that waits out its undo window, above the rest (the answer is added to the preview's).
   { name: "waiting-sending", path: "/app/waiting", heading: "Waiting for you", sending: true },
@@ -779,7 +780,7 @@ test.describe("interactions under the CSP", () => {
       if (late) data.parts.push({ ...data.parts[0], kind: "after", label: "studio", events: [] });
       await route.fulfill({ response, json: data });
     });
-    await page.goto("/app/talk?trace=1&turn=900");
+    await page.goto("/app?trace=1&turn=900");
     await expect(page.getByRole("region", { name: "Delivery" })).toBeVisible();
     await expect(page.getByRole("region", { name: "After the turn" })).toHaveCount(0);
     await expect(page.getByRole("region", { name: "After the turn" })).toBeVisible({ timeout: 15_000 });
@@ -898,7 +899,7 @@ test.describe("interactions under the CSP", () => {
   test("library: an item's details say where it came from, the model, and what it cost", async ({ page }) => {
     const problems = await watch(page);
     await page.goto("/app/work/library");
-    await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Media" })).toBeVisible();
     const list = page.getByRole("group", { name: "Media Dom sent, newest first" });
     for (const [scene, expected] of [
       ["Dom on a park bench", ["Cloud backup · openrouter.ai", "bytedance-seed/seedream-5-5", "casual", "Cosy", "Once, after looking; the second try was sent · $0.043", "$0.086"]],
@@ -1292,7 +1293,7 @@ test.describe("interactions under the CSP", () => {
       const response = await route.fetch();
       await route.fulfill({ response, json: { ...await response.json(), provider_budget: line } });
     });
-    await page.goto("/app");
+    await page.goto("/app/today");
     await expect(page.getByText("Provider budget reached", { exact: true })).toBeVisible();
     await expect(page.getByText(line, { exact: true })).toBeVisible();
   });
@@ -1317,7 +1318,7 @@ test.describe("interactions under the CSP", () => {
     for (const [layout, viewport] of Object.entries(viewports)) {
       added = 0;
       await page.setViewportSize(viewport);
-      await page.goto("/app");
+      await page.goto("/app/today");
       const strip = page.getByRole("list", { name: /earlier vibe picks/ });
       await expect(strip.getByRole("listitem")).toHaveCount(5);
       await expect(strip.getByRole("listitem").first()).toContainText("sad");
@@ -1917,8 +1918,7 @@ test.describe("interactions under the CSP", () => {
     await fold.click();
     const unfold = page.getByRole("button", { name: "Expand sidebar" });
     await expect(unfold).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByRole("heading", { name: "Control surface" })).toHaveClass(/sr-only/); // hidden, still named for screen readers
-    const reminders = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Work", exact: true });
+    const reminders = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Today", exact: true });
     await expect(reminders).toHaveAttribute("aria-current", "location");
     // The page takes the room back: wait for the columns to settle.
     let folded = -1;
@@ -1933,11 +1933,11 @@ test.describe("interactions under the CSP", () => {
     // Keyboard focus on a rail icon shows its label as a tooltip.
     await page.mouse.move(900, 600);
     await reminders.focus();
-    await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: "Work" })).toBeVisible();
+    await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: "Today" })).toBeVisible();
     // A resting mouse opens the rail for a look, over the page: the page keeps its width and the labels show.
     await reminders.hover();
     await expect(page.locator("aside[data-peek]")).toBeVisible();
-    await expect(page.getByRole("navigation", { name: "Main" }).getByText("Control surface")).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Main" }).getByText("Today", { exact: true })).toBeVisible();
     expect(Math.round((await main.boundingBox())!.x)).toBe(Math.round(folded));
     // The logo spot is the fold button: on a peek it pins the sidebar open.
     await page.getByRole("button", { name: "Expand sidebar" }).click();
@@ -1960,11 +1960,11 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("searchbox").first()).toHaveValue("[");
     // "[" on a focused sidebar link keeps focus on that destination in the other layout.
     const nav = page.getByRole("navigation", { name: "Main" });
-    await nav.getByRole("link", { name: "Work", exact: true }).focus();
+    await nav.getByRole("link", { name: "Today", exact: true }).focus();
     await page.keyboard.press("[");
-    await expect(nav.getByRole("link", { name: "Work", exact: true })).toBeFocused();
+    await expect(nav.getByRole("link", { name: "Today", exact: true })).toBeFocused();
     await page.keyboard.press("[");
-    await expect(nav.getByRole("link", { name: "Work", exact: true })).toBeFocused();
+    await expect(nav.getByRole("link", { name: "Today", exact: true })).toBeFocused();
     expect(problems).toEqual([]);
   });
 
@@ -2145,7 +2145,7 @@ test.describe("interactions under the CSP", () => {
 
     // The page opens on Notes: no review cards, no health card, and the Review tab says how many need you.
     await page.goto("/app/memory");
-    await expect(page.getByRole("link", { name: "Notes" })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("navigation", { name: "Library pages" }).getByRole("link", { name: "Memory" })).toHaveAttribute("aria-current", "page");
     await expect(review).toBeVisible();
     await expect(page.getByRole("heading", { name: "Waiting for you" })).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Memory health" })).toHaveCount(0);
@@ -2434,7 +2434,7 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Briefs" })).toBeVisible();
 
     // The pill shows the current tab, even when it sits past the pill's right edge.
-    const pill = page.getByRole("navigation", { name: "Work pages" }).getByRole("list");
+    const pill = page.getByRole("navigation", { name: "Library pages" }).getByRole("list");
     const current = pill.getByRole("link", { name: "Briefs" });
     const [pillBox, tabBox] = [await pill.boundingBox(), await current.boundingBox()];
     expect(tabBox!.x + tabBox!.width).toBeLessThanOrEqual(pillBox!.x + pillBox!.width + 1);
@@ -3094,7 +3094,7 @@ test.describe("interactions under the CSP", () => {
       decided.push(body);
       await route.fulfill({ json: { ok: true, message: body.decision === "accept" ? "Dom's on it." : "Let go.", noticing: null, noticings: [], pending_count: 0, kinds: [], statuses: [] } });
     });
-    await page.goto("/app");
+    await page.goto("/app/today");
     const forYou = page.getByRole("region", { name: "For you" }).or(page.locator('[aria-labelledby="for-you-title"]'));
     const ids = (await (await page.request.get("/api/noticings")).json()).noticings.map((item: { id: number; title: string }) => item);
     const train = ids.find((item: { title: string }) => item.title.startsWith("Saturday"));
@@ -3118,7 +3118,7 @@ test.describe("interactions under the CSP", () => {
       writes.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
       await route.fulfill({ json: { ok: true, message: "Saved.", ...listing } });
     });
-    await page.goto("/app");
+    await page.goto("/app/today");
     const goals = page.locator('[aria-labelledby="goals-title"]');
     const walk = listing.goals.find((goal: { text: string }) => goal.text.startsWith("Walk"));
 
@@ -3285,10 +3285,10 @@ test.describe("interactions under the CSP", () => {
 
   test("links inside /app change the page without a reload, and the theme switch persists", async ({ page }) => {
     await page.goto("/app");
-    await page.getByRole("list", { name: "Control surface" }).getByRole("link", { name: "System" }).click();
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Settings" }).click();
     await expect(page).toHaveURL(/\/app\/system$/);
     await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-    await page.getByRole("navigation", { name: "System pages" }).getByRole("link", { name: "Usage" }).click();
+    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("link", { name: "Usage" }).click();
     await expect(page).toHaveURL(/\/app\/system\/usage$/);
     await expect(page.getByRole("heading", { level: 1, name: "Usage" })).toBeVisible();
     await page.getByRole("button", { name: "Switch to the light theme" }).click();
@@ -3600,13 +3600,74 @@ test.describe("interactions under the CSP", () => {
     const nav = page.getByRole("navigation", { name: "Main" });
     await expect(page.getByText("Quiet orbit")).toHaveCount(0);
     await expect(nav.getByRole("heading", { name: "Workspace" })).toHaveCount(0);
-    await expect(nav.getByRole("link", { name: /^Reminders/ })).toHaveCount(0); // Work's own tabs reach it
+    await expect(nav.getByRole("link", { name: /^Reminders/ })).toHaveCount(0); // Today's own tabs reach it
     const waitingLink = nav.getByRole("link", { name: /^Waiting for you/ });
     await expect(waitingLink).toHaveAccessibleName(/^Waiting for you \d+ waiting$/);
     await waitingLink.click();
     await expect(page).toHaveURL(/\/app\/waiting$/);
     await expect(waitingLink).toHaveAttribute("aria-current", "page");
-    await expect(nav.getByRole("link", { name: "Home", exact: true })).not.toHaveAttribute("aria-current", /.+/);
+    await expect(nav.getByRole("link", { name: "Chat", exact: true })).not.toHaveAttribute("aria-current", /.+/);
+    expect(problems).toEqual([]);
+  });
+
+  test("stage 1: the dashboard opens on Chat, Today keeps its own place, and the old Talk address forwards", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app");
+    const nav = page.getByRole("navigation", { name: "Main" });
+    // Four destinations, chat first, and Waiting for you at the foot.
+    await expect(nav.getByRole("listitem")).toHaveText(["Chat", "Today", "Library", "Settings"]);
+    await expect(nav.getByRole("link", { name: "Chat", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("textbox", { name: "Message to Dom" })).toBeVisible();
+    await expect(page).toHaveTitle("Dom");
+    // Chat's own tabs: Talk and every chat's settings.
+    const chatTabs = page.getByRole("navigation", { name: "Chat pages" });
+    await expect(chatTabs.getByRole("link", { name: "Talk" })).toHaveAttribute("aria-current", "page");
+    await chatTabs.getByRole("link", { name: "Chats" }).click();
+    await expect(page).toHaveURL(/\/app\/chats$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Chats" })).toBeFocused();
+    await expect(nav.getByRole("link", { name: "Chat", exact: true })).toHaveAttribute("aria-current", "location");
+    // Today, with what Dom is doing for you beside it.
+    await nav.getByRole("link", { name: "Today", exact: true }).click();
+    await expect(page).toHaveURL(/\/app\/today$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Good evening." })).toBeFocused();
+    await expect(page.getByRole("navigation", { name: "Today pages" }).getByRole("link")).toHaveText(["Today", "Tasks", "Reminders", "Jobs", "Own work"]);
+    await expect(page).toHaveTitle("Today · Dom");
+    // Library holds what Dom keeps, and Settings what other chats may know.
+    await page.goto("/app/work/briefs");
+    await expect(nav.getByRole("link", { name: "Library", exact: true })).toHaveAttribute("aria-current", "location");
+    await page.goto("/app/memory/activities");
+    await expect(nav.getByRole("link", { name: "Settings", exact: true })).toHaveAttribute("aria-current", "location");
+    // An old Talk link (a bookmark, Carried history from before) lands on the same conversation, query and all,
+    // without a second history entry.
+    await page.goto("/app/today");
+    await page.goto("/app/talk?trace=1&turn=900");
+    await expect(page).toHaveURL(/\/app\?trace=1&turn=900$/);
+    await expect(page.getByRole("switch", { name: "Trace" })).toBeChecked();
+    await page.goBack();
+    await expect(page).toHaveURL(/\/app\/today$/);
+    expect(problems).toEqual([]);
+  });
+
+  test("stage 1 phone: the menu lists the four destinations with their pages, and Talk keeps the whole screen", async ({ page }) => {
+    await page.setViewportSize(viewports.phone);
+    const problems = await watch(page);
+    await page.goto("/app");
+    // The conversation has the room: Chat's tab strip is in the menu, not above the card.
+    await expect(page.getByRole("navigation", { name: "Chat pages" })).toBeHidden();
+    await page.getByRole("button", { name: /^Menu/ }).click();
+    const sheet = page.getByRole("dialog");
+    for (const [label, pages] of [
+      ["Chat", ["Talk", "Chats"]],
+      ["Today", ["Today", "Tasks", "Reminders", "Jobs", "Own work"]],
+      ["Library", ["Memory", "Review", "World", "Briefs", "Files", "Media"]],
+    ] as const) {
+      await expect(sheet.getByRole("link", { name: label, exact: true }).first()).toBeVisible();
+      for (const name of pages) await expect(sheet.getByRole("list", { name: `${label} pages` }).getByRole("link", { name: new RegExp(`^${name}`) })).toBeVisible();
+    }
+    await expect(sheet.getByRole("list", { name: "Chat pages" }).getByRole("link", { name: "Talk" })).toHaveAttribute("aria-current", "page");
+    await sheet.getByRole("list", { name: "Today pages" }).getByRole("link", { name: "Today", exact: true }).click();
+    await expect(sheet).toBeHidden();
+    await expect(page.getByRole("heading", { level: 1, name: "Good evening." })).toBeFocused();
     expect(problems).toEqual([]);
   });
 
@@ -3614,7 +3675,7 @@ test.describe("interactions under the CSP", () => {
     await page.setViewportSize(viewports.phone);
     const problems = await watch(page);
     await page.goto("/app/system");
-    const strip = () => page.getByRole("navigation", { name: "System pages" }).getByRole("list");
+    const strip = () => page.getByRole("navigation", { name: "Settings pages" }).getByRole("list");
     // Swipe the strip along, then tap a tab that is in view: the next page's strip starts where this one was.
     await strip().evaluate((list) => (list.scrollLeft = 120));
     const before = await strip().evaluate((list) => list.scrollLeft);
@@ -3623,11 +3684,11 @@ test.describe("interactions under the CSP", () => {
       const seen: number[] = [];
       (window as unknown as { seen: number[] }).seen = seen;
       new MutationObserver(() => {
-        const list = document.querySelector<HTMLElement>('nav[aria-label="System pages"] ul');
+        const list = document.querySelector<HTMLElement>('nav[aria-label="Settings pages"] ul');
         if (list) seen.push(list.scrollLeft);
       }).observe(document.body, { childList: true, subtree: true });
       const frame = () => {
-        const list = document.querySelector<HTMLElement>('nav[aria-label="System pages"] ul');
+        const list = document.querySelector<HTMLElement>('nav[aria-label="Settings pages"] ul');
         if (list) seen.push(list.scrollLeft);
         if (seen.length < 40) requestAnimationFrame(frame);
       };
@@ -3640,11 +3701,13 @@ test.describe("interactions under the CSP", () => {
     expect(new Set(seen.slice(-30))).toEqual(new Set([before]));
     expect(await strip().evaluate((list) => list.scrollLeft)).toBe(before);
     // A tab out of view on arrival is brought in at once, before the page shows.
-    await page.goto("/app/work");
-    await page.getByRole("navigation", { name: "Work pages" }).getByRole("list").evaluate((list) => (list.scrollLeft = 0));
+    await page.goto("/app/memory/world");
+    await page.getByRole("navigation", { name: "Library pages" }).getByRole("list").evaluate((list) => (list.scrollLeft = 0));
     await page.goto("/app/work/library");
-    const work = page.getByRole("navigation", { name: "Work pages" }).getByRole("list");
-    const [box, tab] = [await work.boundingBox(), await work.getByRole("link", { name: "Library" }).boundingBox()];
+    // Review's count arrives after the page (it widens its tab); the strip brings Media back into view as it does.
+    await page.waitForLoadState("networkidle");
+    const work = page.getByRole("navigation", { name: "Library pages" }).getByRole("list");
+    const [box, tab] = [await work.boundingBox(), await work.getByRole("link", { name: "Media" }).boundingBox()];
     expect(tab!.x + tab!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
     expect(problems).toEqual([]);
   });
@@ -3653,13 +3716,13 @@ test.describe("interactions under the CSP", () => {
     await page.setViewportSize(viewports.phone);
     const problems = await watch(page);
     await page.goto("/app/work/library");
-    const work = page.getByRole("navigation", { name: "Work pages" }).getByRole("list");
-    await expect(work.getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
+    const work = page.getByRole("navigation", { name: "Library pages" }).getByRole("list");
+    await expect(work.getByRole("link", { name: "Media" })).toHaveAttribute("aria-current", "page");
     // A classic scrollbar appearing once the page grows taller (desktop Linux, Windows) narrows the strip after the
     // tab was placed; the tab must be brought back into view.
     await page.setViewportSize({ width: viewports.phone.width - 30, height: viewports.phone.height });
     await page.waitForTimeout(200);
-    const [box, tab] = [await work.boundingBox(), await work.getByRole("link", { name: "Library" }).boundingBox()];
+    const [box, tab] = [await work.boundingBox(), await work.getByRole("link", { name: "Media" }).boundingBox()];
     expect(tab!.x + tab!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
     expect(tab!.x).toBeGreaterThanOrEqual(box!.x - 1);
     expect(problems).toEqual([]);
@@ -3739,7 +3802,7 @@ test.describe("interactions under the CSP", () => {
   test("w8b phone: Talk fills the screen under its header, keeps Trace in reach and the composer at the bottom", async ({ page }) => {
     await page.setViewportSize(viewports.phone);
     const problems = await watch(page);
-    await page.goto("/app/talk");
+    await page.goto("/app");
     const composer = page.getByRole("textbox", { name: "Message to Dom" });
     await expect(composer).toBeVisible();
     const send = (await page.getByRole("button", { name: "Send", exact: true }).boundingBox())!;
@@ -3770,7 +3833,7 @@ test.describe("interactions under the CSP", () => {
     });
     for (const viewport of [viewports.phone, viewports.desktop]) {
       await page.setViewportSize(viewport);
-      await page.goto("/app/talk");
+      await page.goto("/app");
       let panel = page.getByRole("complementary", { name: "Dom right now" });
       if (viewport === viewports.phone) {
         await page.getByRole("button", { name: "Dom right now" }).click();
@@ -3788,7 +3851,7 @@ test.describe("interactions under the CSP", () => {
     const problems = await watch(page);
     for (const viewport of [viewports.phone, viewports.desktop]) {
       await page.setViewportSize(viewport);
-      await page.goto("/app/talk");
+      await page.goto("/app");
       await page.getByRole("combobox", { name: "Chat" }).click();
       await page.getByRole("option", { name: /Weekend crew/ }).click();
       await expect(page.getByRole("textbox", { name: "Note for Dom in Weekend crew" })).toBeEnabled();
@@ -3813,7 +3876,7 @@ test.describe("interactions under the CSP", () => {
     // The phone at rest, then the height it has left with the keyboard up.
     for (const viewport of [viewports.phone, { width: viewports.phone.width, height: 480 }]) {
       await page.setViewportSize(viewport);
-      await page.goto("/app/talk");
+      await page.goto("/app");
       const composer = page.getByRole("textbox", { name: "Message to Dom" });
       await expect(composer).toBeVisible();
       await expect(page.getByRole("log", { name: "Conversation with Dom" }).getByRole("listitem").first()).toBeVisible();
@@ -3859,7 +3922,7 @@ test.describe("interactions under the CSP", () => {
       bodies.push(route.request().postDataJSON());
       await route.fulfill({ json: { msg_id: 1 } });
     });
-    await page.goto("/app/talk");
+    await page.goto("/app");
     await expect(page.getByRole("button", { name: "Attach a photo" })).toBeVisible();
     const attach = page.getByRole("button", { name: "Attach a file" });
     await attach.hover();
@@ -3910,7 +3973,7 @@ test.describe("interactions under the CSP", () => {
         },
       });
     });
-    await page.goto("/app/talk");
+    await page.goto("/app");
     const draft = page.getByRole("textbox", { name: "Message to Dom" });
     await draft.fill("/wake");
     await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -4095,7 +4158,7 @@ test.describe("interactions under the CSP", () => {
   test("v0.9.0 phone: Talk gives the conversation the screen: no page header above the card", async ({ page }) => {
     await page.setViewportSize(viewports.phone);
     const problems = await watch(page);
-    await page.goto("/app/talk");
+    await page.goto("/app");
     const card = page.locator("[data-talk-card]");
     await expect(card).toBeVisible();
     // Under the shell's one slim line, the card starts: the title lives in the card's own bar.
@@ -4111,7 +4174,7 @@ test.describe("interactions under the CSP", () => {
       notes.push(route.request().postDataJSON());
       await route.continue();
     });
-    await page.goto("/app/talk");
+    await page.goto("/app");
     const picker = page.getByRole("combobox", { name: "Chat" });
     await picker.click();
     await page.getByRole("option", { name: /Weekend crew/ }).click();
@@ -4149,7 +4212,7 @@ test.describe("interactions under the CSP", () => {
       notes.push(route.request().postDataJSON());
       await route.fulfill({ json: { message: "Noted.", id: 1 } });
     });
-    await page.goto("/app/talk");
+    await page.goto("/app");
     const draft = page.getByRole("textbox", { name: "Message to Dom" });
     await draft.fill("Only for my DM");
     // The group's history is slow: held until the test lets it through.
@@ -4291,7 +4354,7 @@ for (const scheme of ["dark", "light"] as const) {
           route.fulfill({ json: { ...doctor, needs_look: saved ? [] : [file] } }),
         );
         await page.goto("/app/memory/review");
-        const memoryNav = page.getByRole("navigation", { name: "Memory pages" });
+        const memoryNav = page.getByRole("navigation", { name: "Library pages" });
         const review = memoryNav.getByRole("link", { name: "Review 1 need you", exact: true });
         await expect(review).toBeVisible();
         const health = page.getByRole("region", { name: "Memory health" });

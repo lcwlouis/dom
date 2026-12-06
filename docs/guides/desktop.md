@@ -217,7 +217,7 @@ removes that directory and logs a warning if the removal does not exit with 0.
 ## The shared workspace
 
 `<home>/workspace` (created owner-only) is one folder that Dom's `files` tool, the owner's desktop and the
-dashboard's Files page (Work → Files) all use. A local desktop container mounts it read-write at `/workspace`, so
+dashboard's Files page (Library → Files) all use. A local desktop container mounts it read-write at `/workspace`, so
 a file Dom writes is a file the desktop sees, and a file the desktop saves there (a download, a result) is one Dom can
 read. The default container and every other local one get the mount; Dom's own self-directed `self-work`
 container and a remote desktop host never do. The browser profile stays outside the home, as before.
@@ -371,7 +371,7 @@ a hint: check the live view before you enter anything.
 ## Desktop permissions and saved logins
 
 Desktop actions are governed by per-action policies (`Ask`, `Allow`, or `Never`)
-and per-site rules under **System → Access** (`/app/system/access`):
+and per-site rules under **Settings → Access** (`/app/system/access`):
 
 - **Visit unfamiliar sites** (default `Allow`): gates `browse`, and any page a click, key, form, redirect or late navigation reaches: each task remembers the sites it was cleared for, and a page tool that finds the browser on any other site gets the same check (`Ask` raises a card, `Never` and a rejection close the page). A permission card's wait does not count against the task's time.
 - **Fill saved logins** (default `Ask`): every new site asks before filling, with **Allow once**, **Allow always**, and **Reject** buttons in the owner DM and on Waiting for you.
@@ -381,7 +381,7 @@ and per-site rules under **System → Access** (`/app/system/access`):
 
 Saved logins are encrypted at rest in SQLite with AES-256-GCM using `DOM_MASTER_KEY`
 in `DOM_HOME/.env` (mode `0600`, auto-generated on first write when no encrypted rows
-exist, rotatable from **System → Access** while Dom runs or via `dom rotate-key <home>`
+exist, rotatable from **Settings → Access** while Dom runs or via `dom rotate-key <home>`
 while Dom is stopped — the CLI refuses if `ready.json` points to a running Dom process; stop Dom, or delete
 a stale `ready.json` if Dom is not running).
 When approved, Dom re-reads the active tab's URL from the sandbox browser's tab list
@@ -421,7 +421,7 @@ never in your DM). The asker hears "let me check" in Dom's own words, and you ge
 - the chat, who asked, and their request (marked as untrusted text);
 - the limits: steps, minutes, and spend per task and per day for that chat;
 - **Allow for today**, **Today + 3h screenshots** and **Reject**. There is no Allow always, and `guest_desktop` under
-  System → Access can only be Ask or Never (Never turns the feature off). A card nobody answers expires after 15 minutes.
+  Settings → Access can only be Ask or Never (Never turns the feature off). A card nobody answers expires after 15 minutes.
   On Reject or expiry the asker hears a kind, vague no, with no reason and no mention of you.
 
 Only after you allow it does the task run, one at a time: a guest task waits behind an owner task, but a second guest request while one runs is declined (the asker hears the same kind no).
@@ -434,7 +434,7 @@ screenshots for `[desktop.guest] session_hours` (3), and a pass that would end s
 notice with a **Revoke day pass** button when a pass starts, and the notice at the end of each of the chat's tasks shows it
 with the same button while it runs. In your DM, Dom's `guest_desktop_access` tool can also check, revoke, or grant a pass
 of its own for a few hours. A pass is stored, so it survives a restart, and each task it starts is listed in the
-permission history under System → Access. Each guest task that starts on a pass, with no card, sends you one silent line
+permission history under Settings → Access. Each guest task that starts on a pass, with no card, sends you one silent line
 in your DM: which chat, the brief, and a **Revoke day pass** button. The pass starts only once the allowed task has been queued. **Revoke day pass**
 also cancels that chat's task that is still waiting to start, and the chat hears the same kind no. Setting
 **Desktop task for a chat** to Never ends every pass. The buttons on the dashboard show the configured
@@ -466,7 +466,7 @@ When a guest task ends partly done or blocked, the chat is sent a fixed last lin
 **What the task can do.** It gets the same read-only browser as self-directed work: any public web page (no IP
 addresses, LAN names or ports other than 80 and 443), links as the only clicks, a search box as the only form, and
 scrolling keys, and reads pages as text (no screenshots or `look`). It has no shell, no files, no uploads, no handoff, no saved-login fill and no
-`request_secret`; each of those is refused in code. A site you set to Never under System → Access stays blocked, and that is checked after every
+`request_secret`; each of those is refused in code. A site you set to Never under Settings → Access stays blocked, and that is checked after every
 page action, so a link or a redirect to one ends in a refusal and a closed page, and the model never reads its text. Ask counts as Never
 for a guest task: it never raises a card.
 
@@ -480,7 +480,7 @@ once. The limits show on the Desktop hosts line of Settings.
 screenshots of a public page when the chat has them allowed (`allow_screenshots`, or a screenshot window you gave it).
 Never another file, page text or the browser's history; web addresses are stripped from the answer, and it is checked against your
 private notes before it is sent. If it cannot be written the chat gets a plain "couldn't get you a good answer". **You** see the whole task on
-Work → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that runs out of steps or time is extended as one of yours is (once by itself, then a card in your DM), and a task that only got part of the way tells the chat so ([Budgets and how a task ends](#budgets-and-how-a-task-ends)).
+Today → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that runs out of steps or time is extended as one of yours is (once by itself, then a card in your DM), and a task that only got part of the way tells the chat so ([Budgets and how a task ends](#budgets-and-how-a-task-ends)).
 
 **Starting one yourself.** In your DM, Dom's `guest_desktop_access` tool has a `run` action: Dom proposes a task for a named
 group or friend's chat from a brief Dom writes. The brief goes through the same checks as one a chat asked for, and then

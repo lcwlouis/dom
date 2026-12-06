@@ -450,7 +450,7 @@
   const count = (n: number) => n.toLocaleString("en-US");
 </script>
 
-<PageHeader kicker="Destination" title="Memory" subtitle={destination.blurb} />
+<PageHeader kicker={destination.label} title="Memory" subtitle={tab?.blurb ?? destination.blurb} />
 
 {#snippet actions()}
   <PageTabs {destination} {tab} class="mr-auto max-w-full min-w-0" />

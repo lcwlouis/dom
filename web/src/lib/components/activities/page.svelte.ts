@@ -7,7 +7,7 @@ const BASE = "/api/memory/activities";
 export type Outcome = { ok: boolean; error?: string };
 
 /**
- * Memory → Activities' data: the whole page model from one GET, replaced by every write's answer (each POST answers
+ * Settings → Activities' data: the whole page model from one GET, replaced by every write's answer (each POST answers
  * { ok, message, ...page }). One write at a time. A 409 means something moved under the page (a newer change, a stale
  * level): the page reloads so the next tap acts on what is there now. `quiet` writes return the refusal's reason for
  * the caller to show beside the field instead of a toast (the checks' plain words, such as "copies your words").

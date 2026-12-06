@@ -2,7 +2,7 @@
   import type { Snippet } from "svelte";
   import { cn } from "$lib/utils.js";
 
-  // A section's heading on a settings page, in System → Settings' hierarchy: the title (h2) on the left with an optional
+  // A section's heading on a settings page, in the Settings page' hierarchy: the title (h2) on the left with an optional
   // one-line summary under it, and a mono kicker on the right that counts or names what the section holds ("05 jobs /
   // routing"). `badge` sits beside the title (a "Pilot" badge).
   let {

@@ -19,7 +19,7 @@ Check that the process is running and the token belongs to the bot you are messa
 per token. Check `/status` from your DM and try `/wake` there. For a group or a friend, check `/pending`, approve
 the chat and confirm the bot receives messages. [Groups and friends](groups-and-friends.md).
 
-If a spending limit is reached, check **System → Spend** or `/status`. [Spend limits](spend-limits.md) explains
+If a spending limit is reached, check **Settings → Spend** or `/status`. [Spend limits](spend-limits.md) explains
 which work pauses and when it resumes.
 
 ## Switch to a new bot token

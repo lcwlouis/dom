@@ -1941,7 +1941,7 @@ class Dispatcher:
         if line and owner_id is not None:
             try:
                 first, *rest = notice.sentences(line, 3, 200)  # what ran out, then what to do and when it resets
-                await notice.send_notice(app, owner_id, first, rest, path="/app")  # Home shows the provider budget
+                await notice.send_notice(app, owner_id, first, rest, path="/app/today")  # Today shows the provider budget
             except Exception as exc:
                 log.warning("could not send the provider budget notice (%s)", type(exc).__name__)
 

@@ -35,7 +35,7 @@ See [Update and roll back](update-and-roll-back.md#roll-back-by-hand).
 
 ## Rotate the encryption key
 
-Use **System → Access** to rotate the encryption key while Dom is running. For offline maintenance, stop Dom
+Use **Settings → Access** to rotate the encryption key while Dom is running. For offline maintenance, stop Dom
 and run `dom rotate-key <home>` from the app environment. This replaces `DOM_MASTER_KEY` and re-encrypts the
 stored secrets. Keep each retained archive together with the key material it was backed up with.
 See [Security](../concepts/security.md#secrets-and-backups).

@@ -1,4 +1,4 @@
-"""JSON API for Work → Jobs: owner-approved scheduled jobs, their run history and previews.
+"""JSON API for Today → Jobs: owner-approved scheduled jobs, their run history and previews.
 
 Every route is owner-only behind the dashboard's auth middleware and the same-origin `Sec-Fetch-Site` check
 (`GUARDED_GETS`, `GUARDED_PREFIX` in dom/web/app.py); every POST sits in `JSON_POSTS` so it also needs a same-origin

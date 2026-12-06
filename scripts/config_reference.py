@@ -134,7 +134,7 @@ def render() -> str:
         "### Desktop tasks for groups and friends",
         "A group or a friend may ask Dom for a web lookup that needs the desktop. It waits for your Allow on a card in "
         "your DM, which also gives that chat a day pass: its further lookups run without a card until midnight in your "
-        "timezone, unless you revoke it (there is no Allow always, and Never in System → Access turns it off). Each one runs in a "
+        "timezone, unless you revoke it (there is no Allow always, and Never in Settings → Access turns it off). Each one runs in a "
         "fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. "
         "A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. "
         "See [Desktop](../guides/desktop.md#desktop-tasks-for-groups-and-friends).",
@@ -195,7 +195,7 @@ def render() -> str:
         "for the current weekday and part of the day, what the notes a chat may read say about that slot's places, and a "
         "variety hint when Dom has just said a usual option in this chat. The sheet works without `[world]`; "
         "only the weather line needs the place. See [Memory formats](memory-files.md) for the format and who can change "
-        "it, and the dashboard's Memory → World page to edit it.",
+        "it, and the dashboard's Library → World page to edit it.",
         "With `news` on (the default), a place or a country, and a web search route, Dom does a little reading each evening, "
         "before Dom's sleep window, in the same window as the reflection: a few searches for the top news and the events in the next "
         "few days where the owner is, and one model call that picks and dates at most eight of the results. It runs in that "
@@ -313,7 +313,7 @@ def render() -> str:
         table(fields(UpdateConfig, "update.")),
         "## Activity sharing",
         "What chats you've turned on may know about what you're doing: one short sentence you approved, never your "
-        "words (see [Activity sharing](../guides/activity-sharing.md)). System → Settings → What other chats may know edits these; "
+        "words (see [Activity sharing](../guides/activity-sharing.md)). Settings → What other chats may know edits these; "
         "`on` needs the leak guard.",
         table(fields(ActiveContextConfig, "active_context.")),
         "See [Update and roll back](../guides/update-and-roll-back.md) for how `/update` and `dom deploy` switch releases.",

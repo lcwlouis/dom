@@ -12,7 +12,7 @@ Drive access covers files created by Dom or handed over by the owner.
 | Switch (Settings → Services → Google) | Scope | Dom can |
 | --- | --- | --- |
 | Calendar: read events | `calendar.events` | List upcoming events and free/busy in the owner DM. A compact "today and tomorrow" block also rides in the owner DM's turn note, fetched in the background and cached for about 15 minutes. |
-| Dom's own calendars | `calendar.app.created` | Create calendars (for example "Dom - Planning") and add, move and delete events on **those only**. An owner-DM card shows the calendar, title, time and attendees, with Reject, Allow once and Allow always, **per kind** (add, move and delete each have their own policy in System → Access). |
+| Dom's own calendars | `calendar.app.created` | Create calendars (for example "Dom - Planning") and add, move and delete events on **those only**. An owner-DM card shows the calendar, title, time and attendees, with Reject, Allow once and Allow always, **per kind** (add, move and delete each have their own policy in Settings → Access). |
 | Gmail: search and read | `gmail.readonly` | Search (a Gmail query, newest first, snippets) and read one message (text only, capped; attachments are named, never opened). |
 | Gmail: save drafts | `gmail.compose` | Save a draft after a card shows the recipients, subject and the start of the text. The draft is not sent. |
 | Files in Google Drive | `drive.file` | List, search and read the files Dom made and the files you handed Dom; make Docs and Sheets in Dom's folder; add to a Doc, add rows to a Sheet or replace cells in one, each after a card. See [Drive, Docs and Sheets](#drive-docs-and-sheets). |
@@ -118,7 +118,7 @@ own code.
   reads a later range for the rest), and an answer over 2 MB is refused while it arrives, never parsed. Dom reads Docs,
   Sheets, Slides and text files; anything else (images, PDFs) Dom refuses by name.
 - **Writing goes through a card.** Each of `create` (Doc, Sheet), `append` (Doc), `append` (Sheet rows) and `update`
-  (Sheet cells) is its own kind in System → Access with Reject, Allow once and Allow always, so allowing document
+  (Sheet cells) is its own kind in Settings → Access with Reject, Allow once and Allow always, so allowing document
   appends does not allow overwriting cells. The card shows the file's name and the exact text or rows; for `update` it
   also shows what the cells hold now ("Before") and what they will hold ("After"), and the range is spelled out for the
   rows actually written (`B2` with two rows of two cells shows `B2:C3`). The text or cells to be written count as material,
@@ -236,7 +236,7 @@ know **when you are willing to meet**, and Dom offers only times inside that.
 - **The pick.** When the friend chooses one, Dom asks you with one card: the friend's name, the chat (their DM or the
   group), the time, the calendar, whether the friend is invited, and what they said it is about, all quoted as the
   friend's own words. The friend is told Dom will check. The card has **Allow once** and **Reject** only. To book without
-  a card, set "Confirm a booking" to Allow in System → Access; Never makes Dom decline every request kindly.
+  a card, set "Confirm a booking" to Allow in Settings → Access; Never makes Dom decline every request kindly.
 - **On approval** Dom checks again, against how things are by then, that the time has not started, is still inside your
   windows and your notice (counted from when it was offered), and is still free, adds "Meet <name>" to **Dom - Bookings**,
   and tells the friend it is set. If any check fails, nothing is booked and you get a short notice saying which. The
@@ -337,7 +337,7 @@ action runs in the background after the tap and its outcome is written to the DM
 - **The card shows everything that matters:** the title or subject, every attendee or recipient, the times with the
   timezone and, for a move, the old and the new time. If that cannot be shown whole in a Telegram card without cutting
   anything (say, ten long addresses), the card only summarises ("10 recipients, too long to list here") and has just
-  **Reject** and a link: only the dashboard's **Waiting for you** or **System → Access** view, which shows the complete
+  **Reject** and a link: only the dashboard's **Waiting for you** or **Settings → Access** view, which shows the complete
   details, can approve it.
 - **Before it runs,** Dom checks again that nothing moved since the card was made: each switch and the connection
   carry a counter, so a switch turned off and on again, a disconnect or a different account makes the older card

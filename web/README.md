@@ -51,7 +51,8 @@ Pending memory fixes appear in Waiting for you.
 - `src/shadcn-svelte.css`: shadcn-svelte's Tailwind variants for Bits UI state attributes.
 - `src/lib/components/kit/`: Dom's own building blocks, the baseline list pages are rebuilt from (below).
 - `src/lib/components/ui/`: shadcn-svelte components, restyled. Add more with `npx shadcn-svelte@1.8.1 add <name>`.
-- `src/lib/nav.ts`: the navigation: six destinations and their tabs.
+- `src/lib/nav.ts`: the navigation: four destinations (Chat, Today, Library, Settings) and their tabs, and `moved`, the
+  in-app addresses that forward to a new one (`/app/talk` to `/app`).
 - `src/routes/`: pages. `Gallery.svelte` is the component library (`/app/gallery`, reachable only by its address),
   with a mock Work list and Turn log on fixture data from `gallery-fixtures.ts`.
 - `screens/`: Playwright checks and screenshot baselines (phone 390 px, desktop 1280 px, dark and light).
@@ -162,8 +163,20 @@ warning that only matters once, like the ZDR recommendation, shows once at setup
 
 ## Sidebar
 
-The six destinations, then Waiting for you at the foot with its count. The utility pages (Reminders, Access, the Turn
-log…) are reached by the tabs under Work's and System's headers, so the sidebar doesn't repeat them.
+Stage 1's chat-first navigation (the owner's pick of option B in `docs/superpowers/specs/2026-12-stage1-ui.md`, with
+Today kept as its own place): four destinations, then Waiting for you at the foot with its count.
+
+| Destination | Tabs | Address |
+| --- | --- | --- |
+| Chat | Talk, Chats | `/app` (where the dashboard opens), `/app/chats` |
+| Today | Today, Tasks, Reminders, Jobs, Own work | `/app/today`, `/app/work…` |
+| Library | Memory, Review, World, Briefs, Files, Media | `/app/memory…`, `/app/work/briefs…` |
+| Settings | Settings, Access, Plugins, Spend, Usage, Activities, Carried history, Context, Turn log | `/app/system…`, `/app/memory/activities`, `/app/memory/carried` |
+
+The utility pages are reached by the tabs under each destination's header, so the sidebar doesn't repeat them. Pages
+kept their addresses when they moved between destinations (only Home moved, to `/app/today`, for Talk at `/app`), so Telegram links and bookmarks still land; `locate` in
+`nav.ts` finds a page's destination from its tab, not its address. Talk's tab strip shows only on a wide screen: on a
+phone the conversation keeps the whole screen and the menu lists Chat's tabs.
 
 On a phone each page mounts its own tab strip. It opens where the last strip of that destination was scrolled to,
 moved only as far as needed to show the current tab, before the page paints, so it never jumps or slides.

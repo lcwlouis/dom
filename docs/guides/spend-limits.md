@@ -1,6 +1,6 @@
 # Spend limits
 
-Use **System → Spend** to see usage and set daily, monthly and per-area limits. Saves apply to new work without a restart.
+Use **Settings → Spend** to see usage and set daily, monthly and per-area limits. Saves apply to new work without a restart.
 
 - **Daily.** `daily_spend_cap_usd` defaults to USD 1. At the limit, groups and friends' chats pause until
   midnight in `timezone`.

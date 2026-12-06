@@ -1,7 +1,7 @@
 import type { ApproveAllResult, MemoryIndex } from "$lib/api";
 
 /**
- * What waits for the owner, laid out for review (the Waiting page and Memory → Review). Several approvable
+ * What waits for the owner, laid out for review (the Waiting page and Library → Review). Several approvable
  * edits and facts to one note read as one group, oldest first, which is the order Approve all applies them in. Ids are
  * opaque: the order is the one the server lists them in (oldest first), never one made from the ids.
  */
@@ -87,7 +87,7 @@ export function problems(result: ApproveAllResult): Record<string, string> {
 }
 
 /**
- * What Memory → Review holds for the owner, as its tab's badge: each memory edit, each import to review, each fact Dom
+ * What Library → Review holds for the owner, as its tab's badge: each memory edit, each import to review, each fact Dom
  * thinks is already in the notes, a Try again (facts that couldn't be placed), each note too full for the facts held
  * for it, and each note that needs a look after interrupted recovery. Reports such as almost-full warnings
  * and failed checks Dom retries on his own add nothing.

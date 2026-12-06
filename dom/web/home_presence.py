@@ -1,4 +1,4 @@
-"""Owner-only data for the six panes on Home's Presence card."""
+"""Owner-only data for the six panes on Today's Presence card."""
 
 from __future__ import annotations
 
