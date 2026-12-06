@@ -178,7 +178,7 @@ async def test_tool_reads_this_installation_for_every_action(make_app):
     assert "dom/tools.py" in await call(app, {"action": "list", "path": "dom"})
     assert "def resolve" in await call(app, {"action": "read", "path": "dom/_version.py"})
     assert "dom/own_code.py:" in await call(app, {"action": "search", "query": "READ_LIMIT"})
-    assert (await call(app, {"action": "changelog"})).startswith("## [Unreleased]")  # older sections drop out as it grows
+    assert (await call(app, {"action": "changelog"})).startswith("## [")  # older sections drop out as it grows
 
 
 async def test_tool_reports_bad_arguments(make_app):

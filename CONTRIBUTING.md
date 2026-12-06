@@ -50,9 +50,10 @@ with their approval buttons.
 
 ## Open a pull request
 
-Describe the user-visible change and the checks you ran. Update the relevant docs and add a bullet under
-`## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md), with a bold lead and a plain sentence. If you change
-configuration fields, regenerate the [configuration reference](docs/reference/configuration.md).
+Describe the user-visible change and the checks you ran. Update the relevant docs and add one new file to
+[changelog.d/](changelog.d/README.md) holding your bullet, with a bold lead and a plain sentence. Never edit
+`CHANGELOG.md` in a pull request: a separate file per pull request keeps open pull requests from conflicting.
+If you change configuration fields, regenerate the [configuration reference](docs/reference/configuration.md).
 
 ```sh
 uv run python scripts/config_reference.py > docs/reference/configuration.md
@@ -66,13 +67,12 @@ a clean `main` that has passed CI. It needs Git 2.32 or later and the
 [GitHub CLI](https://cli.github.com/).
 
 1. Bump `version` in `pyproject.toml` to the new `X.Y.Z` and commit it.
-2. Generate the changelog section from the commits since the previous tag. It
-   lists one line per commit, so edit it into bullets a reader can follow.
-   Put it in `CHANGELOG.md` directly under an empty `## [Unreleased]` heading,
-   replacing the old Unreleased content, and commit.
+2. Join the pending `changelog.d/` fragments into a `## [X.Y.Z] - date` section at the top of
+   `CHANGELOG.md`. It deletes the fragments it used, so read the section, tidy it if needed, and commit
+   the result together with the deletions.
 
    ```sh
-   uv run python scripts/changelog.py vPREVIOUS HEAD --title "[X.Y.Z] - $(date +%F)"
+   uv run python scripts/changelog.py release X.Y.Z
    ```
 
 3. Tag the commit and publish the release, using the changelog section as notes.
