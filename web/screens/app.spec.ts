@@ -287,6 +287,39 @@ for (const scheme of ["dark", "light"] as const) {
         expect(problems).toEqual([]);
       });
 
+      test("waiting: a small note edit is one line with its changed words struck through and underlined", async ({ page }, info) => {
+        const problems = await watch(page);
+        await page.route(/\/api\/waiting\?kind=memory_edit/, async (route) => {
+          const response = await route.fetch();
+          const data = await response.json();
+          const card = {
+            type: "proposal", id: "p000000000000003", kind: "memory_edit", label: "Memory edit", title: "memory/MEMORY.md: Trains run less often",
+            file: "memory/MEMORY.md",
+            diff: [
+              "--- a/memory/MEMORY.md", "+++ b/memory/MEMORY.md", "@@ -1 +1 @@",
+              { words: [["=", "- Harbour trains <b>run</b> every "], ["-", "20"], ["+", "30"], ["=", " minutes & stop at "], ["+", "the old "], ["=", "Central."]] },
+            ],
+          };
+          await route.fulfill({ response, json: { ...data, count: 1, cards: [card] } });
+        });
+        await page.goto("/app/waiting");
+        await page.getByRole("combobox", { name: "Kind" }).selectOption("memory_edit");
+        const changes = page.getByRole("group", { name: "Proposed changes" });
+        await expect(changes.locator("del")).toHaveText("removed: 20");
+        await expect(changes.locator("ins")).toHaveText(["added: 30", "added: the old"]);
+        await expect(changes.locator("del")).toHaveCSS("text-decoration-line", "line-through");
+        await expect(changes.locator("ins").first()).toHaveCSS("text-decoration-line", "underline");
+        // The note's own markup shows as text, on the one line.
+        await expect(changes.locator("p")).toHaveCount(1);
+        await expect(changes.locator("p")).toContainText("- Harbour trains <b>run</b> every removed: 20 added: 30 minutes & stop at added: the old Central.");
+        await expect(changes.locator("b")).toHaveCount(0);
+        const axe = await new AxeBuilder({ page }).include('[aria-label="Proposed changes"]').withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+        expect(axe.violations).toEqual([]);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+        await page.screenshot({ path: info.outputPath("inline-note-edit.png"), fullPage: true });
+        expect(problems).toEqual([]);
+      });
+
       test("waiting: a message waiting out its undo window can be cancelled", async ({ page }) => {
         const problems = await watch(page);
         const cancelled: number[] = [];
@@ -1905,7 +1938,9 @@ test.describe("interactions under the CSP", () => {
     await log.getByRole("button", { name: "Retry" }).click();
     await expect(log.getByText("Would you mention board games?")).toBeVisible();
     await expect(log.getByText("Proposed change to SOUL.md")).toBeVisible();
-    await expect(log.getByRole("group", { name: "Proposed changes" })).toContainText("Dom likes quiet evenings and the odd board game.");
+    // A few words added to a line: the line once, with them underlined.
+    await expect(log.getByRole("group", { name: "Proposed changes" }).locator("p")).toContainText("Dom likes quiet evenings");
+    await expect(log.getByRole("group", { name: "Proposed changes" }).locator("ins")).toContainText("and the odd board game");
     await log.getByRole("button", { name: "Reject" }).click();
     await expect(log.getByText("Rejected.")).toBeVisible();
     await expect(page.getByRole("textbox", { name: "Message to Dom" })).toBeEnabled();
@@ -3826,7 +3861,7 @@ test.describe("interactions under the CSP", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByText("Proposed change to SOUL.md")).toBeVisible();
     // The edit is decided in the conversation; Review doesn't repeat it there.
-    await expect(page.getByRole("group", { name: "Proposed changes" }).filter({ hasText: "quiet evenings and board games" })).toHaveCount(1);
+    await expect(page.getByRole("group", { name: "Proposed changes" }).filter({ hasText: "and board games" })).toHaveCount(1);
     await tabs.getByRole("tab", { name: "WORLD.md" }).click();
     await expect(tabs.getByRole("tab", { name: "WORLD.md" })).toHaveAttribute("aria-selected", "true");
     // Back on the files it is not in the notes, and Review lists the waiting edit again.

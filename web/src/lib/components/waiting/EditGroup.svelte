@@ -4,6 +4,7 @@
   import Files from "@lucide/svelte/icons/files";
   import ScrollRegion from "$lib/components/kit/ScrollRegion.svelte";
   import DiffLines from "$lib/components/memory/DiffLines.svelte";
+  import type { DiffRow } from "$lib/api";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
   import Confirm from "$lib/components/work/Confirm.svelte";
@@ -15,7 +16,7 @@
   // its own Approve and Reject at the right of its title, and Approve all for the group in the bar at the bottom.
   // Approve all asks first, as the page-wide one does, then applies them in this order, each merged into the note as
   // it is by then.
-  type Item = { id: string; kind: string; label: string; title: string; diff?: string[]; text?: string };
+  type Item = { id: string; kind: string; label: string; title: string; diff?: DiffRow[]; text?: string };
   let {
     file,
     items,

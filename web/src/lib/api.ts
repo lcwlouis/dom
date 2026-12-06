@@ -332,7 +332,10 @@ export type StudioEventDays = { events: StudioEventDay[]; ceiling: number; per_w
 /** A row that is Dom's to hand out is named by an opaque public id (a kind letter and 15 hex characters), never a number: ids are strings, and lists are ordered by their dates. */
 export type MemoryImportCard = { id: string; service: string; facts: { id: string; text: string }[] };
 /** `file`: the note a memory edit changes (a soul edit has none), so several edits to one note show as one group. */
-export type MemoryEdit = { id: string; kind: "soul_edit" | "memory_edit"; label: string; title: string; file?: string; diff: string[] };
+export type MemoryEdit = { id: string; kind: "soul_edit" | "memory_edit"; label: string; title: string; file?: string; diff: DiffRow[] };
+/** A row of a proposed change (dom/word_diff.py): a diff line as it is, or a removed and an added line that read as one
+ * line edited, as runs of text kept ("="), dropped ("-") or written ("+"), in reading order. */
+export type DiffRow = string | { words: ["=" | "-" | "+", string][] };
 /** An imported routine proposed as a reminder (plain reminder to approve, or assistant work flagged as not schedulable yet). */
 export type MemoryReminder = { id: string; kind: "reminder"; label: string; title: string; text: string; can_approve: boolean; unavailable?: string };
 /**
@@ -591,7 +594,7 @@ export type WaitingCard =
   | ({ type: "proposal"; id: string; kind: string; label: string; title: string } & {
       /** The note a memory edit or fact changes, as a path (private/NOTES.md). */
       file?: string;
-      diff?: string[];
+      diff?: DiffRow[];
       description?: string;
       text?: string;
       network?: boolean;

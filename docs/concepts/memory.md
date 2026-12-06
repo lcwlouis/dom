@@ -267,6 +267,13 @@ left to fail: after an approval, in daily upkeep, and before Waiting pages or `/
 **superseded** (the note changed in the same line) or **already in the note**. An approval that can't succeed for
 another reason (the note would pass its limit, say) says why and closes the card as **not applied**.
 
+**Small edits read as one line.** When an edit only changes a few words of a line, the card shows that line once. In
+Telegram it starts with `~`, with the dropped words as `[-old-]` and the written ones as `{+new+}`, as
+`git diff --word-diff` marks them; the dashboard strikes through the dropped words and underlines the written ones,
+for soul and world edits too. When the two lines have less than half their words in common, only their spacing differs,
+or one of them already holds one of those four marks, the card shows the old line and the new one. Added and removed
+lines show as before.
+
 **No cut lines.** In your DM, Dom's `search` gives note lines whole. He changes just the words that differ, and an
 edit of his that leaves a line cut off mid-way is refused, as is one that drops a line's end without the reason saying
 text is removed.

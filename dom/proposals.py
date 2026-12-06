@@ -32,6 +32,7 @@ from dom.notice import REVIEW_LABEL, link_button, send_notice, shorten
 from dom.reminders import import_proposal_detail
 from dom.store.store import CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.skills import BODY_LIMIT, Skill, skill_diff, skill_text, write_skill
+from dom.word_diff import Row, inline_rows
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -166,12 +167,13 @@ def apply_world_edit(home: Home, old: str, new: str) -> None:
         raise ValueError(f"WORLD.md: {result.error}")
 
 
-def soul_edit_lines(body: dict) -> list[str]:
-    """A soul_edit proposal's change as unified-diff lines (the sign, then the line as it is), like a memory edit's, so
-    the dashboard draws both the same way. A world edit that adds or removes a line shows only that side."""
+def soul_edit_lines(body: dict) -> list[Row]:
+    """A soul_edit proposal's change as the dashboard's diff rows, like a memory edit's, so it draws both the same way:
+    unified-diff lines (the sign, then the text as it is), or one inline row for a small edit (dom/word_diff.py). A world
+    edit that adds or removes a line shows only that side."""
     if not edits_world(body):
-        return [f"-{body['old']}", f"+{body['new']}"]
-    return [*([f"-{body['old']}"] if body["old"] else []), *([f"+{body['new']}"] if body["new"].strip() else [])]
+        return inline_rows([f"-{body['old']}", f"+{body['new']}"])
+    return inline_rows([*([f"-{body['old']}"] if body["old"] else []), *([f"+{body['new']}"] if body["new"].strip() else [])])
 
 
 def edit_problem(home: Home, body: dict) -> str | None:
