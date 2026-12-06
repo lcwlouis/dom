@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **The leak check holds back fewer harmless replies.** Jev used to get loose keywords from your private notes, so a member's name or a weekday could hold a reply. It now gets the lines of `private/USER.md` and `private/NOTES.md` themselves, plus what the chat already has (its title, who writes there, its chat note and recent messages), and is asked whether the reply actually states a private fact. `standard` now holds at a score of 1.5 instead of 1.2, so a hint scoring in between is sent; a `leak_threshold = 1.2` you set by hand stays at 1.2 and shows as custom. **More of your private notes now leaves your machine:** whole lines go to the Jev endpoint on every check (zero data retention through OpenRouter). See [what one check sends](docs/concepts/privacy.md#what-one-check-sends).
+
 ## [0.9.15] - 2026-12-05
 
 - **Dom tells you when he shuts down or comes back.** A requested stop sends one short system notice to your private chat, saying whether he is restarting, updating or stopped. A start sends one only after an unexpected stop or a version change. Set `lifecycle_notices = false` in `config.toml` to turn them off.

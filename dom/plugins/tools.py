@@ -77,7 +77,8 @@ async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict
 
     with model_request("guard", ctx.chat_id, allowed):
         await check_model_allowed()
-        score = await guard.leak_score(app.jev, guard.private_terms(app.home), text)
+        # No chat hears these: nothing is public to an online service, so only the private notes go with them.
+        score = await guard.leak_score(app.jev, guard.private_note_lines(app.home), text, to_service=True)
     if score is None:
         log.warning("leak check unavailable for plugin %s; running", plugin.manifest.name)
         return False
