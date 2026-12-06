@@ -192,6 +192,11 @@ PROPOSAL_KINDS = {
 # decided by its own commit-path transaction (dom.active_context), not by `_apply`.
 ACTIVITY_KINDS = ("activity_draft", "activity_level")
 
+# Kinds whose card in the chat is not all there is to approve, so with a dashboard address they stay a notice that links
+# there: a skill's procedure is a separate file, a plugin is approved only once its code has been reviewed there, and
+# activity sharing's sentences have cards of their own.
+NOTICE_KINDS = ("skill", "plugin", *ACTIVITY_KINDS)
+
 
 # What the dashboard's "Approve all" accepts. The page shows each of these in full (a memory edit as its whole diff),
 # and approving one writes a note at most. A soul edit, skill, plugin, LAN address or message to another chat
@@ -223,8 +228,9 @@ def desktop_task_detail(body: dict) -> str:
 
 def summary(row: dict, *, number: int | None = None) -> str:
     body = json.loads(row["body_json"])
-    prefix = f"{number}." if number is not None else f"#{row['public_id']}"
-    heading = f"{prefix} {row['title']}"
+    # A card shows no ID: its buttons carry it, and the dashboard shows it. A /proposals list numbers its rows.
+    prefix = f"{number}. " if number is not None else ""
+    heading = f"{prefix}{row['title']}"
     if row["kind"] == "soul_edit":
         if edits_world(body):
             if not body["old"]:
@@ -262,7 +268,7 @@ def summary(row: dict, *, number: int | None = None) -> str:
         )
     if row["kind"] == "memory_fact":
         if row["title"] == body["text"]:
-            return f"{prefix} {body['file']}: {body['text']}"
+            return f"{prefix}{body['file']}: {body['text']}"
         return f"{heading}\n{body['file']}: {body['text']}"
     if row["kind"] == "memory_edit":
         return memory_edit_summary(heading, body)
@@ -287,7 +293,10 @@ def summary(row: dict, *, number: int | None = None) -> str:
             prefix = "Voice note script:\n"
         else:
             prefix = ""
-        why = "\nDom read outside content before drafting this, so it waits for your OK" if body.get("outside_content") else ""
+        why = (
+            "\nThe leak check held this, so it waits for your OK" if body.get("leak_held")
+            else "\nDom read outside content before drafting this, so it waits for your OK" if body.get("outside_content") else ""
+        )
         return f"{heading}\n\n{prefix}{body['text']}\n\nReason: {body['reason']}\n{leak} · Expires in 2 h{why}"
     return heading
 
@@ -494,44 +503,50 @@ class Proposals:
             log.exception("could not notify the owner about proposal %s", proposal_id)
 
     async def send(self, row: dict, *, full: bool = False) -> None:
-        """Tell the owner about a pending proposal. With a dashboard address it is a short notice with a link: the
-        dashboard's Waiting page shows the whole proposal and decides it. `full` (the owner asked for the details
-        in Telegram), or no dashboard address, sends the whole card with its Approve and Reject buttons."""
+        """Tell the owner about a pending proposal: the whole card with its Approve and Reject buttons, and with a
+        dashboard address a link to it underneath. With an address, a card that does not fit one Telegram message (or
+        whose kind is in `NOTICE_KINDS`) is instead a short notice with the link: the dashboard's Waiting page shows the
+        whole proposal and decides it. `full` (the owner asked for the details in Telegram), or no dashboard address,
+        sends the whole card however long it is."""
+        from dom.telegram.executor import FloodBudget, send_text
+        from dom.telegram.format import format_text
+
         app = self.app
-        path = plugin_review_path(json.loads(row["body_json"])) if row["kind"] == "plugin" else f"/app/waiting?proposal={row['public_id']}"
-        if not full and link_button(app.config, path):
+        kind = row["kind"]
+        path = plugin_review_path(json.loads(row["body_json"])) if kind == "plugin" else f"/app/waiting?proposal={row['public_id']}"
+        link = link_button(app.config, path, REVIEW_LABEL)
+        # Cards are what the owner approves, so they show the exact text, link destinations included.
+        shape = {"literal": True, "pre": kind == "memory_edit"}
+        text = None
+        if full or link is None:
+            text = summary(row)
+        elif kind not in NOTICE_KINDS:
+            text = summary(row)
+            if len(format_text(text, **shape)) > 1:
+                text = None
+        if text is None:
             sent = await send_notice(
-                app, app.owner_id, f"Proposal #{row['public_id']}: {row['title']}", [PROPOSAL_KINDS.get(row["kind"], row["kind"])],
+                app, app.owner_id, f"Proposal: {row['title']}", [PROPOSAL_KINDS.get(kind, kind)],
                 path=path, label=REVIEW_LABEL, disable_notification=True,
             )
             if isinstance(message_id := getattr(sent, "message_id", None), int):
                 await app.store.update_proposal_cards(CARDS_KEY, {str(row["id"]): [message_id]})
             return
-        text = summary(row)
-        review = None
-        options = {}
-        if row["kind"] == "plugin":
-            options = {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
-            body = json.loads(row["body_json"])
-            review = review_button(app, body)
-            if review is None:
-                text += f"\nOpen {plugin_review_path(body)} in the dashboard to review."
-        from dom.telegram.executor import FloodBudget, send_text
-
-        kind = row["kind"]
-        if kind in ("cross_chat", "memory_edit", "desktop_task"):
-            options = {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
         keyboard = [buttons(row["public_id"])]
         if kind == "reminder" and json.loads(row["body_json"])["unavailable"]:
             keyboard = [[InlineKeyboardButton(text="Dismiss", callback_data=f"prop:no:{row['public_id']}")]]
-        if review is not None:
-            keyboard.insert(0, [review])
+        if kind == "plugin":  # its link goes first: a plugin is approved only after its review there
+            if link is not None:
+                keyboard.insert(0, [link])
+            else:
+                text += f"\nOpen {path} in the dashboard to review."
+        elif link is not None:
+            keyboard.append([link])
         sent = await send_text(
             app.bot, app.owner_id, text, sleep=app.sleep,
-            budget=FloodBudget() if kind == "cross_chat" else None,
-            # Keep the exact cross-chat text or task brief visible for approval, including any link destinations.
-            literal=kind in ("cross_chat", "desktop_task"), pre=kind == "memory_edit",
-            disable_notification=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard), **options,
+            budget=FloodBudget() if kind == "cross_chat" else None, **shape,
+            disable_notification=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
         message_id = getattr(sent, "message_id", None)
         if isinstance(message_id, int):
