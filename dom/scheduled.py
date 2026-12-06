@@ -358,6 +358,10 @@ class ScheduledJobs:
             job["id"], job["updated_at"], "active", "", self._now().isoformat(), active_limit=self.app.config.jobs.active_limit,
         )
 
+    async def daily_budget_open(self) -> bool:
+        """Whether today's job budget (runs, previews and card drafting) still has room."""
+        return not _at_cap(await self.spent_today(), self.app.config.jobs.day_usd)
+
     async def spent_today(self) -> float:
         _, start, end = _day_bounds(self._now(), ZoneInfo(self.app.config.timezone))
         spent, _ = await self.app.store.job_spend(start, end)

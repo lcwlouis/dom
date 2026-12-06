@@ -465,17 +465,25 @@ async def _jobs(args: dict, ctx: TurnCtx) -> str:
         raw_id = args.get("job_id")
         if not isinstance(raw_id, str) or not raw_id.strip():
             return "error: job_id must be a job's id, as the jobs list shows it"
+        if action == "resume" and ctx.tainted:  # outside content may have asked for this: pausing is safe, resuming is not
+            return (
+                "error: Not resumed: Dom read outside content in this turn, so only the owner resumes a job. "
+                "Tell the owner they can resume it on the dashboard."
+            )
         job = await app.store.get_job(raw_id.strip())
         if job is None:
             return f"error: Job #{raw_id.strip()} not found."
         if action == "pause":
-            await app.scheduled.pause(job["public_id"])
+            if not await app.scheduled.pause(job["public_id"]):
+                return f"error: Job #{job['public_id']} changed while pausing it, so it was not paused. Check the jobs list and try again."
             await app.store.record_owner_event(f"Paused job #{job['public_id']} ({job['title']})")
             return json.dumps({"id": job["public_id"], "title": job["title"], "status": "paused"}, ensure_ascii=False)
         try:
-            await app.scheduled.resume(job["public_id"])
+            resumed = await app.scheduled.resume(job["public_id"])
         except ValueError as exc:
             return f"error: {exc}"
+        if not resumed:
+            return f"error: Job #{job['public_id']} changed while resuming it, so it was not resumed. Check the jobs list and try again."
         await app.store.record_owner_event(f"Resumed job #{job['public_id']} ({job['title']})")
         return json.dumps({"id": job["public_id"], "title": job["title"], "status": "active"}, ensure_ascii=False)
     return "error: action must be list, pause or resume"
@@ -484,7 +492,7 @@ async def _jobs(args: dict, ctx: TurnCtx) -> str:
 JOBS_TOOL = Tool(
     name="jobs",
     description=(
-        "Owner's DM only. List scheduled jobs, or pause or resume one by its job id. "
+        "Owner's DM only. List scheduled jobs, or pause or resume one by its job id (resuming is refused after Dom has read outside content). "
         "Deleting a job and editing what it does happen on the dashboard, or through a new propose_job card."
     ),
     schema={

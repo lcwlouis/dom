@@ -4567,12 +4567,17 @@ class Store:
 
     @staticmethod
     def _insert_job(
-        conn: sqlite3.Connection, fields: dict[str, Any], source: str, at: str, *, proposal_id: int | None = None,
+        conn: sqlite3.Connection, fields: dict[str, Any], source: str, at: str, *,
+        proposal_id: int | None = None, from_approval: bool = False,
     ) -> dict[str, Any]:
-        # Imported text is outside content: a job made from it exists only once the owner has approved its card.
-        if source.startswith("import:") and conn.execute(
-            "SELECT 1 FROM proposals WHERE id = ? AND kind = 'job' AND status = 'approved'", (proposal_id,),
-        ).fetchone() is None:
+        # Imported text is outside content: a job made from it exists only when the owner approves its card,
+        # and one card makes one job, so an old approved card cannot carry text the owner never saw.
+        if source.startswith("import:") and not (
+            from_approval and conn.execute(
+                "SELECT 1 FROM proposals WHERE id = ? AND kind = 'job' AND status = 'approved' "
+                "AND NOT EXISTS (SELECT 1 FROM jobs WHERE proposal_id = ?)", (proposal_id, proposal_id),
+            ).fetchone() is not None
+        ):
             raise ValueError("An imported job needs the owner's approval on its card first.")
         row_id = conn.execute(
             "INSERT INTO jobs (title, instruction, queries_json, days, at, source, proposal_id, "
@@ -4618,7 +4623,7 @@ class Store:
                     raise ValueError("This proposal is not a scheduled job.")
                 fields, label = prepare(json.loads(row["body_json"]))
                 self._check_job_count(conn, active_limit)
-                job = self._insert_job(conn, fields, row["source"], at, proposal_id=proposal_id)
+                job = self._insert_job(conn, fields, row["source"], at, proposal_id=proposal_id, from_approval=True)
                 event = f"Approved job #{job['public_id']}: {fields['title']} ({label})"
                 if self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
@@ -5024,10 +5029,11 @@ class Store:
         return await self._run(recover)
 
     async def job_spend(self, start: str, end: str, *, run_id: int | None = None) -> tuple[float, float]:
-        """Job spend today and the whole slot's spend. The daily total already includes this slot's calls today."""
+        """Job spend today and the whole slot's spend. The daily total already includes this slot's calls today,
+        and the calls that draft a job card (a job call with no run), which count against the same daily cap."""
         def select() -> tuple[float, float]:
             daily = self._conn.execute(
-                "SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id IS NOT NULL AND at >= ? AND at < ?",
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE (job_run_id IS NOT NULL OR kind = 'job') AND at >= ? AND at < ?",
                 (start, end),
             ).fetchone()[0]
             run = self._conn.execute(
