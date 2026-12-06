@@ -171,7 +171,7 @@ async def test_a_card_too_long_for_one_message_stays_a_notice_with_a_link(make_a
     proposal_id = await app.proposals.create("memory_fact", "A long fact", body, "example")
     [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
     ref_ = ref(app, "p", proposal_id)
-    assert text == f"Proposal #{ref_}: A long fact\nSomething to remember"
+    assert text == "Proposal: A long fact\nSomething to remember"
     assert keyboard(kwargs) == [card_keyboard(ref_)[1]]
     # Asking for the details in Telegram still gives the whole card, its buttons on the last message.
     app.bot.calls.clear()
@@ -187,7 +187,7 @@ async def test_a_skill_stays_a_notice_since_its_procedure_is_not_in_the_card(mak
     proposal_id = await app.proposals.create("skill", "Skill: tea", skill, "chat")
     [(_, _, text, kwargs)] = app.bot.of("send", OWNER)
     ref_ = ref(app, "p", proposal_id)
-    assert text == f"Proposal #{ref_}: Skill: tea\nA skill I drafted"
+    assert text == "Proposal: Skill: tea\nA skill I drafted"
     assert keyboard(kwargs) == [card_keyboard(ref_)[1]] and app.bot.of("document") == []
 
 

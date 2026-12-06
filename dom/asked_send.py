@@ -32,7 +32,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-ASKED_MIN = 0.80  # stricter than `intent.ASKED_MIN`: a yes here takes the place of the owner's tap
+# A yes here takes the place of the owner's tap. Probes on 2026-12-06 (five samples each): Jev's yes to a plain request
+# ran 0.68-0.89 and its answer for a name used another way ("send it to Hi" with the chat named "It") at most 0.26, so
+# 0.80 kept real requests on a card. The code check on the name comes first either way.
+ASKED_MIN = 0.60
 TEXT_LIMIT = 4000  # characters of the owner's texts; longer ones keep the card, since a cut could drop a "don't"
 NAME_LIMIT = 128
 _CJK = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"  # scripts written without spaces between words
@@ -54,10 +57,14 @@ QUESTIONS: dict[str, dict] = {
             "to look up (\"look it up and send it to Sam\"). A later message overrides an earlier one."
         ),
         "criteria": {
-            "yes": "Yes: the owner asks Dom to send, forward, message or tell this recipient something now, and says what.",
+            "yes": (
+                "Yes: the owner asks Dom to send, forward, message or tell this recipient something now, and says what, "
+                "as in \"look it up and send it to <name>\"."
+            ),
             "no": (
                 "No: anything else. For example the send is to someone else; nothing to send is named; the recipient's "
-                "name is only a greeting, an ordinary word, the topic or the source; the send is for later, depends on "
+                "name is not used as who to send to (only as a greeting, an ordinary word, the topic or the source); "
+                "the send is for later, depends on "
                 "something, is to be shown to or checked with the owner first, or is called off; the owner asks about a "
                 "past send, states their own plan, supposes, or quotes someone or something else asking for it."
             ),

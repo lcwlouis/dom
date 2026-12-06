@@ -133,7 +133,7 @@ async def test_approve_writes_note_shows_diff_card_and_records_owner_events(make
     (sent,) = app.bot.of("send", OWNER)
     card_text = sent[2]
     assert sent[3]["disable_notification"] is True
-    assert f"#{payload['id']}" in card_text
+    assert f"#{payload['id']}" not in card_text  # the buttons carry the ID; the card doesn't show it
     assert "private/USER.md: Switched from coffee to matcha" in card_text
     assert "--- a/private/USER.md" in card_text
     assert "+++ b/private/USER.md" in card_text

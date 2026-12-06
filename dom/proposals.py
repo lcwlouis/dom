@@ -226,8 +226,9 @@ def desktop_task_detail(body: dict) -> str:
 
 def summary(row: dict, *, number: int | None = None) -> str:
     body = json.loads(row["body_json"])
-    prefix = f"{number}." if number is not None else f"#{row['public_id']}"
-    heading = f"{prefix} {row['title']}"
+    # A card shows no ID: its buttons carry it, and the dashboard shows it. A /proposals list numbers its rows.
+    prefix = f"{number}. " if number is not None else ""
+    heading = f"{prefix}{row['title']}"
     if row["kind"] == "soul_edit":
         if edits_world(body):
             if not body["old"]:
@@ -265,7 +266,7 @@ def summary(row: dict, *, number: int | None = None) -> str:
         )
     if row["kind"] == "memory_fact":
         if row["title"] == body["text"]:
-            return f"{prefix} {body['file']}: {body['text']}"
+            return f"{prefix}{body['file']}: {body['text']}"
         return f"{heading}\n{body['file']}: {body['text']}"
     if row["kind"] == "memory_edit":
         return memory_edit_summary(heading, body)
@@ -520,7 +521,7 @@ class Proposals:
                 text = None
         if text is None:
             sent = await send_notice(
-                app, app.owner_id, f"Proposal #{row['public_id']}: {row['title']}", [PROPOSAL_KINDS.get(kind, kind)],
+                app, app.owner_id, f"Proposal: {row['title']}", [PROPOSAL_KINDS.get(kind, kind)],
                 path=path, label=REVIEW_LABEL, disable_notification=True,
             )
             if isinstance(message_id := getattr(sent, "message_id", None), int):
