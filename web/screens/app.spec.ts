@@ -3345,7 +3345,7 @@ test.describe("interactions under the CSP", () => {
     const problems = await watch(page);
     const card = { site: "", google: false, created_at: "2026-11-22T20:00:00+00:00", can_allow_always: false, dashboard_only: false, action: "guest_desktop" };
     const perms = [
-      { ...card, id: 7101, action_label: "Guest asked for the desktop", detail: "Book club: compare two library apps", can_allow_session: true },
+      { ...card, id: 7101, action_label: "Guest asked for the desktop", detail: "Book club: compare two library apps", can_allow_session: true, session_hours: 5 },
       { ...card, id: 7102, action_label: "Owner-started guest run", detail: "Book club: find the venue's hours", can_allow_session: false },
     ];
     await page.route("**/api/waiting", async (route) => {
@@ -3364,15 +3364,18 @@ test.describe("interactions under the CSP", () => {
     await page.goto("/app/waiting");
     const guest = page.getByRole("group", { name: "Guest asked for the desktop" });
     const owner = page.getByRole("group", { name: "Owner-started guest run" });
-    await expect(guest.getByRole("button", { name: /^Allow .*screenshots$/ })).toBeVisible();
+    // A guest's own request gives a day pass, and the screenshot window is the configured one.
+    await expect(guest.getByRole("button", { name: "Allow for today" })).toBeVisible();
+    await expect(guest.getByRole("button", { name: "Today + 5h screenshots" })).toBeVisible();
     await expect(owner.getByRole("button", { name: "Allow once" })).toBeVisible();
-    await expect(owner.getByRole("button", { name: /^Allow .*screenshots$/ })).toHaveCount(0);
+    await expect(owner.getByRole("button", { name: /screenshots$/ })).toHaveCount(0);
     await expect(owner.getByRole("button", { name: "Allow always" })).toHaveCount(0);
 
     await page.goto("/app/system/access");
     const pending = page.getByText("Pending approvals (2)").locator("xpath=ancestor::*[@data-slot='card'][1]");
-    await expect(pending.getByRole("button", { name: /^Allow .*screenshots$/ })).toHaveCount(1);
-    await expect(pending.getByRole("button", { name: "Allow once" })).toHaveCount(2);
+    await expect(pending.getByRole("button", { name: "Today + 5h screenshots" })).toHaveCount(1);
+    await expect(pending.getByRole("button", { name: "Allow for today" })).toHaveCount(1);
+    await expect(pending.getByRole("button", { name: "Allow once" })).toHaveCount(1);
     await expect(pending.getByRole("button", { name: "Allow always" })).toHaveCount(0);
     expect(problems).toEqual([]);
   });

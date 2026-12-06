@@ -91,7 +91,7 @@
   });
 
   const items = $derived(workItems(desk.data?.task ?? null, desk.data?.history ?? [], own.data?.tasks ?? []));
-  const statuses: Status[] = ["running", "waiting", "queued", "done", "failed", "cancelled"];
+  const statuses: Status[] = ["running", "waiting", "queued", "done", "partial", "blocked", "failed", "cancelled"];
 
   function choose(name: string) {
     container = name;
@@ -99,11 +99,14 @@
   }
 
   const computer = (action: "start" | "stop") => desk.write("/api/work/desk/computer", { action, container: desk.data?.container ?? "" });
-  // "12 of 30 steps", and how many steps the owner added with Keep going. Tasks from before v0.8.3 show only the count.
-  const stepsLabel = (task: StepBudget & { steps: number }) =>
-    task.steps_budget == null
-      ? `${task.steps} steps`
-      : `${task.steps} of ${task.steps_budget + task.extra_steps} steps` + (task.extra_steps ? `, ${task.extra_steps} added by you` : "");
+  // "12 of 50 steps", and who added steps: the task itself (its first extension) or the owner with Keep going. Tasks
+  // from before v0.8.3 show only the count.
+  const stepsLabel = (task: StepBudget & { steps: number }) => {
+    if (task.steps_budget == null) return `${task.steps} steps`;
+    const itself = task.auto_extra_steps ?? 0;
+    const you = task.extra_steps - itself;
+    return `${task.steps} of ${task.steps_budget + task.extra_steps} steps` + (itself ? `, ${itself} added by itself` : "") + (you ? `, ${you} added by you` : "");
+  };
   const resume = (task: { id: string; steps: number }) => desk.write("/api/work/desk/done", { task_id: task.id, steps: task.steps });
 
   const words = (text: string) => text.replaceAll("_", " ");
@@ -279,7 +282,7 @@
             <dt class="text-muted-foreground">Uses</dt>
             <dd>{task.tools.join(", ")}</dd>
             <dt class="text-muted-foreground">Sites</dt>
-            <dd class="break-words">{task.sites.length ? task.sites.join(", ") : "None, offline"}</dd>
+            <dd class="break-words">{task.sites.length ? task.sites.join(", ") : "None named: found by searching"}</dd>
             <dt class="text-muted-foreground">Steps</dt>
             <dd class="tabular-nums">{task.steps ? `${task.steps} of ${task.steps_budget}` : `Up to ${task.steps_budget}`}, within {task.minutes} min</dd>
             <dt class="text-muted-foreground">Announced</dt>

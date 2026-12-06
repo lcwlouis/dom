@@ -1,0 +1,1 @@
+- **"Noted" shows a small edit as one line.** When Dom's memory pass changes only a few words of a note line, the 📝 Noted message in your DM shows "Edited in NOTES.md: …" once, with the changes marked `[-old-]{+new+}` as on memory-edit cards. A bigger rewrite still shows the saved line and the removed one.

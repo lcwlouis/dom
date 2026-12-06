@@ -95,16 +95,26 @@ async def test_session_meta_is_sent_when_given(tmp_path):
     assert events(log, "session_new")[0]["params"]["_meta"] == {"claudeCode": {"options": {"tools": []}}}
 
 
-async def test_a_hard_timeout_cancels_the_prompt_and_kills_the_process(tmp_path):
-    call, log = run(tmp_path, "hang", timeout=1)
+async def test_a_hard_timeout_cancels_the_prompt(tmp_path, monkeypatch):
+    # The agent leaves when it is cancelled, so the cancel has certainly reached it: the grace never runs out.
+    monkeypatch.setattr(acp, "CANCEL_GRACE", 30)
+    call, log = run(tmp_path, "cancellable", timeout=1)
     with pytest.raises(AcpError, match="did not answer within 1 s"):
         await call
     assert events(log, "cancel") == [{"event": "cancel", "params": {"sessionId": "s1"}}]
     assert not alive(events(log, "start")[0]["pid"])
 
 
-async def test_cancelling_the_task_cancels_the_prompt_and_kills_the_process(tmp_path):
-    call, log = run(tmp_path, "hang")
+async def test_an_agent_that_ignores_the_cancel_is_killed_when_the_grace_ends(tmp_path):
+    call, log = run(tmp_path, "hang", timeout=1)
+    with pytest.raises(AcpError, match="did not answer within 1 s"):
+        await call
+    assert not alive(events(log, "start")[0]["pid"])
+
+
+async def test_cancelling_the_task_cancels_the_prompt_and_ends_the_process(tmp_path, monkeypatch):
+    monkeypatch.setattr(acp, "CANCEL_GRACE", 30)  # the agent leaves on the cancel, so this is never waited out
+    call, log = run(tmp_path, "cancellable")
     task = asyncio.create_task(call)
     while not events(log, "prompt"):
         await asyncio.sleep(0.05)

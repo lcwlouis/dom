@@ -4,14 +4,6 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
-## [Unreleased]
-
-- **Instructions are never sent as reminders.** A reminder whose text reads like an instruction for Dom ("every morning send me a brief of…") is held when it comes due, saved ones included, and waits in Waiting for you: **Send as written**, **Make it a job** or **Dismiss**. Imported cards that read this way carry the same warning, Dom can't save such text as a reminder, a job that only hands its instruction back is held, and Dom's job claims need a matching result.
-
-- **Scheduled jobs add approval cards, DM proposals, and import conversion.** Dom can propose scheduled jobs via `propose_job` and list or pause active jobs via `jobs` in owner DM, and imported assistant routines turn into job approval cards when scheduled jobs are enabled (or offer a **Make it a job** conversion button when off). A job card arrives whole in your DM with its Approve, Reject and Preview buttons, and with a dashboard address a link underneath; the dashboard also edits it. Nothing runs before you approve it, and a job from imported text can't be saved any other way. One Dom proposes after reading outside content says so on the card.
-
-- **Scheduled jobs gain a background runner.** Owner-approved jobs can search fixed queries and send a screened text to the owner's DM. Jobs default to off and have daily, per-run and active-job limits. Approval cards and settings controls follow in separate changes.
-
 ## [0.9.16] - 2026-12-06
 
 - **Cards no longer start with an ID.** Telegram cards and notices drop the `#p…` reference at the top; the buttons still carry it and the dashboard still shows it.
