@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import Iterable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 from xml.sax.saxutils import escape
 
 from dom.desktop.client import SandboxClient, url_host
@@ -19,6 +19,11 @@ RESULT_LIMIT = 6000
 PAGE_PART = 4000  # read_page text per part, measured after escaping, so a part never reaches RESULT_LIMIT
 _STRING = {"type": "string"}
 _TOOLS = {
+    "search": (
+        "Search the web. Returns titles, addresses and short snippets; browse may then open the sites in these results. "
+        "Search only general public topics.",
+        {"query": _STRING},
+    ),
     "browse": ("Navigate to a URL.", {"url": _STRING}),
     "read_page": (
         "Read the current page as Markdown. A long page comes in parts: the first line says which part of how many; "
@@ -65,8 +70,11 @@ _TOOLS = {
         "description": {"type": "string", "maxLength": DESCRIPTION_LIMIT},
         "body": {"type": "string", "maxLength": BODY_LIMIT},
     }),
-    "finish": ("Finish with a concise result and optional sandbox files to send.", {
-        "result": _STRING, "files": {"type": "array", "items": _STRING, "maxItems": MAX_RESULT_FILES},
+    "finish": ("Finish with a concise result, how it went and optional sandbox files to send. outcome is done only when "
+               "everything the brief asked is done and you checked it, partial when some of it is left, and blocked when "
+               "you could not do it.", {
+        "result": _STRING, "outcome": {"type": "string", "enum": ["done", "partial", "blocked"]},
+        "files": {"type": "array", "items": _STRING, "maxItems": MAX_RESULT_FILES},
     }),
 }
 
@@ -77,7 +85,11 @@ _METHODS = {
 }
 
 
-NAMES = tuple(_TOOLS)
+# Dom's own tasks (W13) only: the host runs the query through Dom's search providers, so the sandbox never reaches them.
+SEARCH = "search"
+NAMES = tuple(name for name in _TOOLS if name != SEARCH)  # what the owner's own desktop tasks are offered
+MAX_SEARCHES = 5  # per self-directed task; each call is also a step
+QUERY_LIMIT = 120
 BROWSER = ("browse", "read_page", "list_elements", "click", "fill", "press", "scroll", "look", "save_screenshot")
 # What a self-directed task (W13) may plan to use. No handoff (no logins), no skills, no skill proposals, and no
 # shell or Python: those would share the user, files and X display with the browser and could drive it directly.
@@ -181,16 +193,61 @@ def web_host(host: str | None) -> bool:
     return not any(host == name or host.endswith("." + name) for name in _WILDCARD_DNS)
 
 
-def on_plan(host: str | None, sites: tuple[str, ...] | None) -> bool:
-    """Whether `host` is one of the plan's sites or a subdomain of one. With no plan (a guest task browses the open
-    web), any public web name."""
+def bare_host(host: str) -> str:
+    return host.removeprefix("www.")
+
+
+# Web search engines. A task searches through the host, where queries are checked and counted, so a search result never
+# makes one of these openable. "search.<anything>" and SearXNG instances count too.
+_SEARCH_ENGINES = (
+    "bing.com", "duckduckgo.com", "startpage.com", "ecosia.org", "qwant.com", "mojeek.com", "kagi.com", "you.com",
+    "perplexity.ai", "phind.com", "ask.com", "swisscows.com", "metager.org", "dogpile.com", "sogou.com", "so.com",
+    "yep.com", "search.yahoo.com",
+)
+# Portals whose own name is the engine; their other subdomains (docs.google.com, news.yahoo.com) are ordinary sites.
+_SEARCH_PORTALS = re.compile(r"(?:(?:cn|images|scholar)\.)?(?:google|yandex)(?:\.com?)?\.[a-z]{2,3}|yahoo\.com|baidu\.com|ya\.ru")
+
+
+def search_engine(host: str) -> bool:
+    host = bare_host(host)
+    first = host.partition(".")[0]
+    return (
+        first in ("search", "searx", "searxng") or bool(_SEARCH_PORTALS.fullmatch(host))
+        or any(host == name or host.endswith("." + name) for name in _SEARCH_ENGINES)
+    )
+
+
+def url_query(url: str) -> str:
+    """The words a URL carries as a query, decoded: its query string, and a fragment written like one ("#q=...")."""
+    parts = urlsplit(url)
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    if "=" in parts.fragment:
+        pairs += parse_qsl(parts.fragment.rpartition("?")[2], keep_blank_values=True)
+    return " ".join(part for pair in pairs for part in pair if part)
+
+
+def result_host(url: object, limit: int) -> str | None:
+    """The public host of a search result's address, without "www.", or None when it may not be opened: the same
+    strict parsing as `browse`, and no IP literal, LAN name or wildcard-DNS service. `limit` is the length results are
+    cut to: an address cut inside its host would name a different site, so it is refused."""
+    host = own_host(url)
+    if not web_host(host) or (len(url) >= limit and "/" not in url.partition("://")[2]):
+        return None
+    return bare_host(host)
+
+
+def on_plan(host: str | None, sites: tuple[str, ...] | None, found: Iterable[str] = ()) -> bool:
+    """Whether `host` is one of the plan's sites or a subdomain of one, or exactly a host `found` by this task's own
+    searches. With no plan (a guest task browses the open web), any public web name."""
     if sites is None:
         return web_host(host)
-    return bool(host) and any(host == entry or host.endswith("." + entry) for entry in sites)
+    if not host:
+        return False
+    return any(host == entry or host.endswith("." + entry) for entry in sites) or bare_host(host) in found
 
 
-def on_plan_url(url: object, sites: tuple[str, ...] | None) -> bool:
-    return url in _BLANK or on_plan(own_host(url), sites)
+def on_plan_url(url: object, sites: tuple[str, ...] | None, found: Iterable[str] = ()) -> bool:
+    return url in _BLANK or on_plan(own_host(url), sites, found)
 
 
 def search_text(selector: str, text: str) -> bool:
@@ -236,6 +293,9 @@ def under_own_roots(path: str) -> bool:
 
 
 _OPTIONAL_ARGS = frozenset(("files", "part", "site", "username_selector", "password_selector"))
+# Required in the schema, but left to the worker to check: it names what is missing, and a wrap-up report without it is
+# still a report.
+_WORKER_CHECKED = frozenset(("outcome",))
 
 
 def schemas() -> list[dict]:
@@ -255,7 +315,7 @@ def arguments(function: dict) -> tuple[str, dict]:
         raise ValueError("unknown desktop tool")
     args = json.loads(function.get("arguments") or "{}")
     properties = _TOOLS[name][1]
-    required = properties.keys() - _OPTIONAL_ARGS
+    required = properties.keys() - _OPTIONAL_ARGS - _WORKER_CHECKED
     if not isinstance(args, dict) or not required <= args.keys() <= properties.keys():
         raise ValueError("invalid tool arguments")
     for key, value in args.items():

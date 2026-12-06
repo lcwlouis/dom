@@ -4,7 +4,7 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
-## [Unreleased]
+## [0.9.16] - 2026-12-06
 
 - **Cards no longer start with an ID.** Telegram cards and notices drop the `#p…` reference at the top; the buttons still carry it and the dashboard still shows it.
 - **Approve from your Telegram DM.** With a dashboard address set, an approval now arrives as the whole card with its Approve and Reject buttons and a Review on dashboard link underneath, in place of a notice that only linked to the dashboard. This covers messages to other chats, desktop tasks, note and soul edits, facts to remember, imported reminders and LAN address changes. A card too long for one message, a skill and a plugin stay a notice with the link, since there is more to read than the message holds. Deciding on the dashboard still closes the Telegram card. Cards show their exact text, so a link's address is never hidden behind its label.

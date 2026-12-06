@@ -83,8 +83,8 @@ async def test_the_prefix_stays_byte_stable_while_state_and_grants_move(make_app
     first, second, third = (request["messages"] for request in turn_requests(app))
     assert first[0]["content"].encode() == second[0]["content"].encode() == third[0]["content"].encode()
     tail = lambda messages: messages[1]["content"].rsplit(TAIL_MARKER, 1)[1]
-    assert "guest desktop session" not in tail(first) and "guest desktop session" not in tail(third)
-    assert "guest desktop session granted to this chat until" in tail(second) and "screenshots allowed" in tail(second)
+    assert "guest desktop day pass" not in tail(first) and "guest desktop day pass" not in tail(third)
+    assert "guest desktop day pass" in tail(second) and "screenshots allowed" in tail(second)
     assert "<capabilities>" not in "".join(tail(m) for m in (first, second, third))
 
 
@@ -196,7 +196,7 @@ async def test_a_guest_desktop_the_owner_disabled_is_not_advertised(make_app, mo
     monkeypatch.setattr(app.guest_desktop, "available", lambda: True)
     assert "desktop: guest sessions" in await capabilities.sheet(app, scope, [])
     await app.guest_desktop.grant_session(GROUP, 0.25, screenshots=True)
-    assert "guest desktop session granted" in await capabilities.live(app, "group", GROUP, tools=[])
+    assert "guest desktop day pass" in await capabilities.live(app, "group", GROUP, tools=[])
 
     async def never(action, site=None):
         return "never"

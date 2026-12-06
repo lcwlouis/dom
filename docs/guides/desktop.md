@@ -303,7 +303,49 @@ task ceiling only; the daily cap counts reported cost. Set the price above what
 your model really costs, so the ceiling errs towards stopping. A call to a model
 endpoint on your own network (a private or loopback address, or a `.local`, `.lan`
 or `.home.arpa` name, such as a home-lab vLLM) costs nothing, so a task on a local
-model is bounded by its step budget (`max_steps`), not by the dollar ceiling.
+model is bounded by its step and time budgets, not by the dollar ceiling.
+
+## Budgets and how a task ends
+
+A desktop task has a step budget (a step is a tool call or a model turn) and a working-time budget:
+
+| Task | Steps | Working time |
+| --- | --- | --- |
+| Yours | `[desktop] max_steps` (50) | `[desktop] max_minutes` (20) |
+| A group's or friend's | `[desktop.guest] max_steps` (unset: yours) | `[desktop.guest] max_minutes` (10) |
+| Dom's own | as planned | as planned |
+
+Time spent waiting for you (a log-in handoff, a permission card, a budget card) is not working time. With each result the
+model is told what is left, such as `[step 12 of 50, 8 min left]`, so it can plan and finish in time.
+
+**Extensions.** The first time one of your tasks runs out of steps or time, it extends itself without asking: it gets
+its starting step budget again, with the matching working time. A guest task's first extension, when it runs out of
+steps, adds steps only: its working time stays the guest limit, and running out of time wraps it up, with no extension
+and no card (a card's extension adds steps only too). The owner events record it, and the final
+report says so. The next time, you get a card in your DM with **Keep going** and **Wrap up now**; no answer wraps up. A
+task never gets more than three times its starting budget, and never more than 150 steps in all, so a budget of 100 gets
+one extension of 50. Spend ceilings are not extended. Self-directed tasks are never extended.
+
+**Wrapping up.** A task that is out of steps with no extension left, close to the end of its working time (the last
+15% of its starting time is kept back, at most 3 minutes; a tool still running then is stopped), or at its cost ceiling,
+makes one last call, which may only report: what it found, how far it got and what is left. The task's own calls stop
+when it has spent 90% of `task_cost_cap_usd`, so the last call still fits under the ceiling. If even that call gives
+nothing, the task fails with the reason.
+
+**Repeating itself.** The same tool call with the same arguments and the same result three times in a row, and the model
+is told so. At six, the task is wrapped up as blocked, with no extension. For `click`, `press`, `scroll` and
+`save_screenshot`, whose replies only say that they ran, the screen afterwards must be unchanged too. A call that waits on
+purpose (the log-in handoff, or a shell or Python call that runs `sleep`) is never counted as a repeat.
+
+**Done, partly done, blocked.** A task finishes by saying which: done (everything the brief asked, checked), partial
+(some of it is left) or blocked (it could not do it). A task that was wrapped up is never done, whatever it says. Reports,
+`/tasks`, `/ownwork`, the Work page and what Dom remembers show **Partly done** or **Blocked**; under Dom's own report of
+such a task a plain line says it too. A skill is proposed only from a task that finished as done.
+
+**Long tasks.** The newest 10 tool results are sent to the model whole. Once 30 are whole, all but the newest 10 are cut to
+their first 600 characters, in one batch so that the prompt cache is rewritten rarely (a task of 50 steps does it once);
+an approved skill the task opened stays whole. Only the text of old results changes: the model's own replies, thinking
+included, go back as they were.
 
 ## Dashboard handoff
 
@@ -335,7 +377,7 @@ and per-site rules under **Settings → Access** (`/app/system/access`):
 - **Fill saved logins** (default `Ask`): every new site asks before filling, with **Allow once**, **Allow always**, and **Reject** buttons in the owner DM and on Waiting for you.
 - **Download files from desktop** (default `Ask`): gates exporting non-screenshot files out of the sandbox.
 - **Upload files** (default `Ask`): gates uploading sandbox files to a web page (`Never` also discards staged `/desktop` inbox attachments).
-- **Background work** (default `Allow`): gates Dom's self-directed Own work tasks (`Ask` pauses before each task launches; `Never` turns planning and execution off).
+- **Background work** (default `Allow`): gates Dom's self-directed Own work tasks (`Ask` sends a silent card before each task launches; `Never` turns planning and execution off).
 
 Saved logins are encrypted at rest in SQLite with AES-256-GCM using `DOM_MASTER_KEY`
 in `DOM_HOME/.env` (mode `0600`, auto-generated on first write when no encrypted rows
@@ -378,11 +420,28 @@ never in your DM). The asker hears "let me check" in Dom's own words, and you ge
 
 - the chat, who asked, and their request (marked as untrusted text);
 - the limits: steps, minutes, and spend per task and per day for that chat;
-- **Allow once** and **Reject**. There is no Allow always, and `guest_desktop` under Settings → Access can only be
-  Ask or Never (Never turns the feature off). A card nobody answers expires after 15 minutes. On Reject or expiry the
-  asker hears a kind, vague no, with no reason and no mention of you.
+- **Allow for today**, **Today + 3h screenshots** and **Reject**. There is no Allow always, and `guest_desktop` under
+  Settings → Access can only be Ask or Never (Never turns the feature off). A card nobody answers expires after 15 minutes.
+  On Reject or expiry the asker hears a kind, vague no, with no reason and no mention of you.
 
-Only after Allow once does the task run, one at a time: a guest task waits behind an owner task, but a second guest request while one runs is declined (the asker hears the same kind no).
+Only after you allow it does the task run, one at a time: a guest task waits behind an owner task, but a second guest request while one runs is declined (the asker hears the same kind no).
+
+**Day pass.** Allowing a chat's request also gives that chat a day pass: until midnight in your timezone, its further
+requests run without a card. A pass adds nothing a guest task can do: every guest task is read-only, and logging in,
+uploading, downloading and forms other than a search box stay impossible (see below). The limits stay too: one task at a
+time, six requests a day for a chat, and the chat's spend ceilings. **Today + 3h screenshots** also lets its tasks send
+screenshots for `[desktop.guest] session_hours` (3), and a pass that would end sooner lasts that long. You get a short
+notice with a **Revoke day pass** button when a pass starts, and the notice at the end of each of the chat's tasks shows it
+with the same button while it runs. In your DM, Dom's `guest_desktop_access` tool can also check, revoke, or grant a pass
+of its own for a few hours. A pass is stored, so it survives a restart, and each task it starts is listed in the
+permission history under Settings → Access. Each guest task that starts on a pass, with no card, sends you one silent line
+in your DM: which chat, the brief, and a **Revoke day pass** button. The pass starts only once the allowed task has been queued. **Revoke day pass**
+also cancels that chat's task that is still waiting to start, and the chat hears the same kind no. Setting
+**Desktop task for a chat** to Never ends every pass. The buttons on the dashboard show the configured
+`session_hours`.
+
+When a guest task ends partly done or blocked, the chat is sent a fixed last line, "I only got part of the way." or
+"I got stuck.", so it is never told a task that fell short finished.
 
 **Where it runs.**
 
@@ -411,23 +470,23 @@ scrolling keys, and reads pages as text (no screenshots or `look`). It has no sh
 page action, so a link or a redirect to one ends in a refusal and a closed page, and the model never reads its text. Ask counts as Never
 for a guest task: it never raises a card.
 
-**Limits.** `[desktop.guest]`: `max_steps` (unset: the same as your desktop's `max_steps`, set it to give guest tasks their own), `max_minutes` (5), `task_cost_cap_usd` (0.25) and
+**Limits.** `[desktop.guest]`: `max_steps` (unset: the same as your desktop's `max_steps`, set it to give guest tasks their own), `max_minutes` (10), `task_cost_cap_usd` (0.25) and
 `daily_cost_cap_usd` (1.0, per chat), plus `queue_minutes` and `enabled`. Spend is recorded under kind `desktop` for the
 asking chat and counts toward `daily_spend_cap_usd`, `monthly_spend_cap_usd` and the `desktop` area limit; when any is
 reached the task stops, and what Dom says about it (the answer, or a kind failure) is held to the same limits: at a cap the chat gets a fixed line and no model call is made. A chat can have one request waiting at a time and six a day, and three cards can wait for you at
 once. The limits show on the Desktop hosts line of Settings.
 
 **What comes back.** Only a final answer that Dom writes from the task's result, as text, in the chat, and at most two PNG
-screenshots of a public page when the chat has them allowed (`allow_screenshots`, or a timed session with screenshots).
+screenshots of a public page when the chat has them allowed (`allow_screenshots`, or a screenshot window you gave it).
 Never another file, page text or the browser's history; web addresses are stripped from the answer, and it is checked against your
 private notes before it is sent. If it cannot be written the chat gets a plain "couldn't get you a good answer". **You** see the whole task on
-Today → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that uses its steps before it is done asks you first, as one of yours does: a card in your DM with **Keep going** (adds the starting budget again, up to three times it in all) and **Wrap up now**; no answer wraps up with what it found.
+Today → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that runs out of steps or time is extended as one of yours is (once by itself, then a card in your DM), and a task that only got part of the way tells the chat so ([Budgets and how a task ends](#budgets-and-how-a-task-ends)).
 
 **Starting one yourself.** In your DM, Dom's `guest_desktop_access` tool has a `run` action: Dom proposes a task for a named
 group or friend's chat from a brief Dom writes. The brief goes through the same checks as one a chat asked for, and then
 **you get a card** in your DM showing the chat (its title, group or friend's DM, and its id, so two chats with one title
-are told apart) and the exact brief, with **Allow once** and **Reject**. It offers no timed session, on Telegram or on
-the dashboard's Waiting and Access pages, and Dom refuses one if asked:
+are told apart) and the exact brief, with **Allow once** and **Reject**. It gives no day pass and offers no screenshot
+window, on Telegram or on the dashboard's Waiting and Access pages, and Dom refuses one if asked:
 the brief goes to a public web search, so a private detail must not ride along unseen. Only a brief you allow is queued,
 exactly as written on the card; a rejected or unanswered card queues nothing and the chat is told nothing. The same limits
 and one-at-a-time rule apply, and it always runs on the guest container, never on yours. Use it to retry a guest task from
@@ -461,32 +520,82 @@ notice and the owner event that mention it fence the chat's words as untrusted.
 
 ## Self-directed work
 
-With `[self_work] enabled = true` (the default) and a local desktop host, Dom may
-plan up to three small self-directed tasks during nightly reflection, in the hour
-before Dom sleeps: research a topic by reading up to four named public sites in the
-browser, keeping notes in files if Dom likes. Each task records its goal, why, the
-tools it will use, the sites it will open, and a time and step budget. Every task can read the pages it opens
-(`browse`, `read_page`, `list_elements`, `scroll`, `look` and `save_screenshot`), and gets at least 10 steps, or
-`max_steps` if that is lower. Its report may only say what the pages said, not facts from the model's memory.
+With `[self_work] enabled = true` (the default), a local desktop host and a decisions
+model (`[models.triage]` with its key), Dom may
+plan a small piece of reading during nightly reflection, in the hour before he
+sleeps: one task a night, or up to three with `max_tasks`. He reads public sites in
+the browser, finding pages with search, and keeps notes in files if he likes. Each
+task records its goal, why, the tools it will use, any sites it names in advance (at
+most four, or none), and a time and step budget. Every task can read the pages it
+opens (`browse`, `read_page`, `list_elements`, `scroll`, `look` and
+`save_screenshot`), and gets at least 25 steps and 15 minutes, or `max_steps` and
+`max_minutes` if those are lower (40 and 30 by default). Its report may only say
+what the pages said, not facts from the model's memory. Planning nothing is fine.
 Set `enabled = false` to turn it off; see
-[Configuration](../reference/configuration.md#self-directed-work) for the delay and budget limits.
+[Configuration](../reference/configuration.md#self-directed-work) for the limits.
 
-**You see the plan first.** Dom sends a short notice to your DM ("Tomorrow's own work: 3
-things", one bullet per task, and a Review on dashboard button when `[web].public_url`
-is set). The reasons, tools, sites and budgets are in the dashboard's task list (Work,
-then Tasks; and the home view, while anything is planned or running), each task with
-Cancel in its details; `/ownwork` lists and cancels them in Telegram too. A
-task starts no sooner than `delay_hours` after the announcement, and only while Dom
-is awake and idle: your DM is not asleep, no chat is online or mid-reply, and no
-desktop task is running. A task that has not started within a day expires, and the
-next night's plan replaces any leftovers. Results, with any screenshots, appear in
-the task list; your DM gets one short notice ("Done: <task>" or "Stopped: <task>", the first sentence of the result tagged as an unchecked web summary, and a link). Finished tasks (and their
-saved screenshots) can be deleted from the task list or with `/ownwork`
-after moving them into the deletion archive; planned or running tasks must be
-cancelled first. A task that runs out of steps
-gets one last call to report what it found; with a report it ends as done, marked
-partial, and keeps the screenshots it names. Self-directed tasks never message
-anyone else.
+**Where the topics come from.** The planner reads `SOUL.md`, the public notes
+(`memory/MEMORY.md` and `memory/WORLD.md`),
+the last two days of messages in approved groups (what the public reflection may
+read) and the last two days of your DM with him: what you and he wrote, not the
+event notes Dom keeps there (task results, for one). So an idea may come from your
+own life, but it has to leave as a general public topic and passes every check
+below. It never reads `private/` or a friend's DM. In place of earlier
+plans it gets a short list of the topics read in the last 14 days, one line each,
+and is told to pick something new or go deeper from another angle, never the same
+page again.
+
+**Search.** When web search is set up, each task also has a `search` tool. Dom's host
+runs the query through the same providers as his chat search (SearXNG on your
+network first, if configured, then the fallbacks); the sandbox itself never reaches
+them or your LAN. Results are fenced as untrusted content. A task may open the
+sites its own searches returned, besides the ones it named, with at most five
+searches, each counting as a step. Typing into the search box of a site it found is
+one of those five. A search engine in the results (Google, Bing, DuckDuckGo, a
+SearXNG instance, any `search.` address and the like) is left out, so searching
+always goes through your host. Without web search, a task must name its sites.
+
+**You see the plan first.** Dom sends a short notice to your DM ("Tonight's own
+work: 1 thing", one bullet per task, and a Review on dashboard button when
+`[web].public_url` is set). The reasons, tools, sites and budgets are in the
+dashboard's task list (Work, then Tasks; and the home view, while anything is
+planned or running), each task with Cancel in its details; `/ownwork` lists and
+cancels them in Telegram too.
+
+**It runs overnight.** A task starts no sooner than `delay_hours` after the
+announcement, and only while Dom is asleep with nothing else going on: your DM is
+asleep, you haven't written in any chat in the last ten minutes, no chat is online
+or mid-reply, and no desktop task is running. A task that has not started within a
+day expires, so keep `delay_hours` short enough to end during the night. The next
+night's plan replaces any leftovers; if a task announced during the day (one you
+said "Let's do it" to) is still waiting, Dom plans nothing new that night.
+
+**It makes way for you.** Once you write in any chat, Dom wakes or a chat comes
+online, a running task stops before its next model call and gets one last call to
+report what it has, so it doesn't compete with your morning chat for the model. It
+ends partly done. One stopped before its first step goes back to waiting
+for a quiet night.
+
+With **Background work** set to `Ask`, the approval card arrives without a sound at
+the time the task would have started and stays open until the task would expire. An
+allowed task still waits for night like any other. Your answer is kept through a
+restart, and the task then has a day from your Allow, so one you allow in the morning
+runs the following night.
+
+Results, with any screenshots, appear in the task list; your DM gets one short
+silent notice ("Done: <task>", "Partly done: <task>", "Blocked: <task>" or
+"Stopped: <task>", the first sentence of the result tagged as an unchecked web
+summary, and a link), waiting for you in the
+morning. Finished tasks (and their saved screenshots) can be deleted from the task
+list or with `/ownwork` after moving them into the deletion archive; planned or
+running tasks must be cancelled first. A task that runs out of steps or time, or
+repeats itself, gets one last call to report what it found; with a report it ends
+partly done (or blocked), and keeps the screenshots it names. Self-directed tasks never message anyone else.
+
+**His journal hears about it.** The next public journal request gets each task
+finished since the last one: its goal and the first two sentences of its result,
+marked as an unchecked web summary. They are checked like a search query first and
+left out if not cleared; see [The nightly journal](../reference/memory-files.md#the-nightly-journal).
 
 **What is enforced in code, not just asked for in the prompt:**
 
@@ -504,13 +613,39 @@ anyone else.
   as the same user, with the same files and screen as the browser, so they could
   drive it past every rule below. Plugins, the T3 bridge, skills, skill proposals and
   core-change briefs are not available either.
-- A task names at most four sites, shown in full in the DM and on the dashboard. They
-  are public hostnames: no IP addresses, LAN names or public suffixes shared by
+- A task names at most four sites in advance, shown on the dashboard. They are
+  public hostnames: no IP addresses, LAN names or public suffixes shared by
   unrelated owners (`co.uk`, `me.uk`, `eu.org`, `github.io`, `blogspot.*` and the like). The browser may open
-  only those sites and their subdomains, on ports 80 and 443, and only through URLs
-  that browsers and Dom read the same way (no `\`, `@`, `%` or whitespace in the
-  address part). A page that leaves the plan, by a click or a redirect, is closed; if
-  it cannot be closed, the task stops.
+  only those sites and their subdomains, plus the exact hosts (with or without
+  `www.`) of results its own searches returned, on ports 80 and 443, and only through
+  URLs that browsers and Dom read the same way (no `\`, `@`, `%` or whitespace in
+  the address part). A search result with an IP address, a LAN name or a
+  wildcard-DNS host is left out. A page that goes anywhere else, by a click or a
+  redirect, is closed; if it cannot be closed, the task stops.
+- Your site rules apply to what a search finds. Such a site is opened only if
+  **Visit unfamiliar sites** resolves to `Allow` for it (nobody can answer an `Ask`
+  overnight) and neither it nor a parent domain is set to `Never`.
+- Nothing private leaves as a topic. A plan's goal, reason and sites, and every
+  search query, text typed into a search box and query written into a web address (a
+  search result's own address aside), are refused if they hold a credential, an email
+  address, handle or long number, a line or term of your private notes, the name
+  or handle of anyone Dom knows, or five words in a row copied from the approved
+  groups or your DM (a query is held to the last two days, and to the two days its
+  plan read). With the Jev leak check on, Jev must also score them as revealing nothing
+  private, and no answer counts as a refusal. With it off, one-word terms from your
+  private notes are refused too. A refused plan is dropped, and the log says how many
+  were and why, without their words; a refused search costs the task a step.
+- Whole names and handles are always matched. A single word counts only when it comes
+  from a name that reads as a person's own (up to three words of letters, not
+  starting with "The") and isn't an ordinary English word, so a display name like
+  "The Space Cat" or a handle like `music_lover` doesn't rule out space or music.
+  These checks still err toward refusing.
+- No sensitive personal topics. Because an idea may come from a group chat or your DM and a task
+  doesn't record where it came from, the decisions model (`[models.triage]`) is asked
+  about every plan (one call for the whole plan) and every query: anything about
+  health or medicine, mental health, legal trouble, money or debt, sexuality or gender
+  identity, religion, or pregnancy and fertility is refused. No answer counts as a
+  refusal, so without a decisions model Dom plans no reading of his own.
 - The only form is a search. `fill` takes up to 120 characters through one simple
   selector (no lists, pseudo-classes or combinators) that reads as a search field and
   not a login field, and only on a page whose element list shows a search box.
@@ -561,8 +696,9 @@ sudo /path/to/dom desktop-setup /path/to/dom-home --yes
 dom doctor /path/to/dom-home
 ```
 
-The planning call sends the public soul, the last few public journal entries and
-the goals of earlier self-directed tasks to the chat model. Nothing from `private/`
+The planning call sends the public soul and notes, recent messages from approved
+groups and from your DM, and the topics of the last two weeks' tasks to the chat
+model. Nothing from `private/` files or a friend's DM
 is used, and the worker's brief holds only the plan.
 
 ### Studio on the desktop host

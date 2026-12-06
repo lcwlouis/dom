@@ -335,7 +335,7 @@ class NativeMedia:
             media = _media(row)
             modality = MODALITY_OF.get(media.get("kind"))
             if row.role == "assistant" and media.get("file") and modality is not None:
-                if left.get(modality, 0) > 0 and index not in picks:
+                if left.get(modality, 0) > 0 and index not in picks and not row.prompt_hidden:
                     left[modality] -= 1
                     picks[index] = (row, media, modality, True, 1)
                 break

@@ -207,6 +207,23 @@ Former files are not in any prompt and have no size limit. The owner can read ev
 search reads only the archived lines of place, project and goal notes. They are read-only to the memory pass, the
 owner-DM edit tool and the pin tools; they are the record of what changed.
 
+## The nightly journal
+
+In the hour before he sleeps, Dom writes one entry in `memory/JOURNAL.md` and, if there were messages in your DM, one in
+`private/JOURNAL.md`. The request never includes an earlier entry: shown his own past writing, he writes it again. He is
+asked to write about one real thing from the day, with the routine on his life sheet as background only, and a quiet day
+may be one line.
+
+- Each reply names up to three general topics, kept on the entry's `topics:` line (short plain words, anything else is
+  dropped). The next requests list the topics of the last seven days' entries as ones not to write about again. The
+  public journal sees only public entries' topics and the private journal only its own.
+- The public entry also gets what Dom [read on his own](../guides/desktop.md#self-directed-work) since the last run: up
+  to three finished tasks, each as its goal and the first two sentences of its result, marked as an unchecked web summary,
+  with links removed. The public journal is public, so each is first checked like a search query. One that is not cleared
+  is left out of the journal, and stays on the dashboard as before.
+- A new entry that shares more than half of its words of five letters or more with any entry of the last seven days is
+  asked for once more. The earlier entries are compared in code and not sent.
+
 ## Journal archive
 
 `memory/JOURNAL.md` and `private/JOURNAL.md` keep their last 30 entries. Older entries move, one at a time, into
@@ -252,7 +269,8 @@ Years:
 A coarser summary takes a period over only once it exists, so nothing falls into a gap while the next summary waits to be
 written. The text changes about weekly: when a week completes, or one ages out of the window. The block reaches the
 owner's DM only, after the chat window, and starts with `Latest days, not summarised yet`: each live journal entry
-dated after `Through` (at most 9, each cut to 200 characters), read straight from `JOURNAL.md` with no model call.
+dated after `Through` (at most 9, each cut to 200 characters), read straight from `JOURNAL.md` with no model call. An
+entry's `topics:` and `nudges:` lines are left out of this block and out of the summaries.
 
 
 See [Memory](../concepts/memory.md) for core memories, reviewing edits, importing notes and the memory doctor.
