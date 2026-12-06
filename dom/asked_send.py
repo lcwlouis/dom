@@ -32,10 +32,12 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# A yes here takes the place of the owner's tap. Probes on 2026-12-06 (five samples each): Jev's yes to a plain request
-# ran 0.68-0.89 and its answer for a name used another way ("send it to Hi" with the chat named "It") at most 0.26, so
-# 0.80 kept real requests on a card. The code check on the name comes first either way.
-ASKED_MIN = 0.60
+# A yes here takes the place of the owner's tap. Probes on 2026-12-06: a plain request ("look it up and send it to Hi")
+# scored 0.68-0.99 and plain no-cases (later, a question, "don't", show me first, another recipient, a past send, a
+# condition) under 0.10, but a grey band sat at 0.45-0.65: "tell me what Hi thinks of it", a pasted quote in quote marks.
+# 0.70 keeps that band on a card and lets the usual request through; an odd low sample gets a card. Known gap: a pasted
+# request without quote marks ("Hi said: send it to Hi") can score 0.9; only the owner's own typed text counts.
+ASKED_MIN = 0.70
 TEXT_LIMIT = 4000  # characters of the owner's texts; longer ones keep the card, since a cut could drop a "don't"
 NAME_LIMIT = 128
 _CJK = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"  # scripts written without spaces between words

@@ -230,7 +230,7 @@ async def test_a_name_the_owner_mentions_without_asking_to_send_to_it(make_app, 
 
 
 @pytest.mark.parametrize("jev", [
-    Jev(fail="http"), Jev(fail="slow"), Jev(fail="malformed"), Jev(asked=0.59),
+    Jev(fail="http"), Jev(fail="slow"), Jev(fail="malformed"), Jev(asked=0.69),
 ], ids=["outage", "timeout", "malformed", "unsure"])
 async def test_no_clear_yes_from_jev_keeps_the_card(make_app, http, monkeypatch, jev):
     monkeypatch.setattr(intent, "INTENT_WAIT", 0.05)
