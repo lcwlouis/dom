@@ -106,6 +106,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (53, "0052_desktop_task_proposals.sql"),
     (54, "0053_video_links.sql"),
     (55, "0054_desktop_outcome.sql"),
+    (56, "0055_scheduled_jobs.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -4500,6 +4501,327 @@ class Store:
 
         return await self._run(delete)
 
+    # ---- owner scheduled jobs ------------------------------------------------
+
+    @staticmethod
+    def _job_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        job = dict(row)
+        job["queries"] = json.loads(job.pop("queries_json"))
+        return job
+
+    @staticmethod
+    def _job_stamp(at: str, previous: str) -> str:
+        # A rapid pause/resume or edit must invalidate any in-flight snapshot even on the same clock tick.
+        return max(datetime.fromisoformat(at), datetime.fromisoformat(previous) + timedelta(microseconds=1)).isoformat()
+
+    @staticmethod
+    def _check_job_count(conn: sqlite3.Connection, limit: int | str) -> None:
+        if limit != "unlimited" and conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'active'").fetchone()[0] >= limit:
+            raise ValueError("Active job limit reached.")
+
+    async def create_job(
+        self, fields: dict[str, Any], source: str, at: str, active_limit: int | str, *, proposal_id: int | None = None,
+    ) -> dict[str, Any]:
+        # Imported text is outside content: a job made from it is saved only by approving its card, never from here.
+        if source.startswith("import:"):
+            raise ValueError("An imported job is saved only by the owner approving its card.")
+
+        def insert() -> dict[str, Any]:
+            with self._tx() as conn:
+                self._check_job_count(conn, active_limit)
+                row_id = conn.execute(
+                    "INSERT INTO jobs (title, instruction, queries_json, days, at, source, proposal_id, "
+                    "active_since, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (fields["title"], fields["instruction"], json.dumps(fields["queries"]), fields["days"], fields["at"],
+                     source, proposal_id, at, at, at),
+                ).lastrowid
+                return self._job_row(conn.execute("SELECT * FROM jobs WHERE id = ?", (row_id,)).fetchone())
+
+        return await self._run(insert)
+
+    async def get_job(self, key: int | str) -> dict[str, Any] | None:
+        column = "id" if isinstance(key, int) else "public_id"
+        return await self._run(lambda: self._job_row(
+            self._conn.execute(f"SELECT * FROM jobs WHERE {column} = ?", (key,)).fetchone(),
+        ))
+
+    async def list_jobs(self, *, active_only: bool = False) -> list[dict[str, Any]]:
+        where = " WHERE status = 'active'" if active_only else ""
+        return await self._run(lambda: [
+            self._job_row(row) for row in self._conn.execute(f"SELECT * FROM jobs{where} ORDER BY id")
+        ])
+
+    async def update_job(self, job_id: int, expected: str, fields: dict[str, Any], at: str) -> bool:
+        def update() -> bool:
+            with self._tx() as conn:
+                cursor = conn.execute(
+                    "UPDATE jobs SET title = ?, instruction = ?, queries_json = ?, days = ?, at = ?, "
+                    "active_since = ?, updated_at = ? WHERE id = ? AND updated_at = ?",
+                    (fields["title"], fields["instruction"], json.dumps(fields["queries"]), fields["days"], fields["at"],
+                     at, self._job_stamp(at, expected), job_id, expected),
+                )
+                if cursor.rowcount != 1:
+                    return False
+                conn.execute(
+                    "UPDATE job_runs SET state = 'off', detail = 'job edited', draft_json = NULL, "
+                    "retry_at = NULL, finished_at = ? WHERE job_id = ? AND state = 'deferred'",
+                    (at, job_id),
+                )
+                return True
+
+        return await self._run(update)
+
+    async def set_job_status(
+        self, job_id: int, expected: str, status: str, reason: str, at: str, *,
+        active_limit: int | str = "unlimited", event: str = "",
+    ) -> bool:
+        def update() -> bool:
+            with self._tx() as conn:
+                row = conn.execute("SELECT status FROM jobs WHERE id = ? AND updated_at = ?", (job_id, expected)).fetchone()
+                if row is None:
+                    return False
+                if status == "active" and row["status"] != "active":
+                    self._check_job_count(conn, active_limit)
+                cursor = conn.execute(
+                    "UPDATE jobs SET status = ?, paused_reason = ?, updated_at = ?, "
+                    "active_since = CASE WHEN status = 'paused' AND ? = 'active' THEN ? ELSE active_since END, "
+                    "failures = CASE WHEN status = 'paused' AND ? = 'active' THEN 0 ELSE failures END, "
+                    "notified_at = CASE WHEN status = 'paused' AND ? = 'active' THEN NULL ELSE notified_at END "
+                    "WHERE id = ? AND updated_at = ?",
+                    (status, reason, self._job_stamp(at, expected), status, at, status, status, job_id, expected),
+                )
+                changed = cursor.rowcount == 1
+                if changed and status == "paused":
+                    conn.execute(
+                        "UPDATE job_runs SET state = 'off', detail = ?, draft_json = NULL, retry_at = NULL, finished_at = ? "
+                        "WHERE job_id = ? AND state = 'deferred'",
+                        (f"paused ({reason})" if reason else "job paused", at, job_id),
+                    )
+                if changed and event:
+                    self._insert_owner_event(conn, event, at)
+            if changed and event:
+                self._append_owner_event_transcript(event, at)
+            return changed
+
+        return await self._run(update)
+
+    async def delete_job(self, job_id: int, expected: str) -> bool:
+        def delete() -> bool:
+            with self._tx() as conn:
+                if conn.execute("SELECT 1 FROM jobs WHERE id = ? AND updated_at = ?", (job_id, expected)).fetchone() is None:
+                    return False
+                # Preview limits are independent of whether their source job still exists.
+                conn.execute("UPDATE job_runs SET job_id = NULL WHERE job_id = ? AND slot LIKE 'preview:%'", (job_id,))
+                conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+                return True
+
+        return await self._run(delete)
+
+    async def get_job_run(self, run_id: int) -> dict[str, Any] | None:
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute("SELECT * FROM job_runs WHERE id = ?", (run_id,)).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def job_runs(self, job_id: int, *, limit: int = 20) -> list[dict[str, Any]]:
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM job_runs WHERE job_id = ? ORDER BY id DESC LIMIT ?", (job_id, limit),
+        )])
+
+    async def job_run(self, job_id: int, slot: str) -> dict[str, Any] | None:
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute("SELECT * FROM job_runs WHERE job_id = ? AND slot = ?", (job_id, slot)).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def claim_job_run(self, job: dict, slot: str, at: str) -> dict[str, Any] | None:
+        """Claim a fresh slot or take a ready deferred claim. The claim counter fences old workers."""
+        def claim() -> dict[str, Any] | None:
+            with self._tx() as conn:
+                if conn.execute(
+                    "SELECT 1 FROM jobs WHERE id = ? AND updated_at = ? AND status = 'active'",
+                    (job["id"], job["updated_at"]),
+                ).fetchone() is None:
+                    return None
+                row = conn.execute(
+                    "INSERT INTO job_runs (job_id, slot, state, attempts, claim_seq, started_at) "
+                    "VALUES (?, ?, 'generating', 1, 1, ?) "
+                    "ON CONFLICT(job_id, slot) DO UPDATE SET state = 'generating', attempts = attempts + 1, "
+                    "claim_seq = claim_seq + 1, retry_at = NULL, "
+                    "started_at = CASE WHEN attempts = 0 THEN excluded.started_at ELSE started_at END "
+                    "WHERE state = 'deferred' AND (retry_at IS NULL OR retry_at <= ?) RETURNING *",
+                    (job["id"], slot, at, at),
+                ).fetchone()
+                if row is None:
+                    return None
+                claimed = dict(row)
+                if claimed.get("draft_json"):
+                    try:
+                        payload = json.loads(claimed["draft_json"])
+                        valid = isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]
+                    except ValueError:
+                        valid = False
+                    if not valid:
+                        conn.execute("UPDATE job_runs SET draft_json = NULL WHERE id = ?", (claimed["id"],))
+                        claimed["draft_json"] = None
+                return claimed
+
+        return await self._run(claim)
+
+    async def defer_job_slot(self, job: dict, slot: str, at: str, reason: str) -> None:
+        await self._run(
+            self._conn.execute,
+            "INSERT INTO job_runs (job_id, slot, state, deferrals, started_at, detail) "
+            "SELECT id, ?, 'deferred', 1, ?, ? FROM jobs WHERE id = ? AND updated_at = ? AND status = 'active' "
+            "ON CONFLICT(job_id, slot) DO UPDATE SET detail = excluded.detail, deferrals = deferrals + 1 "
+            "WHERE job_runs.state = 'deferred' AND job_runs.retry_at IS NULL",
+            (slot, at, reason, job["id"], job["updated_at"]),
+        )
+
+    async def claim_job_preview(
+        self, job_id: int | None, now: datetime, day_start: str, day_end: str, limit: int,
+    ) -> dict[str, Any] | None:
+        def claim() -> dict[str, Any] | None:
+            with self._tx() as conn:
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM job_runs WHERE started_at >= ? AND started_at < ? AND slot LIKE 'preview:%'",
+                    (day_start, day_end),
+                ).fetchone()[0]
+                if count >= limit:
+                    return None
+                stamp = now.isoformat()
+                slot = f"preview:{stamp}"
+                while conn.execute(
+                    "SELECT 1 FROM job_runs WHERE job_id IS ? AND slot = ?", (job_id, slot),
+                ).fetchone():
+                    stamp = (datetime.fromisoformat(stamp) + timedelta(microseconds=1)).isoformat()
+                    slot = f"preview:{stamp}"
+                row = conn.execute(
+                    "INSERT INTO job_runs (job_id, slot, state, attempts, claim_seq, started_at) "
+                    "VALUES (?, ?, 'generating', 1, 1, ?) RETURNING *", (job_id, slot, now.isoformat()),
+                ).fetchone()
+                return dict(row)
+
+        return await self._run(claim)
+
+    async def begin_job_delivery(self, run: dict, job: dict, text: str) -> bool:
+        """Cross the irreversible send boundary only for the same claim and unchanged active job."""
+        cursor = await self._run(
+            self._conn.execute,
+            "UPDATE job_runs SET state = 'delivering', output = ?, draft_json = NULL "
+            "WHERE id = ? AND claim_seq = ? AND state = 'generating' "
+            "AND EXISTS (SELECT 1 FROM jobs WHERE id = job_runs.job_id AND updated_at = ? AND status = 'active')",
+            (text, run["id"], run["claim_seq"], job["updated_at"]),
+        )
+        return cursor.rowcount == 1
+
+    async def finish_job_run(
+        self, run: dict, state: str, at: str, *, detail: str = "", output: str | None = None,
+        turn_id: int | None = None, retry_at: str | None = None, job_stamp: str | None = None, event: str = "",
+        waiting: bool = False, draft: list[str] | None = None,
+    ) -> tuple[dict[str, Any] | None, bool, bool]:
+        """Settle only the claimed attempt. Return the saved run and whether to notify or announce an auto-pause."""
+        def finish() -> tuple[dict[str, Any] | None, bool, bool]:
+            notify = paused = False
+            draft_json = (
+                json.dumps({"stamp": job_stamp, "bubbles": draft})
+                if state == "deferred" and draft is not None and job_stamp is not None
+                else None
+            )
+            with self._tx() as conn:
+                if waiting and state == "deferred":
+                    row = conn.execute(
+                        "UPDATE job_runs SET state = 'deferred', detail = ?, output = NULL, "
+                        "draft_json = COALESCE(?, draft_json), attempts = MAX(0, attempts - 1), "
+                        "deferrals = deferrals + 1, turn_id = COALESCE(?, turn_id), retry_at = NULL, "
+                        "cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = job_runs.id), "
+                        "finished_at = NULL WHERE id = ? AND claim_seq = ? AND state = 'generating' RETURNING *",
+                        (detail, draft_json, turn_id, run["id"], run["claim_seq"]),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        "UPDATE job_runs SET state = ?, detail = ?, output = ?, "
+                        "draft_json = CASE WHEN ? = 'deferred' THEN COALESCE(?, draft_json) ELSE NULL END, "
+                        "turn_id = COALESCE(?, turn_id), retry_at = ?, "
+                        "cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = job_runs.id), "
+                        "finished_at = ? WHERE id = ? AND claim_seq = ? AND state IN ('generating', 'delivering') RETURNING *",
+                        (state, detail, output, state, draft_json, turn_id, retry_at,
+                         None if state == "deferred" else at, run["id"], run["claim_seq"]),
+                    ).fetchone()
+                if row is None:
+                    return None, False, False
+                job = conn.execute(
+                    "SELECT * FROM jobs WHERE id = ? AND updated_at = ? AND status = 'active'",
+                    (row["job_id"], job_stamp),
+                ).fetchone()
+                if job is not None and state in ("sent", "nothing"):
+                    conn.execute("UPDATE jobs SET failures = 0, notified_at = NULL WHERE id = ?", (job["id"],))
+                counts_as_failure = state in ("failed", "held") or (
+                    state == "blocked" and detail.startswith("job run budget reached")
+                )
+                if job is not None and counts_as_failure:
+                    failures = job["failures"] + 1
+                    notify, paused = job["notified_at"] is None, failures >= 3
+                    conn.execute(
+                        "UPDATE jobs SET failures = ?, notified_at = COALESCE(notified_at, ?), "
+                        "status = ?, paused_reason = ?, updated_at = ? WHERE id = ?",
+                        (failures, at, "paused" if paused else "active", "failures" if paused else "",
+                         self._job_stamp(at, job_stamp) if paused else job_stamp, job["id"]),
+                    )
+                events = [event] if event else []
+                if paused:
+                    events.append(f"Paused job #{job['public_id']} after 3 failed runs.")
+                for text in events:
+                    self._insert_owner_event(conn, text, at)
+            for text in events:
+                self._append_owner_event_transcript(text, at)
+            return dict(row), notify, paused
+
+        return await self._run(finish)
+
+    async def recover_job_runs(self, at: str) -> list[dict[str, Any]]:
+        """Recover interrupted generation and return ambiguous deliveries for permanent failure settlement."""
+        def recover() -> list[dict[str, Any]]:
+            with self._tx() as conn:
+                conn.execute(
+                    "UPDATE job_runs SET state = 'deferred', detail = 'interrupted before delivery', retry_at = NULL "
+                    "WHERE state = 'generating' AND slot NOT LIKE 'preview:%'",
+                )
+                conn.execute(
+                    "UPDATE job_runs SET state = 'failed', detail = 'preview interrupted', finished_at = ?, "
+                    "cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = job_runs.id) "
+                    "WHERE state = 'generating' AND slot LIKE 'preview:%'", (at,),
+                )
+                return [dict(row) for row in conn.execute("SELECT * FROM job_runs WHERE state = 'delivering' ORDER BY id")]
+
+        return await self._run(recover)
+
+    async def job_spend(self, start: str, end: str, *, run_id: int | None = None) -> tuple[float, float]:
+        """Job spend today and the whole slot's spend. The daily total already includes this slot's calls today."""
+        def select() -> tuple[float, float]:
+            daily = self._conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id IS NOT NULL AND at >= ? AND at < ?",
+                (start, end),
+            ).fetchone()[0]
+            run = self._conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = ?", (run_id,),
+            ).fetchone()[0] if run_id is not None else 0.0
+            return daily, run
+
+        return await self._run(select)
+
+    async def prune_job_runs(self, before: datetime) -> None:
+        await self._run(
+            self._conn.execute,
+            "DELETE FROM job_runs WHERE started_at < ? AND state NOT IN ('generating', 'delivering')",
+            (before.astimezone(timezone.utc).isoformat(),),
+        )
+
     # ---- usage ------------------------------------------------------------
 
     async def usage_by_day(self, bounds: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
@@ -4518,14 +4840,15 @@ class Store:
     async def record_usage(
         self, at: str, kind: str, model: str, host: str, chat_id: int | None,
         input_tokens: int, output_tokens: int, cost_usd: float, fallback: int, estimated: bool = False,
+        *, job_run_id: int | None = None,
     ) -> int:
         """Store one call. `estimated` says `cost_usd` is a guess (a model with no price), not a price from the table or
         a cost the provider reported."""
         cursor = await self._run(
             self._conn.execute,
             "INSERT INTO usage (at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback, "
-            "cost_estimated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (at, kind, model, host, chat_id, input_tokens, output_tokens, cost_usd, fallback, int(estimated)),
+            "cost_estimated, job_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (at, kind, model, host, chat_id, input_tokens, output_tokens, cost_usd, fallback, int(estimated), job_run_id),
         )
         return cursor.lastrowid
 

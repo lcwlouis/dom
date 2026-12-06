@@ -60,6 +60,7 @@ from dom.plugins import surfaces
 from dom.plugins.runner import PluginRunner
 from dom.gifs import GifSearch
 from dom.assistant import Assistant
+from dom.scheduled import ScheduledJobs
 from dom.goals import Goals
 from dom.noticings import Noticings
 from dom.studio.client import StudioClient
@@ -129,6 +130,7 @@ class App:
     guest_desktop: GuestDesktop = field(init=False)
     goals: Goals = field(init=False)
     assistant: Assistant = field(init=False)
+    scheduled: ScheduledJobs = field(init=False)
     noticings: Noticings = field(init=False)
     secrets: SecretStore = field(init=False)
     secret_requests: SecretRequests = field(init=False)
@@ -181,6 +183,7 @@ class App:
         self.guest_desktop = GuestDesktop(self)
         self.goals = Goals(self)
         self.assistant = Assistant(self)
+        self.scheduled = ScheduledJobs(self)
         self.noticings = Noticings(self)
         self.secrets = SecretStore(self.store, self.home.root)
         self.secret_requests = SecretRequests(self)

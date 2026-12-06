@@ -289,6 +289,17 @@ See [Studio](../guides/studio.md) for outfit setup and model licences.
 
 A plan is sent at most once a day each, and late only within three hours of its time. See [Assistant mode](../guides/reminders-and-assistant.md#assistant-mode).
 
+## Scheduled jobs
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `jobs.enabled` | `false` | Run owner-approved scheduled jobs in the owner's DM. |
+| `jobs.day_usd` | `0.3` | Daily USD cap for all jobs and previews. 0 blocks every run; "unlimited" removes this cap. |
+| `jobs.run_usd` | `0.1` | USD cap for one scheduled slot or preview. "unlimited" removes this cap. |
+| `jobs.active_limit` | `10` | Maximum active jobs. "unlimited" removes the count cap. |
+
+Each limit can be set to "unlimited" independently. Shared spend ceilings still apply.
+
 ## Meaning search
 
 | Key | Default | Meaning |

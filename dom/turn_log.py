@@ -98,6 +98,7 @@ class TurnTrace:
     turn_id: int | None = None  # for an `after` part started outside its turn: that turn's row
     children: list[TurnTrace] = field(default_factory=list)  # `after` parts that finished before this turn was saved
     replaced_by: TurnTrace | None = None  # a restarted attempt: the trace that absorbed it, which its children join
+    job_run_id: int | None = None  # persist each call against a job before this turn is finalized
     usage_ids: list[int] = field(default_factory=list)  # usage rows this turn's own calls wrote, linked once it is saved
 
     def add_timing(self, what: str, elapsed_ms: int) -> None:
@@ -125,8 +126,8 @@ class TurnTrace:
 
 
 MAX_EVENTS = 2000
-TURN_KINDS = ("chat", "triage", "guard", "media", "search", "escalation", "assistant")  # the calls a Turn log row counts
-MODEL_KINDS = ("chat", "escalation", "assistant")  # the calls that write the reply, so one names the turn's model
+TURN_KINDS = ("chat", "triage", "guard", "media", "search", "escalation", "assistant", "job")  # the calls a Turn log row counts
+MODEL_KINDS = ("chat", "escalation", "assistant", "job")  # the calls that write the reply, so one names the turn's model
 _sink: Callable[[TurnTrace], None] | None = None  # dom.tracer's writer, set while Dom runs
 
 
@@ -258,7 +259,7 @@ def timed(what: str):
 @contextmanager
 def model_call(
     model: str, kind: str, messages: list[dict], tools: list[dict], *, fallback: bool = False, host: str = "",
-    body: dict | None = None, url: str = "",
+    body: dict | None = None, url: str = "", decision: bool = False,
 ):
     """Record one provider attempt, even if transport fails or the attempt is cancelled. `body` is the exact request,
     which the trace keeps with the response (ModelCall.received)."""
@@ -305,9 +306,10 @@ def model_call(
         visit = None
     trace.model_calls.append(call)
     trace.calls += 1
-    if kind in MODEL_KINDS or (not trace.model and kind == "triage"):
+    writes_reply = kind in MODEL_KINDS and not decision
+    if writes_reply or (not trace.model and kind == "triage"):
         trace.model = model
-    if kind in MODEL_KINDS:  # the turn's Fallback flag means the reply's model fell back; other backups show per call
+    if writes_reply:  # the turn's Fallback flag means the reply's model fell back; other backups show per call
         trace.fallback |= fallback
     if kind in ("triage", "guard"):
         trace.steps.append(kind)
@@ -326,8 +328,10 @@ def model_call(
             attention.record_call(chat_id, at, call.input_tokens or 0)
         if _inside_timed.get():
             pass  # e.g. a plugin tool's leak-guard call: the enclosing tool timing already covers it
-        elif kind in MODEL_KINDS:
+        elif writes_reply:
             trace.add_timing("fallback_model" if fallback else "model", call.duration_ms)
+        elif kind == "job" and decision:
+            trace.add_timing("job_screen", call.duration_ms)
         elif kind in ("triage", "guard"):
             trace.add_timing(kind, call.duration_ms)
         # Media and search run inside stages that already account for their wall time.

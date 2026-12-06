@@ -810,6 +810,8 @@ def _receipt_line(item: Receipt) -> str:
 def draft_issue(actions: Actions, ledger: TurnLedger, requested: tuple[RequestedAction, ...], ctx, keep_word: bool, *,
                 reason_only: str | None = None) -> str | None:
     """Fast first pass for a draft with a correction opportunity still available."""
+    if ctx.scheduled_job:
+        return None
     owner_text = "\n".join(ctx.owner_texts or ())
     for bubble in actions.bubbles:
         for sentence in _WORDS.split(bubble.text):
@@ -819,7 +821,28 @@ def draft_issue(actions: Actions, ledger: TurnLedger, requested: tuple[Requested
     return None
 
 
+# A scheduled job composes with no tools, so no receipt can back anything Dom says he did or will do. Only first-person
+# claims count: the rest of the message reports other people's news ("police searched the area", "a reminder went out").
+_JOB_CLAIM = re.compile(
+    r"\bi(?:'ve| have|'d| had)?\s+(?:(?:just|already|also|now)\s+)*"
+    r"(?:set\s+(?:up\b|a\b|an\b|the\b|that\b|your\b|it\b)|added|scheduled|created|booked|moved|rescheduled|cancell?ed|"
+    r"deleted|removed|saved|sent|emailed|paused|resumed|queued|ordered|bought|paid|updated|changed)\b"
+    r"|\bi(?:'ll| will|'m going to|'m gonna| am going to)\s+(?:(?:also|just|now)\s+)*"
+    r"(?:remind|nudge|ping|add|set|schedule|book|cancel|move|reschedule|pause|resume|save|email)\b"
+    r"|\byour\s+(?:reminder|alarm|job|booking)\s+(?:is|has been|'s been)\s+(?:now\s+)?"
+    r"(?:set|added|scheduled|created|updated|moved|paused|resumed|cancell?ed|booked)\b",
+    re.I,
+)
+
+
+def job_claim(text: str) -> bool:
+    """Whether a scheduled job's message claims or promises an action of Dom's own, outside quoted words."""
+    return _claimed(_JOB_CLAIM, _QUOTED.sub("", text.replace("\u2019", "'"))) or bool(UNSUPPORTED_NAG.search(text))
+
+
 async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[RequestedAction, ...], ctx, keep_word: bool) -> Actions:
+    if ctx.scheduled_job:
+        return actions  # the job runner holds a claim (job_claim) instead of rewriting reported news into chat lines
     owner_text = "\n".join(ctx.owner_texts or ())
     if ctx.scope == "owner_dm" and _LIST_REQUEST.fullmatch(owner_text):
         return Actions(bubbles=_fallback(ledger, {"reminder list"}, ctx))
