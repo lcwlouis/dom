@@ -1,7 +1,8 @@
 # WhatsApp reader for the Mac (read-only): design proposal
 
 Status: approved by the owner on 2026-12-06. Slice 1 (the offline reader) is built; see
-[Slice 1 as built](#slice-1-as-built). Slices 2 and 3 are not.
+[Slice 1 as built](#slice-1-as-built), which replaces the frozen Python bundle and the on-disk clone below with a
+compiled Swift reader that reads into memory. Slices 2 and 3 are not built.
 
 Goal: Dom knows what is going on in the WhatsApp chats the owner picks. The owner uses an iPhone, Dom runs on a
 Raspberry Pi, and the Mac is on only some of the time.
@@ -418,7 +419,7 @@ If the spike shows disappearing chats can be detected, they default to `activity
 
 ## Slice 1 as built
 
-The open questions take the recommended answers:
+The open questions take the recommended answers, except packaging, which a security review changed:
 
 | Question | Answer |
 |---|---|
@@ -430,26 +431,53 @@ The open questions take the recommended answers:
 | 6. Digest in plans | Off by default (slice 3) |
 | 7. Disappearing messages | Don't add those chats until detection is proven |
 | 8. Allowlist changes | Detection only, once there is transport (slice 2) |
-| 9. Packaging | Frozen Python bundle; macOS access is granted again after an ad hoc rebuild |
+| 9. Packaging | One compiled Swift program; macOS access is granted again after an ad hoc rebuild |
 | 10. macOS version | Settled by running `doctor` on that Mac |
 
-Where the build differs from the sections above:
+**Why Swift, not the frozen Python bundle.** An ad hoc signature's designated requirement is the code hash, and a
+frozen bundle's Python payload (its module archive and libraries, loaded with library validation switched off) can
+be swapped in a copy without changing that hash. Other software running as the owner could then run its own Python
+with the grant. The reader is now a single Swift executable linked only to system libraries, signed with the
+hardened runtime and no entitlements, so library validation stays on and any change to a copy changes its code hash
+or breaks its signature. A test build with the hardened runtime refused code injected with `DYLD_INSERT_LIBRARIES`;
+the same build re-signed without it did not.
 
-- The reader runs only when `dom-wa` asks. The ten-minute schedule, the outbox, the saved manifest and the shipper
-  arrive together in slice 2, so slice 1 writes no message text to disk beyond the temporary clone.
+**Why in memory, not a clone.** A clone in the per-user temp folder could be opened, or swapped for a crafted
+database, by any process of the owner's while the reader ran. The reader now reads the database and its `-wal` with
+plain reads (no SQLite, no lock, no writes), checks the fingerprint before and after as before (retrying up to five
+times), replays the log's committed frames the way SQLite's recovery does (salts and the checksum chain; a torn or
+uncommitted tail is left out), and opens the image with `sqlite3_deserialize`, read-only, with
+`SQLITE_DBCONFIG_DEFENSIVE` on, triggers, views, attached databases and untrusted schema functions off, and temporary
+storage in memory. Databases over 4 GiB, or logs over 1 GiB, are refused rather than read. The `-shm` is never read.
+
+Where else the build differs from the sections above:
+
+- **The split.** The Swift reader does only what needs the grant: it reads the reader's own settings, takes the
+  snapshot, runs the schema gate and answers `chats`, `doctor` and `dry-run` with names, codes and counts. It reads
+  no message text out of SQLite (`dry-run` counts text with `typeof` and `length`). `dom-wa` stays in Python as the
+  controller: setup, the allowlist, and formatting answers. Returning rows to Python would have put message text in a
+  file any process of the owner's can request, so that waits for slice 2, together with extraction, redaction,
+  the manifest, batches and acks, where the outbox puts text on disk by design anyway.
+- **Setup checks the app's identity.** `dom-wa setup --code-hash` runs `codesign --verify --deep --strict`, compares
+  the code hash the build printed, requires the hardened runtime and no entitlements, refuses links that lead out of
+  the bundle, and requires root ownership with nothing writable by group or others. The build script builds in a
+  private temporary folder and installs straight to `/Applications` with `sudo`, then checks the installed hash; it
+  leaves nothing in `dist/`. It also fails when the program links anything outside `/usr/lib` and `/System/Library`,
+  or any networking, process-starting, file-copying or `dlopen` symbol.
+- The reader runs only when `dom-wa` asks. The ten-minute schedule, the outbox and the shipper arrive in slice 2.
 - `dom-wa allow` takes the chat's id from `dom-wa chats`, not a list position, so no list of addresses is kept.
 - `pause` and `resume` are the `enabled` line in the reader's `config.toml`.
-- The hardened runtime refuses libraries without the program's Apple team ID. An ad hoc or self-signed build
-  switches that one check off (`disable-library-validation`), and `dom-wa setup` requires the installed app to be
-  owned by root. Without the hardened runtime a test build accepted injected code through `DYLD_INSERT_LIBRARIES`.
-- Python's network modules are left out of the bundle, but some of their C halves are compiled into the Python
-  library. The guarantee is the reader's import graph, which a test checks.
-- `ContactsV2.sqlite` is not read: names are the group's saved name, the push name, or "member N".
-- After a rebuilt store, deletions are held until a batch reporting it has been acknowledged.
+- Rows whose `ZSTANZAID` or `ZMEMBERJID` is not text are skipped and counted, not a reason to fail the chat.
+- `ContactsV2.sqlite` is not read.
 - "Incoming group rows mostly resolve" is read as at least half.
 
-Not yet verified on a real Mac: the access grant, which narrower grant might do, how long cloning takes, and every
-assumption about WhatsApp's schema. That is this slice's gate.
+**Accepted residual risk.** Any process running as the owner can leave a request and start the reader, so after the
+grant it can get what `chats`, `doctor` and `dry-run` answer: chat names, kinds, member counts, last activity and
+counts. None of it is message text.
+
+Not yet verified on a real Mac: the grant (and whether the narrower "data from other apps" consent is enough), that a
+changed copy gets no access, read timings, the build with a real certificate, and every assumption about WhatsApp's
+schema. That is this slice's gate; the guide lists the owner's checks.
 
 ## Sources
 

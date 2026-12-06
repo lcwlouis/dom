@@ -61,8 +61,8 @@ plugins. A place, project or goal note's untagged lines are the owner's alone, s
 
 The optional [WhatsApp reader](../guides/whatsapp-reader.md) is off until you turn it on, and reads only chats you
 add one at a time. In this first version nothing it reads leaves the Mac or reaches Dom: no prompt, chat, memory or
-model sees it. It keeps no message text; each run copies WhatsApp's database to a temporary folder, reads the copy
-and deletes it.
+model sees it. It reads no message text out of WhatsApp's database and writes nothing of it to disk: each run reads
+the database into memory, answers with names and counts, and exits.
 
 ## Memory across chats
 

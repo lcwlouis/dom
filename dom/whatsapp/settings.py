@@ -1,7 +1,8 @@
 """The reader's own files on the Mac: its config, the allowlist and the key that hides chat addresses.
 
 Other software running as the same user can write these, so they are read without following links, size-capped
-and validated strictly. Anything unreadable or unexpected means "off" or "no chats", never a guess.
+and validated strictly. Anything unreadable or unexpected means "off" or "no chats", never a guess. The Swift reader
+reads the same files by the same rules (mac/whatsapp-reader/Sources/WhatsAppReader/Settings.swift).
 """
 
 from __future__ import annotations
@@ -144,7 +145,7 @@ def save_allowlist(paths: Paths, chats: tuple[AllowedChat, ...]) -> None:
 
 
 def load_key(paths: Paths) -> bytes:
-    """The Mac-only secret behind chat, sender and message keys. Made on first use."""
+    """The Mac-only secret behind chat ids. `dom-wa setup` makes it; the reader only reads it."""
     data = read_private(paths.key)
     if data is None:
         ensure_dir(paths.support)

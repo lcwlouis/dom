@@ -1,34 +1,57 @@
-"""`dom-wa`, the request and answer between it and the reader, and the rules the Full Disk Access process keeps."""
+"""`dom-wa`: the request and answer between it and the reader, the checks before setup, and what it never does.
 
-import ast
+The reader itself is Swift and has its own tests (`swift test` in mac/whatsapp-reader). Here a fake reader answers.
+"""
+
 import json
 import os
 import plistlib
+import re
 import subprocess
-import sys
-import time
 from pathlib import Path
 
 import pytest
 
-from dom.whatsapp import cli, reader, settings
-from dom.whatsapp.paths import AGENT_LABEL, BUNDLE_NAME
-from wa_fixtures import DIRECT, GROUP, FakeWhatsApp, copy, reader_paths
+from dom.whatsapp import cli, settings
+from dom.whatsapp.paths import AGENT_LABEL, BUNDLE_NAME, SUPPORT, Paths
 
 ROOT = Path(__file__).resolve().parents[1]
+READER = ROOT / "mac" / "whatsapp-reader"
+HASH = "e904e15ad318be85f7d0a9374ad1a257d1282e08"
+LISTING = [
+    {"id": "a1" * 12, "name": "Sam\x1b[2J‮", "kind": "direct", "last": "2026-12-01T10:00:00Z", "members": None},
+    {"id": "b2" * 12, "name": "Club", "kind": "group", "last": "2026-11-30T10:00:00Z", "members": 25},
+]
+
+
+def reader_paths(root: Path, enabled: bool = True) -> Paths:
+    paths = Paths(root / "support")
+    settings.ensure_dir(paths.support)
+    settings.write_private(paths.config, f"enabled = {'true' if enabled else 'false'}\n".encode())
+    return paths
+
+
+def fake_reader(paths: Paths, answers: dict | None = None, seen: list | None = None):
+    """Answers each request the way the Swift reader does: the request is deleted, the answer carries its id."""
+
+    def start():
+        request = json.loads(paths.request.read_bytes())
+        paths.request.unlink()
+        if seen is not None:
+            seen.append(request)
+        if not settings.load_config(paths).enabled:
+            body = {"ok": False, "error": "disabled"}
+        else:
+            body = (answers or {}).get(request["command"], {"ok": True, "chats": LISTING})
+        settings.write_private(paths.answer, json.dumps({**body, "id": request["id"]}).encode())
+
+    return start
 
 
 @pytest.fixture
 def mac(tmp_path):
     paths = reader_paths(tmp_path)
-    app = FakeWhatsApp(paths.database)
-    app.message(app.chat(f"sam{DIRECT}", 0, "Sam\x1b[2J‮"), "canary text")
-    big = app.chat(f"club{GROUP}", 1, "Club")
-    for number in range(25):
-        member = app.member(big, f"{chr(97 + number)}{DIRECT}", saved="Member")
-    app.message(big, "hi", member=member)
-    yield paths, lambda: reader.run(paths, copy)
-    app.close()
+    return paths, fake_reader(paths)
 
 
 def test_chats_allow_remove_and_status(mac):
@@ -37,25 +60,21 @@ def test_chats_allow_remove_and_status(mac):
     lines = cli._chat_lines(listed)
     assert all("\x1b" not in line and "‮" not in line for line in lines)
     assert not paths.request.exists() and not paths.answer.exists()
-    ids = {c["kind"]: c["id"] for c in listed}
-    assert "Consider" not in " ".join(cli.allow(paths, ids["direct"][:8], "Sam", "full", start))
-    assert "Consider --level activity" in " ".join(cli.allow(paths, ids["group"], "Club", "full", start))
-    cli.allow(paths, ids["group"], "Club", "activity", start)  # changing a level replaces the entry
+    assert "Consider" not in " ".join(cli.allow(paths, "a1a1a1a1", "Sam", "full", start))
+    assert "Consider --level activity" in " ".join(cli.allow(paths, "b2" * 12, "Club", "full", start))
+    cli.allow(paths, "b2" * 12, "Club", "activity", start)  # changing a level replaces the entry
     assert cli.status(paths)[1:] == ["Allowed chats: 2", "  Sam (direct, full)", "  Club (group, activity)"]
-    assert b"sam" + DIRECT.encode() not in paths.allowlist.read_bytes()
     assert oct(paths.allowlist.stat().st_mode & 0o777) == "0o600"
     cli.remove(paths, "club")
     assert [c.label for c in settings.load_allowlist(paths)] == ["Sam"]
-    body = cli.ask(paths, "dry-run", start)
-    assert "canary" not in "\n".join(cli._dry_run_lines(body))
 
 
-@pytest.mark.parametrize("prefix, label", [("ffffff", "x"), ("abc", "x"), (None, ""), (None, "two\nlines"), (None, "x" * 41)])
+@pytest.mark.parametrize("prefix, label", [("ffffff", "x"), ("a1a", "x"), ("a1" * 12, ""), ("a1" * 12, "two\nlines"),
+                                           ("a1" * 12, "x" * 41)])
 def test_allow_refuses_doubtful_input(mac, prefix, label):
     paths, start = mac
-    good = cli.ask(paths, "chats", start)["chats"][0]["id"]
     with pytest.raises(cli.Failure):
-        cli.allow(paths, prefix or good, label, "full", start)
+        cli.allow(paths, prefix, label, "full", start)
     assert settings.load_allowlist(paths) == ()
 
 
@@ -63,110 +82,171 @@ def test_a_disabled_reader_says_so(mac):
     paths, start = mac
     paths.config.write_text("enabled = false\n")
     with pytest.raises(cli.Failure, match="off"):
-        cli.allow(paths, "abcdef", "x", "full", start)
+        cli.allow(paths, "a1a1a1", "x", "full", start)
 
 
-def test_the_reader_answers_only_a_fresh_request(mac):
+def test_requests_carry_only_an_id_a_command_and_a_time(mac):
+    paths, _ = mac
+    seen = []
+    cli.ask(paths, "doctor", fake_reader(paths, seen=seen))
+    assert set(seen[0]) == {"id", "command", "at"} and re.fullmatch(r"[0-9a-f]{32}", seen[0]["id"])
+
+
+def test_an_interrupted_ask_leaves_no_request_or_answer(mac):
     paths, start = mac
-    for request in (b"junk", b"[]", json.dumps({"id": "a" * 32, "command": "chats", "at": time.time() - 3600}).encode()):
-        paths.request.write_bytes(request)
+
+    def answer_then_interrupt():
         start()
-        assert not paths.answer.exists() and not paths.request.exists()
-    paths.answer.write_text("left behind")
-    start()
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        cli.ask(paths, "chats", answer_then_interrupt)
+    assert not paths.request.exists() and not paths.answer.exists()
+
+
+def test_an_answer_to_someone_else_is_not_taken(mac):
+    paths, _ = mac
+
+    def stranger():
+        paths.request.unlink()
+        settings.write_private(paths.answer, json.dumps({"ok": True, "chats": [], "id": "f" * 32}).encode())
+
+    with pytest.raises(cli.Failure, match="did not answer"):
+        cli.ask(paths, "chats", stranger, wait=0.3)
     assert not paths.answer.exists()
 
 
-def test_a_command_that_is_not_one_reads_nothing(mac):
+def test_failures_are_explained_without_quoting_content(mac):
     paths, _ = mac
-    assert reader.answer("send", paths, copy) == {"ok": False, "error": "unknown_command"}
+    answers = {"doctor": {"ok": False, "error": "schema_changed", "problems": ["ZWAMESSAGE.ZTEXT: missing\x1b[2J"]}}
+    with pytest.raises(cli.Failure) as raised:
+        cli._checked(cli.ask(paths, "doctor", fake_reader(paths, answers)))
+    assert "not shaped as expected" in str(raised.value) and "\x1b" not in str(raised.value)
 
 
-def test_links_in_the_readers_folder_are_not_followed(mac, tmp_path):
-    paths, start = mac
-    victim = tmp_path / "victim"
-    victim.write_text("untouched")
-    paths.request.write_text(json.dumps({"id": "a" * 32, "command": "chats", "at": time.time()}))
-    paths.answer.symlink_to(victim)
-    start()
-    assert victim.read_text() == "untouched" and not paths.answer.is_symlink()
-    paths.allowlist.symlink_to(victim)
-    assert reader.answer("dry-run", paths, copy)["error"] == "settings"
-
-
-@pytest.mark.parametrize("content", ["{", '{"v": 2, "chats": []}', '{"v": 1, "chats": [{"id": "x"}]}',
-                                     '{"v": 1, "chats": [{"id": "' + "a" * 24 + '", "label": "a", "kind": "status"}]}'])
-def test_a_damaged_allowlist_reads_no_chat(mac, content):
+def test_dry_run_lines_carry_counts_only(mac):
     paths, _ = mac
-    paths.allowlist.write_text(content)
-    assert reader.answer("dry-run", paths, copy)["error"] == "settings"
+    body = {"ok": True, "window_days": 14, "skipped_types": 1, "unreadable": 2, "schema_version": 1, "chats": [
+        {"label": "Sam", "kind": "direct", "level": "full", "found": True, "messages": 3, "by_kind": {"text": 3},
+         "with_text": 3, "oldest": "2026-12-01T00:00:00Z", "newest": "2026-12-02T00:00:00Z"},
+        {"label": "Gone", "kind": "group", "level": "activity", "found": False}]}
+    lines = cli._dry_run_lines(cli.ask(paths, "dry-run", fake_reader(paths, {"dry-run": body})))
+    assert lines[1].startswith("Sam (direct, full): 3 messages (3 text), 3 with text") and "not found" in lines[2]
+    assert lines[-1] == "1 messages of unknown type and 2 unreadable rows skipped."
+
+
+def make_app(root: Path) -> Path:
+    app = root / f"{BUNDLE_NAME}.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    (app / "Contents" / "MacOS" / BUNDLE_NAME).write_text("")
+    (app / "Contents" / "Info.plist").write_text("")
+    for path in (app, *app.rglob("*")):
+        path.chmod(0o755 if path.is_dir() or path.name == BUNDLE_NAME else 0o644)
+    return app
+
+
+def codesign(verified: int = 0, cdhash: str = HASH, flags: str = "adhoc,runtime", entitlements: bytes = b""):
+    ran = []
+
+    def execute(command, **options):
+        ran.append(command)
+        if command[:2] == [cli.CODESIGN, "--verify"]:
+            return subprocess.CompletedProcess(command, verified, b"", b"")
+        if "--entitlements" in command:
+            return subprocess.CompletedProcess(command, 0, entitlements, b"")
+        if command[0] == cli.CODESIGN:
+            shown = f"Identifier={AGENT_LABEL}\nCodeDirectory v=20500 flags=0x10002({flags}) hashes=16+3\nCDHash={cdhash}\n"
+            return subprocess.CompletedProcess(command, 0, "", shown)
+        return subprocess.CompletedProcess(command, 0)
+
+    return execute, ran
 
 
 def test_setup_installs_an_agent_that_only_runs_when_asked_and_leaves_the_reader_off(tmp_path):
     paths = reader_paths(tmp_path)
     paths.config.unlink()
-    app = tmp_path / f"{BUNDLE_NAME}.app"
-    with pytest.raises(cli.Failure):
-        cli.setup(paths, app, tmp_path / "home")
-    (app / "Contents" / "MacOS").mkdir(parents=True)
-    program = app / "Contents" / "MacOS" / BUNDLE_NAME
-    program.write_text("")
-    for path in (app, *app.rglob("*")):
-        path.chmod(0o755)
-    ran = []
-
-    def execute(command, **options):
-        ran.append(command[:2])
-        return subprocess.CompletedProcess(command, 0)
-
-    with pytest.raises(cli.Failure, match="chown"):
-        cli.setup(paths, app, tmp_path / "home", execute)  # not owned by root
-    program.chmod(0o775)
-    with pytest.raises(cli.Failure, match="chown"):
-        cli.setup(paths, app, tmp_path / "home", execute, owner=os.getuid())
-    program.chmod(0o755)
-    assert ran == []
-    cli.setup(paths, app, tmp_path / "home", execute, owner=os.getuid())
+    app = make_app(tmp_path)
+    execute, ran = codesign()
+    cli.setup(paths, app, tmp_path / "home", HASH.upper(), execute, owner=os.getuid())
     assert settings.load_config(paths).enabled is False
+    assert re.fullmatch(rb"[0-9a-f]{64}", paths.key.read_bytes())  # the reader only ever reads it
     plist = plistlib.loads((tmp_path / "home" / "Library" / "LaunchAgents" / f"{AGENT_LABEL}.plist").read_bytes())
     assert plist["ProgramArguments"] == [str(app / "Contents" / "MacOS" / BUNDLE_NAME)]
     assert not {"RunAtLoad", "StartInterval", "WatchPaths", "KeepAlive", "StandardOutPath", "StandardErrorPath"} & set(plist)
-    assert ["/bin/launchctl", "bootstrap"] in ran and ["/usr/bin/tmutil", "addexclusion"] in ran
+    assert ["/bin/launchctl", "bootstrap"] in [c[:2] for c in ran] and ["/usr/bin/tmutil", "addexclusion"] in [c[:2] for c in ran]
+    assert [cli.CODESIGN, "--verify", "--deep", "--strict", str(app)] in ran
     paths.config.write_text("enabled = true\n")
-    cli.setup(paths, app, tmp_path / "home", execute, owner=os.getuid())
+    cli.setup(paths, app, tmp_path / "home", HASH, execute, owner=os.getuid())
     assert settings.load_config(paths).enabled is True  # the owner's choice is kept
 
 
-def test_purge_removes_only_the_readers_files(mac):
-    paths, start = mac
-    cli.ask(paths, "dry-run", start)
+@pytest.mark.parametrize("problem, message", [
+    ("not root", "chown"), ("group can write", "chown"), ("link out", "links that lead out"),
+    ("bad signature", "broken or incomplete"), ("other hash", "not the reader you built"),
+    ("no hash given", "not the reader you built"), ("no runtime", "hardened runtime"),
+    ("entitlements", "exceptions to the hardened runtime"), ("missing", "No reader app"),
+])
+def test_setup_refuses_an_app_it_cannot_vouch_for(tmp_path, problem, message):
+    paths = reader_paths(tmp_path)
+    app = make_app(tmp_path)
+    owner, code_hash = os.getuid(), HASH
+    execute, ran = codesign()
+    if problem == "not root":
+        owner = 0
+    elif problem == "group can write":
+        (app / "Contents" / "Info.plist").chmod(0o664)
+    elif problem == "link out":
+        (app / "Contents" / "Resources").symlink_to(tmp_path)
+    elif problem == "bad signature":
+        execute, ran = codesign(verified=1)
+    elif problem == "other hash":
+        execute, ran = codesign(cdhash="0" * 40)
+    elif problem == "no hash given":
+        code_hash = "nothing"
+    elif problem == "no runtime":
+        execute, ran = codesign(flags="adhoc")
+    elif problem == "entitlements":
+        execute, ran = codesign(entitlements=plistlib.dumps({"com.apple.security.cs.disable-library-validation": True}))
+    else:
+        (app / "Contents" / "MacOS" / BUNDLE_NAME).unlink()
+    with pytest.raises(cli.Failure, match=message):
+        cli.setup(paths, app, tmp_path / "home", code_hash, execute, owner=owner)
+    assert not any(c[0] == "/bin/launchctl" for c in ran)
+    assert not (tmp_path / "home").exists()
+
+
+def test_a_link_inside_the_app_is_allowed(tmp_path):
+    app = make_app(tmp_path)
+    (app / "Contents" / "Alias").symlink_to(app / "Contents" / "MacOS")
+    assert cli.links_outside(app) == []
+
+
+def test_purge_removes_only_the_readers_files(mac, tmp_path):
+    paths, _ = mac
+    whatsapp = tmp_path / "ChatStorage.sqlite"
+    whatsapp.write_text("theirs")
     cli.purge(paths)
-    assert not paths.support.exists() and not paths.clones.exists() and paths.database.exists()
+    assert not paths.support.exists() and whatsapp.exists()
 
 
-def test_the_full_disk_access_process_can_neither_network_nor_start_programs():
-    script = "import sys, json; import dom.whatsapp.reader; print(json.dumps(sorted(sys.modules)))"
-    loaded = set(json.loads(subprocess.check_output([sys.executable, "-S", "-c", f"import sys; sys.path.insert(0, {str(ROOT)!r}); " + script])))
-    banned = {"socket", "_socket", "ssl", "_ssl", "subprocess", "_posixsubprocess", "asyncio", "multiprocessing",
-              "http", "http.client", "urllib.request", "ftplib", "smtplib", "ctypes.util", "webbrowser"}
-    assert not banned & loaded
-    ours = {name for name in loaded if name == "dom" or name.startswith("dom.")}
-    assert ours == {"dom", "dom.secret_patterns", "dom.whatsapp"} | {
-        f"dom.whatsapp.{name}" for name in ("extract", "paths", "protocol", "reader", "redact", "schema", "settings",
-                                            "snapshot", "sync")}
-    third_party = {name.split(".")[0] for name in loaded} - set(sys.stdlib_module_names) - {"dom", "__main__"}
-    assert not third_party
+def test_the_reader_and_dom_wa_agree_on_where_things_are():
+    swift = (READER / "Sources" / "WhatsAppReader" / "Paths.swift").read_text()
+    assert f'"{SUPPORT}"' in swift
+    for name in ("config.toml", "allowlist.json", "key", "request.json", "answer.json"):
+        assert f'"/{name}"' in swift
+    build = (ROOT / "scripts" / "build_whatsapp_reader.py").read_text()
+    assert f'"{AGENT_LABEL}"' in build and f'"{BUNDLE_NAME}"' in build
 
 
-def test_the_reader_calls_nothing_that_starts_a_program():
-    started = ("system", "popen", "fork", "forkpty")
-    for name in {p.stem for p in (ROOT / "dom" / "whatsapp").glob("*.py")} - {"cli"}:
-        tree = ast.parse((ROOT / "dom" / "whatsapp" / f"{name}.py").read_text())
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "os":
-                assert node.attr not in started and not node.attr.startswith(("exec", "spawn", "posix_spawn")), name
-            if isinstance(node, ast.Name):
-                assert node.id not in ("eval", "exec", "__import__"), name
+def test_the_reader_source_neither_networks_nor_starts_programs():
+    """The build checks the linked symbols too; this catches it on every platform, before a build."""
+    banned = re.compile(r"import (Network|FoundationNetworking)|URLSession|URLRequest|NSURLConnection|\bProcess\(|"
+                        r"posix_spawn|\bfork\(|\bexecv|\bsystem\(|\bpopen\(|\bsocket\(|\bconnect\(|clonefile|copyfile|"
+                        r"dlopen|NSTask")
+    sources = [*(READER / "Sources").rglob("*.swift"), *(READER / "Sources").rglob("*.c")]
+    assert sources
+    for source in sources:
+        assert not banned.search(source.read_text()), source.name
 
 
 def test_nothing_else_in_dom_reads_whatsapp_yet():

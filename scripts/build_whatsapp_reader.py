@@ -1,116 +1,128 @@
-"""Build the WhatsApp reader's app bundle on the Mac: a frozen, stdlib-only Python program with no network modules.
+"""Build the WhatsApp reader and install it, owned by root, as /Applications/DomWhatsAppReader.app.
 
-    uv run python scripts/build_whatsapp_reader.py [--identity "Name of a code signing certificate"]
+    uv run python scripts/build_whatsapp_reader.py [--identity "Name of a code signing certificate"] [--check]
 
-PyInstaller is fetched by uvx for the build only; it is not a dependency of Dom.
+The reader is one Swift program (mac/whatsapp-reader) linked only to system libraries, signed with the hardened
+runtime and no entitlements, so library validation stays on: nothing can be loaded into it, and any change to a copy
+changes its code hash, which is what macOS ties the access grant to. The build happens in a private temporary folder
+that is deleted afterwards; `sudo` copies the signed app into place. `--check` builds and checks without installing.
 """
 
 from __future__ import annotations
 
 import argparse
-import ast
 import plistlib
-import shlex
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import zipfile
 from pathlib import Path
 
-from dom.whatsapp.paths import AGENT_LABEL, BUNDLE_NAME
-
 ROOT = Path(__file__).resolve().parents[1]
-ENTRY = ROOT / "scripts" / "whatsapp_reader_entry.py"
-PYINSTALLER = "pyinstaller==6.22.3"
-PYTHON = "3.12"
-# Python's network and process modules, left out of the bundle. Their C halves may be compiled into the Python library
-# itself and cannot be removed; what keeps the reader off the network is its code, whose imports a test checks.
-EXCLUDED = (
-    "socket", "_socket", "ssl", "_ssl", "subprocess", "_posixsubprocess", "asyncio", "_asyncio", "multiprocessing",
-    "_multiprocessing", "http", "urllib.request", "ftplib", "smtplib", "xmlrpc", "webbrowser", "ctypes.util",
+PACKAGE = ROOT / "mac" / "whatsapp-reader"
+BUNDLE_NAME = "DomWhatsAppReader"
+AGENT_LABEL = "io.github.lcwlouis.dom.whatsapp-reader"
+INSTALLED = Path("/Applications") / f"{BUNDLE_NAME}.app"
+CODESIGN = "/usr/bin/codesign"
+# Symbols the reader must never link: networking, starting programs, copying files.
+FORBIDDEN = re.compile(
+    r"^_(socket|connect|bind|listen|accept|sendto|sendmsg|getaddrinfo|posix_spawnp?|fork|vfork|exec[lv]p?e?|system|"
+    r"popen|clonefile|fclonefileat|copyfile|fcopyfile|dlopen|NSTask)$"
+    r"|URLSession|NSURLConnection|10Foundation7ProcessC|CFNetwork|nw_",
 )
+SYSTEM_LIBRARIES = ("/usr/lib/", "/System/Library/")
 
 
-def command(entry: Path, work: Path, identity: str | None) -> list[str]:
-    words = [
-        "uvx", "--python", PYTHON, "--python-preference", "only-managed", "--from", PYINSTALLER, "pyinstaller",
-        "--noconfirm", "--clean", "--onedir", "--windowed", "--noupx", "--name", BUNDLE_NAME,
-        "--osx-bundle-identifier", AGENT_LABEL, "--paths", str(ROOT),
-        "--distpath", str(work / "dist"), "--workpath", str(work / "work"), "--specpath", str(work),
-    ]
-    for module in EXCLUDED:
-        words += ["--exclude-module", module]
-    if identity:
-        words += ["--codesign-identity", identity]
-    return [*words, str(entry)]
+def problems(binary: Path) -> list[str]:
+    """What the built program links that it must not."""
+    found = []
+    linked = subprocess.run(["/usr/bin/otool", "-L", str(binary)], check=True, capture_output=True, text=True).stdout
+    for line in linked.splitlines()[1:]:
+        library = line.strip().split(" (")[0]
+        if not library.startswith(SYSTEM_LIBRARIES):
+            found.append(f"links {library}")
+    symbols = subprocess.run(["/usr/bin/nm", "-u", str(binary)], check=True, capture_output=True, text=True).stdout
+    found += [f"uses {name}" for name in symbols.split() if FORBIDDEN.search(name)]
+    return found
 
 
-def bundled(work: Path, app: Path) -> set[str]:
-    """The Python modules that went into the bundle."""
-    names = set()
-    for archive in app.rglob("base_library.zip"):
-        with zipfile.ZipFile(archive) as library:
-            names |= {n.removesuffix(".pyc").removesuffix("/__init__").replace("/", ".") for n in library.namelist()}
-    for listing in work.rglob("PYZ-*.toc"):
-        names |= {entry[0] for entry in ast.literal_eval(listing.read_text(encoding="utf-8"))[1]}
-    return names
+def info_plist() -> bytes:
+    return plistlib.dumps({
+        "CFBundleIdentifier": AGENT_LABEL,
+        "CFBundleName": BUNDLE_NAME,
+        "CFBundleExecutable": BUNDLE_NAME,
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": "1",
+        "CFBundleVersion": "1",
+        "LSUIElement": True,  # no Dock icon or menu: it runs for a moment and exits
+    })
 
 
-def sign(app: Path, identity: str | None, work: Path) -> None:
-    """Always with the hardened runtime: without it, anyone who can run the program can load their own code into it
-    (`DYLD_INSERT_LIBRARIES`) and use its Full Disk Access.
-
-    The runtime also insists that libraries carry the program's Apple team ID. A signature with none (ad hoc, or a
-    self-made certificate) has to switch that one check off, so the installed app must be owned by root.
-    """
-    words = ["codesign", "--force", "--options", "runtime", "--sign", identity or "-"]
-    subprocess.run([*words, str(app)], check=True)
-    shown = subprocess.run(["codesign", "--display", "--verbose=4", str(app)], check=True, capture_output=True, text=True)
-    if "TeamIdentifier=not set" in shown.stderr:
-        entitlements = work / "entitlements.plist"
-        entitlements.write_bytes(plistlib.dumps({"com.apple.security.cs.disable-library-validation": True}))
-        subprocess.run([*words, "--entitlements", str(entitlements), str(app)], check=True)
-    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+def sign_command(app: Path, identity: str | None) -> list[str]:
+    """Always the hardened runtime, never entitlements: library validation stays on."""
+    return [CODESIGN, "--force", "--options", "runtime", "--identifier", AGENT_LABEL, "--sign", identity or "-", str(app)]
 
 
-def build(entry: Path, work: Path, identity: str | None) -> Path:
-    subprocess.run(command(entry, work, identity), check=True, cwd=work)
-    app = work / "dist" / f"{BUNDLE_NAME}.app"
-    info_path = app / "Contents" / "Info.plist"
-    info = plistlib.loads(info_path.read_bytes())
-    info["LSUIElement"] = True  # no Dock icon or menu: it runs for a moment and exits
-    info_path.write_bytes(plistlib.dumps(info))
-    sign(app, identity, work)
-    names = bundled(work, app)
-    if "dom.whatsapp.reader" not in names:
-        raise SystemExit("Could not read the bundle's module list, so it was not checked.")
-    if found := sorted(names & set(EXCLUDED)):
-        raise SystemExit(f"The bundle holds network or process modules: {', '.join(found)}")
+def code_hash(app: Path) -> str:
+    shown = subprocess.run([CODESIGN, "--display", "--verbose=4", str(app)], check=True, capture_output=True, text=True)
+    found = re.search(r"^CDHash=([0-9a-f]{40})$", shown.stderr, re.MULTILINE)
+    if not found:
+        raise SystemExit("codesign did not show a code hash.")
+    return found[1]
+
+
+def build(work: Path, identity: str | None) -> Path:
+    scratch = work / "build"
+    subprocess.run(["swift", "build", "-c", "release", "--package-path", str(PACKAGE), "--scratch-path", str(scratch),
+                    "--product", BUNDLE_NAME], check=True)
+    binary = Path(subprocess.run(["swift", "build", "-c", "release", "--package-path", str(PACKAGE), "--scratch-path",
+                                  str(scratch), "--show-bin-path"], check=True, capture_output=True, text=True).stdout.strip())
+    if found := problems(binary / BUNDLE_NAME):
+        raise SystemExit("The reader links what it must not:\n  " + "\n  ".join(found))
+    app = work / f"{BUNDLE_NAME}.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    (app / "Contents" / "Info.plist").write_bytes(info_plist())
+    shutil.copy2(binary / BUNDLE_NAME, app / "Contents" / "MacOS" / BUNDLE_NAME)
+    subprocess.run(sign_command(app, identity), check=True)
+    subprocess.run([CODESIGN, "--verify", "--deep", "--strict", str(app)], check=True)
     return app
+
+
+def install(app: Path, expected: str) -> None:
+    """Copy the app into place as root, then check that what landed there is what was signed."""
+    quoted = str(INSTALLED)
+    for words in (["/bin/rm", "-rf", quoted], ["/usr/bin/ditto", str(app), quoted],
+                  ["/usr/sbin/chown", "-R", "root:wheel", quoted], ["/bin/chmod", "-R", "go-w", quoted]):
+        subprocess.run(["/usr/bin/sudo", *words], check=True)
+    if code_hash(INSTALLED) != expected:
+        raise SystemExit(f"{INSTALLED} changed between signing and installing. Delete it and build again.")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--identity", help="a code signing certificate in your keychain; without one the signature "
-                        "is ad hoc and Full Disk Access must be granted again after a rebuild")
-    parser.add_argument("--out", type=Path, default=ROOT / "dist" / "whatsapp-reader")
+                        "is ad hoc and access must be granted again after a rebuild")
+    parser.add_argument("--check", action="store_true", help="build, sign and check, then delete; install nothing")
     args = parser.parse_args(argv)
     if sys.platform != "darwin":
         print("Build the reader on the Mac that will run it.", file=sys.stderr)
         return 1
-    args.out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as folder:
-        app = build(ENTRY, Path(folder).resolve(), args.identity)
-        target = args.out / app.name
-        if target.exists():
-            shutil.rmtree(target)
-        shutil.copytree(app, target, symlinks=True)
-    installed = f"/Applications/{app.name}"
-    print(f"Built {target}\nInstall it owned by root, so nothing running as you can change what holds Full Disk Access:\n"
-          f"  sudo rm -rf {installed}\n  sudo ditto {shlex.quote(str(target))} {installed}\n"
-          f"  sudo chown -R root:wheel {installed}\n  sudo chmod -R go-w {installed}\n"
-          "Then run `uv run dom-wa setup`.")
+    shutil.rmtree(ROOT / "dist" / "whatsapp-reader", ignore_errors=True)  # left by earlier builds
+    with tempfile.TemporaryDirectory(prefix="dom-wa-build-") as folder:
+        try:
+            app = build(Path(folder).resolve(), args.identity)
+            expected = code_hash(app)
+            if not args.check:
+                install(app, expected)
+        finally:
+            for lock in Path(tempfile.gettempdir()).glob(f"*{Path(folder).name}*.lock"):  # SwiftPM's, beside the folder
+                lock.unlink(missing_ok=True)
+    if args.check:
+        print(f"Built and checked; nothing installed. Code hash: {expected}")
+        return 0
+    print(f"Installed {INSTALLED}, owned by root.\nCode hash: {expected}\n"
+          f"Next: uv run dom-wa setup --code-hash {expected}")
     return 0
 
 

@@ -28,12 +28,10 @@ def lan_probes_answer(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_real_whatsapp(monkeypatch):
-    """No test may find the real WhatsApp database or the reader's own folder: the fixed locations point nowhere."""
+    """No test may find the reader's real folder: the fixed location points nowhere."""
     from dom.whatsapp import paths
 
-    nowhere = Path("/nonexistent/dom-tests")
-    monkeypatch.setattr(paths, "user_home", lambda: nowhere)
-    monkeypatch.setattr(paths, "user_temp", lambda: nowhere)
+    monkeypatch.setattr(paths, "user_home", lambda: Path("/nonexistent/dom-tests"))
 
 
 @pytest.fixture

@@ -198,3 +198,7 @@ bot_session.session
 chat_history.json
 .DS_Store
 *.tar.gz
+
+# SwiftPM build output (mac/whatsapp-reader)
+.build/
+.swiftpm/

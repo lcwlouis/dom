@@ -13,43 +13,53 @@ terms are wide and this is not legal advice. The other people in your chats have
 
 ## What it is
 
-- **The reader**, a small app that you give Full Disk Access. It has no network code, starts no other program and
-  accepts no arguments. It runs only when `dom-wa` asks.
+- **The reader**, one small Swift program in an app bundle, and the only thing you give access to WhatsApp's data.
+  It links only macOS's own libraries, has no network code, starts no other program and takes no arguments. It runs
+  only when `dom-wa` asks.
 - **`dom-wa`**, the command you type. It has no special access and never opens WhatsApp's files.
 
-Each run makes an instant copy of WhatsApp's database in macOS's temporary folder, checks it, reads the copy and
-deletes it. For those seconds the copy holds every chat. Before reading any message, the reader checks that the
-database still looks as expected, and reads nothing if it doesn't. None of what is known about that database comes
-from WhatsApp, so a WhatsApp update can stop the reader.
+Each run reads WhatsApp's database and its write-ahead log into memory with plain reads (no lock, no writes), replays
+the log's finished transactions as SQLite would, and opens the result in memory only, read-only. **No copy goes to
+disk.** Before counting anything it checks that the database still looks as expected, and reads nothing if it
+doesn't. None of what is known about that database comes from WhatsApp, so a WhatsApp update can stop the reader.
+
+The app is signed with macOS's hardened runtime and no exceptions to it, so no other code can be loaded into it.
+macOS ties the access you grant to the app's code hash: change anything in a copy of the app and the copy loses it.
 
 ## Install
 
-You need the WhatsApp Mac app, linked to your phone, and a [checkout of Dom](../../CONTRIBUTING.md#set-up-a-checkout)
-on that Mac.
+You need the WhatsApp Mac app, linked to your phone, Xcode or its command line tools (`xcrun swift --version` should
+work), and a [checkout of Dom](../../CONTRIBUTING.md#set-up-a-checkout) on that Mac.
 
-1. Build the app:
+1. Build the reader and install it:
 
    ```sh
    uv run python scripts/build_whatsapp_reader.py
    ```
 
-2. Install it owned by root, using the commands the build prints. Anything that could rewrite the app could use its
-   Full Disk Access, so `dom-wa setup` refuses one that your account can change.
+   It builds in a private temporary folder, then asks for your password to copy the app to
+   `/Applications/DomWhatsAppReader.app`, owned by root so nothing running as you can change it. It prints the app's
+   **code hash**. Nothing is left in `dist/`.
 
-3. Set up the reader:
+2. Set up the reader with that hash:
 
    ```sh
-   uv run dom-wa setup
+   uv run dom-wa setup --code-hash <the hash the build printed>
    ```
 
-4. In **System Settings → Privacy & Security → Full Disk Access**, add `/Applications/DomWhatsAppReader.app`. Don't
-   grant it to Terminal or to Python.
+   `setup` refuses an app that isn't owned by root, has a broken or incomplete signature, lacks the hardened runtime,
+   asks for exceptions to it, holds links that lead out of the app, or isn't the one you built.
 
-5. Turn the reader on by setting `enabled = true` in
+3. Turn the reader on by setting `enabled = true` in
    `~/Library/Application Support/DomWhatsApp/config.toml`. Until then it opens nothing.
 
-Without a signing certificate the build is signed ad hoc, so macOS forgets the Full Disk Access grant after each
-rebuild. `--identity "<certificate name>"` uses a certificate from your keychain.
+4. Give it access, the narrower way first. Run `uv run dom-wa doctor`. If macOS asks whether DomWhatsAppReader may
+   access data from other apps, allow it and run `doctor` again. Only if it still says access was refused, add
+   `/Applications/DomWhatsAppReader.app` under **System Settings → Privacy & Security → Full Disk Access**. Don't
+   grant either to Terminal or to Python.
+
+Without a signing certificate the build is signed ad hoc, so macOS forgets the grant after each rebuild.
+`--identity "<certificate name>"` uses a certificate from your keychain.
 
 ## Check it
 
@@ -57,8 +67,26 @@ rebuild. `--identity "<certificate name>"` uses a certificate from your keychain
 uv run dom-wa doctor
 ```
 
-`doctor` prints table and column names, counts of message type codes, and how long the copy took. It prints no
+`doctor` prints table and column names, counts of message type codes, and how long the read took. It prints no
 messages and no names of people or chats. `problems` should be an empty list.
+
+### Before you rely on it
+
+Worth doing once, after the first `doctor` works:
+
+- `codesign -dvvv /Applications/DomWhatsAppReader.app` shows `flags=…(…runtime)` and the code hash the build
+  printed, and `codesign -d --entitlements - /Applications/DomWhatsAppReader.app` shows no entitlements.
+- `ls -le /Applications/DomWhatsAppReader.app` and its contents show `root wheel`, and nothing writable by group or
+  others.
+- A changed copy gets nothing: `cp -R /Applications/DomWhatsAppReader.app /tmp/Copy.app`, change it (for example
+  `codesign --force --options runtime --sign - --identifier other /tmp/Copy.app`), and run
+  `uv run dom-wa doctor --app /tmp/Copy.app`. It must say access was refused. Then `rm -rf /tmp/Copy.app`. (An
+  unchanged copy is the same code with the same fixed paths, so it may keep the grant; that gives nothing extra.)
+- No copy of the database appears: while `doctor` runs, `ls "$TMPDIR"` and `~/Library/Application Support/DomWhatsApp`
+  show no database file.
+- `tmutil isexcluded ~/Library/Application\ Support/DomWhatsApp` says it's excluded. Other backup or sync tools
+  (cloud drives, Backblaze and the like) need the same folder excluded by hand.
+- `uv run dom-wa purge` removes that folder, and nothing else.
 
 ## Pick chats
 
@@ -82,15 +110,13 @@ them yet.
 uv run dom-wa dry-run
 ```
 
-For each allowed chat it counts the messages from the last 14 days (`window_days` in `config.toml`), by kind, and
-says how many likely secrets would be blanked. It prints no messages or sender names, saves nothing and sends nothing.
+For each allowed chat it counts the messages from the last 14 days (`window_days` in `config.toml`), by kind, and how
+many have text or a caption. It reads no message text out of the database, prints no messages or sender names, saves
+nothing and sends nothing. Rows whose ids aren't text are skipped and counted rather than stopping the chat.
 
-What a later version would carry, and this one prepares in memory only:
-
-- text and captions, with credentials, one-time codes and card numbers replaced by `[redacted]` (common shapes only);
-- for media, the kind, caption and length. Files, thumbnails, paths, links to media, keys, locations and contact
-  cards are never read out;
-- senders as their saved or push name, or "member 1". Phone numbers and addresses are replaced by keyed hashes.
+What a later version would carry is set out in the [design](../superpowers/specs/2026-12-whatsapp-mac-reader.md):
+text and captions with likely secrets blanked, media as kind, caption and length only, and senders as names or
+"member 1", never phone numbers or addresses.
 
 ## Trying a test chat
 
@@ -100,32 +126,36 @@ add a chat you made for testing, run `doctor`, edit or delete a message there, w
 
 ## What to know before granting access
 
-Other software running under your account can write the reader's request, config and allowlist files. After you
-grant access, such software could get the list `dom-wa chats` shows (chat names, kinds, member counts and last
-activity) and the counts from `doctor` and `dry-run`, which it can't read by itself today. None of those answers
-holds message text.
+**An accepted risk.** Other software running under your account can write the reader's request, config and
+allowlist files, and start the reader. After you grant access, such software could get the list `dom-wa chats`
+shows (chat names, kinds, member counts and last activity) and the counts from `doctor` and `dry-run`, which it
+can't read by itself today. None of those answers holds message text, and the reader never writes the database or
+any of its text to disk.
 
 ## Turn it off
 
 | To | Do this |
 | --- | --- |
 | Stop it reading | Set `enabled = false` |
-| Take away its access | Remove it under Full Disk Access |
+| Take away its access | Remove it in System Settings → Privacy & Security (Full Disk Access, or the app data list) |
 | Delete its files on the Mac | `uv run dom-wa purge` |
 | Uninstall | `launchctl bootout gui/$(id -u)/io.github.lcwlouis.dom.whatsapp-reader`, then delete `~/Library/LaunchAgents/io.github.lcwlouis.dom.whatsapp-reader.plist` and the app (`sudo rm -rf /Applications/DomWhatsAppReader.app`) |
 
 ## Files
 
 In `~/Library/Application Support/DomWhatsApp/` (readable only by you, and excluded from Time Machine by
-`dom-wa setup`): `config.toml`, `allowlist.json` (hashed chat ids, your labels and levels) and `key` (the secret
-behind those hashes). Requests and answers pass through the same folder and are deleted once read.
+`dom-wa setup`): `config.toml`, `allowlist.json` (hashed chat ids, your labels and levels), `key` (the secret
+behind those hashes, made by `setup`) and `reader.lock`. Requests and answers pass through the same folder and are
+deleted once read, or when `dom-wa` is interrupted.
 
 ## When it doesn't work
 
 | Message | Meaning |
 | --- | --- |
 | The reader is off | `enabled` isn't `true` |
-| macOS refused access | Full Disk Access is missing, or was lost after a rebuild |
+| macOS refused access | The reader has no access yet, or lost it after a rebuild |
 | No WhatsApp database found | The Mac app isn't installed or linked |
 | The reader did not answer | The app isn't installed where `setup` pointed, or it failed to start |
 | Not shaped as expected | WhatsApp changed its database. The listed table and column names say where; nothing was read |
+| Did not pass SQLite's check | The database, or what was read of it, is damaged. Try again; WhatsApp may have been mid-write |
+| Not the reader you built | `setup` found another app, or a different build, at that place. Build and install again |
