@@ -287,6 +287,9 @@ class ScheduledJobs:
         self.app = app
         # There is one running owner job or preview in this app. This never holds the ingest or database lock.
         self._running = False
+        # The title of the job generating right now (a scheduled slot or a preview), for the dashboard's status pill.
+        # It is set only while a run is in flight, so a restart can never leave it claiming one.
+        self.current: str | None = None
         self._recovered = False
         self._last_enabled: bool | None = None
         self._enabled_since: datetime | None = None
@@ -551,6 +554,7 @@ class ScheduledJobs:
     async def _run(self, job: dict, owner: int, run: dict, *, due: datetime | None) -> dict | None:
         """Run a claimed slot. Whatever escapes the run itself (a database error while settling it, say) still settles
         the claim as failed and tells the owner, rather than leaving it `generating` until the next restart."""
+        self.current = job["title"]
         try:
             return await self._run_claimed(job, owner, run, due=due)
         except asyncio.CancelledError:
@@ -558,6 +562,8 @@ class ScheduledJobs:
         except Exception as exc:
             log.warning("scheduled job run %s broke outside its pipeline (%s)", run["id"], type(exc).__name__)
             return await self._settle_broken(job, owner, run, exc)
+        finally:
+            self.current = None
 
     async def _settle_broken(self, job: dict, owner: int, run: dict, exc: Exception) -> dict | None:
         detail = f"unexpected error ({type(exc).__name__})"

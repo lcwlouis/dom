@@ -1,10 +1,13 @@
-import { getJSON, type MemoryIndex } from "$lib/api";
+import { getJSON, type MemoryIndex, type ShellData, type ShellStatus } from "$lib/api";
 import { memoryReviewCount } from "$lib/components/waiting/review";
 
-/** What the navigation shows on every page: the count of things waiting for the owner, and Dom's version. */
+/** What the navigation shows on every page: the count of things waiting for the owner, Dom's status (the pill and
+ * the Orbit's pose), and Dom's version. */
 class Shell {
   waiting = $state(0);
   version = $state("");
+  /** Dom right now, in his words; null until the first answer, and before Dom is claimed. */
+  status = $state<ShellStatus | null>(null);
   /** Settings → Carried history is in the navigation: activity sharing isn't off, or the record holds a status. */
   carried = $state(false);
   /** What Library → Review holds for the owner, shown as its tab's badge on every Memory page. */
@@ -12,9 +15,10 @@ class Shell {
 
   async refresh(): Promise<void> {
     try {
-      const answer = await getJSON<{ waiting: number; version: string }>("/api/shell");
+      const answer = await getJSON<ShellData>("/api/shell");
       this.waiting = answer.waiting;
       this.version = answer.version;
+      this.status = answer.status;
     } catch {
       // the pages say when Dom can't be reached; the dot just keeps its last answer
     }

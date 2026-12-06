@@ -182,9 +182,26 @@ On a phone each page mounts its own tab strip. It opens where the last strip of 
 moved only as far as needed to show the current tab, before the page paints, so it never jumps or slides.
 
 On a desktop the sidebar folds to a rail (the logo spot's button, or `[`). A resting mouse opens the folded rail for a
-look, over the page, which keeps its width; moving away folds it again. The logo spot is the fold button: the orbit
-at rest, the panel glyph on hover or keyboard focus. On a peek, clicking it pins the sidebar open. Touch has no hover,
+look, over the page, which keeps its width; moving away folds it again. The logo spot is the fold button: the Orbit
+in Dom's pose, the panel glyph on hover or keyboard focus. On a peek, clicking it pins the sidebar open. Touch has no hover,
 so it keeps tap behaviour; keyboards get each rail icon's tooltip on focus.
+
+### Status pill and Orbit poses
+
+`/api/shell` (polled on every page change and every 10 s while the tab is in view, into `shell.status`) carries Dom's
+status from `status()` in `dom/web/api.py`: `activity` (the pose), `presence`, `line` (his words), `tone` and `href`.
+The pose comes from `activity()`, the same function Home's Orbit uses: a running turn (the dispatcher's turn slots),
+then an active desktop task, then a scheduled job generating now (`ScheduledJobs.current`), then sleep. Presence comes
+from `presence_rows` in `dom/web/shared.py`, which the Chats page and Home read too. Nothing comes from a timer, so a
+crash can't leave the pill claiming work.
+
+- `StatusPill` (`components/shell/`) shows `line` as a link to `href`. Its tone is live work (teal, its dot pulses
+  unless motion is reduced), waiting (amber), idle (teal) or rest (muted). It sits under Dom's name in the sidebar,
+  and in the top bar on a phone or while the sidebar is folded, so exactly one shows.
+- `Orbit` takes `activity` and `waiting`. Desktop and job work put a glyph (a screen, a clock) on the outer ring in
+  place of its satellite, replying speeds it up with a glow, asleep dims it and masks the core into a crescent, and
+  `waiting` adds an amber dot on the rim, outside the dimmed body. Amber is kept for that dot. Set `--orbit-bg` to the
+  colour behind the Orbit (the rail, a card), so the dot's ring and the glyphs' faces cut out cleanly.
 
 ## Dom's CSP
 
