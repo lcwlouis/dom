@@ -612,9 +612,10 @@ async def test_cancel_during_docker_run_waits_for_the_cli_before_cleanup(tmp_pat
     docker.run_gate = asyncio.Event()
     sandbox = LocalSandbox(local_config(tmp_path), run=docker)
     start = asyncio.create_task(sandbox.ensure_running())
-    await asyncio.wait_for(docker.run_entered.wait(), 2)
+    await asyncio.wait_for(docker.run_entered.wait(), 30)  # a hang guard, not a speed requirement
     start.cancel()
-    await asyncio.sleep(0.02)
+    for _ in range(50):  # let the cancel travel as far as it will; nothing here depends on the clock
+        await asyncio.sleep(0)
     assert not start.done()  # waiting for the CLI that may still create the container
     assert [call[1] for call in docker.calls][-1] == "run"
     docker.run_gate.set()
