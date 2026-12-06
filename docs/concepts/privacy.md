@@ -57,6 +57,13 @@ bounds, and cannot touch `SOUL.md`, `HABITS.md`, `config.toml`, skills or
 plugins. A place, project or goal note's untagged lines are the owner's alone, so an edit there can't add a `{any}` or
 `{chat <id>}` tag that would share a line with other chats (editing a line already shared keeps its tag).
 
+## WhatsApp reader on a Mac
+
+The optional [WhatsApp reader](../guides/whatsapp-reader.md) is off until you turn it on, and reads only chats you
+add one at a time. In this first version nothing it reads leaves the Mac or reaches Dom: no prompt, chat, memory or
+model sees it. It keeps no message text; each run copies WhatsApp's database to a temporary folder, reads the copy
+and deletes it.
+
 ## Memory across chats
 
 The background memory pass writes notes after a chat goes quiet. Which files a pass may write is fixed in code, by

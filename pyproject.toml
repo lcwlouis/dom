@@ -23,6 +23,7 @@ dependencies = [
 
 [project.scripts]
 dom = "dom.cli:main"
+dom-wa = "dom.whatsapp.cli:main"
 
 [dependency-groups]
 dev = [

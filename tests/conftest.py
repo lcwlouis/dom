@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import httpx
 import pytest
 import pytest_asyncio
@@ -22,6 +24,16 @@ def lan_probes_answer(monkeypatch):
         return True
 
     monkeypatch.setattr(network, "host_answers", answers)
+
+
+@pytest.fixture(autouse=True)
+def no_real_whatsapp(monkeypatch):
+    """No test may find the real WhatsApp database or the reader's own folder: the fixed locations point nowhere."""
+    from dom.whatsapp import paths
+
+    nowhere = Path("/nonexistent/dom-tests")
+    monkeypatch.setattr(paths, "user_home", lambda: nowhere)
+    monkeypatch.setattr(paths, "user_temp", lambda: nowhere)
 
 
 @pytest.fixture
