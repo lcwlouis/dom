@@ -45,7 +45,7 @@ Memory self-edit (`memory_self_edit = false` by default) is an optional,
 owner-DM-only path alongside the background memory pass. When enabled, Dom can
 propose edits to notes (`USER.md`, `NOTES.md`, the private and public journals,
 `MEMORY.md`, people notes, chat notes, and place, project and goal notes) as a unified diff with a one-line
-reason on an approval card. Nothing is written until the owner approves, and
+reason on an approval card (a line with only a few words changed [shows once](memory.md), with both marked). Nothing is written until the owner approves, and
 approval rebases the proposal's change onto the file as it is by then (a line-by-line
 three-way merge that compares what the edits say, so several edits to one note can be approved in turn) and refuses
 if the same lines changed, if an insertion cannot be told from a repeat of one already there (including two that share lines where they
@@ -391,6 +391,10 @@ Cloudflare. Keep local bearer-token testing on loopback.
   `leak_check = false` does not turn it off. With no Jev API key (the one `models.triage.api_key_env` names) Dom
   makes no Jev calls at all and asks the model again as before.
 
+  When a reply in your DM that read outside content drafts a message to a chat your own message names, Jev reads your
+  own messages of that turn and that chat's names, to tell whether you asked for the send (see
+  [A send you asked for](#a-send-you-asked-for)).
+
   In your DM, Jev also reads your own new messages and the four messages before them on every turn that answers you,
   to tell which of Dom's tool actions you asked for (a reminder, a calendar entry, a booking, sending, deleting, a
   goal), so Dom can't claim one done without doing it. Forwarded text is never sent, only a marker that something was
@@ -542,8 +546,8 @@ beyond the models listed above.
   Jev has no key or the spend cap skips the call, and then says the leak check
   was unavailable. Two things can leave without a card, both only while
   `cross_chat_auto_send` is on (the default; Settings → What Dom may do), and a
-  draft from a turn that read outside content never does (see
-  [Outside content](#outside-content)):
+  draft from a turn that read outside content does only when your own message in
+  that turn asked for the send (see [Outside content](#outside-content)):
   - **A draft made while Dom answers you in your DM** (you asked, or Dom suggested it there), to any approved group or friend's DM. Dom shows it in your DM
     as "Sending to <chat> in N s" with a Cancel button, and it goes out by
     itself N seconds after the preview reached you (`cross_chat_undo_seconds`,
@@ -626,8 +630,8 @@ That is an instruction to a model, so code also limits what a reply can do once 
 or from an event anywhere in the chat window that reply reads (a desktop task report, the result of an approved action,
 a booking or guest desktop note that quotes someone else):
 
-- A message to another chat always waits for your Approve on a card. There is no undo window, whatever
-  `cross_chat_auto_send` says, and Dom's reply says it is waiting on you.
+- A message to another chat waits for your Approve on a card, with no undo window, and Dom's reply says it is waiting
+  on you. The one exception is a send you asked for, below.
 - A calendar event with guests (add, move or delete), an append or update to a Drive file, and a booking that would
   email a friend an invite ask on a card even where you chose Allow.
 - A desktop task does not start: its exact brief and container wait for your Approve on a card.
@@ -637,6 +641,29 @@ event marks every later reply too, for as long as it stays in the chat window, e
 once the event is trimmed out or you start fresh. The mark does not cover other people's messages already in the chat
 window, the calendar lines in the turn's notes, or a file attached for the model to read directly. It does not add a
 card to plugin calls, which keep their own checks.
+
+### A send you asked for
+
+A message to another chat skips its card in such a reply only when your own messages in that turn name the recipient
+and what to send ("look it up and send it to Sam"), and Dom's send goes to that chat. It then goes the way any draft
+does while Dom answers you: the preview in your DM, the undo window with Cancel, the private-text check and the leak
+score, and `cross_chat_auto_send` on. **What gets sent can include text from what Dom read**, since you asked him to
+share what he found; the preview shows it before it goes.
+
+Both of these must pass, and anything else keeps the card:
+
+- Code finds the chat's title (or, for a friend's DM, their name, the name they go by or their Telegram handle) in text you
+  typed. A name that two approved chats share, or one that only appears inside a longer chat name or a link, doesn't count.
+- Jev says you asked Dom to send that recipient something now. It gets only your own messages of the turn and those
+  names, never what Dom read. A forwarded or inline-bot message is not yours. With no Jev key, or no answer within a
+  few seconds, you get the card.
+
+Code alone stops a recipient you never named. When a chat goes by an ordinary word you happened to type (a group
+renamed "It", say), Jev's check is what keeps the card. Jev sees only the name that matched your text. It never applies to a different chat from the one you named, a group or
+friend's DM turn, a message Dom starts himself, or a second send to the same chat in one turn. A voice message of yours
+counts only by its caption, not its transcript. Calendar events, Drive files, bookings and desktop tasks keep their card.
+The settled proposal records the name that matched and Jev's probability, and your owner log says it was queued with no
+card because you asked.
 
 ## Google Calendar and Gmail
 
@@ -771,14 +798,32 @@ configuration. A browser login stays in the persistent sandbox profile, and
 pages and screenshots may pass through the desktop tools and configured
 models while a task is running.
 
-Self-directed work (on by default, local desktop only) lets Dom plan up to three
-small research tasks, each reading up to four named public sites in a
+Self-directed work (on by default, local desktop only) lets Dom plan one small
+reading task a night (up to three if configured) and run it while he sleeps, in a
 separate `self-work` container. The owner's DM gets the plan before any task
-starts, and one short summary after it. Planning uses `SOUL.md` and the public
-journal; a task itself gets only its plan, nothing from private notes or chats,
-and it never messages anyone else. The owner's DM history keeps a note of each
-plan (goals and reasons) and how each task ended, so Dom can talk about the
-work; the summary of web content stays out of that history. See
+starts, and one short silent summary after it. Planning sends the chat model
+`SOUL.md`, the public notes and journal, recent task topics, and the last two days
+of messages in approved groups and in the owner's DM (what the owner and Dom wrote
+there, not its event notes); never `private/` files or a friend's DM. What Dom wrote
+in the owner's DM can repeat something from the private notes or about a friend, and
+that goes to the chat model with the rest. A task itself gets only its plan, never
+the chats, and it never messages anyone else. Because the planner reads chats and
+the task can search the web, the plan's goal, reason and sites, and every search
+query (typed into a search box or written into a web address too), are checked in
+code before they leave: credentials, contact details, private-note lines and terms,
+the names and handles of people Dom knows, and phrases copied from those chats are
+refused, and with the Jev leak check on, Jev must clear them too. A person Dom
+doesn't know and the private notes don't mention, named only in a chat, is not
+caught by the name check. A task doesn't record whether its idea came from a chat, so the
+decisions model also screens every plan and query for sensitive personal topics
+(health, mental health, legal trouble, money or debt, sexuality or gender identity,
+religion, pregnancy) and anything it doesn't clear is refused; that sends the topic
+or query to the decisions provider, and with none set up Dom plans no reading of his
+own. These checks reduce the risk; they cannot prove a topic says nothing about
+anyone. Search queries go to the configured search providers, run by the Dom host.
+The owner's DM history keeps a note of each plan (goals and reasons) and how each
+task ended, so Dom can talk about the work; the summary of web content stays out of
+that history. See
 [Self-directed work](../guides/desktop.md#self-directed-work).
 
 Desktop tasks for groups and friends (on by default, each one only after the owner taps Allow once on a card) run on a

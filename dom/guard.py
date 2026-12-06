@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import unicodedata
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
@@ -12,9 +13,11 @@ from xml.sax.saxutils import escape
 from aiogram.types import LinkPreviewOptions
 
 from dom import notes
+from dom.active_context.words import common_words
 from dom.config import Config
 from dom.home import Home, PrivateAccessError
 from dom.jev import JevClient, JevUnavailable
+from dom.secrets import redact_secrets
 
 if TYPE_CHECKING:
     from dom.active_context.service import View
@@ -34,6 +37,14 @@ _BOLD = re.compile(r"\*\*([^*\n]+)\*\*|__([^_\n]+)__")
 _NAMES = re.compile(r"\b[A-Z][a-zA-Z'’-]*(?:[ \t]+[A-Z][a-zA-Z'’-]*)*\b")
 _NUMBERS = re.compile(r"\d{4,}")
 _WORDS = re.compile(r"[\w’'-]+")
+_PLAIN_WORDS = re.compile(r"[^\W_]+(?:['’][^\W_]+)?")  # split on hyphens, dots and underscores, as in a hostname or handle
+_YEAR = re.compile(r"(?:19|20)\d\d")
+_CONTACT = re.compile(r"[\w.+-]+@[\w-]+\.\w+|(?<!\w)@\w{3,}|\+\d[\d ()-]{6,}\d|\d{7,}")
+CHAT_PHRASE = 5  # this many words in a row from a chat message count as copying it
+_POSSESSIVE = re.compile(r"['’]s?$")
+_NAME_WORD = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*\.?")  # letters, as in "Anne-Marie", "O'Neil" or an initial
+_BRACKETED = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+NAME_WORDS = 3  # a first, middle and last name; a longer display name is a phrase, not a name
 _SAID_HERE = 'a from="owner" or from="dom" message'
 _CHAT_QUESTION = {
     "type": "score",
@@ -289,6 +300,77 @@ async def notify_held(app: App, notice: str) -> None:
 
 
 MIN_PRIVATE_WORDS = 3
+
+
+def _spoken(text: str) -> str:
+    """The words of `text`, case-folded and without possessives, space-padded so a phrase is matched whole."""
+    return f" {' '.join(_POSSESSIVE.sub('', word) for word in _PLAIN_WORDS.findall(text.casefold()))} "
+
+
+def _real_name(label: str) -> bool:
+    """Whether `label` reads as a person's first and last names, so each of its words names them: up to NAME_WORDS words
+    of letters, emoji and bracketed notes aside. A handle ("music_lover") or a phrase ("The Space Cat") does not."""
+    text = "".join(c for c in unicodedata.normalize("NFC", label) if unicodedata.category(c) not in ("So", "Sk", "Cf"))
+    words = [word for word in _BRACKETED.sub(" ", text.replace("\ufe0f", "")).split() if any(c.isalpha() for c in word)]
+    return 0 < len(words) <= NAME_WORDS and words[0].casefold() != "the" and all(map(_NAME_WORD.fullmatch, words))
+
+
+def _topic_names(names: Iterable[str], handles: Iterable[str]) -> set[str]:
+    """What in a public topic counts as naming one person: any of their names or handles whole, and one word of a name
+    only when the name reads as a real one and the word is not an ordinary dictionary word."""
+    names = [name for name in names if name]
+    found = {" ".join(_spoken(label).split()) for label in (*names, *handles) if label}
+    common = common_words() or frozenset()  # a missing list only means more is refused
+    for name in filter(_real_name, names):
+        found.update(word for word in _spoken(name).split() if word not in common)
+    return {name for name in found if len(name) >= 3 and name not in _STOP_WORDS}
+
+
+def _copies(spoken: list[str], messages: Iterable[str]) -> bool:
+    for message in messages:
+        words = _spoken(message).split()
+        for start in range(len(words) - CHAT_PHRASE + 1):
+            phrase = f" {' '.join(words[start:start + CHAT_PHRASE])} "
+            if any(phrase in text for text in spoken):
+                return True
+    return False
+
+
+def check_public_topic(
+    config: Config, home: Home, texts: list[str], people: Iterable[tuple[Iterable[str], Iterable[str]]], *,
+    single_words: bool, messages: Iterable[str] = (),
+) -> None:
+    """Raise ValueError unless `texts` can be a general, public topic, as far as code can tell: no credential, contact
+    detail or verbatim private line, no name or handle of anyone Dom knows (`people`, each as their names and their
+    handles; see `_topic_names`), no phrase copied from a chat (`messages`), and no private-note term (a name, label or long number). `single_words` also refuses one-word private
+    terms: for when no model check follows, which would otherwise judge those. It errs toward refusing. The error never
+    repeats what matched."""
+    check_local_private_text(config, home, texts)
+    if any(redact_secrets(text, config) != text or _CONTACT.search(text) for text in texts):
+        raise ValueError("This content includes a credential or a contact detail.")
+    spoken = [_spoken(text) for text in texts]
+    folded = [text.casefold() for text in texts]
+    if _copies(spoken, messages):
+        raise ValueError("This content copies a chat message.")
+    for names, handles in people:
+        names, handles = list(names), list(handles)
+        # A name in a script written without spaces can't be matched as a word, so it is matched anywhere.
+        if any(not label.isascii() and len(label) >= 2 and any(label.casefold() in text for text in folded)
+               for label in (*names, *handles)):
+            raise ValueError("This content names a person.")
+        if any(f" {name} " in text for name in _topic_names(names, handles) for text in spoken):
+            raise ValueError("This content names a person.")
+    terms, complete = private_term_set(home)
+    if not complete:
+        raise ValueError("The private notes could not be read to check this content.")
+    for term in terms:
+        words = _spoken(term).split()
+        if not words or (len(words) == 1 and _YEAR.fullmatch(words[0])):
+            continue
+        if len(words) == 1 and not words[0].isdigit() and (not single_words or len(words[0]) < 3 or words[0] in _STOP_WORDS):
+            continue
+        if any(f" {' '.join(words)} " in text for text in spoken):
+            raise ValueError("This content includes a term from the private notes.")
 
 
 def check_local_private_text(config: Config, home: Home, texts: list[str]) -> None:

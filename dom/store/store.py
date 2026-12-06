@@ -20,7 +20,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, NamedTuple, TypeVar
+from typing import Any, Callable, Collection, Iterable, Iterator, NamedTuple, TypeVar
 from xml.sax.saxutils import escape, quoteattr
 
 from dom.active_context import control
@@ -2600,8 +2600,10 @@ class Store:
         owner = None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his
         return render_chat_window(str(chat_id), messages, tz, owner_id=owner, media_notes=media_notes)
 
-    async def reflection_messages(self, start: datetime, end: datetime, *, private: bool) -> str:
-        return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private)
+    async def reflection_messages(self, start: datetime, end: datetime, *, private: bool, events: bool = True) -> str:
+        """The chat messages of the window, newest first and escaped, each in a `<message>` tag. `private` reads the
+        owner's DM, with its event notes unless `events` is False; otherwise the approved groups."""
+        return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private, events)
 
     async def reflection_activity(self, start: datetime, end: datetime) -> tuple[int, int, bool]:
         """Counts for the public journal: how many approved groups had messages Dom read in the window, how many of those
@@ -2619,7 +2621,7 @@ class Store:
         ).fetchone()
         return chats, read, bool(spoke)
 
-    def _reflection_messages(self, start: str, end: str, private: bool) -> str:
+    def _reflection_messages(self, start: str, end: str, private: bool, events: bool = True) -> str:
         owner = str(self.owner_id)
         bounds = (  # a reply composed under a status never reaches reflection, in either scope (PAC §6.5)
             "m.is_deleted = 0 AND m.is_command = 0 AND m.pac_seen = 0 "
@@ -2632,7 +2634,7 @@ class Store:
                 (start, end, owner),
             ).fetchone() is None:
                 return ""
-            scope = "m.chat_id = ? AND m.role IN ('user', 'assistant', 'event')"
+            scope = f"m.chat_id = ? AND m.role IN {_roles(events)}"
         else:
             scope = (
                 "CAST(m.chat_id AS INTEGER) < 0 AND c.authorization_status = 'approved' "
@@ -3219,11 +3221,28 @@ class Store:
 
         return await self._run(update)
 
-    async def expire_self_tasks(self, announced_before: datetime) -> None:
+    async def expire_self_tasks(self, announced_before: datetime, keep: Collection[str] = ()) -> None:
+        """Expire planned tasks announced before `announced_before`, except those whose public ids are in `keep`."""
+        placeholders = ", ".join("?" for _ in keep)
         await self._run(lambda: self._conn.execute(
-            "UPDATE self_tasks SET status = 'expired', finished_at = ? WHERE status = 'planned' AND announced_at < ?",
-            (_now(), announced_before.isoformat()),
+            "UPDATE self_tasks SET status = 'expired', finished_at = ? WHERE status = 'planned' AND announced_at < ? "
+            f"AND public_id NOT IN ({placeholders})",
+            (_now(), announced_before.isoformat(), *keep),
         ))
+
+    async def owner_last_wrote(self) -> str | None:
+        """When the owner last wrote in any chat, or None. Only the newest messages are looked at: enough to tell
+        whether they are talking now."""
+        def select() -> str | None:
+            row = self._conn.execute(
+                "SELECT created_at FROM (SELECT chat_id, sender_user_id, role, is_deleted, created_at FROM messages "
+                "ORDER BY id DESC LIMIT 500) WHERE role = 'user' AND is_deleted = 0 AND (sender_user_id = ? OR chat_id = ?) "
+                "ORDER BY julianday(created_at) DESC LIMIT 1",
+                (self.owner_id, str(self.owner_id)),
+            ).fetchone()
+            return row[0] if row else None
+
+        return await self._run(select)
 
     async def get_self_task(self, task_id: int) -> dict[str, Any] | None:
         def select() -> dict[str, Any] | None:
@@ -3497,6 +3516,22 @@ class Store:
 
         return await self._run(select)
 
+    async def known_people(self) -> list[tuple[list[str], list[str]]]:
+        """Everyone Dom knows, each as the names they go by (preferred and display) and every handle they have used."""
+        def select() -> list[tuple[list[str], list[str]]]:
+            people = []
+            for preferred, display, current, known in self._conn.execute(
+                "SELECT preferred_name, display_name, current_handle, known_handles_json FROM people_identities",
+            ):
+                names, handles = (
+                    list(dict.fromkeys(label.strip() for label in labels if label and label.strip()))
+                    for labels in ((preferred, display), (current, *json.loads(known or "[]")))
+                )
+                people.append((names, handles))
+            return people
+
+        return await self._run(select)
+
     async def people_called(self, who: str) -> list[tuple[int, str]]:
         """The known people `who` names, as (Telegram user ID, label): a name they go by, their display name, one word
         of either ("Robin" for "Robin Lee"), or a handle they have used, with or without the @, case ignored."""
@@ -3544,6 +3579,20 @@ class Store:
                 "SELECT current_handle FROM people_identities WHERE telegram_user_id = ?", (user_id,),
             ).fetchone()
             return (row[0] or "") if row else ""
+
+        return await self._run(select)
+
+    async def person_labels(self, user_id: int) -> list[str]:
+        """What one person goes by now: the name they go by, their display name and their handle (with the @), those they have."""
+        def select() -> list[str]:
+            row = self._conn.execute(
+                "SELECT preferred_name, display_name, current_handle FROM people_identities WHERE telegram_user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return []
+            preferred, display, handle = row
+            return [name for name in (preferred, display, f"@{handle.lstrip('@')}" if handle else "") if name]
 
         return await self._run(select)
 
@@ -3644,7 +3693,8 @@ class Store:
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
                 # Auto-approved only means queued: the worker's own `sent` transition says when it was delivered.
                 if undo_seconds is not None:
-                    event = f"Queued #{proposal_ref} to send in {undo_seconds} s unless you cancel it: {title}"
+                    asked = ", with no card because you asked for it" if body.get("asked_by_owner") else ""
+                    event = f"Queued #{proposal_ref} to send in {undo_seconds} s unless you cancel it{asked}: {title}"
                 elif auto_approved:
                     event = f"Queued #{proposal_ref} without a card: {title}"
                 else:
