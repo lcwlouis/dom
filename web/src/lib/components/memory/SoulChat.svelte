@@ -4,7 +4,7 @@
   export type SoulTurn = {
     role: "owner" | "dom";
     text: string;
-    proposal?: { id: string; diff: string[]; file?: SoulFile } | null;
+    proposal?: { id: string; diff: DiffRow[]; file?: SoulFile } | null;
     failed?: string;
   };
   export type SoulFile = "SOUL.md" | "WORLD.md";
@@ -21,7 +21,7 @@
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
   import SendHorizontal from "@lucide/svelte/icons/send-horizontal";
   import { onMount, tick } from "svelte";
-  import { getJSON, send, ApiError, type MemoryFile, type MemoryIndex, type MemoryWaiting } from "$lib/api";
+  import { getJSON, send, ApiError, type DiffRow, type MemoryFile, type MemoryIndex, type MemoryWaiting } from "$lib/api";
   import Markdown from "$lib/components/markdown/Markdown.svelte";
   import DiffLines from "$lib/components/memory/DiffLines.svelte";
   import Orbit from "$lib/components/Orbit.svelte";

@@ -129,7 +129,7 @@ async def test_approve_writes_note_shows_diff_card_and_records_owner_events(make
     # Nothing is written before the owner approves.
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Drinks coffee\n- Lives near the park"
 
-    # Approval card sent silently to owner DM with unified diff, one-line reason, and buttons.
+    # Approval card sent silently to owner DM with the diff, one-line reason, and buttons.
     (sent,) = app.bot.of("send", OWNER)
     card_text = sent[2]
     assert sent[3]["disable_notification"] is True
@@ -137,8 +137,7 @@ async def test_approve_writes_note_shows_diff_card_and_records_owner_events(make
     assert "private/USER.md: Switched from coffee to matcha" in card_text
     assert "--- a/private/USER.md" in card_text
     assert "+++ b/private/USER.md" in card_text
-    assert "-- Drinks coffee" in card_text
-    assert "+- Drinks matcha" in card_text
+    assert "~- Drinks [-coffee-]{+matcha+}" in card_text.split("\n")
     assert [(b.text, b.callback_data) for b in sent[3]["reply_markup"].inline_keyboard[0]] == [
         ("Approve", f"prop:yes:{proposal_id}"),
         ("Reject", f"prop:no:{proposal_id}"),
@@ -259,8 +258,7 @@ async def test_dashboard_renders_memory_edit_diff_and_approves(make_app, browser
         card, = page.json()["cards"]
         assert card["label"] == "Memory edit"
         assert "private/USER.md: Switched to oolong" in card["title"]
-        assert "-- Drinks coffee" in card["diff"]
-        assert "+- Drinks oolong" in card["diff"]
+        assert card["diff"][-1] == {"words": [["=", "- Drinks "], ["-", "coffee"], ["+", "oolong"]]}
 
         response = await client.post("/api/waiting/decide", json={"id": ref(app, "p", proposal_id), "decision": "approve"}, headers=POST_HEADERS)
         assert response.status_code == 200
