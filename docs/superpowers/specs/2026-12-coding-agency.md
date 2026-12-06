@@ -233,3 +233,12 @@ Building is one more way his interests become real, using the inner-life design'
 5. **Should finished pieces ever leave the box** other than by your download? *Recommendation:* only through the T3
    bridge with your tap, and only once phase 5 has run cleanly for a while.
 6. **How many build nights a week?** *Recommendation:* at most two, inside the existing one task a night.
+
+## Owner decisions (2026-12-06)
+
+1. A dedicated, Dom-only, revocable login inside the coder container is OK if the credential proxy doesn't work. Never the owner's personal login.
+2. Build nights don't use the owner's subscription. Home model only; revisit after a month of receipts.
+3. No package installs at first.
+4. Subscription use: **ask the owner first, every time.** No standing daily budget. Each engine-B run needs the owner's tap on a card that shows the brief and the expected size. The proxy still records calls, tokens and minutes.
+5. Nothing leaves the box except through the T3 bridge with the owner's tap, and only after phase 5 has run cleanly for a while.
+6. Build nights: **depends on approval.** There's no fixed weekly number. A build night is planned like any self-directed task and needs the owner's approval (the Ask flow), within the one task a night.
