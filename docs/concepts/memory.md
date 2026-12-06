@@ -272,7 +272,10 @@ Telegram it starts with `~`, with the dropped words as `[-old-]` and the written
 `git diff --word-diff` marks them; the dashboard strikes through the dropped words and underlines the written ones,
 for soul and world edits too. When the two lines have less than half their words in common, only their spacing differs,
 or one of them already holds one of those four marks, the card shows the old line and the new one. Added and removed
-lines show as before.
+lines show as before. The silent **📝 Noted** message in your DM, which tells you what the background memory pass
+saved from it, follows the same rule: a line the pass replaces with a small edit shows once, as "Edited in NOTES.md: …"
+with the same marks, and unchanged words far from a change give way to "…" on a long line. A bigger rewrite shows as
+"Saved in …" and "Removed from …", and the note of it Dom keeps in your DM history always has both lines.
 
 **No cut lines.** In your DM, Dom's `search` gives note lines whole. He changes just the words that differ, and an
 edit of his that leaves a line cut off mid-way is refused, as is one that drops a line's end without the reason saying

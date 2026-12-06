@@ -6,6 +6,7 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **"Noted" shows a small edit as one line.** When Dom's memory pass changes only a few words of a note line, the 📝 Noted message in your DM shows "Edited in NOTES.md: …" once, with the changes marked `[-old-]{+new+}` as on memory-edit cards. A bigger rewrite still shows the saved line and the removed one.
 - **Small note edits read as one line.** When an edit changes only a few words, the card shows the line once with the changes marked: `[-old-]{+new+}` in Telegram, struck-through and underlined words in the dashboard (soul and world edits there too). A bigger rewrite still shows the old line and the new one.
 
 ## [0.9.15] - 2026-12-05
