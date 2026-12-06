@@ -51,6 +51,7 @@ def test_t3_config_defaults_are_off(tmp_path):
         "base_url": "http://127.0.0.1:39731",
         "version": "0.1.10",
         "node": "~/.local/node/bin/node",
+        "auto_update": True,
     }
 
 

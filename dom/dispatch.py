@@ -780,6 +780,7 @@ class Dispatcher:
     async def _maintain_t3(self) -> None:
         if self.app.t3 is not None:
             await self.app.t3.remind()
+            await self.app.t3.check_update()
         else:
             await self.app.store.prune_t3()
 

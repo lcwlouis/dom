@@ -105,6 +105,7 @@ port = 39731
 # base_url defaults to the loopback origin at the configured port.
 version = "0.1.10"
 node = "~/.local/node/bin/node"
+auto_update = true  # check npm daily for a newer T3 Code, update, and roll back on failure
 
 [update]
 repo_url = "https://github.com/lcwlouis/dom.git"  # /update offers this repository's vX.Y.Z tags

@@ -300,6 +300,8 @@ def restart_refusal(app) -> str | None:
     if app.dispatch.escalation.pending:
         return "A model switch card is waiting for your answer. Answer it first."
     bridge = getattr(app, "t3", None)
+    if bridge is not None and getattr(bridge, "updating", False):
+        return "The T3 Code bridge is being updated. Wait for it to finish."
     if bridge is not None and getattr(bridge, "pending", None):
         return "A T3 Code message is waiting for you to confirm it. Confirm or cancel it first."
     return None

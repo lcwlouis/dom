@@ -20,6 +20,7 @@ enabled = false
 port = 39731
 version = "0.1.10"
 node = "~/.local/node/bin/node"
+auto_update = true
 ```
 
 Install the package at the matching version-specific prefix. The command
@@ -50,6 +51,49 @@ disables project creation from the startup directory and caps the service
 at 600 MiB. Keep the Pi dedicated to the bridge. Leave its project list
 empty and coding providers disabled. To change the port or version of a
 running service, reinstall its unit and restart `t3.service`.
+
+## Updates
+
+Dom checks npm once a day for a newer T3 Code release and updates the service
+by itself, so the bridge doesn't fall behind the T3 Code on your other
+machines. It acts only when `[t3] enabled` is on and the unit is installed,
+skips prereleases, and waits while a send confirmation is open or a T3 operation
+is running; it tries again the next day.
+
+An update goes in this order:
+
+1. Install `t3@<new>` beside the old version under `~/.local/t3/<new>`.
+2. Stop `t3.service` and tar `~/.t3-dom` into the `backups` folder next to the
+   Dom home (`t3-state-<old version>-<time>.tar.gz`). A newer T3 Code migrates
+   its state, and an older one may not read it back.
+3. Set `[t3] version`, rewrite the unit and start it.
+4. Wait up to 5 minutes for `http://127.0.0.1:<port>/` to answer 200 with no
+   restart of the unit. A new version's first start stages its runtime under
+   `~/.t3-dom/runtime/versions/`, which took about 2.5 minutes on a Pi.
+5. Make one read-only call the way `/t3` does, to confirm Dom can still talk to
+   it. This needs the sign-in from `dom t3-connect` and a reachable machine;
+   without them only the machine list is checked.
+
+If any step after the stop fails, Dom puts the old version in `config.toml`,
+restores the state backup, reinstalls the old unit and waits for it to answer
+again. Either way you get one line in your DM, and Dom sees it too. A success is
+silent: "T3 Code bridge updated 0.1.10 → 0.1.14". A failure is not, and that
+release is not tried again; the next one is. While it runs, T3 requests report
+that the bridge is updating, and the dashboard refuses to restart Dom. Dom keeps
+the previous version's folder and the last two state backups, and removes older
+ones.
+
+Set `auto_update = false` to be asked first: Dom sends a card with **Update** and
+**Skip** once for each new release. Skip remembers that release.
+
+To update by hand, use the same steps. It previews unless you add `--yes`, and
+`--version` names a release (default: npm's latest). Restart Dom afterwards so he
+reads the new version.
+
+```sh
+dom t3-update path/to/dom-home
+dom t3-update path/to/dom-home --version 0.1.14 --yes
+```
 
 ## Link or unlink a machine
 

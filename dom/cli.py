@@ -38,7 +38,7 @@ from dom.stt import SttClient
 from dom.search import SearchRouter, routed_search_client
 from dom.store import Store
 from dom.store.store import OutdatedDatabase
-from dom.t3 import auth as t3_auth, service as t3_service
+from dom.t3 import auth as t3_auth, service as t3_service, update as t3_update
 from dom.t3.client import T3Unavailable
 from dom.telegram import executor, owner
 from dom.telegram.handlers import App, build_router
@@ -187,6 +187,36 @@ def cmd_requeue_import(home: Path, *, apply: bool) -> int:
     else:
         print("Dry run, nothing changed. Nothing to queue.")
     return 0
+
+
+def cmd_t3_update(home: Path, version: str | None, *, yes: bool) -> int:
+    try:
+        config = load_config(home).t3
+        if version is None:
+            version = t3_update.latest_version(config)
+            if version is None:
+                print("npm's latest T3 Code is a prerelease, so nothing was chosen. Name one with --version.")
+                return 1
+        elif not t3_update.VERSION.fullmatch(version):
+            print(f"t3-update failed: {version!r} is not a t3 version like 0.1.14.")
+            return 1
+    except (OSError, ValueError, t3_update.UpdateError) as exc:
+        print(f"t3-update failed: {exc}")
+        return 1
+    if version == config.version:
+        print(f"T3 Code is already at {version}.")
+        return 0
+    print(f"T3 Code {config.version} -> {version}: install it beside the old one, stop t3.service and back up "
+          f"~/.t3-dom, set [t3] version, reinstall the unit, wait up to {t3_update.HEALTH_SECONDS // 60} minutes "
+          "for the gateway, then roll back if anything fails.")
+    if not yes:
+        print("Dry run. Add --yes to update.")
+        return 0
+    outcome = t3_update.update(home, config, version, progress=print)
+    print(outcome.message)
+    if outcome.ok:
+        print("Restart Dom so he uses the new version.")
+    return 0 if outcome.ok else 1
 
 
 def cmd_init(home: Path, timezone: str | None = None) -> int:
@@ -396,6 +426,10 @@ def main(argv: list[str] | None = None) -> int:
     t3_cmd = sub.add_parser("t3-service", help="install the pinned T3 Code systemd user service")
     t3_cmd.add_argument("home", type=Path)
     t3_cmd.add_argument("--yes", action="store_true", help="write and enable the service")
+    t3_update_cmd = sub.add_parser("t3-update", help="update the T3 Code service: install, back up, switch, check, roll back on failure")
+    t3_update_cmd.add_argument("home", type=Path)
+    t3_update_cmd.add_argument("--version", help="the exact t3 version to install (default: the latest release on npm)")
+    t3_update_cmd.add_argument("--yes", action="store_true", help="stop the service and update it")
     deploy_cmd = sub.add_parser(
         "deploy", help="deploy a vX.Y.Z release tag: stage, back up, switch, check health, roll back on failure",
     )
@@ -539,6 +573,8 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             print(f"t3-service failed: {exc}")
             return 1
+    if args.command == "t3-update":
+        return cmd_t3_update(args.home, args.version, yes=args.yes)
     if args.command == "init":
         return cmd_init(args.home, getattr(args, "timezone", None))
     if args.command == "import-v2":

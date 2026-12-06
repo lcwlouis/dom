@@ -775,6 +775,10 @@ class T3Config(BaseModel):
         description="Exact version of the installed t3 npm package.",
     )
     node: str = Field("~/.local/node/bin/node", description="Path to the user-local Node.js executable.")
+    auto_update: bool = Field(
+        True,
+        description="Update the T3 Code bridge by itself when npm has a newer release, and roll back if it fails. Off: Dom offers each release in your DM.",
+    )
 
 
 REPO_URL = "https://github.com/lcwlouis/dom.git"

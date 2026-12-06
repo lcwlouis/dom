@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 import time
 import unicodedata
@@ -16,13 +17,18 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 from dom.desktop.tools import untrusted
 from dom.t3.auth import TOKEN_FILE, command, connect_home
 from dom.t3.client import T3Client, T3Uncertain, T3Unavailable, read_token
+from dom.t3 import update
 from dom.t3.service import BASE_DIR
 from dom.telegram import cards
 from dom.telegram.executor import FloodBudget, send_text
 from dom.tools import Tool
 
+log = logging.getLogger(__name__)
 REACHABLE = "reachable"
 SEND_LIMIT = 3000
+# The newest release the owner skipped, the newest one offered, and the newest one whose update failed: each is
+# acted on once, so a bad release or a declined card never repeats every day.
+SKIPPED, OFFERED, FAILED = "t3:update-skipped", "t3:update-offered", "t3:update-failed"
 
 
 @dataclass(frozen=True)
@@ -58,11 +64,14 @@ class Bridge:
         self.pending: dict[str, Pending] = {}
         self.lock = asyncio.Lock()
         self.reachable = None
+        self.updating = False
 
     def available(self):
         return self.token_path.is_file()
 
     def gateway(self):
+        if self.updating:
+            raise T3Unavailable("The T3 bridge is being updated. Try again in a few minutes.")
         if self.client is None:
             config = self.app.config.t3
             try:
@@ -291,6 +300,9 @@ class Bridge:
     async def callback(self, chat_id, action, token):
         if self.app.owner_id is None or chat_id != self.app.owner_id:
             return
+        if action in {"t3update", "t3skip"}:
+            await self.update_callback(action, token)
+            return
         if action == "t3reconnect":
             try:
                 await self.execute("reconnect", lambda _: connect_home(self.app.home.root, self.app.config.t3),
@@ -329,6 +341,85 @@ class Bridge:
                 except T3Unavailable as exc:
                     message = f"T3 send failed. {exc}"
         await self.notify(message)
+
+    def busy(self):
+        """Something the owner or Dom is part-way through: an operation, a send card waiting for a tap, or an update."""
+        now = time.monotonic()
+        return (self.updating or self.lock.locked() or self.app.restart_requested
+                or any(item.until > now for item in self.pending.values()))
+
+    async def check_update(self):
+        """The daily job: find the newest release on npm and update to it, or offer it when auto_update is off."""
+        config = self.app.config.t3
+        if not config.enabled or self.app.owner_id is None or not update.installed():
+            return
+        try:
+            version = await asyncio.to_thread(update.latest_version, config)
+        except update.UpdateError as exc:
+            await self.app.store.record_owner_event(f"T3 Code update check failed: {exc}")
+            return
+        store = self.app.store
+        if (version is None or not update.newer(version, config.version)
+                or version in (await store.kv_get(FAILED), await store.kv_get(SKIPPED))):
+            return
+        if config.auto_update:
+            self.start_update(version)
+        elif await store.kv_get(OFFERED) != version:
+            await store.kv_set(OFFERED, version)
+            markup = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Update", callback_data=f"t3update:{version}"),
+                InlineKeyboardButton(text="Skip", callback_data=f"t3skip:{version}"),
+            ]])
+            await send_text(
+                self.app.bot, self.app.owner_id,
+                f"T3 Code {version} is out (the bridge runs {config.version}). Update the bridge now?",
+                sleep=self.app.sleep, reply_markup=markup,
+            )
+
+    def start_update(self, version):
+        """Begin an update in the background unless something is in progress; True when it began."""
+        if self.busy():
+            return False
+        self.updating = True  # set before any await: nothing can start in between
+        self.app.dispatch._spawn(self._update(version))
+        return True
+
+    async def _update(self, version):
+        config = self.app.config.t3
+        try:
+            outcome = await asyncio.to_thread(update.update, self.app.home.root, config, version)
+        except Exception as exc:
+            log.exception("T3 Code update crashed")
+            outcome = update.Outcome(False, f"T3 Code bridge update {config.version} → {version} failed ({update.why(exc)}).")
+        finally:
+            self.updating = False
+            self.client = None
+        try:
+            if outcome.ok:
+                self.app.config = self.app.config.model_copy(
+                    update={"t3": config.model_copy(update={"version": version})})
+                await self.app.store.record_owner_event(outcome.message)
+                await send_text(self.app.bot, self.app.owner_id, outcome.message, sleep=self.app.sleep,
+                                disable_notification=True)
+            else:
+                await self.app.store.kv_set(FAILED, version)
+                await self.notify(outcome.message)
+        except Exception:
+            log.exception("could not report the T3 Code update")
+
+    async def update_callback(self, action, version):
+        config = self.app.config.t3
+        if not update.VERSION.fullmatch(version):
+            return
+        if action == "t3skip":
+            await self.app.store.kv_set(SKIPPED, version)
+            await self.notify(f"Skipped T3 Code {version}. I'll offer the next release.")
+        elif not update.newer(version, config.version):
+            await self.notify(f"The T3 Code bridge is already at {config.version}.")
+        elif not self.start_update(version):
+            await self.notify("The T3 Code bridge is busy. Tap Update again in a few minutes.")
+        else:
+            await self.notify(f"Updating the T3 Code bridge to {version}. This can take a few minutes.")
 
     def expiry(self):
         try:
