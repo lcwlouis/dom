@@ -3582,6 +3582,20 @@ class Store:
 
         return await self._run(select)
 
+    async def person_labels(self, user_id: int) -> list[str]:
+        """What one person goes by now: the name they go by, their display name and their handle (with the @), those they have."""
+        def select() -> list[str]:
+            row = self._conn.execute(
+                "SELECT preferred_name, display_name, current_handle FROM people_identities WHERE telegram_user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return []
+            preferred, display, handle = row
+            return [name for name in (preferred, display, f"@{handle.lstrip('@')}" if handle else "") if name]
+
+        return await self._run(select)
+
     async def add_owner_delivery(
         self, kind: str, source: int, text: str, reason: str, now: datetime,
         *, sender: int | None = None, msg_id: int | None = None,
@@ -3679,7 +3693,8 @@ class Store:
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
                 # Auto-approved only means queued: the worker's own `sent` transition says when it was delivered.
                 if undo_seconds is not None:
-                    event = f"Queued #{proposal_ref} to send in {undo_seconds} s unless you cancel it: {title}"
+                    asked = ", with no card because you asked for it" if body.get("asked_by_owner") else ""
+                    event = f"Queued #{proposal_ref} to send in {undo_seconds} s unless you cancel it{asked}: {title}"
                 elif auto_approved:
                     event = f"Queued #{proposal_ref} without a card: {title}"
                 else:
