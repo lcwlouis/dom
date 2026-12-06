@@ -257,7 +257,8 @@ class SelfWorkConfig(BaseModel):
         True,
         description=(
             "Let Dom plan self-directed reading during nightly reflection and run it while he sleeps, in a local desktop "
-            "container once a verified network guard blocks the LAN. Inert without a local desktop host."
+            "container once a verified network guard blocks the LAN. Inert without a local desktop host; plans nothing "
+            "without a decisions model ([models.triage]) to check the topics."
         ),
     )
     max_tasks: int = Field(1, ge=1, le=3, description="Most self-directed tasks Dom may plan in one night.")

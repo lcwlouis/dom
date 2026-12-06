@@ -3,7 +3,9 @@
 import asyncio
 import ipaddress
 import json
+import logging
 import posixpath
+import re
 import shlex
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
@@ -20,6 +22,7 @@ from dom.desktop.fleet import DesktopFleet
 from dom.desktop.sandbox import LocalSandbox, desktop_profile_path
 from dom.desktop.worker import OWN_SYSTEM_PROMPT
 from dom.jev import JevUnavailable
+from dom.noticings import validate_noticing_item
 from dom.search import SearchOutcome
 from dom.selfwork import CONTAINER, GUARD_KEY, parse_plan, parse_task
 from dom.telegram.handlers import handle_callback
@@ -157,8 +160,28 @@ class Idle:
         return "stopped"
 
 
+class TopicJev(FakeJev):
+    """A decisions model: scores the leak check with `score`, and calls a topic sensitive when it holds a word of
+    `touchy`."""
+
+    def __init__(self, score=0.0, *, touchy=("surgery",), down=False):
+        super().__init__(score)
+        self.touchy, self.down, self.topics = touchy, down, []
+
+    async def decide(self, state, questions):
+        if not all(key.startswith("topic") for key in questions):
+            return await super().decide(state, questions)
+        blocks = dict(re.findall(r'<topic id="(\w+)">(.*?)</topic>', state, re.DOTALL))
+        self.topics.append([blocks[key] for key in questions])
+        if self.down:
+            raise JevUnavailable("down")
+        return {key: {"type": "choice", "probabilities": {"yes": p, "no": 1 - p}}
+                for key in questions for p in [0.9 if any(word in blocks[key] for word in self.touchy) else 0.02]}
+
+
 def self_app(make_app, *replies, **settings):
     app = make_app()
+    app.dispatch.jev = TopicJev()  # every topic is checked for sensitive categories before it may go out
     app.dispatch.now.at = NIGHT  # tasks run only while Dom sleeps
     app.config = app.config.model_copy(update={
         "desktop_mode": "local", "desktop": DesktopConfig(lan_probes=["192.0.2.1:443"]),
@@ -1110,7 +1133,7 @@ async def test_a_plan_that_carries_something_private_is_dropped(make_app, bad):
 async def test_with_the_leak_check_on_jev_must_clear_a_plan(make_app, score, kept):
     app = self_app(make_app, plan_reply(TASK))
     app.config = app.config.model_copy(update={"leak_check": True})
-    app.dispatch.jev = FakeJev(score)
+    app.dispatch.jev = TopicJev(score)
     put(app.home, "private/NOTES.md", "- **Glorbina** keeps shiny boots under the stage.\n")
     await app.self_work.plan()
     assert bool(await app.store.self_tasks()) is kept and app.dispatch.jev.scored
@@ -1142,7 +1165,270 @@ async def test_an_ask_card_arrives_silently_overnight_and_the_allowed_task_runs(
     pending = await _wait_for_pending_perm(app)
     [(_, _, _, kwargs)] = app.bot.of("send", OWNER)
     assert kwargs["disable_notification"] is True
-    app.dispatch.now.advance(hours=8)  # the morning: Dom is up
-    await app.desktop_permissions.decide(pending["id"], "once", via="dashboard")
+    await app.desktop_permissions.decide(pending["id"], "once", via="dashboard")  # still night
     await asyncio.wait_for(app.self_work._job, 2)
     assert (await status(app, row["id"]))["status"] == "done"
+    assert await app.store.kv_prefix(selfwork.APPROVED_KEY) == []
+
+
+async def test_a_task_allowed_by_day_waits_for_the_night_and_a_restart_asks_no_second_time(make_app):
+    app = self_app(make_app, call("finish", result="Done"))
+    await app.desktop_permissions.set_policy("background_work", "ask")
+    [row] = await planned(app, NOTES)  # announced at 21:00
+    await app.self_work.tick()
+    pending = await _wait_for_pending_perm(app)
+    app.dispatch.now.advance(hours=8)  # 09:00: Dom is up
+    await app.desktop_permissions.decide(pending["id"], "once", via="dashboard")
+    await asyncio.wait_for(app.self_work._job, 2)
+    assert (await status(app, row["id"]))["status"] == "planned" and app.box.resets == 0
+
+    app.self_work = selfwork.SelfWork(app)  # a restart
+    await run_next(app)
+    assert (await status(app, row["id"]))["status"] == "planned"
+    await app.self_work.plan()  # the allowed task is still tonight's reading
+    assert app.client.requests == []
+
+    app.dispatch.now.advance(hours=16)  # 01:00 the next night, 28 hours after the announcement
+    await run_next(app)
+    assert (await status(app, row["id"]))["status"] == "done"
+    assert await app.store.pending_desktop_permission_requests() == []
+    assert len(app.bot.of("send", OWNER)) == 2  # one card, one summary
+
+
+async def test_an_allowed_task_that_never_found_a_quiet_night_expires_a_day_after_the_allow(make_app):
+    app = self_app(make_app)
+    [row] = await planned(app, NOTES)
+    await app.store.kv_set(selfwork.APPROVED_KEY + row["public_id"], app.dispatch.now().isoformat())
+    app.dispatch.now.advance(hours=23)  # a day and three hours after the announcement
+    app.desktop_worker = None
+    await app.self_work.tick()
+    assert (await status(app, row["id"]))["status"] == "planned"
+    app.dispatch.now.advance(hours=2)
+    await app.self_work.tick()
+    assert (await status(app, row["id"]))["status"] == "expired"
+
+
+# ---- names in a topic ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("topic", "refused"), [
+    ("How cats see in the dark of space", False),  # "The Space Cat" is a phrase: its words are ordinary ones
+    ("A history of music for the film lover", False),  # fragments of the handle "music_lover"
+    ("Why the rose has thorns", False),  # a name that is also an ordinary word
+    ("Follow what the space cat posts", True),  # the whole display name
+    ("Pages by music_lover", True),  # the whole handle
+    ("A present for Quillon", True),  # a first name
+    ("The Marsh family tree", True),  # a last name
+    ("Ask Quill about it", True),  # the preferred name
+    ("Where Rose Quillon works", True),
+    ("Notes on zorbik", False),  # a word out of a handle names nobody
+    ("What zorbik_9000 wrote", True),
+])
+async def test_only_real_names_are_matched_word_by_word(make_app, topic, refused):
+    app = self_app(make_app)
+    await app.store.resolve_person(FRIEND, "music_lover", "The Space Cat")
+    await app.store.resolve_person(FRIEND + 1, "zorbik_9000", "Quillon Marsh \U0001f30a")
+    await app.store.resolve_person(FRIEND + 2, "", "Rose Quillon")
+    await app.store.set_preferred_name(FRIEND + 1, "Quill")
+    assert (await app.self_work.topic_refusal([topic]) is not None) is refused
+
+
+async def test_dropped_plan_items_are_counted_in_the_log_without_their_words(make_app, caplog):
+    app = self_app(make_app, plan_reply({**TASK, "goal": "Find a present for Quillon"}, {"goal": "half a task"}, NOTES))
+    await app.store.resolve_person(FRIEND, "quill_handle", "Quillon Marsh")
+    with caplog.at_level(logging.INFO, "dom.selfwork"):
+        await app.self_work.plan()
+    [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("dropped")]
+    assert line.startswith("dropped 2 of 3 planned self-directed tasks: ")
+    assert "names a person. (x1)" in line and "not a valid task. (x1)" in line
+    assert "Quillon" not in caplog.text and "present" not in caplog.text
+
+
+# ---- sensitive categories ------------------------------------------------------------------------------------------
+
+
+async def test_a_sensitive_topic_is_dropped_after_one_decisions_call_for_the_plan(make_app):
+    app = self_app(make_app, plan_reply({**TASK, "why": "Someone is facing knee surgery"}, NOTES), max_tasks=2)
+    await app.self_work.plan()
+    assert [row["goal"] for row in await app.store.self_tasks()] == [NOTES["goal"]]
+    [asked] = app.dispatch.jev.topics
+    assert len(asked) == 2 and TASK["goal"] in asked[0] and NOTES["goal"] in asked[1]
+
+
+@pytest.mark.parametrize("jev", [TopicJev(down=True), FakeJev(0.0), None])
+async def test_a_plan_is_not_kept_when_its_categories_cannot_be_checked(make_app, jev):
+    app = self_app(make_app, plan_reply(TASK))
+    app.dispatch.jev = jev  # down, silent on the question, or not set up
+    await app.self_work.plan()
+    assert await app.store.self_tasks() == [] and app.bot.calls == []
+    assert bool(app.client.requests) is (jev is not None)  # with none, no plan is even asked for
+
+
+async def test_a_sensitive_search_query_never_reaches_the_provider(make_app):
+    app = self_app(make_app, call("search", query="knee surgery recovery"), call("finish", result="x"))
+    app.search_client = Searcher(result("https://tides.example.org/"))
+    await planned_open(app)
+    await run_next(app)
+    assert app.search_client.queries == [] and "sensitive personal topic" in tool_results(app)[0]
+
+
+# ---- search engines, query addresses and search boxes ---------------------------------------------------------------
+
+
+ENGINES = [
+    "bing.com", "cn.bing.com", "duckduckgo.com", "html.duckduckgo.com", "google.com", "google.co.uk", "google.de",
+    "scholar.google.com", "search.brave.com", "r.search.yahoo.com", "yandex.com.tr", "searx.example.org",
+    "search.example.org", "startpage.com", "perplexity.ai",
+]
+
+
+def test_search_engines_are_told_from_other_sites():
+    assert all(tools.search_engine(host) and tools.search_engine("www." + host) for host in ENGINES)
+    others = ["en.wikipedia.org", "docs.google.com", "news.yahoo.com", "baike.baidu.com", "plumbing.com", "task.com"]
+    assert not any(tools.search_engine(host) for host in others)
+
+
+async def test_a_search_never_makes_a_search_engine_openable(make_app):
+    urls = [f"https://www.{host}/" for host in ("bing.com", "duckduckgo.com", "google.com")]
+    app = self_app(
+        make_app, call("search", query="tide pools"), *(call("browse", url=url) for url in urls),
+        call("finish", result="x"),
+    )
+    app.search_client = Searcher(*map(result, urls), result("https://tides.example.org/"))
+    await planned_open(app)
+    await run_next(app)
+    results = tool_results(app)
+    assert "tides.example.org" in results[0] and not any(url in results[0] for url in urls)
+    assert all("Blocked" in text for text in results[1:4]) and app.box.navigated == []
+
+
+async def test_a_query_written_into_an_address_is_checked_like_a_search(make_app):
+    listed = "https://tides.example.org/view?id=1234567"  # a result's own address: its long number is not Dom's
+    app = self_app(
+        make_app, call("search", query="tide pools"),
+        call("browse", url="https://tides.example.org/find?q=gift+for+Quillon"),
+        call("browse", url="https://tides.example.org/find?q=knee%20surgery"),
+        call("browse", url="https://tides.example.org/find#q=Quillon"),
+        call("browse", url=listed),
+        call("browse", url="https://tides.example.org/find?q=sea+anemones&page=2"),
+        call("finish", result="x"),
+    )
+    await app.store.resolve_person(FRIEND, "quill_handle", "Quillon Marsh")
+    app.search_client = Searcher(result(listed))
+    await planned_open(app)
+    await run_next(app)
+    assert app.box.navigated == [listed, "https://tides.example.org/find?q=sea+anemones&page=2"]
+    results = tool_results(app)
+    assert all("Blocked" in text for text in results[1:4])
+
+
+async def test_typing_into_a_found_sites_search_box_is_a_search(make_app):
+    box = {"selector": "input[type=search]"}
+    app = self_app(
+        make_app, call("search", query="tide pools"), call("browse", url="https://tides.example.org/"),
+        call("fill", text="Quillon", **box),
+        *(call("fill", text=f"anemones {n}", **box) for n in range(3)),
+        call("fill", text="one too many", **box), call("search", query="more tide pools"),
+        call("browse", url="https://en.wikipedia.org/"), call("fill", text="limpets", **box),
+        call("fill", text="Quillon", **box), call("finish", result="x"),
+    )
+    await app.store.resolve_person(FRIEND, "quill_handle", "Quillon Marsh")
+    app.search_client = Searcher(result("https://tides.example.org/"))
+    app.box.element_list = [SEARCH_BOX]
+    typed = []
+
+    async def fill(selector, text):
+        typed.append(text)
+        return {}
+
+    app.box.fill = fill
+    await planned_open(app, {**OPEN_TASK, "tools": ["browse", "fill"], "sites": ["en.wikipedia.org"], "steps": 25})
+    await run_next(app)
+    # On a planned site the box is checked but not counted.
+    assert typed == ["anemones 0", "anemones 1", "anemones 2", "limpets"]
+    results = tool_results(app)
+    assert "names a person" in results[2] and "names a person" in results[-1]
+    assert "used its 5 searches" in results[6] and "used its 5 searches" in results[7]
+    assert app.search_client.queries == ["tide pools"]
+
+
+# ---- making way for the owner ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sign", ["writes in the DM", "writes in a group", "Dom wakes", "morning"])
+async def test_a_running_task_wraps_up_early_once_the_owner_is_up(make_app, sign):
+    app = self_app(make_app)
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Weekend Crew")
+
+    async def first():
+        if sign == "writes in the DM":
+            await add_msg(app, OWNER, "morning!", msg_id=900, delta=timedelta(0))
+        elif sign == "writes in a group":
+            await add_msg(app, GROUP, "morning all", msg_id=901, delta=timedelta(0), sender=OWNER)
+        elif sign == "Dom wakes":
+            await app.dispatch.presence.wake(OWNER, app.dispatch._habits())
+        else:
+            app.dispatch.now.advance(hours=7)  # 08:00
+        return call("read_page")
+
+    app.client = Model(first, call("finish", result="Anemones, so far."))
+    [row] = await planned(app, NOTES)
+    await run_next(app)
+    done = await status(app, row["id"])
+    assert (done["status"], done["error"], done["result"], done["steps"]) == (
+        "done", selfwork.PARTIAL_EARLY, "Anemones, so far.", 1,
+    )
+    messages, schemas, _ = app.client.requests[-1]
+    assert [schema["function"]["name"] for schema in schemas] == ["finish"] and "owner is up" in messages[-1]["content"]
+    summary = app.bot.of("send", OWNER)[-1][2]
+    assert summary.startswith("Partly done: ") and "stopped early because you were up" in summary
+
+
+async def test_a_friend_writing_does_not_stop_a_task_but_the_owner_in_a_group_holds_one_back(make_app):
+    app = self_app(make_app)
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Weekend Crew")
+
+    async def first():
+        await add_msg(app, GROUP, "anyone up?", msg_id=902, delta=timedelta(0), sender=FRIEND)
+        return call("read_page")
+
+    app.client = Model(first, call("read_page"), call("finish", result="All of it."))
+    [row] = await planned(app, NOTES)
+    await run_next(app)
+    assert (await status(app, row["id"]))["error"] is None
+    await add_msg(app, GROUP, "still up", msg_id=903, delta=timedelta(minutes=3), sender=OWNER)
+    assert await app.self_work.wait_reason() == "in a conversation"
+
+
+async def test_a_task_stopped_before_its_first_step_waits_for_a_quiet_night(make_app):
+    app = self_app(make_app)
+    reset = app.box.reset_profile
+
+    async def written_meanwhile():
+        await add_msg(app, OWNER, "you up?", msg_id=904, delta=timedelta(0))
+        await reset()
+
+    app.box.reset_profile = written_meanwhile
+    [row] = await planned(app, NOTES)
+    await run_next(app)
+    assert (await status(app, row["id"]))["status"] == "planned"
+    assert app.client.requests == [] and app.bot.calls == []
+
+
+async def test_a_lets_do_it_idea_that_names_no_site_works_when_dom_can_search(make_app):
+    app = self_app(make_app)
+    app.search_client = Searcher()
+    raw = {
+        "kind": "idea", "title": "Trails", "body": "Want me to look?", "action_kind": "self_work",
+        "action_payload": OPEN_TASK, "source_kind": "self_work",
+    }
+    checked = validate_noticing_item(
+        raw, owner_id=OWNER, owner_msg_ids=set(), approved_groups={}, group_texts=[], leaked_handles=set(),
+        max_minutes=20, max_steps=25, search=True,
+    )
+    assert checked["action_kind"] == "self_work"
+    now = app.dispatch.now()
+    [item] = await app.store.create_noticings(now.date().isoformat(), [checked], now.isoformat(), daily_cap=3)
+    await app.noticings.decide(item["id"], True, settle_telegram=False)
+    [row] = await app.store.self_tasks()
+    assert row["goal"] == OPEN_TASK["goal"] and row["sites_json"] == "[]"

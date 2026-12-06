@@ -20,7 +20,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, NamedTuple, TypeVar
+from typing import Any, Callable, Collection, Iterable, Iterator, NamedTuple, TypeVar
 from xml.sax.saxutils import escape, quoteattr
 
 from dom.active_context import control
@@ -3219,11 +3219,28 @@ class Store:
 
         return await self._run(update)
 
-    async def expire_self_tasks(self, announced_before: datetime) -> None:
+    async def expire_self_tasks(self, announced_before: datetime, keep: Collection[str] = ()) -> None:
+        """Expire planned tasks announced before `announced_before`, except those whose public ids are in `keep`."""
+        placeholders = ", ".join("?" for _ in keep)
         await self._run(lambda: self._conn.execute(
-            "UPDATE self_tasks SET status = 'expired', finished_at = ? WHERE status = 'planned' AND announced_at < ?",
-            (_now(), announced_before.isoformat()),
+            "UPDATE self_tasks SET status = 'expired', finished_at = ? WHERE status = 'planned' AND announced_at < ? "
+            f"AND public_id NOT IN ({placeholders})",
+            (_now(), announced_before.isoformat(), *keep),
         ))
+
+    async def owner_last_wrote(self) -> str | None:
+        """When the owner last wrote in any chat, or None. Only the newest messages are looked at: enough to tell
+        whether they are talking now."""
+        def select() -> str | None:
+            row = self._conn.execute(
+                "SELECT created_at FROM (SELECT chat_id, sender_user_id, role, is_deleted, created_at FROM messages "
+                "ORDER BY id DESC LIMIT 500) WHERE role = 'user' AND is_deleted = 0 AND (sender_user_id = ? OR chat_id = ?) "
+                "ORDER BY julianday(created_at) DESC LIMIT 1",
+                (self.owner_id, str(self.owner_id)),
+            ).fetchone()
+            return row[0] if row else None
+
+        return await self._run(select)
 
     async def get_self_task(self, task_id: int) -> dict[str, Any] | None:
         def select() -> dict[str, Any] | None:
@@ -3497,15 +3514,19 @@ class Store:
 
         return await self._run(select)
 
-    async def known_names(self) -> list[str]:
-        """Every name and handle anyone Dom knows goes by, or has gone by."""
-        def select() -> list[str]:
-            labels: dict[str, None] = {}
-            for *names, handles in self._conn.execute(
+    async def known_people(self) -> list[tuple[list[str], list[str]]]:
+        """Everyone Dom knows, each as the names they go by (preferred and display) and every handle they have used."""
+        def select() -> list[tuple[list[str], list[str]]]:
+            people = []
+            for preferred, display, current, known in self._conn.execute(
                 "SELECT preferred_name, display_name, current_handle, known_handles_json FROM people_identities",
             ):
-                labels.update((name.strip(), None) for name in (*names, *json.loads(handles or "[]")) if name and name.strip())
-            return list(labels)
+                names, handles = (
+                    list(dict.fromkeys(label.strip() for label in labels if label and label.strip()))
+                    for labels in ((preferred, display), (current, *json.loads(known or "[]")))
+                )
+                people.append((names, handles))
+            return people
 
         return await self._run(select)
 

@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import Iterable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 from xml.sax.saxutils import escape
 
 from dom.desktop.client import SandboxClient, url_host
@@ -192,6 +192,35 @@ def web_host(host: str | None) -> bool:
 
 def bare_host(host: str) -> str:
     return host.removeprefix("www.")
+
+
+# Web search engines. A task searches through the host, where queries are checked and counted, so a search result never
+# makes one of these openable. "search.<anything>" and SearXNG instances count too.
+_SEARCH_ENGINES = (
+    "bing.com", "duckduckgo.com", "startpage.com", "ecosia.org", "qwant.com", "mojeek.com", "kagi.com", "you.com",
+    "perplexity.ai", "phind.com", "ask.com", "swisscows.com", "metager.org", "dogpile.com", "sogou.com", "so.com",
+    "yep.com", "search.yahoo.com",
+)
+# Portals whose own name is the engine; their other subdomains (docs.google.com, news.yahoo.com) are ordinary sites.
+_SEARCH_PORTALS = re.compile(r"(?:(?:cn|images|scholar)\.)?(?:google|yandex)(?:\.com?)?\.[a-z]{2,3}|yahoo\.com|baidu\.com|ya\.ru")
+
+
+def search_engine(host: str) -> bool:
+    host = bare_host(host)
+    first = host.partition(".")[0]
+    return (
+        first in ("search", "searx", "searxng") or bool(_SEARCH_PORTALS.fullmatch(host))
+        or any(host == name or host.endswith("." + name) for name in _SEARCH_ENGINES)
+    )
+
+
+def url_query(url: str) -> str:
+    """The words a URL carries as a query, decoded: its query string, and a fragment written like one ("#q=...")."""
+    parts = urlsplit(url)
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    if "=" in parts.fragment:
+        pairs += parse_qsl(parts.fragment.rpartition("?")[2], keep_blank_values=True)
+    return " ".join(part for pair in pairs for part in pair if part)
 
 
 def result_host(url: object, limit: int) -> str | None:

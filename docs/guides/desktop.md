@@ -461,7 +461,8 @@ notice and the owner event that mention it fence the chat's words as untrusted.
 
 ## Self-directed work
 
-With `[self_work] enabled = true` (the default) and a local desktop host, Dom may
+With `[self_work] enabled = true` (the default), a local desktop host and a decisions
+model (`[models.triage]` with its key), Dom may
 plan a small piece of reading during nightly reflection, in the hour before he
 sleeps: one task a night, or up to three with `max_tasks`. He reads public sites in
 the browser, finding pages with search, and keeps notes in files if he likes. Each
@@ -487,7 +488,10 @@ runs the query through the same providers as his chat search (SearXNG on your
 network first, if configured, then the fallbacks); the sandbox itself never reaches
 them or your LAN. Results are fenced as untrusted content. A task may open the
 sites its own searches returned, besides the ones it named, with at most five
-searches, each counting as a step. Without web search, a task must name its sites.
+searches, each counting as a step. Typing into the search box of a site it found is
+one of those five. A search engine in the results (Google, Bing, DuckDuckGo, a
+SearXNG instance, any `search.` address and the like) is left out, so searching
+always goes through your host. Without web search, a task must name its sites.
 
 **You see the plan first.** Dom sends a short notice to your DM ("Tonight's own
 work: 1 thing", one bullet per task, and a Review on dashboard button when
@@ -498,15 +502,23 @@ cancels them in Telegram too.
 
 **It runs overnight.** A task starts no sooner than `delay_hours` after the
 announcement, and only while Dom is asleep with nothing else going on: your DM is
-asleep and you haven't written in it in the last ten minutes, no chat is online or
-mid-reply, and no desktop task is running. A task already running isn't stopped when
-you write. A task that has not started within a day expires, so keep `delay_hours`
-short enough to end during the night. The next night's plan replaces any leftovers;
-if a task announced during the day (one you said "Let's do it" to) is still waiting,
-Dom plans nothing new that night. With **Background work** set to `Ask`, the
-approval card arrives without a sound at the time the task would have started and
-stays open until the task would expire; once you allow it, it runs as soon as
-nothing else is going on, day or night.
+asleep, you haven't written in any chat in the last ten minutes, no chat is online
+or mid-reply, and no desktop task is running. A task that has not started within a
+day expires, so keep `delay_hours` short enough to end during the night. The next
+night's plan replaces any leftovers; if a task announced during the day (one you
+said "Let's do it" to) is still waiting, Dom plans nothing new that night.
+
+**It makes way for you.** Once you write in any chat, Dom wakes or a chat comes
+online, a running task stops before its next model call and gets one last call to
+report what it has, so it doesn't compete with your morning chat for the model. It
+ends as done, marked partial. One stopped before its first step goes back to waiting
+for a quiet night.
+
+With **Background work** set to `Ask`, the approval card arrives without a sound at
+the time the task would have started and stays open until the task would expire. An
+allowed task still waits for night like any other. Your answer is kept through a
+restart, and the task then has a day from your Allow, so one you allow in the morning
+runs the following night.
 
 Results, with any screenshots, appear in the task list; your DM gets one short
 silent notice ("Done: <task>" or "Stopped: <task>", the first sentence of the
@@ -546,14 +558,25 @@ keeps the screenshots it names. Self-directed tasks never message anyone else.
   **Visit unfamiliar sites** resolves to `Allow` for it (nobody can answer an `Ask`
   overnight) and neither it nor a parent domain is set to `Never`.
 - Nothing private leaves as a topic. A plan's goal, reason and sites, and every
-  search query, are refused if they hold a credential, an email address, handle or
-  long number, a line or term of your private notes, or the name or handle of anyone
-  Dom knows; a plan may not copy five words in a row from a chat either. With the
-  Jev leak check on, Jev must also score them as revealing nothing private, and no
-  answer counts as a refusal. With it off, one-word terms from your private notes
-  are refused too. A refused plan is dropped; a refused search costs the task a
-  step. These checks err toward refusing, so a topic that happens to share a word
-  with someone's name is dropped.
+  search query, text typed into a search box and query written into a web address (a
+  search result's own address aside), are refused if they hold a credential, an email
+  address, handle or long number, a line or term of your private notes, or the name
+  or handle of anyone Dom knows; a plan may not copy five words in a row from a chat
+  either. With the Jev leak check on, Jev must also score them as revealing nothing
+  private, and no answer counts as a refusal. With it off, one-word terms from your
+  private notes are refused too. A refused plan is dropped, and the log says how many
+  were and why, without their words; a refused search costs the task a step.
+- Whole names and handles are always matched. A single word counts only when it comes
+  from a name that reads as a person's own (up to three words of letters, not
+  starting with "The") and isn't an ordinary English word, so a display name like
+  "The Space Cat" or a handle like `music_lover` doesn't rule out space or music.
+  These checks still err toward refusing.
+- No sensitive personal topics. Because an idea may come from a group chat and a task
+  doesn't record where it came from, the decisions model (`[models.triage]`) is asked
+  about every plan (one call for the whole plan) and every query: anything about
+  health or medicine, mental health, legal trouble, money or debt, sexuality or gender
+  identity, religion, or pregnancy and fertility is refused. No answer counts as a
+  refusal, so without a decisions model Dom plans no reading of his own.
 - The only form is a search. `fill` takes up to 120 characters through one simple
   selector (no lists, pseudo-classes or combinators) that reads as a search field and
   not a login field, and only on a page whose element list shows a search box.

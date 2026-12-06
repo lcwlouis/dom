@@ -742,14 +742,20 @@ starts, and one short silent summary after it. Planning sends the chat model
 groups and recent task topics; never `private/`, the owner's DM or a friend's DM.
 A task itself gets only its plan, and it never messages anyone else. Because the
 planner reads group messages and the task can search the web, the plan's goal,
-reason and sites, and every search query, are checked in code before they leave:
-credentials, contact details, private-note lines and terms, the names and handles
-of people Dom knows, and phrases copied from a chat are refused, and with the Jev
-leak check on, Jev must clear them too. These checks reduce the risk; they cannot
-prove a topic says nothing about anyone. Search queries go to the configured search
-providers, run by the Dom host. The owner's DM history keeps a note of each plan
-(goals and reasons) and how each task ended, so Dom can talk about the work; the
-summary of web content stays out of that history. See
+reason and sites, and every search query (typed into a search box or written into a
+web address too), are checked in code before they leave: credentials, contact
+details, private-note lines and terms, the names and handles of people Dom knows,
+and phrases copied from a chat are refused, and with the Jev leak check on, Jev must
+clear them too. A task doesn't record whether its idea came from a chat, so the
+decisions model also screens every plan and query for sensitive personal topics
+(health, mental health, legal trouble, money or debt, sexuality or gender identity,
+religion, pregnancy) and anything it doesn't clear is refused; that sends the topic
+or query to the decisions provider, and with none set up Dom plans no reading of his
+own. These checks reduce the risk; they cannot prove a topic says nothing about
+anyone. Search queries go to the configured search providers, run by the Dom host.
+The owner's DM history keeps a note of each plan (goals and reasons) and how each
+task ended, so Dom can talk about the work; the summary of web content stays out of
+that history. See
 [Self-directed work](../guides/desktop.md#self-directed-work).
 
 Desktop tasks for groups and friends (on by default, each one only after the owner taps Allow once on a card) run on a

@@ -391,7 +391,7 @@ See the [video links guide](../guides/video-links.md) for what `watch_video` rea
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `self_work.enabled` | `true` | Let Dom plan self-directed reading during nightly reflection and run it while he sleeps, in a local desktop container once a verified network guard blocks the LAN. Inert without a local desktop host. |
+| `self_work.enabled` | `true` | Let Dom plan self-directed reading during nightly reflection and run it while he sleeps, in a local desktop container once a verified network guard blocks the LAN. Inert without a local desktop host; plans nothing without a decisions model ([models.triage]) to check the topics. |
 | `self_work.max_tasks` | `1` | Most self-directed tasks Dom may plan in one night. |
 | `self_work.delay_hours` | `3` | Hours after the plan is announced before a task may start. Tasks start only while Dom is asleep, so a delay that outlasts the night leaves them to expire. |
 | `self_work.max_minutes` | `30` | Largest working-time budget, in minutes, that one task may plan. |
