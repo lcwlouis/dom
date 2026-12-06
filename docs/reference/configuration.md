@@ -437,6 +437,8 @@ Codex, Claude and Antigravity on your own subscriptions, through the Agent Clien
 | `acp.<name>.auth_env` | `[]` | Names of secret variables (from .env) the agent's own process receives, such as an API key for it. Not for a subscription login, which the agent keeps itself. Not allowed with `host`. |
 | `acp.<name>.timeout_seconds` | `120` | Hard limit for one call. At the limit Dom cancels the prompt and kills the agent's process. |
 
+There is no key for photos. An agent that says it takes images is sent up to four of your photos as real pictures; any other agent, and any photo over the limits, gets a description. See [Photos for an agent that can see](../guides/models-and-providers.md#photos-for-an-agent-that-can-see).
+
 See [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot) for setup, sign-in and the risks.
 
 ## T3 Code

@@ -130,7 +130,19 @@ So shell and file tools now ask first (and Dom refuses every request), but its b
 
 ### How it answers
 
-The agent is used as a plain text model. Dom puts the conversation, and the tools Dom offers, in one prompt and asks for the actions JSON it always expects, or a `{"tool_calls": [...]}` object for a tool. Dom runs the tools itself, with its usual scope checks and approval cards, so the agent never runs anything. Photos and voice notes reach it as their descriptions.
+The agent is used as a plain text model. Dom puts the conversation, and the tools Dom offers, in one prompt and asks for the actions JSON it always expects, or a `{"tool_calls": [...]}` object for a tool. Dom runs the tools itself, with its usual scope checks and approval cards, so the agent never runs anything. A photo reaches it as a real picture when the agent says it takes images, and as its description when it does not (see [Photos for an agent that can see](#photos-for-an-agent-that-can-see)). Voice notes and video always reach it as their descriptions.
+
+#### Photos for an agent that can see
+
+Which photos reach an agent at all is decided before it, as for any model: a photo is attached to a turn as a real picture only when the chat route's first usable model takes images, and then at most `media_input_images` of them (2 by default, newest first). Otherwise the turn carries descriptions only, and so does the agent.
+
+For the photos that are attached, Dom asks the agent what it takes. In its `initialize` answer an agent lists what a prompt may hold (`agentCapabilities.promptCapabilities.image`); Dom reads it on every call, so an agent that is updated is noticed at once, and keeps the last answer with the agent's version (in its key-value store, as `acp:vision:<agent>`) so that the next call knows whether to describe the photos before it starts the agent.
+
+- **It takes images:** the photos go in the prompt as ACP image blocks (base64 and the type), each right after its label in the text. Dom never sends more than the newest **4** (so `media_input_images` is the lower limit unless you raise it), and only jpeg, png, gif and webp up to **3.5 MB** each. Any other image, and any photo over those limits, is described in the text, as is every voice note and video.
+- **It does not, or does not say:** nothing changes: the photos are described in the text, through your media model, and no image is sent.
+- **It takes them but refuses the prompt:** if the agent answers the prompt with an error about the content (invalid params, or one that names the image or its size) or with no reply at all, Dom starts a new process and asks once more with every photo described. A usage-limit, sign-in or other error, a crash and a timeout are not retried. Dom then remembers that this version of the agent refused, and describes photos up front for it until the agent is updated. Both runs count as subscription use.
+
+Nothing else changes: an agent still serves your DM only, runs with its tools off and every permission refused, and the usual time limit applies.
 
 ### What the live check found (Claude, 2026-11-27)
 

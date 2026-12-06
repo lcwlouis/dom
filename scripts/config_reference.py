@@ -299,6 +299,9 @@ def render() -> str:
         "Every agent is off until you switch it on, serves only escalation and drafting, and only in your DM. Only "
         "Claude can be switched on in v0.8.6: Codex and Antigravity are refused until Dom can turn their tools off.",
         table(fields(AcpAgent, "acp.<name>.")),
+        "There is no key for photos. An agent that says it takes images is sent up to four of your photos as real "
+        "pictures; any other agent, and any photo over the limits, gets a description. See [Photos for an agent that "
+        "can see](../guides/models-and-providers.md#photos-for-an-agent-that-can-see).",
         "See [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot) for setup, sign-in and the risks.",
         "## T3 Code",
         table(fields(T3Config, "t3.")),
