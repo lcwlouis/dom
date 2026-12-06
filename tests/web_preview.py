@@ -981,6 +981,11 @@ async def seed_jobs(app: handlers.App) -> None:
         },
         "dm", created, "unlimited",
     )
+    # An imported job exists only after its card was approved; the card itself isn't part of this fixture.
+    imported_card = store._conn.execute(
+        "INSERT INTO proposals (kind, title, body_json, status, source, created_at) "
+        "VALUES ('job', 'SGD/USD check', '{}', 'approved', 'import:chatgpt', ?)", (created,),
+    ).lastrowid
     fx = await store.create_job(
         {
             "title": "SGD/USD check",
@@ -989,8 +994,10 @@ async def seed_jobs(app: handlers.App) -> None:
             "days": 127,  # Daily
             "at": "22:00",  # moved later today after 09:00 slot ran -> waits for tomorrow
         },
-        "import:chatgpt", created, "unlimited",
+        "import:chatgpt", created, "unlimited", proposal_id=imported_card,
     )
+    store._conn.execute("DELETE FROM proposals WHERE id = ?", (imported_card,))  # as if its settled card was deleted
+    store._conn.commit()
     nudge = await store.create_job(
         {
             "title": "Sunday reading nudge",
