@@ -131,7 +131,8 @@ Init creates the tables below. Omitted triage, media and drafting tables use the
 | `desktop.network` | `"dom-desktop"` | Docker bridge name for local isolation. Every local container joins it. |
 | `desktop.subnet` | `"172.30.0.0/24"` | IPv4 CIDR of the desktop bridge. Choose a subnet separate from your LAN and other bridges. |
 | `desktop.port` | `18080` | Loopback host port for the default local container. Further containers take the next free ports. |
-| `desktop.max_steps` | `30` | Step budget (tool calls and model turns) of a desktop task the owner asked for. When a task is about to run out, the owner may extend it, up to three times this budget in all. Guest tasks follow this budget too while [desktop.guest] max_steps is unset. Dom's own tasks keep their planned budgets. |
+| `desktop.max_steps` | `50` | Step budget (tool calls and model turns) of a desktop task the owner asked for. A task that runs out of steps or time is extended once without asking, then the owner is asked, up to three times this budget and 150 steps in all. Guest tasks follow this budget too while [desktop.guest] max_steps is unset. Dom's own tasks keep their planned budgets. |
+| `desktop.max_minutes` | `20` | Working-time budget, in minutes, of a desktop task the owner asked for; waiting for the owner does not count. The task is wrapped up shortly before it ends, and each extension adds a matching share. |
 | `desktop.task_cost_cap_usd` | `0.5` | Per-desktop-task USD limit. Zero disables this limit. |
 | `desktop.lan_probes` | `[]` | LAN targets local mode must prove it cannot reach, as IPv4:port or <name>.local:port (resolved on every check). Required in local mode. |
 | `desktop.probe_image` | `"alpine:3.22"` | Pre-pulled image used for local isolation probes. |
@@ -158,13 +159,13 @@ Add one `[[desktop.hosts]]` table per host. A local host runs Docker containers 
 
 ### Desktop tasks for groups and friends
 
-A group or a friend may ask Dom for a web lookup that needs the desktop. Each one waits for your Allow once on a card in your DM (there is no Allow always, and Never in System → Access turns it off). Each one runs in a fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. See [Desktop](../guides/desktop.md#desktop-tasks-for-groups-and-friends).
+A group or a friend may ask Dom for a web lookup that needs the desktop. It waits for your Allow on a card in your DM, which also gives that chat a day pass: its further lookups run without a card until midnight in your timezone, unless you revoke it (there is no Allow always, and Never in System → Access turns it off). Each one runs in a fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. See [Desktop](../guides/desktop.md#desktop-tasks-for-groups-and-friends).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `desktop.guest.enabled` | `true` | Let Dom offer a desktop task to a group or a friend's DM. Each one still waits for your Allow once; there is no Allow always. Inert without a desktop host with room for another container. |
-| `desktop.guest.max_steps` | Unset | Step budget (tool calls and model turns) of one guest task. Unset: the same as desktop.max_steps. When a task is about to run out, you may extend it, up to three times this budget in all. |
-| `desktop.guest.max_minutes` | `5` | Working-time limit of one guest task, in minutes. |
+| `desktop.guest.enabled` | `true` | Let Dom offer a desktop task to a group or a friend's DM. The first one waits for your Allow, which also lets that chat run more read-only tasks until midnight in your timezone; there is no Allow always. Inert without a desktop host with room for another container. |
+| `desktop.guest.max_steps` | Unset | Step budget (tool calls and model turns) of one guest task. Unset: the same as desktop.max_steps. A task that runs out of steps is extended once without asking, then you are asked, up to three times this budget and 150 steps in all. |
+| `desktop.guest.max_minutes` | `10` | Working-time budget of one guest task, in minutes. Running out of it wraps the task up; no extension adds time. |
 | `desktop.guest.task_cost_cap_usd` | `0.25` | Per-guest-task USD limit, counting its model calls and the reply. Zero disables this limit. |
 | `desktop.guest.daily_cost_cap_usd` | `1.0` | USD a chat's guest tasks may cost in one day. Zero disables this limit. |
 | `desktop.guest.queue_minutes` | `10` | Minutes an approved guest task waits for the desktop (an owner task, or memory) before it gives up. |

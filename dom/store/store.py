@@ -105,6 +105,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (52, "0051_reminder_delivery.sql"),
     (53, "0052_desktop_task_proposals.sql"),
     (54, "0053_video_links.sql"),
+    (55, "0054_desktop_outcome.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -3163,7 +3164,7 @@ class Store:
 
     async def update_desktop_task(
         self, task_id: int, chat_id: int, expected: tuple[str, ...], status: str, *,
-        steps: int | None = None, result: str | None = None, error: str | None = None,
+        steps: int | None = None, result: str | None = None, error: str | None = None, outcome: str | None = None,
         expected_steps: int | None = None, expected_ref: str | None = None,
     ) -> dict[str, Any] | None:
         def update() -> dict[str, Any] | None:
@@ -3173,22 +3174,27 @@ class Store:
             placeholders = ", ".join("?" for _ in expected)
             row = self._conn.execute(
                 "UPDATE desktop_tasks SET status = ?, steps = coalesce(?, steps), result = ?, error = ?, "
+                "outcome = coalesce(?, outcome), "
                 "started_at = CASE WHEN ? = 'running' THEN coalesce(started_at, ?) ELSE started_at END, "
                 "finished_at = CASE WHEN ? IN ('done', 'failed', 'cancelled') THEN ? ELSE finished_at END "
                 f"WHERE id = ? AND chat_id = ? AND status IN ({placeholders}) "
                 "AND (? IS NULL OR steps = ?) AND (? IS NULL OR public_id = ?) RETURNING *",
-                (status, steps, result, error, status, now, status, now, task_id, chat_id, *expected,
+                (status, steps, result, error, outcome, status, now, status, now, task_id, chat_id, *expected,
                  expected_steps, expected_steps, expected_ref, expected_ref),
             ).fetchone()
             return dict(row) if row else None
 
         return await self._run(update)
 
-    async def set_desktop_budget(self, task_id: int, steps_budget: int, extra_steps: int = 0) -> None:
-        """Record a running task's step budget: the one it started with and the steps the owner added since."""
+    async def set_desktop_budget(
+        self, task_id: int, steps_budget: int, extra_steps: int = 0, auto_extra_steps: int | None = None,
+    ) -> None:
+        """Record a running task's step budget: the one it started with, the steps added since, and how many of those
+        the task added by itself."""
         await self._run(lambda: self._conn.execute(
-            "UPDATE desktop_tasks SET steps_budget = ?, extra_steps = ? WHERE id = ? AND status IN ('running', 'waiting_owner')",
-            (steps_budget, extra_steps, task_id),
+            "UPDATE desktop_tasks SET steps_budget = ?, extra_steps = ?, auto_extra_steps = coalesce(?, auto_extra_steps) "
+            "WHERE id = ? AND status IN ('running', 'waiting_owner')",
+            (steps_budget, extra_steps, auto_extra_steps, task_id),
         ))
 
     # ---- self-directed tasks (W13) ----------------------------------------
@@ -3226,6 +3232,7 @@ class Store:
     async def update_self_task(
         self, task_id: int, expected: tuple[str, ...], status: str, *, steps: int | None = None,
         result: str | None = None, error: str | None = None, files: list[str] | None = None, expected_ref: str | None = None,
+        outcome: str | None = None,
     ) -> dict[str, Any] | None:
         """Move a task from one of `expected` to `status`; None if it was not in one of them."""
         def update() -> dict[str, Any] | None:
@@ -3233,11 +3240,11 @@ class Store:
             placeholders = ", ".join("?" for _ in expected)
             row = self._conn.execute(
                 "UPDATE self_tasks SET status = ?, steps = coalesce(?, steps), result = coalesce(?, result), "
-                "error = coalesce(?, error), files_json = coalesce(?, files_json), "
+                "error = coalesce(?, error), files_json = coalesce(?, files_json), outcome = coalesce(?, outcome), "
                 "started_at = CASE WHEN ? = 'running' THEN coalesce(started_at, ?) ELSE started_at END, "
                 "finished_at = CASE WHEN ? NOT IN ('planned', 'running') THEN ? ELSE finished_at END "
                 f"WHERE id = ? AND status IN ({placeholders}) AND (? IS NULL OR public_id = ?) RETURNING *",
-                (status, steps, result, error, None if files is None else json.dumps(files), status, now, status, now,
+                (status, steps, result, error, None if files is None else json.dumps(files), outcome, status, now, status, now,
                  task_id, *expected, expected_ref, expected_ref),
             ).fetchone()
             return dict(row) if row else None

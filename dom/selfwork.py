@@ -51,10 +51,10 @@ from dom.desktop.client import SandboxError
 from dom.desktop.files import safe_filename
 from dom.desktop.permissions import APPROVAL_TIMEOUT
 from dom.desktop.sandbox import SELF_WORK, Refused
-from dom.desktop.worker import GuardRefused, Interrupted, PlanBreach, Progress
+from dom.desktop.worker import ENDED_SHORT, GuardRefused, Interrupted, LimitReached, PlanBreach, Progress
 from dom.home import WORLD, PrivateAccessError
 from dom.jev import JevUnavailable
-from dom.desktop.receipts import LINK, record_task_receipt
+from dom.desktop.receipts import LINK, SHORT_OF_DONE, STATUS_LABELS, record_task_receipt, shown_status
 from dom.notice import REVIEW_LABEL, first_sentence, send_notice
 from dom.search import SearchOutcome
 from dom.traits import decode
@@ -72,6 +72,7 @@ READING = ("browse", "read_page", "list_elements", "scroll", "look", "save_scree
 MIN_STEPS = 25  # searching, reading and saving a note: tasks planned smaller ran out before the end
 MIN_MINUTES = 15
 EXPIRY = timedelta(hours=24)
+LIMIT_REASONS = {"steps": "step budget reached", "time": "time budget reached", "loop": "it kept repeating the same step"}
 WAITING = timedelta(hours=18)  # a task announced this recently is tonight's reading already, so no other is planned
 OWNER_QUIET = timedelta(minutes=10)  # the owner wrote this recently: still mid-conversation, even with Dom asleep
 CHAT_WINDOW = timedelta(hours=48)  # of the approved groups' and the owner's DM messages the planner may draw curiosity from
@@ -96,8 +97,6 @@ _TOPIC_CRITERIA = {
 UNCHECKED = "The sensitive-topic check could not run."
 APPROVED_KEY = "self_work:approved:"  # + public id: when the owner allowed that task on its Ask card
 _MESSAGE = re.compile(r"<message [^>]*>(.*?)</message>", re.DOTALL)  # `Store.reflection_messages`'s own wrapping
-PARTIAL = "Partial: it ran out of steps before it finished."
-PARTIAL_EARLY = "Partial: it stopped early because you were up."
 GUARD_KEY = "self_work:guard"  # JSON {ok, at, detail}: the last guard verification, read by `dom doctor`
 FILES_DIR = "self-work"  # under DOM_HOME: self-work/<public id>/<screenshot>.png (before v0.9.2: <integer id>)
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.png")
@@ -685,7 +684,8 @@ class SelfWork:
             if progress.wrapped:
                 saved = await asyncio.to_thread(self._save_files, row["public_id"], progress.files)
                 await self._finish(
-                    task_id, "done", result=progress.note, error=PARTIAL_EARLY, files=saved, steps=progress.steps,
+                    task_id, "done", result=progress.note, error=ENDED_SHORT["early"], outcome="partial", files=saved,
+                    steps=progress.steps,
                 )
             elif not progress.steps:  # nothing ran yet: it waits for the next quiet night
                 log.info("self-directed task %s waits: you were up as it started", task_id)
@@ -701,13 +701,18 @@ class SelfWork:
             error = "time budget reached" if isinstance(exc, TimeoutError) else str(exc)
             if isinstance(exc, ModelCallSkipped):
                 error = progress.paused or "paused by a spend cap"
-            if "step limit" in error:
-                error = "step budget reached"
-            if error == "step budget reached" and progress.wrapped:  # out of steps, but it reported what it found
+            why = exc.why if isinstance(exc, LimitReached) else ""
+            if why and progress.wrapped:  # cut short, but it reported what it found
                 saved = await asyncio.to_thread(self._save_files, row["public_id"], progress.files)
-                await self._finish(task_id, "done", result=progress.note, error=PARTIAL, files=saved, steps=progress.steps)
+                await self._finish(
+                    task_id, "done", result=progress.note, error=ENDED_SHORT[why], outcome=progress.outcome,
+                    files=saved, steps=progress.steps,
+                )
                 return
-            await self._finish(task_id, "failed", result=progress.note or None, error=error[:500], steps=progress.steps)
+            await self._finish(
+                task_id, "failed", result=progress.note or None, error=LIMIT_REASONS.get(why, error)[:500],
+                outcome="blocked" if why == "loop" else None, steps=progress.steps,
+            )
         except asyncio.CancelledError:
             if self._running == task_id:
                 await asyncio.shield(store.update_self_task(task_id, ("running",), "failed", error="stopped"))
@@ -717,7 +722,7 @@ class SelfWork:
             await self._finish(task_id, "failed", result=progress.note or None, error="task failed", steps=progress.steps)
         else:
             saved = await asyncio.to_thread(self._save_files, row["public_id"], files)
-            await self._finish(task_id, "done", result=result, files=saved, steps=progress.steps)
+            await self._finish(task_id, "done", result=result, outcome=progress.outcome, files=saved, steps=progress.steps)
         finally:
             await fleet.drop_idle()
 
@@ -745,19 +750,20 @@ class SelfWork:
         title = row["goal"]
         path = f"/app/work/own-work?own={row['public_id']}"
         tag = None
+        shown = shown_status(row)
         if row["status"] == "done":
             # The result is the worker's account of web pages: say so, and keep its links off Telegram.
             takeaway = first_sentence(LINK.sub("[link removed]", row["result"] or ""))
-            stopped = {PARTIAL: "It ran out of steps.", PARTIAL_EARLY: "It stopped early because you were up."}
-            lead = f"{'Partly done' if row['error'] in stopped else 'Done'}: {title}"
+            lead = f"{STATUS_LABELS.get(shown, 'Done')}: {title}"
             details = [takeaway or "The result is on the dashboard."]
-            if row["error"] in stopped:
-                details.append(stopped[row["error"]])
+            if shown in SHORT_OF_DONE and row["error"]:
+                details.append(row["error"])
             tag = "web summary, unchecked"
         elif row["status"] == "refused":
             lead, details = f"Didn't start: {title}", [row["error"] or "no reason given", "Nothing ran."]
         else:
-            lead, details = f"Stopped: {title}", [row["error"] or "no reason given"]
+            lead = f"{'Blocked' if shown == 'blocked' else 'Stopped'}: {title}"
+            details = [row["error"] or "no reason given"]
         app = self.app
         await record_task_receipt(app, row, own_work=True)
         try:

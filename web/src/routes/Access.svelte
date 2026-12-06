@@ -79,7 +79,7 @@
   const STATUS_LABELS: Record<string, string> = {
     pending: "Pending",
     allowed_once: "Allowed once",
-    allowed_session: "Allowed 3h (+ screenshots)",
+    allowed_session: "Allowed today (+ screenshots)",
     allowed_always: "Allowed always",
     auto_allowed: "Allowed by rule",
     rejected: "Rejected",
@@ -214,9 +214,9 @@
               {#if req.dashboard_only}<p class="text-xs text-coral">Too long for the Telegram card: approve it here.</p>{/if}
             </div>
             <div class="flex flex-wrap gap-2">
-              <Button size="sm" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "once" })}>Allow once</Button>
+              <Button size="sm" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "once" })}>{req.can_allow_session ? "Allow for today" : "Allow once"}</Button>
               {#if req.can_allow_session}
-                <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "session" })}>Allow 3h + screenshots</Button>
+                <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "session" })}>Today + {req.session_hours ?? 3}h screenshots</Button>
               {:else if req.action !== "guest_desktop" && req.can_allow_always !== false}
                 <Button size="sm" variant="secondary" disabled={busy} onclick={() => post("/api/access/decide", { id: req.id, decision: "always" })}>Allow always</Button>
               {/if}
@@ -561,7 +561,7 @@
                   </div>
                   <div class="text-right text-xs text-muted-foreground">
                     <p>{shortTime(row.decided_at ?? row.created_at)}</p>
-                    {#if row.decided_via}<p>via {row.decided_via}</p>{/if}
+                    {#if row.decided_via}<p>via {row.decided_via.replaceAll("_", " ")}</p>{/if}
                   </div>
                 </li>
               {/each}

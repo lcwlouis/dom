@@ -70,8 +70,11 @@ _TOOLS = {
         "description": {"type": "string", "maxLength": DESCRIPTION_LIMIT},
         "body": {"type": "string", "maxLength": BODY_LIMIT},
     }),
-    "finish": ("Finish with a concise result and optional sandbox files to send.", {
-        "result": _STRING, "files": {"type": "array", "items": _STRING, "maxItems": MAX_RESULT_FILES},
+    "finish": ("Finish with a concise result, how it went and optional sandbox files to send. outcome is done only when "
+               "everything the brief asked is done and you checked it, partial when some of it is left, and blocked when "
+               "you could not do it.", {
+        "result": _STRING, "outcome": {"type": "string", "enum": ["done", "partial", "blocked"]},
+        "files": {"type": "array", "items": _STRING, "maxItems": MAX_RESULT_FILES},
     }),
 }
 
@@ -290,6 +293,9 @@ def under_own_roots(path: str) -> bool:
 
 
 _OPTIONAL_ARGS = frozenset(("files", "part", "site", "username_selector", "password_selector"))
+# Required in the schema, but left to the worker to check: it names what is missing, and a wrap-up report without it is
+# still a report.
+_WORKER_CHECKED = frozenset(("outcome",))
 
 
 def schemas() -> list[dict]:
@@ -309,7 +315,7 @@ def arguments(function: dict) -> tuple[str, dict]:
         raise ValueError("unknown desktop tool")
     args = json.loads(function.get("arguments") or "{}")
     properties = _TOOLS[name][1]
-    required = properties.keys() - _OPTIONAL_ARGS
+    required = properties.keys() - _OPTIONAL_ARGS - _WORKER_CHECKED
     if not isinstance(args, dict) or not required <= args.keys() <= properties.keys():
         raise ValueError("invalid tool arguments")
     for key, value in args.items():

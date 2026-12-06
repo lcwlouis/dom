@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from dom import skills
 from dom.briefs import list_briefs, markdown_blocks
 from dom.telegram import owner
+from dom.desktop.receipts import shown_status
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE
 from dom.web.desktop import _context, _lane, resume_handoff, run_computer_action
 from dom.web.model_settings import _input
@@ -94,8 +95,12 @@ def _guest(row: dict) -> dict:
 
 
 def _budget(row: dict) -> dict:
-    """The step budget a task started with (None on tasks older than v0.8.3) and the steps the owner added."""
-    return {"steps_budget": row.get("steps_budget"), "extra_steps": row.get("extra_steps") or 0}
+    """The step budget a task started with (None on tasks older than v0.8.3), the steps added since, and how many of
+    those it added by itself."""
+    return {
+        "steps_budget": row.get("steps_budget"), "extra_steps": row.get("extra_steps") or 0,
+        "auto_extra_steps": row.get("auto_extra_steps") or 0,
+    }
 
 
 async def _desk(app, lane, focus: int | None = None) -> dict:
@@ -126,7 +131,7 @@ async def _desk(app, lane, focus: int | None = None) -> dict:
             "name": host["name"], "running": host["running"], "max_containers": host["max_containers"], "memory_floor": host["memory_floor"],
         } for host in state["hosts"]],
         "history": [{
-            "id": row["public_id"], "status": row["status"], "container": row["container"], "steps": row["steps"],
+            "id": row["public_id"], "status": shown_status(row), "container": row["container"], "steps": row["steps"],
             **_budget(row), **_guest(row), "brief": row["brief"], "result": _short(row.get("result")), "error": _short(row.get("error")),
             "finished": row["finished_local"], "created_at": row["created_at"],
             "finished_at": row.get("finished_at"),
@@ -198,7 +203,7 @@ async def _own(app, focus: int | None = None) -> dict:
         "delay_hours": settings.delay_hours,
         "guard": None if guard is None else {"ok": bool(guard.get("ok")), "detail": str(guard.get("detail", "")), "at": guard["at_local"]},
         "tasks": [{
-            "id": row["public_id"], "goal": row["goal"], "why": row["why"], "status": row["status"], "tools": row["tools"],
+            "id": row["public_id"], "goal": row["goal"], "why": row["why"], "status": shown_status(row), "tools": row["tools"],
             "sites": row["sites"], "minutes": row["minutes"], "steps_budget": row["steps_budget"], "steps": row["steps"],
             "announced": row["announced_local"], "starts": row["not_before_local"], "finished": row["finished_local"],
             "result": _short(row.get("result")), "error": _short(row.get("error")), "files": row["files"],

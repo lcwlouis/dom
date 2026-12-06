@@ -20,7 +20,8 @@ from dom.desktop.client import SandboxError
 from dom.desktop import tools
 from dom.desktop.fleet import DesktopFleet
 from dom.desktop.sandbox import LocalSandbox, desktop_profile_path
-from dom.desktop.worker import OWN_SYSTEM_PROMPT
+from dom.desktop.receipts import shown_status
+from dom.desktop.worker import ENDED_SHORT, OWN_SYSTEM_PROMPT
 from dom.jev import JevUnavailable
 from dom.noticings import validate_noticing_item
 from dom.search import SearchOutcome
@@ -411,7 +412,7 @@ async def test_a_finished_task_keeps_screenshots_for_the_dashboard_and_sends_one
     assert sends[0][2].startswith(f"Done: {row['goal']}"[:60]) and len(sends[0][2]) < 300
     assert sends[0][2].endswith("web summary, unchecked")
     messages, schemas, _ = app.client.requests[0]
-    assert messages[0]["content"] == OWN_SYSTEM_PROMPT
+    assert messages[0]["content"].startswith(f"{OWN_SYSTEM_PROMPT}\nBudget: step 0 of ")
     assert "en.wikipedia.org" in messages[1]["content"]
     assert sorted(schema["function"]["name"] for schema in schemas) == sorted({*selfwork.READING, *TASK["tools"], "finish"})
     assert json.loads(await app.store.kv_get(GUARD_KEY))["ok"] is True
@@ -837,8 +838,8 @@ def test_a_task_gets_at_least_the_minimum_steps_but_never_more_than_the_cap():
 
 
 def test_the_worker_reports_only_what_the_pages_said():
-    from dom.desktop.worker import WRAP_UP
-    for prompt in (OWN_SYSTEM_PROMPT, WRAP_UP):
+    from dom.desktop.worker import WRAP_UPS
+    for prompt in (OWN_SYSTEM_PROMPT, *WRAP_UPS.values()):
         assert "never add facts from your own memory" in prompt.lower()
     assert "read_page" in OWN_SYSTEM_PROMPT
 
@@ -856,11 +857,28 @@ async def test_out_of_steps_with_a_report_ends_done_as_partial_with_its_files(ma
     done = await status(app, row["id"])
     assert done["status"] == "done" and done["steps"] == 2
     assert done["result"] == "Tide pools hold anemones."
-    assert done["error"] == selfwork.PARTIAL
+    assert (done["outcome"], done["error"]) == ("partial", ENDED_SHORT["steps"])
     assert json.loads(done["files_json"]) == [f"{CONTAINER}-pools.png"]
     [summary] = [c[2] for c in app.bot.calls if c[0] == "send"]
     assert summary.startswith("Partly done: ")
     assert "ran out of steps" in summary and "Tide pools hold anemones." in summary
+
+
+@pytest.mark.parametrize(("outcome", "lead", "said"), [
+    ("partial", "Partly done: ", "ended partly done"), ("blocked", "Blocked: ", "ended blocked"),
+])
+async def test_a_self_task_that_says_it_fell_short_is_never_called_done(make_app, outcome, lead, said):
+    from test_owner_events import events
+
+    app = self_app(make_app, call("finish", result="The page would not load.", outcome=outcome))
+    [row] = await planned(app, TASK)
+    await run_next(app)
+    ended = await status(app, row["id"])
+    assert (ended["status"], ended["outcome"]) == ("done", outcome)
+    [summary] = [c[2] for c in app.bot.calls if c[0] == "send"]
+    assert summary.startswith(lead)
+    [receipt] = [e["text"] for e in await events(app) if e["text"].startswith(f"Self-directed task #{row['public_id']}")]
+    assert said in receipt and " finished" not in receipt
 
 
 async def test_dom_remembers_his_own_plan_and_its_outcome_with_an_unchecked_result(make_app):
@@ -948,7 +966,8 @@ async def test_a_search_runs_on_the_host_is_fenced_and_opens_only_what_it_found(
     assert app.box.navigated == ["https://tides.example.org/pools", "https://www.tides.example.org/more"]
     results = tool_results(app)
     assert "Blocked" in results[0] and "Blocked" in results[4] and "Blocked" in results[5]
-    assert results[1].startswith("<untrusted_tool_result>") and results[1].endswith("</untrusted_tool_result>")
+    fenced = results[1].rsplit("\n[step ", 1)[0]  # the line under the fence says how many steps are left
+    assert fenced.startswith("<untrusted_tool_result>") and fenced.endswith("</untrusted_tool_result>")
     assert results[1].count("</untrusted_tool_result>") == 1 and "&lt;/untrusted_tool_result&gt;" in results[1]
     messages, schemas, _ = app.client.requests[0]
     assert "search" in {schema["function"]["name"] for schema in schemas}
@@ -1436,9 +1455,11 @@ async def test_a_running_task_wraps_up_early_once_the_owner_is_up(make_app, sign
     [row] = await planned(app, NOTES)
     await run_next(app)
     done = await status(app, row["id"])
-    assert (done["status"], done["error"], done["result"], done["steps"]) == (
-        "done", selfwork.PARTIAL_EARLY, "Anemones, so far.", 1,
+    # The wrap-up call said "done"; a task stopped to make room for the owner is partly done, never done.
+    assert (done["status"], done["outcome"], done["error"], done["result"], done["steps"]) == (
+        "done", "partial", ENDED_SHORT["early"], "Anemones, so far.", 1,
     )
+    assert shown_status(done) == "partial"
     messages, schemas, _ = app.client.requests[-1]
     assert [schema["function"]["name"] for schema in schemas] == ["finish"] and "owner is up" in messages[-1]["content"]
     summary = app.bot.of("send", OWNER)[-1][2]

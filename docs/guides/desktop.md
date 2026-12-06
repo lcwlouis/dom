@@ -303,7 +303,49 @@ task ceiling only; the daily cap counts reported cost. Set the price above what
 your model really costs, so the ceiling errs towards stopping. A call to a model
 endpoint on your own network (a private or loopback address, or a `.local`, `.lan`
 or `.home.arpa` name, such as a home-lab vLLM) costs nothing, so a task on a local
-model is bounded by its step budget (`max_steps`), not by the dollar ceiling.
+model is bounded by its step and time budgets, not by the dollar ceiling.
+
+## Budgets and how a task ends
+
+A desktop task has a step budget (a step is a tool call or a model turn) and a working-time budget:
+
+| Task | Steps | Working time |
+| --- | --- | --- |
+| Yours | `[desktop] max_steps` (50) | `[desktop] max_minutes` (20) |
+| A group's or friend's | `[desktop.guest] max_steps` (unset: yours) | `[desktop.guest] max_minutes` (10) |
+| Dom's own | as planned | as planned |
+
+Time spent waiting for you (a log-in handoff, a permission card, a budget card) is not working time. With each result the
+model is told what is left, such as `[step 12 of 50, 8 min left]`, so it can plan and finish in time.
+
+**Extensions.** The first time one of your tasks runs out of steps or time, it extends itself without asking: it gets
+its starting step budget again, with the matching working time. A guest task's first extension, when it runs out of
+steps, adds steps only: its working time stays the guest limit, and running out of time wraps it up, with no extension
+and no card (a card's extension adds steps only too). The owner events record it, and the final
+report says so. The next time, you get a card in your DM with **Keep going** and **Wrap up now**; no answer wraps up. A
+task never gets more than three times its starting budget, and never more than 150 steps in all, so a budget of 100 gets
+one extension of 50. Spend ceilings are not extended. Self-directed tasks are never extended.
+
+**Wrapping up.** A task that is out of steps with no extension left, close to the end of its working time (the last
+15% of its starting time is kept back, at most 3 minutes; a tool still running then is stopped), or at its cost ceiling,
+makes one last call, which may only report: what it found, how far it got and what is left. The task's own calls stop
+when it has spent 90% of `task_cost_cap_usd`, so the last call still fits under the ceiling. If even that call gives
+nothing, the task fails with the reason.
+
+**Repeating itself.** The same tool call with the same arguments and the same result three times in a row, and the model
+is told so. At six, the task is wrapped up as blocked, with no extension. For `click`, `press`, `scroll` and
+`save_screenshot`, whose replies only say that they ran, the screen afterwards must be unchanged too. A call that waits on
+purpose (the log-in handoff, or a shell or Python call that runs `sleep`) is never counted as a repeat.
+
+**Done, partly done, blocked.** A task finishes by saying which: done (everything the brief asked, checked), partial
+(some of it is left) or blocked (it could not do it). A task that was wrapped up is never done, whatever it says. Reports,
+`/tasks`, `/ownwork`, the Work page and what Dom remembers show **Partly done** or **Blocked**; under Dom's own report of
+such a task a plain line says it too. A skill is proposed only from a task that finished as done.
+
+**Long tasks.** The newest 10 tool results are sent to the model whole. Once 30 are whole, all but the newest 10 are cut to
+their first 600 characters, in one batch so that the prompt cache is rewritten rarely (a task of 50 steps does it once);
+an approved skill the task opened stays whole. Only the text of old results changes: the model's own replies, thinking
+included, go back as they were.
 
 ## Dashboard handoff
 
@@ -378,11 +420,28 @@ never in your DM). The asker hears "let me check" in Dom's own words, and you ge
 
 - the chat, who asked, and their request (marked as untrusted text);
 - the limits: steps, minutes, and spend per task and per day for that chat;
-- **Allow once** and **Reject**. There is no Allow always, and `guest_desktop` under System → Access can only be
-  Ask or Never (Never turns the feature off). A card nobody answers expires after 15 minutes. On Reject or expiry the
-  asker hears a kind, vague no, with no reason and no mention of you.
+- **Allow for today**, **Today + 3h screenshots** and **Reject**. There is no Allow always, and `guest_desktop` under
+  System → Access can only be Ask or Never (Never turns the feature off). A card nobody answers expires after 15 minutes.
+  On Reject or expiry the asker hears a kind, vague no, with no reason and no mention of you.
 
-Only after Allow once does the task run, one at a time: a guest task waits behind an owner task, but a second guest request while one runs is declined (the asker hears the same kind no).
+Only after you allow it does the task run, one at a time: a guest task waits behind an owner task, but a second guest request while one runs is declined (the asker hears the same kind no).
+
+**Day pass.** Allowing a chat's request also gives that chat a day pass: until midnight in your timezone, its further
+requests run without a card. A pass adds nothing a guest task can do: every guest task is read-only, and logging in,
+uploading, downloading and forms other than a search box stay impossible (see below). The limits stay too: one task at a
+time, six requests a day for a chat, and the chat's spend ceilings. **Today + 3h screenshots** also lets its tasks send
+screenshots for `[desktop.guest] session_hours` (3), and a pass that would end sooner lasts that long. You get a short
+notice with a **Revoke day pass** button when a pass starts, and the notice at the end of each of the chat's tasks shows it
+with the same button while it runs. In your DM, Dom's `guest_desktop_access` tool can also check, revoke, or grant a pass
+of its own for a few hours. A pass is stored, so it survives a restart, and each task it starts is listed in the
+permission history under System → Access. Each guest task that starts on a pass, with no card, sends you one silent line
+in your DM: which chat, the brief, and a **Revoke day pass** button. The pass starts only once the allowed task has been queued. **Revoke day pass**
+also cancels that chat's task that is still waiting to start, and the chat hears the same kind no. Setting
+**Desktop task for a chat** to Never ends every pass. The buttons on the dashboard show the configured
+`session_hours`.
+
+When a guest task ends partly done or blocked, the chat is sent a fixed last line, "I only got part of the way." or
+"I got stuck.", so it is never told a task that fell short finished.
 
 **Where it runs.**
 
@@ -411,23 +470,23 @@ scrolling keys, and reads pages as text (no screenshots or `look`). It has no sh
 page action, so a link or a redirect to one ends in a refusal and a closed page, and the model never reads its text. Ask counts as Never
 for a guest task: it never raises a card.
 
-**Limits.** `[desktop.guest]`: `max_steps` (unset: the same as your desktop's `max_steps`, set it to give guest tasks their own), `max_minutes` (5), `task_cost_cap_usd` (0.25) and
+**Limits.** `[desktop.guest]`: `max_steps` (unset: the same as your desktop's `max_steps`, set it to give guest tasks their own), `max_minutes` (10), `task_cost_cap_usd` (0.25) and
 `daily_cost_cap_usd` (1.0, per chat), plus `queue_minutes` and `enabled`. Spend is recorded under kind `desktop` for the
 asking chat and counts toward `daily_spend_cap_usd`, `monthly_spend_cap_usd` and the `desktop` area limit; when any is
 reached the task stops, and what Dom says about it (the answer, or a kind failure) is held to the same limits: at a cap the chat gets a fixed line and no model call is made. A chat can have one request waiting at a time and six a day, and three cards can wait for you at
 once. The limits show on the Desktop hosts line of Settings.
 
 **What comes back.** Only a final answer that Dom writes from the task's result, as text, in the chat, and at most two PNG
-screenshots of a public page when the chat has them allowed (`allow_screenshots`, or a timed session with screenshots).
+screenshots of a public page when the chat has them allowed (`allow_screenshots`, or a screenshot window you gave it).
 Never another file, page text or the browser's history; web addresses are stripped from the answer, and it is checked against your
 private notes before it is sent. If it cannot be written the chat gets a plain "couldn't get you a good answer". **You** see the whole task on
-Work → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that uses its steps before it is done asks you first, as one of yours does: a card in your DM with **Keep going** (adds the starting budget again, up to three times it in all) and **Wrap up now**; no answer wraps up with what it found.
+Work → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that runs out of steps or time is extended as one of yours is (once by itself, then a card in your DM), and a task that only got part of the way tells the chat so ([Budgets and how a task ends](#budgets-and-how-a-task-ends)).
 
 **Starting one yourself.** In your DM, Dom's `guest_desktop_access` tool has a `run` action: Dom proposes a task for a named
 group or friend's chat from a brief Dom writes. The brief goes through the same checks as one a chat asked for, and then
 **you get a card** in your DM showing the chat (its title, group or friend's DM, and its id, so two chats with one title
-are told apart) and the exact brief, with **Allow once** and **Reject**. It offers no timed session, on Telegram or on
-the dashboard's Waiting and Access pages, and Dom refuses one if asked:
+are told apart) and the exact brief, with **Allow once** and **Reject**. It gives no day pass and offers no screenshot
+window, on Telegram or on the dashboard's Waiting and Access pages, and Dom refuses one if asked:
 the brief goes to a public web search, so a private detail must not ride along unseen. Only a brief you allow is queued,
 exactly as written on the card; a rejected or unanswered card queues nothing and the chat is told nothing. The same limits
 and one-at-a-time rule apply, and it always runs on the guest container, never on yours. Use it to retry a guest task from
@@ -514,7 +573,7 @@ said "Let's do it" to) is still waiting, Dom plans nothing new that night.
 **It makes way for you.** Once you write in any chat, Dom wakes or a chat comes
 online, a running task stops before its next model call and gets one last call to
 report what it has, so it doesn't compete with your morning chat for the model. It
-ends as done, marked partial. One stopped before its first step goes back to waiting
+ends partly done. One stopped before its first step goes back to waiting
 for a quiet night.
 
 With **Background work** set to `Ask`, the approval card arrives without a sound at
@@ -524,13 +583,14 @@ restart, and the task then has a day from your Allow, so one you allow in the mo
 runs the following night.
 
 Results, with any screenshots, appear in the task list; your DM gets one short
-silent notice ("Done: <task>" or "Stopped: <task>", the first sentence of the
-result tagged as an unchecked web summary, and a link), waiting for you in the
+silent notice ("Done: <task>", "Partly done: <task>", "Blocked: <task>" or
+"Stopped: <task>", the first sentence of the result tagged as an unchecked web
+summary, and a link), waiting for you in the
 morning. Finished tasks (and their saved screenshots) can be deleted from the task
 list or with `/ownwork` after moving them into the deletion archive; planned or
-running tasks must be cancelled first. A task that runs out of steps gets one last
-call to report what it found; with a report it ends as done, marked partial, and
-keeps the screenshots it names. Self-directed tasks never message anyone else.
+running tasks must be cancelled first. A task that runs out of steps or time, or
+repeats itself, gets one last call to report what it found; with a report it ends
+partly done (or blocked), and keeps the screenshots it names. Self-directed tasks never message anyone else.
 
 **His journal hears about it.** The next public journal request gets each task
 finished since the last one: its goal and the first two sentences of its result,

@@ -21,7 +21,7 @@ from dom.active_context import history as _carried
 from dom._version import VERSION
 from dom.briefs import LIMITS as BRIEF_LIMITS, write_brief
 from dom.cross_chat import MAX_REASON, MAX_TEXT
-from dom.desktop.receipts import describe_task
+from dom.desktop.receipts import describe_task, shown_status
 from dom.guard import check_local_private_text
 
 from dom.home import Home
@@ -609,7 +609,7 @@ async def _desktop_task_control(args: dict, ctx: TurnCtx) -> str:
         changed = ctx.desktop is not None and await ctx.desktop.cancel(ctx.chat_id, task_id, expected_ref=ref, wait_report=False)
     if not changed:
         latest = await get(task_id)
-        status = latest["status"] if latest is not None and latest["public_id"] == ref else "unavailable"
+        status = shown_status(latest) if latest is not None and latest["public_id"] == ref else "unavailable"
         return f"error: task #{ref} was not cancelled; its current status is {status}"
     return json.dumps({"action": action, **describe_task({**row, "status": "cancelled"}, ctx.app.config)}, ensure_ascii=False)
 
@@ -1150,7 +1150,7 @@ REQUEST_GUEST_DESKTOP = Tool(
     description=(
         "When someone here asks for something that needs a web search, a look at a website, or a screenshot of a public page, "
         "and you cannot answer it yourself, you may propose a small desktop task. The owner decides first (unless this chat has "
-        "an active timed session); he may say no, and you will not say why. Write a short brief of what to look up, using only "
+        "a day pass from an earlier one); he may say no, and you will not say why. Write a short brief of what to look up, using only "
         "what was said in THIS chat. Never include anything from the owner's DM, private notes or other chats, and never any secret. "
         "Tell the person you'll check, in your own words, then carry on. The answer comes back to this chat by itself. "
         "The task only reads public web pages: it cannot log in, post, buy or send anything."
@@ -1163,7 +1163,7 @@ REQUEST_GUEST_DESKTOP = Tool(
 
 async def _guest_desktop_access(args: dict, ctx: TurnCtx) -> str:
     if ctx.app is None or not ctx.is_owner_dm():
-        return "Only the owner can manage guest desktop sessions."
+        return "Only the owner can manage guest desktop day passes."
     app = ctx.app
     action = str(args.get("action") or "").strip().lower()
     chat_query = args.get("chat")
@@ -1174,9 +1174,11 @@ async def _guest_desktop_access(args: dict, ctx: TurnCtx) -> str:
     if action == "status":
         grant = await app.guest_desktop.session_grant(target)
         if grant is None:
-            return f"No active guest desktop session for {title}."
-        shots = "with screenshots" if grant.get("screenshots") else "without screenshots"
-        return f"Guest desktop session active for {title} ({shots}) until {grant['until'].isoformat()}."
+            return f"No active guest desktop day pass or session for {title}."
+        shots = (
+            f"with screenshots until {grant['screenshots_until'].isoformat()}" if grant["screenshots"] else "without screenshots"
+        )
+        return f"Guest desktop day pass active for {title} until {grant['until'].isoformat()} ({shots})."
     if action == "grant":
         hours = args.get("hours")
         screenshots = True if args.get("screenshots") is None else bool(args.get("screenshots"))
@@ -1189,16 +1191,17 @@ async def _guest_desktop_access(args: dict, ctx: TurnCtx) -> str:
     if action == "revoke":
         await app.guest_desktop.revoke_session(target)
         await app.store.record_owner_event(f"Revoked guest desktop session for {title}")
-        return f"Revoked guest desktop session for {title}."
+        return f"Revoked the guest desktop day pass and any session for {title}."
     return "error: action must be status, grant, revoke, or run"
 
 
 GUEST_DESKTOP_ACCESS = Tool(
     name="guest_desktop_access",
     description=(
-        "Manage timed guest desktop sessions (and screenshot permission) for an approved group or friend chat. "
-        "grant: allow guest desktop tasks in that chat for a few hours (default 3h, max 12h) with optional screenshots=true. "
-        "revoke: end an active session early. status: check whether a session is active. "
+        "Manage an approved group or friend chat's desktop day pass and timed sessions (and screenshot permission). A chat "
+        "gets a day pass, until midnight, when the owner allows one of its requests. "
+        "grant: allow guest desktop tasks in that chat without a card for a few hours (default 3h, max 12h) with optional "
+        "screenshots=true. revoke: end the day pass or session early. status: check whether one is active. "
         "run: queue a desktop task for that chat yourself (brief required, written from what was said in that chat); it runs "
         "on the guest desktop with no logins or files of yours, never on your own desktop, and the answer goes to that chat. "
         "Use run, not start_desktop_task, to retry or start a task for a group or friend."

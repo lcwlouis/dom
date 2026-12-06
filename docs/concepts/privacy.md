@@ -832,11 +832,12 @@ the Jev leak check where on, and the sensitive-topic screen), and left out if no
 cleared. What Dom then writes in `memory/JOURNAL.md` may mention what he read. See
 [Self-directed work](../guides/desktop.md#self-directed-work).
 
-Desktop tasks for groups and friends (on by default, each one only after the owner taps Allow once on a card) run on a
+Desktop tasks for groups and friends (on by default; a chat's request needs the owner's Allow on a card, which also gives
+that chat a day pass for more of the same read-only tasks until the owner's midnight, revocable at any time) run on a
 container of their own, started fresh for each task and removed when it ends, with no saved logins, no browser profile on disk, no
 workspace and none of the owner's sessions (never on a remote host, whose browser Dom cannot reset). The brief is written from that chat alone and is refused in code if it repeats a private note or
 a credential. The task gets only a fixed prompt and the brief. The chat receives only a final answer Dom writes from the result,
-with web addresses removed and checked against the private notes; never screenshots, files, page text or browsing history. The
+with web addresses removed and checked against the private notes; screenshots only where the owner allowed them, and never other files, page text or browsing history. The
 owner sees the whole task on the dashboard and the chat's words are fenced as untrusted wherever Dom reads them. The model calls
 count as spend of that chat. See [Desktop tasks for groups and friends](../guides/desktop.md#desktop-tasks-for-groups-and-friends).
 

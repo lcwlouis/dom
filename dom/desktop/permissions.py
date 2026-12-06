@@ -46,7 +46,8 @@ GOOGLE_ACTIONS: frozenset[str] = frozenset((
     "calendar_create", "calendar_add", "calendar_move", "calendar_delete", "gmail_draft", "booking_confirm",
     "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update",
 ))
-# Making a new calendar, and a desktop task for a group or a friend, are asked every time (Reject, Allow once): no Allow
+# Making a new calendar, and a desktop task for a group or a friend, never offer Allow always (a chat's day pass is
+# the guest desktop's own, in dom/guest_desktop.py): no Allow
 # always, and Allow is not a policy for them. Never turns the guest desktop off.
 ASK_EVERY_TIME: frozenset[str] = frozenset(("calendar_create", "guest_desktop"))
 # A booking card offers Allow once and Reject only: a friend's request is never approved for good from a tap. The owner can
@@ -147,8 +148,9 @@ ACTION_META: dict[DesktopAction, dict[str, str]] = {
     },
     "guest_desktop": {
         "label": "Desktop task for a chat",
-        "description": "A group or a friend asked Dom to look something up on the web. It runs on a desktop of its own with none of your logins, "
-        "and only after you tap Allow once on the card. It is always asked; Never turns it off.",
+        "description": "A group or a friend asked Dom to look something up on the web. It runs read-only on a desktop of its own with none of "
+        "your logins. Allowing a chat's request gives it a day pass: more of them run without a card until midnight, unless you revoke it. "
+        "Never turns it off.",
     },
 }
 
@@ -161,7 +163,7 @@ _DECISION_STATUS = {
 _SETTLED_LABELS = {
     "allowed_once": "✅ Allowed once",
     "allowed_always": "✅ Allowed always",
-    "allowed_session": "✅ Allowed 3h (+ screenshots)",
+    "allowed_session": "✅ Allowed today (+ screenshots)",
     "rejected": "❌ Rejected",
     "expired": "Expired",
     "cancelled": "Cancelled",
@@ -264,6 +266,8 @@ class DesktopPermissions:
             raise ValueError("This one is always asked: choose Ask or Never.")
         await self.app.store.set_desktop_action_policy(action, policy, self._now())
         await self.app.store.record_owner_event(f"Set desktop permission '{action}' to {policy}")
+        if action == "guest_desktop" and policy == "never":  # no chat keeps a pass for something that is turned off
+            await self.app.guest_desktop.clear_passes()
         return await self.get_policies()
 
     async def list_site_rules(self) -> list[dict[str, Any]]:
@@ -588,11 +592,12 @@ class DesktopPermissions:
                 shown.append(detail[:80])
         buttons = []
         if not dashboard_only:  # a card that cannot show everything can only be rejected here
-            buttons.append(InlineKeyboardButton(text="Allow once", callback_data=f"dperm:once:{request_id}:{token}"))
+            once = "Allow for today" if self.offers_session(request_id, action) else "Allow once"
+            buttons.append(InlineKeyboardButton(text=once, callback_data=f"dperm:once:{request_id}:{token}"))
             if action == "guest_desktop":
                 if self.offers_session(request_id, action):
                     hours = app.config.desktop.guest.session_hours
-                    label = f"Allow {hours:g}h + screenshots"
+                    label = f"Today + {hours:g}h screenshots"
                     buttons.append(InlineKeyboardButton(text=label, callback_data=f"dperm:session:{request_id}:{token}"))
             elif action not in NO_ALLOW_ALWAYS and (action in GLOBAL_ACTIONS or normalize_site(site) is not None):
                 buttons.append(InlineKeyboardButton(text="Allow always", callback_data=f"dperm:always:{request_id}:{token}"))
@@ -652,6 +657,8 @@ class DesktopPermissions:
         action = row["action"]
         site = row["site"]
         waiter = self._waiters.get(request_id)
+        # Allowing a chat's own request gives it a day pass; read now, before the waiter that clears this runs.
+        day_pass = waiter is not None and not waiter[1].done() and self.offers_session(request_id, action)
         if decision == "always" and (action in ASK_EVERY_TIME or action in NO_ALLOW_ALWAYS):
             return False, "this one is always asked"
         if decision == "session" and action != "guest_desktop":
@@ -689,6 +696,8 @@ class DesktopPermissions:
                 await self.app.store.set_desktop_site_permission(canonical, action, "allow", now)
 
         label = "✅ Allowed once (no site rule saved)" if downgraded_always else _SETTLED_LABELS[status]
+        if day_pass and status == "allowed_once":
+            label = "✅ Allowed for today"
         await self._settle_card(updated.get("card_message_id"), label)
         target_desc = f" on {site}" if site else ""
         await self.app.store.record_owner_event(
@@ -820,6 +829,7 @@ class DesktopPermissions:
                 and (row["action"] in GLOBAL_ACTIONS or normalize_site(row["site"]) is not None),
                 "dashboard_only": row["id"] in self._dashboard_only,
                 "can_allow_session": self.offers_session(row["id"], row["action"]),
+                "session_hours": self.app.config.desktop.guest.session_hours,
             }
             for row in rows
         ]

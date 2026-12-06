@@ -502,8 +502,9 @@ export type ChatsData = {
 };
 
 /** GET /api/work/* and the Work writes (dom/web/api_work.py). Every write answers { ok, message, ...the tab's data }. */
-// steps_budget: the step budget the task started with (null on tasks from before v0.8.3); extra_steps: steps the owner added.
-export type StepBudget = { steps_budget: number | null; extra_steps: number };
+// steps_budget: the step budget the task started with (null on tasks from before v0.8.3); extra_steps: steps added since;
+// auto_extra_steps: those of them the task added by itself.
+export type StepBudget = { steps_budget: number | null; extra_steps: number; auto_extra_steps?: number };
 // guest_chat and guest_asker are set only on a task that a group or a friend asked for (after the owner's OK).
 export type GuestOrigin = { guest_chat?: string; guest_asker?: string };
 export type DeskTask = { id: string; status: string; steps: number; brief: string; error: string | null; created_at: string } & StepBudget & GuestOrigin;
@@ -668,6 +669,7 @@ export type PendingPermission = {
   can_allow_always?: boolean;
   // A guest desktop request that may be allowed for a timed session; an owner-started run may not.
   can_allow_session?: boolean;
+  session_hours?: number; // how long the screenshot window of that button lasts
   dashboard_only?: boolean;
 };
 export type PermissionHistoryRow = {

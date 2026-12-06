@@ -35,6 +35,7 @@ from dom import public_id
 from dom import notes, reflection, selfwork
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
+from dom.desktop.receipts import shown_status
 from dom.home import Home, PrivateAccessError
 from dom.models import StoredMessage, VISIBILITY_OWNER_PRIVATE
 from dom.presence import read_habits
@@ -597,7 +598,7 @@ class Noticings:
             for g in active_goals
         )
         self_xml = "\n".join(
-            f"- #{t['public_id']} {escape(t['goal'])} ({t['status']})" for t in recent_self
+            f"- #{t['public_id']} {escape(t['goal'])} ({shown_status(t)})" for t in recent_self
         )
         dismissed_xml = "\n".join(
             f"- [{d['kind']}] {escape(d['title'])}" for d in dismissed

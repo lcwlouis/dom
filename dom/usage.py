@@ -114,6 +114,18 @@ class ModelCallSkipped(Exception):
     """The chat lost approval or reached the spend cap before a model call."""
 
 
+TASK_COST_CAP = "task cost cap"
+COST_RESERVE = 0.1  # the share of a desktop task's cost cap kept back for its wrap-up call
+
+
+def task_cost_pause(spent: float, cap: float, *, final: bool = False) -> str | None:
+    """Why a desktop task's next model call is refused for its cost, or None. A task's own calls stop short of its cap
+    by COST_RESERVE, so the wrap-up call (`final`) that reports how far it got still fits under it."""
+    if cap and spent >= (cap if final else cap * (1 - COST_RESERVE)):
+        return f"{TASK_COST_CAP} of ${cap:.2f} reached"
+    return None
+
+
 @dataclass(frozen=True)
 class _Request:
     kind: Kind
