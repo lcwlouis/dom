@@ -105,7 +105,8 @@ class CrossChat:
         self._wake.set()
         return "Sent to the owner."
 
-    async def _target(self, query: object) -> tuple[int, str]:
+    async def resolve_chat(self, query: object) -> tuple[int, str]:
+        """The one approved chat (never the owner's DM) a title or ID names: (chat ID, title); ValueError says which."""
         if not isinstance(query, str) and type(query) is not int:
             raise ValueError("Give a chat title or ID.")
         chats = [
@@ -143,7 +144,7 @@ class CrossChat:
         clean_scene = " ".join(str(scene or "").split())[:200] if video_note else ""
         if video_note and len(text) > 200:
             raise ValueError("Write a video note script of up to 200 characters.")
-        target, title = await self._target(chat)
+        target, title = await self.resolve_chat(chat)
         config = self.app.config
         asked = None
         if (

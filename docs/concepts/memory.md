@@ -287,7 +287,7 @@ What it looks for:
 | Lines about what Dom can do | A line under a heading about Dom, or naming Dom or an assistant with words like can, sees, connected, access, is read by Jev with its heading. Your own rules about Dom ("never call me X") stay | Remove the line: Dom's capability sheet says what Dom can do |
 | A previous assistant's residue | To-do wording ("unanswered", "reminder delivered", "item completed", "offered to"), ids from another system (`goal_2a79f`), an assistant's name as the one acting, judged by Jev | Remove the line |
 | Duplicates | The same text twice, or two lines sharing at least two rare words that Jev says repeat each other | Remove the copy, only when the line kept is read everywhere the copy is (a `MEMORY.md` line is read in every chat, a private note only in your DM, a person's note, by id or by handle, wherever that person is), and never a core memory |
-| Jokes and digs saved as facts | A running joke, a bit or a dig in a note comes back from Dom again and again as true. Jev alone decides, reading every line that isn't a core memory under its note and heading (no word filter), and only a sure verdict counts. A plain fact stays, however blunt or funny, as do your own wishes about teasing. Without Jev nothing is flagged | A line that is only the joke: remove it. A real fact worded as one: the same fact said plainly, written by the memory model and used only when it is no longer than the line, adds no number, date or name and keeps mostly to its words; otherwise remove it, and the reason says to reject it and tell Dom what to keep. Like every fix, nothing changes until you approve |
+| Jokes and digs saved as facts | A running joke, a bit or a dig in a note comes back from Dom again and again as true. Jev alone decides, reading every line that isn't a core memory under its note and heading (no word filter), and only a sure verdict counts. A plain fact stays, however blunt or funny, as do your own wishes about teasing. Without Jev nothing is flagged | A line that is only the joke: remove it. A line that wraps a real fact in a joke: remove it too, and the card says the line may hold a fact, to reject it and tell Dom in your DM what to keep (he rewords it as a memory edit, with `memory_checkup` below). A joke never makes the doctor remove another line as a copy of it. Like every fix, nothing changes until you approve |
 | Out-of-date lines | A past date in a line about a plan, "next week" or "tomorrow" in a line at least 21 days old, "pending" or "preparing v2" in one at least 30 days old, confirmed by Jev with today's date and the day each line was first seen. Lines with `(until …)` are left to the code that moves them out | Remove the line |
 | Export dates | When at least five approved facts from one import, and half of them, end with the same `(Sep 2026)`, that is the day the other assistant exported them; a line that uses it as a start date ("since Sep 2026", "from Sep 2026", "started Sep 2026", "taken on Sep 2026"). Any other use stays: "trip to Japan in Sep 2026" may be a real date | The same line without that date |
 | Double bullets | `- - text` | `- text` |
@@ -326,8 +326,8 @@ there). Jev's answers are kept in `doctor_verdicts` by the text it judged, so a 
 checks look again only at notes that changed since their last full check (a pair needs one of its lines in one), and
 the out-of-date check reads every note but asks Jev about a line again only in a new month; the joke check reads every
 note too, notes checked before it existed included, and asks about a line once (a large set of notes takes a few runs
-the first time). The plain wording of facts found inside jokes is at most one memory model call a run. At most 12
-fixes are filed a day, and none while 20 of its fixes wait for you. Without Jev only the checks that need no model run
+the first time). A question about two lines waits while a joke card on one of them is open, and is asked if you
+reject that card. At most 12 fixes are filed a day, and none while 20 of its fixes wait for you. Without Jev only the checks that need no model run
 (double bullets, export dates, exact duplicates, full notes), and no note counts as checked, so once Jev is there (a
 config reload can add it) every note gets the full check. A fix that couldn't be filed in a run (the day's cap was
 reached, or a note couldn't be read just then) leaves its note to be looked at again, and a question whose note
@@ -362,8 +362,10 @@ Dom then says where the behaviour likely comes from and offers fixes. The tool c
 Dom's own `propose_memory_edit`, on its approval card as above. It never explains more than it found: an echo or a
 verdict is a lead, and Dom says so when nothing in the notes accounts for it.
 
-The check-up shares the doctor's kept Jev answers and adds at most 6 decisions, recorded as memory usage and under the
-same spend rules as the reply asking for it. Without Jev it still shows echoes, repeated phrases, exact copies and
+The check-up shares the doctor's kept Jev answers. It asks Jev about jokes only for the lines most likely to explain it
+(the ones you quoted, the ones Dom's messages echo and the chat's own note), at most 6 decisions, recorded as memory
+usage and under the same spend rules as the reply asking for it; every other check, and every other line, shows only
+what the doctor already judged, so a line with no check isn't cleared. Without Jev it still shows echoes, repeated phrases, exact copies and
 formatting, and calls no line a joke. Messages from other chats come as one-line previews, media Dom made there is
 left out, and so is anything said under a status of yours, as in your DM's search. A reply that looked at another chat
 counts as having read outside content, so a message to another chat then waits for your Approve.

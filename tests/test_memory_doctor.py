@@ -1087,20 +1087,6 @@ PLAIN = "Robin works the night shift at the bakery"
 CHAT_NOTE = "memory/chats/-100123.md"
 
 
-def wording(monkeypatch, app, *answers, error=None):
-    """The memory model, answering the plain-wording call with `answers` for lines 1, 2, …"""
-    asked: list[str] = []
-
-    async def ask(system, user):
-        asked.append(user)
-        if error:
-            raise error
-        return {"lines": [{"id": n, "new": text} for n, text in enumerate(answers, 1)]}
-
-    monkeypatch.setattr(app.memory_import, "ask", ask)
-    return asked
-
-
 async def test_a_joke_saved_as_a_fact_is_offered_for_removal_and_the_note_is_untouched(make_app):
     jev = DoctorJev(jokes={JOKE: "bit"})
     app = doctor_app(make_app, jev)
@@ -1115,45 +1101,35 @@ async def test_a_joke_saved_as_a_fact_is_offered_for_removal_and_the_note_is_unt
     assert JOKE in app.home.read(CHAT_NOTE.replace(".md", ".former.md"))
 
 
-async def test_a_fact_inside_a_joke_is_offered_said_plainly(make_app, monkeypatch):
+async def test_a_fact_inside_a_joke_is_offered_for_removal_with_a_card_that_says_what_it_may_hold(make_app, monkeypatch):
     app = doctor_app(make_app, DoctorJev(jokes={DRESSED: "fact_in_bit"}))
-    asked = wording(monkeypatch, app, PLAIN)
-    put(app.home, CHAT_NOTE, f"- {DRESSED} {{chat -100123}}\n")
+
+    async def never(system, user):
+        raise AssertionError("no model words the fact: the owner says what to keep")
+
+    monkeypatch.setattr(app.memory_import, "ask", never)
+    put(app.home, CHAT_NOTE, f"- {DRESSED} {{chat -100123}}\n- Plays badminton on Fridays\n")
     await app.memory_doctor.run()
     (row,) = await doctor_rows(app)
-    assert body(row)["new"] == f"- {PLAIN} {{chat -100123}}\n"  # the source tag stays
-    assert "said plainly" in body(row)["reason"] and DRESSED in asked[0]
+    assert body(row)["new"] == "- Plays badminton on Fridays\n"
+    assert "may be a real fact" in body(row)["reason"] and "tell me in DM what to keep" in body(row)["reason"]
+    assert DRESSED in app.home.read(CHAT_NOTE)  # offered, never done
 
 
-@pytest.mark.parametrize("answer", ["", "Robin works at the Acme bakery in Berlin since 2020", DRESSED])
-async def test_a_wording_that_cannot_be_used_offers_removal_and_says_so(make_app, monkeypatch, answer):
+async def test_state_an_older_build_kept_for_plain_wordings_is_ignored(make_app):
     app = doctor_app(make_app, DoctorJev(jokes={DRESSED: "fact_in_bit"}))
-    wording(monkeypatch, app, answer)
     put(app.home, CHAT_NOTE, f"- {DRESSED}\n")
+    await app.store.kv_set(STATE_KEY, json.dumps({"reworded": {"somehash": "Robin works at the bakery"}}))
     await app.memory_doctor.run()
     (row,) = await doctor_rows(app)
-    assert body(row)["new"] == "" and "may hold a real fact" in body(row)["reason"]
+    assert body(row)["new"] == ""
 
 
-async def test_a_fact_is_not_offered_for_removal_while_its_wording_is_held_back(make_app, monkeypatch):
-    app = doctor_app(make_app, DoctorJev(jokes={DRESSED: "fact_in_bit"}))
-    wording(monkeypatch, app, error=ModelCallSkipped())
-    put(app.home, CHAT_NOTE, f"- {DRESSED}\n")
-    await app.memory_doctor.run()
-    assert await doctor_rows(app) == []
-    assert json.loads(await app.store.kv_get(STATE_KEY))["status"] == "held"
-    wording(monkeypatch, app, PLAIN)
-    await app.memory_doctor.run()
-    (row,) = await doctor_rows(app)
-    assert body(row)["new"] == f"- {PLAIN}\n"
-
-
-async def test_without_jev_no_line_is_flagged_as_a_joke(make_app, monkeypatch):
+async def test_without_jev_no_line_is_flagged_as_a_joke(make_app):
     app = doctor_app(make_app)
-    asked = wording(monkeypatch, app, PLAIN)
     put(app.home, CHAT_NOTE, f"- {JOKE}\n- {DRESSED}\n- running joke: Sam and the toaster, lol\n")
     await app.memory_doctor.run()
-    assert await doctor_rows(app) == [] and asked == []
+    assert await doctor_rows(app) == []
 
 
 async def test_an_unsure_jev_flags_nothing(make_app):
@@ -1198,10 +1174,22 @@ async def test_no_question_is_asked_about_a_line_that_is_a_joke(make_app):
     assert counts["questions"] == 0 and len(await doctor_rows(app)) == 1
 
 
-@pytest.mark.parametrize("answer, usable", [
-    (PLAIN, True), (f"- {PLAIN}", True), ("Robin works the day shift at Acme", False),
-    ("Robin works the night shift at the bakery since 2020", False), ("Two\nlines", False), (None, False),
-])
-def test_a_plain_wording_adds_nothing_the_line_did_not_say(answer, usable):
-    (line,) = parse_lines(CHAT_NOTE, f"- {DRESSED}")
-    assert memory_doctor.plain_wording(line, answer) == (PLAIN if usable else "")
+async def test_a_question_about_a_line_whose_joke_card_was_rejected_is_still_asked(make_app):
+    jev = DoctorJev(pairs={frozenset({BIRTHDAY_A, BIRTHDAY_B}): "contradict"}, jokes={BIRTHDAY_B: "bit"})
+    app = doctor_app(make_app, jev)
+    put(app.home, "private/USER.md", f"- {BIRTHDAY_A}\n- {BIRTHDAY_B}\n")
+    assert (await app.memory_doctor.run())["questions"] == 0  # waits while the joke card is open
+    (row,) = await doctor_rows(app)
+    await app.proposals.decide(row["id"], False)  # the owner keeps the line
+    assert (await app.memory_doctor.run())["questions"] == 1
+    assert await doctor_rows(app) == []
+
+
+@pytest.mark.parametrize("jokes, removed", [({DRESSED: "bit"}, DRESSED), ({}, PLAIN)])
+async def test_a_joke_never_covers_a_real_line(make_app, jokes, removed):
+    jev = DoctorJev(pairs={frozenset({DRESSED, PLAIN}): f"holds:{DRESSED}"}, jokes=jokes)
+    app = doctor_app(make_app, jev)
+    put(app.home, CHAT_NOTE, f"- {DRESSED}\n- {PLAIN}\n")
+    await app.memory_doctor.run()
+    (row,) = await doctor_rows(app)  # as a copy, the plain line would go: not when the line that covers it is a joke
+    assert body(row)["new"] == f"- {PLAIN if removed == DRESSED else DRESSED}\n"

@@ -1168,7 +1168,7 @@ async def _guest_desktop_access(args: dict, ctx: TurnCtx) -> str:
     action = str(args.get("action") or "").strip().lower()
     chat_query = args.get("chat")
     try:
-        target, title = await app.dispatch.cross_chat._target(chat_query)
+        target, title = await app.dispatch.cross_chat.resolve_chat(chat_query)
     except ValueError as exc:
         return f"error: {exc}"
     if action == "status":

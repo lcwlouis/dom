@@ -121,6 +121,35 @@ async def test_without_a_chat_it_looks_at_the_dm_and_its_private_notes(make_app)
     assert not ctx.tainted
 
 
+async def test_a_look_asks_jev_only_about_the_likeliest_lines_and_shows_what_a_run_judged_before(make_app):
+    jev = DoctorJev(jokes={UNRELATED: "bit"})
+    app = doctor_app(make_app, jev)
+    await weird_group(app)
+    await say(app, 20, "That toast recipe stays in its drawer", chat=OWNER)
+    found, _ = await checkup(app)
+    asked = [text for batch in jev.jokes_asked for text in batch]
+    assert SECRET in asked and UNRELATED not in asked  # echoed by Dom's reply, and not
+    assert not any(UNRELATED in item["line"] for item in found["note_lines"])
+    await app.memory_doctor.run()  # a run judges every line
+    jev.jokes_asked.clear()
+    found, _ = await checkup(app)
+    assert jev.jokes_asked == []
+    assert entry(found, UNRELATED)["checks"] == ["Jev: a joke or dig saved as a fact."]
+
+
+async def test_the_status_pointer_is_given_only_when_carried_history_is_offered(make_app, monkeypatch):
+    app = doctor_app(make_app, DoctorJev())
+    await weird_group(app)
+    await say(app, 6, "Off to the quarry")
+    await app.store._run(app.store._conn.execute, "UPDATE messages SET pac_seen = 1 WHERE msg_id = 6")
+    monkeypatch.setattr(app.active_context, "history_offered", lambda: False)
+    found, _ = await checkup(app, chat="Climbing")
+    assert "carried_history" not in found["left_out"]
+    monkeypatch.setattr(app.active_context, "history_offered", lambda: True)
+    found, _ = await checkup(app, chat="Climbing")
+    assert "carried_history" in found["left_out"]
+
+
 async def test_a_reply_said_under_a_status_stays_out_of_the_dm(make_app):
     app = doctor_app(make_app, DoctorJev())
     await weird_group(app)

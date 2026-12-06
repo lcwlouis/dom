@@ -32,10 +32,12 @@ PHRASE_TIMES = 3  # messages of Dom's a phrase must be in to count as repeated
 MAX_ABOUT = 200
 
 _NEXT = (
-    "Talk it through with him: say plainly where the behaviour likely comes from, naming the note line and its note and "
-    "the messages that repeat it. A check or an echo is a lead, not proof; if nothing here explains it, say so. Offer a "
-    "fix for each cause. Each memory change is its own propose_memory_edit call (replace with the plain fact, or remove "
-    "the line), once he asks or agrees; nothing changes until he approves the card."
+    "Checks show what the memory doctor has already judged, plus the lines most likely to matter, judged now; a line "
+    "without a check isn't cleared. Talk it through with him: say plainly where the behaviour likely comes from, "
+    "naming the note line and its note and the messages that repeat it. A check or an echo is a lead, not proof; if "
+    "nothing here explains it, say so. Offer a fix for each cause. Each memory change is its own propose_memory_edit "
+    "call (replace with the plain fact he confirms, or remove the line), once he asks or agrees; nothing changes until "
+    "he approves the card."
 )
 _PHRASE_WORD = re.compile(r"[\w'’]+")
 
@@ -103,7 +105,7 @@ async def _checkup(args: dict, ctx: TurnCtx) -> str:
         chat_id, title = owner, "your DM with him"
     else:
         try:
-            chat_id, title = await app.dispatch.cross_chat._target(wanted)
+            chat_id, title = await app.dispatch.cross_chat.resolve_chat(wanted)
         except ValueError as error:
             return f"error: {error}"
 
@@ -132,22 +134,20 @@ async def _checkup(args: dict, ctx: TurnCtx) -> str:
         echoes[(line.file, line.index)] = [row for row, spoken in said if need and len(words & spoken) >= need]
 
     own_note = f"memory/chats/{chat_id}.md"
-
-    def likely(line: NoteLine) -> tuple[bool, int, bool]:
-        spot = (line.file, line.index)
-        return spot not in matched, -len(echoes[spot]), line.file != own_note
-
-    lines.sort(key=likely)
-    suspects = [line for line in lines
-                if (line.file, line.index) in matched or echoes[(line.file, line.index)] or line.file == own_note]
-    findings, missing = await doctor.examine(lines, suspects)
     checks: dict[tuple[str, int], list[str]] = {}
+
+    def likelier(line: NoteLine) -> tuple[bool, bool, int, bool]:
+        """What the owner quoted, then what a check found, then what Dom's messages echo, then this chat's own note."""
+        spot = (line.file, line.index)
+        return spot not in matched, spot not in checks, -len(echoes[spot]), line.file != own_note
+
+    suspects = sorted((line for line in lines
+                       if (line.file, line.index) in matched or echoes[(line.file, line.index)] or line.file == own_note),
+                      key=likelier)
+    findings, missing = await doctor.examine(lines, suspects)
     for line, finding in findings:
         checks.setdefault((line.file, line.index), []).append(finding)
-
-    listed = [line for line in lines if (line.file, line.index) in checks or line in suspects]
-    listed.sort(key=lambda line: (not ((line.file, line.index) in checks and (line.file, line.index) in matched),
-                                  (line.file, line.index) not in checks, *likely(line)))
+    listed = sorted((line for line in lines if (line.file, line.index) in checks or line in suspects), key=likelier)
     entries = []
     for line in listed[:MAX_LINES]:
         spot = (line.file, line.index)
@@ -173,7 +173,9 @@ async def _checkup(args: dict, ctx: TurnCtx) -> str:
     if missing:
         answer["checks_missing"] = missing
     if hidden := sum(row.pac_seen != 0 for row in rows):
-        answer["left_out"] = f"{hidden} messages said under a status of his; carried_history shows what was heard."
+        active = getattr(app, "active_context", None)
+        pointer = "; carried_history shows what was heard" if active is not None and active.history_offered() else ""
+        answer["left_out"] = f"{hidden} messages said under a status of his{pointer}."
     answer["next"] = _NEXT
     return json.dumps(answer, ensure_ascii=False)
 

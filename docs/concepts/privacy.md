@@ -109,9 +109,8 @@ v0.8.4 code backs them up with source tags (see `docs/reference/memory-files.md`
   the line it keeps is read everywhere the copy is. Its questions about two disagreeing lines go only to the owner's
   DM, and only for lines the owner's DM may show: never a line tagged to another chat, nor a group's or friend's chat
   notes. Jev sees the lines it judges, as it does for triage; for jokes saved as facts it judges every line that isn't
-  a core memory, private notes included, and the memory model rewords the facts it finds inside them. A person's note,
-  by id or by handle, counts as read wherever that person is, so a copy there is never removed in favour of a private
-  line. When you ask in your DM why Dom is behaving oddly somewhere, Jev may judge the lines that chat reads, core
+  a core memory, private notes included. A person's note, by id or by handle, counts as read wherever that person is,
+  so a copy there is never removed in favour of a private line. When you ask in your DM why Dom is behaving oddly somewhere, Jev may judge the lines that chat reads, core
   memories included ([Talk it through](memory.md#talk-it-through)).
 
 ## Media Dom sees and sends
