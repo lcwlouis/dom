@@ -19,7 +19,7 @@ from dom.studio.cloud import MAX_AUDIO_BYTES, CloudStudio, speech_pcm
 from test_studio import connect, studio_server
 from test_traits import put
 from test_usage import deliver, online, usage_rows
-from tghelpers import GROUP, OWNER, tg
+from tghelpers import GROUP, OWNER, tg, timing_out
 
 ROUTER_KEY = "fixture-router-key"
 PCM = b"\0\0" * 2400
@@ -250,12 +250,15 @@ async def test_cloud_uses_existing_turn_gates(make_app, cloud_server, blocked):
 @pytest.mark.parametrize("failure", ["timeout", "oversize", "mime", "redirect"])
 async def test_cloud_http_limits(make_app, cloud_server, failure):
     app = make_app()
-    timeouts = app.config.studio.timeouts.model_copy(update={"voice": 0.1})
+    # A real minute, never reached: the timeout case moves the loop's clock once the request has arrived instead.
+    timeouts = app.config.studio.timeouts.model_copy(update={"voice": 60})
     configure(app, cloud_server, voice=(VOICE,), timeouts=timeouts)
+
+    release = asyncio.Event()
 
     async def refuse(request):
         if failure == "timeout":
-            await asyncio.sleep(0.2)
+            await release.wait()  # the provider does not answer until the test is over
         elif failure == "oversize":
             return web.Response(body=b"x" * (MAX_AUDIO_BYTES + 1), content_type="audio/pcm")
         elif failure == "redirect":
@@ -263,7 +266,14 @@ async def test_cloud_http_limits(make_app, cloud_server, failure):
         return web.Response(body=PCM, content_type="application/octet-stream")
 
     cloud_server[2]["/api/v1/audio/speech"] = refuse
-    assert await app.cloud_studio.generate(app.config, "voice", "Hello", None, OWNER, allowed) is None
+    attempt = app.cloud_studio.generate(app.config, "voice", "Hello", None, OWNER, allowed)
+    try:
+        if failure == "timeout":
+            assert await timing_out(attempt, lambda: bool(cloud_server[1])) is None
+        else:
+            assert await attempt is None
+    finally:
+        release.set()
     assert [path for path, _ in cloud_server[1]] == ["/api/v1/audio/speech"]
 
 

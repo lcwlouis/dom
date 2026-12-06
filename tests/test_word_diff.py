@@ -5,9 +5,10 @@ from __future__ import annotations
 import pytest
 
 from dom.memory_edit import format_summary, memory_diff
+from dom.memory_pass import _Applied, _edits
 from dom.proposals import soul_edit_lines
 from dom.web.shared import _proposals
-from dom.word_diff import inline_rows, marked, word_runs
+from dom.word_diff import inline_rows, marked, marked_within, word_runs
 from test_memory_edit import _ctx, _enable_self_edit
 from test_traits import put
 from tghelpers import OWNER
@@ -124,3 +125,18 @@ def test_soul_edits_are_drawn_the_same_way():
     assert soul_edit_lines({"old": "Likes quiet evenings.", "new": "Keeps a tidy desk."}) == [
         "-Likes quiet evenings.", "+Keeps a tidy desk.",
     ]
+
+
+def test_a_shortened_inline_line_never_cuts_a_change():
+    runs = word_runs("Waters the ferns " + "slowly " * 30 + "at noon", "Waters the ferns " + "slowly " * 30 + "at dusk")
+    shown = marked_within(runs, 80)
+    assert len(shown) <= 80 and shown.startswith("Waters the ferns") and "…" in shown
+    assert shown.endswith("at [-noon-]{+dusk+}")
+    assert marked_within(runs, 15) is None  # the change and its marks alone don't fit: shown as two lines
+
+
+def test_the_noted_message_never_pairs_a_line_that_only_moved_to_the_archive():
+    old, archived, new = "- Visits the pier on Mondays", "- Visits the pier on Fridays", "- Visits the pier on Sundays"
+    change = _Applied("places/pier.md", "replace", (new,), (archived, old), moved=(archived,))
+    assert _edits(change) == {0: (1, "Edited in places/pier.md: Visits the pier on [-Mondays-]{+Sundays+}")}
+    assert _edits(_Applied("USER.md", "add", (new,), (old,))) == {}  # only a replace edits a line

@@ -4,10 +4,6 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
-## [Unreleased]
-
-- **Scheduled jobs gain a background runner.** Owner-approved jobs can search fixed queries and send a screened text to the owner's DM. Jobs default to off and have daily, per-run and active-job limits. Approval cards and settings controls follow in separate changes.
-
 ## [0.9.16] - 2026-12-06
 
 - **Cards no longer start with an ID.** Telegram cards and notices drop the `#p…` reference at the top; the buttons still carry it and the dashboard still shows it.

@@ -18,6 +18,8 @@ const DESK: Record<string, Status> = {
   running: "running",
   waiting_owner: "waiting",
   done: "done",
+  partial: "partial",
+  blocked: "blocked",
   failed: "failed",
   cancelled: "cancelled",
 };
@@ -25,6 +27,8 @@ const OWN: Record<string, Status> = {
   planned: "queued",
   running: "running",
   done: "done",
+  partial: "partial",
+  blocked: "blocked",
   failed: "failed",
   cancelled: "cancelled",
   refused: "held",
@@ -33,8 +37,9 @@ const OWN: Record<string, Status> = {
 const DESK_LIVE = new Set(["queued", "running", "waiting_owner"]);
 const OWN_LIVE = new Set(["planned", "running"]);
 
-/** "waiting_owner" reads "Waiting for you"; the rest are their own word. */
-const word = (status: string) => (status === "waiting_owner" ? "waiting for you" : status.replaceAll("_", " "));
+/** "waiting_owner" reads "Waiting for you" and "partial" "partly done"; the rest are their own word. */
+const WORDS: Record<string, string> = { waiting_owner: "waiting for you", partial: "partly done" };
+const word = (status: string) => WORDS[status] ?? status.replaceAll("_", " ");
 
 /** The desk's task now (if any), its history and Dom's own tasks, newest first. */
 export function workItems(current: DeskTask | null, history: DeskHistory[], own: OwnTask[]): WorkItem[] {

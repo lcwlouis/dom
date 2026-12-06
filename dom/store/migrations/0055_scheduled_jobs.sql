@@ -98,4 +98,4 @@ CREATE TABLE job_runs (
     UNIQUE (job_id, slot)
 );
 CREATE INDEX idx_job_runs_started ON job_runs (started_at);
-PRAGMA user_version = 55;
+PRAGMA user_version = 56;

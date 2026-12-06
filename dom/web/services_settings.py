@@ -239,8 +239,8 @@ def _guest_limits(config: Config) -> str:
         return "Tasks for groups and friends are off."
     cap = lambda usd: f"${usd:.2f}" if usd else "no limit"  # noqa: E731
     return (
-        f"Tasks for groups and friends (each needs your Allow once): {config.desktop.guest_max_steps} steps and {guest.max_minutes} "
-        f"minutes at most, {cap(guest.task_cost_cap_usd)} a task and {cap(guest.daily_cost_cap_usd)} a day for each chat. "
+        f"Tasks for groups and friends (read-only; your Allow gives that chat a day pass until midnight): "
+        f"{config.desktop.guest_max_steps} steps and {guest.max_minutes} minutes (its steps are extended once without asking, its time never), {cap(guest.task_cost_cap_usd)} a task and {cap(guest.daily_cost_cap_usd)} a day for each chat. "
         "Each runs in a fresh container on the local host that Dom starts and removes himself."
     )
 

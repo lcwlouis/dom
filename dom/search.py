@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from xml.sax.saxutils import escape
 
 import httpx
@@ -115,6 +115,8 @@ class SearchOutcome:
     result_count: int | None = None
     index: int = 0
     items: tuple[tuple[str, str, str], ...] = ()  # (title, url, snippet) of a provider that returns a list; none for a prose answer
+    answer: str = ""  # a prose provider's answer, unwrapped
+    links: tuple[str, ...] = ()  # the pages a prose answer cites, from the provider's own annotations, never from its text
 
 
 def search_provider_kind(endpoint: ProviderEndpoint) -> SearchProvider:
@@ -308,8 +310,11 @@ class SearchClient:
         answer = message["content"]
         if not isinstance(answer, str):
             raise ValueError("search response has no answer text")
-        text = _wrap_answer(query, answer, _urls(message))
-        return SearchOutcome(text=text, provider="openrouter", label=self.label, host=self.address)
+        urls = _urls(message)
+        return SearchOutcome(
+            text=_wrap_answer(query, answer, urls), provider="openrouter", label=self.label, host=self.address,
+            answer=answer, links=tuple(urls),
+        )
 
     async def _search_searxng(self, query: str, *, fallback: bool, timeout: float | None) -> SearchOutcome:
         headers = {"Accept": "application/json"}
@@ -544,15 +549,7 @@ class SearchRouter:
                 continue
             self._failures.pop(index, None)
             self._cool_until.pop(index, None)
-            return SearchOutcome(
-                text=outcome.text,
-                provider=outcome.provider,
-                label=outcome.label,
-                host=outcome.host,
-                result_count=outcome.result_count,
-                index=index,
-                items=outcome.items,
-            )
+            return replace(outcome, index=index)
         # Last resort: if all non-skipped fallbacks failed, retry a cooling SearXNG provider once if time permits.
         for index, provider in skipped_searxng:
             remaining = deadline - loop.time()
@@ -566,15 +563,7 @@ class SearchRouter:
                 continue
             self._failures.pop(index, None)
             self._cool_until.pop(index, None)
-            return SearchOutcome(
-                text=outcome.text,
-                provider=outcome.provider,
-                label=outcome.label,
-                host=outcome.host,
-                result_count=outcome.result_count,
-                index=index,
-                items=outcome.items,
-            )
+            return replace(outcome, index=index)
         if last_exc is not None:
             raise last_exc
         raise RuntimeError("no search providers configured")

@@ -707,9 +707,10 @@ def test_a_multi_line_add_cannot_leave_a_bare_tag_line(tmp_path):
     assert not result.ok and not (tmp_path / "memory/people/7.md").exists()
 
 
-def test_pin_marks_are_not_private_terms(tmp_path):
+def test_pin_marks_are_not_sent_to_the_leak_check(tmp_path):
     from dom import guard
 
     write(tmp_path, "private/NOTES.md", "- Likes quiet mornings {core dom 2026-01-03: Personal Reason}\n")
-    terms = guard.private_terms(Home(tmp_path))
-    assert "2026" not in terms and "Personal Reason" not in terms
+    assert guard.private_note_lines(Home(tmp_path)) == "- Likes quiet mornings"
+    terms, complete = guard.private_term_set(Home(tmp_path))
+    assert complete and "2026" not in terms and "personal reason" not in terms

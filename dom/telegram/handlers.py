@@ -70,7 +70,7 @@ from dom.studio.policy import StudioQuota
 from dom.stickers import Stickers
 from dom.store import Store
 from dom.search import SearchClient, SearchRouter, routed_search_client
-from dom.guest_desktop import GuestDesktop
+from dom.guest_desktop import REVOKE_CALLBACK, GuestDesktop
 from dom.selfwork import SelfWork
 from dom.telegram import gate, owner
 from dom.telegram.convert import to_incoming
@@ -1324,6 +1324,20 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         if request_id is not None and decision in ("once", "always", "session", "reject") and token:
             ok, label = await app.desktop_permissions.decide(request_id, decision, via="telegram", token=token)
             await _toast(app, query, label if ok else "already handled")
+        return
+    if action == REVOKE_CALLBACK:  # Revoke day pass, on a notice in the owner DM
+        if (
+            query.from_user.is_bot or query.message is None
+            or query.message.chat.id != owner_id or query.message.chat.type != "private"
+        ):
+            return
+        decision, _, raw_id = raw_chat_id.partition(":")
+        number = _item_id(raw_id.removeprefix("-"))  # Telegram gives groups negative ids and private chats positive
+        chat_id = None if number is None else -number if raw_id.startswith("-") else number
+        if decision == "revoke" and chat_id is not None:
+            had = await app.guest_desktop.revoke_pass(chat_id)
+            await _toast(app, query, "Day pass revoked" if had else "It already ended")
+            await _settle_confirm(app, query, "Day pass revoked" if had else "Day pass ended")
         return
     if action == "sreq":
         if (
