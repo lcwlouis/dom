@@ -463,7 +463,13 @@ Where else the build differs from the sections above:
   the bundle, and requires root ownership with nothing writable by group or others. The build script builds in a
   private temporary folder and installs straight to `/Applications` with `sudo`, then checks the installed hash; it
   leaves nothing in `dist/`. It also fails when the program links anything outside `/usr/lib` and `/System/Library`,
-  or any networking, process-starting, file-copying or `dlopen` symbol.
+  imports any symbol not in `mac/whatsapp-reader/imports.txt` (an exact list), or imports a banned one (networking,
+  starting programs, copying files, `dlsym`/`dlopen`, looking up classes by name), even if listed. That is a tripwire
+  that forces a review of new imports; the security boundary is the code hash.
+- **The reader's folder is pinned.** It is opened once with `O_DIRECTORY|O_NOFOLLOW`, checked with `fstat`, and every
+  file in it is reached with `openat`, `renameat` and `unlinkat`; the answer is written to a random `O_EXCL` name
+  first and the lock file must be a plain file. A process that swaps the folder for a link after the check cannot
+  make the reader create, replace or delete files anywhere else.
 - The reader runs only when `dom-wa` asks. The ten-minute schedule, the outbox and the shipper arrive in slice 2.
 - `dom-wa allow` takes the chat's id from `dom-wa chats`, not a list position, so no list of addresses is kept.
 - `pause` and `resume` are the `enabled` line in the reader's `config.toml`.
@@ -472,8 +478,9 @@ Where else the build differs from the sections above:
 - "Incoming group rows mostly resolve" is read as at least half.
 
 **Accepted residual risk.** Any process running as the owner can leave a request and start the reader, so after the
-grant it can get what `chats`, `doctor` and `dry-run` answer: chat names, kinds, member counts, last activity and
-counts. None of it is message text.
+grant it can get what `chats`, `doctor` and `dry-run` answer. Since it can also edit the allowlist, that is every
+chat's name, kind, member count and last activity, and every chat's message counts and oldest and newest times.
+None of it is message text. The owner keeps `enabled = false` outside testing and removes the grant afterwards.
 
 Not yet verified on a real Mac: the grant (and whether the narrower "data from other apps" consent is enough), that a
 changed copy gets no access, read timings, the build with a real certificate, and every assumption about WhatsApp's

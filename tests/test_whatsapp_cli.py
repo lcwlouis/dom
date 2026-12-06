@@ -116,6 +116,19 @@ def test_an_answer_to_someone_else_is_not_taken(mac):
     assert not paths.answer.exists()
 
 
+@pytest.mark.parametrize("answer", [b"not json", b"[1, 2]", b'"text"'])
+def test_a_malformed_answer_is_a_clean_failure(mac, answer):
+    paths, _ = mac
+
+    def garbled():
+        paths.request.unlink()
+        settings.write_private(paths.answer, answer)
+
+    with pytest.raises(cli.Failure, match="could not be read"):
+        cli.ask(paths, "chats", garbled)
+    assert not paths.answer.exists()
+
+
 def test_failures_are_explained_without_quoting_content(mac):
     paths, _ = mac
     answers = {"doctor": {"ok": False, "error": "schema_changed", "problems": ["ZWAMESSAGE.ZTEXT: missing\x1b[2J"]}}
@@ -232,8 +245,9 @@ def test_purge_removes_only_the_readers_files(mac, tmp_path):
 def test_the_reader_and_dom_wa_agree_on_where_things_are():
     swift = (READER / "Sources" / "WhatsAppReader" / "Paths.swift").read_text()
     assert f'"{SUPPORT}"' in swift
-    for name in ("config.toml", "allowlist.json", "key", "request.json", "answer.json"):
-        assert f'"/{name}"' in swift
+    files = (READER / "Sources" / "WhatsAppReader" / "Files.swift").read_text()
+    for name in ("config", "allowlist", "key", "request", "answer"):
+        assert f'static let {name} = "{getattr(Paths(Path("x")), name).name}"' in files
     build = (ROOT / "scripts" / "build_whatsapp_reader.py").read_text()
     assert f'"{AGENT_LABEL}"' in build and f'"{BUNDLE_NAME}"' in build
 

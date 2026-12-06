@@ -21,17 +21,48 @@ def fake(libraries=GOOD_LIBRARIES, symbols=GOOD_SYMBOLS):
     return run
 
 
-def test_a_reader_linked_only_to_the_system_passes(monkeypatch):
+@pytest.fixture(autouse=True)
+def listed(monkeypatch, tmp_path):
+    imports = tmp_path / "imports.txt"
+    imports.write_text("# a comment\n" + GOOD_SYMBOLS)
+    monkeypatch.setattr(build, "IMPORTS", imports)
+    return imports
+
+
+def test_a_reader_importing_only_what_is_listed_passes(monkeypatch):
     monkeypatch.setattr(build.subprocess, "run", fake())
     assert build.problems(Path("reader")) == []
 
 
-@pytest.mark.parametrize("symbol", ["_socket", "_connect", "_posix_spawn", "_posix_spawnp", "_fork", "_execve", "_system",
-                                    "_popen", "_clonefile", "_copyfile", "_dlopen",
-                                    "_$s10Foundation10URLSessionC6sharedACvgZ", "_$s10Foundation7ProcessCMa", "_nw_connection_create"])
-def test_networking_starting_programs_or_copying_files_fails_the_build(monkeypatch, symbol):
+def test_any_new_import_fails_the_build_until_it_is_listed(monkeypatch, listed, capsys):
+    monkeypatch.setattr(build.subprocess, "run", fake(symbols=GOOD_SYMBOLS + "_getenv\n"))
+    assert build.problems(Path("reader")) == ["imports _getenv, which is not in mac/whatsapp-reader/imports.txt"]
+    assert build.problems(Path("reader"), advisory=True) == []
+    assert "_getenv" in capsys.readouterr().err
+    listed.write_text(listed.read_text() + "_getenv\n")
+    assert build.problems(Path("reader")) == []
+
+
+@pytest.mark.parametrize("symbol", [
+    "_socket", "_connect", "_posix_spawn", "_posix_spawnp", "_fork", "_execve", "_system", "_popen", "_clonefile",
+    "_copyfile", "_dlopen", "_dlsym", "_NSClassFromString", "_objc_getClass", "_objc_lookUpClass",
+    "_OBJC_CLASS_$_NSTask", "_OBJC_CLASS_$_NSURLSession", "_OBJC_CLASS_$_NSFileManager", "_CFSocketCreate",
+    "_CFStreamCreatePairWithSocketToHost", "_$s10Foundation10URLSessionC6sharedACvgZ", "_$s10Foundation7ProcessCMa",
+    "_nw_connection_create", "_xpc_connection_create",
+])
+def test_banned_names_fail_the_build_even_when_listed(monkeypatch, listed, symbol):
+    """The bypasses of the old denylist: dlsym, Swift's Process (an NSTask), a class looked up by name, CFSocket."""
+    listed.write_text(listed.read_text() + symbol + "\n")
     monkeypatch.setattr(build.subprocess, "run", fake(symbols=GOOD_SYMBOLS + symbol + "\n"))
     assert build.problems(Path("reader")) == [f"uses {symbol}"]
+    assert build.problems(Path("reader"), advisory=True) == [f"uses {symbol}"]
+
+
+def test_the_committed_list_holds_no_banned_name():
+    real = (ROOT / "mac" / "whatsapp-reader" / "imports.txt").read_text().splitlines()
+    names = [line for line in real if line and not line.startswith("#")]
+    assert "_sqlite3_deserialize" in names
+    assert not [name for name in names if build.BANNED.search(name)]
 
 
 def test_a_library_outside_the_system_fails_the_build(monkeypatch):

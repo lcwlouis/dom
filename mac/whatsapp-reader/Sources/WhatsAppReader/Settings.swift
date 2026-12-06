@@ -24,8 +24,8 @@ struct AllowedChat: Equatable {
 }
 
 /// The two settings in config.toml, one per line. Anything else in the file turns the reader off.
-func loadConfig(_ paths: Paths) throws -> Config {
-    guard let data = try readPrivate(paths.config, limit: maxFile) else { return Config() }
+func loadConfig(_ folder: Folder) throws -> Config {
+    guard let data = try folder.read(Folder.config, limit: maxFile) else { return Config() }
     let refused = SettingsError("config.toml takes enabled (true or false) and window_days (1 to \(maxWindowDays))")
     guard let text = String(bytes: data, encoding: .utf8) else { throw refused }
     var config = Config()
@@ -62,8 +62,8 @@ func isHex(_ value: String, count: Int) -> Bool {
 
 func validLabel(_ label: String) -> Bool { !label.isEmpty && printable(label, maxLabel) == label }
 
-func loadAllowlist(_ paths: Paths) throws -> [AllowedChat] {
-    guard let data = try readPrivate(paths.allowlist, limit: maxFile) else { return [] }
+func loadAllowlist(_ folder: Folder) throws -> [AllowedChat] {
+    guard let data = try folder.read(Folder.allowlist, limit: maxFile) else { return [] }
     let damaged = SettingsError("allowlist.json is damaged")
     guard let table = try? JSONSerialization.jsonObject(with: Data(data)) as? [String: Any],
           Set(table.keys) == ["v", "chats"], integer(table["v"]) == 1,
@@ -83,8 +83,8 @@ func loadAllowlist(_ paths: Paths) throws -> [AllowedChat] {
 }
 
 /// The Mac-only secret behind chat ids. `dom-wa setup` makes it; the reader never writes it.
-func loadKey(_ paths: Paths) throws -> SymmetricKey {
-    guard let data = try readPrivate(paths.key, limit: 256) else {
+func loadKey(_ folder: Folder) throws -> SymmetricKey {
+    guard let data = try folder.read(Folder.key, limit: 256) else {
         throw SettingsError("the key file is missing: run `dom-wa setup`")
     }
     guard let text = String(bytes: data, encoding: .ascii)?.trimmingCharacters(in: .whitespacesAndNewlines),

@@ -20,7 +20,7 @@ func copied(_ world: World, change: (inout [UInt8]) -> Void) -> World {
     var log = Array(FileManager.default.contents(atPath: copy.paths.log)!)
     change(&log)
     _ = FileManager.default.createFile(atPath: copy.paths.log, contents: Data(log))
-    copy.write(copy.paths.allowlist, String(decoding: try! readPrivate(world.paths.allowlist, limit: 1 << 16)!, as: UTF8.self))
+    copy.write(copy.file(Folder.allowlist), String(decoding: Array(FileManager.default.contents(atPath: world.file(Folder.allowlist))!), as: UTF8.self))
     return copy
 }
 

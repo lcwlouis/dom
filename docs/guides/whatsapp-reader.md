@@ -25,17 +25,27 @@ doesn't. None of what is known about that database comes from WhatsApp, so a Wha
 
 The app is signed with macOS's hardened runtime and no exceptions to it, so no other code can be loaded into it.
 macOS ties the access you grant to the app's code hash: change anything in a copy of the app and the copy loses it.
+That code hash is the real gate. The build also fails when the program imports any function it didn't before, or
+one that could reach the network, start a program or look up code by name, but that is only a tripwire that makes a
+person look at the change.
+
+The reader opens its own folder once and reaches every file in it through that open folder, so a link swapped in
+afterwards can't steer it into writing or deleting anywhere else.
 
 ## Install
 
 You need the WhatsApp Mac app, linked to your phone, Xcode or its command line tools (`xcrun swift --version` should
 work), and a [checkout of Dom](../../CONTRIBUTING.md#set-up-a-checkout) on that Mac.
 
-1. Build the reader and install it:
+1. Build the reader from a clean checkout of the commit that was reviewed, and install it:
 
    ```sh
+   git status                 # nothing changed or untracked
+   git log -1 --format=%H     # the reviewed commit
    uv run python scripts/build_whatsapp_reader.py
    ```
+
+   Whatever is in the checkout is what gets the access, so don't build from one with local changes.
 
    It builds in a private temporary folder, then asks for your password to copy the app to
    `/Applications/DomWhatsAppReader.app`, owned by root so nothing running as you can change it. It prints the app's
@@ -58,6 +68,8 @@ work), and a [checkout of Dom](../../CONTRIBUTING.md#set-up-a-checkout) on that 
    `/Applications/DomWhatsAppReader.app` under **System Settings → Privacy & Security → Full Disk Access**. Don't
    grant either to Terminal or to Python.
 
+Keep `enabled = false` whenever you aren't testing, and remove the grant when you're done with it.
+
 Without a signing certificate the build is signed ad hoc, so macOS forgets the grant after each rebuild.
 `--identity "<certificate name>"` uses a certificate from your keychain.
 
@@ -74,6 +86,7 @@ messages and no names of people or chats. `problems` should be an empty list.
 
 Worth doing once, after the first `doctor` works:
 
+- The app was built from a clean checkout of the reviewed commit (see Install).
 - `codesign -dvvv /Applications/DomWhatsAppReader.app` shows `flags=…(…runtime)` and the code hash the build
   printed, and `codesign -d --entitlements - /Applications/DomWhatsAppReader.app` shows no entitlements.
 - `ls -le /Applications/DomWhatsAppReader.app` and its contents show `root wheel`, and nothing writable by group or
@@ -87,6 +100,7 @@ Worth doing once, after the first `doctor` works:
 - `tmutil isexcluded ~/Library/Application\ Support/DomWhatsApp` says it's excluded. Other backup or sync tools
   (cloud drives, Backblaze and the like) need the same folder excluded by hand.
 - `uv run dom-wa purge` removes that folder, and nothing else.
+- When you finish testing, set `enabled = false` and remove the grant in System Settings.
 
 ## Pick chats
 
@@ -128,9 +142,10 @@ add a chat you made for testing, run `doctor`, edit or delete a message there, w
 
 **An accepted risk.** Other software running under your account can write the reader's request, config and
 allowlist files, and start the reader. After you grant access, such software could get the list `dom-wa chats`
-shows (chat names, kinds, member counts and last activity) and the counts from `doctor` and `dry-run`, which it
-can't read by itself today. None of those answers holds message text, and the reader never writes the database or
-any of its text to disk.
+shows (every chat's name, kind, member count and last activity). By adding every chat to the allowlist and asking
+for a `dry-run`, it could also learn every chat's message counts by kind and its oldest and newest message times.
+It can't read any of that by itself today. None of those answers holds message text, and the reader never writes
+the database or any of its text to disk. This is why the reader should stay off (`enabled = false`) outside testing.
 
 ## Turn it off
 

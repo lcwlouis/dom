@@ -23,10 +23,4 @@ public struct Paths: Sendable {
     }
 
     var log: String { database + "-wal" }
-    var config: String { support + "/config.toml" }
-    var allowlist: String { support + "/allowlist.json" }
-    var key: String { support + "/key" }
-    var request: String { support + "/request.json" }
-    var answer: String { support + "/answer.json" }
-    var lock: String { support + "/reader.lock" }
 }

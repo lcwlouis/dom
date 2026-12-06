@@ -86,8 +86,8 @@ final class World {
         paths = Paths(database: "\(container)/ChatStorage.sqlite", support: "\(root)/support")
         app = Connection(paths.database)
         if createSchema { app.exec(schema) }
-        write(paths.config, "enabled = \(enabled)\n")
-        write(paths.key, String(repeating: "ab", count: 32))
+        write(file(Folder.config), "enabled = \(enabled)\n")
+        write(file(Folder.key), String(repeating: "ab", count: 32))
     }
 
     deinit {
@@ -95,9 +95,15 @@ final class World {
         try? FileManager.default.removeItem(atPath: root)
     }
 
-    var key: SymmetricKey { try! loadKey(paths) }
+    var key: SymmetricKey { try! loadKey(Folder(paths.support)!) }
 
-    func write(_ path: String, _ text: String) { try! writePrivate(path, Array(text.utf8)) }
+    func file(_ name: String) -> String { "\(paths.support)/\(name)" }
+
+    /// Replace a file, or a link in its place, with a 0600 file.
+    func write(_ path: String, _ text: String) {
+        unlink(path)
+        precondition(FileManager.default.createFile(atPath: path, contents: Data(text.utf8), attributes: [.posixPermissions: 0o600]))
+    }
 
     @discardableResult
     func chat(_ jid: String, _ type: Int, _ name: String) -> Int64 {
@@ -129,12 +135,13 @@ final class World {
     /// Allow `(jid, label, kind[, level])` chats.
     func allow(_ chats: [(String, String, String, String)]) {
         let entries = chats.map { #"{"id": "\#(chatID(key, $0.0))", "label": "\#($0.1)", "kind": "\#($0.2)", "level": "\#($0.3)"}"# }
-        write(paths.allowlist, #"{"v": 1, "chats": [\#(entries.joined(separator: ", "))]}"#)
+        write(file(Folder.allowlist), #"{"v": 1, "chats": [\#(entries.joined(separator: ", "))]}"#)
     }
 
     /// The answer as `dom-wa` would get it: through JSON.
     func ask(_ command: String, between: () -> Void = {}) -> [String: Any] {
-        let body = Reader.answer(command, paths: paths, now: Date().timeIntervalSince1970, between: between)
+        let body = Reader.answer(command, folder: Folder(paths.support)!, paths: paths, now: Date().timeIntervalSince1970,
+                                 between: between)
         return try! JSONSerialization.jsonObject(with: Data(Reader.encode(body))) as! [String: Any]
     }
 

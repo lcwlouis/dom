@@ -76,7 +76,12 @@ def ask(paths: Paths, command: str, start: Callable[[], None] = kickstart, wait:
         while time.monotonic() < deadline:
             data = read_private(paths.answer, 8 * 1024 * 1024)
             if data is not None:
-                body = json.loads(data)
+                try:
+                    body = json.loads(data)
+                except ValueError:
+                    body = None
+                if not isinstance(body, dict):
+                    raise Failure("The reader's answer could not be read. Try again; if it repeats, build it again.")
                 if body.get("id") == identity:
                     paths.answer.unlink(missing_ok=True)
                     return body

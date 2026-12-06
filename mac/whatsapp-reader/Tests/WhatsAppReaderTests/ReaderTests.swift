@@ -28,11 +28,11 @@ func family(level: String = "full") -> World {
     func offByDefaultTouchesNothing(config: String?) {
         let world = World()
         world.chat("sam\(direct)", 0, "Sam")
-        if let config { world.write(world.paths.config, config) } else { unlink(world.paths.config) }
-        unlink(world.paths.key)
+        if let config { world.write(world.file(Folder.config), config) } else { unlink(world.file(Folder.config)) }
+        unlink(world.file(Folder.key))
         for command in Reader.commands + ["send"] {
             var looked = false
-            #expect(json(Reader.answer(command, paths: world.paths, now: 0, between: { looked = true }))
+            #expect(json(Reader.answer(command, folder: Folder(world.paths.support)!, paths: world.paths, now: 0, between: { looked = true }))
                     == #"{"error":"disabled","ok":false}"#)
             #expect(!looked)
         }
@@ -43,14 +43,14 @@ func family(level: String = "full") -> World {
                       "enabled = true\nenabled = true\n", "enabled = true\nwindow_days = -3\n"])
     func aDoubtfulConfigReadsNothing(config: String) {
         let world = family()
-        world.write(world.paths.config, config)
+        world.write(world.file(Folder.config), config)
         #expect(world.ask("doctor")["error"] as? String == "settings")
     }
 
     @Test func theConfigTakesCommentsAndAWindow() throws {
         let world = World()
-        world.write(world.paths.config, "# Dom's reader\nenabled = true  # on\nwindow_days = 3\n")
-        #expect(try loadConfig(world.paths) == Config(enabled: true, windowDays: 3))
+        world.write(world.file(Folder.config), "# Dom's reader\nenabled = true  # on\nwindow_days = 3\n")
+        #expect(try loadConfig(Folder(world.paths.support)!) == Config(enabled: true, windowDays: 3))
     }
 
     @Test(arguments: ["{", #"{"v": 2, "chats": []}"#, #"{"v": true, "chats": []}"#, #"{"v": 1, "chats": [{"id": "x"}]}"#,
@@ -59,23 +59,23 @@ func family(level: String = "full") -> World {
                       #"{"v": 1, "chats": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaa", "label": "a", "kind": "direct", "level": "full"}, {"id": "bbbbbbbbbbbbbbbbbbbbbbbb", "label": "A", "kind": "direct", "level": "full"}]}"#])
     func aDamagedAllowlistReadsNoChat(content: String) {
         let world = family()
-        world.write(world.paths.allowlist, content)
+        world.write(world.file(Folder.allowlist), content)
         #expect(world.ask("dry-run")["error"] as? String == "settings")
     }
 
     @Test func aMissingKeyIsASettingsError() {
         let world = family()
-        unlink(world.paths.key)
+        unlink(world.file(Folder.key))
         #expect(world.ask("chats")["error"] as? String == "settings")
-        #expect(world.size(world.paths.key) == -1)  // the reader never makes it
+        #expect(world.size(world.file(Folder.key)) == -1)  // the reader never makes it
     }
 
     @Test func linksInTheReadersFolderAreNotFollowed() {
         let world = family()
         let victim = "\(world.root)/victim"
         world.write(victim, "untouched")
-        unlink(world.paths.allowlist)
-        symlink(victim, world.paths.allowlist)
+        unlink(world.file(Folder.allowlist))
+        symlink(victim, world.file(Folder.allowlist))
         #expect(world.ask("dry-run")["error"] as? String == "settings")
     }
 
@@ -116,7 +116,7 @@ func family(level: String = "full") -> World {
 
     @Test func nothingIsAllowedUntilTheOwnerAddsIt() {
         let world = family()
-        unlink(world.paths.allowlist)
+        unlink(world.file(Folder.allowlist))
         let body = world.ask("dry-run")
         #expect(body["ok"] as? Bool == true && (body["chats"] as! [Any]).isEmpty)
     }
@@ -180,12 +180,12 @@ func family(level: String = "full") -> World {
 
 @Suite struct Requests {
     func request(_ world: World, id: String = String(repeating: "a", count: 32), command: String = "chats", at: Double? = nil) {
-        world.write(world.paths.request, #"{"id": "\#(id)", "command": "\#(command)", "at": \#(at ?? Date().timeIntervalSince1970)}"#)
+        world.write(world.file(Folder.request), #"{"id": "\#(id)", "command": "\#(command)", "at": \#(at ?? Date().timeIntervalSince1970)}"#)
     }
 
     func answer(_ world: World) -> [String: Any]? {
-        guard let data = try? readPrivate(world.paths.answer, limit: 1 << 22) else { return nil }
-        return try? JSONSerialization.jsonObject(with: Data(data)) as? [String: Any]
+        guard let data = FileManager.default.contents(atPath: world.file(Folder.answer)) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
     @Test func aFreshRequestIsAnsweredOnceAndDeleted() {
@@ -194,25 +194,25 @@ func family(level: String = "full") -> World {
         #expect(Reader.run(paths: world.paths) == 0)
         let body = answer(world)!
         #expect(body["ok"] as? Bool == true && body["id"] as? String == String(repeating: "a", count: 32))
-        #expect(world.size(world.paths.request) == -1)
+        #expect(world.size(world.file(Folder.request)) == -1)
         var info = stat()
-        stat(world.paths.answer, &info)
+        stat(world.file(Folder.answer), &info)
         #expect(info.st_mode & 0o777 == 0o600)
     }
 
     @Test func onlyAFreshWellFormedRequestIsAnswered() {
         let world = family()
         for bad in ["junk", "[]", #"{"id": "short", "command": "chats", "at": 0}"#] {
-            world.write(world.paths.request, bad)
+            world.write(world.file(Folder.request), bad)
             Reader.run(paths: world.paths)
-            #expect(answer(world) == nil && world.size(world.paths.request) == -1)
+            #expect(answer(world) == nil && world.size(world.file(Folder.request)) == -1)
         }
         request(world, at: Date().timeIntervalSince1970 - 3600)
         Reader.run(paths: world.paths)
         #expect(answer(world) == nil)
-        world.write(world.paths.answer, "left behind")
+        world.write(world.file(Folder.answer), "left behind")
         Reader.run(paths: world.paths)
-        #expect(world.size(world.paths.answer) == -1)
+        #expect(world.size(world.file(Folder.answer)) == -1)
     }
 
     @Test func aCommandThatIsNotOneReadsNothing() {
@@ -225,10 +225,46 @@ func family(level: String = "full") -> World {
         let victim = "\(world.root)/victim"
         world.write(victim, "untouched")
         request(world)
-        symlink(victim, world.paths.answer)
+        symlink(victim, world.file(Folder.answer))
         Reader.run(paths: world.paths)
-        #expect(String(decoding: try! readPrivate(victim, limit: 100)!, as: UTF8.self) == "untouched")
+        #expect(String(decoding: Array(FileManager.default.contents(atPath: victim)!), as: UTF8.self) == "untouched")
         #expect(answer(world)?["ok"] as? Bool == true)
+    }
+
+    @Test func aFolderSwappedForALinkAfterTheCheckIsNotFollowed() throws {
+        let world = family()
+        let victim = "\(world.root)/victim"
+        mkdir(victim, 0o700)
+        world.write("\(victim)/\(Folder.request)", "theirs")
+        let moved = "\(world.root)/moved"
+        request(world)
+        Reader.run(paths: world.paths, pinned: {
+            rename(world.paths.support, moved)
+            symlink(victim, world.paths.support)
+        })
+        let left = try FileManager.default.contentsOfDirectory(atPath: victim)
+        #expect(left == [Folder.request])  // nothing made, replaced or deleted through the link
+        #expect(String(decoding: FileManager.default.contents(atPath: "\(victim)/\(Folder.request)")!, as: UTF8.self) == "theirs")
+        let answered = try JSONSerialization.jsonObject(with: FileManager.default.contents(atPath: "\(moved)/\(Folder.answer)")!)
+        #expect((answered as? [String: Any])?["ok"] as? Bool == true)  // the folder that was checked got the answer
+    }
+
+    @Test func aLockThatIsNotAPlainFileIsRefused() {
+        let world = family()
+        request(world)
+        mkfifo(world.file(Folder.lock), 0o600)
+        #expect(Reader.run(paths: world.paths) == 1)
+        #expect(answer(world) == nil)
+    }
+
+    @Test func aLinkInPlaceOfTheFolderIsRefused() {
+        let world = family()
+        let moved = "\(world.root)/moved"
+        rename(world.paths.support, moved)
+        symlink(moved, world.paths.support)
+        world.write("\(moved)/\(Folder.request)", #"{"id": "\#(String(repeating: "a", count: 32))", "command": "chats", "at": \#(Date().timeIntervalSince1970)}"#)
+        #expect(Reader.run(paths: world.paths) == 0)
+        #expect(FileManager.default.contents(atPath: "\(moved)/\(Folder.answer)") == nil)
     }
 
     @Test func withoutItsFolderTheReaderMakesNothing() {
