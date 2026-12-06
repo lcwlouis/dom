@@ -89,6 +89,12 @@ special = false
 profile_photo_follows_preset = false
 default_outfit = ""
 
+[video_links]
+enabled = true  # watch_video: Dom looks at YouTube and TikTok links in any chat
+download = true  # short downloads for TikTok and uncaptioned videos; needs yt-dlp and ffmpeg
+per_chat_daily = 10  # new videos per chat per day
+daily = 30  # new videos per day across all chats; your DM counts but isn't stopped by it
+
 [web]
 enabled = false
 bind = "127.0.0.1"
