@@ -326,7 +326,10 @@ async def test_not_now_button_dismisses_settles_card_and_feeds_preferences(make_
 
 
 async def test_lets_do_it_flows_reminder_self_work_cross_chat_and_chat(make_app):
+    from test_selfwork import TopicJev
+
     app = make_app()
+    app.dispatch.jev = TopicJev()  # an own-work idea's topic is checked by the decisions model
     app.config = app.config.model_copy(update={
         "desktop_mode": "local",
         "self_work": SelfWorkConfig(enabled=True, delay_hours=1, max_minutes=15, max_steps=15),

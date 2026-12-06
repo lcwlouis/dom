@@ -2206,7 +2206,7 @@ class Dispatcher:
                 return actions.model_copy(update=dict.fromkeys(update))
             # Like text, media for the owner's own DM skips the model check: the owner may see anything Dom knows.
             if scope != "owner_dm" and await self._hold_text_for_leak_check(
-                chat_id, "\n".join(texts), title, hold_if_unavailable=True, pac_turn=pac_turn,
+                chat_id, "\n".join(texts), title, hold_if_unavailable=True, pac_turn=pac_turn, media=True,
             ):
                 turn_log.step("Held back media: possible leak")
                 return actions.model_copy(update=dict.fromkeys(update))
@@ -2222,7 +2222,7 @@ class Dispatcher:
 
     async def _hold_text_for_leak_check(
         self, chat_id: int, text: str, title: str, *, hold_if_unavailable: bool = False,
-        pac_turn: PacTurn | None = None,
+        pac_turn: PacTurn | None = None, media: bool = False,
     ) -> bool:
         app = self.app
         screened = pac_turn is not None and pac_turn.screened
@@ -2275,12 +2275,14 @@ class Dispatcher:
 
         if app.owner_id is not None:
             chat = title or (await app.store.get_chat_auth_status(chat_id))["title"] or str(chat_id)
+            what = "media" if media else "a message"
             self._spawn(
-                guard.notify_held(app, f"Held back a message in {chat} that looked like it leaked private info\n\n{text}"),
+                guard.notify_held(app, f"Held back {what} in {chat} that looked like it leaked private info\n\n{text}"),
                 committed=True,
             )
         await self._note_failure(
-            chat_id, "leak-guard", "A reply was held back because it looked like it exposed private information.",
+            chat_id, "media-leak-guard" if media else "leak-guard",  # the bubbles are checked apart and may still go out
+            f"{'Requested media' if media else 'A reply'} was held back because it looked like it exposed private information.",
         )
         return True
 
@@ -2695,8 +2697,10 @@ class Dispatcher:
         sliders, preset = await for_chat(app.home, app.store, chat_id, self.now())
         answered = ""  # every unread human message this turn answers
         unread = []
+        answers_unread = False  # `unread` holds unread messages, not the already answered newest one
         if not final_bot_turn and newest is not None:
             unread = await app.store.unread_human_turn(chat_id, newest.msg_id, newest.thread_id)
+            answers_unread = bool(unread)
             if not unread:
                 unread = [UnreadText(newest.text or "", newest.authored, newest.msg_id)]
             answered = "\n".join(item.text for item in unread)
@@ -2819,6 +2823,7 @@ class Dispatcher:
             desktop=app.desktop_worker, app=app, participant_ids=tuple(dict.fromkeys(participants)),
             reply_turn=attempt is not None,
             owner_texts=tuple(item.text for item in unread if item.authored),
+            owner_texts_unread=answers_unread and attempt is not None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
             taint=attempt.repair_state.taint if attempt is not None else Taint(),
             unwatched_videos=await app.video_links.unwatched(chat_id, [item.text for item in unread], window),

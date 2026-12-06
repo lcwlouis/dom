@@ -181,6 +181,7 @@ def validate_noticing_item(
     leaked_handles: set[str],
     max_minutes: int,
     max_steps: int,
+    search: bool = False,
 ) -> dict | None:
     """Validate and sanitize one model-proposed noticing. Enforces source & R13 group rules in code."""
     if not isinstance(raw, dict):
@@ -254,7 +255,7 @@ def validate_noticing_item(
         return None
 
     if action_kind == "self_work":
-        parsed = selfwork.parse_task(payload, max_minutes, max_steps)
+        parsed = selfwork.parse_task(payload, max_minutes, max_steps, search)
         if parsed is None:
             action_kind, payload = "chat", {}
         else:
@@ -547,6 +548,7 @@ class Noticings:
                     leaked_handles=leaked_handles,
                     max_minutes=app.config.self_work.max_minutes,
                     max_steps=app.config.self_work.max_steps,
+                    search=app.self_work.searchable(),
                 )
                 if validated is not None:
                     valid_items.append(validated)
@@ -693,8 +695,11 @@ class Noticings:
                 log.info("noticing #%s reminder payload could not run directly (%s); falling back to chat", row["id"], exc)
 
         elif action_kind == "self_work":
-            task = selfwork.parse_task(payload, app.config.self_work.max_minutes, app.config.self_work.max_steps)
-            if task is not None and app.self_work.active():
+            task = selfwork.parse_task(
+                payload, app.config.self_work.max_minutes, app.config.self_work.max_steps, app.self_work.searchable(),
+            )
+            # The worker may search for these words, so they are held to the planner's checks.
+            if task is not None and app.self_work.active() and await app.self_work.plan_refusals([task]) == [None]:
                 now = app.dispatch.now()
                 rows = await app.store.add_self_tasks([task], now, selfwork.UNANNOUNCED)
                 start = now + timedelta(hours=app.config.self_work.delay_hours)

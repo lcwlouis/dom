@@ -256,13 +256,21 @@ class SelfWorkConfig(BaseModel):
     enabled: bool = Field(
         True,
         description=(
-            "Let Dom plan up to three self-directed tasks during nightly reflection and run them in a local desktop "
-            "container once a verified network guard blocks the LAN. Inert without a local desktop host."
+            "Let Dom plan self-directed reading during nightly reflection and run it while he sleeps, in a local desktop "
+            "container once a verified network guard blocks the LAN. Inert without a local desktop host; plans nothing "
+            "without a decisions model ([models.triage]) to check the topics."
         ),
     )
-    delay_hours: float = Field(3, ge=0, le=48, allow_inf_nan=False, description="Hours after the plan is announced before a task may start.")
-    max_minutes: int = Field(20, ge=1, le=60, description="Largest working-time budget, in minutes, that one task may plan.")
-    max_steps: int = Field(25, ge=1, le=60, description="Largest step budget (tool calls and model turns) that one task may plan.")
+    max_tasks: int = Field(1, ge=1, le=3, description="Most self-directed tasks Dom may plan in one night.")
+    delay_hours: float = Field(
+        3, ge=0, le=48, allow_inf_nan=False,
+        description=(
+            "Hours after the plan is announced before a task may start. Tasks start only while Dom is asleep, so a delay "
+            "that outlasts the night leaves them to expire."
+        ),
+    )
+    max_minutes: int = Field(30, ge=1, le=60, description="Largest working-time budget, in minutes, that one task may plan.")
+    max_steps: int = Field(40, ge=1, le=60, description="Largest step budget (tool calls and model turns) that one task may plan.")
 
 
 MIN_TRIAGE_CONFIDENCE, MAX_TRIAGE_CONFIDENCE = 0.0, 1.0
@@ -1190,7 +1198,7 @@ class Config(BaseModel):
     active_context: ActiveContextConfig = Field(default_factory=ActiveContextConfig)
     lifecycle_notices: bool = Field(True, description="Send a short system notice to the owner's DM when Dom shuts down (`restarting`, `updating to vX.Y.Z` or `stopped`), and at start only after an unexpected stop (a crash, a kill, a power cut) or a version change. Code writes it, not the model, and Dom notes it in the DM's history. It never goes to a group.")
     ephemeral_replies: bool = Field(False, description="Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group. In other groups the private reply goes to the owner's DM with a note explaining why.")
-    cross_chat_auto_send: bool = Field(True, description="Let a message for another chat go out without an approval card. Two paths qualify, and nothing else does. One: a message Dom drafts for an approved group or friend's DM while answering you in your DM (at your request or at Dom's suggestion) is shown in your DM first as \"Sending to <chat> in N s\" with a Cancel button, and goes out by itself when the time is up unless you cancel (`cross_chat_undo_seconds`). Two: your own /relay <chat> <text> in your DM sends your typed text, verbatim, to the approved group whose title matches exactly, at once. Either way the private-text check and a Jev leak score under 0.5 must pass: a draft that fails the score or has none (Jev down) gets the usual approval card instead, and /relay refuses. A draft Dom starts in your DM outside a reply to you (a noticing follow-up, an opener or a plan), or in a reply that read outside content such as web pages, mail or files, always gets a card, and groups and friends' DMs can't draft one. Off, every message waits for your Approve or Reject.")
+    cross_chat_auto_send: bool = Field(True, description="Let a message for another chat go out without an approval card. Two paths qualify, and nothing else does. One: a message Dom drafts for an approved group or friend's DM while answering you in your DM (at your request or at Dom's suggestion) is shown in your DM first as \"Sending to <chat> in N s\" with a Cancel button, and goes out by itself when the time is up unless you cancel (`cross_chat_undo_seconds`). Two: your own /relay <chat> <text> in your DM sends your typed text, verbatim, to the approved group whose title matches exactly, at once. Either way the private-text check and a Jev leak score under 0.5 must pass: a draft that fails the score or has none (Jev down) gets the usual approval card instead, and /relay refuses. A draft Dom starts in your DM outside a reply to you (a noticing follow-up, an opener or a plan), or in a reply that read outside content such as web pages, mail or files, gets a card, and groups and friends' DMs can't draft one. The one exception: in a reply that read outside content, a draft may still go out after the undo window when your own message in that turn named that chat and what to send. Off, every message waits for your Approve or Reject.")
     cross_chat_undo_seconds: int = Field(30, ge=10, le=300, description="How long, in seconds, you can cancel a message Dom drafted before it goes out by itself (see `cross_chat_auto_send`). A pending send that is overdue when Dom restarts becomes an approval card instead.")
     memory_self_edit: bool = Field(False, description="Allow Dom to propose edits to notes in the owner's DM. Each proposal appears on an approval card with a unified diff and a one-line reason; nothing changes until the owner approves.")
     core_memory_cap: int = Field(30, ge=1, description="Most core memories (pinned note lines) across all of Dom's notes, the owner's pins included. Core memories never fade and the memory pass never rewrites them. At the cap Dom must unpin a line previously pinned by Dom before pinning another.")

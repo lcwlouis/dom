@@ -48,7 +48,7 @@ async def test_the_conversation_reads_both_files_and_files_a_world_edit(make_app
     assert "core owner 2026-11-01" in system  # the model sees which lines are pinned
     assert "chess" not in system  # a line one chat owns stays out
     assert data["proposal"]["file"] == "WORLD.md"
-    assert data["proposal"]["diff"] == ["-Thursday evening: usually gym", "+Thursday evening: usually swimming"]
+    assert data["proposal"]["diff"] == [{"words": [["=", "Thursday evening: usually "], ["-", "gym"], ["+", "swimming"]]}]
     (edit,) = data["edits"]
     assert edit["label"] == "World edit, asked for in the dashboard" and edit["diff"] == data["proposal"]["diff"]
     assert app.home.read(WORLD) == SHEET  # nothing written before the owner approves

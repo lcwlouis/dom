@@ -12,7 +12,7 @@ Presets are files in the instance's `presets/` folder (`name.md`, with optional 
 
 ## What the mood comes from
 
-The mood is the one in the public journal entry Dom writes that night. The entry sees the group chats of the day, and a `<day>` block of counts and public facts only: how many chats were active, how many messages Dom had read by then, whether you wrote in one of those groups (never your DM), today's public holiday, the weather and the overnight headlines. An entry that repeats more than half of yesterday's words of five letters or more is asked for once more.
+The mood is the one in the public journal entry Dom writes that night. The entry sees the group chats since the last entry, and a `<day>` block: how many chats were active, how many messages Dom had read by then, whether you wrote in one of those groups (never your DM), today's public holiday, the weather, the overnight headlines and what Dom read on his own last night. See [The nightly journal](../reference/memory-files.md#the-nightly-journal) for what else it gets and how repeats are caught.
 
 ## Task mode (owner DM only)
 

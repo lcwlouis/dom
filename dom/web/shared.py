@@ -28,6 +28,7 @@ from dom.skills import skill_diff
 from dom.store.store import AUTO_SENT_SOURCE, CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.telegram import gate, owner
 from dom.usage import check_model_allowed, model_request
+from dom.word_diff import inline_rows
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -228,9 +229,9 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
             from dom.memory_edit import memory_diff
 
             diff_text = row["body"].get("diff")
-            row["changes"] = diff_text.splitlines() if isinstance(diff_text, str) and diff_text else memory_diff(
+            row["changes"] = inline_rows(diff_text.splitlines() if isinstance(diff_text, str) and diff_text else memory_diff(
                 row["body"]["file"], row["body"]["old"], row["body"]["new"],
-            )
+            ))
         if (key := _import_key(row)) is not None:
             if key not in imports:
                 service = key[0].partition(":")[2]
