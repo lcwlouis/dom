@@ -898,3 +898,44 @@ async def test_sleep_landing_as_a_job_comes_online_holds_the_message(make_app, m
     assert commands and (await latest(app, job))["state"] == "deferred"
     assert not sends(app)
     assert app.dispatch.presence.peek(await app.store.get_presence(OWNER), read_habits(app.home))[0] == "asleep"
+
+
+async def test_an_imported_job_is_never_saved_through_create(make_app):
+    app = await ready(make_app, BRIEF)
+    with pytest.raises(ValueError, match="approving its card"):
+        await app.scheduled.create(spec(), source="import:chatgpt")
+    assert await app.store.list_jobs() == []
+
+
+async def test_an_error_while_settling_a_run_fails_it_and_tells_the_owner(make_app, monkeypatch):
+    app = await ready(make_app, BRIEF)
+    job = await create(app)
+    real = app.store.finish_job_run
+    broken = {"once": True}
+
+    async def finish(run, state, *args, **kwargs):
+        if broken["once"] and state == "sent":
+            broken["once"] = False
+            raise sqlite3.OperationalError("database is locked")
+        return await real(run, state, *args, **kwargs)
+
+    monkeypatch.setattr(app.store, "finish_job_run", finish)
+    await tick(app)
+    run = await latest(app, job)
+    assert run["state"] == "failed" and run["finished_at"] is not None
+    assert run["detail"].startswith("unexpected error (OperationalError)") and "model" not in run["detail"]
+    assert len(await owner_events(app, "unexpected error (OperationalError)")) == 1
+    assert any("Scheduled job failed" in call[2] for call in sends(app))
+
+
+async def test_an_unexpected_error_in_a_run_is_not_called_a_model_outage(make_app, monkeypatch):
+    app = await ready(make_app, BRIEF)
+    job = await create(app)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("template broke")
+
+    monkeypatch.setattr(app.scheduled, "_pipeline", broken)
+    await tick(app)
+    run = await latest(app, job)
+    assert run["state"] in ("failed", "deferred") and run["detail"] == "unexpected error (RuntimeError)"

@@ -230,11 +230,13 @@ class Dispatcher:
         self.jobs.register("turn-log-retention", lambda local, habits: True, self._prune_turn_log)
         self.jobs.register("trace-retention", lambda local, habits: True, self._prune_traces)
         self.jobs.register("t3-maintenance", lambda local, habits: True, self._maintain_t3)
+        self.jobs.register("t3-update", self._t3_update_due, self._check_t3_update)
         self.jobs.register("active-context", lambda local, habits: local.hour >= 4, lambda: app.active_context.daily())
         self.openers = Openers(app, presence.rng)
         self.media_nudges = NudgeGate(app.store, presence.rng)
         self.escalation = Escalation(app, self._spawn)
         self.reminders = Reminders(app)
+        self._born = monotonic()
         self._heartbeat: asyncio.Task | None = None
         self._debounces: dict[int, asyncio.Task] = {}
         self._first_notify: dict[int, datetime] = {}
@@ -776,6 +778,13 @@ class Dispatcher:
                 log.exception("could not check reminders")
             startup = False
             await self.sleep(TICK_SECONDS)
+
+    def _t3_update_due(self, local: datetime, habits) -> bool:
+        """The T3 Code update check runs in the quiet hours, and not straight after Dom starts."""
+        return self.app.t3 is not None and 4 <= local.hour < 6 and monotonic() - self._born >= 600
+
+    async def _check_t3_update(self) -> None:
+        await self.app.t3.check_update()
 
     async def _maintain_t3(self) -> None:
         if self.app.t3 is not None:
