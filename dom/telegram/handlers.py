@@ -47,13 +47,14 @@ from dom.world import World
 from dom.llm import ChatClient, FallbackClient, routed_client
 from dom.media import MediaDescriber
 from dom.stt import SttClient
+from dom.video_links import VideoLinks
 from dom.media_files import MediaFiles
 from dom.memory_doctor import CALLBACK as DOCTOR_CALLBACK, MemoryDoctor
 from dom.memory_import import MemoryImport
 from dom.models import IncomingMessage, StoredMessage
 from dom.notice import shorten
 from dom.presence import Presence
-from dom.proposals import Proposals
+from dom.proposals import CLOSED_PREFIX, SETTLED_LABELS as _PROPOSAL_LABELS, Proposals
 from dom.plugins.registry import PluginRegistry
 from dom.plugins import surfaces
 from dom.plugins.runner import PluginRunner
@@ -97,6 +98,7 @@ class App:
     # Once set, no new desktop task, model switch card or T3 send card starts (each admission checks it).
     restart_requested: bool = False
     restart_gate: asyncio.Lock = field(default_factory=asyncio.Lock)  # one restart decision at a time
+    shutdown_announced: bool = False  # dom.lifecycle: one shutdown notice per process
     bot_id: int | None = None
     media_describer: MediaDescriber | None = None
     stt: SttClient | None = None
@@ -136,6 +138,7 @@ class App:
     google: GoogleIntegration = field(init=False)
     booking: Booking = field(init=False)  # offers friends times inside the owner's windows (v0.8.6 W2)
     name_cards: NameCards = field(init=False)  # the owner's confirm cards for a preferred name
+    video_links: VideoLinks = field(init=False)  # watching YouTube and TikTok links (watch_video)
     plugin_command_times: dict[int, float] = field(default_factory=dict)  # per-chat cooldown outside the owner DM
     menu_dirty: bool = False  # True if set_my_commands failed and must be retried on the next background tick
     traces: TraceWriter | None = None  # the debug tracer (dom.tracer), opened by `dom run`
@@ -188,6 +191,7 @@ class App:
         self.google = GoogleIntegration(self)
         self.booking = Booking(self)
         self.name_cards = NameCards(self)
+        self.video_links = VideoLinks(self)
         if self.config.desktop_hosts:
             self.desktop_worker = DesktopFleet(self)
         if self.cloud_studio is not None and self.cloud_studio.running_chat_keys is None:
@@ -855,7 +859,6 @@ async def _toast(app: App, query: CallbackQuery, text: str | None = None) -> Non
 SETTLED = {"Expired": "Expired", "Approved": "✅ Approved", "Rejected": "❌ Rejected", "Cancelled": "Cancelled", "already handled": "Already handled"}
 _PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no):([a-z0-9]+)$")
 _REMINDER_BUTTON = re.compile(r"^rem:cancel:([a-z0-9]+)$")
-_PROPOSAL_LABELS = {"approved": "✅ Approved", "rejected": "❌ Rejected", "expired": "Expired"}
 
 
 def _row_id(row: list[InlineKeyboardButton], pattern: re.Pattern) -> str | None:
@@ -886,7 +889,7 @@ async def _settle_button(app: App, query: CallbackQuery, outcome: str) -> None:
     """Show on the card what has been settled, on buttons that do nothing, so a stale Approve or Cancel cannot be
     tapped again. Every proposal and reminder row is rebuilt from the database, not from the tapped message alone:
     on a /proposals list two quick taps each carry the keyboard as it was before the other's edit."""
-    label = SETTLED.get(outcome)
+    label = SETTLED.get(outcome) or ("Not applied" if outcome.startswith(CLOSED_PREFIX) else None)
     message = query.message
     if label is None or message is None:
         return

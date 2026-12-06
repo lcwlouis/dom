@@ -83,6 +83,7 @@ class WriteResult:
     moved: tuple[str, ...] = ()  # lines the write moved to the note's archive to make room, as the note held them
     added: tuple[str, ...] = ()
     removed: tuple[str, ...] = ()
+    kept: tuple[str, ...] = ()  # lines a remove was refused for by its `removable` check
 
 
 class LineDates:
@@ -225,16 +226,20 @@ class Home:
         owner_side: bool = False,
         hold_dated_plans: bool = False,
         protect_recent: datetime | None = None,
+        removable: Callable[[str, list[str]], bool] | None = None,
     ) -> WriteResult:
         """`source` marks a write that came from the memory pass: the chat the facts came from. Such a write cannot
         pin a line (core marks in its text are dropped) and its lines get that chat's source tag unless it says `{any}`.
         `owner_side` marks the owner's own write, the only kind that may move lines to an archive (see ROOM_GROWTH).
         `hold_dated_plans` refuses a replace or remove that touches a dated plan (notes.dated_plan): the memory pass
-        asks the owner about it instead (dom.memory_doctor.queue_dated_plan)."""
+        asks the owner about it instead (dom.memory_doctor.queue_dated_plan). `removable` refuses a remove unless every
+        line it gives up passes, given the lines of the note that stay."""
         # Proposal decisions run in the store worker. Serialize their edits with memory passes.
         with _MEMORY_WRITE_LOCK:
             day = today or date.today()
-            result = self._memory_write(rel, op, text, old, source, entities, day, owner_side, hold_dated_plans, protect_recent)
+            result = self._memory_write(
+                rel, op, text, old, source, entities, day, owner_side, hold_dated_plans, protect_recent, removable,
+            )
             if result.ok:
                 for line in result.added:
                     self.dates.mark(rel, line, day)
@@ -260,6 +265,7 @@ class Home:
         owner_side: bool,
         hold_dated_plans: bool = False,
         protect_recent: datetime | None = None,
+        removable: Callable[[str, list[str]], bool] | None = None,
     ) -> WriteResult:
         try:
             path = self._resolve(rel)
@@ -313,7 +319,11 @@ class Home:
                 former = [(line, "replaced") for line in _missing_lines("\n".join(touched), replaced)]
             else:
                 del lines[first:last + 1]
-                former = [(line, "removed") for line in touched if line.strip()]
+                gone = tuple(line for line in touched if line.strip())
+                if removable is not None and not all(removable(line, lines) for line in gone):
+                    return WriteResult(False, current, "nothing the owner said touches that line and no other line "
+                                       "repeats it, so it stays", kept=gone)
+                former = [(line, "removed") for line in gone]
             new = "\n".join(lines)
         else:
             return WriteResult(False, current, f"unknown op {op!r}")

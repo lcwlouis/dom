@@ -58,6 +58,7 @@ WorkingDirectory={working_dir}
 ExecStart={executable} -m dom run {home_arg}
 MemoryHigh=500M
 MemoryMax=700M
+OOMPolicy=continue
 Restart=on-failure
 RestartSec=15
 Nice=5

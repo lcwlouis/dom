@@ -132,8 +132,12 @@ def test_migration_preserves_rows_links_public_ids_and_sequences(tmp_path):
     db = tmp_path / "state.db"
     with sqlite3.connect(db) as conn:
         for version, migration in MIGRATIONS:
-            if version <= 52:
+            if version <= 54:  # main's last migration (v0.9.16), before the jobs one
                 conn.executescript((MIGRATIONS_DIR / migration).read_text())
+        conn.execute(
+            "INSERT INTO proposals(id, kind, title, body_json, created_at, source, public_id) "
+            "VALUES (3, 'desktop_task', 'Task', '{}', 't', 'desktop', 'p000000000000003')"
+        )
         for proposal_id in (6, 40):
             conn.execute(
                 "INSERT INTO proposals(id, kind, title, body_json, created_at, source, public_id) "
@@ -144,12 +148,16 @@ def test_migration_preserves_rows_links_public_ids_and_sequences(tmp_path):
             "INSERT INTO usage(id, at, kind, model, endpoint_host, input_tokens, output_tokens, cost_usd, fallback, "
             "settled, turn_id, cost_estimated) VALUES (14, 't', 'assistant', 'm', 'test.example', 20, 5, 0.02, 1, 1, 42, 1)"
         )
-    assert migrate_database(db) == 53
-    assert db.with_name("state.db.v52.bak").exists()
+    assert migrate_database(db) == 55
+    assert db.with_name("state.db.v54.bak").exists()
     with sqlite3.connect(db) as conn:
         conn.execute("PRAGMA foreign_keys=ON")
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-        assert conn.execute("SELECT id, public_id FROM proposals").fetchall() == [(6, "p000000000000006")]
+        assert conn.execute("SELECT id, kind, public_id FROM proposals").fetchall() == [
+            (3, "desktop_task", "p000000000000003"), (6, "reminder", "p000000000000006"),
+        ]
+        conn.execute("INSERT INTO proposals(id, kind, title, body_json, created_at, source) VALUES (7, 'desktop_task', 't', '{}', 't', 'desktop')")
+        conn.execute("DELETE FROM proposals WHERE id = 7")
         assert conn.execute("SELECT id, kind, turn_id, cost_estimated, fallback, settled FROM usage").fetchall() == [
             (14, "assistant", 42, 1, 1, 1),
         ]

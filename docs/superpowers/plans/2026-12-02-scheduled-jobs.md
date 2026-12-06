@@ -2,7 +2,7 @@
 
 **Outcome:** The owner can have Dom do a small piece of work on a schedule and send the result to the owner's DM, in Dom's own voice: "every weekday at 08:00, the top three tech headlines", "SGD/USD at 09:00, tell me only if it moves more than 1%". An imported ChatGPT task that Dom flags today as "Dom can't run this assistant task on a schedule yet" becomes a job card the owner can edit and approve. A job can only search the web and write one message to the owner. It can't send anywhere else, run a tool or take an action.
 
-Status: design only, for the owner's OK. Main will copy it to `docs/superpowers/plans/` and pick the version. Main was at migration 0048 (`PRAGMA user_version = 49`) when this was written; the jobs migration shipped as `0052_scheduled_jobs.sql`.
+Status: design only, for the owner's OK. Main will copy it to `docs/superpowers/plans/` and pick the version. Main was at migration 0048 (`PRAGMA user_version = 49`) when this was written; the jobs migration shipped as `0054_scheduled_jobs.sql`.
 
 ## Owner decisions (2 Dec)
 
@@ -140,7 +140,7 @@ Events go through `record_owner_event`, the owner-DM history line that Dom reads
 
 **Settings → What Dom may do.** The Jobs switch and the two budgets live here. The `[jobs]` config section is `enabled = false`, `day_usd = 0.30` and `run_usd = 0.10`, written to config.toml like assistant mode's settings (`0` blocks every run; `"unlimited"` removes the job-specific limit).
 
-## Data model: migration `0052_scheduled_jobs.sql` → `user_version = 53`
+## Data model: migration `0054_scheduled_jobs.sql` → `user_version = 55`
 
 ```sql
 -- usage: add 'job' to the kind CHECK (rebuild, as 0036/0038 did; keep ids, turn_id)
@@ -182,7 +182,7 @@ CREATE TABLE job_runs (
     UNIQUE (job_id, slot)
 );
 CREATE INDEX idx_job_runs_started ON job_runs (started_at);
-PRAGMA user_version = 53;
+PRAGMA user_version = 55;
 ```
 
 - Run rows are kept for 60 days and pruned by the existing `_prune_turn_log` upkeep.

@@ -16,7 +16,7 @@ from aiogram.types import BufferedInputFile
 
 from dom import global_search, own_code
 from dom.actions import MOVE_REMINDER_REQUEST
-from dom.turn_ledger import UNSUPPORTED_NAG
+from dom.turn_ledger import HELD_TASK_RESULT, UNSUPPORTED_NAG
 from dom.active_context import history as _carried
 from dom._version import VERSION
 from dom.briefs import LIMITS as BRIEF_LIMITS, write_brief
@@ -35,6 +35,7 @@ from dom.telegram.executor import FloodBudget, FloodBudgetExhausted, retry_teleg
 from dom.telegram.format import format_text
 from dom.traits import AUTO, TASK_QUIET, clean_reason, global_preset_name
 from dom.usage import ModelCallSkipped, model_request
+from dom.video_links import watch_tool
 
 if TYPE_CHECKING:
     from dom.desktop.fleet import DesktopFleet
@@ -43,6 +44,15 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 ALL_SCOPES: set[Scope] = {"owner_dm", "friend_dm", "group"}
+
+
+@dataclass
+class Taint:
+    """Whether a turn has read content written outside it (web pages, mail, files, other people's messages). Every
+    composition of one turn shares it, since a restarted or retried turn reuses the tool results it already has."""
+
+    outside: bool = False
+    sent_as_asked: set[int] = field(default_factory=set)  # chats a held message went to without a card (dom.asked_send)
 
 
 @dataclass(frozen=True)
@@ -63,9 +73,22 @@ class TurnCtx:
     participant_ids: tuple[int, ...] = ()
     reply_turn: bool = False  # the turn answers a message in the chat, not an opener, plan or noticing follow-up
     owner_texts: tuple[str, ...] | None = None  # authored messages in the current turn, supplied by dispatch
+    owner_texts_unread: bool = False  # they are what this turn answers, not an answered message it is going back to
     active_reminders: tuple[dict, ...] = ()
     active_desktop_tasks: tuple[dict, ...] = ()
     scheduled_job: bool = False  # a tool-free scheduled job: its text reports screened sources (turn_ledger.job_claim)
+    unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
+    taint: Taint = field(default_factory=Taint)
+
+    @property
+    def tainted(self) -> bool:
+        """The turn read outside content: nothing may reach anyone but the owner without his tap."""
+        return self.taint.outside
+
+    def mark_untrusted(self) -> None:
+        """For a tool that returned outside content. `execute_tool_call` calls it for any result fenced with
+        `untrusted()`; a tool whose outside content has no fence calls it itself."""
+        self.taint.outside = True
 
     def is_owner_dm(self) -> bool:
         # A turn whose newest message is Dom's own bubble or an event has no sender. The owner's DM is a private chat
@@ -105,7 +128,10 @@ async def _search(args: dict, ctx: TurnCtx) -> str:
     if ctx.scope == "owner_dm" and ctx.chat_id == ctx.owner_id and ctx.sender_id in (None, ctx.owner_id):
         found = await global_search.search_all(
             ctx.store, ctx.home, query, mode=mode, knowledge=ctx.app.knowledge if ctx.app else None,
+            whole_notes=True,
         )
+        if any(h.kind == "task" or (h.kind == "chat" and not h.full) for hits in found.values() for h in hits):
+            ctx.mark_untrusted()  # other people's messages, and desktop results from web pages, come back unfenced
         return json.dumps(
             [
                 {"kind": h.kind, "title": h.title, "text": h.text, "at": h.at, **({"match": f"{h.match} match"} if h.match else {})}
@@ -165,7 +191,8 @@ SEARCH_TOOL = Tool(
         "this chat's own note, notes on the people here, and place, project and goal lines tagged for this chat or "
         "any chat), never private notes or other chats (a note for you in its history comes as an event, not a "
         "message); in the owner's DM it searches everything you hold: every "
-        "chat, memory files, briefs, reminders, desktop tasks, skills and plugins. Keyword is the fast default; use meaning when exact "
+        "chat, memory files, briefs, reminders, desktop tasks, skills and plugins, and a memory hit gives whole note lines. "
+        "Keyword is the fast default; use meaning when exact "
         "words miss, or entity to retrieve facts and linked people, places, projects and goals. A hit marked "
         "under_status is something you said under an earlier status of the owner, not what is true now. Your replies in "
         "chats that heard the owner's status aren't searchable from the owner's DM; carried_history shows what they heard."
@@ -504,11 +531,24 @@ def _web_search_tool(client: SearchClient | SearchRouter) -> Tool:
 async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.desktop is None:
         return "error: desktop tasks are available only in the owner's DM"
+    if ctx.tainted:  # outside content may have asked for this task: it waits for the owner's Approve
+        return await _hold_desktop_task(args, ctx)
     try:
         task_id = await ctx.desktop.enqueue(ctx.chat_id, args.get("brief"), args.get("container"))
     except ValueError as exc:  # nothing waits for a slot, so say so: the model once told the owner it was "on the waiting list"
         return f"error: Not started and not queued: {exc}. Tell the owner it did not start; they can ask again later."
     return json.dumps({"id": await ctx.store.public_id("d", task_id), "status": "pending"})
+
+
+async def _hold_desktop_task(args: dict, ctx: TurnCtx) -> str:
+    if ctx.app is None:
+        return "error: Not started and not queued: it needs the owner's OK and no card could be made."
+    body = {"brief": args.get("brief"), "container": args.get("container")}
+    try:
+        await ctx.app.proposals.create("desktop_task", "Start a desktop task", body, "start_desktop_task")
+    except ValueError as exc:
+        return f"error: Not started and not queued: {exc}. Tell the owner it did not start."
+    return HELD_TASK_RESULT
 
 
 START_DESKTOP_TASK = Tool(
@@ -522,7 +562,9 @@ START_DESKTOP_TASK = Tool(
         "Never ask the owner for a password, code or other secret in chat, and never offer to type one in. "
         "Give a container name (lowercase letters, digits, hyphens) to keep a project's work and logins on its own "
         "desktop; leave it out for the main one. Each container runs one task at a time, and a host refuses "
-        "(with a reason) when it is full or short of memory."
+        "(with a reason) when it is full or short of memory. Once this turn has read outside content (web, mail, files, "
+        "other people's messages, a desktop result), the task waits on an approval card instead; the result says so. "
+        "Never tell him it has started until it has."
     ),
     schema={"type": "object", "properties": {
         "brief": {"type": "string", "maxLength": 2000},
@@ -530,6 +572,13 @@ START_DESKTOP_TASK = Tool(
     }, "required": ["brief"]},
     handler=_start_desktop_task, scopes={"owner_dm"}, live=True,
 )
+
+
+def _task_status(row: dict, ctx: TurnCtx) -> dict:
+    task = describe_task(row, ctx.app.config, result=True)
+    if "unchecked_result" in task or "reason" in task:
+        ctx.mark_untrusted()  # the worker's words about web pages
+    return task
 
 
 async def _desktop_task_control(args: dict, ctx: TurnCtx) -> str:
@@ -540,7 +589,7 @@ async def _desktop_task_control(args: dict, ctx: TurnCtx) -> str:
         desktop = await ctx.store.desktop_tasks(ctx.chat_id, limit=15)
         own_work = await ctx.store.self_tasks(limit=10)
         return json.dumps({"action": action, "tasks": [
-            describe_task(row, ctx.app.config, result=True) for row in [*desktop, *own_work]
+            _task_status(row, ctx) for row in [*desktop, *own_work]
         ]}, ensure_ascii=False)
     if action not in ("status", "cancel") or not isinstance(ref, str):
         return "error: use status to find the task id, then pass it to status or cancel"
@@ -554,7 +603,7 @@ async def _desktop_task_control(args: dict, ctx: TurnCtx) -> str:
     if row is None or row["public_id"] != ref:
         return "error: task not found; use status to check its id"
     if action == "status":
-        return json.dumps({"action": action, **describe_task(row, ctx.app.config, result=True)}, ensure_ascii=False)
+        return json.dumps({"action": action, **_task_status(row, ctx)}, ensure_ascii=False)
     if own_work:
         changed = await ctx.app.self_work.cancel(task_id, expected_ref=ref)
     else:
@@ -895,6 +944,7 @@ async def _self_inspect(args: dict, ctx: TurnCtx) -> str:
         "plugin_sandbox_failure": app.plugin_runner.last_failure,
         "desktop": desktop_status(app, "owner_dm"),
         "gifs": "on" if app.gifs is not None else "off (set KLIPY_API_KEY in .env to turn them on)",
+        "video_links": await asyncio.to_thread(app.video_links.status),
         "studio": app.studio.status if app.studio and app.config.studio.enabled else "off (configure [studio])",
         # Each switch as it really stands, cloud backups included.
         "studio_features": await asyncio.to_thread(
@@ -1045,7 +1095,9 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
         voice=bool(args.get("voice")),
         video_note=bool(args.get("video_note")),
         scene=str(args.get("scene") or ""),
-        undo=ctx.reply_turn,
+        undo=ctx.reply_turn, held=ctx.tainted,
+        owner_texts=ctx.owner_texts if ctx.owner_texts_unread and ctx.sender_id == ctx.owner_id else None,
+        sent_as_asked=ctx.taint.sent_as_asked,
     )
 
 
@@ -1065,7 +1117,9 @@ MESSAGE_CHAT = Tool(
         "Draft one message, voice note, or round video note (telebubble) to an approved group or friend's DM. "
         "Set voice=true for a voice note or video_note=true (with optional scene) for a round video note. "
         "While you are answering the owner in his DM, the exact text is shown to him first and goes out by itself after a short "
-        "undo window unless he cancels it, if it passes the privacy checks; otherwise, or from anywhere else, it waits on an approval card. "
+        "undo window unless he cancels it, if it passes the privacy checks; otherwise, from anywhere else, or once this turn has "
+        "read outside content (web, mail, files, other people's messages) and his own message did not ask you to send "
+        "it to that chat, it waits on an approval card. "
         "The result says which. Never tell him it is sent until it is. "
         "Write as you would text or speak to that chat yourself. Only say the owner asked if he wants that said."
     ),
@@ -1190,6 +1244,8 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL, offered
 
     shared: list[Tool] = [tool for tool in _shared_core_tools(app.search_client) if scope in tool.scopes]
+    if app.config.video_links.enabled:  # a setting, so the tool list stays cache-stable
+        shared.append(watch_tool(app))
     if await global_preset_name(app.store) == AUTO and scope in SWITCH_VIBE_TOOL.scopes:
         shared.append(SWITCH_VIBE_TOOL)
     plugin_tools = sorted(await offered(app, scope), key=lambda tool: tool.name)

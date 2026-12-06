@@ -24,7 +24,9 @@ approved chats. See [Presence and openers in the configuration reference](../ref
 Send `/relay <chat> <text>` in your DM using the approved group's exact title. With `cross_chat_auto_send` on and
 the privacy check passed, Dom queues your exact text to send without an approval card. A draft Dom writes while answering you can go to
 an approved group or friend's DM after an undo window. Cancel it from your DM or **Waiting for you**. Drafts
-outside a reply and drafts that fail the check ask for approval. See [Privacy](../concepts/privacy.md#between-chats).
+outside a reply, drafts that fail the check and drafts from a reply that read
+[outside content](../concepts/privacy.md#outside-content) (web pages, mail, files) ask for approval, unless
+[your own message asked for that send](../concepts/privacy.md#a-send-you-asked-for). See [Privacy](../concepts/privacy.md#between-chats).
 
 If you enable `ephemeral_replies`, Dom can send a group reply only you can see when the bot is a group
 administrator. Without that permission, a private reply goes to your DM with a note explaining why.

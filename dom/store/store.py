@@ -103,7 +103,9 @@ MIGRATIONS: list[tuple[int, str]] = [
     (50, "0049_goal_checkin_dates.sql"),
     (51, "0050_command_messages.sql"),
     (52, "0051_reminder_delivery.sql"),
-    (53, "0052_scheduled_jobs.sql"),
+    (53, "0052_desktop_task_proposals.sql"),
+    (54, "0053_video_links.sql"),
+    (55, "0054_scheduled_jobs.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -948,6 +950,8 @@ class Store:
                 (now, old_id),
             )
             self._rekey_cross_chat(conn, int(old_id), int(new_id), effective_title)
+            for table in ("video_fetches", "video_watched"):  # today's limit and what was watched follow the group
+                conn.execute(f"UPDATE OR REPLACE {table} SET chat_id = ? WHERE chat_id = ?", (new_id, old_id))
             # Seed the new supergroup history with one event line noting the upgrade.
             self._insert_message(
                 conn,
@@ -1249,6 +1253,7 @@ class Store:
             conn.execute("DELETE FROM pending_turns WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM chat_topic_reads WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM booking_offers WHERE chat_id = ?", (chat_id,))
+            conn.execute("DELETE FROM video_watched WHERE chat_id = ?", (chat_id,))
             # Activity sharing: the chat's heard rows and their reply links go; masked replies stay masked (PAC §8).
             ids = [int(a) for a in aliases if re.fullmatch(r"-?\d+", a)]
             if ids:
@@ -3543,6 +3548,20 @@ class Store:
 
         return await self._run(select)
 
+    async def person_labels(self, user_id: int) -> list[str]:
+        """What one person goes by now: the name they go by, their display name and their handle (with the @), those they have."""
+        def select() -> list[str]:
+            row = self._conn.execute(
+                "SELECT preferred_name, display_name, current_handle FROM people_identities WHERE telegram_user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return []
+            preferred, display, handle = row
+            return [name for name in (preferred, display, f"@{handle.lstrip('@')}" if handle else "") if name]
+
+        return await self._run(select)
+
     async def add_owner_delivery(
         self, kind: str, source: int, text: str, reason: str, now: datetime,
         *, sender: int | None = None, msg_id: int | None = None,
@@ -3640,7 +3659,8 @@ class Store:
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
                 # Auto-approved only means queued: the worker's own `sent` transition says when it was delivered.
                 if undo_seconds is not None:
-                    event = f"Queued #{proposal_ref} to send in {undo_seconds} s unless you cancel it: {title}"
+                    asked = ", with no card because you asked for it" if body.get("asked_by_owner") else ""
+                    event = f"Queued #{proposal_ref} to send in {undo_seconds} s unless you cancel it{asked}: {title}"
                 elif auto_approved:
                     event = f"Queued #{proposal_ref} without a card: {title}"
                 else:
@@ -3954,8 +3974,21 @@ class Store:
         marks = ",".join("?" * len(ids))
         return await self._run(lambda: {
             row["id"]: row["status"]
-            for row in self._conn.execute(f"SELECT id, status FROM proposals WHERE id IN ({marks})", ids)
+            for row in self._conn.execute(
+                # A note edit closed without a decision answers why (`close_proposal`) rather than "expired".
+                "SELECT id, CASE WHEN status = 'expired' AND kind = 'memory_edit' AND json_valid(body_json) "
+                "THEN COALESCE(json_extract(body_json, '$.closed'), status) ELSE status END AS status "
+                f"FROM proposals WHERE id IN ({marks})", ids,
+            )
         })
+
+    async def close_proposal(self, proposal_id: int, closed: str, at: str) -> bool:
+        """Settle a pending proposal nobody decided, because it was replaced or can no longer apply: status
+        `expired`, with `closed` in its body saying why. False when it isn't pending."""
+        return await self._run(lambda: self._conn.execute(
+            "UPDATE proposals SET status = 'expired', decided_at = ?, body_json = json_set(body_json, '$.closed', ?) "
+            "WHERE id = ? AND status = 'pending' AND json_valid(body_json)", (at, closed, proposal_id),
+        ).rowcount == 1)
 
     async def has_recent_proposal(self, kind: str, source: str, since: str) -> bool:
         return await self._run(lambda: self._conn.execute(
@@ -4791,6 +4824,69 @@ class Store:
                 (after_usage_id, chat_id),
             ).fetchone() or (0,))[0]
         )
+
+    # ---- linked videos (dom.video_links) ---------------------------------
+
+    async def video_cached(self, url: str, now: str) -> str | None:
+        """What was fetched about a video, while it is fresh. Keyed by the video alone: no chat or person is in it."""
+        def read() -> str | None:
+            row = self._conn.execute(
+                "SELECT report_json FROM video_cache WHERE url = ? AND expires_at > ?", (url, now),
+            ).fetchone()
+            return row[0] if row is not None else None
+
+        return await self._run(read)
+
+    async def cache_video(self, url: str, report_json: str, expires_at: str, now: str) -> None:
+        def write() -> None:
+            with self._tx() as conn:
+                conn.execute("DELETE FROM video_cache WHERE expires_at <= ?", (now,))
+                conn.execute(
+                    "INSERT OR REPLACE INTO video_cache (url, report_json, expires_at) VALUES (?, ?, ?)",
+                    (url, report_json, expires_at),
+                )
+
+        await self._run(write)
+
+    async def count_video_fetch(self, chat_id: int, at: str, *, keep_after: str) -> None:
+        """Count a new video fetched for a chat, and drop video history older than `keep_after`."""
+        def write() -> None:
+            with self._tx() as conn:
+                conn.execute("DELETE FROM video_fetches WHERE at < ?", (keep_after,))
+                conn.execute("DELETE FROM video_watched WHERE at < ?", (keep_after,))
+                conn.execute("INSERT INTO video_fetches (chat_id, at) VALUES (?, ?)", (str(chat_id), at))
+
+        await self._run(write)
+
+    async def video_fetches(self, chat_id: int, since: str) -> tuple[int, int]:
+        """New videos fetched since `since`: for this chat, and over all chats."""
+        def read() -> tuple[int, int]:
+            here, everywhere = self._conn.execute(
+                "SELECT COALESCE(SUM(chat_id = ?), 0), COUNT(*) FROM video_fetches WHERE at >= ?", (str(chat_id), since),
+            ).fetchone()
+            return here, everywhere
+
+        return await self._run(read)
+
+    async def remember_watched(self, chat_id: int, urls: list[str], at: str) -> None:
+        def write() -> None:
+            with self._tx() as conn:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO video_watched (chat_id, url, at) VALUES (?, ?, ?)",
+                    [(str(chat_id), url, at) for url in dict.fromkeys(urls)],
+                )
+
+        await self._run(write)
+
+    async def watched_videos(self, chat_id: int, urls: list[str]) -> set[str]:
+        """Which of these links have been watched in this chat."""
+        def read() -> set[str]:
+            marks = ",".join("?" * len(urls))
+            return {row[0] for row in self._conn.execute(
+                f"SELECT url FROM video_watched WHERE chat_id = ? AND url IN ({marks})", (str(chat_id), *urls),
+            )}
+
+        return await self._run(read) if urls else set()
 
     async def usage_totals(self, start: str, end: str) -> tuple[int, float]:
         return await self._run(self._usage_totals, start, end)

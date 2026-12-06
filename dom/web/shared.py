@@ -28,6 +28,7 @@ from dom.skills import skill_diff
 from dom.store.store import AUTO_SENT_SOURCE, CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.telegram import gate, owner
 from dom.usage import check_model_allowed, model_request
+from dom.word_diff import inline_rows
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -201,12 +202,15 @@ def _proposal_label(kind: str, source: str) -> str:
         }.get(source, "Message to another chat")
     if kind == "skill":
         return "Skill proposed after a desktop task" if source == "desktop" else "Skill proposal"
+    if kind == "desktop_task":
+        return "Desktop task, asked for after Dom read outside content"
     if kind == "lan_address":
         return "LAN address change"
     return "Plugin draft" if kind == "plugin" else kind.replace("_", " ").capitalize()
 
 
 async def _proposals(app: App, kind: str = "", source: str = "", linked: int | None = None) -> dict:
+    await app.proposals.close_stale()  # never list a card that could only fail
     rows = await app.proposals.pending()
     cards, imports = [], {}
     for raw in rows:
@@ -215,6 +219,8 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
         row = _proposal_body(raw) | {"label": _proposal_label(raw["kind"], raw["source"])}
         if row["kind"] == "soul_edit" and proposals.edits_world(row["body"]):
             row["label"] = row["label"].replace("Soul edit", "World edit")
+        if row["kind"] == "cross_chat" and row["body"].get("outside_content"):
+            row["label"] += ", drafted after Dom read outside content"
         if row["kind"] == "plugin":
             row["review_path"] = proposals.plugin_review_path(row["body"])
         if row["kind"] == "skill" and row["body"]["old"]:
@@ -223,9 +229,9 @@ async def _proposals(app: App, kind: str = "", source: str = "", linked: int | N
             from dom.memory_edit import memory_diff
 
             diff_text = row["body"].get("diff")
-            row["changes"] = diff_text.splitlines() if isinstance(diff_text, str) and diff_text else memory_diff(
+            row["changes"] = inline_rows(diff_text.splitlines() if isinstance(diff_text, str) and diff_text else memory_diff(
                 row["body"]["file"], row["body"]["old"], row["body"]["new"],
-            )
+            ))
         if (key := _import_key(row)) is not None:
             if key not in imports:
                 service = key[0].partition(":")[2]

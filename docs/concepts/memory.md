@@ -261,6 +261,23 @@ proposal (source `memory-doctor`) with a reason, one per line, grouped by note u
 Waiting pages, where a note's **Approve all** takes them together. Approving one is the same as approving any memory
 edit, so a removed line lands in the note's former file. In **System → Settings → What Dom may do**, enable the switch for memory edits (`memory_self_edit`) to run the doctor.
 
+**One card per line.** A new edit Dom proposes to a line replaces whatever waits on that line, his own card or the
+doctor's, and the doctor files nothing for a line that has a card waiting. A card the note has moved past is closed, not
+left to fail: after an approval, in daily upkeep, and before Waiting pages or `/proposals` list it. It shows as
+**superseded** (the note changed in the same line) or **already in the note**. An approval that can't succeed for
+another reason (the note would pass its limit, say) says why and closes the card as **not applied**.
+
+**Small edits read as one line.** When an edit only changes a few words of a line, the card shows that line once. In
+Telegram it starts with `~`, with the dropped words as `[-old-]` and the written ones as `{+new+}`, as
+`git diff --word-diff` marks them; the dashboard strikes through the dropped words and underlines the written ones,
+for soul and world edits too. When the two lines have less than half their words in common, only their spacing differs,
+or one of them already holds one of those four marks, the card shows the old line and the new one. Added and removed
+lines show as before.
+
+**No cut lines.** In your DM, Dom's `search` gives note lines whole. He changes just the words that differ, and an
+edit of his that leaves a line cut off mid-way is refused, as is one that drops a line's end without the reason saying
+text is removed.
+
 What it looks for:
 
 | Check | How | The fix |
@@ -274,7 +291,7 @@ What it looks for:
 | Export dates | When at least five approved facts from one import, and half of them, end with the same `(Sep 2026)`, that is the day the other assistant exported them; a line that uses it as a start date ("since Sep 2026", "from Sep 2026", "started Sep 2026", "taken on Sep 2026"). Any other use stays: "trip to Japan in Sep 2026" may be a real date | The same line without that date |
 | Double bullets | `- - text` | `- text` |
 | Notes almost full | A capped note past 90% of its limit (never a place, project or goal note: those make room) | One notice to you, and the Memory health line; it warns again only after the note drops below 85% |
-| A tight `USER.md` or `NOTES.md` | Either at 95% of its limit: the memory model proposes merging lines that say the same thing and shortening wordy ones, once per version of the note and not while the doctor's fixes to it wait for you. An edit is kept only when it merges at most 4 lines under one heading with one source tag, is shorter, keeps every detail of each line it replaces (every content word, name, number and date) with each line's content words, numbers and dates together and in order (so a merge keeps the right amount with each person), and touches no core memory. The model is asked once per version of the note: its answer is kept, so an edit the day's room leaves unfiled is filed on a later run without asking again, and a spend hold after one note's answer keeps that note's edits | One fix per merge or shortening ("Tidy-up: …"); a line it replaces lands in the former file when you approve |
+| A tight `USER.md` or `NOTES.md` | Either at 95% of its limit: the memory model proposes merging lines that say the same thing and shortening wordy ones, once per version of the note and not while the doctor's fixes to it wait for you. An edit is kept only when it merges at most 4 lines under one heading with one source tag, is shorter (a rewording of one line by at least 25 characters or 20% of it), keeps every detail of each line it replaces (every content word, name, number and date) with each line's content words, numbers and dates together and in order (so a merge keeps the right amount with each person), and touches no core memory. The model is asked once per version of the note: its answer is kept, so an edit the day's room leaves unfiled is filed on a later run without asking again, and a spend hold after one note's answer keeps that note's edits | One fix per merge or shortening ("Tidy-up: …"); a line it replaces lands in the former file when you approve |
 
 It stays quiet on what the audit of a real home showed to be fine: an entity link with no note file (entities can
 live in the index alone), a group's line that carries its own `{chat <id>}` tag, untagged lines in place, project and
