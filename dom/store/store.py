@@ -4835,15 +4835,21 @@ class Store:
 
         return await self._run(update)
 
-    async def delete_job(self, job_id: int, expected: str) -> bool:
+    async def delete_job(self, job_id: int, expected: str, *, event: str = "", event_at: str = "") -> bool:
         def delete() -> bool:
             with self._tx() as conn:
                 if conn.execute("SELECT 1 FROM jobs WHERE id = ? AND updated_at = ?", (job_id, expected)).fetchone() is None:
                     return False
+                if conn.execute("SELECT 1 FROM job_runs WHERE job_id = ? AND state = 'delivering'", (job_id,)).fetchone() is not None:
+                    raise RuntimeError("delivering")
                 # Preview limits are independent of whether their source job still exists.
                 conn.execute("UPDATE job_runs SET job_id = NULL WHERE job_id = ? AND slot LIKE 'preview:%'", (job_id,))
                 conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
-                return True
+                if event:
+                    self._insert_owner_event(conn, event, event_at)
+            if event:
+                self._append_owner_event_transcript(event, event_at)
+            return True
 
         return await self._run(delete)
 

@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import re
+import sqlite3
 import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import datetime, time, timedelta, timezone
@@ -23,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from dom import turn_log, webread
 from dom.actions import Actions
 from dom.config import PLAN_TIME
+from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.instruction_text import repeats_instruction
 from dom.notice import send_notice
 from dom.presence import read_habits
@@ -340,7 +342,11 @@ class ScheduledJobs:
 
     async def update(self, key: str, expected: str, spec: JobSpec) -> bool:
         job = await self.app.store.get_job(key)
-        return job is not None and await self.app.store.update_job(job["id"], expected, spec.model_dump(), self._now().isoformat())
+        if job is None:
+            return False
+        if job["status"] == "active" and (issue := self.setup_issue(spec.queries)):
+            raise ValueError(issue)
+        return await self.app.store.update_job(job["id"], expected, spec.model_dump(), self._now().isoformat())
 
     async def pause(self, key: str) -> bool:
         job = await self.app.store.get_job(key)
@@ -357,6 +363,52 @@ class ScheduledJobs:
         return await self.app.store.set_job_status(
             job["id"], job["updated_at"], "active", "", self._now().isoformat(), active_limit=self.app.config.jobs.active_limit,
         )
+
+    async def delete(self, key: str, expected: str) -> tuple[bool, str]:
+        """Archive a scheduled job and its runs before deleting it with a stale-stamp check."""
+        store = self.app.store
+        job = await store.get_job(key)
+        if job is None:
+            return False, "Job not found."
+        if not stamp_matches(job["updated_at"], expected):
+            return False, STALE_MESSAGE
+        runs = await store.job_runs(job["id"], limit=200)
+        ref = job["public_id"]
+        if any(run["state"] == "delivering" for run in runs):
+            return False, f"Cannot delete “{job['title']}” while it is being delivered."
+        event_at = self._now().isoformat()
+        event_text = f"Deleted scheduled job “{job['title']}”."
+        try:
+            archive = await asyncio.to_thread(
+                stage_deletion,
+                self.app.home.root,
+                "job",
+                ref,
+                event_text=event_text,
+                event_at=event_at,
+                rows={"job": job, "runs": runs},
+            )
+        except (OSError, ValueError) as error:
+            log.warning("could not archive scheduled job %s: %s", ref, type(error).__name__)
+            return False, "Could not archive job before deleting."
+        try:
+            deleted = await store.delete_job(job["id"], job["updated_at"], event=event_text, event_at=event_at)
+        except RuntimeError:
+            await asyncio.to_thread(archive.rollback)
+            return False, f"Cannot delete “{job['title']}” while it is being delivered."
+        except sqlite3.Error as error:
+            log.warning("could not delete scheduled job %s: %s", ref, type(error).__name__)
+            await asyncio.to_thread(archive.rollback)
+            return False, "Could not delete job."
+        if not deleted:
+            await asyncio.to_thread(archive.rollback)
+            return False, "Job not found." if await store.get_job(job["id"]) is None else STALE_MESSAGE
+        try:
+            await asyncio.to_thread(archive.commit)
+            await asyncio.to_thread(prune_deletions, self.app.home.root)
+        except OSError as error:
+            log.warning("could not finalize deletion archive for job %s: %s", ref, type(error).__name__)
+        return True, f"Deleted job “{job['title']}”."
 
     async def daily_budget_open(self) -> bool:
         """Whether today's job budget (runs, previews and card drafting) still has room."""

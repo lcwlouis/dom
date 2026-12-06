@@ -1,5 +1,6 @@
 import type { Component } from "svelte";
 import Bell from "@lucide/svelte/icons/bell";
+import CalendarClock from "@lucide/svelte/icons/calendar-clock";
 import ClipboardCheck from "@lucide/svelte/icons/clipboard-check";
 import Brain from "@lucide/svelte/icons/brain";
 import FileText from "@lucide/svelte/icons/file-text";
@@ -66,6 +67,7 @@ export const destinations: Destination[] = [
       { id: "desk", label: "Tasks", href: "/app/work", icon: Monitor, blurb: "Desktop tasks and work Dom set himself, and the computer he works on." },
       { id: "own-work", label: "Own work", href: "/app/work/own-work", icon: Sparkles, blurb: "How Dom's own work runs, and the skills he learned." },
       { id: "reminders", label: "Reminders", href: "/app/work/reminders", icon: Bell, blurb: "What Dom will remind you of, and when." },
+      { id: "jobs", label: "Jobs", href: "/app/work/jobs", icon: CalendarClock, blurb: "Scheduled searches and briefs Dom runs for your DM." },
       { id: "briefs", label: "Briefs", href: "/app/work/briefs", icon: FileText, blurb: "The briefs Dom wrote for you." },
       { id: "files", label: "Files", href: "/app/work/files", icon: FolderOpen, blurb: "The workspace Dom and his desktop share, and the files Dom may read. Browse, preview, upload and download." },
       { id: "library", label: "Library", href: "/app/work/library", icon: Images, blurb: "What Dom made and kept: photos, voice and video notes, his own files and exports." },
