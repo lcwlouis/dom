@@ -370,9 +370,9 @@ Cloudflare. Keep local bearer-token testing on loopback.
   [OpenRouter ZDR](https://openrouter.ai/docs/guides/features/zdr) ·
   [Video generation](https://openrouter.ai/docs/guides/overview/multimodal/video-generation) ·
   [Gemini API terms](https://ai.google.dev/gemini-api/terms).
-- **Jev** can receive recent chat context for triage. The outbound leak check sends proposed text and a
-  bounded selection of headings, names, numbers and other terms from owner notes
-  to the configured Jev endpoint. At or above the configured threshold Dom holds
+- **Jev** can receive recent chat context for triage. The outbound leak check sends the proposed text **and your
+  private notes** to the configured Jev endpoint, so Jev can judge whether the text states a fact recorded in them;
+  [what one check sends](#what-one-check-sends) lists everything. At or above the configured threshold Dom holds
   back the text and alerts the owner. If Jev cannot score the text, Dom may send
   it and record that the check was unavailable. `leak_scan` (`strict`, `standard`,
   `relaxed` or `off`; see [the leak scan](privacy.md#the-privacy-check)) sets the threshold,
@@ -480,14 +480,50 @@ a chat route. A guardrail has no training switch of its own: `no_training` comes
 ## The privacy check
 
 `leak_scan` sets how firmly the Jev check holds back a reply or an online plugin call:
-`strict` (score 0.7), `standard` (1.2, the default and the old `leak_threshold`),
-`relaxed` (2.0) or `off`. Jev scores a message from 0 (nothing private) through 1 (a vague
-allusion) and 2 (reveals a private fact) to 3 (reveals several or sensitive facts), so
-strict holds a mere hint, standard anything beyond an allusion, and relaxed only what
-reveals a fact. `off` skips the Jev check; the local check for credentials and
+`strict` (score 0.7), `standard` (1.5, the default), `relaxed` (2.0) or `off`. Jev scores a
+message from 0 (states nothing from your private notes: banter, a refusal, or only shared
+words and names) through 1 (a vague allusion) and 2 (states or confirms a noted fact) to 3
+(several or sensitive facts), so strict holds a mere hint, standard what is nearer to a
+stated fact than to an allusion, and relaxed only what states one. A hint that scores under
+the level is sent. `off` skips the Jev check; the local check for credentials and
 verbatim private notes in public files and plugin inputs always stays on. An older
 `leak_threshold` still works while `leak_scan` is unset and is shown as the nearest level, or
-as custom. `GET` and `POST /api/leak-scan` read and set it.
+as custom (a `leak_threshold = 1.2` keeps holding at 1.2). `GET` and `POST /api/leak-scan`
+read and set it.
+
+### What one check sends
+
+Each check is one request to the Jev endpoint of `[models.triage]` (its fallbacks are asked when it fails). Through
+OpenRouter it asks for zero data retention; an endpoint you configure elsewhere keeps what its own terms allow. Every
+field is marked as data, not instructions:
+
+- the lines of `private/USER.md` and `private/NOTES.md`, whole, without source and pin marks: up to 3,000 characters of
+  each, which is more than their own limits (1,375 and 2,200). A file grown past that by hand keeps its newest lines,
+  the ones at the bottom, and the log says so once. All of both files goes, whoever is in the chat. The private journal
+  and its archive are not sent;
+- who is in the chat: its title (up to 128 characters) and the names and handles its people have written under, and
+  Dom's (up to 800). Members can write both, so neither counts as making anything public. The chat's own note,
+  `memory/chats/<id>.md`, is not sent: members' claims can end up in it;
+- the newest of the chat's 8 latest messages (220 characters of each, 1,200 in all). Each is marked, from the stored
+  sender ID and never a display name, as yours, as something you forwarded, as Dom's, or as a member's. No sender name
+  goes with a message;
+- any [activity line](../guides/activity-sharing.md) withdrawn in that chat in the last 30 days (up to 1,500), which
+  counts as private again even though the chat heard it;
+- the proposed text. In a reply, the dates and times Dom offered that chat and its current activity lines are
+  replaced by placeholders.
+
+**A fact counts as already public in a chat only if you or Dom said it in those latest messages.** What anyone else
+says there is a claim, as is anything in the title, a member's name or your own forward, and Dom repeating or
+confirming it is still scored as a leak. So once your own words scroll past those messages, or when a fact is known
+there only because others said it, a reply restating it can be held. This is Jev's judgement, not a rule enforced in
+code, so it can miss.
+
+A network plugin call has no chat: only the private notes and the call's arguments are sent. Jev is asked there whether
+the arguments carry a private detail, and a name the notes record counts even when it is the whole query.
+
+When Jev gives no score, an ordinary text reply is sent and a network plugin call runs, each with the failure logged.
+Held back instead: studio media outside your DM, and a reply composed with a chat's activity lines. A message to
+another chat then waits on a card, and `/relay` refuses.
 
 ## Between chats
 
@@ -504,8 +540,8 @@ beyond the models listed above.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,
-  Jev's leak check scores the text before the card is shown, against the
-  owner's private terms minus the names of that group's participants. A card
+  Jev's leak check scores the text before the card is shown, against your private
+  notes, with who is in that group and its latest messages, [as for a reply](#what-one-check-sends). A card
   for a friend's DM is not scored and says so. A group card is not scored when
   Jev has no key or the spend cap skips the call, and then says the leak check
   was unavailable. Two things can leave without a card, both only while
@@ -542,8 +578,8 @@ beyond the models listed above.
   leak check was unavailable. A score that is
   high or missing (Jev down, or the spend cap skipped it) gives a draft its
   usual card and makes `/relay` refuse; Dom never sends on a missing score. The
-  score's private terms include the activity lines withdrawn in the chat it
-  goes to (see below), so a draft restating one scores as a leak. The
+  score also counts the activity lines withdrawn in the chat it
+  goes to as private (see below), so a draft restating one scores as a leak. The
   history words an undo send as "Sent with undo" (source `message_chat_undo`), "Cancelled"
   or, when it fell back to a card, "Became a card, then approved" or "rejected"
   (source `message_chat_undo_card`), never as approved by you, and one still
@@ -562,7 +598,7 @@ beyond the models listed above.
   everywhere. Unapproving, leaving, blocking or returning a turned-on chat to
   pending withdraws what it heard, as turning it off does. A message Dom drafts
   for another chat, or your `/relay`, is never composed from a status and never
-  linked to one, but a line withdrawn in its target chat is a private term for
+  linked to one, but a line withdrawn in its target chat counts as private for
   its leak score, as for a reply. See [Activity sharing](../guides/activity-sharing.md).
 - **"Elsewhere" notes.** After a conversation in a group or friend DM, Dom can
   keep a one-line, facts-only note of it. These notes go into the owner DM's
@@ -749,7 +785,8 @@ shared by their owner-only tools, commands and panels.
 A network-enabled plugin can send what
 it receives to external services, and its commands work only in the owner DM.
 Dom screens tool arguments and command text for known secrets and verbatim owner
-notes, and can run the Jev leak check for network plugin tool calls. See
+notes, and can run the Jev leak check for network plugin tool calls, which
+[sends Jev your private notes and the arguments](#what-one-check-sends). See
 [Writing plugins](../plugins/reference.md) for the limits.
 
 The desktop is the owner's: only the owner DM starts its tasks (a group or a friend can only propose one for the owner to allow, below). Its separate worker receives the task brief,

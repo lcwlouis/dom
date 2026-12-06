@@ -248,8 +248,9 @@ class SelfWork:
 
     async def topic_refusal(self, texts: list[str], messages: Iterable[str] = ()) -> str | None:
         """Why `texts` (a plan's words, or a search query) may not leave Dom as a public topic, or None. Local checks
-        first (`guard.check_public_topic`), then, with the Jev leak check on, its score against the private notes'
-        terms. Anything that cannot be checked is refused."""
+        first (`guard.check_public_topic`), then, with the Jev leak check on, its score against the private notes
+        (the form for input to an online service: no chat is in play, so nothing is already public). Anything that
+        cannot be checked is refused."""
         app, owner = self.app, self.app.owner_id
         jev, cutoff = app.dispatch.jev, app.config.leak_cutoff
         scored = jev is not None and cutoff is not None
@@ -262,13 +263,13 @@ class SelfWork:
             return str(exc)
         except OSError:
             return "It could not be checked against the private notes."
-        if not scored or not (terms := await asyncio.to_thread(guard.private_terms, app.home)):
+        if not scored or not (private := await asyncio.to_thread(guard.private_note_lines, app.home)):
             return None
         score = None
         try:
             with model_request("guard", owner, partial(app.dispatch.background_allowed, owner)):
                 await check_model_allowed()
-                score = await guard.leak_score(jev, terms, "\n".join(texts))
+                score = await guard.leak_score(jev, private, "\n".join(texts), to_service=True)
         except ModelCallSkipped:
             pass
         if score is None:

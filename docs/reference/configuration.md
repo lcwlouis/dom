@@ -35,8 +35,8 @@ uv run python scripts/config_reference.py > docs/reference/configuration.md
 | `media_input_video` | `1` | Most videos Dom is shown as the real clip in one prompt, for chat models that accept video. Zero turns video input off. |
 | `media_input_max_mb` | `6` | Largest attachment, in MB, that is sent to the chat model itself; a bigger one is described by the media model instead. A clip the chat model can't take as video is cut into frame strips instead (a Telegram bot can download up to 20 MB), whatever its size. |
 | `leak_check` | `true` | Use Jev to screen eligible outbound text and network plugin calls for private information. |
-| `leak_scan` | Unset | How strictly the leak check holds messages back: `strict` (0.7), `standard` (1.2) or `relaxed` (2.0) as the minimum Jev score on a 0-3 scale, or `off`, which skips the Jev check (the local check for private text and credentials in public files and plugin inputs always stays on). Unset, the legacy `leak_threshold` applies. |
-| `leak_threshold` | `1.2` | Legacy: minimum Jev score on a 0-3 scale that holds back an outbound reply or online plugin call. Used only while `leak_scan` is unset; a value near a level is shown as that level, any other as custom. |
+| `leak_scan` | Unset | How strictly the leak check holds messages back: `strict` (0.7), `standard` (1.5) or `relaxed` (2.0) as the minimum Jev score on a 0-3 scale, or `off`, which skips the Jev check (the local check for private text and credentials in public files and plugin inputs always stays on). Unset, the legacy `leak_threshold` applies. |
+| `leak_threshold` | `1.5` | Legacy: minimum Jev score on a 0-3 scale that holds back an outbound reply or online plugin call. Used only while `leak_scan` is unset; a value near a level is shown as that level, any other as custom. |
 | `menu_card_minutes` | `45` | Minutes after which Telegram menu cards (`/status`, `/chats`, `/preset`, `/plugins`, `/proposals`, `/reminders`) delete themselves, checked once a minute and at startup. Telegram cannot delete a message older than 48 hours, so a card that old only loses its buttons. Zero keeps cards until closed. |
 
 ## Models

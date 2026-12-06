@@ -182,15 +182,10 @@ class CrossChat:
             try:
                 with model_request("guard", source, partial(self.dispatch.model_allowed, source)):
                     await check_model_allowed()
-                    people = await self.store.chat_participant_names(target)
-                    terms = await asyncio.to_thread(guard.private_terms, self.app.home, people)
                     # A relay is never composed from a status (PAC §16), so nothing is masked as carried; but the
                     # target's withdrawn lines are private there again, for a relay as for a reply.
-                    terms += await self.app.active_context.withdrawn_private_terms(target)
-                    recent_msgs, _ = await self.store.get_recent_chat_messages(target, 8)
-                    recent = guard.format_recent_chat(reversed(recent_msgs))
                     checked = f"{text}\nScene: {scene}" if scene else text
-                    score = await guard.leak_score(self.dispatch.jev, terms, checked, recent_chat=recent)
+                    score = await guard.chat_leak_score(self.app, self.dispatch.jev, target, checked, title=title)
             except ModelCallSkipped:
                 pass
         cleared = score is not None and score < AUTO_SEND_MAX_LEAK
