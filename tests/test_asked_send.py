@@ -340,3 +340,11 @@ async def test_a_name_two_chats_share_names_neither(make_app, http):
 ])
 def test_which_text_names_a_chat(text, names, others, found):
     assert asked_send.named_in([text], names, others) == found
+
+
+async def test_an_asked_for_send_the_leak_check_holds_says_so_on_its_card(make_app, http):
+    app, jev = await chats(make_app, http, Jev(leak=0.96))
+    assert await draft(app, chat_name="Book club", owner_texts=("look it up and send it to Book club",)) == HELD_RESULT
+    await process_ready(app)
+    [card] = previews(app)
+    assert "The leak check held this" in card[2] and "Dom read outside content" not in card[2]

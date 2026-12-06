@@ -205,6 +205,8 @@ class CrossChat:
             body["leak_unavailable"] = True  # a score was wanted and could not be had (not "a private chat is never scored")
         if held:
             body["outside_content"] = True  # the card says why it asks
+            if asked is not None and not cleared:
+                body["leak_held"] = True  # the owner asked for it; the leak check is what asks
         if voice:
             body["voice"] = True
         if video_note:
