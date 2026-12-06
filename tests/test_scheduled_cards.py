@@ -50,7 +50,8 @@ async def test_job_proposal_summary_approval_and_nothing_runs_before_approve(mak
     text = proposals.summary(row)
     assert "Weekdays 08:00" in text
     assert "Top three tech headlines." in text
-    assert "Searches: `top tech news {today}`" in text
+    assert "Searches:\n- top tech news {today}" in text
+    assert row["public_id"] not in text
     assert "Cost: unknown yet" in text
     assert "From your DM" in text
 
@@ -77,7 +78,7 @@ async def test_job_proposal_summary_approval_and_nothing_runs_before_approve(mak
     assert edits and edits[-1][3].inline_keyboard[0][0].text == "✅ Approved"
 
 
-async def test_telegram_job_card_notice_with_public_url_and_full_card_review_button(make_app):
+async def test_telegram_job_card_arrives_whole_with_buttons_and_a_review_link(make_app):
     from dom.config import WebConfig
 
     app = jobs_app(make_app, BRIEF)
@@ -88,17 +89,13 @@ async def test_telegram_job_card_notice_with_public_url_and_full_card_review_but
         "dm",
     )
     prop_ref = await app.store.public_id("p", proposal_id)
-    notice = app.bot.of("send", OWNER)[-1]
-    assert notice[3]["reply_markup"].inline_keyboard[0][0].url == f"https://dom.example/app/waiting?proposal={prop_ref}"
-
-    row = await app.store.get_proposal(proposal_id)
-    await app.proposals.send(row, full=True)
-    full_card = app.bot.of("send", OWNER)[-1]
-    kb = full_card[3]["reply_markup"].inline_keyboard
+    (card,) = app.bot.of("send", OWNER)
+    assert card[2].startswith("Tech brief\n") and "Top headlines." in card[2] and prop_ref not in card[2]
+    kb = card[3]["reply_markup"].inline_keyboard
     assert [b.callback_data for b in kb[0]] == [f"prop:yes:{prop_ref}", f"prop:no:{prop_ref}", f"prop:preview:{prop_ref}"]
-    assert kb[1][0].url == f"https://dom.example/app/waiting?proposal={prop_ref}"
+    assert len(kb) == 2 and kb[1][0].url == f"https://dom.example/app/waiting?proposal={prop_ref}"
 
-    # Tapping Approve on the full card settles its buttons cleanly.
+    # Tapping Approve on the card settles its buttons cleanly.
     await press(app, f"prop:yes:{prop_ref}")
     assert (await app.store.get_proposal(proposal_id))["status"] == "approved"
     assert app.bot.of("markup")[-1][3].inline_keyboard[0][0].text == "✅ Approved"
@@ -134,8 +131,8 @@ async def test_telegram_job_card_buttons_and_preview_callback_never_records_hist
     # Preview sends a notice replying to the card, counts toward job spend, and does not enter chat history.
     history_after = app.store._conn.execute("SELECT COUNT(*) FROM messages WHERE role IN ('user', 'assistant')").fetchone()[0]
     assert history_after == history_before
-    notices = [call for call in app.bot.of("send", OWNER) if "Preview #" in call[2]]
-    assert len(notices) == 1
+    notices = [call for call in app.bot.of("send", OWNER) if "Preview: Tech brief" in call[2]]
+    assert len(notices) == 1 and prop_ref not in notices[0][2]
     assert "Here is the morning brief." in notices[0][2]
     assert notices[0][3].get("reply_parameters") is not None
     assert await app.scheduled.spent_today() >= 0
@@ -596,3 +593,66 @@ async def test_propose_job_called_twice_in_one_turn_with_same_fields_files_one_c
     assert p1["id"] == p2["id"] == p3["id"]
     assert len(await app.proposals.pending()) == 1
     assert len(app.bot.of("send", OWNER)) == 1
+
+
+async def test_an_imported_job_never_runs_or_exists_before_the_owner_approves_its_card(make_app):
+    app = jobs_app(make_app, json.dumps({"title": "Market brief", "instruction": "Send headlines.", "queries": ["markets {today}"]}))
+    app.dispatch.now.at = datetime(2026, 1, 5, 7, 50, tzinfo=timezone.utc)
+    spec = JobSpec(title="Market brief", instruction="Send headlines.", queries=[], days=127, at="08:00")
+    # No way round the card: neither a direct save nor one that names a card still waiting.
+    with pytest.raises(ValueError, match="approval"):
+        await app.scheduled.create(spec, source="import:chatgpt")
+    assert await app.proposals.propose_import_job("2026-01-05T08:00", "Send headlines", "daily", source="import:chatgpt") == "proposed"
+    (card,) = await app.proposals.pending()
+    with pytest.raises(ValueError, match="approval"):
+        await app.scheduled.create(spec, source="import:chatgpt", proposal_id=card["id"])
+    # Bulk approval leaves it, and its time passing runs nothing.
+    assert (await app.proposals.approve_batch([card["id"]]))["approved"] == []
+    drafted = len(app.script.requests)
+    app.dispatch.now.at = datetime(2026, 1, 5, 8, 5, tzinfo=timezone.utc)
+    await app.scheduled.tick(app.dispatch.now())
+    assert await app.store.list_jobs() == []
+    assert len(app.script.requests) == drafted and app.search_client.calls == []
+
+    assert await app.proposals.decide(card["id"], True) == "Approved"
+    (job,) = await app.store.list_jobs()
+    assert job["source"] == "import:chatgpt" and job["proposal_id"] == card["id"]
+
+
+async def test_a_job_proposed_after_reading_outside_content_says_so_and_keeps_its_words_out_of_history(make_app):
+    app = jobs_app(make_app)
+    ctx = _ctx(app)
+    ctx.mark_untrusted()
+    made = json.loads(await PROPOSE_JOB_TOOL.handler(
+        {"title": "Page brief", "instruction": "Send what the page said.", "days": 127, "at": "08:00"}, ctx,
+    ))
+    row = await app.store.get_proposal(await app.store.resolve("p", made["id"]))
+    assert "Dom read outside content before proposing this" in proposals.summary(row)
+    events = [r["text"] for r in app.store._conn.execute("SELECT text FROM messages WHERE role = 'event'")]
+    assert any("after reading outside content" in text for text in events)
+    assert not any("Page brief" in text for text in events)
+    assert await app.store.list_jobs() == []
+    # An edit on the dashboard keeps the warning.
+    await app.proposals.edit_job(row["id"], {"title": "Page brief", "instruction": "Send it.", "queries": [], "days": 127, "at": "08:00"})
+    assert "outside content" in proposals.summary(await app.store.get_proposal(row["id"]))
+
+
+async def test_a_reminder_card_turned_into_a_job_card_settles_as_such_and_shows_the_whole_new_card(make_app):
+    from dom.config import WebConfig
+
+    app = jobs_app(make_app, json.dumps({"title": "Drafted title", "instruction": "Check rates.", "queries": []}))
+    app.config = app.config.model_copy(update={"web": WebConfig(public_url="https://dom.example")})
+    await app.dispatch.reminders.propose_import(
+        "2026-12-01T20:10", "Check the rates", "normal", "daily", source="import:claude", assistant_task=None,
+    )
+    (reminder,) = await app.proposals.pending()
+    await app.proposals.send(reminder)
+    job_ref, _ = await app.proposals.convert_reminder_to_job(reminder["id"])
+    assert app.bot.of("markup")[-1][3].inline_keyboard[0][0].text == "Became a job card"
+    events = [r["text"] for r in app.store._conn.execute("SELECT text FROM messages WHERE role = 'event'")]
+    assert not any("Drafted title" in text for text in events)
+    row = await app.store.get_proposal(await app.store.resolve("p", job_ref))
+    await app.proposals.send(row)
+    card = app.bot.of("send", OWNER)[-1]
+    assert card[2].startswith("Drafted title\n") and "Imported from Claude" in card[2] and job_ref not in card[2]
+    assert card[3]["reply_markup"].inline_keyboard[0][0].callback_data == f"prop:yes:{job_ref}"

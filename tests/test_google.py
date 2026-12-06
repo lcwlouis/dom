@@ -8,6 +8,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import re
 import sqlite3
 import zlib
@@ -580,7 +581,9 @@ async def test_home_calendar_is_owner_only_read_only_and_bounded_to_today_and_to
 
 async def test_home_calendar_shares_concurrent_reads_and_expires_by_clock_day_and_connection(setup, monkeypatch):
     app, fake, client = await ready(setup, "calendar_read")
-    clock = [app.google.clock()]
+    # A whole number of seconds, so adding steps below is exact: from a raw monotonic reading, which depends on the
+    # machine's uptime, (c + 30 + 30) - c can round to just under the 60 second TTL.
+    clock = [float(math.ceil(app.google.clock()))]
     now = [app.dispatch.now()]
     app.google.clock = lambda: clock[0]
     monkeypatch.setattr(app.dispatch, "now", lambda: now[0])

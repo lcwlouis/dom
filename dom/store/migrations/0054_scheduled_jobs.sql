@@ -34,7 +34,8 @@ CREATE INDEX idx_usage_job_run ON usage(job_run_id) WHERE job_run_id IS NOT NULL
 CREATE TABLE proposals_new (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL CHECK(kind IN ('soul_edit', 'memory_fact', 'skill', 'plugin', 'lan_address', 'memory_edit',
-                                      'cross_chat', 'activity_draft', 'activity_level', 'reminder', 'job')),
+                                      'cross_chat', 'activity_draft', 'activity_level', 'reminder', 'desktop_task',
+                                      'job')),
     title TEXT NOT NULL,
     body_json TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected', 'expired')),
@@ -97,4 +98,4 @@ CREATE TABLE job_runs (
     UNIQUE (job_id, slot)
 );
 CREATE INDEX idx_job_runs_started ON job_runs (started_at);
-PRAGMA user_version = 53;
+PRAGMA user_version = 55;

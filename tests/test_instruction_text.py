@@ -126,6 +126,20 @@ async def test_an_existing_instruction_reminder_is_held_not_sent(make_app, impor
     assert app.script.requests == []  # decided by rule, with no model
 
 
+async def test_a_held_reminder_card_arrives_whole_in_the_dm_with_a_dashboard_address(make_app):
+    from dom.config import WebConfig
+
+    app = app_at(make_app)
+    app.config = app.config.model_copy(update={"web": WebConfig(public_url="https://dom.example")})
+    await saved_before_the_rule(app)
+    await app.dispatch.reminders.tick()
+    ((card, _),) = await pending(app)
+    ((_, _, text, options),) = app.bot.of("send", OWNER)
+    assert BRIEF_TASK in text and HELD_TEXT in text and ref(app, "p", card["id"]) not in text
+    buttons = [button.text for line in options["reply_markup"].inline_keyboard for button in line]
+    assert buttons == ["Send as written", "Dismiss", "Make it a job", "Review on dashboard"]
+
+
 async def test_send_as_written_revives_the_same_reminder_and_keeps_sending(make_app):
     app = app_at(make_app, '{"no_response":true}', enabled=False)
     reminder_id = await saved_before_the_rule(app, repeat="")

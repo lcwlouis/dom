@@ -938,6 +938,7 @@ async def delete_plugin(app: App, name: str, expected_hash: str) -> str:
 
 
 async def show_proposals(app: App, page: int = 1) -> None:
+    await app.proposals.close_stale()  # never list a card that could only fail
     rows = await app.proposals.pending()
     if not rows:
         await _send(app, "No pending proposals.")
@@ -958,7 +959,7 @@ async def show_proposals(app: App, page: int = 1) -> None:
         if preview != text or row["kind"] == "cross_chat" or card_only:
             if preview != text:
                 preview += "…"
-            if row["kind"] in ("memory_edit", "cross_chat") or card_only:  # review the exact draft or full diff
+            if row["kind"] in ("memory_edit", "cross_chat", "desktop_task", "job") or card_only:  # review the exact draft, brief or full diff
                 controls = [button for button in controls if not button.callback_data.startswith("prop:yes:")]
             controls.append(InlineKeyboardButton(text=f"Details {number}", callback_data=f"prop:show:{row['public_id']}"))
         if row["kind"] == "plugin" and (review := proposals.review_button(app, json.loads(row["body_json"]))):
@@ -997,6 +998,8 @@ async def approve_proposal_page(app: App, first: int, last: int) -> str:
         held += " 1 memory edit needs its own Approve." if edits == 1 else f" {edits} memory edits need their own Approve."
     if any(row["kind"] == "cross_chat" for row in rows):
         held += " Messages to other chats need their own approval."
+    if any(row["kind"] == "desktop_task" for row in rows):
+        held += " Desktop tasks need their own approval."
     if any(row["kind"] == "plugin" for row in rows):
         held += " Plugins need their own review and approval."
     if any(row["kind"] == "job" for row in rows):

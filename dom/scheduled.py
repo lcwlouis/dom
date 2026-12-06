@@ -707,7 +707,7 @@ class ScheduledJobs:
             if await app.store.record_owner_event_once(f"jobs-budget:{day}", f"Scheduled jobs: {detail}."):
                 await self._notice(owner, "Scheduled jobs reached today's budget", detail)
         if paused:
-            await self._notice(owner, f"Paused job #{job['public_id']} after 3 failed runs", detail, job=job)
+            await self._notice(owner, f"Scheduled job paused after 3 failed runs: {job['title']}", detail, job=job)
         elif notify:
             await self._notice(owner, f"Scheduled job held: {job['title']}" if state == "held" else f"Scheduled job failed: {job['title']}",
                                detail, job=job)

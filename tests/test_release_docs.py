@@ -18,7 +18,7 @@ def test_configuration_reference_matches_generator():
 
 def test_configuration_reference_has_every_toml_key():
     doc = (ROOT / "docs/reference/configuration.md").read_text()
-    root = Config.model_fields.keys() - {"home", "models", "provider_setups", "desktop_mode", "desktop", "openers", "assistant", "jobs", "dispatch", "presence", "self_work", "stt", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"}
+    root = Config.model_fields.keys() - {"home", "models", "provider_setups", "desktop_mode", "desktop", "openers", "assistant", "jobs", "dispatch", "presence", "self_work", "stt", "video_links", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"}
     for name in root:
         assert f"| `{name}` |" in doc
     for section, model in (

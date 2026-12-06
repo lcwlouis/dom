@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import tomllib
@@ -25,7 +26,7 @@ from pydantic import BaseModel
 
 from dom.backup import ARCHIVE_NAME
 from dom.config import Config, DesktopConfig, ProviderEndpoint, validate_config
-from dom import workspace
+from dom import service, video_links, workspace
 from dom.desktop.sandbox import desktop_profile_path, valid_remote_url
 from dom.embedding import EmbeddingProvider
 from dom.home import LIMITS, MAX_SOUL, Home
@@ -240,6 +241,39 @@ def _self_work(config: Config, home: Path) -> Check:
     if ok is not True:
         return Check("warn", "self-directed work", f"Network guard NOT verified at {at}: {detail}. Tasks are refused. {hint}")
     return Check("ok", "self-directed work", f"Network guard verified from inside the sandbox at {at}.")
+
+
+def _video_links(config: Config) -> Check:
+    """Whether watch_video can do more than read titles and captions here."""
+    settings = config.video_links
+    if not settings.enabled:
+        return Check("ok", "video links", "Off.")
+    detail = video_links.describe_tools(settings.download).removeprefix("on: ")
+    if "not installed" in detail:
+        return Check("warn", "video links", f"{detail[0].upper()}{detail[1:]}. See docs/guides/video-links.md.")
+    return Check("ok", "video links", f"{detail[0].upper()}{detail[1:]}.")
+
+
+def _oom_policy() -> Check | None:
+    """The installed Linux service's OOMPolicy: an update leaves an existing unit as it was, and without `continue`
+    systemd stops Dom when a download is killed for memory."""
+    if sys.platform != "linux" or not (service.user_unit_folder() / "dom.service").is_file():
+        return None
+    if not shutil.which("systemctl"):
+        return None
+    command = ["systemctl", "--user", "show", "dom.service", "-p", "OOMPolicy"]
+    try:
+        shown = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None  # no user manager to ask, so the value is unknown
+    if shown == "OOMPolicy=continue":
+        return Check("ok", "service OOMPolicy", "continue.")
+    return Check(
+        "warn", "service OOMPolicy",
+        "Not continue, so a download killed for memory stops Dom: add OOMPolicy=continue under [Service] "
+        "(systemctl --user edit dom.service), then run systemctl --user daemon-reload && "
+        "systemctl --user restart dom.service.",
+    )
 
 
 def _bot_change(home: Path) -> Check | None:
@@ -536,6 +570,9 @@ def run(home: Path, *, online: bool = False) -> int:
         checks.append(_self_work(config, home))
         if not misplaced_key:
             checks.extend(_scheduled_jobs(config, home))
+        checks.append(_video_links(config))
+    if (oom_policy := _oom_policy()) is not None:
+        checks.append(oom_policy)
     runner = PluginRunner(home=home)
     if bwrap_available(runner):
         checks.append(Check("ok", "bwrap", "Bubblewrap is available."))

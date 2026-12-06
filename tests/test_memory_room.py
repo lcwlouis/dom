@@ -744,8 +744,11 @@ OWES = "ben owes anna 40 for the concert tickets"
     ("anna owes ben 40 for concert tickets", False),  # the roles swap: every word kept, never filed
     ("ben owes anna 40 for concert tickets", True),  # only a function word dropped
 ])
-async def test_a_tidy_up_that_swaps_lower_case_roles_is_never_filed(make_app, new, filed):
+async def test_a_tidy_up_that_swaps_lower_case_roles_is_never_filed(make_app, monkeypatch, new, filed):
     """Second review of PR #164: both names lower case, so the capitalised-name order check never saw the swap."""
+    from dom import memory_doctor
+
+    monkeypatch.setattr(memory_doctor, "TIDY_MIN_SHARE", 0)  # this is about the word check, not the saving
     app = doctor_app(make_app)
     text = tight_notes().replace("- Allergic to peanuts and cashews", f"- {OWES}")
     put_old_note(app.home, TIGHT, text)

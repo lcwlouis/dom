@@ -42,7 +42,7 @@ def test_install_dry_run_prints_units_and_commands_without_writes(install, capsy
     assert f'ExecStart={app}/.venv/bin/python -m dom run "{home.parent}/instance space $$HOME %%h"' in out
     assert f'ExecStart={app}/.venv/bin/python -m dom backup "{home.parent}/instance space $$HOME %%h" --keep 7' in out
     for line in (
-        "MemoryHigh=500M", "MemoryMax=700M", "Restart=on-failure", "RestartSec=15", "Nice=5",
+        "MemoryHigh=500M", "MemoryMax=700M", "OOMPolicy=continue", "Restart=on-failure", "RestartSec=15", "Nice=5",
         "IOSchedulingClass=idle", "OnCalendar=*-*-* 04:00:00", "Persistent=true",
         "systemctl --user daemon-reload", "systemctl --user enable --now dom.service dom-backup.timer",
         "loginctl enable-linger",

@@ -1019,7 +1019,8 @@ PERMISSIONS = (
                "window, with a Cancel button in your DM, once it passes the private-text check and the leak scan. Your "
                "own /relay <group> <text> (groups only) goes out at once. A draft that fails the private-text check is "
                "refused with no card; one whose leak scan is raised or missing, or that Dom starts elsewhere, waits "
-               "for your Approve."),
+               "for your Approve. So does one from a reply that read web pages, mail or files, unless your own message "
+               "named that chat and what to send."),
     Permission("openers", ("openers", "enabled"), "Start conversations in your DM",
                "Dom may message you first a few times a day."),
     Permission("assistant", ("assistant", "enabled"), "Assistant mode",
