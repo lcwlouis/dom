@@ -1,1 +1,0 @@
-- **Tasks get room to finish.** Self-directed tasks now default to up to 40 steps and 30 minutes, and at least 25 steps and 15 minutes. If your `config.toml` sets `[self_work] max_steps` or `max_minutes`, your numbers still apply.
