@@ -29,6 +29,7 @@ from aiogram.types import (
 
 from dom import memory_export, memory_import, proposals, reflection, release, skills, traits
 from dom import window as chat_window
+from dom.reminders import needs_review
 from dom.studio.profile import unserved_note
 from dom.t3 import update as t3_update
 from dom._version import VERSION
@@ -960,10 +961,13 @@ async def show_proposals(app: App, page: int = 1) -> None:
         text = " ".join(proposals.summary(row, number=number).split())
         preview = text.encode("utf-16-le")[:720].decode("utf-16-le", errors="ignore")
         controls = proposals.buttons(row["public_id"], number=number)
-        if preview != text or row["kind"] == "cross_chat":
+        # A job with no days picked, and a reminder that reads like an instruction, are decided from their own card.
+        body = json.loads(row["body_json"])
+        card_only = (row["kind"] == "job" and not body.get("days")) or (row["kind"] == "reminder" and needs_review(body))
+        if preview != text or row["kind"] == "cross_chat" or card_only:
             if preview != text:
                 preview += "…"
-            if row["kind"] in ("memory_edit", "cross_chat", "desktop_task"):  # review the exact draft, brief or full diff
+            if row["kind"] in ("memory_edit", "cross_chat", "desktop_task", "job") or card_only:  # review the exact draft, brief or full diff
                 controls = [button for button in controls if not button.callback_data.startswith("prop:yes:")]
             controls.append(InlineKeyboardButton(text=f"Details {number}", callback_data=f"prop:show:{row['public_id']}"))
         if row["kind"] == "plugin" and (review := proposals.review_button(app, json.loads(row["body_json"]))):
@@ -1006,6 +1010,8 @@ async def approve_proposal_page(app: App, first: int, last: int) -> str:
         held += " Desktop tasks need their own approval."
     if any(row["kind"] == "plugin" for row in rows):
         held += " Plugins need their own review and approval."
+    if any(row["kind"] == "job" for row in rows):
+        held += " Scheduled jobs need their own approval."
     results = [await app.proposals.decide(row["id"], True) for row in bulk]
     approved = results.count("Approved")
     errors = [result for result in results if result not in ("Approved", "already handled")]

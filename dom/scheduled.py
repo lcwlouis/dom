@@ -11,18 +11,19 @@ import math
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from dom import turn_log, webread
 from dom.actions import Actions
 from dom.config import PLAN_TIME
+from dom.instruction_text import repeats_instruction
 from dom.notice import send_notice
 from dom.presence import read_habits
 from dom.scheduled_send import WINDOW, compose_and_deliver, latest_slot, scheduled
@@ -100,6 +101,79 @@ class JobSpec(BaseModel):
         if not at.isascii() or not PLAN_TIME.fullmatch(at):
             raise ValueError("Use a local time such as 08:00.")
         return at
+
+
+DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_WHEN_TIME = re.compile(r"(?:^|T|\s)([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?:\b|$)")
+
+
+def schedule_label(days: int, at: str) -> str:
+    """Human-readable local schedule for a job or pending job card."""
+    if days <= 0:
+        return f"Pick days · {at}"
+    if days == 127:
+        return f"Daily {at}"
+    if days == 31:
+        return f"Weekdays {at}"
+    if days == 96:
+        return f"Weekends {at}"
+    picked = ", ".join(name for bit, name in enumerate(DAY_NAMES) if days & (1 << bit))
+    return f"{picked} {at}" if picked else f"Pick days · {at}"
+
+
+def in_sleep_hours(at: str, start: time, end: time) -> bool:
+    """Whether `at` (local HH:MM) falls inside Dom's [sleep_start, sleep_end) window."""
+    if not PLAN_TIME.fullmatch(at):
+        return False
+    target = time.fromisoformat(at)
+    if start < end:
+        return start <= target < end
+    return target >= start or target < end
+
+
+def parse_job_schedule(when: str, repeat: str, tz: ZoneInfo) -> tuple[int, str]:
+    """Derive a job's `(days_mask, at)` from an imported reminder's `when` and `repeat`."""
+    from dom.reminders import _parse_when
+
+    at = "09:00"
+    weekday: int | None = None
+    if when:
+        try:
+            local = _parse_when(when, tz).astimezone(tz)
+            at = local.strftime("%H:%M")
+            weekday = local.weekday()
+        except ValueError:
+            if match := _WHEN_TIME.search(when):
+                at = f"{match.group(1)}:{match.group(2)}"
+    cadence = (repeat or "").strip().lower()
+    if cadence == "daily":
+        return 127, at
+    if cadence == "weekdays":
+        return 31, at
+    if cadence == "weekly":
+        return (1 << weekday) if weekday is not None else 0, at
+    return 0, at
+
+
+def validate_job_fields(data: dict, *, allow_empty_days: bool = False) -> dict:
+    """Validate job fields, optionally allowing `days == 0` on an unscheduled pending card."""
+    if allow_empty_days and data.get("days") == 0:
+        validated = JobSpec.model_validate({**data, "days": 1})
+        return validated.model_dump() | {"days": 0}
+    return JobSpec.model_validate(data).model_dump()
+
+
+def job_validation_message(exc: ValidationError) -> str:
+    """Turn Pydantic validation errors into a short human-readable sentence."""
+    parts = []
+    for err in exc.errors()[:3]:
+        msg = err.get("msg", "Invalid job field.").removeprefix("Value error, ").strip()
+        loc = ".".join(str(part) for part in err.get("loc", ()))
+        if loc and err.get("type") != "value_error" and loc not in msg.lower():
+            parts.append(f"{loc}: {msg}")
+        elif msg:
+            parts.append(msg)
+    return "; ".join(parts) or "The scheduled job details are invalid."
 
 
 def _day_bounds(now: datetime, tz: ZoneInfo) -> tuple[str, str, str]:
@@ -239,6 +313,31 @@ class ScheduledJobs:
             spec.model_dump(), source, self._now().isoformat(), self.app.config.jobs.active_limit, proposal_id=proposal_id,
         )
 
+    async def approve_proposal(self, proposal_id: int, at: datetime) -> dict | None:
+        if self._owner() is None or not self.app.config.jobs.enabled:
+            raise ValueError("Turn on scheduled jobs in Settings first.")
+
+        def prepare(body: dict) -> tuple[dict, str]:
+            if not int(body.get("days") or 0):
+                raise ValueError("Pick at least one day before approving.")
+            try:
+                spec = JobSpec.model_validate({
+                    "title": body.get("title"),
+                    "instruction": body.get("instruction"),
+                    "queries": body.get("queries", []),
+                    "days": body.get("days"),
+                    "at": body.get("at"),
+                })
+            except ValidationError as exc:
+                raise ValueError(job_validation_message(exc)) from None
+            if issue := self.setup_issue(spec.queries):
+                raise ValueError(issue)
+            return spec.model_dump(), schedule_label(spec.days, spec.at)
+
+        return await self.app.store.approve_job_proposal(
+            proposal_id, at.astimezone(timezone.utc).isoformat(), self.app.config.jobs.active_limit, prepare,
+        )
+
     async def update(self, key: str, expected: str, spec: JobSpec) -> bool:
         job = await self.app.store.get_job(key)
         return job is not None and await self.app.store.update_job(job["id"], expected, spec.model_dump(), self._now().isoformat())
@@ -258,6 +357,10 @@ class ScheduledJobs:
         return await self.app.store.set_job_status(
             job["id"], job["updated_at"], "active", "", self._now().isoformat(), active_limit=self.app.config.jobs.active_limit,
         )
+
+    async def daily_budget_open(self) -> bool:
+        """Whether today's job budget (runs, previews and card drafting) still has room."""
+        return not _at_cap(await self.spent_today(), self.app.config.jobs.day_usd)
 
     async def spent_today(self) -> float:
         _, start, end = _day_bounds(self._now(), ZoneInfo(self.app.config.timezone))
@@ -543,6 +646,8 @@ class ScheduledJobs:
             elif any(not _known_links(bubble.text, {result.domain for result in found if result.domain})
                      for bubble in actions.bubbles):
                 reason = "the message linked outside the screened sources"
+            elif repeats_instruction(output, job["instruction"]):
+                reason = "the message repeated the job's instruction instead of carrying it out"
             elif any(job_claim(bubble.text) for bubble in actions.bubbles):
                 reason = "the message claimed an action Dom did not take"
             else:

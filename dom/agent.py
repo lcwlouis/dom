@@ -424,7 +424,7 @@ async def run_turn(
         return reply
 
     async def succeed(actions: Actions) -> Actions:
-        if required_reminder and not ledger.reminder_created():
+        if required_reminder and not (ledger.reminder_created() or ledger.job_proposed()):
             turn_log.step("Reminder not set")
             log.info("chat %s: reminder not set", ctx.chat_id)
         actions = await verify(actions, ledger, requested, ctx, keep_word and bool(offered or requested))
@@ -592,6 +592,8 @@ async def run_turn(
             return False
         name = required_tool[0]
         if name == "remind":
+            if required_reminder and ledger.job_proposed():
+                return False  # scheduled work went up as a job card: a reminder too would send its text word for word
             return not (ledger.reminder_created() if required_reminder else any(
                 item.facts.get("include_history") for item in ledger.match("remind", "list")
             ))
@@ -605,7 +607,8 @@ async def run_turn(
         then only answer in words, and claimed it done with nothing behind it. Like that recovery, this is a format
         correction: it leaves the turn's one put-back for the answer (an escalated retry on another model needs it)."""
         nonlocal malformed_put_back
-        if malformed_put_back or not offered or not (required_tool_missing() or unbacked()):
+        undone = tuple(item for item in unbacked() if not (item.kind == "reminder" and ledger.job_proposed()))
+        if malformed_put_back or not offered or not (required_tool_missing() or undone):
             return False
         malformed_put_back = True
         trace.append("malformed put back")

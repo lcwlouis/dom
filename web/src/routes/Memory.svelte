@@ -362,6 +362,21 @@
     }
   }
 
+  async function makeJob(id: string) {
+    if (deciding) return;
+    deciding = true;
+    try {
+      const result = await send<{ ok: boolean; message: string; job_id: string }>("/api/waiting/reminder/to-job", { id });
+      toast.show("ok", result.message);
+      shell.refresh();
+      navigate(`/app/waiting?proposal=${result.job_id}`);
+    } catch {
+      // send() showed the error toast
+    } finally {
+      deciding = false;
+    }
+  }
+
   /** A group's Approve all (it asks first), through the Waiting page's API; the page's own lists are read again after it. */
   async function approveAll(ids: string[]) {
     if (deciding) return;
@@ -583,12 +598,20 @@
               <li id={`waiting-proposal-${reminder.id}`} tabindex="-1" class={linkedEdit === reminder.id ? LINKED : "rounded-xl outline-none"}>
                 <ReviewItem kind="Imported reminder" title={reminder.title} icon={Bell} id={reminder.id} problem={pending[reminder.id]}>
                   {#if reminder.label !== "Imported reminder"}<p class="text-meta text-muted-foreground">{reminder.label}</p>{/if}
-                  <ReminderDetail text={reminder.text} canApprove={reminder.can_approve} unavailable={reminder.unavailable} />
+                  <ReminderDetail
+                    text={reminder.text}
+                    canApprove={reminder.can_approve}
+                    unavailable={reminder.unavailable}
+                    held={reminder.held}
+                    canMakeJob={Boolean(reminder.can_make_job)}
+                    busy={deciding}
+                    onmakejob={() => makeJob(reminder.id)}
+                  />
                   {#snippet actions()}
                     {#if !reminder.can_approve}
                       <Button variant="outline" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "reject" })}>Dismiss</Button>
                     {:else}
-                      <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "approve" })}>Approve</Button>
+                      <Button disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "approve" })}>{reminder.held ? "Send as written" : "Approve"}</Button>
                       <Button variant="destructive" disabled={deciding} onclick={() => decide("/api/memory/proposal", { id: reminder.id, decision: "reject" })}>Reject</Button>
                     {/if}
                   {/snippet}

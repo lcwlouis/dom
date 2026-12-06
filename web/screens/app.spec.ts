@@ -234,9 +234,10 @@ for (const scheme of ["dark", "light"] as const) {
               ...common,
               id: "p000000000000002",
               title: "Send a morning market brief",
-              text: "Daily, starting 2026-12-01 09:00\nDom can't run this assistant task on a schedule yet.",
+              text: "Daily, starting 2026-12-01 09:00\nTurn on scheduled jobs in Settings to run this.",
               can_approve: false,
-              unavailable: "Dom can't run this assistant task on a schedule yet.",
+              unavailable: "Turn on scheduled jobs in Settings to run this.",
+              can_make_job: false,
             },
           ] } });
         });
@@ -247,8 +248,9 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(reminder.getByRole("button", { name: "Approve" })).toBeVisible();
         await expect(reminder.getByText("Daily, starting 2026-12-01 20:10")).toBeVisible();
         await expect(task.getByText("Daily, starting 2026-12-01 09:00")).toBeVisible();
-        await expect(task.getByText("Dom can't run this assistant task on a schedule yet.")).toBeVisible();
+        await expect(task.getByText("Turn on scheduled jobs in Settings to run this.")).toBeVisible();
         await expect(task.getByRole("button", { name: "Approve" })).toHaveCount(0);
+        await expect(task.getByRole("button", { name: "Make it a job" })).toHaveCount(0);
         await expect(task.getByRole("button", { name: "Dismiss" })).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
         await page.screenshot({ path: info.outputPath("imported-reminders-waiting.png"), fullPage: true });
@@ -267,9 +269,10 @@ for (const scheme of ["dark", "light"] as const) {
               ...common,
               id: "p000000000000002",
               title: "Send a morning market brief",
-              text: "Daily, starting 2026-12-01 09:00\nDom can't run this assistant task on a schedule yet.",
+              text: "Daily, starting 2026-12-01 09:00\nTurn on scheduled jobs in Settings to run this.",
               can_approve: false,
-              unavailable: "Dom can't run this assistant task on a schedule yet.",
+              unavailable: "Turn on scheduled jobs in Settings to run this.",
+              can_make_job: false,
             },
           ] } });
         });
@@ -279,11 +282,147 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(reminder.getByRole("button", { name: "Approve" })).toBeVisible();
         await expect(reminder.getByText("Daily, starting 2026-12-01 20:10")).toBeVisible();
         await expect(task.getByText("Daily, starting 2026-12-01 09:00")).toBeVisible();
-        await expect(task.getByText("Dom can't run this assistant task on a schedule yet.")).toBeVisible();
+        await expect(task.getByText("Turn on scheduled jobs in Settings to run this.")).toBeVisible();
         await expect(task.getByRole("button", { name: "Approve" })).toHaveCount(0);
+        await expect(task.getByRole("button", { name: "Make it a job" })).toHaveCount(0);
         await expect(task.getByRole("button", { name: "Dismiss" })).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
         await page.screenshot({ path: info.outputPath("imported-reminders-memory-review.png"), fullPage: true });
+        expect(problems).toEqual([]);
+      });
+
+      test("waiting: job card shows details, edit form with sleep glyph, preview, and Make it a job conversion", async ({ page }, info) => {
+        const problems = await watch(page);
+        let cards = [
+          {
+            type: "proposal",
+            id: "p000000000000010",
+            kind: "reminder",
+            label: "Reminder imported from ChatGPT",
+            title: "Send a morning market brief",
+            text: "Daily, starting 2026-12-01 09:00\nDom can't run this assistant task on a schedule yet.",
+            can_approve: false,
+            unavailable: "Dom can't run this assistant task on a schedule yet.",
+            can_make_job: true,
+          },
+          {
+            type: "proposal",
+            id: "p000000000000011",
+            kind: "job",
+            label: "From your DM",
+            title: "Morning tech brief",
+            instruction: "Send the top three tech headlines.",
+            queries: ["top tech news {today}"],
+            days: 31,
+            at: "02:30",
+            schedule: "Weekdays 02:30",
+            can_approve: true,
+            unavailable: "",
+            jobs_enabled: true,
+            in_sleep_hours: true,
+            estimated_cost: 0.03,
+            preview: { state: "preview", text: "1. Example story", cost: 0.03, detail: "" },
+          },
+        ];
+        await page.route(/\/api\/waiting(\?.*)?$/, async (route) => {
+          const response = await route.fetch();
+          const data = await response.json();
+          await route.fulfill({
+            response,
+            json: { ...data, count: cards.length, jobs_enabled: true, sleep_hours: { start: "23:59", end: "07:30" }, cards },
+          });
+        });
+        await page.route("**/api/waiting/reminder/to-job", async (route) => {
+          const response = await route.fetch();
+          cards = [
+            cards[1],
+            {
+              type: "proposal",
+              id: "p000000000000012",
+              kind: "job",
+              label: "Imported from ChatGPT",
+              title: "Market brief",
+              instruction: "Send market headlines.",
+              queries: ["market headlines {today}"],
+              days: 127,
+              at: "09:00",
+              schedule: "Daily 09:00",
+              can_approve: true,
+              unavailable: "",
+              jobs_enabled: true,
+              in_sleep_hours: false,
+              estimated_cost: null,
+              preview: null,
+            } as any,
+          ];
+          const base = await (await page.request.get("/api/waiting")).json();
+          await route.fulfill({
+            status: 200,
+            json: {
+              ...base,
+              ok: true,
+              message: "Created job card: Market brief",
+              job_id: "p000000000000012",
+              count: cards.length,
+              jobs_enabled: true,
+              sleep_hours: { start: "23:59", end: "07:30" },
+              cards,
+            },
+          });
+        });
+        await page.route("**/api/waiting/job/edit", async (route) => {
+          const payload = route.request().postDataJSON();
+          cards = cards.map((c) =>
+            c.id === payload.id
+              ? {
+                  ...c,
+                  title: payload.title,
+                  instruction: payload.instruction,
+                  queries: payload.queries,
+                  days: payload.days,
+                  at: payload.at,
+                  schedule: "Daily 09:00",
+                  preview: null,
+                  estimated_cost: null,
+                  in_sleep_hours: false,
+                }
+              : c,
+          );
+          const base = await (await page.request.get("/api/waiting")).json();
+          await route.fulfill({
+            status: 200,
+            json: {
+              ...base,
+              ok: true,
+              message: "Saved job draft.",
+              count: cards.length,
+              jobs_enabled: true,
+              sleep_hours: { start: "23:59", end: "07:30" },
+              cards,
+            },
+          });
+        });
+
+        await page.goto("/app/waiting");
+        const jobCard = page.getByRole("group", { name: /Morning tech brief/ });
+        await expect(jobCard.getByText("Weekdays 02:30")).toBeVisible();
+        await expect(jobCard.getByText("≈ $0.03 a run")).toBeVisible();
+        await expect(jobCard.getByRole("button", { name: "Runs during Dom's sleep hours" })).toBeVisible();
+        await expect(jobCard.getByText("top tech news {today}")).toBeVisible();
+        await expect(jobCard.getByText("Preview (not sent)")).toBeVisible();
+        await expect(jobCard.getByText("1. Example story")).toBeVisible();
+        await page.screenshot({ path: info.outputPath("waiting-job-card.png"), fullPage: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+
+        const remCard = page.getByRole("group", { name: /Send a morning market brief/ });
+        await remCard.getByRole("button", { name: "Make it a job" }).click();
+        const converted = page.getByRole("group", { name: /Market brief/ });
+        await expect(converted.getByLabel("Title")).toHaveValue("Market brief");
+        await expect(converted.getByRole("button", { name: "Mon" })).toHaveAttribute("aria-pressed", "true");
+        await page.screenshot({ path: info.outputPath("waiting-job-edit.png"), fullPage: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+        await converted.getByRole("button", { name: "Save changes" }).click();
+        await expect(converted.getByText("Daily 09:00")).toBeVisible();
         expect(problems).toEqual([]);
       });
 

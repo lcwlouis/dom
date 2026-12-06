@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 import httpx
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
+from pydantic import ValidationError
 
 from dom import global_search, own_code
 from dom.actions import MOVE_REMINDER_REQUEST
@@ -28,6 +29,7 @@ from dom.home import Home
 from dom.models import Scope
 from dom.notice import shorten
 from dom.presence import Habits, Presence
+from dom.scheduled import JobSpec, job_validation_message, schedule_label
 from dom.search import SearchClient, SearchRouter
 from dom.skills import BODY_LIMIT, NAME_LIMIT, skills_list, view_text
 from dom.store import Store
@@ -283,6 +285,8 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         if row is None or (isinstance(ref, str) and ref.startswith("r") and row["public_id"] != ref):
             return "error: reminder not found; use list to find its id"
         if action == "update":
+            if isinstance(new_text := args.get("text"), str) and new_text != row["text"] and await ctx.reminders.holds(new_text):
+                return INSTRUCTION_TEXT_REFUSED
             result = await ctx.reminders.update(reminder_id, args, expected_created_at=row["created_at"])
         elif await ctx.reminders.cancel(reminder_id, row["created_at"]):
             result = ctx.reminders.describe({**row, "status": "cancelled"})
@@ -295,6 +299,8 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         if ctx.app is None or (goal_id := await ctx.app.store.resolve("g", goal_ref)) is None or await ctx.app.goals.get(goal_id) is None:
             return f"error: Goal #{goal_ref} not found."
     text, repeat = args.get("text"), args.get("repeat", "")
+    if isinstance(text, str) and await ctx.reminders.holds(text):
+        return INSTRUCTION_TEXT_REFUSED
     try:
         reminder_id, due = await ctx.reminders.schedule(args.get("when"), text, args.get("importance", "normal"), repeat)
     except PastReminderTime:
@@ -314,6 +320,13 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     return json.dumps(result)
 
 
+INSTRUCTION_TEXT_REFUSED = (
+    "error: this text reads like an instruction for you, and a reminder is sent word for word, so nothing was saved. "
+    "Write it as a note to the owner. For scheduled work that looks something up or composes something, use propose_job "
+    "if it is offered; otherwise say you can't schedule that."
+)
+
+
 NO_NAGGING = (
     "This reminder fires once at that time (or once per repeat). Nothing re-pings him until he says done, and "
     "critical does not do that either. Tell him plainly, and don't promise to keep nagging."
@@ -331,6 +344,8 @@ REMIND_TOOL = Tool(
         "Importance: critical is delivered even while you sleep and a failed delivery is retried until it goes "
         "through; normal waits until you wake; casual may be skipped if it is hours late. Every reminder fires once per "
         "occurrence: none nags, re-pings or follows up until he says done, so never promise that. "
+        "A reminder's text is a plain note sent to the owner, never an instruction for you: for scheduled work that looks "
+        "something up or composes something, use propose_job when it is offered. "
         "Give an ISO-8601 date and time in the configured timezone or "
         "with an offset. For a clear clock time given without a date, use its next occurrence in the owner's time zone. "
         "The result gives the scheduled local time, reminder text and repeat setting. "
@@ -352,6 +367,144 @@ REMIND_TOOL = Tool(
         "required": ["action"],
     },
     handler=_remind,
+    scopes={"owner_dm"},
+)
+
+
+async def _propose_job(args: dict, ctx: TurnCtx) -> str:
+    if ctx.app is None or not ctx.is_owner_dm():
+        return "error: scheduled jobs are available only in the owner's DM"
+    if not ctx.app.config.jobs.enabled:
+        return "error: scheduled jobs are off"
+    try:
+        spec = JobSpec.model_validate({
+            "title": args.get("title"),
+            "instruction": args.get("instruction"),
+            "queries": args.get("queries") if args.get("queries") is not None else [],
+            "days": args.get("days"),
+            "at": args.get("at"),
+        })
+    except ValidationError as exc:
+        return f"error: {job_validation_message(exc)}"
+    try:
+        outside = {"outside_content": True} if ctx.tainted else {}
+        proposal_id = await ctx.app.proposals.create("job", spec.title, spec.model_dump() | outside, "dm")
+    except ValueError as exc:
+        return f"error: {exc}"
+    ref = await ctx.app.store.public_id("p", proposal_id)
+    return json.dumps({
+        "id": ref,
+        "status": "proposed",
+        "title": spec.title,
+        "schedule": schedule_label(spec.days, spec.at),
+        "queries": spec.queries,
+    }, ensure_ascii=False)
+
+
+PROPOSE_JOB_TOOL = Tool(
+    name="propose_job",
+    description=(
+        "Owner's DM only. Propose scheduled work that looks something up or composes something: a brief, a price check, an alert. "
+        "Sends an approval card to the owner (nothing runs until they approve it). Draft any web search queries from the request "
+        "(0 to 2 queries; use {today} for the local date). days is a 7-bit mask with Monday=1, Tuesday=2, Wednesday=4, Thursday=8, "
+        "Friday=16, Saturday=32, Sunday=64 (127=daily, 31=weekdays, 96=weekends); at is local HH:MM."
+    ),
+    schema={
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "maxLength": 60},
+            "instruction": {"type": "string", "maxLength": 1000},
+            "queries": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 120},
+                "maxItems": 2,
+                "default": [],
+            },
+            "days": {"type": "integer", "minimum": 1, "maximum": 127},
+            "at": {"type": "string", "description": "Local 24-hour time HH:MM"},
+        },
+        "required": ["title", "instruction", "days", "at"],
+        "additionalProperties": False,
+    },
+    handler=_propose_job,
+    scopes={"owner_dm"},
+)
+
+
+async def _jobs(args: dict, ctx: TurnCtx) -> str:
+    app = ctx.app
+    if app is None or not ctx.is_owner_dm():
+        return "error: scheduled jobs are available only in the owner's DM"
+    if not app.config.jobs.enabled:
+        return "error: scheduled jobs are off"
+    action = args.get("action")
+    if action == "list":
+        rows = await app.store.list_jobs()
+        last_runs = {}
+        for row in rows:
+            runs = await app.store.job_runs(row["id"])
+            if run := next((run for run in runs if not run["slot"].startswith("preview:")), None):
+                last_runs[row["id"]] = {"date": run["slot"], "state": run["state"]}
+        return json.dumps([
+            {
+                "id": row["public_id"],
+                "title": row["title"],
+                "schedule": schedule_label(row["days"], row["at"]),
+                "days": row["days"],
+                "at": row["at"],
+                "queries": row["queries"],
+                "instruction": row["instruction"],
+                "status": row["status"],
+                "paused_reason": row["paused_reason"],
+                "failures": row["failures"],
+                "last_run": last_runs.get(row["id"]),
+            }
+            for row in rows
+        ], ensure_ascii=False)
+    if action in ("pause", "resume"):
+        raw_id = args.get("job_id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            return "error: job_id must be a job's id, as the jobs list shows it"
+        if action == "resume" and ctx.tainted:  # outside content may have asked for this: pausing is safe, resuming is not
+            return (
+                "error: Not resumed: Dom read outside content in this turn, so only the owner resumes a job. "
+                "Tell the owner they can resume it on the dashboard."
+            )
+        job = await app.store.get_job(raw_id.strip())
+        if job is None:
+            return f"error: Job #{raw_id.strip()} not found."
+        if action == "pause":
+            if not await app.scheduled.pause(job["public_id"]):
+                return f"error: Job #{job['public_id']} changed while pausing it, so it was not paused. Check the jobs list and try again."
+            await app.store.record_owner_event(f"Paused job #{job['public_id']} ({job['title']})")
+            return json.dumps({"id": job["public_id"], "title": job["title"], "status": "paused"}, ensure_ascii=False)
+        try:
+            resumed = await app.scheduled.resume(job["public_id"])
+        except ValueError as exc:
+            return f"error: {exc}"
+        if not resumed:
+            return f"error: Job #{job['public_id']} changed while resuming it, so it was not resumed. Check the jobs list and try again."
+        await app.store.record_owner_event(f"Resumed job #{job['public_id']} ({job['title']})")
+        return json.dumps({"id": job["public_id"], "title": job["title"], "status": "active"}, ensure_ascii=False)
+    return "error: action must be list, pause or resume"
+
+
+JOBS_TOOL = Tool(
+    name="jobs",
+    description=(
+        "Owner's DM only. List scheduled jobs, or pause or resume one by its job id (resuming is refused after Dom has read outside content). "
+        "Deleting a job and editing what it does happen on the dashboard, or through a new propose_job card."
+    ),
+    schema={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["list", "pause", "resume"]},
+            "job_id": {"type": "string", "description": "A job's id, as action=list shows it"},
+        },
+        "required": ["action"],
+        "additionalProperties": False,
+    },
+    handler=_jobs,
     scopes={"owner_dm"},
 )
 
@@ -1275,6 +1428,8 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     ]
     if app.config.memory_self_edit:  # a setting, so it changes rarely; sits before the tools that come and go
         owner_only.extend((PROPOSE_MEMORY_EDIT_TOOL, MEMORY_CHECKUP_TOOL))
+    if app.config.jobs.enabled:
+        owner_only.extend((PROPOSE_JOB_TOOL, JOBS_TOOL))
     if app.config.studio.event_day_max_multiplier > 1 and any(
         getattr(app.config.studio, switch) for switch in ("voice", "video_notes", "images", "special")
     ):

@@ -337,7 +337,7 @@ export type MemoryEdit = { id: string; kind: "soul_edit" | "memory_edit"; label:
  * line edited, as runs of text kept ("="), dropped ("-") or written ("+"), in reading order. */
 export type DiffRow = string | { words: ["=" | "-" | "+", string][] };
 /** An imported routine proposed as a reminder (plain reminder to approve, or assistant work flagged as not schedulable yet). */
-export type MemoryReminder = { id: string; kind: "reminder"; label: string; title: string; text: string; can_approve: boolean; unavailable?: string };
+export type MemoryReminder = { id: string; kind: "reminder"; label: string; title: string; text: string; can_approve: boolean; unavailable?: string; held?: string; can_make_job?: boolean };
 /**
  * `organizing`: approved imported facts still waiting for Dom's downtime to organize them into the notes. Of those,
  * `organizing_full` wait for room in a full note (by note, until it changes) and `organizing_stuck` failed too often
@@ -611,6 +611,18 @@ export type WaitingCard =
       leak_score?: number | null;
       can_approve?: boolean;
       unavailable?: string;
+      held?: string;
+      can_make_job?: boolean;
+      /** Scheduled job proposal fields (`job`). */
+      instruction?: string;
+      queries?: string[];
+      days?: number;
+      at?: string;
+      schedule?: string;
+      jobs_enabled?: boolean;
+      in_sleep_hours?: boolean;
+      estimated_cost?: number | null;
+      preview?: { state: string; text: string | null; cost: number; detail: string; at?: string } | null;
       /** Activity sharing's cards (activity_draft, activity_level): the entry, its family and rev, the chat. */
       family?: string;
       entry_id?: number;
@@ -739,6 +751,9 @@ export type WaitingData = {
   approve_all_kinds?: string[];
   /** The most ids one approve-all request takes (200): the page sends more as several, oldest first. */
   approve_all_max?: number;
+  jobs_enabled?: boolean;
+  sleep_hours?: { start: string; end: string };
+  timezone?: string;
   sources: string[];
   chats: { id: number; label: string; title: string; detail: string; first: string }[];
   sending: PendingSend[];

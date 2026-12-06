@@ -4042,7 +4042,10 @@ class Store:
             for row in self._conn.execute(
                 # A note edit closed without a decision answers why (`close_proposal`) rather than "expired".
                 "SELECT id, CASE WHEN status = 'expired' AND kind = 'memory_edit' AND json_valid(body_json) "
-                "THEN COALESCE(json_extract(body_json, '$.closed'), status) ELSE status END AS status "
+                "THEN COALESCE(json_extract(body_json, '$.closed'), status) "
+                # A reminder card turned into a job card was not turned down.
+                "WHEN status = 'rejected' AND kind = 'reminder' AND json_valid(body_json) "
+                "AND json_extract(body_json, '$.became_job') IS NOT NULL THEN 'became_job' ELSE status END AS status "
                 f"FROM proposals WHERE id IN ({marks})", ids,
             )
         })
@@ -4349,8 +4352,49 @@ class Store:
 
         return await self._run(insert)
 
-    async def approve_import_reminder(self, proposal_id: int, chat_id: int, due_at: str, at: str, limit: int,
-                                       matches: Callable[[sqlite3.Row], bool]) -> bool:
+    async def hold_reminder(self, chat_id: int, reminder: dict[str, Any], body: dict, source: str, at: str) -> int | None:
+        """Swap an active reminder for a pending review card. None if it changed or ended meanwhile."""
+        def hold() -> int | None:
+            with self._tx() as conn:
+                if conn.execute(
+                    "UPDATE reminders SET status = 'cancelled', cancelled_by_owner = 0 "
+                    "WHERE chat_id = ? AND id = ? AND status = 'active' AND text = ? AND due_at = ?",
+                    (str(chat_id), reminder["id"], reminder["text"], reminder["due_at"]),
+                ).rowcount != 1:
+                    return None
+                return conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('reminder', ?, ?, ?, ?)",
+                    (reminder["text"], json.dumps(body), source, at),
+                ).lastrowid
+
+        return await self._run(hold)
+
+    async def release_held_reminder(
+        self, proposal_id: int, chat_id: int, reminder_id: int, due_at: str, at: str, limit: int,
+        *, kv: tuple[str, Callable[[str | None], str]] | None,
+    ) -> bool:
+        """Approve a held reminder's card: the same reminder (id and goal link) is active again."""
+        def release(kind: str, body: dict) -> None:
+            if kind != "reminder" or body["unavailable"]:
+                raise ValueError("This reminder proposal can't be approved.")
+            count = self._conn.execute(
+                "SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active'", (str(chat_id),),
+            ).fetchone()[0]
+            if count >= limit:
+                raise ValueError(f"There are already {limit} active reminders.")
+            if self._conn.execute(
+                "UPDATE reminders SET status = 'active', due_at = ?, undeliverable = 0 "
+                "WHERE chat_id = ? AND id = ? AND status = 'cancelled' AND text = ?",
+                (due_at, str(chat_id), reminder_id, body["text"]),
+            ).rowcount != 1:
+                raise ValueError("That reminder is gone. Dismiss this card.")
+
+        return await self.decide_proposal(proposal_id, "approved", at, release, kv=kv)
+
+    async def approve_import_reminder(
+        self, proposal_id: int, chat_id: int, due_at: str, at: str, limit: int, matches: Callable[[sqlite3.Row], bool],
+        *, kv: tuple[str, Callable[[str | None], str]] | None = None,
+    ) -> bool:
         """Schedule and settle in the same transaction, even when two approvals arrive together."""
         def schedule(kind: str, body: dict) -> None:
             if kind != "reminder" or body["unavailable"]:
@@ -4364,7 +4408,7 @@ class Store:
                                      at, limit, body["source"]) is None:
                 raise ValueError(f"There are already {limit} active reminders.")
 
-        return await self.decide_proposal(proposal_id, "approved", at, schedule)
+        return await self.decide_proposal(proposal_id, "approved", at, schedule, kv=kv)
 
     async def active_reminders(self, chat_id: int) -> list[dict[str, Any]]:
         return await self._run(lambda: [
@@ -4521,6 +4565,29 @@ class Store:
         if limit != "unlimited" and conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'active'").fetchone()[0] >= limit:
             raise ValueError("Active job limit reached.")
 
+    @staticmethod
+    def _insert_job(
+        conn: sqlite3.Connection, fields: dict[str, Any], source: str, at: str, *,
+        proposal_id: int | None = None, from_approval: bool = False,
+    ) -> dict[str, Any]:
+        # Imported text is outside content: a job made from it exists only when the owner approves its card,
+        # and one card makes one job, so an old approved card cannot carry text the owner never saw.
+        if source.startswith("import:") and not (
+            from_approval and conn.execute(
+                "SELECT 1 FROM proposals WHERE id = ? AND kind = 'job' AND status = 'approved' "
+                "AND NOT EXISTS (SELECT 1 FROM jobs WHERE proposal_id = ?)", (proposal_id, proposal_id),
+            ).fetchone() is not None
+        ):
+            raise ValueError("An imported job needs the owner's approval on its card first.")
+        row_id = conn.execute(
+            "INSERT INTO jobs (title, instruction, queries_json, days, at, source, proposal_id, "
+            "active_since, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (fields["title"], fields["instruction"], json.dumps(fields["queries"]), fields["days"], fields["at"],
+             source, proposal_id, at, at, at),
+        ).lastrowid
+        return Store._job_row(conn.execute("SELECT * FROM jobs WHERE id = ?", (row_id,)).fetchone())
+
     async def create_job(
         self, fields: dict[str, Any], source: str, at: str, active_limit: int | str, *, proposal_id: int | None = None,
     ) -> dict[str, Any]:
@@ -4531,16 +4598,176 @@ class Store:
         def insert() -> dict[str, Any]:
             with self._tx() as conn:
                 self._check_job_count(conn, active_limit)
-                row_id = conn.execute(
-                    "INSERT INTO jobs (title, instruction, queries_json, days, at, source, proposal_id, "
-                    "active_since, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (fields["title"], fields["instruction"], json.dumps(fields["queries"]), fields["days"], fields["at"],
-                     source, proposal_id, at, at, at),
-                ).lastrowid
-                return self._job_row(conn.execute("SELECT * FROM jobs WHERE id = ?", (row_id,)).fetchone())
+                return self._insert_job(conn, fields, source, at, proposal_id=proposal_id)
 
         return await self._run(insert)
+
+    async def approve_job_proposal(
+        self,
+        proposal_id: int,
+        at: str,
+        active_limit: int | str,
+        prepare: Callable[[dict[str, Any]], tuple[dict[str, Any], str]],
+    ) -> dict[str, Any] | None:
+        """Atomically approve a pending job proposal from its committed body, create the job, and log the event."""
+        def approve() -> tuple[dict[str, Any] | None, str]:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "UPDATE proposals SET status = 'approved', decided_at = ? WHERE id = ? AND status = 'pending' "
+                    "RETURNING kind, source, body_json",
+                    (at, proposal_id),
+                ).fetchone()
+                if row is None:
+                    return None, ""
+                if row["kind"] != "job":
+                    raise ValueError("This proposal is not a scheduled job.")
+                fields, label = prepare(json.loads(row["body_json"]))
+                self._check_job_count(conn, active_limit)
+                job = self._insert_job(conn, fields, row["source"], at, proposal_id=proposal_id, from_approval=True)
+                event = f"Approved job #{job['public_id']}: {fields['title']} ({label})"
+                if self.owner_id is not None:
+                    self._insert_owner_event(conn, event, at)
+                return job, event
+
+        job, event = await self._run(approve)
+        if event and self.owner_id is not None:
+            self._append_owner_event_transcript(event, at)
+        return job
+
+    async def create_job_proposal(
+        self, title: str, fields: dict[str, Any], source: str, at: str,
+    ) -> tuple[int, bool]:
+        """File a pending job proposal, returning the existing id and False if one with the same fields is pending."""
+        core = {k: fields.get(k) for k in ("title", "instruction", "queries", "days", "at")}
+
+        def insert() -> tuple[int, bool]:
+            with self._tx() as conn:
+                for row in conn.execute("SELECT id, body_json FROM proposals WHERE kind = 'job' AND status = 'pending' ORDER BY id"):
+                    existing = json.loads(row["body_json"])
+                    if {k: existing.get(k) for k in core} == core:
+                        return row["id"], False
+                row_id = conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('job', ?, ?, ?, ?)",
+                    (title, json.dumps(fields), source, at),
+                ).lastrowid
+                assert row_id is not None
+                return row_id, True
+
+        return await self._run(insert)
+
+    @staticmethod
+    def _import_job_exists(conn: sqlite3.Connection, keys: Iterable[str]) -> bool:
+        key_list = [key for key in dict.fromkeys(keys) if key]
+        if not key_list:
+            return False
+        placeholders = ",".join("?" for _ in key_list)
+        return conn.execute(
+            f"SELECT 1 FROM proposals WHERE kind = 'job' AND status = 'pending' AND json_extract(body_json, '$.key') IN ({placeholders}) "
+            "UNION ALL "
+            f"SELECT 1 FROM jobs j JOIN proposals p ON p.id = j.proposal_id WHERE j.status = 'active' AND p.kind = 'job' AND json_extract(p.body_json, '$.key') IN ({placeholders}) "
+            "LIMIT 1",
+            (*key_list, *key_list),
+        ).fetchone() is not None
+
+    async def has_pending_import_job(self, import_key: str | Iterable[str]) -> bool:
+        keys = [import_key] if isinstance(import_key, str) else list(import_key)
+        return await self._run(lambda: self._import_job_exists(self._conn, keys))
+
+    async def propose_import_job(
+        self, title: str, body: dict[str, Any], source: str, at: str, *, keys: Iterable[str] | None = None,
+    ) -> str:
+        check_keys = list(keys) if keys is not None else [body["key"]]
+
+        def insert() -> str:
+            with self._tx() as conn:
+                if self._import_job_exists(conn, check_keys):
+                    return "existing"
+                conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('job', ?, ?, ?, ?)",
+                    (title, json.dumps(body), source, at),
+                )
+                return "proposed"
+
+        return await self._run(insert)
+
+    async def update_job_proposal(self, proposal_id: int, title: str, body: dict[str, Any]) -> bool:
+        def update() -> bool:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT body_json FROM proposals WHERE id = ? AND kind = 'job' AND status = 'pending'",
+                    (proposal_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                existing = json.loads(row["body_json"])
+                merged = {k: existing[k] for k in ("source", "key", "outside_content") if k in existing}
+                merged.update(body)
+                merged.pop("preview", None)
+                cursor = conn.execute(
+                    "UPDATE proposals SET title = ?, body_json = ? WHERE id = ? AND kind = 'job' AND status = 'pending'",
+                    (title, json.dumps(merged), proposal_id),
+                )
+                return cursor.rowcount == 1
+
+        return await self._run(update)
+
+    async def save_job_proposal_preview(
+        self, proposal_id: int, preview: dict[str, Any], expected_fields: dict[str, Any],
+    ) -> bool:
+        def save() -> bool:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT body_json FROM proposals WHERE id = ? AND kind = 'job' AND status = 'pending'",
+                    (proposal_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                body = json.loads(row["body_json"])
+                if any(body.get(k) != expected_fields.get(k) for k in ("title", "instruction", "queries", "days", "at")):
+                    return False
+                body["preview"] = preview
+                cursor = conn.execute(
+                    "UPDATE proposals SET body_json = ? WHERE id = ? AND kind = 'job' AND status = 'pending'",
+                    (json.dumps(body), proposal_id),
+                )
+                return cursor.rowcount == 1
+
+        return await self._run(save)
+
+    async def convert_reminder_to_job(
+        self, proposal_id: int, job_title: str, job_body: dict[str, Any], source: str, at: str,
+    ) -> str | None:
+        """Atomically reject a pending reminder proposal as converted and open a pending job proposal."""
+        def convert() -> tuple[str | None, str]:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT public_id, body_json FROM proposals WHERE id = ? AND kind = 'reminder' AND status = 'pending'",
+                    (proposal_id,),
+                ).fetchone()
+                if row is None:
+                    return None, ""
+                new_id = conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('job', ?, ?, ?, ?)",
+                    (job_title, json.dumps(job_body), source, at),
+                ).lastrowid
+                job_ref = self._public_id_in(conn, "p", new_id)
+                rem_body = json.loads(row["body_json"])
+                rem_body["became_job"] = job_ref
+                conn.execute(
+                    "UPDATE proposals SET status = 'rejected', decided_at = ?, body_json = ? "
+                    "WHERE id = ? AND kind = 'reminder' AND status = 'pending'",
+                    (at, json.dumps(rem_body), proposal_id),
+                )
+                # No title: it is drafted from imported text the owner hasn't approved, and history is read by Dom.
+                event = f"Converted reminder #{row['public_id']} to job proposal #{job_ref}"
+                if self.owner_id is not None:
+                    self._insert_owner_event(conn, event, at)
+                return job_ref, event
+
+        job_ref, event = await self._run(convert)
+        if event and self.owner_id is not None:
+            self._append_owner_event_transcript(event, at)
+        return job_ref
 
     async def get_job(self, key: int | str) -> dict[str, Any] | None:
         column = "id" if isinstance(key, int) else "public_id"
@@ -4802,10 +5029,11 @@ class Store:
         return await self._run(recover)
 
     async def job_spend(self, start: str, end: str, *, run_id: int | None = None) -> tuple[float, float]:
-        """Job spend today and the whole slot's spend. The daily total already includes this slot's calls today."""
+        """Job spend today and the whole slot's spend. The daily total already includes this slot's calls today,
+        and the calls that draft a job card (a job call with no run), which count against the same daily cap."""
         def select() -> tuple[float, float]:
             daily = self._conn.execute(
-                "SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id IS NOT NULL AND at >= ? AND at < ?",
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE (job_run_id IS NOT NULL OR kind = 'job') AND at >= ? AND at < ?",
                 (start, end),
             ).fetchone()[0]
             run = self._conn.execute(
