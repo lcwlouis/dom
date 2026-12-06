@@ -631,10 +631,10 @@ class GuestDesktopConfig(BaseModel):
     max_steps: int | None = Field(
         None, ge=5, le=MAX_DESKTOP_STEPS,
         description="Step budget (tool calls and model turns) of one guest task. Unset: the same as desktop.max_steps. "
-        "A task that runs out is extended once without asking, then you are asked, up to three times this budget and 150 steps in all.",
+        "A task that runs out of steps is extended once without asking, then you are asked, up to three times this budget and 150 steps in all.",
     )
     max_minutes: int = Field(
-        10, ge=1, le=30, description="Working-time budget of one guest task, in minutes. Each extension adds a matching share.",
+        10, ge=1, le=30, description="Working-time budget of one guest task, in minutes. Running out of it wraps the task up; no extension adds time.",
     )
     task_cost_cap_usd: float = Field(
         0.25, ge=0, allow_inf_nan=False, description="Per-guest-task USD limit, counting its model calls and the reply. Zero disables this limit.",

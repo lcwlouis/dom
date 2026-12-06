@@ -7,7 +7,8 @@ named `vX.Y.Z`.
 ## [Unreleased]
 
 - **Longer desktop tasks.** Your tasks now get 50 steps (was 30) and 20 minutes (was a fixed 10), set with `[desktop] max_steps` and the new `max_minutes`. Tasks for groups and friends get 10 minutes (was 5). Cost limits and the budgets of Dom's own tasks are unchanged.
-- **One extension without asking.** The first time a task runs out of steps or time it extends itself, and the report says so. The second time you get the Keep going card. A task never gets more than three times its starting budget or 150 steps.
+- **One extension without asking.** The first time one of your tasks runs out of steps or time it extends itself, and the report says so. The second time you get the Keep going card. A group's or friend's task gets extra steps only: its time stays at 10 minutes, and running out of time wraps it up.
+- **You see what a day pass starts.** Each guest task that starts on a day pass sends you one silent line in your DM with the chat, the brief and a Revoke day pass button. A task never gets more than three times its starting budget or 150 steps.
 - **Running out of time ends cleanly.** Shortly before the time limit a task stops and reports how far it got, as it already did for steps, in place of ending with no report.
 - **Done means done.** A task now ends as done, partly done or blocked, and reports, `/tasks`, the Work page and what Dom remembers show which. A task that was cut short is never called done, including one that ran out of steps, which used to show as failed on your desktop and done in a chat.
 - **Less going round in circles.** A task that repeats the same call with the same result is told at three and stopped as blocked at six.

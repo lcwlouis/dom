@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -176,7 +177,7 @@ async def test_a_request_sends_the_owner_a_card_with_allow_once_and_reject_and_n
     [(_, owner, text, kwargs)] = app.bot.of("send", OWNER)
     assert owner == OWNER and not app.bot.of("send", GROUP)  # the asker hears nothing from the card
     assert f"Chat: Book club (group, {GROUP})" in text and "Asked by: someone in the chat" in text
-    assert BRIEF in text and "untrusted" in text and "Limits: 50 steps, 10 minutes" in text and "extends itself once" in text
+    assert BRIEF in text and "untrusted" in text and "Limits: 50 steps, 10 minutes" in text and "gets more once" in text
     assert "day pass: more read-only tasks without a card until midnight" in text
     buttons = [button.text for row in kwargs["reply_markup"].inline_keyboard for button in row]
     assert buttons == ["Allow for today", "Today + 3h screenshots", "Reject"]
@@ -1179,7 +1180,13 @@ async def test_after_one_allow_a_chat_runs_read_only_tasks_without_a_card_until_
     # Kept in the store, so a restart keeps it.
     assert await guest_desktop.GuestDesktop(app).session_grant(GROUP) == grant
 
+    assert not [c for c in app.bot.of("send", OWNER) if "started on a day pass" in c[2]]  # the first had its card
     assert "day pass" in await request(app, brief="check the closing days")
+    [(_, _, started, kwargs)] = [c for c in app.bot.of("send", OWNER) if "started on a day pass" in c[2]]
+    assert started.startswith("Guest task started on a day pass: Book club") and "check the closing days" in started
+    assert kwargs["disable_notification"] is True  # silent: there is nothing to tap
+    [revoke] = [b for row in kwargs["reply_markup"].inline_keyboard for b in row if b.text == "Revoke day pass"]
+    assert revoke.callback_data == f"gpass:revoke:{GROUP}"
     second = await app.desktop_worker.guest_lane().worker.app.store.desktop_tasks(OWNER)
     newest = max(second, key=lambda row: row["id"])
     assert newest["id"] != first["id"]
@@ -1320,3 +1327,32 @@ async def test_the_dashboard_card_tells_the_screenshot_window_the_owner_configur
     await cards(app)
     [card] = await app.desktop_permissions.pending_requests()
     assert card["can_allow_session"] is True and card["session_hours"] == 5
+
+
+@pytest.mark.filterwarnings("ignore:Pydantic serializer warnings")  # the test sets a time far below the setting's floor
+async def test_a_guest_task_that_runs_out_of_time_wraps_up_and_is_not_extended(make_app):
+    async def stuck():
+        await asyncio.Future()
+
+    app = guest_app(make_app, call("read_page"), call("finish", result="Got the front page."), SAY)
+    guest = app.config.desktop.guest.model_copy(update={"max_minutes": 0.02})  # a little over a second
+    app.config = app.config.model_copy(update={"desktop": app.config.desktop.model_copy(update={"guest": guest})})
+    app.setup["markdown"] = stuck
+    await approve(app)
+    task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
+    row = await finished(app, task_id)
+    assert (row["outcome"], row["error"], row["result"]) == ("partial", ENDED_SHORT["time"], "Got the front page.")
+    assert row["auto_extra_steps"] == 0 and row["extra_steps"] == 0  # a time-out alone adds no steps
+    assert not [c for c in app.bot.of("send", OWNER) if "Keep going" in str(c[3].get("reply_markup"))]
+    assert await settled(app, count=2) == ["It opens at 9, closes at 6.", "I only got part of the way."]
+
+
+async def test_the_first_extension_of_a_guest_task_adds_steps_and_no_time(make_app):
+    app = guest_app(make_app, *reads(7), call("finish", result="Found it."), SAY, max_steps=5)
+    await approve(app)
+    task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
+    row = await finished(app, task_id)
+    assert (row["outcome"], row["steps"], row["auto_extra_steps"]) == ("done", 8, 5)
+    after = [m["content"] for m in app.client.requests[7][0] if m["role"] == "tool"][-1]
+    # The working time is the guest's 10 minutes less the part kept for the wrap-up (about 8), not 20 minutes more.
+    assert re.search(r"step 7 of 10, [89] min left", after)

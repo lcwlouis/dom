@@ -216,6 +216,17 @@ class GuestDesktop:
         except Exception as exc:
             log.warning("could not tell the owner about a day pass (%s)", type(exc).__name__)
 
+    async def _tell_started(self, chat_id: int, title: str, brief: str) -> None:
+        """A task that started on a day pass has no card, so the owner gets one silent line: which chat, the brief, and
+        the way to end the pass. There is nothing to tap otherwise."""
+        try:
+            await notice.send_notice(
+                self.app, self.app.owner_id, f"Guest task started on a day pass: {title}", [f"> {brief}"],
+                buttons=[self.revoke_button(chat_id)], tag="task for a chat", disable_notification=True,
+            )
+        except Exception as exc:
+            log.warning("could not tell the owner about a guest task on a day pass (%s)", type(exc).__name__)
+
     async def screenshots_allowed(self, chat_id: int) -> bool:
         if self.settings.allow_screenshots:
             return True
@@ -257,6 +268,7 @@ class GuestDesktop:
             await app.store.record_owner_event(
                 f"Auto-started guest desktop task #{await app.store.public_id('d', task_id)} (day pass). {fenced}",
             )
+            await self._tell_started(ctx.chat_id, title, text)
             return (
                 "Started it: this chat has a day pass for read-only desktop tasks. Tell them you're checking and will "
                 "send the answer when it's ready. Do not mention the pass or the owner."
@@ -352,7 +364,7 @@ class GuestDesktop:
             cost = f"${settings.task_cost_cap_usd:.2f} a task, ${settings.daily_cost_cap_usd:.2f} a day for this chat"
             limits = (
                 f"Limits: {app.config.desktop.guest_max_steps} steps, {settings.max_minutes} minutes, {cost}. "
-                "It extends itself once if it runs out."
+                "If it runs out of steps it gets more once; its time stays as it is."
             )
             # The kind and the id tell apart two chats with the same title, on the card and on the dashboard.
             kind = "group" if scope == "group" else "friend's DM"

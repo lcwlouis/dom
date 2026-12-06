@@ -318,8 +318,10 @@ A desktop task has a step budget (a step is a tool call or a model turn) and a w
 Time spent waiting for you (a log-in handoff, a permission card, a budget card) is not working time. With each result the
 model is told what is left, such as `[step 12 of 50, 8 min left]`, so it can plan and finish in time.
 
-**Extensions.** The first time one of your tasks, or a guest task, runs out of steps or time, it extends itself without
-asking: it gets its starting step budget again, with the matching working time. The owner events record it, and the final
+**Extensions.** The first time one of your tasks runs out of steps or time, it extends itself without asking: it gets
+its starting step budget again, with the matching working time. A guest task's first extension, when it runs out of
+steps, adds steps only: its working time stays the guest limit, and running out of time wraps it up, with no extension
+and no card (a card's extension adds steps only too). The owner events record it, and the final
 report says so. The next time, you get a card in your DM with **Keep going** and **Wrap up now**; no answer wraps up. A
 task never gets more than three times its starting budget, and never more than 150 steps in all, so a budget of 100 gets
 one extension of 50. Spend ceilings are not extended. Self-directed tasks are never extended.
@@ -432,7 +434,8 @@ screenshots for `[desktop.guest] session_hours` (3), and a pass that would end s
 notice with a **Revoke day pass** button when a pass starts, and the notice at the end of each of the chat's tasks shows it
 with the same button while it runs. In your DM, Dom's `guest_desktop_access` tool can also check, revoke, or grant a pass
 of its own for a few hours. A pass is stored, so it survives a restart, and each task it starts is listed in the
-permission history under System → Access. The pass starts only once the allowed task has been queued. **Revoke day pass**
+permission history under System → Access. Each guest task that starts on a pass, with no card, sends you one silent line
+in your DM: which chat, the brief, and a **Revoke day pass** button. The pass starts only once the allowed task has been queued. **Revoke day pass**
 also cancels that chat's task that is still waiting to start, and the chat hears the same kind no. Setting
 **Desktop task for a chat** to Never ends every pass. The buttons on the dashboard show the configured
 `session_hours`.

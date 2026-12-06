@@ -240,7 +240,7 @@ def _guest_limits(config: Config) -> str:
     cap = lambda usd: f"${usd:.2f}" if usd else "no limit"  # noqa: E731
     return (
         f"Tasks for groups and friends (read-only; your Allow gives that chat a day pass until midnight): "
-        f"{config.desktop.guest_max_steps} steps and {guest.max_minutes} minutes, extended once without asking, {cap(guest.task_cost_cap_usd)} a task and {cap(guest.daily_cost_cap_usd)} a day for each chat. "
+        f"{config.desktop.guest_max_steps} steps and {guest.max_minutes} minutes (its steps are extended once without asking, its time never), {cap(guest.task_cost_cap_usd)} a task and {cap(guest.daily_cost_cap_usd)} a day for each chat. "
         "Each runs in a fresh container on the local host that Dom starts and removes himself."
     )
 

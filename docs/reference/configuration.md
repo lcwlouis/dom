@@ -163,8 +163,8 @@ A group or a friend may ask Dom for a web lookup that needs the desktop. It wait
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `desktop.guest.enabled` | `true` | Let Dom offer a desktop task to a group or a friend's DM. The first one waits for your Allow, which also lets that chat run more read-only tasks until midnight in your timezone; there is no Allow always. Inert without a desktop host with room for another container. |
-| `desktop.guest.max_steps` | Unset | Step budget (tool calls and model turns) of one guest task. Unset: the same as desktop.max_steps. A task that runs out is extended once without asking, then you are asked, up to three times this budget and 150 steps in all. |
-| `desktop.guest.max_minutes` | `10` | Working-time budget of one guest task, in minutes. Each extension adds a matching share. |
+| `desktop.guest.max_steps` | Unset | Step budget (tool calls and model turns) of one guest task. Unset: the same as desktop.max_steps. A task that runs out of steps is extended once without asking, then you are asked, up to three times this budget and 150 steps in all. |
+| `desktop.guest.max_minutes` | `10` | Working-time budget of one guest task, in minutes. Running out of it wraps the task up; no extension adds time. |
 | `desktop.guest.task_cost_cap_usd` | `0.25` | Per-guest-task USD limit, counting its model calls and the reply. Zero disables this limit. |
 | `desktop.guest.daily_cost_cap_usd` | `1.0` | USD a chat's guest tasks may cost in one day. Zero disables this limit. |
 | `desktop.guest.queue_minutes` | `10` | Minutes an approved guest task waits for the desktop (an owner task, or memory) before it gives up. |

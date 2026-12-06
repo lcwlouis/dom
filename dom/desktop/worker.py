@@ -1207,17 +1207,19 @@ class DesktopWorker:
                         if name != "skill_view":  # a skill is a reference for the whole task
                             results.whole.append((len(messages), text))
                         messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
-                if why in ("loop", "early", "cost") or run.ask_more is None:
+                # A guest task's time is the guest limit: running out of it wraps up, and no extension adds any.
+                if why in ("loop", "early", "cost") or run.ask_more is None or (run.guest and why == "time"):
                     break
                 before = clock()
                 granted = await run.ask_more(run, steps, why)
                 run.deadline += clock() - before  # the wait for the owner is not working time
                 if not granted:
                     break
-                # More steps come with a matching share of working time.
+                # More steps come with a matching share of working time, except for a guest task.
                 run.extensions += 1
                 run.max_steps += granted
-                run.deadline += run.work_seconds * granted / run.base_steps
+                if not run.guest:
+                    run.deadline += run.work_seconds * granted / run.base_steps
                 messages.append({"role": "user", "content": f"The budget was extended.\n[{run.budget_left(steps)}]"})
             reason = progress.paused
             if steps or why != "early":  # stopped before its first step, there is nothing to report
