@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **The memory doctor catches jokes saved as facts, and you can ask Dom why he's being odd.** Running jokes and digs sitting in notes as if true are offered for removal, or reworded to the plain fact, on the usual approval card (this needs Jev; without it nothing is flagged). In your DM, say something like "why do you keep saying that?" and Dom shows which note line and which repeated messages it likely comes from, then offers fixes for you to approve. Needs `memory_self_edit`.
+
 ## [0.9.16] - 2026-12-06
 
 - **Cards no longer start with an ID.** Telegram cards and notices drop the `#p…` reference at the top; the buttons still carry it and the dashboard still shows it.

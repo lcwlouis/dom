@@ -287,6 +287,7 @@ What it looks for:
 | Lines about what Dom can do | A line under a heading about Dom, or naming Dom or an assistant with words like can, sees, connected, access, is read by Jev with its heading. Your own rules about Dom ("never call me X") stay | Remove the line: Dom's capability sheet says what Dom can do |
 | A previous assistant's residue | To-do wording ("unanswered", "reminder delivered", "item completed", "offered to"), ids from another system (`goal_2a79f`), an assistant's name as the one acting, judged by Jev | Remove the line |
 | Duplicates | The same text twice, or two lines sharing at least two rare words that Jev says repeat each other | Remove the copy, only when the line kept is read everywhere the copy is (a `MEMORY.md` line is read in every chat, a private note only in your DM, a person's note, by id or by handle, wherever that person is), and never a core memory |
+| Jokes and digs saved as facts | A running joke, a bit or a dig in a note comes back from Dom again and again as true. Jev alone decides, reading every line that isn't a core memory under its note and heading (no word filter), and only a sure verdict counts. A plain fact stays, however blunt or funny, as do your own wishes about teasing. Without Jev nothing is flagged | A line that is only the joke: remove it. A real fact worded as one: the same fact said plainly, written by the memory model and used only when it is no longer than the line, adds no number, date or name and keeps mostly to its words; otherwise remove it, and the reason says to reject it and tell Dom what to keep. Like every fix, nothing changes until you approve |
 | Out-of-date lines | A past date in a line about a plan, "next week" or "tomorrow" in a line at least 21 days old, "pending" or "preparing v2" in one at least 30 days old, confirmed by Jev with today's date and the day each line was first seen. Lines with `(until …)` are left to the code that moves them out | Remove the line |
 | Export dates | When at least five approved facts from one import, and half of them, end with the same `(Sep 2026)`, that is the day the other assistant exported them; a line that uses it as a start date ("since Sep 2026", "from Sep 2026", "started Sep 2026", "taken on Sep 2026"). Any other use stays: "trip to Japan in Sep 2026" may be a real date | The same line without that date |
 | Double bullets | `- - text` | `- text` |
@@ -323,22 +324,49 @@ decision, at most 10 decisions a run, each recorded as memory usage and under th
 rules hold back, or a Jev outage, ends the run (nothing is lost: the next run, after at least 30 minutes, picks up
 there). Jev's answers are kept in `doctor_verdicts` by the text it judged, so a line is paid for once; the content
 checks look again only at notes that changed since their last full check (a pair needs one of its lines in one), and
-the out-of-date check reads every note but asks Jev about a line again only in a new month. At most 12 fixes are
-filed a day, and none while 20 of its fixes wait for you. Without Jev only the checks that need no model run (double
-bullets, export dates, exact duplicates, full notes), and no note counts as checked, so once Jev is there (a config
-reload can add it) every note gets the full check. A fix that couldn't be filed in a run (the day's cap was reached, or
-a note couldn't be read just then) leaves its note to be looked at again, and a question whose note couldn't be read
-waits for a later moment: only a line that is really gone, or a fix the proposal rules refuse, is closed. Each problem
-is recorded once in `doctor_findings` by its kind and its exact line, so a fix you rejected is never proposed again; a
-finding is settled when you decide its fix (or answer its question), and its note text is blanked 30 days later.
-Its fixes waiting for you don't count toward the 10 memory edits Dom may have waiting from chat turns, so an
-answer in words still gets its card. **Run now** on the Memory page's health line (Review tab) starts a run at once.
+the out-of-date check reads every note but asks Jev about a line again only in a new month; the joke check reads every
+note too, notes checked before it existed included, and asks about a line once (a large set of notes takes a few runs
+the first time). The plain wording of facts found inside jokes is at most one memory model call a run. At most 12
+fixes are filed a day, and none while 20 of its fixes wait for you. Without Jev only the checks that need no model run
+(double bullets, export dates, exact duplicates, full notes), and no note counts as checked, so once Jev is there (a
+config reload can add it) every note gets the full check. A fix that couldn't be filed in a run (the day's cap was
+reached, or a note couldn't be read just then) leaves its note to be looked at again, and a question whose note
+couldn't be read waits for a later moment: only a line that is really gone, or a fix the proposal rules refuse, is
+closed. Each problem is recorded once in `doctor_findings` by its kind and its exact line, so a fix you rejected is
+never proposed again; a finding is settled when you decide its fix (or answer its question), and its note text is
+blanked 30 days later. Its fixes waiting for you don't count toward the 10 memory edits Dom may have waiting from chat
+turns, so an answer in words still gets its card. **Run now** on the Memory page's health line (Review tab) starts a
+run at once.
 
 **Spend and failures.** The doctor is background work: like the organizer and its Jev judge, it stops at the monthly
 spend cap and at the memory area's monthly limit even in your DM, where the daily cap doesn't apply unless
 `cap_owner_dm` is on. A run that fails tells Dom in your DM ("The memory check failed: <reason>; it will try again"),
 once until a run succeeds again, shows on the health line as the last attempt failing, with its time, and is tried
 again at a downtime at least 30 minutes later.
+
+### Talk it through
+
+When something about Dom seems off, tell him in your DM: "why do you keep saying that?", "you've been weird in the
+climbing group lately". With `memory_self_edit` on, Dom has a `memory_checkup` tool there (`dom/memory_checkup.py`) for
+it. For the chat you mean (your DM when you name none) it gathers:
+
+- the note lines that chat's prompt reads, and any note line holding the words you quoted, marked when that chat never
+  reads it;
+- the doctor's checks on them: jokes and digs saved as facts (core memories included here, since you're asking),
+  leftovers about Dom or from another assistant, copies, lines that disagree, out-of-date lines, export dates and
+  double bullets;
+- from the chat's latest 200 messages: how many of Dom's own echo each line, the phrases he repeats in at least three,
+  and, for words you quoted, who said them.
+
+Dom then says where the behaviour likely comes from and offers fixes. The tool changes nothing: each memory change is
+Dom's own `propose_memory_edit`, on its approval card as above. It never explains more than it found: an echo or a
+verdict is a lead, and Dom says so when nothing in the notes accounts for it.
+
+The check-up shares the doctor's kept Jev answers and adds at most 6 decisions, recorded as memory usage and under the
+same spend rules as the reply asking for it. Without Jev it still shows echoes, repeated phrases, exact copies and
+formatting, and calls no line a joke. Messages from other chats come as one-line previews, media Dom made there is
+left out, and so is anything said under a status of yours, as in your DM's search. A reply that looked at another chat
+counts as having read outside content, so a message to another chat then waits for your Approve.
 
 ## Notes with room
 

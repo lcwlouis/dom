@@ -27,27 +27,32 @@ _TEXT = re.compile(r"<(?:text|first[^>]*|second[^>]*)>(.*?)</(?:text|first|secon
 
 class DoctorJev:
     """Answers by the text it is shown: `lines` maps a line's text, `pairs` a frozenset of two texts, to a choice
-    (confident); anything else gets the safe answer. `forbid` lines must never be asked about."""
+    (confident); anything else gets the safe answer. `forbid` lines must never be asked about. The joke check reads
+    every line, so its decisions are kept apart (`jokes_asked`) and answered from `jokes`."""
 
-    def __init__(self, lines=None, pairs=None, expired=(), forbid=(), error=None):
+    def __init__(self, lines=None, pairs=None, expired=(), forbid=(), error=None, jokes=None):
         self.lines, self.pairs, self.expired = dict(lines or {}), dict(pairs or {}), set(expired)
-        self.forbid, self.error = set(forbid), error
+        self.forbid, self.error, self.jokes = set(forbid), error, dict(jokes or {})
         self.calls: list[list[str]] = []
+        self.jokes_asked: list[list[str]] = []
         self.states: list[str] = []
 
     async def decide(self, state, questions):
         self.states.append(state)
         items = {key: _TEXT.findall(body) for _, key, body in _ITEM.findall(state)}
         assert set(items) == set(questions)
-        self.calls.append([text for texts in items.values() for text in texts])
+        joking = "fact_in_bit" in next(iter(questions.values()))["criteria"]
+        (self.jokes_asked if joking else self.calls).append([text for texts in items.values() for text in texts])
         for texts in items.values():
-            assert not set(texts) & self.forbid, f"asked about {texts}"
+            assert joking or not set(texts) & self.forbid, f"asked about {texts}"
         if self.error:
             raise self.error
         answers = {}
         for key, texts in items.items():
             criteria = questions[key]["criteria"]
-            if "contradict" in criteria:
+            if joking:
+                choice = self.jokes.get(texts[0], "fact")
+            elif "contradict" in criteria:
                 choice = self.pairs.get(frozenset(texts), "different")
                 if choice.startswith("holds:"):  # the line that holds everything the other says, wherever it stands
                     choice = "first_covers" if texts[0] == choice.removeprefix("holds:") else "second_covers"
@@ -830,7 +835,7 @@ async def test_a_run_is_attributed_to_memory(make_app, monkeypatch):
     app = doctor_app(make_app, DoctorJev())
     put(app.home, "private/USER.md", "## About Dom\n- can read photos\n")
     await app.memory_doctor.run()
-    assert kinds == [("memory", OWNER)]
+    assert kinds == [("memory", OWNER)] * 2  # the check of the line about Dom, and the joke check
 
 
 def test_the_doctor_is_part_of_the_app(make_app):
@@ -864,10 +869,12 @@ async def test_a_run_cut_short_by_its_decision_cap_goes_on_later(make_app, monke
     put(app.home, "private/USER.md", f"## About Dom\n{lines}")
     await app.memory_doctor.run()
     assert json.loads(await app.store.kv_get(STATE_KEY))["status"] == "partial" and len(jev.calls) == 1
-    await downtime(app)
-    app.dispatch.now.at = NOW + memory_doctor.RETRY_AFTER
-    await app.memory_doctor.tick()
+    for run in (1, 2, 3):  # the rest of the lines, then the joke check's two decisions
+        app.dispatch.now.at = NOW + run * memory_doctor.RETRY_AFTER
+        await downtime(app)
+        await app.memory_doctor.tick()
     assert len(jev.calls) == 2 and len(jev.calls[1]) == 5
+    assert [len(call) for call in jev.jokes_asked] == [20, 5]
     assert json.loads(await app.store.kv_get(STATE_KEY))["status"] == "done"
 
 
@@ -1070,3 +1077,131 @@ async def test_dom_cannot_share_a_place_project_or_goal_line_with_other_chats(ma
         raw = await PROPOSE_MEMORY_EDIT_TOOL.handler(
             {"file": "memory/places/the-cafe.md", "reason": "Update", **args}, _ctx(app))
         assert json.loads(raw)["status"] == "waiting for the owner's approval", args
+
+
+# ---- jokes and digs saved as facts -------------------------------------------------------------------------------
+
+JOKE = "Sam is banned from every kitchen for crimes against toast"
+DRESSED = "Robin, world champion of being late, works the night shift at the bakery"
+PLAIN = "Robin works the night shift at the bakery"
+CHAT_NOTE = "memory/chats/-100123.md"
+
+
+def wording(monkeypatch, app, *answers, error=None):
+    """The memory model, answering the plain-wording call with `answers` for lines 1, 2, …"""
+    asked: list[str] = []
+
+    async def ask(system, user):
+        asked.append(user)
+        if error:
+            raise error
+        return {"lines": [{"id": n, "new": text} for n, text in enumerate(answers, 1)]}
+
+    monkeypatch.setattr(app.memory_import, "ask", ask)
+    return asked
+
+
+async def test_a_joke_saved_as_a_fact_is_offered_for_removal_and_the_note_is_untouched(make_app):
+    jev = DoctorJev(jokes={JOKE: "bit"})
+    app = doctor_app(make_app, jev)
+    note = f"- {JOKE} {{any}}\n- Plays badminton on Fridays\n"
+    put(app.home, CHAT_NOTE, note)
+    await app.memory_doctor.run()
+    (row,) = await doctor_rows(app)
+    assert body(row)["new"] == "- Plays badminton on Fridays\n" and "joke or dig" in body(row)["reason"]
+    assert app.home.read(CHAT_NOTE) == note  # offered, never done
+    assert await app.proposals.decide(row["id"], True) == "Approved"
+    assert JOKE not in app.home.read(CHAT_NOTE)
+    assert JOKE in app.home.read(CHAT_NOTE.replace(".md", ".former.md"))
+
+
+async def test_a_fact_inside_a_joke_is_offered_said_plainly(make_app, monkeypatch):
+    app = doctor_app(make_app, DoctorJev(jokes={DRESSED: "fact_in_bit"}))
+    asked = wording(monkeypatch, app, PLAIN)
+    put(app.home, CHAT_NOTE, f"- {DRESSED} {{chat -100123}}\n")
+    await app.memory_doctor.run()
+    (row,) = await doctor_rows(app)
+    assert body(row)["new"] == f"- {PLAIN} {{chat -100123}}\n"  # the source tag stays
+    assert "said plainly" in body(row)["reason"] and DRESSED in asked[0]
+
+
+@pytest.mark.parametrize("answer", ["", "Robin works at the Acme bakery in Berlin since 2020", DRESSED])
+async def test_a_wording_that_cannot_be_used_offers_removal_and_says_so(make_app, monkeypatch, answer):
+    app = doctor_app(make_app, DoctorJev(jokes={DRESSED: "fact_in_bit"}))
+    wording(monkeypatch, app, answer)
+    put(app.home, CHAT_NOTE, f"- {DRESSED}\n")
+    await app.memory_doctor.run()
+    (row,) = await doctor_rows(app)
+    assert body(row)["new"] == "" and "may hold a real fact" in body(row)["reason"]
+
+
+async def test_a_fact_is_not_offered_for_removal_while_its_wording_is_held_back(make_app, monkeypatch):
+    app = doctor_app(make_app, DoctorJev(jokes={DRESSED: "fact_in_bit"}))
+    wording(monkeypatch, app, error=ModelCallSkipped())
+    put(app.home, CHAT_NOTE, f"- {DRESSED}\n")
+    await app.memory_doctor.run()
+    assert await doctor_rows(app) == []
+    assert json.loads(await app.store.kv_get(STATE_KEY))["status"] == "held"
+    wording(monkeypatch, app, PLAIN)
+    await app.memory_doctor.run()
+    (row,) = await doctor_rows(app)
+    assert body(row)["new"] == f"- {PLAIN}\n"
+
+
+async def test_without_jev_no_line_is_flagged_as_a_joke(make_app, monkeypatch):
+    app = doctor_app(make_app)
+    asked = wording(monkeypatch, app, PLAIN)
+    put(app.home, CHAT_NOTE, f"- {JOKE}\n- {DRESSED}\n- running joke: Sam and the toaster, lol\n")
+    await app.memory_doctor.run()
+    assert await doctor_rows(app) == [] and asked == []
+
+
+async def test_an_unsure_jev_flags_nothing(make_app):
+    class Unsure(DoctorJev):
+        async def decide(self, state, questions):
+            return {key: {**answer, "confidence": 0.5}
+                    for key, answer in (await super().decide(state, questions)).items()}
+
+    app = doctor_app(make_app, Unsure(jokes={JOKE: "bit"}))
+    put(app.home, CHAT_NOTE, f"- {JOKE}\n")
+    await app.memory_doctor.run()
+    assert await doctor_rows(app) == []
+
+
+async def test_notes_checked_before_get_the_joke_check_and_a_rejected_fix_stays_rejected(make_app):
+    jev = DoctorJev(jokes={JOKE: "bit"})
+    app = doctor_app(make_app, jev)
+    note = f"- {JOKE}\n"
+    put(app.home, CHAT_NOTE, note)
+    await app.store.kv_set(STATE_KEY, json.dumps({"notes": {CHAT_NOTE: memory_doctor.content_version(note)}}))
+    await app.memory_doctor.run()
+    (row,) = await doctor_rows(app)
+    await app.proposals.decide(row["id"], False)
+    jev.jokes_asked.clear()
+    await app.memory_doctor.run()
+    assert await doctor_rows(app) == [] and jev.jokes_asked == []  # judged once, and never proposed again
+
+
+async def test_a_core_memory_is_never_judged_for_jokes(make_app):
+    jev = DoctorJev(jokes={JOKE: "bit"})
+    app = doctor_app(make_app, jev)
+    put(app.home, "private/USER.md", f"- {JOKE} {{core owner 2026-11-01: kept}}\n")
+    await app.memory_doctor.run()
+    assert jev.jokes_asked == [] and await doctor_rows(app) == []
+
+
+async def test_no_question_is_asked_about_a_line_that_is_a_joke(make_app):
+    jev = DoctorJev(pairs={frozenset({BIRTHDAY_A, BIRTHDAY_B}): "contradict"}, jokes={BIRTHDAY_B: "bit"})
+    app = doctor_app(make_app, jev)
+    put(app.home, "private/USER.md", f"- {BIRTHDAY_A}\n- {BIRTHDAY_B}\n")
+    counts = await app.memory_doctor.run()
+    assert counts["questions"] == 0 and len(await doctor_rows(app)) == 1
+
+
+@pytest.mark.parametrize("answer, usable", [
+    (PLAIN, True), (f"- {PLAIN}", True), ("Robin works the day shift at Acme", False),
+    ("Robin works the night shift at the bakery since 2020", False), ("Two\nlines", False), (None, False),
+])
+def test_a_plain_wording_adds_nothing_the_line_did_not_say(answer, usable):
+    (line,) = parse_lines(CHAT_NOTE, f"- {DRESSED}")
+    assert memory_doctor.plain_wording(line, answer) == (PLAIN if usable else "")

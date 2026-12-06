@@ -1238,6 +1238,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     the end of the owner block, so a change there reshapes only what follows it."""
     from dom import booking, files_tools, google_files, google_tools
     from dom.devices import FIND_DEVICES_TOOL
+    from dom.memory_checkup import MEMORY_CHECKUP_TOOL
     from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
     from dom.preferred_name import SET_PREFERRED_NAME_TOOL
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL, offered
@@ -1269,7 +1270,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         *files_tools.offered(app, scope),
     ]
     if app.config.memory_self_edit:  # a setting, so it changes rarely; sits before the tools that come and go
-        owner_only.append(PROPOSE_MEMORY_EDIT_TOOL)
+        owner_only.extend((PROPOSE_MEMORY_EDIT_TOOL, MEMORY_CHECKUP_TOOL))
     if app.config.studio.event_day_max_multiplier > 1 and any(
         getattr(app.config.studio, switch) for switch in ("voice", "video_notes", "images", "special")
     ):
