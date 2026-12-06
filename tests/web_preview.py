@@ -981,23 +981,22 @@ async def seed_jobs(app: handlers.App) -> None:
         },
         "dm", created, "unlimited",
     )
-    # An imported job exists only after its card was approved; the card itself isn't part of this fixture.
-    imported_card = store._conn.execute(
-        "INSERT INTO proposals (kind, title, body_json, status, source, created_at) "
-        "VALUES ('job', 'SGD/USD check', '{}', 'approved', 'import:chatgpt', ?)", (created,),
-    ).lastrowid
-    fx = await store.create_job(
-        {
-            "title": "SGD/USD check",
-            "instruction": "Check SGD/USD and message only if it moved more than 1% today.",
-            "queries": ["SGD USD exchange rate {today}"],
-            "days": 127,  # Daily
-            "at": "22:00",  # moved later today after 09:00 slot ran -> waits for tomorrow
-        },
-        "import:chatgpt", created, "unlimited", proposal_id=imported_card,
+    # An imported job exists only through its approved card, so the fixture approves one the way the owner would.
+    fx_fields = {
+        "title": "SGD/USD check",
+        "instruction": "Check SGD/USD and message only if it moved more than 1% today.",
+        "queries": ["SGD USD exchange rate {today}"],
+        "days": 127,  # Daily
+        "at": "22:00",  # moved later today after 09:00 slot ran -> waits for tomorrow
+    }
+    imported_card = await store.propose_import_job(
+        "SGD/USD check", {**fx_fields, "source": "import:chatgpt", "key": "preview-fx", "outside_content": "imported"},
+        "import:chatgpt", created,
     )
-    store._conn.execute("DELETE FROM proposals WHERE id = ?", (imported_card,))  # as if its settled card was deleted
-    store._conn.commit()
+    assert imported_card == "proposed"
+    card_id = store._conn.execute("SELECT id FROM proposals WHERE kind = 'job' AND status = 'pending'").fetchone()[0]
+    fx = await store.approve_job_proposal(card_id, created, "unlimited", lambda body: (fx_fields, "daily"))
+    assert fx is not None
     nudge = await store.create_job(
         {
             "title": "Sunday reading nudge",

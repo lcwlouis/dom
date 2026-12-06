@@ -631,6 +631,8 @@ export type ScheduledJob = {
   paused_reason: "" | "owner" | "failures" | "setup";
   failures: number;
   source: string;
+  /** Where the job's words came from when they were outside content: Dom read it, an imported task or a held reminder ("" if not). */
+  outside_content: "" | "read" | "imported" | "held";
   created_at: string;
   updated_at: string;
   in_sleep: boolean;

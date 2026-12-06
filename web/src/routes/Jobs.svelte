@@ -90,15 +90,23 @@
     return `${daysLabel} · ${at}`;
   }
 
-  function sourceLabel(source: string): string {
-    if (source === "dm") return "From your DM";
-    if (source === "dashboard") return "Created on dashboard";
-    if (source.startsWith("import:")) {
+  function sourceLabel(job: ScheduledJob): string {
+    const source = job.source;
+    let label = source;
+    if (source === "dm") label = "From your DM";
+    else if (source === "dashboard") label = "Created on dashboard";
+    else if (source.startsWith("import:")) {
       const name = source.slice("import:".length);
       const services: Record<string, string> = { chatgpt: "ChatGPT", claude: "Claude", muse: "Muse", other: "another assistant" };
-      return `Imported from ${services[name] ?? name}`;
+      label = `Imported from ${services[name] ?? name}`;
     }
-    return source;
+    // The mark stays after approval: the words came from outside content, even though the owner approved the card.
+    const marks = {
+      read: "proposed after Dom read outside content",
+      imported: "words from outside content",
+      held: "words from a held reminder",
+    };
+    return job.outside_content ? `${label}, ${marks[job.outside_content]}` : label;
   }
 
   function pauseTooltip(job: ScheduledJob): string {
@@ -476,7 +484,7 @@
                             No web search
                           {/if}
                         </span>
-                        <span>{sourceLabel(job.source)}</span>
+                        <span>{sourceLabel(job)}</span>
                       </div>
                     </div>
 

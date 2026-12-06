@@ -218,6 +218,7 @@ async def test_delete_archives_job_checks_stamp_and_refuses_delivering(make_app,
         assert await app.store.begin_job_delivery(run, job, "Stretch now!")
         busy = await client.post("/api/work/jobs/delete", headers=JSON, json={"id": job["public_id"], "expected": job["updated_at"]})
         assert busy.status_code == 409 and "delivered" in busy.json()["detail"]
+        assert "Daily stretch" in busy.json()["detail"] and job["public_id"] not in busy.json()["detail"]
 
         # Finish delivery, then delete succeeds and writes a committed deletion archive.
         await app.store.finish_job_run(run, "sent", NOW.isoformat(), output="Stretch now!", job_stamp=job["updated_at"])
@@ -226,6 +227,9 @@ async def test_delete_archives_job_checks_stamp_and_refuses_delivering(make_app,
         assert removed.status_code == 200, removed.text
         assert removed.json()["ok"] is True and removed.json()["jobs"] == []
         assert await app.store.get_job(job["id"]) is None
+        events = [r["text"] for r in app.store._conn.execute("SELECT text FROM messages WHERE role = 'event'")]
+        assert "Deleted scheduled job “Daily stretch”." in events
+        assert not any(fresh["public_id"] in text and "Deleted" in text for text in events)
 
         # Archive exists and is committed.
         archives = list(deleted_root(app.home.root).glob(f"*-job-{fresh['public_id']}"))
@@ -248,3 +252,19 @@ async def test_usage_and_spend_surface_job_kind(make_app, browser):
         usage = (await client.get("/api/system/usage")).json()
         assert usage["kinds"]["job"] == "Scheduled jobs"
         assert any(row["name"] == "job" and row["calls"] == 1 for row in usage["today_kinds"])
+
+
+async def test_a_job_made_from_outside_words_keeps_its_mark_on_the_tab_after_approval(make_app, browser):
+    app = await ready(make_app, json.dumps({"title": "Market brief", "instruction": "Send headlines.", "queries": []}))
+    app.dispatch.now.at = datetime(2026, 1, 5, 7, 50, tzinfo=timezone.utc)
+    assert await app.proposals.propose_import_job("2026-01-05T08:00", "Send headlines", "daily", source="import:chatgpt") == "proposed"
+    (card,) = await app.proposals.pending()
+    assert await app.proposals.decide(card["id"], True) == "Approved"
+    own = await app.scheduled.create(
+        JobSpec(title="Mine", instruction="Send a note", queries=[], days=31, at="08:00"), source="dashboard",
+    )
+    async with browser(app) as client:
+        listed = (await client.get("/api/work/jobs", headers=SAME_SITE)).json()["jobs"]
+    marks = {job["title"]: (job["source"], job["outside_content"]) for job in listed}
+    assert marks == {"Market brief": ("import:chatgpt", "imported"), "Mine": ("dashboard", "")}
+    assert own["source"] == "dashboard"

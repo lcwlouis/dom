@@ -600,11 +600,11 @@ async def test_an_imported_job_never_runs_or_exists_before_the_owner_approves_it
     app.dispatch.now.at = datetime(2026, 1, 5, 7, 50, tzinfo=timezone.utc)
     spec = JobSpec(title="Market brief", instruction="Send headlines.", queries=[], days=127, at="08:00")
     # No way round the card: neither a direct save nor one that names a card still waiting.
-    with pytest.raises(ValueError, match="approval"):
+    with pytest.raises(ValueError, match="approv"):
         await app.scheduled.create(spec, source="import:chatgpt")
     assert await app.proposals.propose_import_job("2026-01-05T08:00", "Send headlines", "daily", source="import:chatgpt") == "proposed"
     (card,) = await app.proposals.pending()
-    with pytest.raises(ValueError, match="approval"):
+    with pytest.raises(ValueError, match="approv"):
         await app.scheduled.create(spec, source="import:chatgpt", proposal_id=card["id"])
     # Bulk approval leaves it, and its time passing runs nothing.
     assert (await app.proposals.approve_batch([card["id"]]))["approved"] == []
@@ -617,6 +617,11 @@ async def test_an_imported_job_never_runs_or_exists_before_the_owner_approves_it
     assert await app.proposals.decide(card["id"], True) == "Approved"
     (job,) = await app.store.list_jobs()
     assert job["source"] == "import:chatgpt" and job["proposal_id"] == card["id"]
+    # An approved card is spent: no second job, with words the owner never saw, can borrow it.
+    other = JobSpec(title="Never shown", instruction="Something the owner never saw.", queries=["x"], days=127, at="09:00")
+    with pytest.raises(ValueError, match="approv"):
+        await app.scheduled.create(other, source="import:chatgpt", proposal_id=card["id"])
+    assert [row["title"] for row in await app.store.list_jobs()] == ["Market brief"]
 
 
 async def test_a_job_proposed_after_reading_outside_content_says_so_and_keeps_its_words_out_of_history(make_app):
@@ -656,3 +661,94 @@ async def test_a_reminder_card_turned_into_a_job_card_settles_as_such_and_shows_
     card = app.bot.of("send", OWNER)[-1]
     assert card[2].startswith("Drafted title\n") and "Imported from Claude" in card[2] and job_ref not in card[2]
     assert card[3]["reply_markup"].inline_keyboard[0][0].callback_data == f"prop:yes:{job_ref}"
+
+
+async def test_drafting_a_job_card_counts_toward_the_daily_job_budget_and_waits_when_it_is_spent(make_app):
+    app = jobs_app(make_app, json.dumps({"title": "Market brief", "instruction": "Send headlines.", "queries": []}), day_usd=0)
+    app.dispatch.now.at = datetime(2026, 1, 5, 7, 50, tzinfo=timezone.utc)
+    before = len(app.script.requests)
+    # With no daily budget the card still comes, written from the plain text and without a model call.
+    assert await app.proposals.propose_import_job("2026-01-05T08:00", "Send headlines", "daily", source="import:chatgpt") == "proposed"
+    assert len(app.script.requests) == before
+    (card,) = await app.proposals.pending()
+    assert json.loads(card["body_json"])["instruction"] == "Send headlines"
+
+
+async def test_drafting_spend_with_no_run_counts_toward_the_daily_job_budget(make_app):
+    app = jobs_app(make_app, json.dumps({"title": "Market brief", "instruction": "Send headlines.", "queries": []}), day_usd=0.05)
+    app.dispatch.now.at = datetime(2026, 1, 5, 7, 50, tzinfo=timezone.utc)
+    await app.dispatch.usage.record("job", "mock", "provider.test", {"cost": 0.02}, OWNER)
+    assert await app.scheduled.spent_today() == pytest.approx(0.02) and await app.scheduled.daily_budget_open()
+    await app.dispatch.usage.record("job", "mock", "provider.test", {"cost": 0.03}, OWNER)
+    assert not await app.scheduled.daily_budget_open()
+    before = len(app.script.requests)
+    assert await app.proposals.propose_import_job("2026-01-05T08:00", "Send headlines", "daily", source="import:chatgpt") == "proposed"
+    assert len(app.script.requests) == before
+
+
+async def test_the_jobs_tool_will_not_resume_a_job_in_a_turn_that_read_outside_content_but_still_pauses(make_app):
+    app = jobs_app(make_app)
+    spec = JobSpec(title="Brief", instruction="Send headlines.", queries=[], days=127, at="09:00")
+    job = await app.scheduled.create(spec, source="dashboard")
+    assert await app.scheduled.pause(job["public_id"])
+    ctx = _ctx(app)
+    ctx.mark_untrusted()
+    out = await JOBS_TOOL.handler({"action": "resume", "job_id": job["public_id"]}, ctx)
+    assert out.startswith("error:") and "outside content" in out
+    assert (await app.store.get_job(job["id"]))["status"] == "paused"
+    assert not any("Resumed job" in r["text"] for r in app.store._conn.execute("SELECT text FROM messages WHERE role = 'event'"))
+    # The owner's own turn resumes it, and a tainted turn may still pause it.
+    assert json.loads(await JOBS_TOOL.handler({"action": "resume", "job_id": job["public_id"]}, _ctx(app)))["status"] == "active"
+    assert json.loads(await JOBS_TOOL.handler({"action": "pause", "job_id": job["public_id"]}, ctx))["status"] == "paused"
+
+
+async def test_pausing_or_resuming_a_job_that_changed_underneath_reports_failure_and_records_nothing(make_app):
+    app = jobs_app(make_app)
+    spec = JobSpec(title="Brief", instruction="Send headlines.", queries=[], days=127, at="09:00")
+    job = await app.scheduled.create(spec, source="dashboard")
+    real = app.store.set_job_status
+
+    async def raced(job_id, expected, *args, **kwargs):  # an edit on the dashboard lands between the read and the write
+        app.store._conn.execute("UPDATE jobs SET updated_at = '2999-01-01T00:00:00+00:00' WHERE id = ?", (job_id,))
+        return await real(job_id, expected, *args, **kwargs)
+
+    app.store.set_job_status = raced
+    out = await JOBS_TOOL.handler({"action": "pause", "job_id": job["public_id"]}, _ctx(app))
+    assert out.startswith("error:") and "not paused" in out
+    assert (await app.store.get_job(job["id"]))["status"] == "active"
+    app.store.set_job_status = real
+    assert await app.scheduled.pause(job["public_id"])
+    app.store.set_job_status = raced
+    out = await JOBS_TOOL.handler({"action": "resume", "job_id": job["public_id"]}, _ctx(app))
+    assert out.startswith("error:") and "not resumed" in out
+    assert (await app.store.get_job(job["id"]))["status"] == "paused"
+    events = [r["text"] for r in app.store._conn.execute("SELECT text FROM messages WHERE role = 'event'")]
+    assert not any(text.startswith(("Paused job", "Resumed job")) for text in events)
+    assert (await JOBS_TOOL.handler({"action": "pause", "job_id": "zzzz"}, _ctx(app))).startswith("error:")
+
+
+async def test_imported_and_converted_job_cards_say_their_words_came_from_outside_and_keep_the_mark_after_approval(make_app):
+    app = jobs_app(make_app, json.dumps({"title": "Market brief", "instruction": "Send headlines.", "queries": []}))
+    app.dispatch.now.at = datetime(2026, 1, 5, 7, 50, tzinfo=timezone.utc)
+    assert await app.proposals.propose_import_job("2026-01-05T08:00", "Send headlines", "daily", source="import:chatgpt") == "proposed"
+    (card,) = await app.proposals.pending()
+    assert "imported assistant task, not from you" in proposals.summary(card)
+    await app.proposals.edit_job(card["id"], {"title": "Market brief", "instruction": "Send headlines.", "queries": [], "days": 127, "at": "08:00"})
+    assert "imported assistant task" in proposals.summary(await app.store.get_proposal(card["id"]))
+    assert await app.proposals.decide(card["id"], True) == "Approved"
+    (job,) = await app.store.list_jobs()
+    kept = json.loads((await app.store.get_proposal(job["proposal_id"]))["body_json"])
+    assert kept["outside_content"] == "imported"
+
+    # A held reminder turned into a job says where its words came from, too.
+    app2 = jobs_app(make_app, enabled=False)
+    app2.dispatch.now.at = datetime(2026, 1, 5, 7, 50, tzinfo=timezone.utc)
+    assert await app2.dispatch.reminders.propose_import(
+        "2026-12-01T09:00", "FX check", "normal", "weekdays", source="import:claude", assistant_task=True,
+    ) == "proposed"
+    (held,) = await app2.proposals.pending()
+    app2.config = app2.config.model_copy(update={"jobs": JobsConfig(enabled=True)})
+    app2.script.contents = [json.dumps({"title": "FX check", "instruction": "Check SGD/USD.", "queries": []})]
+    job_ref, _ = await app2.proposals.convert_reminder_to_job(held["id"])
+    converted = await app2.store.get_proposal(await app2.store.resolve("p", job_ref))
+    assert "held for reading like an instruction" in proposals.summary(converted)

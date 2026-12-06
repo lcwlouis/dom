@@ -201,6 +201,21 @@ PROPOSAL_KINDS = {
 _IMPORT_SERVICES = {"chatgpt": "ChatGPT", "claude": "Claude", "muse": "Muse", "other": "another assistant"}
 
 
+# What a job card says when its words came from outside: Dom read it, an imported task, or a held reminder.
+OUTSIDE_JOB_LINES = {
+    "": "Dom read outside content before proposing this, so check the instruction and searches",
+    "imported": "This came from an imported assistant task, not from you, so check the instruction and searches",
+    "held": "This came from a reminder held for reading like an instruction, so check the instruction and searches",
+}
+
+
+def job_outside_label(outside: object) -> str:
+    """The note a job's source label carries when its words came from outside content."""
+    return {"imported": ", words from outside content", "held": ", words from a held reminder"}.get(
+        outside if isinstance(outside, str) else "", ", proposed after Dom read outside content",
+    )
+
+
 def job_source_label(source: str) -> str:
     if source.startswith("import:"):
         service = source.partition("import:")[2]
@@ -317,8 +332,8 @@ def summary(row: dict, *, number: int | None = None) -> str:
         ]
         if days <= 0:
             lines.append("Pick days on the dashboard before approving.")
-        if body.get("outside_content"):
-            lines.append("Dom read outside content before proposing this, so check the instruction and searches")
+        if outside := body.get("outside_content"):
+            lines.append(OUTSIDE_JOB_LINES.get(outside if isinstance(outside, str) else "", OUTSIDE_JOB_LINES[""]))
         return "\n\n".join(lines)
     if row["kind"] in ACTIVITY_KINDS:
         return heading
@@ -592,6 +607,9 @@ class Proposals:
         app = self.app
         owner_id = app.owner_id
         try:
+            # Drafting is a job call, so it counts toward the daily job budget and waits when that is used up.
+            if not await app.scheduled.daily_budget_open():
+                raise ValueError("the jobs daily budget is used up")
             with model_request("job", owner_id, partial(app.dispatch.background_allowed, owner_id)):
                 await check_model_allowed()
                 return await self._write_draft("job", {"text": text, "when": when, "repeat": repeat})
@@ -618,7 +636,7 @@ class Proposals:
         if days == 0 and repeat and repeat.lower() not in drafted["instruction"].casefold():
             suffix = f" ({repeat})"
             drafted["instruction"] = (drafted["instruction"][: 1000 - len(suffix)] + suffix).strip()
-        body = {**drafted, "days": days, "at": at, "source": source, "key": import_key}
+        body = {**drafted, "days": days, "at": at, "source": source, "key": import_key, "outside_content": "imported"}
         return await self.app.store.propose_import_job(drafted["title"], body, source, now.isoformat(), keys=keys)
 
     async def edit_job(self, proposal_id: int, fields: dict) -> dict:
@@ -733,7 +751,7 @@ class Proposals:
             drafted["instruction"] = (drafted["instruction"][: 1000 - len(suffix)] + suffix).strip()
         import_key = str(body.get("key") or json.dumps((_text_key(text), when, repeat)))
         origin = str(body.get("source") or row["source"])
-        job_body = {**drafted, "days": days, "at": at, "source": origin, "key": import_key}
+        job_body = {**drafted, "days": days, "at": at, "source": origin, "key": import_key, "outside_content": "held"}
         now = self.app.dispatch.now().astimezone(timezone.utc)
         job_ref = await self.app.store.convert_reminder_to_job(
             # A held reminder that was imported stays marked as imported.

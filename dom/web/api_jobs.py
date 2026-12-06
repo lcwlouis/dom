@@ -9,6 +9,7 @@ rows.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from datetime import datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING, Annotated
@@ -165,6 +166,20 @@ async def _enabled_since(app: App) -> datetime | None:
     return datetime.fromisoformat(raw) if raw else None
 
 
+async def _outside_content(app: App, job: dict) -> str:
+    """Whether the job's card said its words came from outside content ("read", "imported" or "held"), kept after approval."""
+    if job["proposal_id"] is None:
+        return ""
+    card = await app.store.get_proposal(job["proposal_id"])
+    try:
+        mark = json.loads(card["body_json"]).get("outside_content") if card is not None else None
+    except ValueError:
+        return ""
+    if not mark:
+        return ""
+    return mark if mark in ("imported", "held") else "read"
+
+
 async def _jobs_page(app: App, focus: str | None = None) -> dict:
     tz = ZoneInfo(app.config.timezone)
     now = app.dispatch.now().astimezone(timezone.utc)
@@ -206,6 +221,7 @@ async def _jobs_page(app: App, focus: str | None = None) -> dict:
             "paused_reason": job["paused_reason"],
             "failures": job["failures"],
             "source": job["source"],
+            "outside_content": await _outside_content(app, job),
             "created_at": job["created_at"],
             "updated_at": job["updated_at"],
             "in_sleep": _in_sleep(job["at"], habits),

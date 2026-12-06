@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from dom import turn_log, webread
@@ -374,9 +375,9 @@ class ScheduledJobs:
         runs = await store.job_runs(job["id"], limit=200)
         ref = job["public_id"]
         if any(run["state"] == "delivering" for run in runs):
-            return False, f"Cannot delete job #{ref} while it is being delivered."
+            return False, f"Cannot delete “{job['title']}” while it is being delivered."
         event_at = self._now().isoformat()
-        event_text = f"Deleted scheduled job #{ref} ({job['title']})."
+        event_text = f"Deleted scheduled job “{job['title']}”."
         try:
             archive = await asyncio.to_thread(
                 stage_deletion,
@@ -394,7 +395,7 @@ class ScheduledJobs:
             deleted = await store.delete_job(job["id"], job["updated_at"], event=event_text, event_at=event_at)
         except RuntimeError:
             await asyncio.to_thread(archive.rollback)
-            return False, f"Cannot delete job #{ref} while it is being delivered."
+            return False, f"Cannot delete “{job['title']}” while it is being delivered."
         except sqlite3.Error as error:
             log.warning("could not delete scheduled job %s: %s", ref, type(error).__name__)
             await asyncio.to_thread(archive.rollback)
@@ -408,6 +409,10 @@ class ScheduledJobs:
         except OSError as error:
             log.warning("could not finalize deletion archive for job %s: %s", ref, type(error).__name__)
         return True, f"Deleted job “{job['title']}”."
+
+    async def daily_budget_open(self) -> bool:
+        """Whether today's job budget (runs, previews and card drafting) still has room."""
+        return not _at_cap(await self.spent_today(), self.app.config.jobs.day_usd)
 
     async def spent_today(self) -> float:
         _, start, end = _day_bounds(self._now(), ZoneInfo(self.app.config.timezone))
@@ -544,6 +549,41 @@ class ScheduledJobs:
             self._running = False
 
     async def _run(self, job: dict, owner: int, run: dict, *, due: datetime | None) -> dict | None:
+        """Run a claimed slot. Whatever escapes the run itself (a database error while settling it, say) still settles
+        the claim as failed and tells the owner, rather than leaving it `generating` until the next restart."""
+        try:
+            return await self._run_claimed(job, owner, run, due=due)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("scheduled job run %s broke outside its pipeline (%s)", run["id"], type(exc).__name__)
+            return await self._settle_broken(job, owner, run, exc)
+
+    async def _settle_broken(self, job: dict, owner: int, run: dict, exc: Exception) -> dict | None:
+        detail = f"unexpected error ({type(exc).__name__})"
+        try:
+            current = await self.app.store.get_job_run(run["id"])
+            if current is not None and current["state"] == "delivering":
+                detail += "; may have been sent"
+            elif current is not None and current["state"] not in ("generating", "delivering"):
+                return current  # it was settled before the error
+        except Exception:
+            pass
+        try:
+            return await self._finish(job, owner, run, "failed", detail)
+        except Exception as again:
+            log.warning("could not settle scheduled job run %s (%s)", run["id"], type(again).__name__)
+        try:
+            settled, _, _ = await self.app.store.finish_job_run(run, "failed", self._now().isoformat(), detail=detail)
+            if settled is not None:
+                await self._notice(owner, f"Scheduled job failed: {job['title']}", detail, job=job)
+            return settled
+        except Exception as last:
+            log.warning("scheduled job run %s stays unsettled (%s)", run["id"], type(last).__name__)
+            await self._notice(owner, f"Scheduled job failed: {job['title']}", detail, job=job)
+            return None
+
+    async def _run_claimed(self, job: dict, owner: int, run: dict, *, due: datetime | None) -> dict | None:
         app, store = self.app, self.app.store
         preview = due is None
         saved_bubbles = None
@@ -552,7 +592,7 @@ class ScheduledJobs:
             if isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]:
                 saved_bubbles = payload.get("bubbles") or None
         trace = None if saved_bubbles is not None else turn_log.TurnTrace(label="scheduled job", job_run_id=run["id"])
-        state, detail = "failed", "model unavailable"
+        state, detail = "failed", ""
         output = None
         draft: list[str] | None = None
 
@@ -591,7 +631,12 @@ class ScheduledJobs:
                 except ModelCallSkipped:
                     state, detail = gate.denial or ("blocked", "spend cap or chat approval")
                 except Exception as exc:
-                    log.info("scheduled job %s failed (%s)", run["id"], type(exc).__name__)
+                    from dom.agent import NoFinalAnswer
+                    from dom.llm import ChatBudgetExhausted, MissingProviderKey
+
+                    model = isinstance(exc, (NoFinalAnswer, ChatBudgetExhausted, MissingProviderKey, httpx.HTTPError, TimeoutError))
+                    log.log(logging.INFO if model else logging.WARNING, "scheduled job %s failed (%s)", run["id"], type(exc).__name__)
+                    detail = "model unavailable" if model else f"unexpected error ({type(exc).__name__})"
                     if delivery_started:
                         detail = "delivery failed; may have been sent"
                 turn_log.outcome(f"Scheduled job {state}" + (f": {detail}" if detail else ""))
