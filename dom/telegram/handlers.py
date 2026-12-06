@@ -1303,7 +1303,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
                 outcome = app.dispatch.escalation.choose(token, decision, owner_id, query.message.message_id)
                 await _toast(app, query, outcome)
         return
-    if action in {"t3send", "t3cancel", "t3reconnect"}:
+    if action in {"t3send", "t3cancel", "t3reconnect", "t3update", "t3skip"}:
         if (app.t3 is not None and not query.from_user.is_bot and query.message is not None
                 and query.message.chat.id == owner_id and query.message.chat.type == "private"):
             await _toast(app, query)

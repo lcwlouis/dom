@@ -448,6 +448,8 @@ See [Subscription agents](../guides/models-and-providers.md#subscription-agents-
 | `t3.base_url` | Derived | Loopback HTTP origin for T3 OAuth and MCP. Defaults to 127.0.0.1 at the configured port. |
 | `t3.version` | `"0.1.10"` | Exact version of the installed t3 npm package. |
 | `t3.node` | `"~/.local/node/bin/node"` | Path to the user-local Node.js executable. |
+| `t3.auto_update` | `true` | Update the T3 Code bridge by itself to a release at least 7 days old in the same 0.MINOR, and roll back if it fails. Anything bigger, or this off: Dom offers it in your DM. |
+| `t3.ignore_scripts` | `true` | Install T3 Code updates without running npm install scripts. The current releases have none. |
 
 See the [T3 Code bridge guide](../guides/t3-code.md) for service setup and CLI compatibility.
 
