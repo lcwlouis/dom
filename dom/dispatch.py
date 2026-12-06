@@ -1803,7 +1803,11 @@ class Dispatcher:
         trimmed = window.trim_seq != self._trim_seq.get(chat_id, window.trim_seq)
         self._trim_seq[chat_id] = window.trim_seq
         # The prompt-cache state for the tracer: the window's estimated size and whether this turn's prompt was trimmed.
-        turn_log.event("window", tokens=window.tokens, rows=len(window.rows), trimmed=trimmed, blocked=window.blocked)
+        hidden = sum(m.prompt_hidden for m in window.rows)
+        turn_log.event(
+            "window", tokens=window.tokens, rows=len(window.rows) - hidden, hidden=hidden, trimmed=trimmed,
+            blocked=window.blocked,
+        )
         if window.blocked:
             self.request_memory_pass(chat_id)
         return window.rows
@@ -2232,23 +2236,17 @@ class Dispatcher:
         try:
             with model_request("guard", chat_id, partial(self.model_allowed, chat_id)):
                 await check_model_allowed()
-                people = await app.store.chat_participant_names(chat_id)
-                terms = await asyncio.to_thread(guard.private_terms, app.home, people)
-                recent_msgs, _ = await app.store.get_recent_chat_messages(chat_id, 8)
-                recent = guard.format_recent_chat(reversed(recent_msgs))
                 # Times Dom offered this chat on the owner's behalf are public here; the rest of the text is scored.
                 scored = await app.booking.mask_offers(chat_id, text)
                 # PAC §6.4: this chat's exact view strings are public here; its withdrawn lines are private again.
                 pac = app.active_context
                 view = pac_turn.view if pac_turn is not None else await pac.view_for(chat_id)
                 scored = pac.mask_carried(scored, view)
-                terms += await pac.withdrawn_private_terms(chat_id, view)
+                scoring = guard.chat_leak_score(app, self.jev, chat_id, scored, title=title, view=view)
                 if screened:
-                    score, beyond = await asyncio.gather(
-                        guard.leak_score(self.jev, terms, scored, recent_chat=recent), pac.beyond_view(pac_turn, text),
-                    )
+                    score, beyond = await asyncio.gather(scoring, pac.beyond_view(pac_turn, text))
                 else:
-                    score = await guard.leak_score(self.jev, terms, scored, recent_chat=recent)
+                    score = await scoring
         except ModelCallSkipped:
             if not await app.store.is_chat_approved(chat_id):
                 raise

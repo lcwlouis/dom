@@ -1101,6 +1101,7 @@ async def test_the_planning_prompt_lists_only_recent_topics_and_public_sources(m
     put(app.home, "memory/MEMORY.md", "- PUBLIC-NOTE tide charts are fun\n")
     put(app.home, "private/NOTES.md", "- PRIVATE-NOTE something owner only\n")
     put(app.home, "private/JOURNAL.md", "## 2026-01-01\nentry: PRIVATE-JOURNAL\n")
+    put(app.home, "memory/JOURNAL.md", "## 2025-12-31\nentry: OWN-PAST-ENTRY\n")
     await app.self_work.plan()
     system, context = (message["content"] for message in app.client.requests[0][0])
     reading = context.split("<already_read_recently>\n")[1].split("\n</already_read_recently>")[0]
@@ -1108,7 +1109,7 @@ async def test_the_planning_prompt_lists_only_recent_topics_and_public_sources(m
     assert "never read the same page again" in system and "At most 1 task." in system
     assert "<earlier_tasks>" not in context and "SECRET" not in context and "volcanoes" not in context
     assert "GROUP-TALK" in context and "PUBLIC-NOTE" in context
-    assert not any(part in context for part in ("FRIEND-DM-TALK", "PRIVATE-"))
+    assert not any(part in context for part in ("FRIEND-DM-TALK", "PRIVATE-", "OWN-PAST-ENTRY", "<journal>"))
     assert "OWNER-DM-TALK" in context.split("<owner_chat>")[1].split("</owner_chat>")[0]
 
 

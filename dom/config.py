@@ -45,7 +45,7 @@ SPEND_AREAS = get_args(SpendArea)
 # (0.7) holds from a little more than "nothing private", so a hint is enough. Relaxed (2.0) holds only what reveals a
 # private fact, so allusions and innocent mentions pass.
 LeakScan = Literal["strict", "standard", "relaxed", "off"]
-LEAK_SCAN_CUTOFFS = {"strict": 0.7, "standard": 1.2, "relaxed": 2.0}
+LEAK_SCAN_CUTOFFS = {"strict": 0.7, "standard": 1.5, "relaxed": 2.0}
 LEAK_LEVEL_TOLERANCE = 0.1  # a legacy `leak_threshold` this close to a level's cutoff is shown as that level
 
 # The service a saved provider talks to: any OpenAI-compatible endpoint, OpenRouter, Google Gemini (direct, for media)
@@ -1175,6 +1175,12 @@ class Config(BaseModel):
         500, ge=10, description="Safety bound on the messages in one chat's window, for chats of very short messages: "
         "past it a trim also happens, down to 60% of it. Not the normal trigger.",
     )
+    group_own_history: int = Field(
+        4, description="How many of Dom's latest messages in a group's window stay in the prompt when the window trims "
+        "or starts fresh; his older ones are left out so he copies himself less. Everyone else's messages stay, and "
+        "his own newer ones pile up again until the next trim. Nothing is deleted: search and the memory pass still "
+        "read them, and a reply to one of them quotes its start. DMs are not affected. Zero or less shows them all.",
+    )
     daily_spend_cap_usd: float = Field(1.0, ge=0, allow_inf_nan=False, description="Daily USD cap, the normal pace: once today's paid calls reach it, friends' and groups' chats and their background work pause until midnight in `timezone`. The owner's DM is exempt unless `cap_owner_dm` is on, and so is background work done for it (reflection, the memory pass, the look before a send, aged media), which obeys only the monthly cap and the area limits. Zero disables the cap.")
     monthly_spend_cap_usd: float = Field(0.0, ge=0, allow_inf_nan=False, description="Monthly USD ceiling for the calendar month in `timezone`, over every paid call: chat, media, search, desktop tasks, embeddings, summaries and studio cloud backups. Once reached, friends' and groups' chats and all background work, the owner's included, pause until the 1st; one-offs such as event days draw only on the month's unused budget and never pass it. The owner's own turns in the DM are exempt unless `cap_owner_dm` is on. Zero disables the cap.")
     cap_owner_dm: bool = Field(False, description="Make the owner's DM obey both spend caps. Off (the default), the owner's own chat is never paused by a cap, though what it spends still counts toward them. A cap is checked before each paid call and the cost counts once it returns, so calls already in flight (one per lane, the owner DM's included, plus background work) can finish past it by their own cost.")
@@ -1226,9 +1232,9 @@ class Config(BaseModel):
     leak_check: bool = Field(True, description="Use Jev to screen eligible outbound text and network plugin calls for private information.")
     leak_scan: LeakScan | None = Field(
         None,
-        description="How strictly the leak check holds messages back: `strict` (0.7), `standard` (1.2) or `relaxed` (2.0) as the minimum Jev score on a 0-3 scale, or `off`, which skips the Jev check (the local check for private text and credentials in public files and plugin inputs always stays on). Unset, the legacy `leak_threshold` applies.",
+        description="How strictly the leak check holds messages back: `strict` (0.7), `standard` (1.5) or `relaxed` (2.0) as the minimum Jev score on a 0-3 scale, or `off`, which skips the Jev check (the local check for private text and credentials in public files and plugin inputs always stays on). Unset, the legacy `leak_threshold` applies.",
     )
-    leak_threshold: float = Field(1.2, ge=0, le=3, description="Legacy: minimum Jev score on a 0-3 scale that holds back an outbound reply or online plugin call. Used only while `leak_scan` is unset; a value near a level is shown as that level, any other as custom.")
+    leak_threshold: float = Field(1.5, ge=0, le=3, description="Legacy: minimum Jev score on a 0-3 scale that holds back an outbound reply or online plugin call. Used only while `leak_scan` is unset; a value near a level is shown as that level, any other as custom.")
     menu_card_minutes: float = Field(
         45, ge=0, le=2880, allow_inf_nan=False,
         description="Minutes after which Telegram menu cards (`/status`, `/chats`, `/preset`, `/plugins`, `/proposals`, `/reminders`) delete themselves, checked once a minute and at startup. Telegram cannot delete a message older than 48 hours, so a card that old only loses its buttons. Zero keeps cards until closed.",

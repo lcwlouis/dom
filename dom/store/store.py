@@ -485,7 +485,11 @@ def render_chat_window(
     chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
     media_notes: dict[int, str] | None = None,
 ) -> RenderedWindow:
-    lines = _chat_window_lines(chat_id, messages, tz, owner_id=owner_id, media_notes=media_notes)
+    """The window as the prompt carries it: messages flagged `prompt_hidden` (dom.window) are left out, and a reply to
+    one of them quotes its start. `format_chat_window_xml` keeps them, for readers other than the chat model."""
+    hidden = {m.msg_id: m for m in messages if m.prompt_hidden and m.msg_id is not None}
+    shown = [m for m in messages if not m.prompt_hidden]
+    lines = _chat_window_lines(chat_id, shown, tz, owner_id=owner_id, media_notes=media_notes, hidden=hidden)
     cuts, end = [], -1
     for line in lines[:-1]:  # all but the closing tag
         end += len(line) + 1
@@ -502,12 +506,13 @@ def format_chat_window_xml(
 
 def _chat_window_lines(
     chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
-    media_notes: dict[int, str] | None = None,
+    media_notes: dict[int, str] | None = None, hidden: dict[int, StoredMessage] | None = None,
 ) -> list[str]:
     """Render messages as ``<chat_window>`` XML, one line each. ``previous_seen_text`` is shown only when
     Dom actually saw the original before it was edited. With ``tz``, times are local. With ``owner_id``, the
     owner's own messages carry ``owner="true"``, so Dom knows him in a group without his private profile.
-    ``media_notes`` (msg id to text) fills the ``<media>`` tag of a message that has no description yet."""
+    ``media_notes`` (msg id to text) fills the ``<media>`` tag of a message that has no description yet. ``hidden``
+    (msg id to message) are Dom's messages left out of this rendering; a reply to one carries ``<replying_to>``."""
     attr = _xml_attr
     out = [f"<chat_window chat_id={attr(str(chat_id))}>"]
     for m in messages:
@@ -528,6 +533,8 @@ def _chat_window_lines(
         if m.is_edited:
             attrs.append('edited="true"')
         body = escape(m.text)
+        if hidden and (target := hidden.get(m.reply_to_msg_id)) is not None:
+            body = f'<replying_to by="you">{escape(_quote_start(target))}</replying_to>{body}'
         media = _read_media_json(m.media_json)
         kind = media.get("kind") or media.get("type")
         if isinstance(kind, str) and kind:
@@ -545,6 +552,19 @@ def _chat_window_lines(
         out.append(f"  <msg {' '.join(attrs)}>{body}</msg>")
     out.append("</chat_window>")
     return out
+
+
+QUOTE_CHARS = 80  # of one of Dom's hidden messages, quoted under a reply to it
+
+
+def _quote_start(message: StoredMessage) -> str:
+    """The start of a message on one line, led by its media kind if it carries any."""
+    media = _read_media_json(message.media_json)
+    kind = media.get("kind") or media.get("type")
+    text = " ".join(message.text.split())
+    if len(text) > QUOTE_CHARS:
+        text = text[:QUOTE_CHARS].rstrip() + "…"
+    return f"[{kind}] {text}".rstrip() if isinstance(kind, str) and kind else text
 
 
 def _normalize_handle(handle: str | None) -> str | None:
@@ -2592,14 +2612,17 @@ class Store:
         self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
         media_notes: dict[int, str] | None = None,
     ) -> str:
-        return self.render_chat_window(chat_id, messages, tz, media_notes).xml
+        """Every message given, the ones the prompt hides included."""
+        return format_chat_window_xml(str(chat_id), messages, tz, owner_id=self._window_owner(chat_id), media_notes=media_notes)
 
     def render_chat_window(
         self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
         media_notes: dict[int, str] | None = None,
     ) -> RenderedWindow:
-        owner = None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his
-        return render_chat_window(str(chat_id), messages, tz, owner_id=owner, media_notes=media_notes)
+        return render_chat_window(str(chat_id), messages, tz, owner_id=self._window_owner(chat_id), media_notes=media_notes)
+
+    def _window_owner(self, chat_id: int | str) -> int | None:
+        return None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his
 
     async def reflection_messages(self, start: datetime, end: datetime, *, private: bool, events: bool = True) -> str:
         """The chat messages of the window, newest first and escaped, each in a `<message>` tag. `private` reads the
