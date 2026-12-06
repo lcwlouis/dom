@@ -55,17 +55,28 @@ def word_runs(old: str, new: str) -> list[Run] | None:
     return runs + [(op, text) for op, text in (("-", dropped), ("+", written)) if text]
 
 
+def edited_pairs(removed: list[str], added: list[str]) -> list[tuple[int, int, list[Run]]]:
+    """Which of the `added` lines are edits of `removed` ones, as (removed index, added index, the two as one). In
+    order: a removed line takes the first added line after the last one taken that reads as its edit."""
+    pairs = []
+    start = 0
+    for i, old in enumerate(removed):
+        for j in range(start, len(added)):
+            if runs := word_runs(old, added[j]):
+                pairs.append((i, j, runs))
+                start = j + 1
+                break
+    return pairs
+
+
 def _fold(removed: list[str], added: list[str]) -> list[Row]:
-    """One block of "-" lines and the "+" lines after it, each edited line folded into one row. In order: a removed line
-    takes the first added line after the last one taken that reads as its edit; the rest stay as they are."""
+    """One block of "-" lines and the "+" lines after it, each edited line folded into one row (`edited_pairs`); the
+    rest stay as they are."""
     rows: list[Row] = []
     done_removed = done_added = 0
-    for i, old in enumerate(removed):
-        for j in range(done_added, len(added)):
-            if runs := word_runs(old[1:], added[j][1:]):
-                rows += [*removed[done_removed:i], *added[done_added:j], {"words": runs}]
-                done_removed, done_added = i + 1, j + 1
-                break
+    for i, j, runs in edited_pairs([line[1:] for line in removed], [line[1:] for line in added]):
+        rows += [*removed[done_removed:i], *added[done_added:j], {"words": runs}]
+        done_removed, done_added = i + 1, j + 1
     return [*rows, *removed[done_removed:], *added[done_added:]]
 
 
@@ -91,9 +102,42 @@ def inline_rows(lines: list[str]) -> list[Row]:
     return rows
 
 
+def _written(runs: list[Run]) -> str:
+    forms = {"=": ("", ""), "-": ("[-", "-]"), "+": ("{+", "+}")}
+    return "".join(f"{forms[op][0]}{text}{forms[op][1]}" for op, text in runs)
+
+
 def marked(row: Row) -> str:
     """A row as a line of a plain-text card: an inline one after "~", its changes as [-dropped-] and {+written+}."""
-    if isinstance(row, str):
-        return row
-    forms = {"=": ("", ""), "-": ("[-", "-]"), "+": ("{+", "+}")}
-    return "~" + "".join(f"{forms[op][0]}{text}{forms[op][1]}" for op, text in row["words"])
+    return row if isinstance(row, str) else "~" + _written(row["words"])
+
+
+def _shortened(text: str, keep: int, *, to_change: bool) -> str:
+    """A kept run cut to about its first `keep` characters (what follows a change, or the start of the line, which
+    says which note it is) and, when a change follows (`to_change`), its last `keep`: at a space where there is one,
+    with "…" for the rest."""
+    if len(text) <= keep * (1 + to_change) + 1:
+        return text
+    head, tail = text[:keep], ""
+    if not text[keep].isspace() and " " in head:
+        head = head[:head.rindex(" ") + 1]
+    if to_change:
+        tail = text[-keep:]
+        if not text[-keep - 1].isspace() and " " in tail:
+            tail = tail[tail.index(" "):]
+    return f"{head}…{tail}"
+
+
+def marked_within(runs: list[Run], limit: int) -> str | None:
+    """An inline row's text in at most `limit` characters, for a message that cuts longer lines: unchanged words far
+    from a change give way to "…", never a change or its marks. None when that still doesn't fit."""
+    if len(text := _written(runs)) <= limit:
+        return text
+    for keep in (40, 24, 12):
+        text = _written([
+            (op, run if op != "=" else _shortened(run, keep, to_change=index < len(runs) - 1))
+            for index, (op, run) in enumerate(runs)
+        ])
+        if len(text) <= limit:
+            return text
+    return None

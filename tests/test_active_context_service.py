@@ -534,7 +534,7 @@ async def test_a_view_with_only_directive_lines_is_screened(pac):
     assert len(app.pac_jev.states) == before + 1
 
 
-async def test_T18_withdrawn_lines_are_private_terms_for_that_chat_only(pac):
+async def test_T18_withdrawn_lines_are_private_for_that_chat_only(pac):
     app = pac()
     await turn_on(app, GROUP2)
     turn = await screened_turn(app)
@@ -923,13 +923,13 @@ async def test_T11_beyond_view_holds_the_reply_even_when_the_leak_score_is_low(p
                                                         pac_turn=turn)
 
 
-async def test_T18_the_leak_scorer_sees_withdrawn_lines_as_private(pac):
+async def test_T18_the_leak_scorer_sees_this_chats_withdrawn_lines(pac):
     app = pac()
     turn = await screened_turn(app)
     await app.active_context.notes.callback("pause", None)
     seen = scoring_jev(app)
     await app.dispatch._hold_text_for_leak_check(GROUP, "yep, still out", "Trivia Night")
-    assert "withdrawn here" in seen[-1] and "The owner is out this afternoon" in seen[-1]
+    assert "The owner is out this afternoon" in seen[-1].split("<withdrawn_status>")[1].split("</withdrawn_status>")[0]
     assert turn.view.lines
 
 
@@ -1355,7 +1355,7 @@ async def test_T18_a_relay_restating_a_withdrawn_line_gets_a_card(pac):
 
     def respond(request):
         state = json.loads(request.content)["state"]
-        leaked = "withdrawn here" in state and "The owner is out to eat this afternoon" in state
+        leaked = "<withdrawn_status>" in state and "The owner is out to eat this afternoon" in state
         return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": 3.0 if leaked else 0.0}}})
 
     app.dispatch.jev = JevClient(httpx.AsyncClient(transport=httpx.MockTransport(respond)), "fake", "guard")

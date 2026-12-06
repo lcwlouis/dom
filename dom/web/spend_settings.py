@@ -183,9 +183,9 @@ LEVELS = (
     ("off", "Off", "Skips the Jev check on outgoing messages and online plugin calls."),
 )
 LEAK_HELP = (
-    "Before a reply to a friend or group, or an online plugin call, leaves, Jev scores 0 to 3 how much private "
-    "information it reveals: 1 is a vague allusion, 2 reveals a private fact, 3 reveals several or sensitive facts. "
-    "The level sets the score that holds the message back (Strict 0.7, Standard 1.2, Relaxed 2.0). Off skips the Jev "
+    "Before a reply to a friend or group, or an online plugin call, leaves, Jev scores 0 to 3 how much of your private "
+    "notes it states: 1 is a vague allusion, 2 states a noted fact, 3 states several or sensitive facts. "
+    "The level sets the score that holds the message back (Strict 0.7, Standard 1.5, Relaxed 2.0). Off skips the Jev "
     "check only: the local check for credentials and verbatim private notes in public files and plugin inputs always "
     "stays on."
 )

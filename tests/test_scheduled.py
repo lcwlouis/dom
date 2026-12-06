@@ -132,7 +132,7 @@ def test_migration_preserves_rows_links_public_ids_and_sequences(tmp_path):
     db = tmp_path / "state.db"
     with sqlite3.connect(db) as conn:
         for version, migration in MIGRATIONS:
-            if version <= 54:  # main's last migration (v0.9.16), before the jobs one
+            if version <= 55:  # main's last migration, before the jobs one
                 conn.executescript((MIGRATIONS_DIR / migration).read_text())
         conn.execute(
             "INSERT INTO proposals(id, kind, title, body_json, created_at, source, public_id) "
@@ -148,8 +148,8 @@ def test_migration_preserves_rows_links_public_ids_and_sequences(tmp_path):
             "INSERT INTO usage(id, at, kind, model, endpoint_host, input_tokens, output_tokens, cost_usd, fallback, "
             "settled, turn_id, cost_estimated) VALUES (14, 't', 'assistant', 'm', 'test.example', 20, 5, 0.02, 1, 1, 42, 1)"
         )
-    assert migrate_database(db) == 55
-    assert db.with_name("state.db.v54.bak").exists()
+    assert migrate_database(db) == 56
+    assert db.with_name("state.db.v55.bak").exists()
     with sqlite3.connect(db) as conn:
         conn.execute("PRAGMA foreign_keys=ON")
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

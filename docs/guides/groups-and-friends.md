@@ -19,6 +19,14 @@ Send `/wake` or `/sleep` in your DM for that chat, or include an approved chat I
 in `[openers]`; the owner DM, groups and friends' DMs have separate switches. Group and friend openers apply to
 approved chats. See [Presence and openers in the configuration reference](../reference/configuration.md#presence).
 
+## What Dom rereads in a group
+
+In a group, Dom's prompt leaves out his older messages so he repeats his own jokes and bits less. Everyone else's
+messages stay. When the chat's window is trimmed, only his last 4 remain
+([`group_own_history`](../reference/configuration.md)), and what he says afterwards stays in view until the next trim,
+or until three times that many of his messages are in view again. Starting the chat fresh or undoing it chooses again. Nothing is deleted: search and the memory pass still read every
+message, and when someone replies to a hidden one, Dom sees how it began. DMs show his messages as before.
+
 ## Relays
 
 Send `/relay <chat> <text>` in your DM using the approved group's exact title. With `cross_chat_auto_send` on and

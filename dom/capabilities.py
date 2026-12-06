@@ -244,5 +244,5 @@ async def live(app: App, scope: Scope, chat_id: int, *, tools: list[Tool], tool_
     elif await app.guest_desktop.offered() and (grant := await app.guest_desktop.session_grant(chat_id)) is not None:
         until = grant["until"].astimezone(ZoneInfo(app.config.timezone))
         shots = "screenshots allowed" if grant["screenshots"] else "no screenshots"
-        lines.append(f"guest desktop session granted to this chat until {until:%H:%M} ({shots})")
+        lines.append(f"guest desktop day pass: this chat's read-only tasks run without a card until {until:%H:%M} ({shots})")
     return "\n".join(lines)

@@ -47,6 +47,7 @@ CAPS = {"Week": 400, "Month": 700, "Year": 1400}  # characters: the older the pe
 MAX_PER_RUN = 8  # summaries one run may ask for, so a long archive is caught up over a few days
 RECENT_WEEKS, RECENT_MONTHS, RECENT_YEARS = 4, 6, 3
 LATEST_ENTRIES, LATEST_CHARS = 9, 200  # the latest days no summary covers yet: how many entries, how long each
+_BOOKKEEPING = ("nudges:", "topics:")  # journal lines kept for the code, left out of what is summarised or shown
 _SUMMARY_LINE = re.compile(r"^(Week|Month|Year|Core) (\S+): (.*)$")
 _THROUGH = re.compile(r"^Through (\d{4}-\d{2}-\d{2})\n?")
 _FRAME = (
@@ -142,7 +143,7 @@ class _Archive:
         parts = []
         for day in sorted(self.entries):
             if first <= day <= last:
-                body = "\n".join(line for line in self.entries[day].splitlines() if not line.startswith("nudges:"))
+                body = "\n".join(line for line in self.entries[day].splitlines() if not line.startswith(_BOOKKEEPING))
                 parts.append(f"{day.isoformat()}\n{body}")
         return "\n\n".join(parts)
 
@@ -297,7 +298,7 @@ def _latest(home: Home, private: bool, through: str) -> list[tuple[str, str]]:
             continue
         if day <= through:
             continue
-        text = " ".join(" ".join(line for line in entry.splitlines()[1:] if not line.startswith("nudges:")).split())
+        text = " ".join(" ".join(line for line in entry.splitlines()[1:] if not line.startswith(_BOOKKEEPING)).split())
         found.append((day, text if len(text) <= LATEST_CHARS else text[:LATEST_CHARS - 1].rstrip() + "…"))
     return found[-LATEST_ENTRIES:]
 

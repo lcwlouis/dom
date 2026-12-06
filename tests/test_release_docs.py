@@ -60,12 +60,12 @@ def test_docs_index_lists_every_public_page():
             assert f"]({path})" in index, path
 
 
-def test_changelog_has_unreleased_then_the_first_release():
+def test_changelog_lists_releases_newest_first_and_pending_changes_live_in_fragments():
     headings = [line for line in (ROOT / "CHANGELOG.md").read_text().splitlines() if line.startswith("## ")]
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-    assert headings[0] == "## [Unreleased]"
-    assert re.fullmatch(rf"## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}", headings[1])  # the newest release is the packaged one
-    assert all(re.fullmatch(r"## \[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2}", h) for h in headings[1:])
+    assert re.fullmatch(rf"## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}", headings[0])  # the newest release is the packaged one
+    assert all(re.fullmatch(r"## \[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2}", h) for h in headings)
+    assert (ROOT / "changelog.d/README.md").is_file()
 
 
 def test_memory_guide_and_release_notes_describe_review_and_archiving():
@@ -81,8 +81,9 @@ def test_memory_guide_and_release_notes_describe_review_and_archiving():
 
 def test_contributing_explains_cutting_a_release_from_a_tag():
     guide = (ROOT / "CONTRIBUTING.md").read_text()
-    for step in ("scripts/changelog.py", "git tag vX.Y.Z", "gh release create vX.Y.Z"):
+    for step in ("scripts/changelog.py release X.Y.Z", "git tag vX.Y.Z", "gh release create vX.Y.Z"):
         assert step in guide
+    assert "changelog.d/" in guide and "## [Unreleased]" not in guide
     assert "Deploy from tags" in guide
     pi = (ROOT / "docs/guides/raspberry-pi.md").read_text()
     assert 'git archive "$tag"' in pi

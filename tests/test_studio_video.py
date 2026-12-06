@@ -20,7 +20,7 @@ from test_studio import connect, studio_server  # noqa: F401 (fixture)
 from test_studio_cloud import PCM, PORTRAIT, ROUTER_KEY, VOICE, allowed, check_voice, cloud_server, configure  # noqa: F401 (fixture)
 from test_traits import put
 from test_usage import deliver, online, usage_rows
-from tghelpers import GROUP, OWNER, tg
+from tghelpers import GROUP, OWNER, tg, timing_out
 
 VIDEO = StudioFallback(provider="openrouter_video", model="heygen/heygen-avatar-6-turbo", api_key_env="ROUTER_TEST",
                        data_policy="no_training")
@@ -210,8 +210,8 @@ async def test_cloud_video_failure_reuses_voice_or_sends_text(make_app, cloud_se
 @pytest.mark.parametrize("failure", ["timeout", "oversize", "mime", "redirect", "failed", "bad_id"])
 async def test_video_limits(make_app, cloud_server, clip, failure):
     app = make_app()
-    timeouts = app.config.studio.timeouts.model_copy(update={"video_notes": 0.3})
-    configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(VIDEO,), timeouts=timeouts)
+    # Only the timeout case runs into its limit, and it does so when the test moves the loop's clock, not by waiting.
+    configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(VIDEO,))
     portrait(app)
 
     async def content(request):
@@ -228,7 +228,11 @@ async def test_video_limits(make_app, cloud_server, clip, failure):
         async def create(request):
             return web.json_response({"id": "../../key", "status": "pending"})
         cloud_server[2]["/api/v1/videos"] = create
-    assert await render(app, "video_note", "Hi", "casual") is None
+    attempt = render(app, "video_note", "Hi", "casual")
+    if failure == "timeout":
+        assert await timing_out(attempt, lambda: state["polls"] > 1) is None
+    else:
+        assert await attempt is None
     paths = [path for path, _ in cloud_server[1]]
     if failure == "timeout":
         assert state["polls"] > 1 and "/api/v1/videos/job-1/content" not in paths

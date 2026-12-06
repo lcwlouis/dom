@@ -1,5 +1,5 @@
 """A fake ACP agent for tests: JSON-RPC over stdio, in the mode named by argv[1], logging what it saw to the JSON
-lines file named by argv[2]. Modes: ok, noise, permission, hang, crash, auth, empty, tools."""
+lines file named by argv[2]. Modes: ok, noise, permission, hang (ignores a cancel), cancellable (exits on a cancel), crash, auth, empty, tools."""
 
 import json
 import os
@@ -64,10 +64,12 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": "s1"}})
     elif method == "session/cancel":
         log(event="cancel", params=params)
+        if mode == "cancellable":
+            sys.exit(0)
     elif method == "session/prompt":
         text = params["prompt"][0]["text"]
         log(event="prompt", text=text)
-        if mode == "hang":
+        if mode in ("hang", "cancellable"):
             continue  # never answers
         if mode == "crash":
             sys.exit(3)

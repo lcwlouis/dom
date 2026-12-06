@@ -20,7 +20,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, NamedTuple, TypeVar
+from typing import Any, Callable, Collection, Iterable, Iterator, NamedTuple, TypeVar
 from xml.sax.saxutils import escape, quoteattr
 
 from dom.active_context import control
@@ -105,7 +105,8 @@ MIGRATIONS: list[tuple[int, str]] = [
     (52, "0051_reminder_delivery.sql"),
     (53, "0052_desktop_task_proposals.sql"),
     (54, "0053_video_links.sql"),
-    (55, "0054_scheduled_jobs.sql"),
+    (55, "0054_desktop_outcome.sql"),
+    (56, "0055_scheduled_jobs.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -485,7 +486,11 @@ def render_chat_window(
     chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
     media_notes: dict[int, str] | None = None,
 ) -> RenderedWindow:
-    lines = _chat_window_lines(chat_id, messages, tz, owner_id=owner_id, media_notes=media_notes)
+    """The window as the prompt carries it: messages flagged `prompt_hidden` (dom.window) are left out, and a reply to
+    one of them quotes its start. `format_chat_window_xml` keeps them, for readers other than the chat model."""
+    hidden = {m.msg_id: m for m in messages if m.prompt_hidden and m.msg_id is not None}
+    shown = [m for m in messages if not m.prompt_hidden]
+    lines = _chat_window_lines(chat_id, shown, tz, owner_id=owner_id, media_notes=media_notes, hidden=hidden)
     cuts, end = [], -1
     for line in lines[:-1]:  # all but the closing tag
         end += len(line) + 1
@@ -502,12 +507,13 @@ def format_chat_window_xml(
 
 def _chat_window_lines(
     chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
-    media_notes: dict[int, str] | None = None,
+    media_notes: dict[int, str] | None = None, hidden: dict[int, StoredMessage] | None = None,
 ) -> list[str]:
     """Render messages as ``<chat_window>`` XML, one line each. ``previous_seen_text`` is shown only when
     Dom actually saw the original before it was edited. With ``tz``, times are local. With ``owner_id``, the
     owner's own messages carry ``owner="true"``, so Dom knows him in a group without his private profile.
-    ``media_notes`` (msg id to text) fills the ``<media>`` tag of a message that has no description yet."""
+    ``media_notes`` (msg id to text) fills the ``<media>`` tag of a message that has no description yet. ``hidden``
+    (msg id to message) are Dom's messages left out of this rendering; a reply to one carries ``<replying_to>``."""
     attr = _xml_attr
     out = [f"<chat_window chat_id={attr(str(chat_id))}>"]
     for m in messages:
@@ -528,6 +534,8 @@ def _chat_window_lines(
         if m.is_edited:
             attrs.append('edited="true"')
         body = escape(m.text)
+        if hidden and (target := hidden.get(m.reply_to_msg_id)) is not None:
+            body = f'<replying_to by="you">{escape(_quote_start(target))}</replying_to>{body}'
         media = _read_media_json(m.media_json)
         kind = media.get("kind") or media.get("type")
         if isinstance(kind, str) and kind:
@@ -545,6 +553,19 @@ def _chat_window_lines(
         out.append(f"  <msg {' '.join(attrs)}>{body}</msg>")
     out.append("</chat_window>")
     return out
+
+
+QUOTE_CHARS = 80  # of one of Dom's hidden messages, quoted under a reply to it
+
+
+def _quote_start(message: StoredMessage) -> str:
+    """The start of a message on one line, led by its media kind if it carries any."""
+    media = _read_media_json(message.media_json)
+    kind = media.get("kind") or media.get("type")
+    text = " ".join(message.text.split())
+    if len(text) > QUOTE_CHARS:
+        text = text[:QUOTE_CHARS].rstrip() + "…"
+    return f"[{kind}] {text}".rstrip() if isinstance(kind, str) and kind else text
 
 
 def _normalize_handle(handle: str | None) -> str | None:
@@ -2592,17 +2613,22 @@ class Store:
         self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
         media_notes: dict[int, str] | None = None,
     ) -> str:
-        return self.render_chat_window(chat_id, messages, tz, media_notes).xml
+        """Every message given, the ones the prompt hides included."""
+        return format_chat_window_xml(str(chat_id), messages, tz, owner_id=self._window_owner(chat_id), media_notes=media_notes)
 
     def render_chat_window(
         self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
         media_notes: dict[int, str] | None = None,
     ) -> RenderedWindow:
-        owner = None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his
-        return render_chat_window(str(chat_id), messages, tz, owner_id=owner, media_notes=media_notes)
+        return render_chat_window(str(chat_id), messages, tz, owner_id=self._window_owner(chat_id), media_notes=media_notes)
 
-    async def reflection_messages(self, start: datetime, end: datetime, *, private: bool) -> str:
-        return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private)
+    def _window_owner(self, chat_id: int | str) -> int | None:
+        return None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his
+
+    async def reflection_messages(self, start: datetime, end: datetime, *, private: bool, events: bool = True) -> str:
+        """The chat messages of the window, newest first and escaped, each in a `<message>` tag. `private` reads the
+        owner's DM, with its event notes unless `events` is False; otherwise the approved groups."""
+        return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private, events)
 
     async def reflection_activity(self, start: datetime, end: datetime) -> tuple[int, int, bool]:
         """Counts for the public journal: how many approved groups had messages Dom read in the window, how many of those
@@ -2620,7 +2646,7 @@ class Store:
         ).fetchone()
         return chats, read, bool(spoke)
 
-    def _reflection_messages(self, start: str, end: str, private: bool) -> str:
+    def _reflection_messages(self, start: str, end: str, private: bool, events: bool = True) -> str:
         owner = str(self.owner_id)
         bounds = (  # a reply composed under a status never reaches reflection, in either scope (PAC §6.5)
             "m.is_deleted = 0 AND m.is_command = 0 AND m.pac_seen = 0 "
@@ -2633,7 +2659,7 @@ class Store:
                 (start, end, owner),
             ).fetchone() is None:
                 return ""
-            scope = "m.chat_id = ? AND m.role IN ('user', 'assistant', 'event')"
+            scope = f"m.chat_id = ? AND m.role IN {_roles(events)}"
         else:
             scope = (
                 "CAST(m.chat_id AS INTEGER) < 0 AND c.authorization_status = 'approved' "
@@ -3139,7 +3165,7 @@ class Store:
 
     async def update_desktop_task(
         self, task_id: int, chat_id: int, expected: tuple[str, ...], status: str, *,
-        steps: int | None = None, result: str | None = None, error: str | None = None,
+        steps: int | None = None, result: str | None = None, error: str | None = None, outcome: str | None = None,
         expected_steps: int | None = None, expected_ref: str | None = None,
     ) -> dict[str, Any] | None:
         def update() -> dict[str, Any] | None:
@@ -3149,22 +3175,27 @@ class Store:
             placeholders = ", ".join("?" for _ in expected)
             row = self._conn.execute(
                 "UPDATE desktop_tasks SET status = ?, steps = coalesce(?, steps), result = ?, error = ?, "
+                "outcome = coalesce(?, outcome), "
                 "started_at = CASE WHEN ? = 'running' THEN coalesce(started_at, ?) ELSE started_at END, "
                 "finished_at = CASE WHEN ? IN ('done', 'failed', 'cancelled') THEN ? ELSE finished_at END "
                 f"WHERE id = ? AND chat_id = ? AND status IN ({placeholders}) "
                 "AND (? IS NULL OR steps = ?) AND (? IS NULL OR public_id = ?) RETURNING *",
-                (status, steps, result, error, status, now, status, now, task_id, chat_id, *expected,
+                (status, steps, result, error, outcome, status, now, status, now, task_id, chat_id, *expected,
                  expected_steps, expected_steps, expected_ref, expected_ref),
             ).fetchone()
             return dict(row) if row else None
 
         return await self._run(update)
 
-    async def set_desktop_budget(self, task_id: int, steps_budget: int, extra_steps: int = 0) -> None:
-        """Record a running task's step budget: the one it started with and the steps the owner added since."""
+    async def set_desktop_budget(
+        self, task_id: int, steps_budget: int, extra_steps: int = 0, auto_extra_steps: int | None = None,
+    ) -> None:
+        """Record a running task's step budget: the one it started with, the steps added since, and how many of those
+        the task added by itself."""
         await self._run(lambda: self._conn.execute(
-            "UPDATE desktop_tasks SET steps_budget = ?, extra_steps = ? WHERE id = ? AND status IN ('running', 'waiting_owner')",
-            (steps_budget, extra_steps, task_id),
+            "UPDATE desktop_tasks SET steps_budget = ?, extra_steps = ?, auto_extra_steps = coalesce(?, auto_extra_steps) "
+            "WHERE id = ? AND status IN ('running', 'waiting_owner')",
+            (steps_budget, extra_steps, auto_extra_steps, task_id),
         ))
 
     # ---- self-directed tasks (W13) ----------------------------------------
@@ -3202,6 +3233,7 @@ class Store:
     async def update_self_task(
         self, task_id: int, expected: tuple[str, ...], status: str, *, steps: int | None = None,
         result: str | None = None, error: str | None = None, files: list[str] | None = None, expected_ref: str | None = None,
+        outcome: str | None = None,
     ) -> dict[str, Any] | None:
         """Move a task from one of `expected` to `status`; None if it was not in one of them."""
         def update() -> dict[str, Any] | None:
@@ -3209,22 +3241,39 @@ class Store:
             placeholders = ", ".join("?" for _ in expected)
             row = self._conn.execute(
                 "UPDATE self_tasks SET status = ?, steps = coalesce(?, steps), result = coalesce(?, result), "
-                "error = coalesce(?, error), files_json = coalesce(?, files_json), "
+                "error = coalesce(?, error), files_json = coalesce(?, files_json), outcome = coalesce(?, outcome), "
                 "started_at = CASE WHEN ? = 'running' THEN coalesce(started_at, ?) ELSE started_at END, "
                 "finished_at = CASE WHEN ? NOT IN ('planned', 'running') THEN ? ELSE finished_at END "
                 f"WHERE id = ? AND status IN ({placeholders}) AND (? IS NULL OR public_id = ?) RETURNING *",
-                (status, steps, result, error, None if files is None else json.dumps(files), status, now, status, now,
+                (status, steps, result, error, None if files is None else json.dumps(files), outcome, status, now, status, now,
                  task_id, *expected, expected_ref, expected_ref),
             ).fetchone()
             return dict(row) if row else None
 
         return await self._run(update)
 
-    async def expire_self_tasks(self, announced_before: datetime) -> None:
+    async def expire_self_tasks(self, announced_before: datetime, keep: Collection[str] = ()) -> None:
+        """Expire planned tasks announced before `announced_before`, except those whose public ids are in `keep`."""
+        placeholders = ", ".join("?" for _ in keep)
         await self._run(lambda: self._conn.execute(
-            "UPDATE self_tasks SET status = 'expired', finished_at = ? WHERE status = 'planned' AND announced_at < ?",
-            (_now(), announced_before.isoformat()),
+            "UPDATE self_tasks SET status = 'expired', finished_at = ? WHERE status = 'planned' AND announced_at < ? "
+            f"AND public_id NOT IN ({placeholders})",
+            (_now(), announced_before.isoformat(), *keep),
         ))
+
+    async def owner_last_wrote(self) -> str | None:
+        """When the owner last wrote in any chat, or None. Only the newest messages are looked at: enough to tell
+        whether they are talking now."""
+        def select() -> str | None:
+            row = self._conn.execute(
+                "SELECT created_at FROM (SELECT chat_id, sender_user_id, role, is_deleted, created_at FROM messages "
+                "ORDER BY id DESC LIMIT 500) WHERE role = 'user' AND is_deleted = 0 AND (sender_user_id = ? OR chat_id = ?) "
+                "ORDER BY julianday(created_at) DESC LIMIT 1",
+                (self.owner_id, str(self.owner_id)),
+            ).fetchone()
+            return row[0] if row else None
+
+        return await self._run(select)
 
     async def get_self_task(self, task_id: int) -> dict[str, Any] | None:
         def select() -> dict[str, Any] | None:
@@ -3495,6 +3544,22 @@ class Store:
                 if name := (preferred or display or (f"@{handle}" if handle else "")).strip():
                     names[str(user_id)] = name
             return names
+
+        return await self._run(select)
+
+    async def known_people(self) -> list[tuple[list[str], list[str]]]:
+        """Everyone Dom knows, each as the names they go by (preferred and display) and every handle they have used."""
+        def select() -> list[tuple[list[str], list[str]]]:
+            people = []
+            for preferred, display, current, known in self._conn.execute(
+                "SELECT preferred_name, display_name, current_handle, known_handles_json FROM people_identities",
+            ):
+                names, handles = (
+                    list(dict.fromkeys(label.strip() for label in labels if label and label.strip()))
+                    for labels in ((preferred, display), (current, *json.loads(known or "[]")))
+                )
+                people.append((names, handles))
+            return people
 
         return await self._run(select)
 
