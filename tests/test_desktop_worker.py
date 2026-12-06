@@ -8,7 +8,7 @@ import pytest
 from aiogram.types import CallbackQuery, User
 
 from dom.config import DesktopConfig, WebConfig
-from dom.desktop.worker import REPOSITORY_NOTE, WORKER_SYSTEM_PROMPT, DesktopWorker
+from dom.desktop.worker import ENDED_SHORT, REPOSITORY_NOTE, WORKER_SYSTEM_PROMPT, DesktopWorker
 from dom.llm import ChatClient
 from dom.store.store import StoredMessage
 from dom.telegram.handlers import handle_callback, handle_message
@@ -18,6 +18,8 @@ from tghelpers import FRIEND, GROUP, OWNER, ref, tg
 
 
 def call(tool_name, **args):
+    if tool_name == "finish":
+        args.setdefault("outcome", "done")
     return {"role": "assistant", "tool_calls": [{
         "id": tool_name, "type": "function", "function": {"name": tool_name, "arguments": json.dumps(args)},
     }]}
@@ -159,11 +161,13 @@ async def test_worker_prompt_uses_only_brief_and_capped_untrusted_results(make_a
     assert (await task_row(app, task_id))["status"] == "done"
     first, second, report = app.client.requests
     system = WORKER_SYSTEM_PROMPT + REPOSITORY_NOTE.format(url=app.config.update.repo_url)
-    assert first[0] == [{"role": "system", "content": system}, {"role": "user", "content": "Do the task"}]
+    budget = "\nBudget: step 0 of 50, 17 min left. Each result says what is left; finish before it runs out."
+    assert first[0] == [{"role": "system", "content": system + budget}, {"role": "user", "content": "Do the task"}]
     assert "git clone" in system and app.config.update.repo_url in system and "never push" in system
     for marker in ("PRIVATE-MARKER", "MEMORY-MARKER", "DM-MARKER", "EVENT-MARKER"):
         assert marker not in str(second)
-    tool_result = second[0][-1]["content"]
+    tool_result, left = second[0][-1]["content"].rsplit("\n", 1)
+    assert left == "[step 1 of 50, 17 min left]"
     assert tool_result.startswith("<untrusted_tool_result>\n")
     assert tool_result.endswith("</untrusted_tool_result>")
     assert "&lt;/untrusted_tool_result&gt;" in tool_result
@@ -203,9 +207,10 @@ async def test_step_and_time_limits_with_partial_result(make_app, time_over, mon
         await asyncio.Future()
 
     app = make_app()
+    # The first time the budget runs out the task extends itself; the second time the card goes unanswered.
+    work = [blocked, blocked] if time_over else [call("read_page")] * 3
     worker = await worker_for(
-        app, {"role": "assistant", "content": "Some progress"},
-        blocked if time_over else call("read_page"), {"content": "invalid"},
+        app, {"role": "assistant", "content": "Some progress"}, *work, {"content": "invalid"},
         max_steps=30 if time_over else 2, handoff_seconds=0.01,
     )
     if time_over:
@@ -315,28 +320,31 @@ async def test_out_of_steps_the_task_says_how_far_it_got(make_app):
     # A Reddit inbox-and-watchlist brief ran out of its 30 steps and the owner heard only "Stopped after 30 steps".
     app = make_app()
     worker = await worker_for(
-        app, call("read_page"), call("read_page"), call("finish", result="Read the inbox; the watchlist is left."),
+        app, *[call("read_page")] * 4, call("finish", result="Read the inbox; the watchlist is left."),
         {"content": "invalid"}, max_steps=2, handoff_seconds=0.01,
     )
     task_id = await worker.enqueue(OWNER, "Example")
     await wait_task(worker)
     row = await task_row(app, task_id)
-    assert row["status"] == "failed" and "step limit" in row["error"]
+    # A wrap-up report is never done, whatever outcome it claims.
+    assert (row["status"], row["outcome"], row["error"]) == ("done", "partial", ENDED_SHORT["steps"])
     assert row["result"] == "Read the inbox; the watchlist is left."
-    wrap_up = app.client.requests[2]
+    wrap_up = app.client.requests[4]
     assert [schema["function"]["name"] for schema in wrap_up[1]] == ["finish"]
     assert "used every step" in wrap_up[0][-1]["content"]
-    assert "the watchlist is left" in app.bot.of("send", OWNER)[-1][2]
+    sent = app.bot.of("send", OWNER)[-1][2]
+    assert sent.startswith("Partly done: Example") and "the watchlist is left" in sent
+    assert "extended itself once without asking (+2 steps)" in sent
 
 
 async def test_failure_result_never_holds_raw_tool_output(make_app):
     app = make_app()
-    worker = await worker_for(app, call("read_page"), call("read_page"), {"content": "invalid"}, max_steps=2, handoff_seconds=0.01)
+    worker = await worker_for(app, *[call("read_page")] * 4, {"content": "invalid"}, max_steps=2, handoff_seconds=0.01)
     task_id = await worker.enqueue(OWNER, "Example")
     await wait_task(worker)
     row = await task_row(app, task_id)
     assert row["status"] == "failed"
-    assert row["result"] == "Stopped after 2 steps: desktop task step limit reached"
+    assert row["result"] == "Stopped after 4 steps: desktop task step limit reached"
     assert "xxx" not in str(row) and "untrusted" not in str(row)
 
 

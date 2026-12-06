@@ -115,8 +115,10 @@ v0.8.4 code backs them up with source tags (see `docs/reference/memory-files.md`
   line's own note, for the owner to approve: it never moves a line into another note, and removes a duplicate only when
   the line it keeps is read everywhere the copy is. Its questions about two disagreeing lines go only to the owner's
   DM, and only for lines the owner's DM may show: never a line tagged to another chat, nor a group's or friend's chat
-  notes. Jev sees the lines it judges, as it does for triage. A person's note, by id or by handle, counts as read
-wherever that person is, so a copy there is never removed in favour of a private line.
+  notes. Jev sees the lines it judges, as it does for triage; for jokes saved as facts it judges every line that isn't
+  a core memory, private notes included. A person's note, by id or by handle, counts as read wherever that person is,
+  so a copy there is never removed in favour of a private line. When you ask in your DM why Dom is behaving oddly somewhere, Jev may judge the lines that chat reads, core
+  memories included ([Talk it through](memory.md#talk-it-through)).
 
 ## Media Dom sees and sends
 
@@ -377,9 +379,9 @@ Cloudflare. Keep local bearer-token testing on loopback.
   [OpenRouter ZDR](https://openrouter.ai/docs/guides/features/zdr) ·
   [Video generation](https://openrouter.ai/docs/guides/overview/multimodal/video-generation) ·
   [Gemini API terms](https://ai.google.dev/gemini-api/terms).
-- **Jev** can receive recent chat context for triage. The outbound leak check sends proposed text and a
-  bounded selection of headings, names, numbers and other terms from owner notes
-  to the configured Jev endpoint. At or above the configured threshold Dom holds
+- **Jev** can receive recent chat context for triage. The outbound leak check sends the proposed text **and your
+  private notes** to the configured Jev endpoint, so Jev can judge whether the text states a fact recorded in them;
+  [what one check sends](#what-one-check-sends) lists everything. At or above the configured threshold Dom holds
   back the text and alerts the owner. If Jev cannot score the text, Dom may send
   it and record that the check was unavailable. `leak_scan` (`strict`, `standard`,
   `relaxed` or `off`; see [the leak scan](privacy.md#the-privacy-check)) sets the threshold,
@@ -487,14 +489,50 @@ a chat route. A guardrail has no training switch of its own: `no_training` comes
 ## The privacy check
 
 `leak_scan` sets how firmly the Jev check holds back a reply or an online plugin call:
-`strict` (score 0.7), `standard` (1.2, the default and the old `leak_threshold`),
-`relaxed` (2.0) or `off`. Jev scores a message from 0 (nothing private) through 1 (a vague
-allusion) and 2 (reveals a private fact) to 3 (reveals several or sensitive facts), so
-strict holds a mere hint, standard anything beyond an allusion, and relaxed only what
-reveals a fact. `off` skips the Jev check; the local check for credentials and
+`strict` (score 0.7), `standard` (1.5, the default), `relaxed` (2.0) or `off`. Jev scores a
+message from 0 (states nothing from your private notes: banter, a refusal, or only shared
+words and names) through 1 (a vague allusion) and 2 (states or confirms a noted fact) to 3
+(several or sensitive facts), so strict holds a mere hint, standard what is nearer to a
+stated fact than to an allusion, and relaxed only what states one. A hint that scores under
+the level is sent. `off` skips the Jev check; the local check for credentials and
 verbatim private notes in public files and plugin inputs always stays on. An older
 `leak_threshold` still works while `leak_scan` is unset and is shown as the nearest level, or
-as custom. `GET` and `POST /api/leak-scan` read and set it.
+as custom (a `leak_threshold = 1.2` keeps holding at 1.2). `GET` and `POST /api/leak-scan`
+read and set it.
+
+### What one check sends
+
+Each check is one request to the Jev endpoint of `[models.triage]` (its fallbacks are asked when it fails). Through
+OpenRouter it asks for zero data retention; an endpoint you configure elsewhere keeps what its own terms allow. Every
+field is marked as data, not instructions:
+
+- the lines of `private/USER.md` and `private/NOTES.md`, whole, without source and pin marks: up to 3,000 characters of
+  each, which is more than their own limits (1,375 and 2,200). A file grown past that by hand keeps its newest lines,
+  the ones at the bottom, and the log says so once. All of both files goes, whoever is in the chat. The private journal
+  and its archive are not sent;
+- who is in the chat: its title (up to 128 characters) and the names and handles its people have written under, and
+  Dom's (up to 800). Members can write both, so neither counts as making anything public. The chat's own note,
+  `memory/chats/<id>.md`, is not sent: members' claims can end up in it;
+- the newest of the chat's 8 latest messages (220 characters of each, 1,200 in all). Each is marked, from the stored
+  sender ID and never a display name, as yours, as something you forwarded, as Dom's, or as a member's. No sender name
+  goes with a message;
+- any [activity line](../guides/activity-sharing.md) withdrawn in that chat in the last 30 days (up to 1,500), which
+  counts as private again even though the chat heard it;
+- the proposed text. In a reply, the dates and times Dom offered that chat and its current activity lines are
+  replaced by placeholders.
+
+**A fact counts as already public in a chat only if you or Dom said it in those latest messages.** What anyone else
+says there is a claim, as is anything in the title, a member's name or your own forward, and Dom repeating or
+confirming it is still scored as a leak. So once your own words scroll past those messages, or when a fact is known
+there only because others said it, a reply restating it can be held. This is Jev's judgement, not a rule enforced in
+code, so it can miss.
+
+A network plugin call has no chat: only the private notes and the call's arguments are sent. Jev is asked there whether
+the arguments carry a private detail, and a name the notes record counts even when it is the whole query.
+
+When Jev gives no score, an ordinary text reply is sent and a network plugin call runs, each with the failure logged.
+Held back instead: studio media outside your DM, and a reply composed with a chat's activity lines. A message to
+another chat then waits on a card, and `/relay` refuses.
 
 ## Between chats
 
@@ -511,8 +549,8 @@ beyond the models listed above.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,
-  Jev's leak check scores the text before the card is shown, against the
-  owner's private terms minus the names of that group's participants. A card
+  Jev's leak check scores the text before the card is shown, against your private
+  notes, with who is in that group and its latest messages, [as for a reply](#what-one-check-sends). A card
   for a friend's DM is not scored and says so. A group card is not scored when
   Jev has no key or the spend cap skips the call, and then says the leak check
   was unavailable. Two things can leave without a card, both only while
@@ -549,8 +587,8 @@ beyond the models listed above.
   leak check was unavailable. A score that is
   high or missing (Jev down, or the spend cap skipped it) gives a draft its
   usual card and makes `/relay` refuse; Dom never sends on a missing score. The
-  score's private terms include the activity lines withdrawn in the chat it
-  goes to (see below), so a draft restating one scores as a leak. The
+  score also counts the activity lines withdrawn in the chat it
+  goes to as private (see below), so a draft restating one scores as a leak. The
   history words an undo send as "Sent with undo" (source `message_chat_undo`), "Cancelled"
   or, when it fell back to a card, "Became a card, then approved" or "rejected"
   (source `message_chat_undo_card`), never as approved by you, and one still
@@ -569,7 +607,7 @@ beyond the models listed above.
   everywhere. Unapproving, leaving, blocking or returning a turned-on chat to
   pending withdraws what it heard, as turning it off does. A message Dom drafts
   for another chat, or your `/relay`, is never composed from a status and never
-  linked to one, but a line withdrawn in its target chat is a private term for
+  linked to one, but a line withdrawn in its target chat counts as private for
   its leak score, as for a reply. See [Activity sharing](../guides/activity-sharing.md).
 - **"Elsewhere" notes.** After a conversation in a group or friend DM, Dom can
   keep a one-line, facts-only note of it. These notes go into the owner DM's
@@ -756,7 +794,8 @@ shared by their owner-only tools, commands and panels.
 A network-enabled plugin can send what
 it receives to external services, and its commands work only in the owner DM.
 Dom screens tool arguments and command text for known secrets and verbatim owner
-notes, and can run the Jev leak check for network plugin tool calls. See
+notes, and can run the Jev leak check for network plugin tool calls, which
+[sends Jev your private notes and the arguments](#what-one-check-sends). See
 [Writing plugins](../plugins/reference.md) for the limits.
 
 The desktop is the owner's: only the owner DM starts its tasks (a group or a friend can only propose one for the owner to allow, below). Its separate worker receives the task brief,
@@ -768,21 +807,44 @@ configuration. A browser login stays in the persistent sandbox profile, and
 pages and screenshots may pass through the desktop tools and configured
 models while a task is running.
 
-Self-directed work (on by default, local desktop only) lets Dom plan up to three
-small research tasks, each reading up to four named public sites in a
+Self-directed work (on by default, local desktop only) lets Dom plan one small
+reading task a night (up to three if configured) and run it while he sleeps, in a
 separate `self-work` container. The owner's DM gets the plan before any task
-starts, and one short summary after it. Planning uses `SOUL.md` and the public
-journal; a task itself gets only its plan, nothing from private notes or chats,
-and it never messages anyone else. The owner's DM history keeps a note of each
-plan (goals and reasons) and how each task ended, so Dom can talk about the
-work; the summary of web content stays out of that history. See
+starts, and one short silent summary after it. Planning sends the chat model
+`SOUL.md`, the public notes, recent task topics, and the last two days
+of messages in approved groups and in the owner's DM (what the owner and Dom wrote
+there, not its event notes); never `private/` files or a friend's DM. What Dom wrote
+in the owner's DM can repeat something from the private notes or about a friend, and
+that goes to the chat model with the rest. A task itself gets only its plan, never
+the chats, and it never messages anyone else. Because the planner reads chats and
+the task can search the web, the plan's goal, reason and sites, and every search
+query (typed into a search box or written into a web address too), are checked in
+code before they leave: credentials, contact details, private-note lines and terms,
+the names and handles of people Dom knows, and phrases copied from those chats are
+refused, and with the Jev leak check on, Jev must clear them too. A person Dom
+doesn't know and the private notes don't mention, named only in a chat, is not
+caught by the name check. A task doesn't record whether its idea came from a chat, so the
+decisions model also screens every plan and query for sensitive personal topics
+(health, mental health, legal trouble, money or debt, sexuality or gender identity,
+religion, pregnancy) and anything it doesn't clear is refused; that sends the topic
+or query to the decisions provider, and with none set up Dom plans no reading of his
+own. These checks reduce the risk; they cannot prove a topic says nothing about
+anyone. Search queries go to the configured search providers, run by the Dom host.
+The owner's DM history keeps a note of each plan (goals and reasons) and how each
+task ended, so Dom can talk about the work; the summary of web content stays out of
+that history. The next public journal request does get a finished task's goal and
+the first two sentences of its result, marked as an unchecked web summary, with
+links removed. They are first checked like a search query (the same code checks,
+the Jev leak check where on, and the sensitive-topic screen), and left out if not
+cleared. What Dom then writes in `memory/JOURNAL.md` may mention what he read. See
 [Self-directed work](../guides/desktop.md#self-directed-work).
 
-Desktop tasks for groups and friends (on by default, each one only after the owner taps Allow once on a card) run on a
+Desktop tasks for groups and friends (on by default; a chat's request needs the owner's Allow on a card, which also gives
+that chat a day pass for more of the same read-only tasks until the owner's midnight, revocable at any time) run on a
 container of their own, started fresh for each task and removed when it ends, with no saved logins, no browser profile on disk, no
 workspace and none of the owner's sessions (never on a remote host, whose browser Dom cannot reset). The brief is written from that chat alone and is refused in code if it repeats a private note or
 a credential. The task gets only a fixed prompt and the brief. The chat receives only a final answer Dom writes from the result,
-with web addresses removed and checked against the private notes; never screenshots, files, page text or browsing history. The
+with web addresses removed and checked against the private notes; screenshots only where the owner allowed them, and never other files, page text or browsing history. The
 owner sees the whole task on the dashboard and the chat's words are fenced as untrusted wherever Dom reads them. The model calls
 count as spend of that chat. See [Desktop tasks for groups and friends](../guides/desktop.md#desktop-tasks-for-groups-and-friends).
 

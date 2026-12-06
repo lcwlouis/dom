@@ -132,8 +132,9 @@ def render() -> str:
         "Without any `[[desktop.hosts]]`, `desktop.mode` and the keys above describe a single host named `default`.",
         table(fields(DesktopHost, "desktop.hosts[].")),
         "### Desktop tasks for groups and friends",
-        "A group or a friend may ask Dom for a web lookup that needs the desktop. Each one waits for your Allow once on a "
-        "card in your DM (there is no Allow always, and Never in System → Access turns it off). Each one runs in a "
+        "A group or a friend may ask Dom for a web lookup that needs the desktop. It waits for your Allow on a card in "
+        "your DM, which also gives that chat a day pass: its further lookups run without a card until midnight in your "
+        "timezone, unless you revoke it (there is no Allow always, and Never in System → Access turns it off). Each one runs in a "
         "fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. "
         "A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. "
         "See [Desktop](../guides/desktop.md#desktop-tasks-for-groups-and-friends).",

@@ -4,10 +4,6 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
-## [Unreleased]
-
-- **A first, read-only step towards WhatsApp on your Mac.** A new `dom-wa` command and a small reader app can check that the WhatsApp Mac app's chats can be read safely, for only the chats you pick, and count what they hold. It is off until you turn it on, never sends or marks anything as read, has no network code, and Dom himself can't see any of it yet. See [WhatsApp reader](docs/guides/whatsapp-reader.md).
-
 ## [0.9.16] - 2026-12-06
 
 - **Cards no longer start with an ID.** Telegram cards and notices drop the `#p…` reference at the top; the buttons still carry it and the dashboard still shows it.

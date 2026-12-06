@@ -15,11 +15,11 @@ def level_of(tmp_path, text):
     return config.leak_level, config.leak_cutoff
 
 
-def test_each_level_has_its_cutoff_and_standard_is_the_old_default(tmp_path):
-    assert LEAK_SCAN_CUTOFFS == {"strict": 0.7, "standard": 1.2, "relaxed": 2.0}
+def test_each_level_has_its_cutoff_and_standard_is_the_default(tmp_path):
+    assert LEAK_SCAN_CUTOFFS == {"strict": 0.7, "standard": 1.5, "relaxed": 2.0}
     assert LEAK_SCAN_CUTOFFS["strict"] < LEAK_SCAN_CUTOFFS["standard"] < LEAK_SCAN_CUTOFFS["relaxed"]
-    assert Config(home=tmp_path).leak_threshold == 1.2  # what existing instances ran with
-    assert level_of(tmp_path, "") == ("standard", 1.2)
+    assert Config(home=tmp_path).leak_threshold == 1.5
+    assert level_of(tmp_path, "") == ("standard", 1.5)
     for level, cutoff in LEAK_SCAN_CUTOFFS.items():
         assert level_of(tmp_path, f'leak_scan = "{level}"') == (level, cutoff)
     assert level_of(tmp_path, 'leak_scan = "off"') == ("off", None)
@@ -28,8 +28,8 @@ def test_each_level_has_its_cutoff_and_standard_is_the_old_default(tmp_path):
 
 
 @pytest.mark.parametrize(("threshold", "level"), [
-    (0.7, "strict"), (0.62, "strict"), (1.2, "standard"), (1.29, "standard"), (2.0, "relaxed"), (2.08, "relaxed"),
-    (1.6, "custom"), (0.0, "custom"), (3.0, "custom"),
+    (0.7, "strict"), (0.62, "strict"), (1.5, "standard"), (1.42, "standard"), (2.0, "relaxed"), (2.08, "relaxed"),
+    (1.2, "custom"), (1.75, "custom"), (0.0, "custom"), (3.0, "custom"),
 ])
 def test_a_legacy_threshold_maps_to_the_nearest_level_or_stays_custom(tmp_path, threshold, level):
     # The legacy value is still the cutoff that applies, whatever level it is shown as.
@@ -42,10 +42,10 @@ def test_a_chosen_level_beats_a_legacy_threshold_and_the_switch_stays_the_master
     assert level_of(tmp_path, 'leak_check = false\nleak_threshold = 1.6') == ("off", None)
 
 
-@pytest.mark.parametrize("score", [0.5, 0.8, 1.0, 1.2, 1.5, 2.0, 3.0])
+@pytest.mark.parametrize("score", [0.5, 0.8, 1.0, 1.2, 1.49, 1.5, 2.0, 3.0])
 @pytest.mark.parametrize(("level", "held"), [
-    ("strict", {0.8, 1.0, 1.2, 1.5, 2.0, 3.0}),
-    ("standard", {1.2, 1.5, 2.0, 3.0}),
+    ("strict", {0.8, 1.0, 1.2, 1.49, 1.5, 2.0, 3.0}),
+    ("standard", {1.5, 2.0, 3.0}),
     ("relaxed", {2.0, 3.0}),
     ("off", set()),
 ])

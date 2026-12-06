@@ -40,6 +40,7 @@ from dom.deletion import (
     stamp_token,
 )
 from dom.desktop import files as desktop_files, guest_files
+from dom.desktop.receipts import STATUS_LABELS, shown_status
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE
 from dom.plugins import surfaces
 from dom.plugins.manifest import NETWORK_NOTICE, validate_name as validate_plugin_name
@@ -414,12 +415,18 @@ class _StaleSkill(Exception):
     pass
 
 
+def _task_status(row: dict) -> str:
+    """A task's state in a list: never "Done" for one that said it only got part of the way, or nowhere."""
+    status = shown_status(row)
+    return STATUS_LABELS.get(status, status.replace("_", " ").capitalize())
+
+
 async def show_tasks(app: App) -> None:
     if app.owner_id is None:
         return
     rows = await app.store.desktop_tasks(app.owner_id)
     lines = [
-        f"{number}. {_short(' '.join(row['brief'].split()), 120)}\n    {row['status'].replace('_', ' ').capitalize()}{_container_tag(row)}"
+        f"{number}. {_short(' '.join(row['brief'].split()), 120)}\n    {_task_status(row)}{_container_tag(row)}"
         for number, row in enumerate(rows, 1)
     ]
     buttons = [
@@ -479,7 +486,7 @@ async def show_own_work(app: App) -> None:
         lines, buttons = [], []
         for number, row in enumerate(rows[start:start + 10], start + 1):
             goal = _short(" ".join(row["goal"].split()), 120)
-            lines.append(f"{number}. {goal}\n    {row['status'].capitalize()}")
+            lines.append(f"{number}. {goal}\n    {_task_status(row)}")
             if row["status"] in ("planned", "running"):
                 buttons.append([InlineKeyboardButton(text=f"Cancel {number}", callback_data=f"own:cancel:{row['public_id']}")])
             else:

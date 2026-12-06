@@ -330,7 +330,7 @@ async def test_desktop_hosts_are_listed_with_status_and_only_the_basics_are_edit
     assert list(hosts) == ["pi", "gpu"] and hosts["pi"]["id"] == "desktop:pi"
     assert [f["name"] for f in hosts["pi"]["fields"]] == ["max_containers", "min_free_memory_mb"]
     assert [f["name"] for f in hosts["gpu"]["fields"]] == ["url", "api_key", "remote_isolation_confirmed"]
-    assert "Tasks for groups and friends" in desktop["help"] and "30 steps" in desktop["help"]  # the guest budget follows the owner's
+    assert "Tasks for groups and friends" in desktop["help"] and "50 steps" in desktop["help"]  # the guest budget follows the owner's
     assert hosts["pi"]["state"] == "ok" and "0 of 2 container" in hosts["pi"]["detail"]
     assert hosts["gpu"]["state"] == "missing" and "API key" in hosts["gpu"]["detail"]
     assert desktop["state"] == "error" and desktop["restart_required"] is False

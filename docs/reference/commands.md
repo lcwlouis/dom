@@ -31,6 +31,12 @@ them in its command menu and shows the numbered action buttons on command cards.
 | `/plugins` | Lists, disables (retires) and deletes plugins (`/plugins delete <name>`). |
 | `/update` | Shows the newest `vX.Y.Z` release with its changelog and deploys it on your confirmation (see [Deploy on a Raspberry Pi](../guides/update-and-roll-back.md#update-to-a-new-release)). |
 
+## No command needed
+
+In your DM, say what seems off ("why do you keep saying that?", "you've been weird in the climbing group") and Dom
+checks that chat's notes and recent messages, explains where it likely comes from and offers note edits for your
+approval. Needs `memory_self_edit`; see [Talk it through](../concepts/memory.md#talk-it-through).
+
 ## Menu cards
 
 The owner cards with a Close button (`/status`, `/chats`, `/preset`, `/plugins`,
