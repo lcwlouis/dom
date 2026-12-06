@@ -52,6 +52,7 @@ class Taint:
     composition of one turn shares it, since a restarted or retried turn reuses the tool results it already has."""
 
     outside: bool = False
+    sent_as_asked: set[int] = field(default_factory=set)  # chats a held message went to without a card (dom.asked_send)
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,7 @@ class TurnCtx:
     participant_ids: tuple[int, ...] = ()
     reply_turn: bool = False  # the turn answers a message in the chat, not an opener, plan or noticing follow-up
     owner_texts: tuple[str, ...] | None = None  # authored messages in the current turn, supplied by dispatch
+    owner_texts_unread: bool = False  # they are what this turn answers, not an answered message it is going back to
     active_reminders: tuple[dict, ...] = ()
     active_desktop_tasks: tuple[dict, ...] = ()
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
@@ -1093,6 +1095,8 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
         video_note=bool(args.get("video_note")),
         scene=str(args.get("scene") or ""),
         undo=ctx.reply_turn, held=ctx.tainted,
+        owner_texts=ctx.owner_texts if ctx.owner_texts_unread and ctx.sender_id == ctx.owner_id else None,
+        sent_as_asked=ctx.taint.sent_as_asked,
     )
 
 
@@ -1113,7 +1117,8 @@ MESSAGE_CHAT = Tool(
         "Set voice=true for a voice note or video_note=true (with optional scene) for a round video note. "
         "While you are answering the owner in his DM, the exact text is shown to him first and goes out by itself after a short "
         "undo window unless he cancels it, if it passes the privacy checks; otherwise, from anywhere else, or once this turn has "
-        "read outside content (web, mail, files, other people's messages), it waits on an approval card. "
+        "read outside content (web, mail, files, other people's messages) and his own message did not ask you to send "
+        "it to that chat, it waits on an approval card. "
         "The result says which. Never tell him it is sent until it is. "
         "Write as you would text or speak to that chat yourself. Only say the owner asked if he wants that said."
     ),
