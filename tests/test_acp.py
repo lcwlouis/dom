@@ -2,6 +2,7 @@
 guard, the switches, usage attribution and the migration. No real agent runs here."""
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ from pydantic import ValidationError
 from dom import acp
 from dom.agent import NoFinalAnswer
 from dom.acp import AcpClient, AcpError, AcpNotAllowed, ask, as_message, launch, render_prompt
+from dom.modalities import Attachment, test_image as sample_png
 from dom.config import AcpAgent, AcpConfig, Config, ModelEndpoint, load_config
 from dom.llm import ChatClient, FallbackClient, routed_client
 from dom.usage import model_request
@@ -879,7 +881,8 @@ async def test_an_agent_never_sees_or_calls_the_carried_history(make_app, tmp_pa
     call = json.dumps({"tool_calls": [{"name": "carried_history", "arguments": {}}]})
 
     async def fake_ask(label, argv, env, prompt, **kw):
-        prompts.append(prompt)
+        blocks = await prompt(acp.Capabilities())
+        prompts.append("".join(block["text"] for block in blocks))
         return call
 
     monkeypatch.setattr(acp, "ask", fake_ask)
@@ -896,3 +899,171 @@ async def test_an_agent_never_sees_or_calls_the_carried_history(make_app, tmp_pa
     assert "Trivia Night" not in prompts[0] and '"carried_history"' not in prompts[0].split("<user>")[0]
     assert "[owner-only result withheld]" in prompts[0]
     assert reply == {"role": "assistant", "content": call}  # a call naming it is kept as text
+
+
+# ---- images: sent to an agent that takes them, described for one that does not -------------------------------------------
+
+
+def photo(ref="photo 1", *, mime="image/png", data=None, modality="image", text="a red square"):
+    async def describe():
+        return text
+
+    return Attachment(modality, mime, data if data is not None else sample_png(), ref, describe)
+
+
+def with_photos(*attachments, text="what is this?"):
+    return [{"role": "user", "content": text, "attachments": list(attachments)}]
+
+
+async def escalate(make_app, tmp_path, messages, mode):
+    app = make_app()
+    config, log = agent_config(app, tmp_path, mode)
+    client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
+    with model_request("escalation", OWNER, allowed):
+        reply = await client.complete(messages, [])
+    return app, client, log, reply
+
+
+def prompt_blocks_of(log, index=0):
+    return events(log, "prompt")[index]["blocks"]
+
+
+def images_of(blocks):
+    return [block for block in blocks if block["type"] == "image"]
+
+
+async def test_an_agent_that_takes_images_is_sent_them_as_image_blocks_in_place(make_app, tmp_path):
+    app, _, log, reply = await escalate(make_app, tmp_path, with_photos(photo()), "vision")
+    assert reply == {"role": "assistant", "content": "Hello, owner."}
+    blocks = prompt_blocks_of(log)
+    (image,) = images_of(blocks)
+    assert image == {"type": "image", "mimeType": "image/png", "data": base64.b64encode(sample_png()).decode()}
+    where = blocks.index(image)
+    assert blocks[where - 1]["type"] == "text" and blocks[where - 1]["text"].endswith("[photo 1]")  # its label, then the picture
+    assert "<attached_media>" not in json.dumps(blocks)  # nothing was described: the agent sees the real thing
+    assert len(events(log, "prompt")) == 1
+    assert usage_rows(app) == [("subscription", "Claude subscription", "acp:claude", OWNER, 0, 0.0, 0)]
+
+
+@pytest.mark.parametrize("mode", ["no_vision", "ok"])  # image false, and promptCapabilities missing altogether
+async def test_an_agent_without_image_support_gets_the_description_as_today(make_app, tmp_path, mode):
+    _, _, log, reply = await escalate(make_app, tmp_path, with_photos(photo()), mode)
+    assert reply["content"] == "Hello, owner."
+    blocks = prompt_blocks_of(log)
+    assert images_of(blocks) == [] and all(block["type"] == "text" for block in blocks)
+    assert "[photo 1] a red square" in blocks[0]["text"] and "<attached_media>" in blocks[0]["text"]
+
+
+async def test_what_an_agent_says_about_images_is_kept_with_its_version(make_app, tmp_path):
+    app, _, _, _ = await escalate(make_app, tmp_path, with_photos(photo()), "vision")
+    assert json.loads(await app.store.kv_get(acp.VISION_KEY + "claude")) == {"image": True, "version": "2.0"}
+    (tmp_path / "other").mkdir()
+    app, _, _, _ = await escalate(make_app, tmp_path / "other", with_photos(photo()), "no_vision")
+    assert json.loads(await app.store.kv_get(acp.VISION_KEY + "claude")) == {"image": False, "version": None}
+
+
+async def test_a_known_text_only_agent_that_now_takes_images_is_sent_them(make_app, tmp_path):
+    """The note says no; the agent was updated. The flag it gives in `initialize` wins, and the note is corrected."""
+    app = make_app()
+    await app.store.kv_set(acp.VISION_KEY + "claude", json.dumps({"image": False, "version": "1.0"}))
+    config, log = agent_config(app, tmp_path, "vision")
+    client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
+    with model_request("escalation", OWNER, allowed):
+        await client.complete(with_photos(photo()), [])
+    assert len(images_of(prompt_blocks_of(log))) == 1
+    assert json.loads(await app.store.kv_get(acp.VISION_KEY + "claude"))["image"] is True
+
+
+async def test_a_known_vision_agent_that_now_lacks_images_gets_descriptions(make_app, tmp_path):
+    app = make_app()
+    await app.store.kv_set(acp.VISION_KEY + "claude", json.dumps({"image": True, "version": "2.0"}))
+    config, log = agent_config(app, tmp_path, "no_vision")
+    client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
+    with model_request("escalation", OWNER, allowed):
+        await client.complete(with_photos(photo()), [])
+    blocks = prompt_blocks_of(log)
+    assert images_of(blocks) == [] and "[photo 1] a red square" in blocks[0]["text"]
+    assert json.loads(await app.store.kv_get(acp.VISION_KEY + "claude"))["image"] is False
+
+
+async def test_only_the_newest_four_images_go_and_the_rest_are_described(make_app, tmp_path):
+    photos = [photo(f"photo {number}", text=f"picture {number}") for number in range(1, 7)]
+    _, _, log, _ = await escalate(make_app, tmp_path, with_photos(*photos), "vision")
+    blocks = prompt_blocks_of(log)
+    assert len(images_of(blocks)) == acp.MAX_IMAGES == 4
+    text = "".join(block["text"] for block in blocks if block["type"] == "text")
+    assert "[photo 1] picture 1" in text and "[photo 2] picture 2" in text  # the oldest two
+    assert "[photo 3] picture 3" not in text and "[photo 6]" in text
+
+
+async def test_an_image_too_big_or_of_a_type_agents_do_not_take_is_described_instead(make_app, tmp_path):
+    big = photo("big", data=b"\0" * (acp.MAX_IMAGE_BYTES + 1), text="a huge picture")
+    heic = photo("heic", mime="image/heic", text="an iphone picture")
+    audio = photo("voice note", mime="audio/ogg", modality="audio", text="someone saying hi")
+    fine = photo("fine")
+    _, _, log, _ = await escalate(make_app, tmp_path, with_photos(big, heic, audio, fine), "vision")
+    blocks = prompt_blocks_of(log)
+    assert len(images_of(blocks)) == 1
+    text = "".join(block["text"] for block in blocks if block["type"] == "text")
+    for line in ("[big] a huge picture", "[heic] an iphone picture", "[voice note] someone saying hi"):
+        assert line in text
+
+
+@pytest.mark.parametrize("mode", ["vision_refuses", "vision_empty"])
+async def test_a_prompt_with_images_the_agent_refuses_is_sent_once_more_described(make_app, tmp_path, mode):
+    app, _, log, reply = await escalate(make_app, tmp_path, with_photos(photo()), mode)
+    assert reply["content"] == "Hello, owner."
+    first, second = (prompt_blocks_of(log, index) for index in (0, 1))
+    assert len(images_of(first)) == 1 and images_of(second) == []
+    assert "[photo 1] a red square" in second[0]["text"]
+    assert len({event["pid"] for event in events(log, "start")}) == 2  # a fresh process: one per attempt, as always
+    assert [row[0] for row in usage_rows(app)] == ["subscription", "subscription"]  # both used the plan
+
+
+async def test_a_prompt_without_media_is_the_same_text_block_as_before(make_app, tmp_path):
+    _, _, log, _ = await escalate(make_app, tmp_path, [{"role": "user", "content": "hi"}], "vision")
+    (block,) = prompt_blocks_of(log)
+    assert block["type"] == "text" and block["text"] == render_prompt([{"role": "user", "content": "hi"}], [])
+
+
+async def test_images_do_not_reach_an_agent_outside_the_owners_dm(make_app, tmp_path):
+    app = make_app()
+    config, log = agent_config(app, tmp_path, "vision")
+    client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
+    with model_request("escalation", FRIEND, allowed):
+        with pytest.raises(AcpNotAllowed):
+            await client.complete(with_photos(photo()), [])
+    assert not log.exists() and usage_rows(app) == []
+
+
+async def test_permission_requests_are_still_refused_when_images_are_sent(make_app, tmp_path):
+    _, _, log, reply = await escalate(make_app, tmp_path, with_photos(photo()), "vision_permission")
+    assert reply["content"] == "done after refusal" and len(images_of(prompt_blocks_of(log))) == 1
+    assert events(log, "permission_answer")[0]["result"] == {"outcome": {"outcome": "selected", "optionId": "no"}}
+
+
+async def test_the_prompt_builder_learns_what_the_agent_advertised(tmp_path):
+    seen = []
+
+    async def build(caps):
+        seen.append(caps)
+        return [{"type": "text", "text": "hi"}]
+
+    for mode, image in (("vision", True), ("no_vision", False), ("ok", False)):
+        (tmp_path / mode).mkdir()
+        call, _ = run(tmp_path / mode, mode, prompt=build)
+        await call
+        assert seen[-1].image is image
+    assert seen[0].version == "2.0" and seen[1].version is None
+
+
+def test_render_prompt_leaves_images_out_and_prompt_blocks_keep_them_in_order():
+    image = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,QUJD"}}
+    messages = [{"role": "user", "content": [
+        {"type": "text", "text": "look"}, {"type": "text", "text": "[a]"}, image, {"type": "text", "text": "[b]"}, image,
+    ]}]
+    assert "QUJD" not in render_prompt(messages, []) and "[a]" in render_prompt(messages, [])
+    blocks = acp.prompt_blocks(messages, [])
+    assert [block["type"] for block in blocks] == ["text", "image", "text", "image", "text"]
+    assert blocks[1] == {"type": "image", "mimeType": "image/jpeg", "data": "QUJD"}
+    assert blocks[0]["text"].endswith("look\n[a]") and blocks[2]["text"] == "[b]" and blocks[4]["text"].endswith("</user>")
