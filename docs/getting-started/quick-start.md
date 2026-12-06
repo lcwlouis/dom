@@ -29,7 +29,14 @@ Save the claim code that `init` prints. You can also read it in `~/dom-home/.cla
 Instead of the manual steps below, you can run `uv run dom setup ~/dom-home`. It creates the home if the folder is
 missing or empty, prompts for secrets with hidden input, runs tiny live checks against Telegram, OpenRouter, chat and
 Jev, configures time zone, place, sleep hours, persona name, spend caps and dashboard authentication, starts Dom (as a
-systemd user service on Linux or in the foreground), waits for `/claim` and takes the first backup.
+systemd user service on Linux or in the foreground), waits for `/claim` and takes the first backup. An answer that
+doesn't pass is explained and asked again; press Ctrl-C to stop. If the Dom user service is already running or enabled,
+for example after a failed install, setup warns you and doesn't start a second copy in the terminal unless you say yes.
+
+The dashboard choice **This machine only** serves `http://127.0.0.1:8484/app` (or the port you pick) and saves its
+token as `DOM_DASHBOARD_TOKEN` in `.env`. It has no sign-in page: see
+[Local testing with a bearer token](../guides/dashboard.md#local-testing-with-a-bearer-token). For use in a normal
+browser, choose [Cloudflare Access](../guides/dashboard.md#publish-with-cloudflare-access).
 
 Useful flags and module re-runs:
 
@@ -38,7 +45,13 @@ Useful flags and module re-runs:
   and asks which one to change.
 - `dom setup <home> --offline` skips live probes and marks saved values as untested.
 - `dom setup <home> --new-claim-code` replaces `.claim` while the home is unclaimed (never after a claim).
-- Secret prompts require an interactive terminal unless the variable is already exported in the environment.
+- Secret prompts require an interactive terminal unless the variable is already exported in the environment. In a
+  terminal, setup asks before saving an exported value to `.env`. Without a terminal there is nobody to ask: it saves the
+  value and prints one line naming the variable.
+- Without a terminal, a refused answer is tried at most three times.
+- Setup exits with a non-zero status when it is interrupted (Ctrl-C or end of input) before it finishes. Stopping Dom
+  with Ctrl-C after setup has finished in the foreground is a normal exit.
+- Every setup run restricts an existing `.env` to its owner (mode `0600`).
 
 ## Add keys and a personality
 

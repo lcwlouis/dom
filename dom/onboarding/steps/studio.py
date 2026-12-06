@@ -23,6 +23,7 @@ from dom.onboarding.engine import (
     edit_config, validate_secret,
 )
 from dom.onboarding.notices import STUDIO_NOTE_TAILSCALE, TAILSCALE, ZDR_NOTICE, ZDR_RECOMMENDATION
+from dom.onboarding.steps.dashboard import on_listener
 from dom.web.services_settings import test_studio
 
 StudioPath = Literal["local", "cloud", "apis"]
@@ -168,8 +169,11 @@ def _studio_fields(ctx: Context, values: Values) -> list[Field]:
     if path == "apis":
         fields.append(Field("media_key", "Separate OpenRouter media key (optional)", "secret", secret_env=MEDIA_KEY))
     else:
+        taken = _is_dashboard(ctx, LOCAL_URL)
+        label = f"Studio address (Dom's dashboard has port {ctx.config.web.port})" if taken else "Studio address"
+        local = "" if taken else LOCAL_URL
         fields.extend([
-            Field("url", "Studio address", default=studio.base_url or (LOCAL_URL if path == "local" else ""), required=True),
+            Field("url", label, default=studio.base_url or (local if path == "local" else ""), required=True),
             Field("token", "Studio token", "secret", secret_env=studio.token_env, required=path == "cloud"),
         ])
     return fields
@@ -184,10 +188,17 @@ def _studio_state(ctx: Context) -> StepState:
     return StepState(bool(studio.fallbacks), "Cloud backups configured." if studio.fallbacks else "Studio off.", present)
 
 
+def _is_dashboard(ctx: Context, url: str) -> bool:
+    web = ctx.config.web
+    return web.enabled and on_listener(url, web.bind, web.port)
+
+
 def _studio_candidate(ctx: Context, values: Values) -> tuple[str, str | None]:
     if values["path"] == "apis":
         return "", None
     address = StudioConfig(base_url=values["url"]).base_url
+    if _is_dashboard(ctx, address):
+        raise SetupError("That address is Dom's own dashboard. Enter the studio's address, on another port.")
     existing = ctx.config.secret(ctx.config.studio.token_env)
     token = values.get("token") or (existing if address == ctx.config.studio.base_url else None)
     if values["path"] == "cloud" and not token:

@@ -365,6 +365,18 @@ async def run(home: Path) -> bool:
     return app is not None and app.restart_requested
 
 
+def _log_to_stderr() -> None:
+    """The logging of a running bot."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # its request lines would put the KLIPY key in the log
+
+
+async def _run_logged(home: Path) -> bool:
+    """`dom setup`'s "run Dom in this terminal": `dom run`, logging included. The wizard itself stays quiet."""
+    _log_to_stderr()
+    return await run(home)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dom")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -481,7 +493,7 @@ def main(argv: list[str] | None = None) -> int:
             module = "studio"
         return onboarding_terminal.run_setup(
             args.home, module=module, offline=args.offline, new_claim_code=args.new_claim_code,
-            studio_path=args.studio, studio_url=args.studio_url, running_pid=_running_bot_pid, run_bot=run,
+            studio_path=args.studio, studio_url=args.studio_url, running_pid=_running_bot_pid, run_bot=_run_logged,
         )
     if args.command == "doctor":
         return doctor.run(args.home, online=args.online)
@@ -569,6 +581,5 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.command.capitalize()} failed: {exc}")
             return 1
         return 0
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)  # its request lines would put the KLIPY key in the log
+    _log_to_stderr()
     return RESTART_EXIT if asyncio.run(run(args.home)) else 0

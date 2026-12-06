@@ -3,16 +3,33 @@
 from __future__ import annotations
 
 import secrets
+import shlex
 import socket
+from urllib.parse import urlsplit
 
-from dom.config import WebConfig, _read_dotenv
+from dom.config import WebConfig, _read_dotenv, set_dotenv_many
 from dom.notice import dashboard_url
 from dom.onboarding.engine import (
     WEB_SETUP, Changes, Choice, Context, Field, SetupError, SetupStep, StepState, TestResult, Values, edit_config,
 )
-from dom.web.auth import Auth, DEV_TOKEN_MIN_LENGTH
+from dom.web.auth import Auth, DEV_TOKEN_MIN_LENGTH, _is_loopback
 
 TOKEN_ENV = "DOM_DASHBOARD_TOKEN"
+DEFAULT_PORT = 8484  # offered to a dashboard never set up: the media studio (and llama.cpp) default to 8080
+
+
+def on_listener(url: str, bind: str, port: int) -> bool:
+    """Whether `url` reaches the listener on this machine's `bind` and `port`."""
+    parts = urlsplit(url)
+    if (parts.port or (443 if parts.scheme == "https" else 80)) != port:
+        return False
+    host = parts.hostname or ""
+    return host == bind or _is_loopback(host) and (_is_loopback(bind) or bind in ("0.0.0.0", "::"))
+
+
+def _default_port(web: WebConfig) -> int:
+    untouched = not web.enabled and not web.public_url and web.port == WebConfig.model_fields["port"].default
+    return DEFAULT_PORT if untouched else web.port
 
 
 def _state(ctx: Context) -> StepState:
@@ -24,13 +41,16 @@ def _state(ctx: Context) -> StepState:
 def _fields(ctx: Context, values: Values) -> list[Field]:
     web = ctx.config.web
     default = "keep" if web.enabled else "local" if ctx.first_run else "off"
-    choices = (Choice("off", "Off"), Choice("local", "This machine only"), Choice("access", "Cloudflare Access"))
+    choices = (
+        Choice("off", "Off"), Choice("local", "This machine only (token; a plain browser needs Cloudflare Access)"),
+        Choice("access", "Cloudflare Access"),
+    )
     if web.enabled:
         choices = (Choice("keep", "Keep current settings"), *choices)
     fields = [Field("mode", "Dashboard", "choice", default, choices)]
     mode = values.get("mode", default)
     if mode in ("local", "access"):
-        fields.append(Field("port", "Dashboard port", "number", str(web.port)))
+        fields.append(Field("port", "Dashboard port", "number", str(_default_port(web))))
     if mode == "access":
         fields.extend([
             Field("team", "Cloudflare Access team", default=web.access_team, required=True),
@@ -70,6 +90,9 @@ def _validate(ctx: Context, values: Values) -> None:
         if isinstance(exc, SetupError):
             raise
         raise SetupError("Check the dashboard port and authentication settings.") from exc
+    studio = ctx.config.studio
+    if web and studio.enabled and studio.base_url and on_listener(studio.base_url, web.bind, web.port):
+        raise SetupError(f"Port {web.port} is the media studio's address. Choose another dashboard port.")
     if web and not (ctx.running and ctx.config.web.enabled and (web.bind, web.port) == (ctx.config.web.bind, ctx.config.web.port)):
         try:
             with socket.create_server(
@@ -77,7 +100,7 @@ def _validate(ctx: Context, values: Values) -> None:
             ):
                 pass
         except OSError as exc:
-            raise SetupError("The dashboard address or port is unavailable. Choose a free listener.") from exc
+            raise SetupError(f"Port {web.port} on {web.bind} is unavailable. Choose a free port.") from exc
 
 
 async def _probe(ctx: Context, values: Values) -> TestResult:
@@ -123,10 +146,23 @@ def _save(ctx: Context, values: Values) -> Changes:
 
     changed = edit_config(ctx.home, mutate, secrets=keys, expected=ctx.config)
     if web.dev_token_env:
-        detail = "Loopback authentication configured."
-    else:
-        detail = "After starting, verify the Access origin and login from docs/guides/dashboard.md."
-    return Changes(changed, detail)
+        return Changes(changed, _local_help(ctx, web.port))
+    if TOKEN_ENV in _read_dotenv(ctx.home / ".env"):  # Access replaces the local token; don't leave it lying about
+        changed |= set_dotenv_many(ctx.home, {TOKEN_ENV: None}, private=True)
+    return Changes(changed, "After starting, verify the Access origin and login from docs/guides/dashboard.md.")
+
+
+def _local_help(ctx: Context, port: int) -> str:
+    """How to reach a token-only dashboard. Never the token itself, only where it is."""
+    return (
+        f"While Dom runs, the dashboard is at http://127.0.0.1:{port}/app on this machine. "
+        f"Its token is {TOKEN_ENV} in {ctx.home / '.env'}.\n"
+        "There is no sign-in page for the token: each request must send the header "
+        f"Authorization: Bearer <value of {TOKEN_ENV}>, from curl or a browser extension that adds headers. "
+        f"From another computer, forward the port first: ssh -L {port}:127.0.0.1:{port} <this machine>.\n"
+        f"For a normal browser sign-in, set up Cloudflare Access: dom setup {shlex.quote(str(ctx.home))} dashboard "
+        "(docs/guides/dashboard.md)."
+    )
 
 
 DASHBOARD = SetupStep(

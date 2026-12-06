@@ -349,6 +349,8 @@ that as an info glyph, never as a warning.
 | On a rented cloud GPU | The same, with the GPU's address and its token, both required. Reach the GPU over Tailscale, as [described above](#where-the-studio-runs). |
 | External APIs only | The studio off (`enabled = false`, no address), the voice and photo switches on, and OpenRouter voice and photo backups using `OPENROUTER_MEDIA_API_KEY`. Add that key to `.env`. Video stays off until you choose a backup: no OpenRouter video endpoint offers zero data retention. |
 
-Skip the questions with `dom setup <home> --studio local|cloud|apis --studio-url <address>`.
+Skip the questions with `dom setup <home> --studio local|cloud|apis --studio-url <address>`. External APIs use no
+address, so `--studio-url` is ignored for `apis`. Setup refuses the address of Dom's own dashboard: if your dashboard
+already listens on port 8080, run the studio on another port and enter that address.
 The token is only ever asked for at a hidden prompt, never as an argument. Backups you
 already configured are kept.

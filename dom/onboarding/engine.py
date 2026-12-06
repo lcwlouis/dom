@@ -25,6 +25,9 @@ CLI = frozenset({"cli"})
 WEB_SETUP = CLI | {"web_setup"}
 ALL_SURFACES = WEB_SETUP | {"web"}
 
+EMBEDDED_SECRET_LENGTH = 12  # a saved value this long inside a visible field was pasted there
+_SECRET_SHAPES = (API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN)
+
 log = logging.getLogger(__name__)
 
 
@@ -48,6 +51,7 @@ class Field:
     help: str = ""
     secret_env: str | None = None
     required: bool = False
+    keeps_current: bool = False  # the current value can't be shown: no default is offered, and no answer keeps it
 
 
 @dataclass(frozen=True)
@@ -130,10 +134,7 @@ class SetupStep:
         return replace(state, detail=safe_text(state.detail, ctx.config))
 
     def fields(self, ctx: Context, values: Values | None = None) -> list[Field]:
-        return [
-            replace(item, default=None if item.kind == "secret" else safe_text(item.default, ctx.config)) if item.default else item
-            for item in self.fields_for(ctx, values or {})
-        ]
+        return [_offered(item, ctx.config) for item in self.fields_for(ctx, values or {})]
 
     async def test(self, ctx: Context, values: Values, *, offline: bool = False) -> TestResult:
         with secret_redaction_scope(self._secrets(ctx, values)):
@@ -184,11 +185,12 @@ class SetupStep:
         fields = self.fields_for(ctx, values)
         if values.keys() - {item.name for item in fields}:
             raise SetupError("This step received an unexpected field.")
+        typed = self._secrets(ctx, values)
         for item in fields:
             value = values.get(item.name, "")
             if value and item.kind == "secret":
                 validate_secret(item.secret_env or "", value)
-            elif value and safe_text(value, ctx.config) != value:
+            elif value and item.kind not in ("choice", "bool") and _holds_secret(value, ctx.config, typed):
                 raise SetupError("Use a hidden credential field to enter a key or token.")
             if value and item.kind in ("choice", "bool") and value not in {choice.value for choice in item.choices}:
                 raise SetupError(f"Choose one of the options for {item.label}.")
@@ -204,9 +206,33 @@ class SetupStep:
 
 def safe_text(text: str, config: Config) -> str:
     text = redact_secrets(text, config)
-    for pattern in (API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN):
+    for pattern in _SECRET_SHAPES:
         text = pattern.sub("[redacted]", text)
     return text
+
+
+def _offered(item: Field, config: Config) -> Field:
+    """A field as a renderer may show it. A default that redaction would change is withheld rather than offered as
+    "[redacted]", which an accepted default would then save."""
+    if not item.default:
+        return item
+    if item.kind == "secret":
+        return replace(item, default=None)
+    if item.kind in ("choice", "bool") or safe_text(item.default, config) == item.default:
+        return item
+    return replace(item, default=None, keeps_current=True)
+
+
+def _holds_secret(value: str, config: Config, typed: list[str]) -> bool:
+    """Whether a visible value carries a credential. Stricter than redaction, which hides too much rather than too
+    little: a short saved value such as "ollama" also turns up in ordinary hostnames."""
+    if any(pattern.search(value) for pattern in _SECRET_SHAPES):
+        return True
+    known = [config.secret(name) for name in config.secret_names()] + typed
+    return any(
+        secret and len(secret) >= 4 and (value == secret or len(secret) >= EMBEDDED_SECRET_LENGTH and secret in value)
+        for secret in known
+    )
 
 
 def validate_secret(name: str, value: str) -> None:

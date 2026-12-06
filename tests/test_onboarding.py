@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import signal
 import socket
 import sqlite3
 import stat
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,7 +27,7 @@ from dom.onboarding.modules import CLI_MODULES, REGISTRY
 from dom.onboarding.notices import STUDIO_NOTE_TAILSCALE, ZDR_RECOMMENDATION
 from dom.onboarding.steps.basics import BASICS, PERSONA, SLEEP, SPEND
 from dom.onboarding.steps.credentials import TELEGRAM, prepare_home
-from dom.onboarding.steps.dashboard import DASHBOARD, TOKEN_ENV
+from dom.onboarding.steps.dashboard import DASHBOARD, DEFAULT_PORT, TOKEN_ENV
 from dom.onboarding.steps.integrations import BACKUPS, GOOGLE
 from dom.onboarding.steps.models import CHAT, JEV, OPENROUTER, SEARCH
 from dom.onboarding.steps.studio import STUDIO
@@ -298,14 +301,22 @@ def test_probe_error_with_token_in_url_never_leaks_and_saves_nothing(tmp_path, m
     home = tmp_path / "fail-home"
     init_home(home, "UTC")
     said: list[str] = []
+    pasted = iter([BOT_TOKEN, BOT_TOKEN])
+
+    def paste_twice_then_give_up(_prompt: str) -> str:
+        if (token := next(pasted, None)) is None:
+            raise KeyboardInterrupt
+        return token
+
     rc = terminal.run_setup(
         home, module="telegram", offline=False, new_claim_code=False, studio_path=None, studio_url="",
         running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: "", ask_secret=lambda _p: BOT_TOKEN, say=said.append, tty=True,
+        ask=lambda _p: "", ask_secret=paste_twice_then_give_up, say=said.append, tty=True,
     )
     out = "\n".join(said)
     logs = "\n".join(record.getMessage() for record in caplog.records)
-    assert rc == 1
+    assert rc == 130
+    assert out.count("Telegram refused the check") == 2
     assert BOT_TOKEN not in out
     assert BOT_TOKEN not in logs
     assert not (home / ".env").exists()
@@ -801,3 +812,383 @@ def test_basics_place_coordinates_and_studio_cloud_probe_tailscale_notice(tmp_pa
     assert STUDIO_TOKEN not in out
     assert _read_dotenv(home / ".env")["STUDIO_TOKEN"] == STUDIO_TOKEN
 
+
+
+# ---- review fixes ------------------------------------------------------------------------------------------------
+
+
+def setup_run(home: Path, *, module: str | None = None, answers=(), pasted=(), tty: bool = True, offline: bool = True,
+              run_bot=None, running=lambda _p: None, studio_path: str | None = None, studio_url: str = ""):
+    """One `dom setup` with scripted answers; an answer that is an exception is raised. Returns (code, output, prompts)."""
+    said: list[str] = []
+    prompts: list[str] = []
+
+    def scripted(queue):
+        queue = list(queue)
+
+        def ask(prompt: str) -> str:
+            prompts.append(prompt)
+            assert queue, f"unexpected prompt: {prompt}"
+            value = queue.pop(0)
+            if isinstance(value, BaseException):
+                raise value
+            return value
+
+        return ask
+
+    code = terminal.run_setup(
+        home, module=module, offline=offline, new_claim_code=False, studio_path=studio_path, studio_url=studio_url,
+        running_pid=running, run_bot=run_bot or (lambda _p: pytest.fail("must not start Dom")),
+        ask=scripted(answers), ask_secret=scripted(pasted), say=said.append, tty=tty,
+    )
+    return code, "\n".join(said), prompts
+
+
+@pytest.fixture
+def fresh(tmp_path, monkeypatch) -> Path:
+    clear_secret_env(monkeypatch)
+    monkeypatch.setattr(terminal, "_user_systemd", lambda _p: False)
+    monkeypatch.setattr(terminal, "POLL_SECONDS", 0.01)
+    home = tmp_path / "home"
+    init_home(home, "UTC")
+    return home
+
+
+def only_start(monkeypatch) -> None:
+    """A first run with every question already answered: straight to starting Dom."""
+    monkeypatch.setattr(terminal, "FIRST_RUN_STEPS", ())
+
+
+def claimed_bot(state: dict, then):
+    """A stand-in for run(): becomes ready, gets claimed, waits until setup says Dom is running, then calls `then`."""
+
+    async def bot(home: Path) -> bool:
+        state["pid"] = 4242
+        assert try_claim(home, load_config(home), 555001, "private", (home / ".claim").read_text().strip())
+        while not any("Dom is running in this terminal." in line for line in state["said"]):
+            await asyncio.sleep(0.01)
+        return await then()
+
+    return bot
+
+
+def start_here(home: Path, state: dict, run_bot) -> int:
+    return terminal.run_setup(
+        home, module=None, offline=False, new_claim_code=False, studio_path=None, studio_url="",
+        running_pid=lambda _p: state["pid"], run_bot=run_bot,
+        ask=lambda _p: "", ask_secret=lambda _p: pytest.fail("no secrets"), say=state["said"].append, tty=True,
+    )
+
+
+def test_setups_own_run_logs_like_dom_run(fresh, monkeypatch):
+    order: list = []
+    monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: order.append(kwargs["level"]))
+
+    async def fake_run(home: Path) -> bool:
+        order.append("run")
+        return False
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    passed: dict = {}
+    monkeypatch.setattr(cli.onboarding_terminal, "run_setup", lambda _home, **kwargs: passed.update(kwargs) or 0)
+    assert cli.main(["setup", str(fresh)]) == 0
+    assert order == []  # the wizard itself stays quiet
+    asyncio.run(passed["run_bot"](fresh))
+    assert order == [logging.INFO, "run"]
+
+
+@pytest.mark.parametrize(("old", "new", "reason"), [
+    ("[models.chat]", "[models.unused]", "needs a [models.chat] section"),
+    ("[web]\nenabled = false", "[web]\nenabled = true", "Dashboard auth needs access_team"),
+])
+def test_foreground_run_shows_runs_own_reason(fresh, monkeypatch, old, new, reason):
+    only_start(monkeypatch)
+    config = (fresh / "config.toml").read_text()
+    assert old in config
+    (fresh / "config.toml").write_text(config.replace(old, new))
+    if old == "[models.chat]":
+        assert "chat" not in load_config(fresh).models
+    code, out, _ = setup_run(fresh, offline=False, answers=[""], run_bot=cli.run)
+    assert code == 1, out
+    assert "Setup stopped: Dom could not run:" in out and reason in out
+
+
+def test_foreground_error_reason_is_redacted(fresh, monkeypatch):
+    only_start(monkeypatch)
+    (fresh / ".env").write_text(f"TELEGRAM_BOT_TOKEN={BOT_TOKEN}\n")
+
+    async def boom(_home: Path) -> bool:
+        raise RuntimeError(f"no route to https://api.telegram.org/bot{BOT_TOKEN}/getMe")
+
+    code, out, _ = setup_run(fresh, offline=False, answers=[""], run_bot=boom)
+    assert code == 1 and "RuntimeError: no route to" in out
+    assert BOT_TOKEN not in out
+
+
+def test_first_run_dashboard_gets_its_own_port_and_says_how_to_open_it(fresh):
+    ctx = ctx_for(fresh, first_run=True)
+    port = next(f for f in DASHBOARD.fields(ctx, {"mode": "local"}) if f.name == "port")
+    assert port.default == str(DEFAULT_PORT) and DEFAULT_PORT != 8080
+    chosen = free_port()
+    detail = DASHBOARD.apply(ctx, {"mode": "local", "port": str(chosen)}).detail
+    token = _read_dotenv(fresh / ".env")[TOKEN_ENV]
+    assert f"http://127.0.0.1:{chosen}/app" in detail and str(fresh / ".env") in detail
+    assert f"Authorization: Bearer <value of {TOKEN_ENV}>" in detail and "Cloudflare Access" in detail
+    assert token not in detail and "[redacted]" not in detail
+    # A port the owner already chose is kept.
+    kept = next(f for f in DASHBOARD.fields(ctx_for(fresh), {"mode": "local"}) if f.name == "port")
+    assert kept.default == str(chosen)
+
+
+def test_busy_dashboard_port_is_asked_again(fresh):
+    with socket.create_server(("127.0.0.1", 0)) as busy:
+        taken, good = busy.getsockname()[1], free_port()
+        code, out, _ = setup_run(fresh, module="dashboard", answers=["local", str(taken), "local", str(good)])
+    assert code == 0, out
+    assert f"Port {taken} on 127.0.0.1 is unavailable" in out
+    assert load_config(fresh).web.port == good
+
+
+def test_studio_and_dashboard_never_share_an_address(fresh):
+    def url_field():
+        return next(f for f in STUDIO.fields(ctx_for(fresh), {"path": "local"}) if f.name == "url")
+
+    assert url_field().default == "http://127.0.0.1:8080"
+    DASHBOARD.apply(ctx_for(fresh), {"mode": "local", "port": str(DEFAULT_PORT)})
+    result = asyncio.run(STUDIO.test(ctx_for(fresh), {"path": "local", "url": f"http://localhost:{DEFAULT_PORT}"}, offline=True))
+    assert result.status == "fail" and "own dashboard" in result.detail
+    # A dashboard already on the studio's usual port: the studio default no longer points at it.
+    config = (fresh / "config.toml").read_text().replace(f"port = {DEFAULT_PORT}", "port = 8080")
+    (fresh / "config.toml").write_text(config)
+    assert url_field().default in (None, "") and "8080" in url_field().label
+    # And the dashboard can't move onto a configured studio.
+    port = free_port()
+    STUDIO.apply(ctx_for(fresh), {"path": "local", "url": f"http://127.0.0.1:{port}"})
+    result = asyncio.run(DASHBOARD.test(ctx_for(fresh), {"mode": "local", "port": str(port)}))
+    assert result.status == "fail" and "media studio" in result.detail
+
+
+def test_an_invalid_answer_is_shown_and_asked_again(fresh):
+    code, out, prompts = setup_run(fresh, module="basics", answers=[
+        "Mars/Base", "", "",  # refused by the step
+        "Asia/Singapore", "", "",
+        "99:99", "23:00-07:00",
+    ])
+    assert code == 0, out
+    assert "valid IANA timezone" in out and "Try again" in out and "HH:MM-HH:MM" in out
+    assert load_config(fresh).timezone == "Asia/Singapore"
+    assert 'sleep: "23:00-07:00"' in (fresh / "memory/HABITS.md").read_text()
+    # An unknown choice is refused before anything that depends on it is asked.
+    code, out, prompts = setup_run(fresh, module="dashboard", answers=["banana", "off"])
+    assert code == 0 and "Choose one of the options for Dashboard." in out and len(prompts) == 2
+
+
+def test_a_retry_can_replace_a_saved_key_the_provider_refuses(fresh, monkeypatch):
+    refused, good = "sk-or-v1-" + "dead" * 8, OR_KEY
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("Authorization") == f"Bearer {refused}":
+            return httpx.Response(401, json={})
+        return standard_handler()(request)
+
+    mock_httpx(monkeypatch, handler)
+    (fresh / ".env").write_text(f"OPENROUTER_API_KEY={refused}\n")
+    ui = terminal.Terminal(offline=False, ask=lambda _p: "y", ask_secret=lambda _p: good, say=lambda _t: None, tty=True)
+    ui.step(ctx_for(fresh), OPENROUTER)
+    assert _read_dotenv(fresh / ".env")["OPENROUTER_API_KEY"] == good
+
+
+def test_retries_are_limited_without_a_terminal_and_stop_when_nothing_was_asked(fresh, monkeypatch):
+    code, out, prompts = setup_run(fresh, module="persona", tty=False, answers=["x" * 61] * 3)
+    assert code == 1 and len(prompts) == 3 and out.count("up to 60 characters") == 3
+
+    def input_over(_prompt: str) -> str:
+        raise EOFError
+
+    said: list[str] = []
+    ui = terminal.Terminal(offline=True, ask=input_over, ask_secret=input_over, say=said.append, tty=False)
+    config = (fresh / "config.toml").read_text()
+    (fresh / "config.toml").write_text('timezone = "Mars/Base"\n' + config.replace('timezone = "UTC"', ""))
+    with pytest.raises(SetupError, match="IANA"):
+        ui.step(ctx_for(fresh), BASICS)
+    assert not any("Try again" in line for line in said)
+    # A check with no questions can't be answered differently, even on a terminal.
+    mock_httpx(monkeypatch, standard_handler(fail_host="openrouter.ai"))
+    ui = terminal.Terminal(offline=False, ask=input_over, ask_secret=input_over, say=said.append, tty=True)
+    with pytest.raises(SetupError):
+        ui.step(ctx_for(fresh), JEV)
+
+
+def test_an_unknown_module_in_the_summary_is_asked_again(fresh):
+    save_owner(fresh, 1001)
+    code, out, prompts = setup_run(fresh, answers=["nonsense", ""])
+    assert code == 0 and "Choose a module that supports terminal setup." in out and len(prompts) == 2
+
+
+@pytest.mark.parametrize("flags", [["--studio", "apis", "--studio-url"], ["--studio-url"]])
+def test_studio_url_is_ignored_for_external_apis(fresh, monkeypatch, capsys, flags):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _="": "apis")
+    monkeypatch.setattr("getpass.getpass", lambda _="": "")
+    assert cli.main(["setup", str(fresh), "studio", "--offline", *flags, "http://localhost:9000"]) == 0
+    out = capsys.readouterr().out
+    assert "ignored" in out and "unexpected field" not in out
+    studio = load_config(fresh).studio
+    assert not studio.enabled and studio.base_url == "" and studio.voice_fallbacks
+
+
+def local_chat_with_placeholder_key(home: Path) -> None:
+    CHAT.apply(ctx_for(home), {
+        "provider": "local", "url": "http://ollama:11434/v1", "model": "llama", "auth": "yes", "key": "ollama",
+    })
+
+
+def test_a_short_placeholder_key_may_appear_in_a_visible_address(fresh):
+    local_chat_with_placeholder_key(fresh)  # typing the key "ollama" used to refuse the address that contains it
+    assert load_config(fresh).models["chat"].base_url == "http://ollama:11434/v1"
+    # A real saved secret pasted into a visible field is still refused.
+    (fresh / ".env").write_text(f"MODEL_API_KEY=ollama\nSTUDIO_TOKEN={STUDIO_TOKEN}\n")
+    result = asyncio.run(CHAT.test(ctx_for(fresh), {
+        "provider": "local", "url": "http://ollama:11434/v1", "model": f"x-{STUDIO_TOKEN}", "auth": "no",
+    }))
+    assert result.status == "fail" and "hidden credential field" in result.detail
+
+
+def test_a_default_that_would_be_redacted_is_not_offered_and_enter_keeps_it(fresh):
+    local_chat_with_placeholder_key(fresh)
+    (fresh / ".env").write_text((fresh / ".env").read_text() + f"OPENROUTER_API_KEY={OR_KEY}\n")
+    url = next(f for f in CHAT.fields(ctx_for(fresh), {"provider": "local"}) if f.name == "url")
+    assert url.default is None and url.keeps_current
+    before = (fresh / "config.toml").read_bytes()
+    code, out, prompts = setup_run(fresh, module="models", answers=[
+        "n",  # keep the OpenRouter key (set below)
+        "local", "", "", "",  # url, model, auth: Enter on each
+        "n",  # keep the local key
+    ])
+    assert "[redacted]" not in "".join(prompts)
+    assert any("Enter keeps it" in prompt for prompt in prompts)
+    assert (fresh / "config.toml").read_bytes() == before, out
+
+
+def test_exported_secret_without_a_terminal_is_announced_only_once_saved(fresh, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", BOT_TOKEN)
+    mock_httpx(monkeypatch, standard_handler(fail_host="api.telegram.org"))
+    code, out, prompts = setup_run(fresh, module="telegram", tty=False, offline=False)
+    assert code == 1 and "Saved the exported" not in out and prompts == [] and not (fresh / ".env").exists()
+    mock_httpx(monkeypatch, standard_handler())
+    code, out, prompts = setup_run(fresh, module="telegram", tty=False, offline=False)
+    assert code == 0 and prompts == []
+    assert out.count("Saved the exported TELEGRAM_BOT_TOKEN to .env") == 1 and BOT_TOKEN not in out
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt(), EOFError()])
+def test_interrupted_setup_exits_non_zero(fresh, interrupt):
+    code, out, _ = setup_run(fresh, module="basics", answers=[interrupt])
+    assert code == terminal.INTERRUPTED != 0 and "Setup interrupted" in out
+
+
+@pytest.mark.parametrize("handles_signals", [True, False])
+def test_ctrl_c_after_setup_finished_is_a_normal_stop(fresh, monkeypatch, handles_signals):
+    only_start(monkeypatch)
+    state: dict = {"pid": None, "said": []}
+
+    async def ctrl_c() -> bool:
+        stop = asyncio.Event()
+        if handles_signals:  # as aiogram's polling does: the signal asks run() to return
+            asyncio.get_running_loop().add_signal_handler(signal.SIGINT, stop.set)
+        os.kill(os.getpid(), signal.SIGINT)  # otherwise asyncio.run's own handler cancels the run
+        await asyncio.wait_for(stop.wait(), 5)
+        return False
+
+    code = start_here(fresh, state, claimed_bot(state, ctrl_c))
+    out = "\n".join(state["said"])
+    assert code == 0, out
+    assert "Dom stopped. Start Dom again with: dom run" in out
+    assert "Setup interrupted" not in out and "Setup finished for now" not in out
+
+
+def test_an_error_after_setup_finished_is_not_called_a_setup_failure(fresh, monkeypatch):
+    only_start(monkeypatch)
+    state: dict = {"pid": None, "said": []}
+
+    async def crash() -> bool:
+        raise RuntimeError("polling died")
+
+    assert start_here(fresh, state, claimed_bot(state, crash)) == 1
+    out = "\n".join(state["said"])
+    assert "Dom stopped: RuntimeError: polling died" in out and "Setup stopped" not in out
+
+
+def test_a_stop_before_the_claim_is_not_a_success(fresh, monkeypatch):
+    only_start(monkeypatch)
+
+    async def stopped(_home: Path) -> bool:
+        return False
+
+    code, out, _ = setup_run(fresh, offline=False, answers=[""], run_bot=stopped)
+    assert code == terminal.INTERRUPTED and "stopped before setup could finish" in out
+
+
+def test_a_slow_first_start_in_the_terminal_is_not_cancelled(fresh, monkeypatch):
+    only_start(monkeypatch)
+    monkeypatch.setattr(terminal, "START_TIMEOUT", 0)
+    state: dict = {"pid": None, "said": []}
+
+    async def done() -> bool:
+        return False
+
+    bot = claimed_bot(state, done)
+
+    async def slow(home: Path) -> bool:
+        await asyncio.sleep(0.1)
+        return await bot(home)
+
+    assert start_here(fresh, state, slow) == 0, state["said"]
+
+
+@pytest.mark.parametrize(("enabled", "answer", "starts"), [(True, "", False), (True, "y", True), (False, "", True)])
+def test_a_failed_service_install_does_not_default_to_a_second_dom(fresh, monkeypatch, enabled, answer, starts):
+    only_start(monkeypatch)
+    monkeypatch.setattr(terminal, "_user_systemd", lambda _p: True)
+
+    def install(_home, **_kwargs):
+        raise subprocess.CalledProcessError(1, "systemctl")
+
+    def systemctl(command, **_kwargs):
+        code = 0 if enabled and "is-enabled" in command else 1
+        return subprocess.CompletedProcess(command, code)
+
+    monkeypatch.setattr(terminal.service, "install", install)
+    monkeypatch.setattr(terminal.subprocess, "run", systemctl)
+    ran: list[bool] = []
+
+    async def bot(_home: Path) -> bool:
+        ran.append(True)
+        return False
+
+    _, out, prompts = setup_run(fresh, offline=False, answers=["y", answer], run_bot=bot)
+    assert bool(ran) is starts, out
+    assert prompts[-1].endswith("[y/N] " if enabled else "[Y/n] ")
+    assert ("second copy" in out) is enabled
+
+
+def test_switching_to_access_drops_the_local_token(fresh):
+    port = free_port()
+    DASHBOARD.apply(ctx_for(fresh), {"mode": "local", "port": str(port)})
+    assert TOKEN_ENV in _read_dotenv(fresh / ".env")
+    (fresh / ".env").write_text((fresh / ".env").read_text() + f"STUDIO_TOKEN={STUDIO_TOKEN}\n")
+    changes = DASHBOARD.apply(ctx_for(fresh), {
+        "mode": "access", "port": str(port), "team": "exampleteam", "audience": "aud-123",
+        "public_url": "https://dom.example.test", "emails": "", "bind": "127.0.0.1",
+    })
+    env = _read_dotenv(fresh / ".env")
+    assert changes.changed and TOKEN_ENV not in env and env["STUDIO_TOKEN"] == STUDIO_TOKEN
+    assert stat.S_IMODE((fresh / ".env").stat().st_mode) == 0o600
+
+
+def test_any_setup_run_tightens_env_permissions(fresh):
+    (fresh / ".env").write_text(f"OPENROUTER_API_KEY={OR_KEY}\n")
+    (fresh / ".env").chmod(0o644)
+    save_owner(fresh, 1001)
+    code, _, _ = setup_run(fresh, answers=[""])  # looks at the summary and leaves
+    assert code == 0 and stat.S_IMODE((fresh / ".env").stat().st_mode) == 0o600

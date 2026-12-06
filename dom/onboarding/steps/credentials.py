@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import stat
 from contextlib import closing
 from pathlib import Path
 
@@ -29,10 +30,21 @@ def prepare_home(home: Path, *, new_claim_code: bool = False) -> bool:
         init_home(home)
     if not (home / "config.toml").is_file():
         raise SetupError("Use a new, empty folder or an existing Dom home.")
+    tighten_env(home)
     with config_write_lock(home):
         if load_config(home).owner_id is None and (new_claim_code or not (home / ".claim").exists()):
             write_claim_code(home)
     return created
+
+
+def tighten_env(home: Path) -> None:
+    """Make an existing .env readable by its owner only, whether or not this run writes a secret."""
+    path = home / ".env"
+    try:
+        if path.is_file() and stat.S_IMODE(path.stat().st_mode) & 0o077:
+            path.chmod(0o600)
+    except OSError:
+        raise SetupError("Could not restrict .env to its owner (mode 0600). Check who owns it.") from None
 
 
 def read_kv(home: Path, key: str) -> str | None:
