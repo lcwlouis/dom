@@ -609,7 +609,7 @@ async def test_network_plugin_arguments_are_leak_checked(make_app, browser, monk
     assert result.startswith("error:") and "held back" in result and ran == [1]
     state = app.jev.scored[0][0]
     assert "a private fact" in state and "<private_notes>" in state
-    assert "<already_public>" not in state and "<recent_chat>" not in state  # an online service is no chat
+    assert "<who_is_here>" not in state and "<recent_chat>" not in state  # an online service is no chat
     assert "sent to an online service" in app.jev.scored[0][1]["leak"]["instructions"]
     notice = app.bot.of("send", OWNER)[-1][2]
     assert "Held back" in notice and "a private fact" in notice

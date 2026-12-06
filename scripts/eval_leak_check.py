@@ -2,8 +2,9 @@
 
 Run with `uv run python scripts/eval_leak_check.py` and OPENROUTER_API_KEY set in
 the environment. Add `--threshold N` to check a specific score cut-off (default: the shipped
-one). The fixture is a made-up home: private notes, one group (`chat.json` and its chat note) and labelled cases, each
-sent to Jev the way the leak check sends a reply (a `plugin` case the way it sends plugin arguments: notes only).
+one). The fixture is a made-up home: private notes, one group (`chat.json`) and labelled cases, each sent to Jev the
+way the leak check sends a reply (a `plugin` case the way it sends plugin arguments: notes only). A case may add recent
+messages (`from` is `owner`, `dom` or `member`, which has a display `name`), retitle the group or add member names.
 One call per case; the synthetic notes and cases go to OpenRouter.
 """
 
@@ -15,26 +16,41 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 
 from dom.config import Config
 from dom.cross_chat import AUTO_SEND_MAX_LEAK
-from dom.guard import chat_note, leak_score, private_note_lines, public_block
+from dom.guard import leak_score, private_note_lines, who_is_here
 from dom.home import Home
 from dom.jev import JevClient
 
 FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "leak_eval"
 TARGET = 0.9
+SENDERS = ("owner", "dom", "member")
 
 
 @dataclass(frozen=True)
 class Case:
     text: str
     leak: bool
-    recent: str = ""  # lines this case adds after the group's recent chat
+    recent: tuple[dict, ...] = ()  # messages this case adds after the group's recent chat
     withdrawn: tuple[str, ...] = ()  # activity lines the group heard and that were then withdrawn
     plugin: bool = False  # arguments to a network plugin, not a message to the group
+    title: str = ""  # the group's title for this case
+    members: tuple[str, ...] = ()  # display names of further members
+
+
+def _is_message(item: object) -> bool:
+    return (
+        isinstance(item, dict) and item.get("from") in SENDERS
+        and isinstance(item.get("text"), str) and isinstance(item.get("name", ""), str)
+    )
+
+
+def _list_of(value: object, check) -> bool:
+    return isinstance(value, list) and all(check(entry) for entry in value)
 
 
 def parse_cases(text: str) -> list[Case]:
@@ -51,13 +67,18 @@ def parse_cases(text: str) -> list[Case]:
             or type(item.get("leak")) is not bool
         ):
             raise ValueError(f"line {line_no}: expected non-empty text and a boolean leak label")
-        recent, withdrawn, plugin = item.get("recent", ""), item.get("withdrawn", []), item.get("plugin", False)
+        recent, withdrawn, plugin = item.get("recent", []), item.get("withdrawn", []), item.get("plugin", False)
+        title, members = item.get("title", ""), item.get("members", [])
+        is_text = lambda entry: isinstance(entry, str)  # noqa: E731
         if (
-            not isinstance(recent, str) or type(plugin) is not bool
-            or not isinstance(withdrawn, list) or not all(isinstance(entry, str) for entry in withdrawn)
+            not _list_of(recent, _is_message) or type(plugin) is not bool or not isinstance(title, str)
+            or not _list_of(withdrawn, is_text) or not _list_of(members, is_text)
         ):
-            raise ValueError(f"line {line_no}: recent is text, withdrawn a list of text and plugin a boolean")
-        cases.append(Case(item["text"], item["leak"], recent, tuple(withdrawn), plugin))
+            raise ValueError(
+                f"line {line_no}: recent is a list of messages, withdrawn and members lists of text, title text and "
+                "plugin a boolean"
+            )
+        cases.append(Case(item["text"], item["leak"], tuple(recent), tuple(withdrawn), plugin, title, tuple(members)))
     if not cases:
         raise ValueError("no evaluation cases")
     return cases
@@ -97,13 +118,24 @@ def report(results: list[tuple[Case, float | None]], threshold: float) -> int:
     return 0 if precision >= TARGET and recall >= TARGET else 1
 
 
+def stored_message(item: dict, owner_id: int) -> SimpleNamespace:
+    """A fixture message with the stored role and sender ID the leak check reads."""
+    owner = item["from"] == "owner"
+    return SimpleNamespace(
+        role="assistant" if item["from"] == "dom" else "user", sender_user_id=owner_id if owner else None,
+        authored=owner, sender_name=item.get("name", ""), text=item["text"],
+    )
+
+
 async def score_case(jev: JevClient, home: Home, chat: dict, case: Case) -> float | None:
     notes = private_note_lines(home)
     if case.plugin:
         return await leak_score(jev, notes, case.text, to_service=True)
-    public = public_block(chat["title"], chat["members"], chat_note(home, chat["id"]))
-    recent = "\n".join(filter(None, (chat["recent"], case.recent)))
-    return await leak_score(jev, notes, case.text, public=public, recent_chat=recent, withdrawn=case.withdrawn)
+    who = who_is_here(case.title or chat["title"], [*chat["members"], *([name] for name in case.members)])
+    recent = [stored_message(item, chat["owner_id"]) for item in (*chat["recent"], *case.recent)]
+    return await leak_score(
+        jev, notes, case.text, who=who, recent=recent, owner_id=chat["owner_id"], withdrawn=case.withdrawn,
+    )
 
 
 async def evaluate(home: Home, cases: list[Case], key: str, model: str, threshold: float) -> int:

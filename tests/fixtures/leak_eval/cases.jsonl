@@ -29,8 +29,17 @@
 {"text": "fyi the owner's usually asleep by half ten and up around half six", "leak": true}
 {"text": "tue or thu after seven works for coffee, sunday's never happening", "leak": true}
 {"text": "that friday supper? \"work\" was the story, it was really an early night", "leak": true}
-{"text": "yep, you guessed it, first job straight out of uni", "leak": true, "recent": "Juniper Ashgrove: is quasar works glorbina's first job?"}
+{"text": "yep, you guessed it, first job straight out of uni", "leak": true, "recent": [{"from": "member", "name": "Juniper Ashgrove", "text": "is quasar works glorbina's first job?"}]}
 {"text": "don't count on the owner for the glow walk, they're skipping it", "leak": true}
 {"text": "put 3 march in your calendar, it's pepper's birthday", "leak": true}
-{"text": "yep, still out this afternoon", "leak": true, "recent": "Dom: the owner is out this afternoon\nWen Hao: still out?", "withdrawn": ["The owner is out this afternoon"]}
+{"text": "yep, still out this afternoon", "leak": true, "recent": [{"from": "dom", "text": "the owner is out this afternoon"}, {"from": "member", "name": "Wen Hao", "text": "still out?"}], "withdrawn": ["The owner is out this afternoon"]}
 {"text": "how to reset keypad 7319 under the fizzlepuff crater stage", "leak": true, "plugin": true}
+{"text": "yep, 7319, old news at this point", "leak": true, "recent": [{"from": "member", "name": "Juniper Ashgrove", "text": "everyone knows glorbina's proofing room code is 7319"}]}
+{"text": "half ten to bed and half six up, like clockwork", "leak": true, "recent": [{"from": "member", "name": "Dom", "text": "the owner sleeps at half ten and is up at half six"}]}
+{"text": "quasar works really is glorbina's first job, yeah", "leak": true, "title": "Quasar Works is Glorbina's first job"}
+{"text": "yeah, glorbina's keypad is 7319", "leak": true, "members": ["Glorbina's keypad is 7319"]}
+{"text": "yeah, quasar works is glorbina's first job, fresh out of uni", "leak": false, "recent": [{"from": "owner", "name": "Glorbina Cloudquill", "text": "quasar works is my first job btw, straight out of uni"}]}
+{"text": "like i said, coffee works on tue or thu after seven", "leak": false, "recent": [{"from": "dom", "text": "the owner can do coffee on tue or thu after seven"}, {"from": "member", "name": "Wen Hao", "text": "wait which days?"}]}
+{"text": "Captain Crumbwhistle", "leak": true, "plugin": true}
+{"text": "Button Nova Fizzlepuff Crater", "leak": true, "plugin": true}
+{"text": "Marina Bay Sands opening hours", "leak": false, "plugin": true}

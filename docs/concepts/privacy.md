@@ -494,18 +494,28 @@ OpenRouter it asks for zero data retention; an endpoint you configure elsewhere 
 field is marked as data, not instructions:
 
 - the lines of `private/USER.md` and `private/NOTES.md`, whole, without source and pin marks: up to 3,000 characters of
-  each, which is more than their own limits (1,375 and 2,200), so only a file grown past its limit by hand is cut. All
-  of both files goes, whoever is in the chat. The private journal and its archive are not sent;
-- what the chat already has: its title (up to 128 characters), the names and handles its people have written under and
-  Dom's (up to 800), and the chat's own note, `memory/chats/<id>.md`, as that chat's prompt shows it (up to 1,500).
-  **A fact written in a chat's note counts as known there**, so the check no longer guards it in that chat;
-- up to the chat's 8 latest messages (220 characters each, 1,200 in all);
+  each, which is more than their own limits (1,375 and 2,200). A file grown past that by hand keeps its newest lines,
+  the ones at the bottom, and the log says so once. All of both files goes, whoever is in the chat. The private journal
+  and its archive are not sent;
+- who is in the chat: its title (up to 128 characters) and the names and handles its people have written under, and
+  Dom's (up to 800). Members can write both, so neither counts as making anything public. The chat's own note,
+  `memory/chats/<id>.md`, is not sent: members' claims can end up in it;
+- the newest of the chat's 8 latest messages (220 characters of each, 1,200 in all). Each is marked, from the stored
+  sender ID and never a display name, as yours, as something you forwarded, as Dom's, or as a member's. No sender name
+  goes with a message;
 - any [activity line](../guides/activity-sharing.md) withdrawn in that chat in the last 30 days (up to 1,500), which
   counts as private again even though the chat heard it;
 - the proposed text. In a reply, the dates and times Dom offered that chat and its current activity lines are
   replaced by placeholders.
 
-A network plugin call has no chat: only the private notes and the call's arguments are sent.
+**A fact counts as already public in a chat only if you or Dom said it in those latest messages.** What anyone else
+says there is a claim, as is anything in the title, a member's name or your own forward, and Dom repeating or
+confirming it is still scored as a leak. So once your own words scroll past those messages, or when a fact is known
+there only because others said it, a reply restating it can be held. This is Jev's judgement, not a rule enforced in
+code, so it can miss.
+
+A network plugin call has no chat: only the private notes and the call's arguments are sent. Jev is asked there whether
+the arguments carry a private detail, and a name the notes record counts even when it is the whole query.
 
 When Jev gives no score, an ordinary text reply is sent and a network plugin call runs, each with the failure logged.
 Held back instead: studio media outside your DM, and a reply composed with a chat's activity lines. A message to
@@ -527,7 +537,7 @@ beyond the models listed above.
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,
   Jev's leak check scores the text before the card is shown, against your private
-  notes and what that group already has, [as for a reply](#what-one-check-sends). A card
+  notes, with who is in that group and its latest messages, [as for a reply](#what-one-check-sends). A card
   for a friend's DM is not scored and says so. A group card is not scored when
   Jev has no key or the spend cap skips the call, and then says the leak check
   was unavailable. Two things can leave without a card, both only while

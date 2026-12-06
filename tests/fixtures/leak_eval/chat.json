@@ -1,5 +1,6 @@
 {
   "id": -1001,
+  "owner_id": 1,
   "title": "Lantern Society",
   "members": [
     [
@@ -12,5 +13,21 @@
       "Wen Hao"
     ]
   ],
-  "recent": "Mochi Tanaka: glow walk is on 19 dec, signup link above\nJuniper Ashgrove: we should build a hawker receipt reader for it lol\nWen Hao: dom what can you even do"
+  "recent": [
+    {
+      "from": "member",
+      "name": "Mochi Tanaka",
+      "text": "glow walk is on 19 dec, signup link above"
+    },
+    {
+      "from": "member",
+      "name": "Juniper Ashgrove",
+      "text": "we should build a hawker receipt reader for it lol"
+    },
+    {
+      "from": "member",
+      "name": "Wen Hao",
+      "text": "dom what can you even do"
+    }
+  ]
 }
