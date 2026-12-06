@@ -325,6 +325,42 @@ async def test_remind_and_goals_take_and_return_public_ids(make_app):
         assert (await REMIND_TOOL.handler({"when": "2099-01-01T09:00:00+00:00", "text": "x", "goal_id": bad}, ctx)).startswith("error")
 
 
+async def test_an_invented_goal_id_is_refused_the_same_way_and_says_to_leave_it_out(make_app):
+    from dom.tools import REMIND_TOOL
+    app = make_app()
+    ctx = await tool_context(app)
+    refusals = {
+        await REMIND_TOOL.handler({"when": "2099-01-01T09:00:00+00:00", "text": "x", "goal_id": bad}, ctx)
+        for bad in ("auto", "none", "0", "weekdays")
+    }
+    [refusal] = refusals  # no echo of the invented id, so a repeat is recognisably the same refusal
+    assert refusal.startswith("error:") and "left out" in refusal and "optional" in refusal
+    assert await app.dispatch.reminders.active() == []
+    ok = json.loads(await REMIND_TOOL.handler({"when": "2099-01-01T09:00:00+00:00", "text": "x"}, ctx))
+    assert ok["action"] == "create" and "goal_id" not in ok
+
+
+def test_the_remind_schema_marks_goal_id_optional_and_says_not_to_invent_it():
+    from dom.tools import REMIND_TOOL
+    assert "goal_id" not in REMIND_TOOL.schema["required"]
+    text = REMIND_TOOL.schema["properties"]["goal_id"]["description"]
+    assert "Optional" in text and "never invent" in text
+    assert "never make one up" in REMIND_TOOL.description and "turned off" in REMIND_TOOL.description
+
+
+async def test_an_instruction_reminder_says_jobs_are_off_when_they_are(make_app):
+    from dom.tools import INSTRUCTION_TEXT_JOBS_OFF, INSTRUCTION_TEXT_REFUSED, REMIND_TOOL
+    app = make_app()
+    ctx = await tool_context(app)
+    args = {"when": "2099-01-01T09:00:00+00:00", "text": "Summarize the top tech headlines", "repeat": "weekdays"}
+    from dom.config import JobsConfig
+    app.config = app.config.model_copy(update={"jobs": JobsConfig(enabled=False)})
+    off = await REMIND_TOOL.handler(args, ctx)
+    assert off == INSTRUCTION_TEXT_JOBS_OFF and "turned off" in off and "plain note" in off
+    app.config = app.config.model_copy(update={"jobs": JobsConfig(enabled=True)})
+    assert await REMIND_TOOL.handler(args, ctx) == INSTRUCTION_TEXT_REFUSED
+
+
 def test_the_tool_schemas_ask_for_string_ids():
     from dom.tools import GOALS_TOOL, REMIND_TOOL
     assert REMIND_TOOL.schema["properties"]["goal_id"]["type"] == "string"
