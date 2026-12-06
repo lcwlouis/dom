@@ -4524,6 +4524,10 @@ class Store:
     async def create_job(
         self, fields: dict[str, Any], source: str, at: str, active_limit: int | str, *, proposal_id: int | None = None,
     ) -> dict[str, Any]:
+        # Imported text is outside content: a job made from it is saved only by approving its card, never from here.
+        if source.startswith("import:"):
+            raise ValueError("An imported job is saved only by the owner approving its card.")
+
         def insert() -> dict[str, Any]:
             with self._tx() as conn:
                 self._check_job_count(conn, active_limit)
