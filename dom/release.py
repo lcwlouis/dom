@@ -242,6 +242,17 @@ def write_state(home: Path, state: dict) -> None:
     _write_json(Path(home) / STATE, state)
 
 
+def in_progress(home: Path) -> bool:
+    """Whether a deploy is under way: its state says pending and was written within the time a bot waits for it."""
+    state = read_state(home)
+    if not state or state.get("status") != "pending":
+        return False
+    try:
+        return time.time() - (Path(home) / STATE).stat().st_mtime < RESULT_TIMEOUT
+    except OSError:
+        return False
+
+
 def mark_ready(home: Path, *, base: Path | None = None, pid: int | None = None) -> None:
     """Called by the bot once it has started: the deploy's health check waits for this."""
     _write_json(Path(home) / READY, {

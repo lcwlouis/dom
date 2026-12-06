@@ -21,6 +21,7 @@ port = 39731
 version = "0.1.10"
 node = "~/.local/node/bin/node"
 auto_update = true
+ignore_scripts = true
 ```
 
 Install the package at the matching version-specific prefix. The command
@@ -54,41 +55,63 @@ running service, reinstall its unit and restart `t3.service`.
 
 ## Updates
 
-Dom checks npm once a day for a newer T3 Code release and updates the service
-by itself, so the bridge doesn't fall behind the T3 Code on your other
-machines. It acts only when `[t3] enabled` is on and the unit is installed,
-skips prereleases, and waits while a send confirmation is open or a T3 operation
-is running; it tries again the next day.
+Once a day, in the quiet hours (04:00 to 06:00 in your timezone, never straight
+after Dom starts), Dom checks npm for a newer T3 Code. It acts only when
+`[t3] enabled` is on and the unit is installed. It never takes a prerelease or a
+release that is less than 7 days old, and installs the newest eligible one
+**in the same 0.MINOR** (0.1.x to 0.1.y). Anything bigger, such as 0.2.0, comes as
+a card with **Update** and **Skip**, once per release; so does every release if
+you set `auto_update = false`. It waits while a send confirmation is open, a T3
+operation is running or a Dom update is under way, and tries again the next
+day.
+
+The update runs outside Dom, in its own systemd user unit (`dom-t3-update`), so
+restarting Dom does not cut it short and two updates can't run at once. Dom
+reads its progress from `t3-update.json` in the Dom home. If the update is
+interrupted (a reboot, a crash), the next Dom start finishes the rollback from
+that file and reports it. While it runs, T3 requests report that the bridge is
+updating, Reconnect is refused, and a Dom `/update` waits.
 
 An update goes in this order:
 
-1. Install `t3@<new>` beside the old version under `~/.local/t3/<new>`.
-2. Stop `t3.service` and tar `~/.t3-dom` into the `backups` folder next to the
-   Dom home (`t3-state-<old version>-<time>.tar.gz`). A newer T3 Code migrates
-   its state, and an older one may not read it back.
-3. Set `[t3] version`, rewrite the unit and start it.
-4. Wait up to 5 minutes for `http://127.0.0.1:<port>/` to answer 200 with no
+1. Check there is room for it (twice the size of `~/.t3-dom`, less `runtime/`,
+   plus 256 MiB) and that no link in the state leaves that folder.
+2. Install `t3@<new>` beside the old version under `~/.local/t3/<new>`, with
+   `--before` set to a date at least 7 days ago so its dependencies settle
+   too, and with only `PATH`, `HOME` and the locale in npm's environment. T3
+   Code's package has no install scripts and no dependencies, so
+   `--ignore-scripts` costs nothing; `[t3] ignore_scripts = false` lets scripts
+   run.
+3. Stop `t3.service` and tar `~/.t3-dom` (without `runtime/`) into
+   `~/.local/share/dom/t3-backups/` (mode 700, `t3-state-<old>-<time>.tar.gz`).
+   This is not the Dom home's `backups` folder, which is copied off the machine,
+   because the state holds sign-ins. A newer T3 Code migrates its state, and an
+   older one may not read it back.
+4. Set `[t3] version`, rewrite the unit and start it.
+5. Wait up to 5 minutes for `http://127.0.0.1:<port>/` to answer 200 with no
    restart of the unit. A new version's first start stages its runtime under
    `~/.t3-dom/runtime/versions/`, which took about 2.5 minutes on a Pi.
-5. Make one read-only call the way `/t3` does, to confirm Dom can still talk to
+6. Make one read-only call the way `/t3` does, to confirm Dom can still talk to
    it. This needs the sign-in from `dom t3-connect` and a reachable machine;
    without them only the machine list is checked.
 
-If any step after the stop fails, Dom puts the old version in `config.toml`,
-restores the state backup, reinstalls the old unit and waits for it to answer
-again. Either way you get one line in your DM, and Dom sees it too. A success is
-silent: "T3 Code bridge updated 0.1.10 → 0.1.14". A failure is not, and that
-release is not tried again; the next one is. While it runs, T3 requests report
-that the bridge is updating, and the dashboard refuses to restart Dom. Dom keeps
-the previous version's folder and the last two state backups, and removes older
-ones.
+If any step after the install fails, Dom undoes the steps that ran, each on its
+own so one failure doesn't stop the rest: the state is restored from the backup
+(keeping the existing `runtime/`), `[t3] version` and the old unit are put
+back, and the old service is started and checked, whatever else went wrong.
+Either way you get one line in your DM, and Dom sees it too. A success is
+silent: "T3 Code bridge updated 0.1.10 → 0.1.14". A release that fails its health
+check or the read is marked as bad and not tried again; a failure before that
+(npm, disk space, the backup) is tried again the next day, three times at most.
 
-Set `auto_update = false` to be asked first: Dom sends a card with **Update** and
-**Skip** once for each new release. Skip remembers that release.
+Afterwards Dom keeps the previous version's folder and staged runtime, and the
+last two state backups, and removes older ones. The failed version's leftovers
+go too.
 
-To update by hand, use the same steps. It previews unless you add `--yes`, and
-`--version` names a release (default: npm's latest). Restart Dom afterwards so he
-reads the new version.
+To update by hand, use the same steps, run in your terminal. It previews unless
+you add `--yes`, and `--version` names a release (default: the newest one at
+least 7 days old, in any minor). Dom picks up the new version at his next
+nightly check or restart.
 
 ```sh
 dom t3-update path/to/dom-home

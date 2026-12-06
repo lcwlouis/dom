@@ -30,6 +30,7 @@ from aiogram.types import (
 from dom import memory_export, memory_import, proposals, reflection, release, skills, traits
 from dom import window as chat_window
 from dom.studio.profile import unserved_note
+from dom.t3 import update as t3_update
 from dom._version import VERSION
 from dom.deletion import (
     STALE_MESSAGE,
@@ -1241,6 +1242,9 @@ async def decide_update(app: App, decision: str, nonce: str) -> str:
         offer = json.loads(raw) if raw else None
         if not offer or not hmac.compare_digest(offer["nonce"], nonce):
             return "already handled"
+        if decision == "go" and t3_update.in_progress(app.home.root):  # the offer stays, for a retry
+            await _send(app, "The T3 Code bridge is being updated. Tap Update again in a few minutes.")
+            return "Not started"
         await app.store.kv_set(UPDATE_OFFER_KEY, "")
     if decision != "go":
         return "Not now"

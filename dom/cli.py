@@ -193,10 +193,11 @@ def cmd_t3_update(home: Path, version: str | None, *, yes: bool) -> int:
     try:
         config = load_config(home).t3
         if version is None:
-            version = t3_update.latest_version(config)
+            version = t3_update.candidates(config)[1]
             if version is None:
-                print("npm's latest T3 Code is a prerelease, so nothing was chosen. Name one with --version.")
-                return 1
+                print(f"No T3 Code release newer than {config.version} has been out for 7 days. "
+                      "Name one with --version.")
+                return 0
         elif not t3_update.VERSION.fullmatch(version):
             print(f"t3-update failed: {version!r} is not a t3 version like 0.1.14.")
             return 1
@@ -212,10 +213,8 @@ def cmd_t3_update(home: Path, version: str | None, *, yes: bool) -> int:
     if not yes:
         print("Dry run. Add --yes to update.")
         return 0
-    outcome = t3_update.update(home, config, version, progress=print)
+    outcome = t3_update.run(home, config, version, progress=print)
     print(outcome.message)
-    if outcome.ok:
-        print("Restart Dom so he uses the new version.")
     return 0 if outcome.ok else 1
 
 
@@ -363,6 +362,8 @@ async def run(home: Path) -> bool:
                 except OSError:
                     logging.getLogger("dom").warning("could not write the ready marker for deploys")
                 owner.watch_update(app)
+                if app.t3 is not None:
+                    app.t3.watch()
                 if notice := await lifecycle.mark_started(app):
                     app.dispatch._spawn(lifecycle.announce(app, notice))
                 try:
@@ -428,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
     t3_cmd.add_argument("--yes", action="store_true", help="write and enable the service")
     t3_update_cmd = sub.add_parser("t3-update", help="update the T3 Code service: install, back up, switch, check, roll back on failure")
     t3_update_cmd.add_argument("home", type=Path)
-    t3_update_cmd.add_argument("--version", help="the exact t3 version to install (default: the latest release on npm)")
+    t3_update_cmd.add_argument("--version", help="the exact t3 version to install (default: the newest release at least 7 days old)")
     t3_update_cmd.add_argument("--yes", action="store_true", help="stop the service and update it")
     deploy_cmd = sub.add_parser(
         "deploy", help="deploy a vX.Y.Z release tag: stage, back up, switch, check health, roll back on failure",

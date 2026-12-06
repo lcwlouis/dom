@@ -52,6 +52,7 @@ def test_t3_config_defaults_are_off(tmp_path):
         "version": "0.1.10",
         "node": "~/.local/node/bin/node",
         "auto_update": True,
+        "ignore_scripts": True,
     }
 
 

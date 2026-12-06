@@ -55,18 +55,19 @@ WantedBy=default.target
 """
 
 
-def install(config: T3Config, *, yes: bool) -> int:
+def install(config: T3Config, *, yes: bool, quiet: bool = False) -> int:
+    say = (lambda *args, **kwargs: None) if quiet else print
     node = Path(config.node).expanduser()
     if not node.is_absolute() or not node.is_file() or not os.access(node, os.X_OK):
         raise ValueError("Set [t3] node to the absolute path of an executable Node.js binary.")
     content = render_unit(node, _package_entry(config.version), config.port)
     path = service.user_unit_folder() / UNIT
     if not yes:
-        print(f"--- {path} ---\n{content}", end="")
-    print(shlex.join(service.RELOAD), flush=True)
-    print(shlex.join(ENABLE), flush=True)
+        say(f"--- {path} ---\n{content}", end="")
+    say(shlex.join(service.RELOAD), flush=True)
+    say(shlex.join(ENABLE), flush=True)
     if not yes:
-        print("Dry run. Add --yes to install the unit.")
+        say("Dry run. Add --yes to install the unit.")
         return 0
 
     path.parent.mkdir(parents=True, exist_ok=True)
