@@ -144,6 +144,11 @@ enabled = true
 
 [active_context]
 mode = "on"
+
+# The guest screenshots are dated from NOW (a fixed day), so keep them as long as the setting allows; with the default 14
+# days they expire on the real clock two weeks after NOW and the Guest desktop view goes empty. Move NOW forward before late 2027.
+[desktop.guest]
+keep_artifacts_days = 365
 """
 
 
@@ -587,7 +592,7 @@ async def seed(app: handlers.App) -> None:
     ))
     token = (await store.get_desktop_task(OWNER, asked))["artifact_token"]
     guest_files.save(
-        app.home.root, token, [SendFile("harbour forecast.png", screenshot()), SendFile("tide table.png", _fictional_photo())], keep_days=14,
+        app.home.root, token, [SendFile("harbour forecast.png", screenshot()), SendFile("tide table.png", _fictional_photo())], keep_days=365,
     )
     stamp = (now - timedelta(hours=5)).timestamp()  # the files' own time, so the view's date never changes
     for path in (guest_files.root(app.home.root) / token).iterdir():
