@@ -256,13 +256,20 @@ class SelfWorkConfig(BaseModel):
     enabled: bool = Field(
         True,
         description=(
-            "Let Dom plan up to three self-directed tasks during nightly reflection and run them in a local desktop "
+            "Let Dom plan self-directed reading during nightly reflection and run it while he sleeps, in a local desktop "
             "container once a verified network guard blocks the LAN. Inert without a local desktop host."
         ),
     )
-    delay_hours: float = Field(3, ge=0, le=48, allow_inf_nan=False, description="Hours after the plan is announced before a task may start.")
-    max_minutes: int = Field(20, ge=1, le=60, description="Largest working-time budget, in minutes, that one task may plan.")
-    max_steps: int = Field(25, ge=1, le=60, description="Largest step budget (tool calls and model turns) that one task may plan.")
+    max_tasks: int = Field(1, ge=1, le=3, description="Most self-directed tasks Dom may plan in one night.")
+    delay_hours: float = Field(
+        3, ge=0, le=48, allow_inf_nan=False,
+        description=(
+            "Hours after the plan is announced before a task may start. Tasks start only while Dom is asleep, so a delay "
+            "that outlasts the night leaves them to expire."
+        ),
+    )
+    max_minutes: int = Field(30, ge=1, le=60, description="Largest working-time budget, in minutes, that one task may plan.")
+    max_steps: int = Field(40, ge=1, le=60, description="Largest step budget (tool calls and model turns) that one task may plan.")
 
 
 MIN_TRIAGE_CONFIDENCE, MAX_TRIAGE_CONFIDENCE = 0.0, 1.0

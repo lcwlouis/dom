@@ -50,8 +50,8 @@
     <div class="flex flex-wrap items-center gap-1.5">
       <h2 id="own-tasks" class="text-title font-semibold">How it runs</h2>
       <InfoGlyph label="About Dom's own work">
-        Dom plans up to three small tasks in his nightly daydream. Each starts no sooner than {Math.round(data.delay_hours * 10) / 10} hours after it is
-        announced, only while he is awake and free, and only in the sandbox once the network guard is verified.
+        Dom plans a little reading in his nightly daydream, one task unless you allow more. It starts no sooner than {Math.round(data.delay_hours * 10) / 10} hours
+        after it is announced, only while he is asleep and nothing else is going on, and only in the sandbox once the network guard is verified.
       </InfoGlyph>
     </div>
     {#if !data.enabled}

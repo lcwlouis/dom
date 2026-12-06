@@ -14,6 +14,7 @@ from dom import notes
 from dom.config import Config
 from dom.home import Home, PrivateAccessError
 from dom.jev import JevClient, JevUnavailable
+from dom.secrets import redact_secrets
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -25,6 +26,10 @@ _BOLD = re.compile(r"\*\*([^*\n]+)\*\*|__([^_\n]+)__")
 _NAMES = re.compile(r"\b[A-Z][a-zA-Z'’-]*(?:[ \t]+[A-Z][a-zA-Z'’-]*)*\b")
 _NUMBERS = re.compile(r"\d{4,}")
 _WORDS = re.compile(r"[\w’'-]+")
+_PLAIN_WORDS = re.compile(r"[^\W_]+(?:['’][^\W_]+)?")  # split on hyphens, dots and underscores, as in a hostname or handle
+_YEAR = re.compile(r"(?:19|20)\d\d")
+_CONTACT = re.compile(r"[\w.+-]+@[\w-]+\.\w+|(?<!\w)@\w{3,}|\+\d[\d ()-]{6,}\d|\d{7,}")
+CHAT_PHRASE = 5  # this many words in a row from a chat message count as copying it
 _POSSESSIVE = re.compile(r"['’]s?$")
 _QUESTIONS = {
     "leak": {
@@ -237,6 +242,65 @@ async def notify_held(app: App, notice: str) -> None:
 
 
 MIN_PRIVATE_WORDS = 3
+
+
+def _spoken(text: str) -> str:
+    """The words of `text`, case-folded and without possessives, space-padded so a phrase is matched whole."""
+    return f" {' '.join(_POSSESSIVE.sub('', word) for word in _PLAIN_WORDS.findall(text.casefold()))} "
+
+
+def _names(label: str) -> set[str]:
+    """What counts as naming `label` (a person's name or handle): the whole of it, or any of its longer words."""
+    words = _spoken(label).split()
+    found = {word for word in words if len(word) >= 3 and word not in _STOP_WORDS}
+    if len(whole := " ".join(words)) >= 3 and whole not in _STOP_WORDS:
+        found.add(whole)
+    return found
+
+
+def _copies(spoken: list[str], messages: Iterable[str]) -> bool:
+    for message in messages:
+        words = _spoken(message).split()
+        for start in range(len(words) - CHAT_PHRASE + 1):
+            phrase = f" {' '.join(words[start:start + CHAT_PHRASE])} "
+            if any(phrase in text for text in spoken):
+                return True
+    return False
+
+
+def check_public_topic(
+    config: Config, home: Home, texts: list[str], people: Iterable[str], *, single_words: bool,
+    messages: Iterable[str] = (),
+) -> None:
+    """Raise ValueError unless `texts` can be a general, public topic, as far as code can tell: no credential, contact
+    detail or verbatim private line, no name or handle of anyone Dom knows (`people`), no phrase copied from a chat
+    (`messages`), and no private-note term (a name, label or long number). `single_words` also refuses one-word private
+    terms: for when no model check follows, which would otherwise judge those. It errs toward refusing. The error never
+    repeats what matched."""
+    check_local_private_text(config, home, texts)
+    if any(redact_secrets(text, config) != text or _CONTACT.search(text) for text in texts):
+        raise ValueError("This content includes a credential or a contact detail.")
+    spoken = [_spoken(text) for text in texts]
+    folded = [text.casefold() for text in texts]
+    if _copies(spoken, messages):
+        raise ValueError("This content copies a chat message.")
+    for label in people:
+        # A name in a script written without spaces can't be matched as a word, so it is matched anywhere.
+        if not label.isascii() and len(label) >= 2 and any(label.casefold() in text for text in folded):
+            raise ValueError("This content names a person.")
+        if any(f" {name} " in text for name in _names(label) for text in spoken):
+            raise ValueError("This content names a person.")
+    terms, complete = private_term_set(home)
+    if not complete:
+        raise ValueError("The private notes could not be read to check this content.")
+    for term in terms:
+        words = _spoken(term).split()
+        if not words or (len(words) == 1 and _YEAR.fullmatch(words[0])):
+            continue
+        if len(words) == 1 and not words[0].isdigit() and (not single_words or len(words[0]) < 3 or words[0] in _STOP_WORDS):
+            continue
+        if any(f" {' '.join(words)} " in text for text in spoken):
+            raise ValueError("This content includes a term from the private notes.")
 
 
 def check_local_private_text(config: Config, home: Home, texts: list[str]) -> None:

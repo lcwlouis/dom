@@ -335,7 +335,7 @@ and per-site rules under **System → Access** (`/app/system/access`):
 - **Fill saved logins** (default `Ask`): every new site asks before filling, with **Allow once**, **Allow always**, and **Reject** buttons in the owner DM and on Waiting for you.
 - **Download files from desktop** (default `Ask`): gates exporting non-screenshot files out of the sandbox.
 - **Upload files** (default `Ask`): gates uploading sandbox files to a web page (`Never` also discards staged `/desktop` inbox attachments).
-- **Background work** (default `Allow`): gates Dom's self-directed Own work tasks (`Ask` pauses before each task launches; `Never` turns planning and execution off).
+- **Background work** (default `Allow`): gates Dom's self-directed Own work tasks (`Ask` sends a silent card before each task launches; `Never` turns planning and execution off).
 
 Saved logins are encrypted at rest in SQLite with AES-256-GCM using `DOM_MASTER_KEY`
 in `DOM_HOME/.env` (mode `0600`, auto-generated on first write when no encrypted rows
@@ -462,31 +462,60 @@ notice and the owner event that mention it fence the chat's words as untrusted.
 ## Self-directed work
 
 With `[self_work] enabled = true` (the default) and a local desktop host, Dom may
-plan up to three small self-directed tasks during nightly reflection, in the hour
-before Dom sleeps: research a topic by reading up to four named public sites in the
-browser, keeping notes in files if Dom likes. Each task records its goal, why, the
-tools it will use, the sites it will open, and a time and step budget. Every task can read the pages it opens
-(`browse`, `read_page`, `list_elements`, `scroll`, `look` and `save_screenshot`), and gets at least 10 steps, or
-`max_steps` if that is lower. Its report may only say what the pages said, not facts from the model's memory.
+plan a small piece of reading during nightly reflection, in the hour before he
+sleeps: one task a night, or up to three with `max_tasks`. He reads public sites in
+the browser, finding pages with search, and keeps notes in files if he likes. Each
+task records its goal, why, the tools it will use, any sites it names in advance (at
+most four, or none), and a time and step budget. Every task can read the pages it
+opens (`browse`, `read_page`, `list_elements`, `scroll`, `look` and
+`save_screenshot`), and gets at least 25 steps and 15 minutes, or `max_steps` and
+`max_minutes` if those are lower (40 and 30 by default). Its report may only say
+what the pages said, not facts from the model's memory. Planning nothing is fine.
 Set `enabled = false` to turn it off; see
-[Configuration](../reference/configuration.md#self-directed-work) for the delay and budget limits.
+[Configuration](../reference/configuration.md#self-directed-work) for the limits.
 
-**You see the plan first.** Dom sends a short notice to your DM ("Tomorrow's own work: 3
-things", one bullet per task, and a Review on dashboard button when `[web].public_url`
-is set). The reasons, tools, sites and budgets are in the dashboard's task list (Work,
-then Tasks; and the home view, while anything is planned or running), each task with
-Cancel in its details; `/ownwork` lists and cancels them in Telegram too. A
-task starts no sooner than `delay_hours` after the announcement, and only while Dom
-is awake and idle: your DM is not asleep, no chat is online or mid-reply, and no
-desktop task is running. A task that has not started within a day expires, and the
-next night's plan replaces any leftovers. Results, with any screenshots, appear in
-the task list; your DM gets one short notice ("Done: <task>" or "Stopped: <task>", the first sentence of the result tagged as an unchecked web summary, and a link). Finished tasks (and their
-saved screenshots) can be deleted from the task list or with `/ownwork`
-after moving them into the deletion archive; planned or running tasks must be
-cancelled first. A task that runs out of steps
-gets one last call to report what it found; with a report it ends as done, marked
-partial, and keeps the screenshots it names. Self-directed tasks never message
-anyone else.
+**Where the topics come from.** The planner reads `SOUL.md`, the public notes
+(`memory/MEMORY.md` and `memory/WORLD.md`), the last few public journal entries and
+the last two days of messages in approved groups (what the public reflection may
+read). It never reads `private/`, your DM or a friend's DM. In place of earlier
+plans it gets a short list of the topics read in the last 14 days, one line each,
+and is told to pick something new or go deeper from another angle, never the same
+page again.
+
+**Search.** When web search is set up, each task also has a `search` tool. Dom's host
+runs the query through the same providers as his chat search (SearXNG on your
+network first, if configured, then the fallbacks); the sandbox itself never reaches
+them or your LAN. Results are fenced as untrusted content. A task may open the
+sites its own searches returned, besides the ones it named, with at most five
+searches, each counting as a step. Without web search, a task must name its sites.
+
+**You see the plan first.** Dom sends a short notice to your DM ("Tonight's own
+work: 1 thing", one bullet per task, and a Review on dashboard button when
+`[web].public_url` is set). The reasons, tools, sites and budgets are in the
+dashboard's task list (Work, then Tasks; and the home view, while anything is
+planned or running), each task with Cancel in its details; `/ownwork` lists and
+cancels them in Telegram too.
+
+**It runs overnight.** A task starts no sooner than `delay_hours` after the
+announcement, and only while Dom is asleep with nothing else going on: your DM is
+asleep and you haven't written in it in the last ten minutes, no chat is online or
+mid-reply, and no desktop task is running. A task already running isn't stopped when
+you write. A task that has not started within a day expires, so keep `delay_hours`
+short enough to end during the night. The next night's plan replaces any leftovers;
+if a task announced during the day (one you said "Let's do it" to) is still waiting,
+Dom plans nothing new that night. With **Background work** set to `Ask`, the
+approval card arrives without a sound at the time the task would have started and
+stays open until the task would expire; once you allow it, it runs as soon as
+nothing else is going on, day or night.
+
+Results, with any screenshots, appear in the task list; your DM gets one short
+silent notice ("Done: <task>" or "Stopped: <task>", the first sentence of the
+result tagged as an unchecked web summary, and a link), waiting for you in the
+morning. Finished tasks (and their saved screenshots) can be deleted from the task
+list or with `/ownwork` after moving them into the deletion archive; planned or
+running tasks must be cancelled first. A task that runs out of steps gets one last
+call to report what it found; with a report it ends as done, marked partial, and
+keeps the screenshots it names. Self-directed tasks never message anyone else.
 
 **What is enforced in code, not just asked for in the prompt:**
 
@@ -504,13 +533,27 @@ anyone else.
   as the same user, with the same files and screen as the browser, so they could
   drive it past every rule below. Plugins, the T3 bridge, skills, skill proposals and
   core-change briefs are not available either.
-- A task names at most four sites, shown in full in the DM and on the dashboard. They
-  are public hostnames: no IP addresses, LAN names or public suffixes shared by
+- A task names at most four sites in advance, shown on the dashboard. They are
+  public hostnames: no IP addresses, LAN names or public suffixes shared by
   unrelated owners (`co.uk`, `me.uk`, `eu.org`, `github.io`, `blogspot.*` and the like). The browser may open
-  only those sites and their subdomains, on ports 80 and 443, and only through URLs
-  that browsers and Dom read the same way (no `\`, `@`, `%` or whitespace in the
-  address part). A page that leaves the plan, by a click or a redirect, is closed; if
-  it cannot be closed, the task stops.
+  only those sites and their subdomains, plus the exact hosts (with or without
+  `www.`) of results its own searches returned, on ports 80 and 443, and only through
+  URLs that browsers and Dom read the same way (no `\`, `@`, `%` or whitespace in
+  the address part). A search result with an IP address, a LAN name or a
+  wildcard-DNS host is left out. A page that goes anywhere else, by a click or a
+  redirect, is closed; if it cannot be closed, the task stops.
+- Your site rules apply to what a search finds. Such a site is opened only if
+  **Visit unfamiliar sites** resolves to `Allow` for it (nobody can answer an `Ask`
+  overnight) and neither it nor a parent domain is set to `Never`.
+- Nothing private leaves as a topic. A plan's goal, reason and sites, and every
+  search query, are refused if they hold a credential, an email address, handle or
+  long number, a line or term of your private notes, or the name or handle of anyone
+  Dom knows; a plan may not copy five words in a row from a chat either. With the
+  Jev leak check on, Jev must also score them as revealing nothing private, and no
+  answer counts as a refusal. With it off, one-word terms from your private notes
+  are refused too. A refused plan is dropped; a refused search costs the task a
+  step. These checks err toward refusing, so a topic that happens to share a word
+  with someone's name is dropped.
 - The only form is a search. `fill` takes up to 120 characters through one simple
   selector (no lists, pseudo-classes or combinators) that reads as a search field and
   not a login field, and only on a page whose element list shows a search box.
@@ -561,9 +604,10 @@ sudo /path/to/dom desktop-setup /path/to/dom-home --yes
 dom doctor /path/to/dom-home
 ```
 
-The planning call sends the public soul, the last few public journal entries and
-the goals of earlier self-directed tasks to the chat model. Nothing from `private/`
-is used, and the worker's brief holds only the plan.
+The planning call sends the public soul and notes, the last few public journal
+entries, recent messages from approved groups and the topics of the last two weeks'
+tasks to the chat model. Nothing from `private/` or any DM is used, and the worker's
+brief holds only the plan.
 
 ### Studio on the desktop host
 

@@ -734,14 +734,22 @@ configuration. A browser login stays in the persistent sandbox profile, and
 pages and screenshots may pass through the desktop tools and configured
 models while a task is running.
 
-Self-directed work (on by default, local desktop only) lets Dom plan up to three
-small research tasks, each reading up to four named public sites in a
+Self-directed work (on by default, local desktop only) lets Dom plan one small
+reading task a night (up to three if configured) and run it while he sleeps, in a
 separate `self-work` container. The owner's DM gets the plan before any task
-starts, and one short summary after it. Planning uses `SOUL.md` and the public
-journal; a task itself gets only its plan, nothing from private notes or chats,
-and it never messages anyone else. The owner's DM history keeps a note of each
-plan (goals and reasons) and how each task ended, so Dom can talk about the
-work; the summary of web content stays out of that history. See
+starts, and one short silent summary after it. Planning sends the chat model
+`SOUL.md`, the public notes and journal, the last two days of messages in approved
+groups and recent task topics; never `private/`, the owner's DM or a friend's DM.
+A task itself gets only its plan, and it never messages anyone else. Because the
+planner reads group messages and the task can search the web, the plan's goal,
+reason and sites, and every search query, are checked in code before they leave:
+credentials, contact details, private-note lines and terms, the names and handles
+of people Dom knows, and phrases copied from a chat are refused, and with the Jev
+leak check on, Jev must clear them too. These checks reduce the risk; they cannot
+prove a topic says nothing about anyone. Search queries go to the configured search
+providers, run by the Dom host. The owner's DM history keeps a note of each plan
+(goals and reasons) and how each task ended, so Dom can talk about the work; the
+summary of web content stays out of that history. See
 [Self-directed work](../guides/desktop.md#self-directed-work).
 
 Desktop tasks for groups and friends (on by default, each one only after the owner taps Allow once on a card) run on a

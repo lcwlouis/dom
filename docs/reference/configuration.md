@@ -391,10 +391,11 @@ See the [video links guide](../guides/video-links.md) for what `watch_video` rea
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `self_work.enabled` | `true` | Let Dom plan up to three self-directed tasks during nightly reflection and run them in a local desktop container once a verified network guard blocks the LAN. Inert without a local desktop host. |
-| `self_work.delay_hours` | `3` | Hours after the plan is announced before a task may start. |
-| `self_work.max_minutes` | `20` | Largest working-time budget, in minutes, that one task may plan. |
-| `self_work.max_steps` | `25` | Largest step budget (tool calls and model turns) that one task may plan. |
+| `self_work.enabled` | `true` | Let Dom plan self-directed reading during nightly reflection and run it while he sleeps, in a local desktop container once a verified network guard blocks the LAN. Inert without a local desktop host. |
+| `self_work.max_tasks` | `1` | Most self-directed tasks Dom may plan in one night. |
+| `self_work.delay_hours` | `3` | Hours after the plan is announced before a task may start. Tasks start only while Dom is asleep, so a delay that outlasts the night leaves them to expire. |
+| `self_work.max_minutes` | `30` | Largest working-time budget, in minutes, that one task may plan. |
+| `self_work.max_steps` | `40` | Largest step budget (tool calls and model turns) that one task may plan. |
 
 See [Self-directed work](../guides/desktop.md#self-directed-work) for the network guard it needs and what it may do.
 

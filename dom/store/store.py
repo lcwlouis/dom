@@ -3497,6 +3497,18 @@ class Store:
 
         return await self._run(select)
 
+    async def known_names(self) -> list[str]:
+        """Every name and handle anyone Dom knows goes by, or has gone by."""
+        def select() -> list[str]:
+            labels: dict[str, None] = {}
+            for *names, handles in self._conn.execute(
+                "SELECT preferred_name, display_name, current_handle, known_handles_json FROM people_identities",
+            ):
+                labels.update((name.strip(), None) for name in (*names, *json.loads(handles or "[]")) if name and name.strip())
+            return list(labels)
+
+        return await self._run(select)
+
     async def people_called(self, who: str) -> list[tuple[int, str]]:
         """The known people `who` names, as (Telegram user ID, label): a name they go by, their display name, one word
         of either ("Robin" for "Robin Lee"), or a handle they have used, with or without the @, case ignored."""

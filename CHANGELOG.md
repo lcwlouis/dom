@@ -6,6 +6,12 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Dom can search while he reads on his own.** His own tasks now have a search tool that your Dom host runs through the same providers as chat search, so he no longer has to guess addresses. He may open the sites a task's searches return, besides the ones it named, with at most five searches per task. Your site rules still apply, and the sandbox still can't reach your network.
+- **One thing a night, read while he sleeps.** Dom plans one task a night (`[self_work] max_tasks`, up to three) and it runs overnight, not after he wakes. The plan still reaches your DM in the evening, and the summary now arrives without a sound, waiting for the morning. If you set Background work to Ask, its card is silent too.
+- **Fewer repeats, more of his own curiosity.** The planner sees a short list of what was read in the last two weeks instead of earlier plans, and can draw topics from the public notes, journal and recent group chats.
+- **Private things stay out of his topics.** A plan or a search that names someone Dom knows, repeats your private notes, carries a contact detail or credential, or copies a chat message is dropped, and with the Jev leak check on, Jev has to clear it too.
+- **Tasks get room to finish.** Self-directed tasks now default to up to 40 steps and 30 minutes, and at least 25 steps and 15 minutes. If your `config.toml` sets `[self_work] max_steps` or `max_minutes`, your numbers still apply.
+
 ## [0.9.15] - 2026-12-05
 
 - **Dom tells you when he shuts down or comes back.** A requested stop sends one short system notice to your private chat, saying whether he is restarting, updating or stopped. A start sends one only after an unexpected stop or a version change. Set `lifecycle_notices = false` in `config.toml` to turn them off.

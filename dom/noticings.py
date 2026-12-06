@@ -694,7 +694,9 @@ class Noticings:
 
         elif action_kind == "self_work":
             task = selfwork.parse_task(payload, app.config.self_work.max_minutes, app.config.self_work.max_steps)
-            if task is not None and app.self_work.active():
+            if task is not None and app.self_work.active() and await app.self_work.topic_refusal(
+                [task["goal"], task["why"], *task["sites"]],  # the worker may search for these: public topics only
+            ) is None:
                 now = app.dispatch.now()
                 rows = await app.store.add_self_tasks([task], now, selfwork.UNANNOUNCED)
                 start = now + timedelta(hours=app.config.self_work.delay_hours)
