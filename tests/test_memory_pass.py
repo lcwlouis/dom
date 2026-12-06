@@ -499,6 +499,46 @@ async def test_owner_dm_pass_tells_the_owner_silently_and_records_an_event(make_
     assert (await app.store.get_unread(OWNER))[0] == 1  # the note is not an unread message
 
 
+def replace(file, old, text):
+    return {"file": file, "op": "replace", "old": old, "text": text}
+
+
+async def replaced_note(make_app, tmp_path, old, new):
+    """The note to the owner and the DM history after a pass that replaces the line `old` with `new`."""
+    app = make_app(contents=(ops(replace("USER.md", old, new)),))
+    files(tmp_path, "private/USER.md", f"{old}\n")
+    await put(app, OWNER, 1, "something changed", sender=OWNER)
+    await MemoryPass(app).run(OWNER)
+    ((_, _, text, _),) = app.bot.of("send")
+    assert files(tmp_path, "private/USER.md").splitlines() == [new]
+    return text, (await window(app))[-1].text
+
+
+async def test_a_small_replace_is_told_as_one_marked_line_and_the_history_keeps_both(make_app, tmp_path):
+    text, history = await replaced_note(make_app, tmp_path, "- Drinks coffee every morning", "- Drinks matcha every morning")
+    assert text == "📝 Noted:\nEdited in USER.md: Drinks [-coffee-]{+matcha+} every morning"
+    assert history == (
+        "Dom noted: Saved in USER.md: Drinks matcha every morning\n"
+        "Removed from USER.md: Drinks coffee every morning"
+    )
+
+
+async def test_a_rewritten_line_is_still_told_as_two(make_app, tmp_path):
+    text, _ = await replaced_note(make_app, tmp_path, "- Drinks coffee every morning", "- Cycles to the pool on Fridays")
+    assert text == (
+        "📝 Noted:\nSaved in USER.md: Cycles to the pool on Fridays\n"
+        "Removed from USER.md: Drinks coffee every morning"
+    )
+
+
+async def test_a_small_edit_far_along_a_long_line_stays_in_view(make_app, tmp_path):
+    start, end = "- Keeps a long made-up list of garden jobs " + "and weeds " * 14, " before the frost " + "arrives " * 8
+    text, _ = await replaced_note(make_app, tmp_path, f"{start}on Sunday{end}".rstrip(), f"{start}on Monday{end}".rstrip())
+    [line] = text.splitlines()[1:]
+    assert line.startswith("Edited in USER.md: Keeps a long made-up list") and len(line) <= 160
+    assert "on [-Sunday-]{+Monday+} before the frost" in line and "…" in line
+
+
 async def test_the_owner_hears_only_about_applied_ops_even_without_a_summary(make_app):
     app = make_app(contents=(
         ops(add("MEMORY.md", "refused"), summary="Wrote something"),  # refused in the owner's DM
