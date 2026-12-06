@@ -228,12 +228,13 @@ class _Process:
             raise AcpError(f"{self.label} could not start ({type(exc).__name__}): is it installed here?") from None
         self._tasks = [asyncio.create_task(self._read()), asyncio.create_task(self._drain_stderr())]
 
-    async def call(self, method: str, params: dict) -> dict:
+    async def call(self, method: str, params: dict, *, release: bool = False) -> dict:
         self._ids += 1
         future = asyncio.get_running_loop().create_future()
         self._pending[self._ids] = future
         await self._send({"jsonrpc": "2.0", "id": self._ids, "method": method, "params": params})
-        params.clear()  # sent: a prompt's pictures (megabytes) are not held while the agent thinks
+        if release:
+            params.clear()  # sent: a prompt's pictures (megabytes) are not held while the agent thinks
         result = await future
         return result if isinstance(result, dict) else {}
 
@@ -322,9 +323,9 @@ class _Process:
         blocks = [{"type": "text", "text": prompt}] if isinstance(prompt, str) else await prompt(capabilities(init))
         with_images = any(block.get("type") == "image" for block in blocks)
         request = {"sessionId": self.session, "prompt": blocks}
-        del blocks  # `call` empties the request once it is sent, so nothing here keeps the pictures
+        del blocks  # `call(release=True)` empties the request once it is sent, so nothing here keeps the pictures
         try:
-            done = await self.call("session/prompt", request)
+            done = await self.call("session/prompt", request, release=True)
         except AcpError as exc:
             if with_images and image_related(exc):
                 raise AcpImageRefused(str(exc), exc.code) from None

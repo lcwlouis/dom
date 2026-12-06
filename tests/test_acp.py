@@ -155,7 +155,8 @@ async def test_a_signed_in_agent_that_asks_to_authenticate_is_authenticated_once
     call, log = run(tmp_path, "auth")
     assert await call == "Hello, owner."
     assert events(log, "authenticate") == [{"event": "authenticate", "params": {"methodId": "login"}}]
-    assert len(events(log, "session_new")) == 2
+    first, second = events(log, "session_new")
+    assert second["params"] == first["params"] and second["params"]["cwd"]  # the retry is not sent an emptied request
 
 
 # ---- launching: environment, tools off, a remote host -----------------------------------------------------------------
