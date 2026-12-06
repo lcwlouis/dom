@@ -1,9 +1,11 @@
 """A fake ACP agent for tests: JSON-RPC over stdio, in the mode named by argv[1], logging what it saw to the JSON
-lines file named by argv[2]. Modes: ok, noise, permission, hang (ignores a cancel), cancellable (exits on a cancel), crash, auth, empty, tools.
-Image modes: vision (advertises promptCapabilities.image and answers), vision_refuses (advertises it, but answers a prompt
-with an image block with an error), vision_empty (advertises it, but gives no reply to a prompt with an image block), vision_permission (advertises it, asks
-for a permission),
-no_vision (promptCapabilities.image is false). Every prompt logs its content blocks."""
+lines file named by argv[2]. Modes: ok, noise, permission, hang (ignores a cancel), cancellable (exits on a cancel),
+crash, auth, empty, tools.
+Image modes: vision (advertises promptCapabilities.image and answers); vision_refuses, vision_limit and vision_auth
+(advertise it, but answer a prompt with an image block with an invalid-params error, a usage-limit error and a sign-in
+error); vision_empty (no reply to such a prompt); vision_hang and vision_crash (hang or exit on one); vision_permission
+(asks for a permission); no_vision (the flag is false); bad_flag (the flag is the string "true"). Every prompt logs
+its content blocks."""
 
 import json
 import os
@@ -56,6 +58,8 @@ for line in sys.stdin:
         if mode.startswith("vision"):
             result["agentCapabilities"] = {"promptCapabilities": {"image": True}}
             result["agentInfo"] = {"name": "fake", "version": "2.0"}
+        elif mode == "bad_flag":
+            result["agentCapabilities"] = {"promptCapabilities": {"image": "true"}}
         elif mode == "no_vision":
             result["agentCapabilities"] = {"promptCapabilities": {"image": False}}
         if mode == "auth":
@@ -83,6 +87,16 @@ for line in sys.stdin:
         if mode == "vision_refuses" and has_image:
             send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "Invalid params: image"}})
             continue
+        if mode == "vision_limit" and has_image:
+            send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32603, "message": "Usage limit reached for this plan"}})
+            continue
+        if mode == "vision_auth" and has_image:
+            send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32000, "message": "Authentication required"}})
+            continue
+        if mode == "vision_hang" and has_image:
+            continue
+        if mode == "vision_crash" and has_image:
+            sys.exit(3)
         if mode == "vision_empty" and has_image:
             send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "refusal"}})
             continue

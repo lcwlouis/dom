@@ -3,6 +3,8 @@ guard, the switches, usage attribution and the migration. No real agent runs her
 
 import asyncio
 import base64
+import gc
+import weakref
 import json
 import logging
 import os
@@ -1016,7 +1018,9 @@ async def test_a_prompt_with_images_the_agent_refuses_is_sent_once_more_describe
     first, second = (prompt_blocks_of(log, index) for index in (0, 1))
     assert len(images_of(first)) == 1 and images_of(second) == []
     assert "[photo 1] a red square" in second[0]["text"]
-    assert len({event["pid"] for event in events(log, "start")}) == 2  # a fresh process: one per attempt, as always
+    pids = [event["pid"] for event in events(log, "start")]
+    assert len(set(pids)) == 2  # a fresh process: one per attempt, as always
+    assert not alive(pids[0])  # and the one that refused is gone
     assert [row[0] for row in usage_rows(app)] == ["subscription", "subscription"]  # both used the plan
 
 
@@ -1067,3 +1071,118 @@ def test_render_prompt_leaves_images_out_and_prompt_blocks_keep_them_in_order():
     assert [block["type"] for block in blocks] == ["text", "image", "text", "image", "text"]
     assert blocks[1] == {"type": "image", "mimeType": "image/jpeg", "data": "QUJD"}
     assert blocks[0]["text"].endswith("look\n[a]") and blocks[2]["text"] == "[b]" and blocks[4]["text"].endswith("</user>")
+
+
+SVG_PART = {"type": "image_url", "image_url": {"url": "data:image/svg+xml;base64,QUJD"}}
+
+
+@pytest.mark.parametrize("mode", ["no_vision", "ok", "vision"])
+async def test_an_image_part_already_in_a_message_never_reaches_an_agent(make_app, tmp_path, mode):
+    messages = [{"role": "user", "content": [{"type": "text", "text": "look"}, SVG_PART]}]
+    _, _, log, _ = await escalate(make_app, tmp_path, messages, mode)
+    assert images_of(prompt_blocks_of(log)) == []
+    assert "QUJD" not in json.dumps(prompt_blocks_of(log))
+
+
+async def test_only_the_chosen_attachments_are_images_when_a_message_also_has_an_image_part(make_app, tmp_path):
+    messages = [{"role": "user", "content": [{"type": "text", "text": "look"}, SVG_PART]},
+                {"role": "user", "content": "and this", "attachments": [photo()]}]
+    _, _, log, _ = await escalate(make_app, tmp_path, messages, "vision")
+    (image,) = images_of(prompt_blocks_of(log))
+    assert image["mimeType"] == "image/png"
+
+
+async def test_the_described_retry_does_not_resend_an_image_part(make_app, tmp_path):
+    messages = [{"role": "user", "content": [{"type": "text", "text": "look"}, SVG_PART]},
+                {"role": "user", "content": "and this", "attachments": [photo()]}]
+    _, _, log, _ = await escalate(make_app, tmp_path, messages, "vision_refuses")
+    assert images_of(prompt_blocks_of(log, 1)) == [] and "QUJD" not in json.dumps(prompt_blocks_of(log, 1))
+
+
+async def test_a_refusing_agent_version_is_described_up_front_the_next_time(make_app, tmp_path):
+    app = make_app()
+    config, log = agent_config(app, tmp_path, "vision_refuses")
+    client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
+    for _ in range(2):
+        with model_request("escalation", OWNER, allowed):
+            await client.complete(with_photos(photo()), [])
+    prompts = events(log, "prompt")
+    assert len(prompts) == 3  # image + described on the first turn, described straight away on the second
+    assert [len(images_of(row["blocks"])) for row in prompts] == [1, 0, 0]
+    assert len(usage_rows(app)) == 3
+    assert json.loads(await app.store.kv_get(acp.VISION_KEY + "claude")) == {"image": True, "version": "2.0", "refused": True}
+
+
+async def test_an_updated_agent_is_given_images_again(make_app, tmp_path):
+    app = make_app()
+    await app.store.kv_set(acp.VISION_KEY + "claude", json.dumps({"image": True, "version": "1.0", "refused": True}))
+    config, log = agent_config(app, tmp_path, "vision")  # now reports version 2.0
+    client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
+    with model_request("escalation", OWNER, allowed):
+        await client.complete(with_photos(photo()), [])
+    assert len(images_of(prompt_blocks_of(log))) == 1
+    assert json.loads(await app.store.kv_get(acp.VISION_KEY + "claude")) == {"image": True, "version": "2.0"}
+
+
+@pytest.mark.parametrize("mode", ["vision_limit", "vision_auth", "vision_hang", "vision_crash"])
+async def test_a_usage_limit_sign_in_error_crash_or_timeout_is_not_retried(make_app, tmp_path, mode):
+    app = make_app()
+    config, log = agent_config(app, tmp_path, mode, timeout_seconds=5)
+    client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
+    with model_request("escalation", OWNER, allowed):
+        with pytest.raises(AcpError) as info:
+            await client.complete(with_photos(photo()), [])
+    assert not isinstance(info.value, acp.AcpImageRefused)
+    assert len(events(log, "prompt")) == 1 and len(usage_rows(app)) == 1
+    assert "refused" not in json.loads(await app.store.kv_get(acp.VISION_KEY + "claude"))
+
+
+@pytest.mark.parametrize("code,text,retry", [
+    (-32602, "Invalid params", True),
+    (-32603, "Could not process image: unsupported mime type", True),
+    (-32603, "Request too large", True),
+    (-32603, "Usage limit reached", False),
+    (-32602, "rate limit on image requests", False),
+    (-32000, "Authentication required", False),
+    (-32603, "Internal error", False),
+    (None, "closed its input", False),
+])
+def test_only_an_error_that_may_be_about_the_image_is_retried(code, text, retry):
+    assert acp.image_related(AcpError(text, code)) is retry
+
+
+async def test_a_flag_that_is_not_exactly_true_means_no_images(make_app, tmp_path):
+    app = make_app()
+    await app.store.kv_set(acp.VISION_KEY + "claude", json.dumps({"image": True, "version": "2.0"}))
+    _, _, log, _ = await escalate_with(app, tmp_path, with_photos(photo()), "bad_flag")
+    assert images_of(prompt_blocks_of(log)) == []
+
+
+async def escalate_with(app, tmp_path, messages, mode):
+    config, log = agent_config(app, tmp_path, mode)
+    client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
+    with model_request("escalation", OWNER, allowed):
+        reply = await client.complete(messages, [])
+    return app, client, log, reply
+
+
+async def test_a_sent_prompt_is_not_held_while_the_agent_works(tmp_path):
+    class Blocks(list):
+        pass
+
+    holder: list = []
+
+    async def build(caps):
+        blocks = Blocks([{"type": "text", "text": "hi"}, {"type": "image", "mimeType": "image/png", "data": "QUJD" * 1000}])
+        holder.append(weakref.ref(blocks))
+        return blocks
+
+    call, log = run(tmp_path, "hang", prompt=build, timeout=30)
+    task = asyncio.create_task(call)
+    while not events(log, "prompt"):
+        await asyncio.sleep(0.05)
+    gc.collect()
+    assert holder[0]() is None  # the pictures went down the pipe and nothing keeps them
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task

@@ -130,6 +130,21 @@ class AcpImageRefused(AcpError):
     """The agent answered a prompt that carried images with an error or no reply: worth one more try without them."""
 
 
+# An error from the agent that may be about the picture sent (not a limit, a sign-in or a crash): worth one more try
+# described. Invalid params is the standard answer to content the agent can't take; others must say so.
+IMAGE_ERROR_WORDS = ("image", "picture", "photo", "media", "mime", "content block", "too large", "payload", "base64")
+NOT_IMAGE_WORDS = ("limit", "quota", "rate", "usage", "credit", "auth", "sign in", "sign-in", "log in", "login", "token", "overload")
+
+
+def image_related(exc: AcpError) -> bool:
+    if exc.code is None:  # a crash or a closed pipe, not the agent's own error
+        return False
+    text = str(exc).lower()
+    if any(word in text for word in NOT_IMAGE_WORDS):
+        return False
+    return exc.code == -32602 or any(word in text for word in IMAGE_ERROR_WORDS)
+
+
 class AcpNotAllowed(AcpError):
     """A call outside the owner's DM, which subscription agents never serve."""
 
@@ -218,6 +233,7 @@ class _Process:
         future = asyncio.get_running_loop().create_future()
         self._pending[self._ids] = future
         await self._send({"jsonrpc": "2.0", "id": self._ids, "method": method, "params": params})
+        params.clear()  # sent: a prompt's pictures (megabytes) are not held while the agent thinks
         result = await future
         return result if isinstance(result, dict) else {}
 
@@ -305,10 +321,12 @@ class _Process:
         self.session = session["sessionId"]
         blocks = [{"type": "text", "text": prompt}] if isinstance(prompt, str) else await prompt(capabilities(init))
         with_images = any(block.get("type") == "image" for block in blocks)
+        request = {"sessionId": self.session, "prompt": blocks}
+        del blocks  # `call` empties the request once it is sent, so nothing here keeps the pictures
         try:
-            done = await self.call("session/prompt", {"sessionId": self.session, "prompt": blocks})
+            done = await self.call("session/prompt", request)
         except AcpError as exc:
-            if with_images and exc.code is not None:  # the agent's own error, not a crash or a timeout
+            if with_images and image_related(exc):
                 raise AcpImageRefused(str(exc), exc.code) from None
             raise
         self.session = None  # answered: nothing left to cancel
@@ -398,8 +416,9 @@ def withhold_owner_only(tools: list[dict], messages: list[dict]) -> tuple[list[d
     return kept, out
 
 
-def _segments(messages: list[dict], tools: list[dict]) -> list[str | dict]:
-    """The conversation as text pieces, with an image content part of a message kept in place as its own piece."""
+def _segments(messages: list[dict], tools: list[dict], images: bool = False) -> list[str | dict]:
+    """The conversation as text pieces. With `images`, an image content part is kept in place as its own piece; without
+    it, every non-text part is left out."""
     parts: list[str | dict] = [PLAIN_TEXT_NOTICE, "\n\n"]
     if tools and not isinstance(tools, WithheldTools):
         parts += [TOOLS_NOTICE + json.dumps([tool.get("function", tool) for tool in tools], ensure_ascii=False), "\n\n"]
@@ -408,7 +427,7 @@ def _segments(messages: list[dict], tools: list[dict]) -> list[str | dict]:
         pieces: list[str | dict] = []
         if isinstance(content, list):
             for item in content:
-                if (block := image_block(item)) is not None:
+                if images and (block := image_block(item)) is not None:
                     pieces.append(block)
                 elif isinstance(item, dict):
                     text = item.get("text", "")
@@ -452,7 +471,7 @@ def render_prompt(messages: list[dict], tools: list[dict]) -> str:
 def prompt_blocks(messages: list[dict], tools: list[dict]) -> list[dict]:
     """The same conversation as ACP content blocks: text, with an image block wherever one was attached."""
     blocks: list[dict] = []
-    for piece in _segments(messages, tools):
+    for piece in _segments(messages, tools, images=True):
         if isinstance(piece, dict):
             blocks.append(piece)
         elif piece and blocks and blocks[-1]["type"] == "text":
@@ -551,19 +570,25 @@ class AcpClient:
         # The Carried history is the owner's alone (PAC I11): no agent is offered its tool, a call naming it stays
         # text, and an earlier result in the conversation is withheld before the prompt is rendered.
         tools, messages = withhold_owner_only(tools, messages)
+        # Pictures reach the agent only as the attachments chosen below, never as image parts already in a message.
+        messages = without_image_parts(messages)
         media = modalities.has_attachments(messages)
+        note = await self._vision_note()
         # Unless the agent is already known to take images, the photos are described now, before it starts, as they
         # always were. An agent that turns out to take them is sent the photos instead (see `build`).
         plain = None
-        if media and await self._known_image() is not True:
+        if media and not (note.get("image") is True and not note.get("refused")):
             plain, _ = await modalities.prepare(messages, frozenset())
         fits = _image_limits(messages) if media else None
         images_allowed = True
+        refused = False
         seen: list[Capabilities] = []
 
         async def build(caps: Capabilities) -> list[dict]:
             seen.append(caps)
-            if media and caps.image and images_allowed:
+            # an agent version that already refused a prompt with images is not asked again until it is updated
+            declined = bool(note.get("refused")) and note.get("version") == caps.version
+            if media and caps.image and images_allowed and not declined:
                 wired, native = await modalities.prepare(messages, frozenset({"image"}), fits)
                 turn_log.step("images sent to the agent" if native else "images described for the agent")
             elif media:
@@ -583,7 +608,7 @@ class AcpClient:
                     await self.usage.record(
                         "subscription", self.endpoint.model, self.address, None, chat_id=chat_id, fallback=fallback)
                 if seen:
-                    await self._remember_image(seen[-1])
+                    await self._remember_image(seen[-1], note, refused)
 
         started = monotonic()
         try:
@@ -598,7 +623,7 @@ class AcpClient:
                 except AcpImageRefused as exc:
                     log.warning("%s agent refused a prompt with images (%s); describing them instead", self.name, exc)
                     turn_log.step("media refused")
-                    images_allowed = False
+                    images_allowed, refused = False, True
                     text = await run_once()
                 if call is not None:
                     call.status = "ok"
@@ -609,26 +634,41 @@ class AcpClient:
             log.info("%s agent answered in %.1f s", self.name, monotonic() - started)
             return as_message(text, tools)
 
-    async def _known_image(self) -> bool | None:
-        """Whether the agent last said it takes images, or None when it has not said (or nothing is kept)."""
+    async def _vision_note(self) -> dict:
+        """What the agent last said about images: {"image": bool, "version": str | None, "refused": bool}, or {}."""
         if self.usage is None:
-            return None
+            return {}
         with contextlib.suppress(Exception):
             raw = await self.usage.store.kv_get(VISION_KEY + self.name)
             found = json.loads(raw) if raw else None
             if isinstance(found, dict) and isinstance(found.get("image"), bool):
-                return found["image"]
-        return None
+                return found
+        return {}
 
-    async def _remember_image(self, caps: Capabilities) -> None:
-        """Keep what the agent said in `initialize`, with its version. Every call reads it afresh from the agent, so an
-        updated agent is noticed at once; this only tells the next call whether to describe photos before it starts."""
+    async def _remember_image(self, caps: Capabilities, before: dict, refused: bool) -> None:
+        """Keep what the agent said in `initialize`, with its version, and whether this version has refused a prompt
+        with images. Every call reads the flag afresh from the agent, so an updated agent is noticed at once (and
+        forgiven); this only tells the next call whether to describe photos before it starts."""
         if self.usage is None:
             return
         with contextlib.suppress(Exception):
-            payload = json.dumps({"image": caps.image, "version": caps.version})
+            declined = refused or (bool(before.get("refused")) and before.get("version") == caps.version)
+            note = {"image": caps.image, "version": caps.version, **({"refused": True} if declined else {})}
+            payload = json.dumps(note)
             if await self.usage.store.kv_get(VISION_KEY + self.name) != payload:
                 await self.usage.store.kv_set(VISION_KEY + self.name, payload)
+
+
+def without_image_parts(messages: list[dict]) -> list[dict]:
+    """The messages with every image content part removed from their list contents (attachments are untouched)."""
+    out = []
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list) and any(isinstance(item, dict) and item.get("type") == "image_url" for item in content):
+            message = {**message, "content": [
+                item for item in content if not (isinstance(item, dict) and item.get("type") == "image_url")]}
+        out.append(message)
+    return out
 
 
 def _image_limits(messages: list[dict]) -> Callable[[Attachment], bool]:
