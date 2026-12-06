@@ -45,7 +45,7 @@ FINAL_REQUEST = (
 # model answers from what it has instead of burning every step.
 REPEATED_REFUSAL_LIMIT = 3
 REPEATED_REFUSAL = (
-    "That tool refused the same way three times, so no more tool calls this turn. Tell the owner plainly what could not be "
+    "That tool refused the same way three times, so no more tool calls this turn. Say plainly what could not be "
     "done and why, in your own words; do not claim it was done."
 )
 # Names the chat model gives to media as if they were tools, with the final-answer field each means. Media goes out
