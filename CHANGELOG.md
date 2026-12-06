@@ -6,6 +6,7 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **A held voice note or photo is no longer reported as a held reply.** When the privacy check stops only the media, your alert and the chat's history say media was held, since the text may still have gone out.
 - **Small note edits read as one line.** When an edit changes only a few words, the card shows the line once with the changes marked: `[-old-]{+new+}` in Telegram, struck-through and underlined words in the dashboard (soul and world edits there too). A bigger rewrite still shows the old line and the new one.
 
 ## [0.9.15] - 2026-12-05
