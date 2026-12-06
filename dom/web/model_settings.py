@@ -23,10 +23,11 @@ import re
 import tomllib
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
+from datetime import timezone
 from functools import cache
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING, Literal, TypeVar, get_args
+from typing import TYPE_CHECKING, Annotated, Literal, TypeVar, get_args
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -95,10 +96,14 @@ DESKTOP_STEPS = ("desktop", "max_steps")
 PROFILE_INTERVAL_PATH = PERMISSIONS_PATH + "/profile-interval"
 PROFILE_INTERVAL = ("studio", "profile_photo_every_days")
 REPLY_CONTROLS_PATH = PERMISSIONS_PATH + "/reply-controls"
+JOBS_LIMITS_PATH = PERMISSIONS_PATH + "/jobs"
+MAX_JOB_SPEND_USD = 100_000.0
+MAX_JOB_ACTIVE_LIMIT = 1_000
 # Serialises the dashboard's config.toml writes, which run in a thread.
 _CONFIG_WRITE = asyncio.Lock()
 JSON_POSTS = {
     API_PATH, API_PATH + "/test", PERMISSIONS_PATH, DESKTOP_STEPS_PATH, PROFILE_INTERVAL_PATH, REPLY_CONTROLS_PATH,
+    JOBS_LIMITS_PATH,
 }
 MAX_BODY = 32 * 1024
 MAX_FALLBACKS = 5
@@ -1021,6 +1026,9 @@ PERMISSIONS = (
     Permission("assistant", ("assistant", "enabled"), "Assistant mode",
                "Dom keeps your day in view in your DM: a morning plan, an evening wrap-up and check-ins on reminders "
                "and goals. Off, he is the friend he is. Never in groups or friends’ DMs."),
+    Permission("jobs", ("jobs", "enabled"), "Scheduled jobs",
+               "Run owner-approved scheduled jobs in your DM. Each job can search fixed queries and send one screened "
+               "text message; it cannot run tools or message other chats."),
     Permission("openers_groups", ("openers", "groups"), "Start conversations in groups",
                "Dom may message first in approved groups after three quiet hours."),
     Permission("openers_friends", ("openers", "friends"), "Start conversations in friends’ DMs",
@@ -1064,7 +1072,7 @@ STUDIO_NEEDS = {
     "profile_photo_follows_preset": "Set up the local studio first: the profile photo uses its portraits.",
 }
 PermissionId = Literal[
-    "memory_self_edit", "cross_chat_auto_send", "openers", "assistant", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
+    "memory_self_edit", "cross_chat_auto_send", "openers", "assistant", "jobs", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
     "workspace_share", "leak_check", "studio_voice", "studio_video", "studio_images", "studio_special", "studio_profile",
     "acp_codex", "acp_claude", "acp_antigravity",
 ]
@@ -1107,12 +1115,21 @@ class ReplyControlsView(BaseModel):
     bot_reply_interval_seconds: BoundedInt
 
 
+class JobsLimitsView(BaseModel):
+    day_usd: float | Literal["unlimited"]
+    run_usd: float | Literal["unlimited"]
+    active_limit: int | Literal["unlimited"]
+    max_usd: float = MAX_JOB_SPEND_USD
+    max_active: int = MAX_JOB_ACTIVE_LIMIT
+
+
 class Permissions(BaseModel):
     revision: str
     items: list[PermissionView]
     desktop_steps: DesktopStepsView
     profile_photo_every_days: Literal[1, 7, 14, 30]
     reply_controls: ReplyControlsView
+    jobs_limits: JobsLimitsView
 
 
 class ProfileIntervalUpdate(BaseModel):
@@ -1139,6 +1156,30 @@ class ReplyControlsUpdate(BaseModel):
     def _reject_bool(cls, value: object) -> object:
         if isinstance(value, bool):
             raise ValueError("triage_confidence must be a number")
+        return value
+
+
+class JobsLimitsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=REVISION)
+    day_usd: Annotated[float, Field(ge=0, le=MAX_JOB_SPEND_USD, allow_inf_nan=False)] | Literal["unlimited"]
+    run_usd: Annotated[float, Field(ge=0, le=MAX_JOB_SPEND_USD, allow_inf_nan=False)] | Literal["unlimited"]
+    active_limit: Annotated[int, Field(ge=0, le=MAX_JOB_ACTIVE_LIMIT)] | Literal["unlimited"]
+
+    @field_validator("day_usd", "run_usd", mode="before")
+    @classmethod
+    def _money(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Enter an amount or unlimited.")
+        if isinstance(value, int):
+            return float(value)
+        return value
+
+    @field_validator("active_limit", mode="before")
+    @classmethod
+    def _count(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Enter a whole number or unlimited.")
         return value
 
 
@@ -1199,6 +1240,11 @@ def _permissions(snapshot: Snapshot) -> Permissions:
                 min=MIN_BOT_REPLY_INTERVAL_SECONDS, max=MAX_BOT_REPLY_INTERVAL_SECONDS,
             ),
         ),
+        jobs_limits=JobsLimitsView(
+            day_usd=config.jobs.day_usd,
+            run_usd=config.jobs.run_usd,
+            active_limit=config.jobs.active_limit,
+        ),
     )
 
 
@@ -1230,6 +1276,8 @@ async def update_permission(request: Request) -> Permissions:
     async def turned_on(was_on: bool) -> None:
         if permission.id == "studio_profile" and update.enabled and not was_on:
             await app.store.kv_set(PROFILE_AT, "")  # the first sync after turning it on may happen at once
+        if permission.id == "jobs" and getattr(app, "scheduled", None) is not None:
+            await app.scheduled._sync_enabled(app.dispatch.now().astimezone(timezone.utc))
         if permission.path[0] == "acp":
             app.apply_model_routes(app.config)  # the agents sit in the escalation and drafting chains, built at once
 
@@ -1289,6 +1337,24 @@ async def update_reply_controls(request: Request) -> Permissions:
         app, update.revision, changes,
         lambda config: {"dispatch": config.dispatch},
         "Could not save reply and bot-loop settings.",
+    )
+    return await asyncio.to_thread(_permissions, saved)
+
+
+@router.post(JOBS_LIMITS_PATH)
+async def update_jobs_limits(request: Request) -> Permissions:
+    """Daily spend, per-run spend and active-job count limits for scheduled jobs. Read per tick, so a save applies at once."""
+    app = owner_app(request)
+    update = await _input(request, JobsLimitsUpdate)
+    changes: dict[tuple[str, ...], bool | int | float | str | None] = {
+        ("jobs", "day_usd"): "unlimited" if update.day_usd == "unlimited" else round(float(update.day_usd), 4),
+        ("jobs", "run_usd"): "unlimited" if update.run_usd == "unlimited" else round(float(update.run_usd), 4),
+        ("jobs", "active_limit"): update.active_limit,
+    }
+    saved = await save_values(
+        app, update.revision, changes,
+        lambda config: {"jobs": config.jobs},
+        "Could not save scheduled job limits. Check config.toml and its permissions.",
     )
     return await asyncio.to_thread(_permissions, saved)
 

@@ -236,6 +236,28 @@ class AssistantConfig(BaseModel):
         return value
 
 
+JobSpendLimit = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)] | Literal["unlimited"]
+JobCountLimit = Annotated[int, Field(strict=True, ge=0)] | Literal["unlimited"]
+
+
+class JobsConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = Field(False, description="Run owner-approved scheduled jobs in the owner's DM.")
+    day_usd: JobSpendLimit = Field(
+        0.30, description='Daily USD cap for all jobs and previews. 0 blocks every run; "unlimited" removes this cap.',
+    )
+    run_usd: JobSpendLimit = Field(0.10, description='USD cap for one scheduled slot or preview. "unlimited" removes this cap.')
+    active_limit: JobCountLimit = Field(10, description='Maximum active jobs. "unlimited" removes the count cap.')
+
+    @field_validator("day_usd", "run_usd", "active_limit", mode="before")
+    @classmethod
+    def _unlimited(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip().lower() == "unlimited":
+            return "unlimited"
+        return value
+
+
 class WorkspaceConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -775,6 +797,14 @@ class T3Config(BaseModel):
         description="Exact version of the installed t3 npm package.",
     )
     node: str = Field("~/.local/node/bin/node", description="Path to the user-local Node.js executable.")
+    auto_update: bool = Field(
+        True,
+        description="Update the T3 Code bridge by itself to a release at least 7 days old in the same 0.MINOR, and roll back if it fails. Anything bigger, or this off: Dom offers it in your DM.",
+    )
+    ignore_scripts: bool = Field(
+        True,
+        description="Install T3 Code updates without running npm install scripts. The current releases have none.",
+    )
 
 
 REPO_URL = "https://github.com/lcwlouis/dom.git"
@@ -1190,6 +1220,7 @@ class Config(BaseModel):
     )
     openers: OpenersConfig = Field(default_factory=OpenersConfig)
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
+    jobs: JobsConfig = Field(default_factory=JobsConfig)
     workspace: WorkspaceConfig = Field(default_factory=WorkspaceConfig)
     dispatch: DispatchConfig = Field(default_factory=DispatchConfig)
     presence: PresenceConfig = Field(default_factory=PresenceConfig)

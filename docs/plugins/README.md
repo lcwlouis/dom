@@ -12,10 +12,10 @@ to verify the sandbox before installing a plugin.
    cp -R docs/plugins/examples/units ~/dom-home/plugins/
    ```
 
-2. Open **System → Plugins** and review the staged files and trial result. The example's trial checks the dashboard panel in an offline sandbox with disposable storage.
+2. Open **Settings → Plugins** and review the staged files and trial result. The example's trial checks the dashboard panel in an offline sandbox with disposable storage.
 3. Approve the exact version from the dashboard or the card in your DM. Send `/km 5` in your DM to try the
    command, or open the plugin's panel on the dashboard.
-4. Any edit to the files creates a version that needs review. Use **System → Plugins** or `/plugins` to
+4. Any edit to the files creates a version that needs review. Use **Settings → Plugins** or `/plugins` to
    retire or delete the plugin.
 
 You can also ask Dom to draft a plugin in your DM. Review code and declared permissions before approving it.

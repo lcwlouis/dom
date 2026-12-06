@@ -20,7 +20,7 @@
   import { toast } from "$lib/toast.svelte";
   import SettingCard from "./SettingCard.svelte";
 
-  // System → Settings, "What other chats may know" (PAC §12): the mode, the covers switch, the hold and the note's
+  // the Settings page, "What other chats may know" (PAC §12): the mode, the covers switch, the hold and the note's
   // sound, saved together; and the pinned Jev model, which changes only after a clean canary run (§5.5). The page's
   // revision is shared: a save here moves it for every other card (`revision` is bound).
   let { revision = $bindable() }: { revision: string } = $props();

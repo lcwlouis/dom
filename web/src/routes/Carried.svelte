@@ -25,7 +25,7 @@
   import { toast } from "$lib/toast.svelte";
   import { cn } from "$lib/utils";
 
-  // Memory → Carried history (PAC §6.7, §12.1): for the owner alone, every status a chat heard, which chat heard
+  // Settings → Carried history (PAC §6.7, §12.1): for the owner alone, every status a chat heard, which chat heard
   // which sentence, from when until when, and how it ended. Dom's replies under each are counted and linked, never
   // shown. Withdraw hides those replies everywhere, that chat's search included; Delete only drops the record.
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();

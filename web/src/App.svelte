@@ -22,6 +22,7 @@
   import World from "./routes/World.svelte";
   import OwnWork from "./routes/OwnWork.svelte";
   import Reminders from "./routes/Reminders.svelte";
+  import Jobs from "./routes/Jobs.svelte";
   import Plugins from "./routes/Plugins.svelte";
   import PluginReview from "./routes/PluginReview.svelte";
   import Talk from "./routes/Talk.svelte";
@@ -67,7 +68,7 @@
     // load; Library's other pages ask.
     if (!aside && where.destination.id === "library" && where.tab && where.tab.id !== "notes" && where.tab.id !== "review") void shell.refreshReview();
   });
-  // Whether Memory → Carried history is in the navigation: asked once, then kept fresh by its own pages.
+  // Whether Settings → Carried history is in the navigation: asked once, then kept fresh by its own pages.
   onMount(() => void shell.refreshCarried());
   $effect(() => {
     const timer = setInterval(() => document.visibilityState === "visible" && shell.refresh(), 60_000);
@@ -147,6 +148,8 @@
           <OwnWork destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "reminders"}
           <Reminders destination={where.destination} tab={where.tab} />
+        {:else if where.tab?.id === "jobs"}
+          <Jobs destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "files"}
           <Files destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "briefs"}

@@ -85,9 +85,12 @@ async def _described(attachments: Iterable[Attachment]) -> str:
     return "\n\n<attached_media>\n" + "\n".join(lines) + "\n</attached_media>"
 
 
-async def prepare(messages: list[dict], accepts: frozenset[str]) -> tuple[list[dict], bool]:
+async def prepare(
+    messages: list[dict], accepts: frozenset[str], fits: Callable[[Attachment], bool] | None = None,
+) -> tuple[list[dict], bool]:
     """Messages as they go on the wire, and whether any real media went with them. An attachment the model takes
-    becomes content parts after the message text; one it doesn't becomes its description in that text."""
+    becomes content parts after the message text; one it doesn't becomes its description in that text. `fits`, when
+    given, is a further limit on the ones of an accepted type (a count, a size): one that fails it is described."""
     out, native, described = [], False, False
     for message in messages:
         attachments = message.get("attachments")
@@ -95,8 +98,9 @@ async def prepare(messages: list[dict], accepts: frozenset[str]) -> tuple[list[d
             out.append(message)
             continue
         text = message["content"]
-        keep = [item for item in attachments if item["modality"] in accepts]
-        drop = [item for item in attachments if item["modality"] not in accepts]
+        taken = [item["modality"] in accepts and (fits is None or fits(item)) for item in attachments]
+        keep = [item for item, ok in zip(attachments, taken) if ok]
+        drop = [item for item, ok in zip(attachments, taken) if not ok]
         if drop:
             text += await _described(drop)
             described = True

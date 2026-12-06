@@ -289,6 +289,17 @@ See [Studio](../guides/studio.md) for outfit setup and model licences.
 
 A plan is sent at most once a day each, and late only within three hours of its time. See [Assistant mode](../guides/reminders-and-assistant.md#assistant-mode).
 
+## Scheduled jobs
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `jobs.enabled` | `false` | Run owner-approved scheduled jobs in the owner's DM. |
+| `jobs.day_usd` | `0.3` | Daily USD cap for all jobs and previews. 0 blocks every run; "unlimited" removes this cap. |
+| `jobs.run_usd` | `0.1` | USD cap for one scheduled slot or preview. "unlimited" removes this cap. |
+| `jobs.active_limit` | `10` | Maximum active jobs. "unlimited" removes the count cap. |
+
+Each limit can be set to "unlimited" independently. Shared spend ceilings still apply.
+
 ## Meaning search
 
 | Key | Default | Meaning |
@@ -312,7 +323,7 @@ Set place, latitude and longitude all together or not at all. With a place, ever
 
 With a `country`, another line gives today's public holiday and the next one within 14 days, such as `Today is a public holiday in SG: Christmas Day. Next public holiday in SG: New Year's Day, Friday 2027-01-01 (in 7 days).` It comes from [Nager.Date](https://date.nager.at/) (no key), fetched in the background about once a day and cached, so no reply waits on it. Only the country code and the year leave the host (see [Privacy](../concepts/privacy.md)). Today's date is read in `timezone`. Holidays that apply to some regions only are left out. When the list can't be fetched, the line is left out once the cached list is a week old. The country works without a place.
 
-The same block carries Dom's life sheet (`memory/WORLD.md`: home, work, routine, regular spots), the routine slot for the current weekday and part of the day, what the notes a chat may read say about that slot's places, and a variety hint when Dom has just said a usual option in this chat. The sheet works without `[world]`; only the weather line needs the place. See [Memory formats](memory-files.md) for the format and who can change it, and the dashboard's Memory → World page to edit it.
+The same block carries Dom's life sheet (`memory/WORLD.md`: home, work, routine, regular spots), the routine slot for the current weekday and part of the day, what the notes a chat may read say about that slot's places, and a variety hint when Dom has just said a usual option in this chat. The sheet works without `[world]`; only the weather line needs the place. See [Memory formats](memory-files.md) for the format and who can change it, and the dashboard's Library → World page to edit it.
 
 With `news` on (the default), a place or a country, and a web search route, Dom does a little reading each evening, before Dom's sleep window, in the same window as the reflection: a few searches for the top news and the events in the next few days where the owner is, and one model call that picks and dates at most eight of the results. It runs in that window when the last news is over 12 hours old, and a missed evening is made up by the next background tick once the last news is over 26 hours old, never on a reply; a failed attempt is not repeated for 6 hours. The model writes no text that is kept: each line is a result's own title, cut to 120 characters, with its own website domain, kept only when the model's pick is that title (or a trim of it) and nothing in it reads as an instruction, role text, markup or a link. A headline that does is dropped, so a few harmless ones are lost with it. As a second layer, one call to the triage model (Jev) then reads the night's headlines as data and keeps only those it is confident do not try to steer an AI assistant or bot; an unsure answer drops a headline, and with Jev unavailable nothing is written that night. The lines replace `memory/NEWS.md` each night, and for the next 36 hours the turn note of every chat carries one or two of them inside a fenced element marked as untrusted web text; the owner's DM sees each with its day and source, every other chat only the headline. The note is public news: no chat text or private note goes into the searches or the call, and the reply path only reads the file. It needs the triage model and a provider that returns result lists (SearXNG, DeepSeek or Tavily); OpenRouter's web answers are prose with no titles to quote, so they are skipped. The searches count toward the search spending limit and the call is attributed as `news` (see [Spend limits](../guides/spend-limits.md)); background work obeys the monthly cap and the area limits. A failed night leaves the file as it was, and a note older than 36 hours is not shown. With no search route, nothing runs. Changes apply at the next start.
 
@@ -437,6 +448,8 @@ Codex, Claude and Antigravity on your own subscriptions, through the Agent Clien
 | `acp.<name>.auth_env` | `[]` | Names of secret variables (from .env) the agent's own process receives, such as an API key for it. Not for a subscription login, which the agent keeps itself. Not allowed with `host`. |
 | `acp.<name>.timeout_seconds` | `120` | Hard limit for one call. At the limit Dom cancels the prompt and kills the agent's process. |
 
+There is no key for photos. An agent that says it takes images is sent up to four of your photos as real pictures; any other agent, and any photo over the limits, gets a description. See [Photos for an agent that can see](../guides/models-and-providers.md#photos-for-an-agent-that-can-see).
+
 See [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot) for setup, sign-in and the risks.
 
 ## T3 Code
@@ -448,6 +461,8 @@ See [Subscription agents](../guides/models-and-providers.md#subscription-agents-
 | `t3.base_url` | Derived | Loopback HTTP origin for T3 OAuth and MCP. Defaults to 127.0.0.1 at the configured port. |
 | `t3.version` | `"0.1.10"` | Exact version of the installed t3 npm package. |
 | `t3.node` | `"~/.local/node/bin/node"` | Path to the user-local Node.js executable. |
+| `t3.auto_update` | `true` | Update the T3 Code bridge by itself to a release at least 7 days old in the same 0.MINOR, and roll back if it fails. Anything bigger, or this off: Dom offers it in your DM. |
+| `t3.ignore_scripts` | `true` | Install T3 Code updates without running npm install scripts. The current releases have none. |
 
 See the [T3 Code bridge guide](../guides/t3-code.md) for service setup and CLI compatibility.
 

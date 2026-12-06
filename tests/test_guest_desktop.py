@@ -1,6 +1,7 @@
 """Desktop tasks for groups and friends (E111): the owner's card, the isolated container, the limits, what goes back."""
 
 import asyncio
+import time
 import json
 import re
 from contextlib import nullcontext
@@ -1329,18 +1330,24 @@ async def test_the_dashboard_card_tells_the_screenshot_window_the_owner_configur
     assert card["can_allow_session"] is True and card["session_hours"] == 5
 
 
-@pytest.mark.filterwarnings("ignore:Pydantic serializer warnings")  # the test sets a time far below the setting's floor
-async def test_a_guest_task_that_runs_out_of_time_wraps_up_and_is_not_extended(make_app):
+async def test_a_guest_task_that_runs_out_of_time_wraps_up_and_is_not_extended(make_app, monkeypatch):
     async def stuck():
+        # The page read hangs; the event loop's clock jumps to just past the point where the work stops (the budget less
+        # the part kept for the wrap-up), so nothing here depends on how fast the machine is.
+        loop = asyncio.get_running_loop()
+        real = loop.time
+        monkeypatch.setattr(loop, "time", lambda: real() + 55)
         await asyncio.Future()
 
-    app = guest_app(make_app, call("read_page"), call("finish", result="Got the front page."), SAY)
-    guest = app.config.desktop.guest.model_copy(update={"max_minutes": 0.02})  # a little over a second
-    app.config = app.config.model_copy(update={"desktop": app.config.desktop.model_copy(update={"guest": guest})})
+    app = guest_app(make_app, call("read_page"), call("finish", result="Got the front page."), SAY, max_minutes=1)
     app.setup["markdown"] = stuck
     await approve(app)
     task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
-    row = await finished(app, task_id)
+    # `finished` times out on the loop's clock, which this test moves: wait on the real one instead.
+    ends = time.monotonic() + 30
+    while (row := next(r for r in await app.store.desktop_tasks(OWNER) if r["id"] == task_id))["status"] != "done":
+        assert time.monotonic() < ends, row
+        await asyncio.sleep(0.001)
     assert (row["outcome"], row["error"], row["result"]) == ("partial", ENDED_SHORT["time"], "Got the front page.")
     assert row["auto_extra_steps"] == 0 and row["extra_steps"] == 0  # a time-out alone adds no steps
     assert not [c for c in app.bot.of("send", OWNER) if "Keep going" in str(c[3].get("reply_markup"))]

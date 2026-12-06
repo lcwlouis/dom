@@ -4,6 +4,7 @@
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import Brain from "@lucide/svelte/icons/brain";
   import CalendarClock from "@lucide/svelte/icons/calendar-clock";
+  import Clock from "@lucide/svelte/icons/clock";
   import Cloud from "@lucide/svelte/icons/cloud";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
   import ImageIcon from "@lucide/svelte/icons/image";
@@ -41,6 +42,7 @@
   import AssistantCard from "$lib/components/settings/AssistantCard.svelte";
   import DesktopSteps from "$lib/components/settings/DesktopSteps.svelte";
   import EnvKeys from "$lib/components/settings/EnvKeys.svelte";
+  import JobsLimits from "$lib/components/settings/JobsLimits.svelte";
   import LeakScan from "$lib/components/settings/LeakScan.svelte";
   import MeaningIndex from "$lib/components/settings/MeaningIndex.svelte";
   import MediaInputs from "$lib/components/settings/MediaInputs.svelte";
@@ -79,6 +81,7 @@
   let permissions = $state<Permission[]>([]);
   let desktopSteps = $state<Permissions["desktop_steps"] | null>(null);
   let replyControls = $state<Permissions["reply_controls"] | null>(null);
+  let jobsLimits = $state<Permissions["jobs_limits"] | null>(null);
   let profileEvery = $state<ProfileInterval>(14);
   // One revision for the whole page: both GETs hash the same config.toml, and every save moves it.
   let revision = $state("");
@@ -124,6 +127,7 @@
       permissions = loadedPermissions.items;
       desktopSteps = loadedPermissions.desktop_steps;
       replyControls = loadedPermissions.reply_controls;
+      jobsLimits = loadedPermissions.jobs_limits;
       profileEvery = loadedPermissions.profile_photo_every_days;
       revision = loadedModels.revision;
       failed = "";
@@ -314,7 +318,7 @@
   }
 
   // "What Dom may do": the switches in sections, each with the panels that belong to it, narrowed by the search box.
-  type SectionId = "messaging" | "assistant" | "media" | "desktop" | "memory" | "files" | "sharing" | "safety";
+  type SectionId = "messaging" | "assistant" | "jobs" | "media" | "desktop" | "memory" | "files" | "sharing" | "safety";
   // `panels` counts the cards a section shows besides its switches, for the heading's count.
   const SECTIONS: { id: SectionId; label: string; summary: string; icon: Component; ids: string[]; words: string; panels: number }[] = [
     {
@@ -327,6 +331,11 @@
       id: "assistant", label: "Assistant", icon: CalendarClock, panels: 1, ids: ["assistant"],
       summary: "A morning plan and an evening wrap-up in your DM.",
       words: "assistant mode morning plan evening wrap-up schedule time reminders goals calendar day",
+    },
+    {
+      id: "jobs", label: "Scheduled jobs", icon: Clock, panels: 1, ids: ["jobs"],
+      summary: "Owner-approved scheduled searches and briefs in your DM.",
+      words: "scheduled jobs budget daily limit per run active no limit unlimited spend cap",
     },
     {
       id: "media", label: "Media", icon: ImageIcon, panels: 2,
@@ -966,6 +975,9 @@
               {/if}
               {#if group.id === "assistant" && group.extras}
                 <AssistantCard bind:revision enabled={permissions.find((item) => item.id === "assistant")?.enabled ?? false} />
+              {/if}
+              {#if group.id === "jobs" && group.extras && jobsLimits}
+                <JobsLimits bind:revision limits={jobsLimits} onsaved={(result) => (jobsLimits = result.jobs_limits)} />
               {/if}
               {#if group.id === "sharing" && group.extras}
                 <ActivitySettings bind:revision />

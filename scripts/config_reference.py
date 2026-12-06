@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator, Set
 
 from pydantic import BaseModel
 
-from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
+from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
@@ -61,7 +61,7 @@ def render() -> str:
         "Regenerate this file from the checkout after changing an option.",
         "```sh\nuv run python scripts/config_reference.py > docs/reference/configuration.md\n```",
         "## Top-level keys",
-        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "stt", "video_links", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"})),
+        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "jobs", "dispatch", "presence", "self_work", "stt", "video_links", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"})),
         "## Models",
         table((f"models.{key}", default, meaning) for key, (default, meaning) in MODEL_ROLES.items()),
         "Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud providers. "
@@ -168,6 +168,9 @@ def render() -> str:
         "## Assistant mode",
         table(fields(AssistantConfig, "assistant.")),
         "A plan is sent at most once a day each, and late only within three hours of its time. See [Assistant mode](../guides/reminders-and-assistant.md#assistant-mode).",
+        "## Scheduled jobs",
+        table(fields(JobsConfig, "jobs.")),
+        'Each limit can be set to "unlimited" independently. Shared spend ceilings still apply.',
         "## Meaning search",
         table(fields(KnowledgeConfig, "knowledge.")),
         "Results are sorted strictly by score. Each meaning hit carries its score and a coarse label: `strong` (0.5 and up, "
@@ -192,7 +195,7 @@ def render() -> str:
         "for the current weekday and part of the day, what the notes a chat may read say about that slot's places, and a "
         "variety hint when Dom has just said a usual option in this chat. The sheet works without `[world]`; "
         "only the weather line needs the place. See [Memory formats](memory-files.md) for the format and who can change "
-        "it, and the dashboard's Memory → World page to edit it.",
+        "it, and the dashboard's Library → World page to edit it.",
         "With `news` on (the default), a place or a country, and a web search route, Dom does a little reading each evening, "
         "before Dom's sleep window, in the same window as the reflection: a few searches for the top news and the events in the next "
         "few days where the owner is, and one model call that picks and dates at most eight of the results. It runs in that "
@@ -299,6 +302,9 @@ def render() -> str:
         "Every agent is off until you switch it on, serves only escalation and drafting, and only in your DM. Only "
         "Claude can be switched on in v0.8.6: Codex and Antigravity are refused until Dom can turn their tools off.",
         table(fields(AcpAgent, "acp.<name>.")),
+        "There is no key for photos. An agent that says it takes images is sent up to four of your photos as real "
+        "pictures; any other agent, and any photo over the limits, gets a description. See [Photos for an agent that "
+        "can see](../guides/models-and-providers.md#photos-for-an-agent-that-can-see).",
         "See [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot) for setup, sign-in and the risks.",
         "## T3 Code",
         table(fields(T3Config, "t3.")),

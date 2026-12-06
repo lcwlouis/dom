@@ -274,7 +274,7 @@
   {:else}
     {@const owner = view.owner}
     <div class="@container/limits grid gap-4">
-      <!-- Pace, proactive media and global limits: one control per row in the shape of System → Settings,
+      <!-- Pace, proactive media and global limits: one control per row in the shape of the Settings page,
            with explanations in (i) tooltips and one quiet status line at the bottom. -->
       <div class="divide-y rounded-xl border bg-raised/30">
         <fieldset class="grid items-center gap-x-4 gap-y-2.5 px-4 py-3.5 @3xl/limits:grid-cols-[14rem_1fr]" data-spontaneity>

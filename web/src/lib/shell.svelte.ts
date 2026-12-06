@@ -5,9 +5,9 @@ import { memoryReviewCount } from "$lib/components/waiting/review";
 class Shell {
   waiting = $state(0);
   version = $state("");
-  /** Memory → Carried history is in the navigation: activity sharing isn't off, or the record holds a status. */
+  /** Settings → Carried history is in the navigation: activity sharing isn't off, or the record holds a status. */
   carried = $state(false);
-  /** What Memory → Review holds for the owner, shown as its tab's badge on every Memory page. */
+  /** What Library → Review holds for the owner, shown as its tab's badge on every Memory page. */
   review = $state(0);
 
   async refresh(): Promise<void> {
@@ -20,7 +20,7 @@ class Shell {
     }
   }
 
-  /** Memory → Review's count, for the Memory pages that don't load the memory index themselves (the Memory page sets it as it loads). */
+  /** Library → Review's count, for the Memory pages that don't load the memory index themselves (the Memory page sets it as it loads). */
   async refreshReview(): Promise<void> {
     try {
       this.review = memoryReviewCount(await getJSON<MemoryIndex>("/api/memory"));
