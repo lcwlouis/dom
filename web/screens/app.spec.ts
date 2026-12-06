@@ -3630,7 +3630,7 @@ test.describe("interactions under the CSP", () => {
     await nav.getByRole("link", { name: "Today", exact: true }).click();
     await expect(page).toHaveURL(/\/app\/today$/);
     await expect(page.getByRole("heading", { level: 1, name: "Good evening." })).toBeFocused();
-    await expect(page.getByRole("navigation", { name: "Today pages" }).getByRole("link")).toHaveText(["Today", "Tasks", "Reminders", "Own work"]);
+    await expect(page.getByRole("navigation", { name: "Today pages" }).getByRole("link")).toHaveText(["Today", "Tasks", "Reminders", "Jobs", "Own work"]);
     await expect(page).toHaveTitle("Today · Dom");
     // Library holds what Dom keeps, and Settings what other chats may know.
     await page.goto("/app/work/briefs");
@@ -3658,7 +3658,7 @@ test.describe("interactions under the CSP", () => {
     const sheet = page.getByRole("dialog");
     for (const [label, pages] of [
       ["Chat", ["Talk", "Chats"]],
-      ["Today", ["Today", "Tasks", "Reminders", "Own work"]],
+      ["Today", ["Today", "Tasks", "Reminders", "Jobs", "Own work"]],
       ["Library", ["Memory", "Review", "World", "Briefs", "Files", "Media"]],
     ] as const) {
       await expect(sheet.getByRole("link", { name: label, exact: true }).first()).toBeVisible();
