@@ -25,6 +25,18 @@ Follow the [dashboard development guide](web/README.md) to install the pinned No
 type and Playwright screen checks. Rebuild the committed `dom/web/static/app/` bundle when changing dashboard
 source. Refresh any changed visual baselines and inspect them on both phone and desktop.
 
+Before you push a change under `dom/web/` or `web/`, run the same checks the
+[Dashboard app workflow](.github/workflows/dashboard-app.yml) runs, from `web/`, and fix what they report. Pushing
+first and letting CI find it sends the owner a failure email for each run.
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm run check
+npm run build
+git status --porcelain -- ../dom/web/static/app   # after you commit the rebuilt bundle with the sources: nothing
+CI=true npx playwright test --ignore-snapshots
+```
+
 See also the [desktop image notes](dom/desktop/README.md), [studio host setup](studio/README.md) and
 [design history](docs/superpowers/README.md).
 

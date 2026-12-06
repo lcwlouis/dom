@@ -276,17 +276,18 @@ async def test_provider_timeout_does_not_hold_config_for_another_request(dashboa
         await unblock.wait()
         raise httpx.ReadTimeout("internal provider details", request=request)
 
-    monkeypatch.setattr(model_settings, "TEST_TIMEOUT", 1)
+    # The provider's own timeout is raised by the handler once the test releases it, so the page's limit is kept far off.
+    monkeypatch.setattr(model_settings, "TEST_TIMEOUT", 60)
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http, browser() as client:
         app.client = ChatClient(app.config.models["chat"], None, http)
         revision = (await client.get(API)).json()["revision"]
         test = {"revision": revision, "role": "chat", "index": 1}
         request = asyncio.create_task(client.post(API + "/test", headers=ORIGIN_HEADER, json=test))
-        await asyncio.wait_for(started.wait(), 0.5)
+        await asyncio.wait_for(started.wait(), 30)  # hang guards: what is checked is that the save finishes while the test waits
         try:
             result = await asyncio.wait_for(client.post(API, headers=ORIGIN_HEADER, json={
                 "revision": revision, "role": "chat", "primary": PRIMARY, "fallbacks": [],
-            }), timeout=0.5)
+            }), timeout=30)
             assert result.status_code == 200
             assert result.json()["roles"]["chat"]["fallbacks"] == []
             assert not request.done()

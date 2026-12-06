@@ -8,6 +8,11 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push to a pull request stops the run it replaces; main keeps every run.
+concurrency:
+  group: dashboard-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

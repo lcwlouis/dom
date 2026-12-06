@@ -116,6 +116,27 @@ async def no_sleep(seconds):
     return None
 
 
+async def timing_out(work, reached):
+    """Run `work` and, once `reached()` says it is waiting on the slow part, move the event loop's clock an hour on, so
+    every `asyncio.timeout` and `asyncio.sleep` it holds expires. A timeout then fires when the test says the work is
+    stuck, not when a slow machine happens to be late. Give `work` a timeout far longer than the test takes."""
+    loop = asyncio.get_running_loop()
+    task = asyncio.ensure_future(work)
+    try:
+        while not task.done() and not reached():
+            await asyncio.wait({task}, timeout=0.005)
+        if not task.done():
+            real = loop.time
+            loop.time = lambda: real() + 3600
+    except BaseException:
+        task.cancel()
+        raise
+    try:
+        return await task
+    finally:
+        loop.__dict__.pop("time", None)
+
+
 def tg(chat_id=GROUP, sender=FRIEND, text="hello", msg_id=1, chat_type=None, reply_to=None, **kw):
     chat_type = chat_type or ("private" if chat_id > 0 else "group")
     return Message(

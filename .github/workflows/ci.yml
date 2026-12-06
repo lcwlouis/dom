@@ -1,6 +1,16 @@
 name: CI
 
-on: [push, pull_request]
+# A branch with an open pull request runs once, as the pull request. Pushes run only on main, so a merge is still checked.
+# Releases are tagged from a main commit that has already passed here, so tag pushes do not run CI.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to a pull request stops the run it replaces; main keeps every run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
