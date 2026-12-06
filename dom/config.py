@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
+
 import fcntl
 import ipaddress
 import logging
@@ -1402,13 +1404,15 @@ _ENV_VALUE = re.compile(r"[\x21-\x7e]{1,512}")  # printable ASCII, no spaces: a 
 _DOTENV_LOCK = threading.Lock()
 
 
-def set_dotenv_many(home: Path, updates: dict[str, str | None]) -> None:
-    """Atomically set or drop several secrets in ``home/.env`` in one file replacement (mode 0600 when new).
+def set_dotenv_many(
+    home: Path, updates: dict[str, str | None], *, private: bool = False, template: Path | None = None,
+) -> bool:
+    """Atomically set or drop several secrets in ``home/.env`` in one file replacement (mode 0600 when new or when private is requested). Returns whether the file changed.
 
     Serialised across threads via a process-wide lock and across processes via an exclusive flock on ``home/.env.lock``.
     """
     if not updates:
-        return
+        return False
     for name, value in updates.items():
         if not _ENV_NAME.fullmatch(name):
             raise ValueError("not a variable name")
@@ -1422,7 +1426,9 @@ def set_dotenv_many(home: Path, updates: dict[str, str | None]) -> None:
             os.fchmod(fd, 0o600)
             fcntl.flock(fd, fcntl.LOCK_EX)
             try:
-                lines = path.read_text().splitlines() if path.is_file() else []
+                old = path.read_bytes().decode("utf-8") if path.is_file() else None
+                source = old if old is not None else template.read_text() if template and template.is_file() else ""
+                lines = source.splitlines()
                 placed = {name: (value is None) for name, value in updates.items()}
                 kept = []
                 for line in lines:
@@ -1436,10 +1442,15 @@ def set_dotenv_many(home: Path, updates: dict[str, str | None]) -> None:
                     if not placed[name] and value is not None:
                         kept.append(f"{name}={value}")
                         placed[name] = True
-                mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600
-                if not path.is_file():
-                    path.touch(mode=0o600)
+                prior_mode = stat.S_IMODE(path.stat().st_mode) if old is not None else None
+                mode = 0o600 if private or prior_mode is None else prior_mode
+                if private and old is not None and all(_read_dotenv(path).get(name) == value for name, value in updates.items()):
+                    if prior_mode == mode:
+                        return False
+                    _replace_file(path, old, mode=mode)
+                    return True
                 _replace_file(path, "\n".join(kept) + "\n" if kept else "", mode=mode)
+                return True
             finally:
                 fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
@@ -1511,6 +1522,17 @@ def validate_config(home: Path, raw: dict) -> Config:
 
 _OWNER_LINE = re.compile(r"^\s*owner_id\s*=.*$", re.MULTILINE)
 _FIRST_TABLE = re.compile(r"^\s*\[", re.MULTILINE)
+
+
+@contextmanager
+def config_write_lock(home: Path):
+    """Serialize short config commits across the bot, dashboard and host commands."""
+    fd = os.open(home / ".config.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def save_owner(home: Path, owner_id: int) -> None:

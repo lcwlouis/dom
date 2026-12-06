@@ -5,7 +5,8 @@ Open the owner dashboard locally, or put it behind Cloudflare Access for use on 
 ## Local testing with a bearer token
 
 For a local check without Access, set `enabled = true`, use
-`bind = "127.0.0.1"` and `port = 8080`, leave `access_team` and
+`bind = "127.0.0.1"` and `port = 8484` (what `dom setup <home> dashboard` offers; the media studio uses 8080 by
+default), leave `access_team` and
 `access_aud` empty, and set `dev_token_env = "DOM_DASHBOARD_TOKEN"`. Put a
 random value of at least 32 characters under `DOM_DASHBOARD_TOKEN` in the
 environment or `DOM_HOME/.env`. Dom refuses to start if the token is shorter,
@@ -21,12 +22,13 @@ printf 'Dashboard token: '
 read -rs dom_dashboard_token
 printf '\n'
 curl --silent --output /dev/null --write-out '%{http_code}\n' \
-  --header "Authorization: Bearer $dom_dashboard_token" http://127.0.0.1:8080/app
+  --header "Authorization: Bearer $dom_dashboard_token" http://127.0.0.1:8484/app
 unset dom_dashboard_token
 ```
 
-A browser used in this mode needs a way to attach the same header to requests on this origin. For regular browser
-access, use Cloudflare Access.
+A browser used in this mode needs a way to attach the same header to requests on this origin. From another computer,
+forward the port first (`ssh -L 8484:127.0.0.1:8484 <host>`). For regular browser access, use Cloudflare Access.
+Switching to Access with `dom setup <home> dashboard` removes the local token from `.env`.
 
 ## Publish with Cloudflare Access
 

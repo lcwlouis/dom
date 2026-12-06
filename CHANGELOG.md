@@ -6,6 +6,8 @@ named `vX.Y.Z`.
 
 ## [Unreleased]
 
+- **Guided terminal setup and stable doctor check IDs.** `dom setup <home>` now walks through a shared step engine from a new folder to a running, claimed Dom with hidden credential prompts, shape checks before network calls, live Telegram/OpenRouter/chat/Jev probes (attributed in usage and skippable with `--offline`), timezone/place/sleep/persona/spend/dashboard configuration, first backup, and per-module re-runs (`dom setup <home> <module>` for `telegram`, `models`, `basics`, `persona`, `spend`, `dashboard`, `backups`, `search`, `google`, and `studio`, keeping `--studio`/`--studio-url` compatible and adding `--new-claim-code`). A refused answer is explained and asked again, setup exits non-zero when interrupted, and a service that is already running or enabled is never doubled by a terminal run unless you say so. The local dashboard is offered on port 8484 with instructions for its token. Identical re-runs leave config and secret files byte-identical, non-TTY secret prompts refuse unless exported (an exported value is then saved and named in one line), and `dom doctor` exposes stable unique check IDs and module filtering via `doctor.collect()`.
+
 ## [0.9.16] - 2026-12-06
 
 - **Cards no longer start with an ID.** Telegram cards and notices drop the `#p…` reference at the top; the buttons still carry it and the dashboard still shows it.

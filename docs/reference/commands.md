@@ -49,7 +49,7 @@ Run commands in the Dom app environment. Here `<home>` is the path to your home 
 | `dom init <home>` | Create a home and claim code. Use `--timezone` to set the time zone. |
 | `dom run <home>` | Run the Telegram bot. |
 | `dom doctor <home>` | Check configuration and health. Add `--online` to contact Telegram and model providers. |
-| `dom setup <home>` | Choose where the [studio](../guides/studio.md#choose-where-the-studio-runs) runs. |
+| `dom setup <home>` | [Guided setup](../getting-started/quick-start.md#guided-terminal-setup). Add a module name to configure one part, such as `studio` for [where the studio runs](../guides/studio.md#choose-where-the-studio-runs). |
 | `dom install-service <home>` | Preview systemd user units. Add `--yes` to install and start them. |
 | `dom deploy <home> <tag>` | Deploy a tagged release in the [Pi service layout](../guides/update-and-roll-back.md). |
 | `dom backup <home>` and `dom restore <archive> <home>` | Archive the home and database or restore into an empty home. |

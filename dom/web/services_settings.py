@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from dom.config import Config, DesktopHost, StudioConfig
 from dom.gifs import GifSearch
-from dom.setup import STUDIO_NOTE_TAILSCALE, ZDR_RECOMMENDATION
+from dom.onboarding.notices import STUDIO_NOTE_TAILSCALE, ZDR_RECOMMENDATION
 from dom.studio.client import StudioClient
 from dom.t3.auth import SCOPES
 from dom.t3.client import READS, T3Unavailable
@@ -188,13 +188,17 @@ def _studio(app: App, config: Config) -> ServiceView:
 async def _test_studio(app: App, config: Config) -> ServiceTestResult:
     studio = config.studio
     token = await asyncio.to_thread(config.secret, studio.token_env)
+    return await test_studio(app.studio_http or _http(app), studio.base_url, token)
+
+
+async def test_studio(http: httpx.AsyncClient, base_url: str, token: str | None) -> ServiceTestResult:
     start = monotonic()
-    if not studio.base_url or not token:
+    if not base_url or not token:
         return ServiceTestResult(ok=False, detail="Set the address and the token first.", latency_ms=0)
     try:
         async with asyncio.timeout(TEST_TIMEOUT):
-            response = await (app.studio_http or _http(app)).get(
-                studio.base_url + "/v1/health", headers={"Authorization": f"Bearer {token}"},
+            response = await http.get(
+                base_url + "/v1/health", headers={"Authorization": f"Bearer {token}"},
                 follow_redirects=False, timeout=TEST_TIMEOUT,
             )
         response.raise_for_status()

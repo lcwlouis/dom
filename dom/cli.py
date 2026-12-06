@@ -21,6 +21,8 @@ from dom import doctor, habits, journal_archive, lifecycle, reflection, release,
 from dom.backup import backup, restore
 from dom.claim import write_claim_code
 from dom.config import Config, load_config
+from dom.onboarding import terminal as onboarding_terminal
+from dom.onboarding.modules import CLI_MODULES
 from dom.desktop import network as desktop_network
 from dom.embedding import routed_embedding_client
 from dom.home import Home, init_home
@@ -199,10 +201,10 @@ def cmd_init(home: Path, timezone: str | None = None) -> int:
     print(
         f"Created {home} (timezone {load_config(home).timezone}; change it in config.toml)\n\n"
         "Next steps:\n"
-        f"  1. Copy {home / '.env.example'} to {home / '.env'} and fill in your tokens.\n"
-        f"  2. Edit {home / 'SOUL.md'} to make Dom yours.\n"
-        f"  3. Start the bot:  dom run {home}   (python -m dom run {home})\n"
-        f"  4. In a private chat with your bot, send:  /claim {code}\n"
+        f"  1. Run guided setup:  dom setup {home}\n"
+        f"     (Or copy {home / '.env.example'} to {home / '.env'}, fill in your tokens, and edit {home / 'SOUL.md'}.)\n"
+        f"  2. Start the bot:  dom run {home}   (python -m dom run {home})\n"
+        f"  3. In a private chat with your bot, send:  /claim {code}\n"
     )
     return 0
 
@@ -363,6 +365,18 @@ async def run(home: Path) -> bool:
     return app is not None and app.restart_requested
 
 
+def _log_to_stderr() -> None:
+    """The logging of a running bot."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # its request lines would put the KLIPY key in the log
+
+
+async def _run_logged(home: Path) -> bool:
+    """`dom setup`'s "run Dom in this terminal": `dom run`, logging included. The wizard itself stays quiet."""
+    _log_to_stderr()
+    return await run(home)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dom")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -371,9 +385,12 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("home", type=Path)
         if name == "init":
             p.add_argument("--timezone", help="IANA timezone, e.g. Asia/Singapore (default: this machine's)")
-    setup_wizard = sub.add_parser("setup", help="choose where the media studio runs and write its settings")
+    setup_wizard = sub.add_parser("setup", help="guide initial setup or configure a module")
     setup_wizard.add_argument("home", type=Path)
-    setup_wizard.add_argument("--studio", choices=setup.STUDIO_PATHS, help="skip the question: local, cloud or apis")
+    setup_wizard.add_argument("module", nargs="?", choices=CLI_MODULES, help="configure one module only")
+    setup_wizard.add_argument("--offline", action="store_true", help="skip live probes and save values untested")
+    setup_wizard.add_argument("--new-claim-code", action="store_true", help="replace the claim code while unclaimed")
+    setup_wizard.add_argument("--studio", choices=setup.STUDIO_PATHS, help="skip the studio path question: local, cloud or apis")
     setup_wizard.add_argument("--studio-url", default="", help="the studio's address, for local or cloud")
     imp = sub.add_parser("import-v2", help="import a V2 workspace into a home folder")
     imp.add_argument("old_workspace", type=Path)
@@ -468,7 +485,16 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     if args.command == "setup":
-        return setup.run_setup(args.home, path=args.studio, base_url=args.studio_url)
+        module = args.module
+        if args.studio or args.studio_url:
+            if module is not None and module != "studio":
+                print("--studio and --studio-url apply only to the studio module.")
+                return 1
+            module = "studio"
+        return onboarding_terminal.run_setup(
+            args.home, module=module, offline=args.offline, new_claim_code=args.new_claim_code,
+            studio_path=args.studio, studio_url=args.studio_url, running_pid=_running_bot_pid, run_bot=_run_logged,
+        )
     if args.command == "doctor":
         return doctor.run(args.home, online=args.online)
     if args.command == "memory":
@@ -555,6 +581,5 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.command.capitalize()} failed: {exc}")
             return 1
         return 0
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)  # its request lines would put the KLIPY key in the log
+    _log_to_stderr()
     return RESTART_EXIT if asyncio.run(run(args.home)) else 0
