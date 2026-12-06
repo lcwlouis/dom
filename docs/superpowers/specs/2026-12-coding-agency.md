@@ -78,6 +78,22 @@ A new **coder container**, a sibling of `self-work` and `guest`:
 - Dom watches the `session/update` stream: each tool call counts as a step, so the same step limit and loop guard from
   #216 apply. A wall-clock limit cancels the session and kills the process group, as today.
 
+**First option to test for the coder container: Docker Sandboxes** (owner, 2026-12-06). Docker's `sbx` runs a
+coding agent (for example `sbx run claude`) in a microVM with its own kernel, Docker engine, files and network, and
+adds API keys from outside the VM. That covers most of the coder container and the credential proxy above, with a
+stronger boundary than a shared-kernel container. Before phase 5 builds its own container, test whether it:
+
+- runs where engine B will run (the Pi is arm64 Linux with KVM; the M1 Max and this MacBook use Hypervisor.framework),
+  and what one VM costs in memory;
+- can be driven over ACP by Dom's client (stdio in and out, one process per build) and keeps the agent's own web tools
+  off;
+- can be limited to the model vendor's address. Docker's own docs warn that a broad allowlisted domain can still carry
+  data out;
+- records the calls, tokens and minutes section 2 needs, or lets Dom's proxy see them.
+
+If it fails any of these, build the coder container described above. It does not replace Dom's desktop container,
+whose browser, viewer and sandbox API are our own.
+
 ### Engine C: pi, only behind a spike
 
 pi has no sandbox, no loop guard and no step cap of its own, and its model calls would skip Dom's caps. So it never
@@ -215,7 +231,7 @@ Building is one more way his interests become real, using the inner-life design'
    re-run of the checks.
 4. **Model proxy and subscription accounting.** Calls, tokens and minutes on the usage page; the daily caps; a live
    check that each CLI works through the proxy.
-5. **Engine B on request.** The coder container, `docker exec` launch, tools-on policy, step counting from updates,
+5. **Engine B on request.** First test Docker Sandboxes (see engine B). Then the coder container, `docker exec` launch, tools-on policy, step counting from updates,
    permission policy, receipts. Owner DM only, behind its own switch.
 6. **Later, each on its own:** the pi spike (engine C); opening a running app from the dashboard; handing a finished
    project to a T3 coding thread with the owner's tap; engine B on build nights if the owner wants.
