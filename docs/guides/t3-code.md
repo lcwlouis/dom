@@ -48,10 +48,17 @@ dom t3-service path/to/dom-home --yes
 ```
 
 The service binds to loopback and uses `~/.t3-dom` for T3 Code state. It
-disables project creation from the startup directory and caps the service
-at 600 MiB. Keep the Pi dedicated to the bridge. Leave its project list
-empty and coding providers disabled. To change the port or version of a
-running service, reinstall its unit and restart `t3.service`.
+disables project creation from the startup directory and limits its memory:
+above 550 MiB (`MemoryHigh`) the kernel slows it down, and at 600 MiB
+(`MemoryMax`) it is killed. Keep the Pi dedicated to the bridge. Leave its
+project list empty and coding providers disabled. To change the port or version
+of a running service, reinstall its unit and restart `t3.service`.
+
+To change the memory limits for one machine, use a drop-in, not an edit of the
+unit: `systemctl --user edit t3.service` writes
+`~/.config/systemd/user/t3.service.d/override.conf`, and its settings win over
+the unit's. `dom t3-service` and the updater rewrite only `t3.service`, and
+never read, change or remove `t3.service.d/`.
 
 ## Updates
 
@@ -112,6 +119,14 @@ To update by hand, use the same steps, run in your terminal. It previews unless
 you add `--yes`, and `--version` names a release (default: the newest one at
 least 7 days old, in any minor). Dom picks up the new version at his next
 nightly check or restart.
+
+A hand run keeps the service stopped for part of the time, so run it where a
+dropped connection can't kill it: in `tmux` or `screen`, or as
+`systemd-run --user --unit=dom-t3-update --collect <python> -m dom t3-update
+<home> --yes`. If Ctrl-C, a hangup or a terminate signal reaches it, it rolls
+back before it exits. If it is killed outright, the next `dom t3-update` (or
+Dom's next start or nightly check) finishes the rollback from the journal, and
+Dom treats the bridge as busy until then.
 
 ```sh
 dom t3-update path/to/dom-home

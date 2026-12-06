@@ -67,7 +67,7 @@ def test_t3_service_dry_run_renders_pinned_unit_without_writes(installation, cap
         "--base-dir %h/.t3-dom --port 39800 --host 127.0.0.1"
     ) in out
     for line in (
-        "MemoryHigh=450M", "MemoryMax=600M", "Restart=on-failure",
+        "MemoryHigh=550M", "MemoryMax=600M", "Restart=on-failure",
         "KillMode=control-group", "WantedBy=default.target",
         "systemctl --user daemon-reload", "systemctl --user enable --now t3.service",
     ):

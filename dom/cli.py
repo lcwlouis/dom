@@ -192,6 +192,12 @@ def cmd_requeue_import(home: Path, *, apply: bool) -> int:
 def cmd_t3_update(home: Path, version: str | None, *, yes: bool) -> int:
     try:
         config = load_config(home).t3
+        if t3_update.interrupted(home):  # a run that was cut short leaves the service stopped: settle it first
+            if not yes:
+                print("An earlier T3 Code update was interrupted. With --yes it is rolled back before anything else.")
+            elif (recovered := t3_update.recover(home, config)) is not None:
+                print(recovered.message)
+                config = load_config(home).t3
         if version is None:
             version = t3_update.candidates(config)[1]
             if version is None:

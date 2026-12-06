@@ -44,7 +44,7 @@ Environment=T3CODE_HOME=%h/{BASE_DIR}
 Environment=T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false
 ExecStart={executable} {script} serve --no-browser --base-dir %h/{BASE_DIR} --port {port} --host 127.0.0.1
 UMask=0077
-MemoryHigh=450M
+MemoryHigh=550M
 MemoryMax=600M
 Restart=on-failure
 RestartSec=15

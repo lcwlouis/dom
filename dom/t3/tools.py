@@ -92,6 +92,8 @@ class Bridge:
         )
 
     async def execute(self, tool, operation, *, machine="", target="", summary="", sending=False, notify_error=True):
+        if update.interrupted(self.app.home.root):
+            self.watch()  # an update that was cut short: roll it back, and refuse (gateway) until it is done
         audit_id = await self.audit(tool, machine, target, summary)
         try:
             async with self.lock:
@@ -352,13 +354,16 @@ class Bridge:
 
     @property
     def updating(self):
-        """Whether an update is running. It runs outside Dom, so this reads its journal."""
-        return update.in_progress(self.app.home.root)
+        """Whether an update is running, or was cut short and still has to be rolled back. It runs outside Dom, so this
+        reads its journal."""
+        return update.in_progress(self.app.home.root) or update.interrupted(self.app.home.root)
 
     def busy(self):
         """Something the owner or Dom is part-way through: an operation, a send card waiting for a tap, a restart, or an
         update (T3's own, or a Dom deploy)."""
         now = time.monotonic()
+        if update.interrupted(self.app.home.root):
+            self.watch()  # settles it
         return (self.updating or release.in_progress(self.app.home.root) or self.lock.locked()
                 or self.starting.locked() or self.app.restart_requested
                 or any(item.until > now for item in self.pending.values()))
@@ -377,7 +382,9 @@ class Bridge:
     async def check_update(self):
         """The daily job: settle a leftover update, then update to the newest release that is a week old and in the same
         0.MINOR, or offer anything else (or everything, with auto_update off) on a card."""
-        self.watch()
+        if update.read_state(self.app.home.root) is not None:  # one to settle, wait for or report: that is today's work
+            self.watch()
+            return
         try:
             config = (await asyncio.to_thread(load_config, self.app.home.root)).t3  # the file, which a hand update may have changed
         except (OSError, ValueError):

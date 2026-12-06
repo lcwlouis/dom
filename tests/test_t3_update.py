@@ -207,7 +207,7 @@ def test_success_installs_with_a_cutoff_backs_up_privately_switches_and_prunes(m
     assert npm[1:4] == ["install", "--prefix", str(folders / NEW)] and npm[-1] == f"t3@{NEW}"
     assert "--save-exact" in npm and "--ignore-scripts" in npm
     cutoff = next(arg for arg in npm if arg.startswith("--before="))
-    assert datetime.fromisoformat(cutoff.removeprefix("--before=")) <= datetime.now(timezone.utc) - timedelta(days=7)
+    assert datetime.fromisoformat(cutoff.removeprefix("--before=")) <= datetime.now(timezone.utc) - timedelta(days=7, seconds=-1)  # rounded up to the second
     names = [call[2:] for call in machine.calls if call[0] == "systemctl"]
     assert names.index(["stop", "t3.service"]) < names.index(["daemon-reload"]) < names.index(["enable", "--now", "t3.service"])
     assert update.read_state(machine.home)["status"] == "done" and update.read_state(machine.home)["ok"] is True
@@ -251,7 +251,7 @@ def test_unhealthy_gateway_rolls_back_version_state_and_unit(machine):
     machine.healthy = {OLD}
     outcome = run_update(machine)
 
-    assert outcome.kind == "rejected" and not outcome.ok
+    assert outcome.kind == "error" and not outcome.ok  # a slow start without restarts says nothing about the release
     assert outcome.message == (
         f"T3 Code bridge update {OLD} → {NEW} failed (no HTTP 200 from http://127.0.0.1:39731/ within 5 minutes); "
         f"rolled back to {OLD}."
@@ -327,7 +327,7 @@ def test_a_failed_restore_still_puts_the_version_and_the_old_unit_back(machine, 
 
     monkeypatch.setattr(update, "restore_state", broken)
     outcome = run_update(machine)
-    assert outcome.kind == "rejected"
+    assert outcome.kind == "error"
     assert "restore the state: TarError: not a gzip file" in outcome.message
     assert "The bridge may be down." in outcome.message and str(archives(machine)[-1]) in outcome.message
     assert load_config(machine.home).t3.version == OLD and unit_version(machine) == OLD  # the other steps still ran
@@ -406,7 +406,7 @@ def test_probe_makes_one_read_only_call_when_signed_in(machine, monkeypatch):
 
 # ---- the journal, a dead worker, and starting outside Dom -------------------------------------------------------
 
-def test_a_dead_worker_is_rolled_back_from_the_journal(machine):
+def interrupted_in_health(machine, step="health"):
     """The worker died in the new version's first start: the state is migrated, the unit is the new one."""
     config = load_config(machine.home).t3
     archive = update.backup_state(OLD)
@@ -415,14 +415,20 @@ def test_a_dead_worker_is_rolled_back_from_the_journal(machine):
     update._install_unit(config.model_copy(update={"version": NEW}))  # a stand-in for the new unit; no health check
     (machine.account / ".t3-dom/userdata/state.db").write_text("migrated")
     update.write_state(machine.home, {
-        "status": "running", "old": OLD, "new": NEW, "step": "health", "archive": str(archive),
+        "status": "running", "old": OLD, "new": NEW, "step": step, "archive": str(archive),
     })
     machine.healthy = {OLD}
+    machine.calls.clear()
+
+
+def test_a_dead_worker_is_rolled_back_from_the_journal(machine):
+    """The worker died in the new version's first start: the state is migrated, the unit is the new one."""
+    interrupted_in_health(machine)
     assert update.interrupted(machine.home) and not update.in_progress(machine.home)
 
     outcome = update.recover(machine.home, load_config(machine.home).t3, transport=machine.transport)
 
-    assert outcome.kind == "rejected"
+    assert outcome.kind == "error"  # an interrupted worker proves nothing about the release
     assert outcome.message == f"T3 Code bridge update {OLD} → {NEW} was interrupted; rolled back to {OLD}."
     assert load_config(machine.home).t3.version == OLD and unit_version(machine) == OLD and state(machine) == "original"
     assert update.read_state(machine.home)["status"] == "done"
@@ -828,3 +834,259 @@ async def test_the_daily_check_runs_in_the_quiet_hours_and_not_straight_after_a_
     assert not dispatcher._t3_update_due(four.replace(hour=6), None)
     dispatcher._born = time.monotonic()
     assert not dispatcher._t3_update_due(four, None)
+
+
+# ---- review fixes: what counts against a release ----------------------------------------------------------------
+
+def test_only_real_restarts_or_a_failed_probe_blame_the_release(machine):
+    machine.restarts[NEW] = 1
+    assert run_update(machine).kind == "rejected"
+
+    def refuse(home, config):
+        raise T3Unavailable("no")
+
+    assert run_update(machine, check=refuse).kind == "rejected"
+    machine.restarts.clear()
+    machine.healthy = {OLD}
+    assert run_update(machine).kind == "error"  # no 200 within five minutes, no restart
+
+
+@pytest.mark.parametrize("step", ["health", "probe"])
+def test_an_interrupted_worker_is_never_the_releases_fault(machine, step):
+    interrupted_in_health(machine, step)
+    assert update.recover(machine.home, load_config(machine.home).t3, transport=machine.transport).kind == "error"
+
+
+# ---- a hand run that is cut short -------------------------------------------------------------------------------
+
+def test_ctrl_c_rolls_back_and_exits_cleanly(machine):
+    def ctrl_c(home, config):
+        raise KeyboardInterrupt
+
+    outcome = run_update(machine, check=ctrl_c)
+    assert not outcome.ok and outcome.kind == "error" and "interrupted" in outcome.message
+    assert outcome.message.endswith(f"rolled back to {OLD}.")
+    assert machine.systemctl("start", "t3.service")
+    assert load_config(machine.home).t3.version == OLD and unit_version(machine) == OLD and state(machine) == "original"
+    assert update.read_state(machine.home)["status"] == "done"
+
+
+@pytest.mark.parametrize("name", ["SIGHUP", "SIGTERM"])
+def test_hangup_and_terminate_signals_roll_back_too(machine, name):
+    import signal
+
+    number = getattr(signal, name)
+    before = signal.getsignal(number)
+
+    def closed(home, config):
+        signal.raise_signal(number)
+
+    outcome = run_update(machine, check=closed)
+    assert not outcome.ok and f"interrupted by {name}" in outcome.message and outcome.message.endswith(f"rolled back to {OLD}.")
+    assert load_config(machine.home).t3.version == OLD and state(machine) == "original"
+    assert signal.getsignal(number) == before  # the handlers last only as long as the update
+
+
+def test_a_signal_before_the_service_is_stopped_changes_nothing(machine, monkeypatch):
+    real = machine.run
+
+    def killed(args, **kwargs):
+        if len(args) > 1 and args[1] == "install":
+            raise KeyboardInterrupt
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", killed)
+    outcome = run_update(machine)
+    assert not outcome.ok and outcome.message.endswith("nothing was changed.")
+    assert machine.systemctl("stop", "t3.service") == [] and not (machine.account / ".local/t3" / NEW).exists()
+
+
+def test_the_rollback_ignores_a_second_signal(machine, monkeypatch):
+    import signal
+
+    seen = []
+    real = update.restore_state
+    monkeypatch.setattr(update, "restore_state", lambda archive: (seen.append(
+        [signal.getsignal(n) for n in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)]), real(archive)))
+    machine.healthy = {OLD}
+    run_update(machine)
+    assert seen == [[signal.SIG_IGN] * 3]
+
+
+def test_the_cli_settles_an_earlier_cut_short_run_first(machine, monkeypatch, capsys):
+    interrupted_in_health(machine)
+    machine.healthy = {OLD, NEW}
+    assert main(["t3-update", str(machine.home), "--version", NEW]) == 0  # a preview settles nothing
+    assert "was interrupted" in capsys.readouterr().out and update.interrupted(machine.home)
+    monkeypatch.setattr(update, "probe", lambda home, config: None)
+    wait = update.wait_healthy
+    monkeypatch.setattr(update, "wait_healthy", lambda config, **kw: wait(config, transport=machine.transport))
+    assert main(["t3-update", str(machine.home), "--version", NEW, "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert out.index("was interrupted; rolled back") < out.index(f"T3 Code bridge updated {OLD} → {NEW}")
+    assert load_config(machine.home).t3.version == NEW
+
+
+def test_nothing_new_starts_over_an_unsettled_run(machine):
+    interrupted_in_health(machine)
+    config = load_config(machine.home).t3
+    assert run_update(machine).kind == "busy" and machine.calls == []
+    with pytest.raises(update.UpdateBusy, match="interrupted"):
+        update.launch(machine.home, config, NEW)
+    assert machine.calls == []
+
+
+# ---- restoring and cleaning up ----------------------------------------------------------------------------------
+
+def test_a_restore_never_deletes_the_live_folder_first(machine, monkeypatch):
+    archive = update.backup_state(OLD)
+    live = machine.account / ".t3-dom"
+    (live / "userdata/state.db").write_text("migrated")
+    real, seen = os.replace, []
+
+    def replace(source, target):
+        if str(source).endswith("/.t3-dom") and ".t3-restore-" in str(source):
+            seen.append(live.exists())  # the live folder is already aside, and still whole
+            assert any(path.name.startswith(".t3-restore-old-") for path in machine.account.iterdir())
+            raise OSError("disk went away")
+        return real(source, target)
+
+    monkeypatch.setattr(update.os, "replace", replace)
+    with pytest.raises(OSError):
+        update.restore_state(archive)
+    assert seen == [False]
+    assert (live / "userdata/state.db").read_text() == "migrated"  # put back where it was
+    assert not [path for path in machine.account.iterdir() if path.name.startswith(".t3-restore")]
+
+
+def test_a_restore_keeps_the_staged_runtimes(machine):
+    archive = update.backup_state(OLD)
+    (machine.account / ".t3-dom/userdata/state.db").write_text("migrated")
+    update.restore_state(archive)
+    assert state(machine) == "original"
+    assert (machine.account / ".t3-dom/runtime/versions" / OLD / "bundle").read_text() == OLD
+    assert not [path for path in machine.account.iterdir() if path.name.startswith(".t3-restore")]
+
+
+def test_recovery_clears_a_killed_restore_and_brings_back_state_moved_aside(machine):
+    (machine.account / ".t3-restore-abc").mkdir()
+    (machine.account / ".t3-restore-abc/junk").write_text("x")
+    update.clean_strays()  # the live folder is there: both are only litter
+    assert not (machine.account / ".t3-restore-abc").exists() and state(machine) == "original"
+    live = machine.account / ".t3-dom"
+    live.rename(machine.account / ".t3-restore-old-1234")  # killed between the two renames
+    update.clean_strays()
+    assert state(machine) == "original" and not (machine.account / ".t3-restore-old-1234").exists()
+    # and it happens when a dead worker is settled
+    (machine.account / ".t3-restore-xyz").mkdir()
+    update.write_state(machine.home, {"status": "running", "old": OLD, "new": NEW, "step": "check", "archive": None})
+    update.recover(machine.home, load_config(machine.home).t3)
+    assert not (machine.account / ".t3-restore-xyz").exists()
+
+
+def test_the_cutoff_is_rounded_up_to_a_whole_second(machine):
+    assert update._cutoff(datetime(2026, 12, 5, 20, 35, 3, 439000, tzinfo=timezone.utc)) == "2026-12-05T20:35:04Z"
+    assert update._cutoff(datetime(2026, 12, 5, 20, 35, 3, tzinfo=timezone.utc)) == "2026-12-05T20:35:03Z"
+    config = load_config(machine.home).t3
+    machine.times[NEW] = "2026-12-05T20:35:03.439Z"
+    update.install_package(config, NEW, update.release_times(config)[NEW])
+    npm = next(call for call in machine.calls if len(call) > 1 and call[1] == "install")
+    assert "--before=2026-12-05T20:35:04Z" in npm
+
+
+def test_a_file_that_vanishes_mid_check_is_an_update_error(machine, monkeypatch):
+    class Ghost:
+        def is_symlink(self):
+            return False
+
+        def is_file(self):
+            return True
+
+        def stat(self):
+            raise FileNotFoundError
+
+    monkeypatch.setattr(update, "_files", lambda state: iter([Ghost()]))
+    outcome = run_update(machine)
+    assert outcome.kind == "error" and "changed while it was being checked" in outcome.message
+    assert machine.systemctl("stop", "t3.service") == []
+
+
+def test_a_killed_backup_leaves_no_archive_and_never_counts_toward_the_kept_two(machine, monkeypatch):
+    def killed(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(update.tarfile, "open", killed)
+        with pytest.raises(KeyboardInterrupt):
+            update.backup_state(OLD)
+    assert list(update.backups_folder().iterdir()) == []
+    folder = update.backups_folder()
+    for index in range(2):
+        path = folder / f"t3-state-1.0.0-{index}.tar.gz"
+        path.touch()
+        os.utime(path, (1000 + index, 1000 + index))
+    (folder / "t3-state-1.2.3-half.tar.gz.part").write_text("half")
+    update.prune(machine.home, keep={OLD, NEW})
+    assert sorted(path.name for path in folder.iterdir()) == ["t3-state-1.0.0-0.tar.gz", "t3-state-1.0.0-1.tar.gz"]
+
+
+# ---- the unit's memory limits and a user's drop-in --------------------------------------------------------------
+
+def test_a_drop_in_survives_an_update_and_the_rollback(machine):
+    from dom import service as dom_service
+
+    drop_in = dom_service.user_unit_folder() / "t3.service.d/memory.conf"
+    drop_in.parent.mkdir()
+    drop_in.write_text("[Service]\nMemoryHigh=550M\n")
+    before = drop_in.read_bytes()
+    assert run_update(machine).ok
+    assert drop_in.read_bytes() == before
+    assert not run_update(machine, BIGGER).ok  # a second update that fails and rolls back, rewriting the unit twice
+    assert unit_version(machine) == NEW
+    assert drop_in.read_bytes() == before and drop_in.parent.is_dir()
+
+
+def test_the_unit_limits_memory_softly_at_550_and_hard_at_600(machine):
+    unit = (machine.account / "config/systemd/user/t3.service").read_text()
+    assert "MemoryHigh=550M" in unit and "MemoryMax=600M" in unit
+
+
+# ---- the bridge treats a cut short update as busy ---------------------------------------------------------------
+
+async def test_a_cut_short_update_is_busy_and_gets_settled(bridge, monkeypatch):
+    app = bridge.app
+    update.write_state(app.home.root, {"status": "running", "old": OLD, "new": NEW, "step": "health", "archive": "/a"})
+    seen = []
+
+    def recover(home, config):
+        seen.append(config.version)
+        update.write_state(home, {**update.read_state(home), "status": "done", **failure("error", "T3 Code bridge update 1.2.3 → 1.2.4 was interrupted; rolled back to 1.2.3.")})
+        return update.Outcome(False, "x", "error")
+
+    monkeypatch.setattr(update, "recover", recover)
+    assert bridge.updating and bridge.busy()  # busy() starts the watch that settles it
+    with pytest.raises(T3Unavailable):
+        bridge.gateway()
+    await settle(app)
+    assert seen == [OLD] and not bridge.updating
+    assert await app.store.kv_get(ERRORS) == f"{NEW}:1" and await app.store.kv_get(FAILED) is None
+
+
+async def test_an_operation_during_a_cut_short_update_starts_the_settling(bridge, monkeypatch):
+    app = bridge.app
+    update.write_state(app.home.root, {"status": "running", "old": OLD, "new": NEW, "step": "health", "archive": "/a"})
+    monkeypatch.setattr(update, "recover", lambda home, config: update.write_state(home, {**update.read_state(home), "status": "done", **failure("error")}) or update.Outcome(False, "x", "error"))
+    with pytest.raises(Exception):
+        await bridge.execute("t", lambda _: bridge.gateway())
+    await settle(app)
+    assert update.read_state(app.home.root) is None  # reported and forgotten
+
+
+async def test_the_nightly_check_over_an_unfinished_journal_only_settles_it(bridge, monkeypatch):
+    app = bridge.app
+    update.write_state(app.home.root, {"status": "running", "old": OLD, "new": NEW, "step": "health", "archive": "/a"})
+    monkeypatch.setattr(update, "recover", lambda home, config: update.write_state(home, {**update.read_state(home), "status": "done", **failure("error")}) or update.Outcome(False, "x", "error"))
+    await bridge.check_update()
+    await settle(app)
+    assert bridge.launched == [] and bridge.looked == []  # no new update, not even a lookup, until tomorrow
+    assert len(sent(app)) == 1

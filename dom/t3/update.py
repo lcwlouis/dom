@@ -13,11 +13,14 @@ import logging
 import os
 import re
 import shlex
+import secrets
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
 import time
+import threading
 import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -52,10 +55,19 @@ HEADROOM = 256 * 1024 * 1024  # free space wanted beyond the state itself, for t
 PENDING_SECONDS = 120  # a launch that no worker has picked up by now is dead
 STEPS = ("check", "install", "stop", "backup", "config", "unit", "health", "probe")
 STATE_ARCHIVE = "t3-state-*.tar.gz"
+STRAY = ".t3-restore"  # folders the restore makes in the home folder
 
 
 class UpdateError(Exception):
     pass
+
+
+class UpdateRejected(UpdateError):
+    """The new version itself misbehaved: its unit restarted, failed or stopped on its own."""
+
+
+class Interrupted(BaseException):
+    """Ctrl-C, or a hangup or terminate signal, while an update runs by hand. It unwinds into the rollback."""
 
 
 class UpdateBusy(UpdateError):
@@ -88,6 +100,8 @@ def why(exc: BaseException) -> str:
             text += f": {tail[-1]}"
     elif isinstance(exc, UpdateError):
         text = str(exc)
+    elif isinstance(exc, (KeyboardInterrupt, Interrupted)):
+        text = f"interrupted by {exc}" if str(exc) else "interrupted"
     else:
         text = f"{type(exc).__name__}: {exc}"
     return " ".join(text.split())[:240]
@@ -242,12 +256,15 @@ def _check_state() -> None:
         return
     root = state.resolve()
     size = 0
-    for path in _files(state):
-        if path.is_symlink():
-            if not path.resolve().is_relative_to(root):
-                raise UpdateError(f"{path} links outside ~/.t3-dom, so its state cannot be backed up and restored safely")
-        elif path.is_file():
-            size += path.stat().st_size
+    try:
+        for path in _files(state):
+            if path.is_symlink():
+                if not path.resolve().is_relative_to(root):
+                    raise UpdateError(f"{path} links outside ~/.t3-dom, so its state cannot be backed up and restored safely")
+            elif path.is_file():
+                size += path.stat().st_size
+    except OSError:
+        raise UpdateError("~/.t3-dom changed while it was being checked; is T3 Code still running?") from None
     need = 2 * size + HEADROOM  # the archive now, and the unpacked copy if it has to be restored
     for folder in (backups_folder(), Path.home()):
         while not folder.exists():
@@ -255,6 +272,13 @@ def _check_state() -> None:
         free = shutil.disk_usage(folder).free
         if free < need:
             raise UpdateError(f"{folder} has {free // 2**20} MiB free and an update needs {need // 2**20} MiB")
+
+
+def _cutoff(moment: datetime) -> str:
+    """npm's --before date, rounded up to the next whole second so it never falls before the release it names."""
+    if moment.microsecond:
+        moment = moment.replace(microsecond=0) + timedelta(seconds=1)
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def install_package(config: T3Config, version: str, cutoff: datetime) -> None:
@@ -265,16 +289,18 @@ def install_package(config: T3Config, version: str, cutoff: datetime) -> None:
     fresh = not prefix.exists()
     args = [
         str(node.parent / "npm"), "install", "--prefix", str(prefix), "--save-exact",
-        f"--before={cutoff:%Y-%m-%dT%H:%M:%SZ}", *(["--ignore-scripts"] if config.ignore_scripts else []),
+        f"--before={_cutoff(cutoff)}", *(["--ignore-scripts"] if config.ignore_scripts else []),
         f"t3@{version}",
     ]
     try:
         _run(args, timeout=900, env=_npm_env(node))
         service._package_entry(version)
-    except (UpdateError, ValueError) as exc:
+    except BaseException as exc:
         if fresh:
             shutil.rmtree(prefix, ignore_errors=True)
-        raise UpdateError(why(exc)) from None
+        if isinstance(exc, (UpdateError, ValueError)):
+            raise UpdateError(why(exc)) from None
+        raise
 
 
 def backup_state(version: str) -> Path | None:
@@ -286,34 +312,56 @@ def backup_state(version: str) -> Path | None:
     folder.mkdir(parents=True, exist_ok=True)
     folder.chmod(0o700)
     archive = folder / f"t3-state-{version}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.tar.gz"
-    fd = os.open(archive, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    partial = archive.with_name(archive.name + ".part")  # an archive only exists once it is whole
+    fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as out, tarfile.open(fileobj=out, mode="w:gz") as tar:
             tar.add(state, arcname=BASE_DIR, filter=lambda info: None if info.name == f"{BASE_DIR}/runtime" else info)
+        os.replace(partial, archive)
     except BaseException:
-        archive.unlink(missing_ok=True)
+        partial.unlink(missing_ok=True)
         raise
     return archive
 
 
 def restore_state(archive: Path) -> None:
     """Put a backup back as `~/.t3-dom`, keeping the `runtime/` already there. It is unpacked beside first, so a bad
-    archive destroys nothing, and links that leave the folder are refused."""
+    archive destroys nothing; the live folder is renamed aside, never deleted, until the restored one is in place; and
+    links that leave the folder are refused."""
     base = Path.home()
-    scratch = Path(tempfile.mkdtemp(prefix=".t3-restore-", dir=base))
+    live = base / BASE_DIR
+    scratch = Path(tempfile.mkdtemp(prefix=f"{STRAY}-", dir=base))
+    aside = base / f"{STRAY}-old-{secrets.token_hex(4)}"
     try:
         with tarfile.open(archive) as tar:
             tar.extractall(scratch, filter="data")
         restored = scratch / BASE_DIR
         if not restored.is_dir():
             raise UpdateError(f"{archive.name} holds no T3 state")
-        runtime = base / BASE_DIR / "runtime"
-        if runtime.is_dir() and not (restored / "runtime").exists():
-            os.replace(runtime, restored / "runtime")
-        shutil.rmtree(base / BASE_DIR, ignore_errors=True)
-        os.replace(restored, base / BASE_DIR)
+        if live.exists():
+            os.rename(live, aside)
+        try:
+            os.replace(restored, live)
+        except BaseException:
+            if aside.exists():
+                os.rename(aside, live)
+            raise
+        if (aside / "runtime").is_dir() and not (live / "runtime").exists():
+            os.replace(aside / "runtime", live / "runtime")
+        shutil.rmtree(aside, ignore_errors=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def clean_strays() -> None:
+    """Remove what a killed restore left in the home folder; if it died after moving the live state aside and before
+    putting the restored one in, that state comes back first."""
+    base, live = Path.home(), _state_folder()
+    for stray in base.glob(f"{STRAY}-*"):
+        if stray.name.startswith(f"{STRAY}-old-") and not live.exists():
+            os.rename(stray, live)
+        else:
+            shutil.rmtree(stray, ignore_errors=True)
 
 
 def set_version(home: Path, version: str) -> None:
@@ -356,7 +404,7 @@ def wait_healthy(config: T3Config, *, transport: httpx.BaseTransport | None = No
         while True:
             state, restarts = _state()
             if restarts or state in {"failed", "inactive"}:
-                raise UpdateError(f"{UNIT} is {state} after {restarts} restarts")
+                raise UpdateRejected(f"{UNIT} is {state} after {restarts} restarts")
             try:
                 ok = http.get(url).status_code == 200
             except httpx.HTTPError:
@@ -365,7 +413,7 @@ def wait_healthy(config: T3Config, *, transport: httpx.BaseTransport | None = No
                 state, restarts = _state()
                 if state == "active" and not restarts:
                     return
-                raise UpdateError(f"{UNIT} is {state} after {restarts} restarts")
+                raise UpdateRejected(f"{UNIT} is {state} after {restarts} restarts")
             if monotonic() >= deadline:
                 raise UpdateError(f"no HTTP 200 from {url} within {HEALTH_SECONDS // 60} minutes")
             sleep(POLL_SECONDS)
@@ -408,6 +456,8 @@ def prune(home: Path, *, keep: set[str], drop: str | None = None) -> None:
             shutil.rmtree(packages / drop, ignore_errors=True)
             for name in (drop, f"v{drop}"):
                 shutil.rmtree(runtimes / name, ignore_errors=True)
+        for leftover in backups_folder().glob(STATE_ARCHIVE + ".part"):
+            leftover.unlink(missing_ok=True)  # a backup that was killed part way
         archives = sorted(
             (path for path in backups_folder().glob(STATE_ARCHIVE) if path.is_file() and not path.is_symlink()),
             key=lambda path: path.stat().st_mtime,
@@ -416,6 +466,39 @@ def prune(home: Path, *, keep: set[str], drop: str | None = None) -> None:
             old.unlink(missing_ok=True)
     except OSError:
         log.warning("could not prune old T3 Code versions and backups", exc_info=True)
+
+
+@contextmanager
+def _catching() -> Iterator[None]:
+    """For a hand run on the main thread: a hangup or terminate signal (a closed SSH session) unwinds the update into
+    its rollback, as Ctrl-C does, in place of killing it with the service stopped."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(signum, frame):
+        raise Interrupted(signal.Signals(signum).name)
+
+    previous = {number: signal.signal(number, interrupt) for number in (signal.SIGHUP, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+@contextmanager
+def _shielded() -> Iterator[None]:
+    """A rollback is not cut short by a second signal."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = {number: signal.signal(number, signal.SIG_IGN) for number in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
 
 
 # ---- the update --------------------------------------------------------------------------------------------------
@@ -430,8 +513,11 @@ def run(
     home = Path(home)
     if release.in_progress(home):
         return Outcome(False, "A Dom update is running. Try again once it has finished.", "busy")
+    if interrupted(home):
+        return Outcome(False, "An earlier T3 Code update was interrupted and has not been rolled back yet. "
+                              "Dom settles it at his next check or start, and `dom t3-update` does first.", "busy")
     try:
-        with _lock(home):
+        with _lock(home), _catching():
             state = {"status": "running", "old": config.version, "new": version, "step": "", "archive": None}
             outcome = _update(home, config, version, state, check, progress, transport)
             write_state(home, {**state, "status": "done", "ok": outcome.ok, "kind": outcome.kind,
@@ -459,8 +545,8 @@ def _update(home, config, version, state, check, progress, transport) -> Outcome
         mark("install")
         progress(f"Installing t3@{version}")
         install_package(config, version, max(published, datetime.now(timezone.utc) - MIN_AGE))
-    except UpdateError as exc:
-        return Outcome(False, f"{failed} ({exc}); nothing was changed.", "error")
+    except BaseException as exc:  # a signal or Ctrl-C too: nothing has been stopped yet
+        return Outcome(False, f"{failed} ({why(exc)}); nothing was changed.", "error")
     new = config.model_copy(update={"version": version})
     try:
         mark("stop")
@@ -479,16 +565,23 @@ def _update(home, config, version, state, check, progress, transport) -> Outcome
         mark("probe")
         progress("Checking that Dom can still read from it")
         (check or probe)(home, new)
-    except Exception as exc:
+    except BaseException as exc:  # Ctrl-C, a hangup or a terminate signal leave the service stopped: roll back too
         progress(f"Failed: {why(exc)}. Rolling back to {old}")
-        return _roll_back(home, config, state, f"{failed} ({why(exc)})", transport)
+        rejected = isinstance(exc, UpdateRejected) or (isinstance(exc, Exception) and state["step"] == "probe")
+        return _roll_back(home, config, state, f"{failed} ({why(exc)})", transport, rejected=rejected)
     prune(home, keep={old, version})
     return Outcome(True, f"T3 Code bridge updated {old} → {version}", "ok")
 
 
-def _roll_back(home: Path, old: T3Config, state: dict, failed: str, transport) -> Outcome:
+def _roll_back(home: Path, old: T3Config, state: dict, failed: str, transport, *, rejected: bool = False) -> Outcome:
+    with _shielded():
+        return _undo(home, old, state, failed, transport, rejected)
+
+
+def _undo(home: Path, old: T3Config, state: dict, failed: str, transport, rejected: bool) -> Outcome:
     """Undo the steps that ran, each on its own so one failing does not stop the rest, and end by starting the old unit
-    whatever happened."""
+    whatever happened. The release is blamed (`rejected`, so never tried again) only when its own unit restarted or
+    failed, or Dom could not read from it; a slow start or an interrupted worker says nothing about it."""
     reached = STEPS.index(state["step"]) if state.get("step") in STEPS else 0
     archive = Path(state["archive"]) if state.get("archive") else None
     started = reached >= STEPS.index("unit")  # the new version may have run, and migrated the state
@@ -511,7 +604,7 @@ def _roll_back(home: Path, old: T3Config, state: dict, failed: str, transport) -
     attempt("start the service", lambda: _systemctl("start", UNIT))
     attempt("check the service", lambda: wait_healthy(old, transport=transport))
     prune(home, keep=set(), drop=state["new"])
-    kind = "rejected" if state.get("step") in ("health", "probe") else "error"
+    kind = "rejected" if rejected else "error"
     if not errors:
         return Outcome(False, f"{failed}; rolled back to {old.version}.", kind)
     kept = f" Its state backup is {archive}." if archive is not None else ""
@@ -525,6 +618,7 @@ def recover(home: Path, config: T3Config, *, transport: httpx.BaseTransport | No
     home = Path(home)
     try:
         with _lock(home):
+            clean_strays()
             state = read_state(home)
             if state is None or state.get("status") == "done":
                 return None
@@ -550,6 +644,8 @@ def launch(home: Path, config: T3Config, version: str, *, python: Path | None = 
     home = Path(home)
     if in_progress(home) or release.in_progress(home):
         raise UpdateBusy("An update is already running.")
+    if interrupted(home):
+        raise UpdateBusy("An earlier update was interrupted and has not been rolled back yet.")
     base = own_code.installed_base()
     python = python or base / ".venv" / "bin" / "python"
     write_state(home, {"status": "pending", "old": config.version, "new": version, "step": "", "archive": None})
