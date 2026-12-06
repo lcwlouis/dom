@@ -279,7 +279,7 @@
             <dt class="text-muted-foreground">Uses</dt>
             <dd>{task.tools.join(", ")}</dd>
             <dt class="text-muted-foreground">Sites</dt>
-            <dd class="break-words">{task.sites.length ? task.sites.join(", ") : "None, offline"}</dd>
+            <dd class="break-words">{task.sites.length ? task.sites.join(", ") : "None named: found by searching"}</dd>
             <dt class="text-muted-foreground">Steps</dt>
             <dd class="tabular-nums">{task.steps ? `${task.steps} of ${task.steps_budget}` : `Up to ${task.steps_budget}`}, within {task.minutes} min</dd>
             <dt class="text-muted-foreground">Announced</dt>
