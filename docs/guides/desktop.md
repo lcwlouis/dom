@@ -476,7 +476,7 @@ Set `enabled = false` to turn it off; see
 [Configuration](../reference/configuration.md#self-directed-work) for the limits.
 
 **Where the topics come from.** The planner reads `SOUL.md`, the public notes
-(`memory/MEMORY.md` and `memory/WORLD.md`), the last few public journal entries,
+(`memory/MEMORY.md` and `memory/WORLD.md`),
 the last two days of messages in approved groups (what the public reflection may
 read) and the last two days of your DM with him: what you and he wrote, not the
 event notes Dom keeps there (task results, for one). So an idea may come from your
@@ -531,6 +531,11 @@ list or with `/ownwork` after moving them into the deletion archive; planned or
 running tasks must be cancelled first. A task that runs out of steps gets one last
 call to report what it found; with a report it ends as done, marked partial, and
 keeps the screenshots it names. Self-directed tasks never message anyone else.
+
+**His journal hears about it.** The next public journal request gets each task
+finished since the last one: its goal and the first two sentences of its result,
+marked as an unchecked web summary. They are checked like a search query first and
+left out if not cleared; see [The nightly journal](../reference/memory-files.md#the-nightly-journal).
 
 **What is enforced in code, not just asked for in the prompt:**
 
@@ -631,9 +636,9 @@ sudo /path/to/dom desktop-setup /path/to/dom-home --yes
 dom doctor /path/to/dom-home
 ```
 
-The planning call sends the public soul and notes, the last few public journal
-entries, recent messages from approved groups and from your DM, and the topics of the
-last two weeks' tasks to the chat model. Nothing from `private/` files or a friend's DM
+The planning call sends the public soul and notes, recent messages from approved
+groups and from your DM, and the topics of the last two weeks' tasks to the chat
+model. Nothing from `private/` files or a friend's DM
 is used, and the worker's brief holds only the plan.
 
 ### Studio on the desktop host

@@ -802,7 +802,7 @@ Self-directed work (on by default, local desktop only) lets Dom plan one small
 reading task a night (up to three if configured) and run it while he sleeps, in a
 separate `self-work` container. The owner's DM gets the plan before any task
 starts, and one short silent summary after it. Planning sends the chat model
-`SOUL.md`, the public notes and journal, recent task topics, and the last two days
+`SOUL.md`, the public notes, recent task topics, and the last two days
 of messages in approved groups and in the owner's DM (what the owner and Dom wrote
 there, not its event notes); never `private/` files or a friend's DM. What Dom wrote
 in the owner's DM can repeat something from the private notes or about a friend, and
@@ -823,7 +823,11 @@ own. These checks reduce the risk; they cannot prove a topic says nothing about
 anyone. Search queries go to the configured search providers, run by the Dom host.
 The owner's DM history keeps a note of each plan (goals and reasons) and how each
 task ended, so Dom can talk about the work; the summary of web content stays out of
-that history. See
+that history. The next public journal request does get a finished task's goal and
+the first two sentences of its result, marked as an unchecked web summary, with
+links removed. They are first checked like a search query (the same code checks,
+the Jev leak check where on, and the sensitive-topic screen), and left out if not
+cleared. What Dom then writes in `memory/JOURNAL.md` may mention what he read. See
 [Self-directed work](../guides/desktop.md#self-directed-work).
 
 Desktop tasks for groups and friends (on by default, each one only after the owner taps Allow once on a card) run on a
