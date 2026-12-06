@@ -1089,7 +1089,8 @@ async def test_the_planning_prompt_lists_only_recent_topics_and_public_sources(m
     assert "never read the same page again" in system and "At most 1 task." in system
     assert "<earlier_tasks>" not in context and "SECRET" not in context and "volcanoes" not in context
     assert "GROUP-TALK" in context and "PUBLIC-NOTE" in context
-    assert not any(part in context for part in ("OWNER-DM-TALK", "FRIEND-DM-TALK", "PRIVATE-"))
+    assert not any(part in context for part in ("FRIEND-DM-TALK", "PRIVATE-"))
+    assert "OWNER-DM-TALK" in context.split("<owner_chat>")[1].split("</owner_chat>")[0]
 
 
 async def test_one_task_a_night_by_default(make_app):
@@ -1270,6 +1271,65 @@ async def test_a_sensitive_search_query_never_reaches_the_provider(make_app):
     await planned_open(app)
     await run_next(app)
     assert app.search_client.queries == [] and "sensitive personal topic" in tool_results(app)[0]
+
+
+# ---- the owner's DM as a topic source ---------------------------------------------------------------------------
+
+
+async def test_the_planner_reads_two_days_of_the_owner_dm_without_its_event_notes_or_a_friends(make_app):
+    app = self_app(make_app, plan_reply(TASK))
+    await add_msg(app, OWNER, "OWNER-SAID tides were odd today", msg_id=1, delta=timedelta(hours=2))
+    await add_msg(app, OWNER, "DOM-SAID the moon does that", msg_id=2, role="assistant", delta=timedelta(hours=1))
+    await add_msg(app, OWNER, "HOST-EVENT a task result from the web", msg_id=None, role="event", delta=timedelta(hours=1))
+    await add_msg(app, OWNER, "STALE-TALK from earlier in the week", msg_id=3, delta=timedelta(hours=49))
+    await add_msg(app, FRIEND, "FRIEND-DM-TALK", msg_id=4, delta=timedelta(hours=2))
+    await app.self_work.plan()
+    context = app.client.requests[0][0][1]["content"]
+    dm = context.split("<owner_chat>")[1].split("</owner_chat>")[0]
+    assert "OWNER-SAID" in dm and "DOM-SAID" in dm
+    assert not any(part in context for part in ("HOST-EVENT", "STALE-TALK", "FRIEND-DM-TALK"))
+    assert [row["goal"] for row in await app.store.self_tasks()] == [TASK["goal"]]
+
+
+async def test_a_sensitive_topic_from_the_owner_dm_is_refused(make_app):
+    idea = {**TASK, "goal": "Read about knee surgery recovery", "why": "It is on our minds"}
+    app = self_app(make_app, plan_reply(idea, NOTES), max_tasks=2)
+    await add_msg(app, OWNER, "surgery on the knee is next week, nervous", msg_id=1, delta=timedelta(hours=2))
+    await app.self_work.plan()
+    assert "nervous" in app.client.requests[0][0][1]["content"]
+    assert [row["goal"] for row in await app.store.self_tasks()] == [NOTES["goal"]]
+
+
+@pytest.mark.parametrize("role", ["user", "assistant"])
+async def test_a_plan_that_copies_an_owner_dm_sentence_is_dropped(make_app, role):
+    app = self_app(make_app, plan_reply({**TASK, "goal": "Find out why the old pier lamp flickers blue"}, NOTES))
+    await add_msg(app, OWNER, "I saw the old pier lamp flickers blue again", msg_id=1, role=role, delta=timedelta(hours=2))
+    await app.self_work.plan()
+    assert [row["goal"] for row in await app.store.self_tasks()] == [NOTES["goal"]]
+
+
+@pytest.mark.parametrize("age", [2, 50])  # at 50 hours: over two days old by now, but the plan read it
+async def test_an_owner_dm_sentence_copied_as_a_query_never_reaches_the_provider(make_app, age):
+    app = self_app(
+        make_app, call("search", query="why the old pier lamp flickers blue"), call("search", query="pier lamps"),
+        call("finish", result="x"),
+    )
+    await add_msg(app, OWNER, "I saw the old pier lamp flickers blue again", msg_id=1, delta=timedelta(hours=age))
+    app.search_client = Searcher()
+    await planned_open(app)  # announced four hours ago
+    await run_next(app)
+    assert app.search_client.queries == ["pier lamps"]
+    assert "copies a chat message" in tool_results(app)[0]
+
+
+async def test_a_group_sentence_copied_as_a_query_never_reaches_the_provider(make_app):
+    app = self_app(make_app, call("search", query="why the old pier lamp flickers blue"), call("finish", result="x"))
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Weekend Crew")
+    await add_msg(app, GROUP, "I saw the old pier lamp flickers blue again", msg_id=1, delta=timedelta(hours=2))
+    app.search_client = Searcher()
+    await planned_open(app)
+    await run_next(app)
+    assert app.search_client.queries == [] and "copies a chat message" in tool_results(app)[0]
 
 
 # ---- search engines, query addresses and search boxes ---------------------------------------------------------------

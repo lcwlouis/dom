@@ -476,9 +476,12 @@ Set `enabled = false` to turn it off; see
 [Configuration](../reference/configuration.md#self-directed-work) for the limits.
 
 **Where the topics come from.** The planner reads `SOUL.md`, the public notes
-(`memory/MEMORY.md` and `memory/WORLD.md`), the last few public journal entries and
+(`memory/MEMORY.md` and `memory/WORLD.md`), the last few public journal entries,
 the last two days of messages in approved groups (what the public reflection may
-read). It never reads `private/`, your DM or a friend's DM. In place of earlier
+read) and the last two days of your DM with him: what you and he wrote, not the
+event notes Dom keeps there (task results, for one). So an idea may come from your
+own life, but it has to leave as a general public topic and passes every check
+below. It never reads `private/` or a friend's DM. In place of earlier
 plans it gets a short list of the topics read in the last 14 days, one line each,
 and is told to pick something new or go deeper from another angle, never the same
 page again.
@@ -560,9 +563,10 @@ keeps the screenshots it names. Self-directed tasks never message anyone else.
 - Nothing private leaves as a topic. A plan's goal, reason and sites, and every
   search query, text typed into a search box and query written into a web address (a
   search result's own address aside), are refused if they hold a credential, an email
-  address, handle or long number, a line or term of your private notes, or the name
-  or handle of anyone Dom knows; a plan may not copy five words in a row from a chat
-  either. With the Jev leak check on, Jev must also score them as revealing nothing
+  address, handle or long number, a line or term of your private notes, the name
+  or handle of anyone Dom knows, or five words in a row copied from the approved
+  groups or your DM (a query is held to the last two days, and to the two days its
+  plan read). With the Jev leak check on, Jev must also score them as revealing nothing
   private, and no answer counts as a refusal. With it off, one-word terms from your
   private notes are refused too. A refused plan is dropped, and the log says how many
   were and why, without their words; a refused search costs the task a step.
@@ -571,7 +575,7 @@ keeps the screenshots it names. Self-directed tasks never message anyone else.
   starting with "The") and isn't an ordinary English word, so a display name like
   "The Space Cat" or a handle like `music_lover` doesn't rule out space or music.
   These checks still err toward refusing.
-- No sensitive personal topics. Because an idea may come from a group chat and a task
+- No sensitive personal topics. Because an idea may come from a group chat or your DM and a task
   doesn't record where it came from, the decisions model (`[models.triage]`) is asked
   about every plan (one call for the whole plan) and every query: anything about
   health or medicine, mental health, legal trouble, money or debt, sexuality or gender
@@ -628,9 +632,9 @@ dom doctor /path/to/dom-home
 ```
 
 The planning call sends the public soul and notes, the last few public journal
-entries, recent messages from approved groups and the topics of the last two weeks'
-tasks to the chat model. Nothing from `private/` or any DM is used, and the worker's
-brief holds only the plan.
+entries, recent messages from approved groups and from your DM, and the topics of the
+last two weeks' tasks to the chat model. Nothing from `private/` files or a friend's DM
+is used, and the worker's brief holds only the plan.
 
 ### Studio on the desktop host
 

@@ -2600,8 +2600,10 @@ class Store:
         owner = None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his
         return render_chat_window(str(chat_id), messages, tz, owner_id=owner, media_notes=media_notes)
 
-    async def reflection_messages(self, start: datetime, end: datetime, *, private: bool) -> str:
-        return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private)
+    async def reflection_messages(self, start: datetime, end: datetime, *, private: bool, events: bool = True) -> str:
+        """The chat messages of the window, newest first and escaped, each in a `<message>` tag. `private` reads the
+        owner's DM, with its event notes unless `events` is False; otherwise the approved groups."""
+        return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private, events)
 
     async def reflection_activity(self, start: datetime, end: datetime) -> tuple[int, int, bool]:
         """Counts for the public journal: how many approved groups had messages Dom read in the window, how many of those
@@ -2619,7 +2621,7 @@ class Store:
         ).fetchone()
         return chats, read, bool(spoke)
 
-    def _reflection_messages(self, start: str, end: str, private: bool) -> str:
+    def _reflection_messages(self, start: str, end: str, private: bool, events: bool = True) -> str:
         owner = str(self.owner_id)
         bounds = (  # a reply composed under a status never reaches reflection, in either scope (PAC §6.5)
             "m.is_deleted = 0 AND m.is_command = 0 AND m.pac_seen = 0 "
@@ -2632,7 +2634,7 @@ class Store:
                 (start, end, owner),
             ).fetchone() is None:
                 return ""
-            scope = "m.chat_id = ? AND m.role IN ('user', 'assistant', 'event')"
+            scope = f"m.chat_id = ? AND m.role IN {_roles(events)}"
         else:
             scope = (
                 "CAST(m.chat_id AS INTEGER) < 0 AND c.authorization_status = 'approved' "

@@ -738,15 +738,19 @@ Self-directed work (on by default, local desktop only) lets Dom plan one small
 reading task a night (up to three if configured) and run it while he sleeps, in a
 separate `self-work` container. The owner's DM gets the plan before any task
 starts, and one short silent summary after it. Planning sends the chat model
-`SOUL.md`, the public notes and journal, the last two days of messages in approved
-groups and recent task topics; never `private/`, the owner's DM or a friend's DM.
-A task itself gets only its plan, and it never messages anyone else. Because the
-planner reads group messages and the task can search the web, the plan's goal,
-reason and sites, and every search query (typed into a search box or written into a
-web address too), are checked in code before they leave: credentials, contact
-details, private-note lines and terms, the names and handles of people Dom knows,
-and phrases copied from a chat are refused, and with the Jev leak check on, Jev must
-clear them too. A task doesn't record whether its idea came from a chat, so the
+`SOUL.md`, the public notes and journal, recent task topics, and the last two days
+of messages in approved groups and in the owner's DM (what the owner and Dom wrote
+there, not its event notes); never `private/` files or a friend's DM. What Dom wrote
+in the owner's DM can repeat something from the private notes or about a friend, and
+that goes to the chat model with the rest. A task itself gets only its plan, never
+the chats, and it never messages anyone else. Because the planner reads chats and
+the task can search the web, the plan's goal, reason and sites, and every search
+query (typed into a search box or written into a web address too), are checked in
+code before they leave: credentials, contact details, private-note lines and terms,
+the names and handles of people Dom knows, and phrases copied from those chats are
+refused, and with the Jev leak check on, Jev must clear them too. A person Dom
+doesn't know and the private notes don't mention, named only in a chat, is not
+caught by the name check. A task doesn't record whether its idea came from a chat, so the
 decisions model also screens every plan and query for sensitive personal topics
 (health, mental health, legal trouble, money or debt, sexuality or gender identity,
 religion, pregnancy) and anything it doesn't clear is refused; that sends the topic
