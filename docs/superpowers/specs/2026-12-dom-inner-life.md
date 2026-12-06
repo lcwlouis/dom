@@ -176,3 +176,10 @@ existing weekly life-sheet edit; a long-held opinion becomes a soul proposal thr
    own-work tasks already covered, plus two or three you suggest, then let them move on.
 4. **Should he send a weekly "what I've been into" note?** *Recommendation:* no separate note. The dashboard shows
    it, and the at-most-weekly opener card is enough. Less machinery, fewer pings.
+
+## Owner decisions (2026-12-06)
+
+1. **The made-up job stays, as background.** It is not the centre of every day.
+2. **Overnight reading:** two nights in three follow his own interests and the third the owner's goals, and **any night may have no reading at all**.
+3. **Seed his first interests:** yes, from past reading topics plus two or three the owner suggests (ask the owner when phase 2 starts).
+4. **No weekly "what I've been into" message.** When someone asks what he's into, he answers from the interests note. The whole file must be readable to him when asked (search and notes), not only the two current interests shown each turn.
