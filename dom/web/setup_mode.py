@@ -284,7 +284,7 @@ async def run(
 ) -> Handover | None:
     """Serve setup mode until the owner starts Dom (a Handover), or it is closed (None)."""
     if running_pid(home) is not None:
-        raise SetupError("Dom is already running from this home. Use System → Setup in its dashboard, or stop it first.")
+        raise SetupError("Dom is already running from this home. Use Settings → Setup in its dashboard, or stop it first.")
     prepare_home(home)  # the claim code exists before anyone is shown the claim line
     port = setup_port(home)
     address = "127.0.0.1"

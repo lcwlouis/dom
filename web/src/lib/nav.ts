@@ -111,7 +111,7 @@ export function forwarded(path: string, search: string): string | null {
   return null;
 }
 
-/** The wizard for one module (`/app/setup/<module>`) lives under System → Setup. */
+/** The wizard for one module (`/app/setup/<module>`) lives under Settings → Setup. */
 export const setupWizard = "/app/setup";
 
 /** Setup mode's own page: a home nobody has set up yet shows only the wizard, with no menu around it. */
@@ -151,7 +151,7 @@ const parents = new Set(allTabs.filter(({ tab }) => allTabs.some((other) => othe
  * opens. */
 export function locate(path: string): { destination: Destination; tab?: Tab } {
   if (path === waiting.href || path === search.href || path === secretEntry.href) return { destination: destinations[0] };
-  // /app/setup/<module>: a module's wizard, a page of System → Setup.
+  // /app/setup/<module>: a module's wizard, a page of Settings → Setup.
   if (path.startsWith(`${setupWizard}/`)) return allTabs.find(({ tab }) => tab.id === "setup")!;
   const found =
     allTabs.find(({ tab }) => tab.href === path) ??

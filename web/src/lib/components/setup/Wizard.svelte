@@ -14,7 +14,7 @@
   import { toast } from "$lib/toast.svelte";
 
   // The setup wizard, one step at a time (dom/onboarding): the same steps `dom setup` walks in the terminal. With no
-  // `module` it walks the first-run steps; with one, that module's steps (System → Setup → Set up). A secret is
+  // `module` it walks the first-run steps; with one, that module's steps (Settings → Setup → Set up). A secret is
   // typed into a hidden box, sent once and never shown again: the server's answers don't carry it.
   let {
     module = undefined,

@@ -1,4 +1,4 @@
-"""The running dashboard's half of onboarding: the setup checklist (System → Setup), the wizard's steps for one module
+"""The running dashboard's half of onboarding: the setup checklist (Settings → Setup), the wizard's steps for one module
 and where first-run setup stands once Dom has started. The steps are the ones the terminal and setup mode run
 (dom/onboarding); a step the browser may not run (the bot token) answers with the command to run on the host."""
 

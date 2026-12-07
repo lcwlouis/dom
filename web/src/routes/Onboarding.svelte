@@ -71,7 +71,7 @@
     <Card.Root>
       <Card.Header>
         <Card.Title class="text-lg">Start Dom</Card.Title>
-        <Card.Description>Dom checks the required steps once more, then starts in this same terminal. Everything else can wait: System → Setup lists it.</Card.Description>
+        <Card.Description>Dom checks the required steps once more, then starts in this same terminal. Everything else can wait: Settings → Setup lists it.</Card.Description>
       </Card.Header>
       <Card.Content class="grid gap-3">
         {#if problem}<StatusNote tone="error" title="Dom isn't ready yet" detail={problem} />{/if}
