@@ -492,7 +492,12 @@ class CrossChat:
         """Send the waiting pings as one message in Dom's words, or as their fixed lines when those can't be written."""
         owner = self.app.owner_id
         composed = await pings.compose(self.dispatch, rows)
-        text = composed or "\n".join(row["text"] for row in rows)
+        fixed = "\n".join(row["text"] for row in rows)
+        text = composed or fixed
+        # Dom's words about several chats' asks are not kept as what he said: a later turn in the owner's DM, one that
+        # answers one of those chats included, would read every chat's ask in them. Each ask's own fixed line is kept.
+        mixed = len({row["source_chat_id"] for row in rows}) > 1
+        remembered = composed is not None and not mixed
         async with self.dispatch.chat_slot(owner):
             if self._stopping:
                 return
@@ -509,7 +514,7 @@ class CrossChat:
                 try:
                     sent = await executor.perform(
                         self.app.bot, self.store, owner, None, Actions(bubbles=[Bubble(text=text)]),
-                        sleep=self.app.sleep, now=self.now, record=composed is not None,
+                        sleep=self.app.sleep, now=self.now, record=remembered,
                         disable_notification=silent, link_previews=False, retry_refused=True,
                     )
                 except Exception as error:
@@ -524,8 +529,8 @@ class CrossChat:
                     await self.store.change_cross_chat(
                         row["id"], "sending", "sent" if sent else "dropped", self.now().isoformat(),
                         sent_msg_id=sent[0] if sent else None, reason=None if sent else "refused",
-                        text=composed, quiet=composed is not None or index > 0,
-                        note=text if composed is None and index == 0 else None,
+                        text=composed, quiet=remembered or index > 0,
+                        note=fixed if not remembered and index == 0 else None,
                     )
             finally:
                 self._sending = False

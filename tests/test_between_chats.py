@@ -477,8 +477,10 @@ async def test_three_asks_in_a_minute_arrive_as_one_message_in_doms_words(make_a
     rows = await app.store.cross_chat_items()
     assert {(row["status"], row["text"]) for row in rows} == {("sent", VOICE)}
     assert len({row["sent_msg_id"] for row in rows}) == 1 and all(item["state"] == "waiting" for item in items(app))
-    window = await app.store.get_recent_chat_window(OWNER, 5)
-    assert [(m.role, m.text) for m in window] == [("assistant", VOICE)]  # an ordinary message from Dom, no extra notes
+    # One ping about several chats is not what Dom remembers saying: his later turns, a reply to one of those chats
+    # included, would read every chat's ask in it. His DM keeps each ask's own fixed line instead, with no content.
+    [event] = await app.store.get_recent_chat_window(OWNER, 5)
+    assert event.role == "event" and VOICE not in event.text and event.text.count("is asking for you") == 3
     [request] = app.script.requests
     assert "tools" not in request or not request["tools"]  # the ping's writer can send nothing anywhere
     data = request["messages"][-1]["content"]

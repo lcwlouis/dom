@@ -572,6 +572,9 @@ beyond the models listed above.
   call may not run or its answer is not one short plain text, the fixed alert
   goes instead. In shadow the fixed alert goes and the text Dom would have sent
   is kept in the Between chats log.
+  When one ping covers asks from more than one chat, Dom's own history in your
+  DM keeps each ask's fixed line, not his words, so a later turn there never
+  reads one chat's ask while writing to another.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,
