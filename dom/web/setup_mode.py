@@ -12,7 +12,9 @@ import asyncio
 import contextlib
 import datetime
 import ipaddress
+import json
 import logging
+import os
 import socket
 import tempfile
 import time
@@ -35,8 +37,8 @@ from dom.onboarding.steps.dashboard import default_port
 from dom.onboarding.steps.models import OPENROUTER
 from dom.web.app import SECURITY_HEADERS, loopback_hosts
 from dom.web.auth import fetch_site_ok, same_origin
-from dom.web.login import COOKIE, MemorySessions, mint_code
-from dom.web.login_page import LOGIN_POSTS, PUBLIC_GETS, PUBLIC_POSTS, login_router
+from dom.web.login import MemorySessions, cookie_name, mint_code
+from dom.web.login_page import LOGIN_POSTS, PUBLIC_GETS, PUBLIC_POSTS, login_router, read_body
 from dom.web.model_settings import is_json
 
 log = logging.getLogger("dom.web")
@@ -46,7 +48,10 @@ STATIC_APP = Path(__file__).with_name("static") / "app"
 MAX_BODY = 16384
 IDLE_SECONDS = 3600  # on a terminal, setup mode closes after this long without a request
 LAN_SECONDS = 1800  # a --lan listener's whole life
-TAILNET = ipaddress.ip_network("100.64.0.0/10")
+LISTENING_FILE = ".setup-listening"  # while setup mode runs: where it listens, so `dom dashboard-link` can print a link that works
+# The only addresses --lan may bind. (`is_private` also admits test and benchmark ranges, such as the fake addresses
+# some proxy tools hand out.)
+LAN_NETWORKS = tuple(ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"))
 STEPS, FIELDS, TEST, APPLY, STATE, START = (
     f"/api/onboarding/{name}" for name in ("steps", "fields", "test", "apply", "state", "start")
 )
@@ -76,6 +81,17 @@ def setup_port(home: Path) -> int:
     return default_port(load_config(home).web)
 
 
+def listening(home: Path) -> str | None:
+    """The origin (`http://127.0.0.1:8484`) of setup mode running from this home right now, or None."""
+    try:
+        state = json.loads((home / LISTENING_FILE).read_text())
+        os.kill(int(state["pid"]), 0)  # a stale file from a crashed run names a process that is gone
+        origin = state["origin"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return origin if isinstance(origin, str) else None
+
+
 def needs_setup(home: Path) -> bool:
     """A brand-new home: nobody has claimed it and a required secret (the bot token, the OpenRouter key) is missing.
     A claimed home with a missing token still fails as it always did, and a wrong token is for the owner to fix."""
@@ -97,16 +113,21 @@ def create_setup_app(
 
     @web.middleware("http")
     async def protect(request: Request, call_next):
-        controller.touched = time.monotonic()
         path = request.url.path
         if request.headers.get("Host", "").lower() not in hosts:
             return PlainTextResponse("Bad host", status_code=400, headers=SECURITY_HEADERS)
+        session = request.cookies.get(cookie_name(request), "")
+        signed_in = 0 < len(session) <= 128 and await sessions.valid(session)
+        if signed_in:
+            controller.touched = time.monotonic()  # only a signed-in owner's requests keep setup open
         if not known(path):
             response: Response = PlainTextResponse("Not found", status_code=404)
         elif (request.method in ("GET", "HEAD") and path in PUBLIC_GETS) or (request.method == "POST" and path in PUBLIC_POSTS):
             response = await call_next(request)
-        elif not ((session := request.cookies.get(COOKIE)) and len(session) <= 128 and await sessions.valid(session)):
+        elif not signed_in:
             response = PlainTextResponse("Sign in with the link from dom dashboard-link.", status_code=401)
+        elif request.method == "POST" and path in {FIELDS, TEST, APPLY} and controller.handover is not None:
+            response = JSONResponse({"error": "Dom is starting. Nothing more can be changed here."}, status_code=409)
         elif request.method == "POST" and not (is_json(request) and "Origin" in request.headers and same_origin(request, "session")):
             response = PlainTextResponse("Forbidden", status_code=403)
         elif request.method == "GET" and path in GETS and not fetch_site_ok(request, "session"):
@@ -125,9 +146,9 @@ def create_setup_app(
         return steps_web.context(home, "web_setup", running_pid, own_port=port)
 
     async def body(request: Request) -> dict:
-        raw = await request.body()
+        raw = await read_body(request, MAX_BODY)
         try:
-            data = {} if not raw else (await request.json()) if len(raw) <= MAX_BODY else None
+            data = None if raw is None else ({} if not raw else json.loads(raw))
         except ValueError:
             data = None
         if not isinstance(data, dict):
@@ -178,7 +199,7 @@ def create_setup_app(
                 return JSONResponse({"error": "Dom isn't ready to start.", "problems": problems}, status_code=409)
             if controller.handover is None:
                 handover = steps_web.handover_state(now)
-                carried = sessions.carried(request.cookies.get(COOKIE, "")) if handover == "local" else None
+                carried = sessions.carried(request.cookies.get(cookie_name(request), "")) if handover == "local" else None
                 controller.handover = Handover(handover, carried)
                 controller.done.set()
         return JSONResponse(
@@ -213,7 +234,7 @@ def lan_address(choice: str) -> str:
         address = ipaddress.ip_address(choice)
     except ValueError:
         raise SetupError("--lan needs an IP address of this machine.") from None
-    if address.version != 4 or address.is_loopback or address.is_link_local or address.is_unspecified or not (address.is_private or address in TAILNET):
+    if address.version != 4 or not any(address in network for network in LAN_NETWORKS):
         raise SetupError("--lan binds only a private (192.168/16, 10/8, 172.16/12) or Tailscale (100.64/10) address.")
     return str(address)
 
@@ -242,6 +263,18 @@ def self_signed(address: str, folder: Path) -> tuple[Path, Path, str]:
     ))
     key_file.chmod(0o600)
     return cert_file, key_file, certificate.fingerprint(hashes.SHA256()).hex(":").upper()
+
+
+def _open(open_browser: Callable[[str], object], url: str) -> None:
+    with contextlib.suppress(Exception):
+        open_browser(url)
+
+
+async def _serve(server: uvicorn.Server, listener) -> None:
+    try:
+        await server.serve(sockets=[listener])
+    except SystemExit as exit_:  # uvicorn calls sys.exit when it fails to start; that must not end the process
+        raise RuntimeError(f"uvicorn exited with status {exit_.code}") from None
 
 
 async def run(
@@ -285,22 +318,24 @@ async def run(
             raise SetupError(
                 f"Port {port} on {address} is in use. Stop what is using it, or set [web] port in {home / 'config.toml'}."
             ) from None
-        scheme = "https" if tls else "http"
-        link = f"{scheme}://{address}:{port}/app/login"
+        origin = f"{'https' if tls else 'http'}://{address}:{port}"
+        listening_file = home / LISTENING_FILE
+        listening_file.write_text(json.dumps({"origin": origin, "pid": os.getpid()}))
+        listening_file.chmod(0o600)
         if tty:
-            url = f"{link}#c={mint_code(home)}"
+            url = f"{origin}/app/login#c={mint_code(home)}"
             say(
                 f"\nDom needs setting up. Open this link (it works once, for 10 minutes):\n  {url}\n"
                 f"A new link: dom dashboard-link {quote(str(home))}"
             )
-            if lan is None:
-                with contextlib.suppress(Exception):
-                    open_browser(url)
+            if lan is None and not os.environ.get("SSH_CONNECTION"):
+                # In a thread: a console browser would otherwise block the server from ever starting.
+                asyncio.get_running_loop().run_in_executor(None, _open, open_browser, url)
         else:
             log.warning("Dom needs setting up: run `dom dashboard-link %s` on this machine for a sign-in link.", home)
         started = time.monotonic()
         with listener:
-            task = asyncio.create_task(server.serve(sockets=[listener]))
+            task = asyncio.create_task(_serve(server, listener))
             try:
                 while not controller.done.is_set() and not task.done():
                     with contextlib.suppress(TimeoutError):
@@ -309,10 +344,13 @@ async def run(
                     if (lifetime is not None and now - started > lifetime) or (tty and now - controller.touched > idle):
                         break
             finally:
+                listening_file.unlink(missing_ok=True)
                 if controller.handover is not None:
                     await asyncio.sleep(0.3)  # the answer to Start reaches the page before the listener closes
                 server.should_exit = True
                 await asyncio.wait({task})
+            if task.exception() is not None and controller.handover is None:
+                raise SetupError(f"Setup mode stopped: {type(task.exception()).__name__}: {task.exception()}")
         if controller.handover is None:
             say("Setup closed without starting Dom. Run dom run (or dom setup --web) to open it again.")
         return controller.handover

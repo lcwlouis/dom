@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Protocol
 
 LOGIN_FILE = ".dashboard-login"
-COOKIE = "dom_session"
+COOKIE = "dom_session"  # the cookie's name starts with this; cookie_name adds the port
 CODE_TTL = 600  # seconds a link works
 MAX_MISSES = 5  # wrong codes before login stays locked until a new link is made
 MAX_CODE_LENGTH = 200
@@ -28,6 +28,12 @@ RENEW_AFTER = 3600  # a session is renewed at most this often
 SESSION_KEY = "dashboard_session:"  # kv key prefix; the rest is the session id's hash
 
 _lock = threading.Lock()
+
+
+def cookie_name(request) -> str:
+    """The session cookie's name for the port this request came in on. Browsers key cookies by host, not port, so two
+    Doms on one machine (a test one and the real one) would otherwise sign each other out."""
+    return f"{COOKIE}_{request.url.port or (443 if request.url.scheme == 'https' else 80)}"
 
 
 def digest(value: str) -> str:

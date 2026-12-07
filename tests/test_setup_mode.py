@@ -145,6 +145,22 @@ async def test_login_sets_a_strict_cookie_and_the_code_works_once(home):
         assert (await client.get("/api/onboarding/steps", headers=FETCH)).status_code == 401
 
 
+async def test_a_huge_login_body_is_refused_unread_and_a_cookie_belongs_to_its_port(home):
+    app, _, _ = make_setup(home)
+    async with client_for(app) as client:
+        code = mint_code(home)
+        flood = await client.post("/api/login", content=b'{"code":"' + b"x" * 5000 + b'"}', headers=JSON_HEADERS)
+        assert flood.status_code == 403
+        async def chunks():
+            for _ in range(40):
+                yield b"x" * 1000
+        streamed = await client.post("/api/login", content=chunks(), headers=JSON_HEADERS)
+        assert streamed.status_code == 403
+        assert redeem_code(home, code) is True  # neither attempt spent the code or counted as a miss
+        signed = await sign_in(client, home)
+        assert f"dom_session_{PORT}=" in signed.headers["set-cookie"]
+
+
 async def test_the_code_is_taken_only_from_a_json_post_from_this_page(home):
     app, _, _ = make_setup(home)
     code = mint_code(home)
@@ -279,6 +295,32 @@ async def test_start_waits_for_the_required_steps_then_hands_over(home):
         assert re.fullmatch(r"/claim [A-Za-z0-9_-]{8,}", body["claim_line"]) and body["claimed"] is False
         assert controller.done.is_set() and controller.handover.carried_session is not None
         assert (await client.get("/api/onboarding/state", headers=FETCH)).json()["phase"] == "start"
+
+
+async def test_nothing_can_be_changed_once_start_is_accepted(home, monkeypatch):
+    app, sessions, controller = make_setup(home)
+    async with client_for(app) as client:
+        await sign_in(client, home)
+        configure(home)
+        edit_config(home, lambda document: document.__setitem__("timezone", "Asia/Singapore"))
+        edit_config(home, lambda document: document["web"].update(enabled=False))
+        assert (await client.post("/api/onboarding/start", json={}, headers=JSON_HEADERS)).status_code == 202
+        for path in ("test", "apply", "fields"):
+            refused = await client.post(f"/api/onboarding/{path}", json={"step": "credentials.telegram", "values": {}}, headers=JSON_HEADERS)
+            assert refused.status_code == 409, path
+
+
+async def test_only_a_signed_in_request_keeps_setup_open(home):
+    app, _, controller = make_setup(home)
+    async with client_for(app) as client:
+        controller.touched = 0.0
+        await client.get("/app/login")
+        await client.get("/api/onboarding/state")
+        await client.get("/nothing")
+        assert controller.touched == 0.0
+        await sign_in(client, home)
+        await client.get("/api/onboarding/steps", headers=FETCH)
+        assert controller.touched > 0.0
 
 
 async def test_off_and_access_hand_over_without_carrying_the_login(home):
@@ -420,7 +462,7 @@ def test_setup_mode_is_for_a_brand_new_home_only(home):
 # --- --lan ---------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("address", [nth("8.8.8.0/24", 8), "127.0.0.1", nth("169.254.0.0/16", 261), "0.0.0.0", "::1", "example.com", str(ipaddress.ip_network("100.64.0.0/10")[0] - 1), str(ipaddress.ip_network("100.64.0.0/10")[-1] + 1)])
+@pytest.mark.parametrize("address", [nth("8.8.8.0/24", 8), "127.0.0.1", nth("169.254.0.0/16", 261), "0.0.0.0", "::1", "example.com", str(ipaddress.ip_network("100.64.0.0/10")[0] - 1), str(ipaddress.ip_network("100.64.0.0/10")[-1] + 1), nth("198.18.0.0/15", 9), nth("192.0.2.0/24", 9), nth("240.0.0.0/4", 9)])
 def test_lan_refuses_public_loopback_and_link_local_addresses(address):
     with pytest.raises(SetupError):
         setup_mode.lan_address(address)
@@ -615,6 +657,49 @@ def test_dashboard_link_prints_a_one_time_link_and_the_ssh_line(home, monkeypatc
     link = re.search(r"http://127\.0\.0\.1:(\d+)/app/login#c=(\S+)", output)
     assert link and link.group(1) == "8484" and "ssh -L 8484:127.0.0.1:8484 pi@" in output
     assert redeem_code(home, link.group(2)) is True
+
+
+async def test_dashboard_link_names_the_running_setup_server_even_on_a_configured_home(home, real_port, capsys, monkeypatch):
+    configure(home)
+    edit_config(home, lambda document: document["web"].update(enabled=False))
+    assert setup_mode.listening(home) is None
+    assert cli.main(["dashboard-link", str(home)]) == 1  # no setup server, dashboard off
+    capsys.readouterr()
+    said: list[str] = []
+    task = asyncio.create_task(setup_mode.run(
+        home, running_pid=lambda _home: None, tty=True, say=said.append, open_browser=lambda _url: None, idle=0.5,
+    ))
+    for _ in range(100):
+        if setup_mode.listening(home):
+            break
+        await asyncio.sleep(0.05)
+    origin = setup_mode.listening(home)
+    assert origin and origin.startswith("http://127.0.0.1:")
+    assert cli.main(["dashboard-link", str(home)]) == 0
+    link = re.search(r"(http://\S+)/app/login#c=(\S+)", capsys.readouterr().out)
+    assert link and link.group(1) == origin and redeem_code(home, link.group(2)) is True
+    assert await asyncio.wait_for(task, 20) is None
+    assert setup_mode.listening(home) is None and not (home / setup_mode.LISTENING_FILE).exists()
+
+
+def test_a_stale_listening_file_is_ignored(home):
+    (home / setup_mode.LISTENING_FILE).write_text(json.dumps({"origin": "http://127.0.0.1:1", "pid": 2**22 + 11}))
+    assert setup_mode.listening(home) is None
+    (home / setup_mode.LISTENING_FILE).write_text("not json")
+    assert setup_mode.listening(home) is None
+
+
+def test_the_one_time_link_is_printed_only_to_a_real_terminal(home, monkeypatch):
+    seen = {}
+
+    async def fake_run(home, **kwargs):
+        seen.update(kwargs)
+
+    monkeypatch.setattr(setup_mode, "run", fake_run)
+    monkeypatch.setattr(cli.sys, "stdin", type("S", (), {"isatty": lambda self: True})())
+    monkeypatch.setattr(cli.sys, "stdout", type("S", (), {"isatty": lambda self: False, "write": lambda self, text: len(text), "flush": lambda self: None})())
+    asyncio.run(cli.start(home, web=True))
+    assert seen["tty"] is False  # output is going to a file or a pipe: the link would end up in a log
 
 
 def test_dashboard_link_follows_the_dashboards_own_port_and_refuses_when_there_is_none(home, capsys):
