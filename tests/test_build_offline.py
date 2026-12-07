@@ -53,7 +53,8 @@ def test_the_cut_drops_the_packets_not_only_the_routes():
     assert f"dev lo egress pref 10 protocol ip u32 match ip dst {offline.DNS}/32 action drop" in offline.CUT
     # Every other interface sends nothing but ARP and packets to the gateway: other desktop containers get no answer.
     assert 'protocol arp u32 match u32 0 0 action pass' in offline.CUT
-    assert 'protocol ip u32 match ip dst "$gw"/32 action pass' in offline.CUT
+    # Only plain IPv4 to the gateway: a header with options (a source route naming another hop) is dropped.
+    assert 'protocol ip u32 match ip dst "$gw"/32 match u8 0x45 0xff at 0 action pass' in offline.CUT
     assert 'protocol all u32 match u32 0 0 action drop' in offline.CUT
     # And it fails when any of it is not there afterwards.
     assert "grep -q '^default' && exit 3" in offline.CUT and "|| exit 3" in offline.CUT
@@ -365,8 +366,30 @@ async def test_a_container_that_cannot_be_removed_stays_cut_and_is_reported(make
     assert receipt["offline"]["removed"] is False and box.net == "cut"  # never put back
     assert box.exec_runs == 1  # what still touched /projects was reaped before the project moved out
     assert any("could not remove the default desktop container" in event["text"] for event in await events(app))
-    assert "stays cut off from the internet" in str(app.bot.calls)
+    assert "cut off from the internet, and runs nothing" in str(app.bot.calls)
     assert any("could not be removed after the build" in line for line in projects.receipt_lines(receipt))
+
+
+async def test_a_desktop_whose_removal_failed_retries_it_when_a_task_is_asked_for(make_app):
+    from dom.desktop.worker import NOT_REMOVED
+    from dom.tools import core_tools
+
+    def setup(box):
+        box.stop_fails = True
+
+    row, receipt, box, app = await run_fixture(make_app, "fix-the-bug", setup)
+    assert receipt["offline"]["removed"] is False and box.status() == "error" and box.net == "cut"
+    # Still offered, so asking for a task is what retries the removal; never left stuck behind "unavailable".
+    assert "start_desktop_task" in {tool.name for tool in core_tools(desktop=app.desktop_worker)}
+    with pytest.raises(ValueError) as refused:
+        await app.desktop_worker.enqueue(OWNER, "Look something up")
+    assert str(refused.value) == NOT_REMOVED and box.retries == 1 and box.net == "cut"
+    box.stop_fails = False  # Docker can remove it now
+    app.client = Model(call("finish", result="Done."), INVALID)
+    task_id = await app.desktop_worker.enqueue(OWNER, "Look something up")
+    worker = app.desktop_worker.lanes["default"].worker
+    await asyncio.wait_for(asyncio.shield(worker._job), 30)
+    assert box.retries == 2 and (await task_row(app, task_id))["status"] == "done" and box.net == "open"
 
 
 async def test_a_plain_owner_task_keeps_its_network_and_its_container(make_app):

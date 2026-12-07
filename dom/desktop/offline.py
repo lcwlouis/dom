@@ -8,8 +8,9 @@ short-lived helper container joins the desktop container's network namespace and
 - Docker's own DNS resolver (127.0.0.11, which forwards from the host) is routed to a blackhole;
 - and, because routes only steer sockets that ask the routing table (a socket bound to a device with
   SO_BINDTODEVICE skips the blackhole), the packets themselves are dropped with `tc` on each interface's way out:
-  on loopback, everything to the resolver; on every other interface, everything but ARP and the network's gateway
-  (which the published API's replies go to). Other containers on the desktop network get no answer.
+  on loopback, everything to the resolver; on every other interface, everything but ARP and plain IPv4 packets to
+  the network's gateway (which the published API's replies go to): version 4 with a 20-byte header, so no IP
+  options, and so no source route that names another hop. Other containers on the desktop network get no answer.
 
 The desktop container has no NET_ADMIN, so nothing in it, root included, can change a route or a filter. Its own
 loopback (the browser looking at the app on localhost) and the published API keep working.
@@ -58,7 +59,7 @@ for dev in $devs; do
   tc qdisc replace dev "$dev" clsact
   tc filter del dev "$dev" egress 2>/dev/null || true
   tc filter add dev "$dev" egress pref 10 protocol arp u32 match u32 0 0 action pass
-  tc filter add dev "$dev" egress pref 20 protocol ip u32 match ip dst "$gw"/32 action pass
+  tc filter add dev "$dev" egress pref 20 protocol ip u32 match ip dst "$gw"/32 match u8 0x45 0xff at 0 action pass
   tc filter add dev "$dev" egress pref 30 protocol all u32 match u32 0 0 action drop
 done
 ip route show | grep -q '^default' && exit 3
