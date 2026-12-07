@@ -15,7 +15,7 @@ them in its command menu and shows the numbered action buttons on command cards.
 | `/pending` | Resends pending chat approval prompts. |
 | `/wake [chat_id]`, `/sleep [chat_id]` | Changes presence in the owner DM or a specified approved chat. An unqualified `/wake` confirms the wake before catching up. |
 | `/preset` | Changes the persona preset for one chat, or for every chat with the "Everywhere" button, which can also be Auto so Dom picks a daily vibe ([presets](../guides/persona-and-presets.md)). A chat's own preset wins. |
-| `/fresh`, `/fresh undo` | Starts this chat's window from now: earlier messages leave Dom's prompt, but nothing is deleted and search still finds them. Dom is told the chat was started fresh. `/fresh undo` puts the window back as it was. The dashboard can do the same for any chat: Fresh start on the Chats page, with Undo after it. |
+| `/fresh`, `/fresh undo` | Starts this chat's window from now: earlier messages leave Dom's prompt, but nothing is deleted and search still finds them. Dom is told the chat was started fresh. `/fresh undo` puts the window back as it was. The dashboard can do the same for any chat: Fresh start in the chat's info on Talk, with Undo after it. |
 | `/proposals` | Shows pending changes with numbered review buttons. Use `/proposals settled` to list settled proposals and delete them. |
 | `/reminders` | Lists reminders in your configured time zone, with numbered Cancel and Delete buttons. Use `/reminders all` to include finished or cancelled ones. |
 | `/skills` | Lists, retires, restores and deletes skills (`/skills retire <name>`, `/skills restore <name>`, `/skills delete <name>`). |

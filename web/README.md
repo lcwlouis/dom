@@ -51,8 +51,9 @@ Pending memory fixes appear in Waiting for you.
 - `src/shadcn-svelte.css`: shadcn-svelte's Tailwind variants for Bits UI state attributes.
 - `src/lib/components/kit/`: Dom's own building blocks, the baseline list pages are rebuilt from (below).
 - `src/lib/components/ui/`: shadcn-svelte components, restyled. Add more with `npx shadcn-svelte@1.8.1 add <name>`.
-- `src/lib/nav.ts`: the navigation: four destinations (Chat, Today, Library, Settings) and their tabs, and `moved`, the
-  in-app addresses that forward to a new one (`/app/talk` to `/app`).
+- `src/lib/nav.ts`: the navigation: four destinations (Chat, Today, Library, Settings) and their tabs, and
+  `forwarded`, the in-app addresses that forward to a new one (`/app/talk` to `/app`, and `/app/chats` naming a chat
+  with `?chat=`, `?trace=` or `?turn=` to `/app` with the same query).
 - `src/routes/`: pages. `Gallery.svelte` is the component library (`/app/gallery`, reachable only by its address),
   with a mock Work list and Turn log on fixture data from `gallery-fixtures.ts`.
 - `screens/`: Playwright checks and screenshot baselines (phone 390 px, desktop 1280 px, dark and light).
@@ -96,8 +97,8 @@ All in `src/app.css`, for both themes; every text pair is checked for WCAG AA by
 - **`SectionTabs`**: the sections inside one page (Settings: Models, Providers…; Access: Saved logins…), as the
   underlined row under the page's own tabs. Settings and Access share it.
 - **`MessageBubble`** (`components/`): one message the Talk page's way, Dom's left and the owner's right at a readable
-  width, with its time, the dashboard glyph and, on Dom's, an (i) with the turn that sent it. Talk and Chats → Your DM.
-  `named` shows who wrote it, for another chat opened on Talk.
+  width, with its time, the dashboard glyph and, on Dom's, an (i) with the turn that sent it (your DM's `/api/talk`
+  messages carry it). `named` shows who wrote it, for another chat opened on Talk.
 - **`StripList`**: a newest-first list of one-line strips (status glyph, title, optional meta, relative time,
   trailing action glyphs). Clicking a strip, or Enter or Space on it, opens its details beside the list on a wide
   screen (1024 px and up) or in a bottom sheet on a phone. Focus moves to the details' title and back to the strip on
@@ -133,7 +134,7 @@ All in `src/app.css`, for both themes; every text pair is checked for WCAG AA by
   existed then. Never sort or compare ids: lists are ordered by their dates, or as the server sends them.
 - **Traces** (`components/trace/`): `TraceView` lays out one turn's trace (dom/tracer.py) in the W2 order, and
   `TraceLoader` fetches it. `JsonBlock` is a folded request, response or prompt part, highlighted with
-  `$lib/highlight` only once opened, with a copy button. The Talk page and the Turn log's trace page
+  `$lib/highlight` only once opened, with a copy button. Talk's conversation and the Turn log's trace page
   (`/app/system/turns/<id>`) both use them.
 - **`AppPicker`**: the app's own combobox for a choice from a list, with a visible label and type-to-filter, in
   place of a native `<select>`. `compact` lets it fit a bar on a phone (Talk's Chat picker).
@@ -168,7 +169,7 @@ Today kept as its own place): four destinations, then Waiting for you at the foo
 
 | Destination | Tabs | Address |
 | --- | --- | --- |
-| Chat | Talk, Chats | `/app` (where the dashboard opens), `/app/chats` |
+| Chat | Talk, All chats | `/app` (where the dashboard opens; `?chat=` for any chat but your DM), `/app/chats` |
 | Today | Today, Tasks, Reminders, Jobs, Own work | `/app/today`, `/app/work…` |
 | Library | Memory, Review, World, Briefs, Files, Media | `/app/memory…`, `/app/work/briefs…` |
 | Settings | Settings, Access, Plugins, Spend, Usage, Activities, Carried history, Context, Turn log | `/app/system…`, `/app/memory/activities`, `/app/memory/carried` |
@@ -177,6 +178,37 @@ The utility pages are reached by the tabs under each destination's header, so th
 kept their addresses when they moved between destinations (only Home moved, to `/app/today`, for Talk at `/app`), so Telegram links and bookmarks still land; `locate` in
 `nav.ts` finds a page's destination from its tab, not its address. Talk's tab strip shows only on a wide screen: on a
 phone the conversation keeps the whole screen and the menu lists Chat's tabs.
+
+## Talk: every chat, conversation first
+
+Stage 1's S4 merged the Chats page into Talk, Muse-style (the owner's decisions of 2026-12-07): the chat on screen
+fills the page and its title switches chats, the same on a phone; there are no side-by-side list panes. The parts live
+in `src/lib/components/chat/`:
+
+- **`routes/Chat.svelte`** (`/app`) holds the address and the data: `?chat=` (none for your DM), `?trace=1` and
+  `?turn=` are the state, read from `route.search`, so Back, a search hit and an old link all land on a chat. A pick
+  in the switcher pushes a history entry in place (no router page change, so no scroll to the top) and focuses the new
+  chat's title. It loads `/api/chats/list` (the switcher, every 15 s and when it opens), `/api/chats` (the info's
+  settings) and `/api/home` (Dom right now).
+- **`Conversation`** is one chat's card: its bar (a snippet from the page), the log polling `/api/talk` with its
+  traces, and the `Composer`. The page keys it on the chat and Trace, so nothing from one chat's load or poll can land
+  in another's. On a phone it keeps the card on the visual viewport while the keyboard is up.
+- **`Composer`**: in your DM the owner's own message to Dom (`/api/talk/send`, a photo or a file); elsewhere a note
+  only Dom sees (`/api/talk/note`). Drafts are kept per chat while the page is open.
+- **`ChatSwitcher`** and **`ChatList`**: the title button opens a Bits UI popover with every chat as a link row
+  (badge, title, last line or "typing…", time, unread `CountBadge`), then "More" (chats Dom can't reach, hidden) and
+  All chats. All chats shows the same rows.
+- **`ChatInfo`**: the old Chats card buttons for the chat on screen (presence with Wake or Sleep, vibe, personality
+  sliders, media, fresh start with undo, turn log, Leave), each write through the same `/api/chats/*` routes. Your DM's
+  info starts with `DomNow`; It sits in an aside on a wide screen and in a `Sheet` behind
+  **Chat info** on a phone, mounted in one place at a time so its ids stay unique.
+- **`routes/Chats.svelte`** (`/app/chats`) is All chats: the list, the vibe everywhere, `UnreachableChats` and
+  `StickerSets`, until the agent panel (S2) and Settings → Personality (S6) take the last two.
+
+`GET /api/chats/list` (`dom/web/api_chats.py`) is owner-only and same-site only (`GUARDED_GETS`), sent `no-store` like
+every route. Each chat's last line is what the conversation shows for it: `_line` (one line; media Dom made as its
+kind only), with the store's private-scope filter, and who wrote it. A chat with no name is listed as "A group with no
+name" or "A friend's DM", never by its id. Side threads (S7) will nest under your DM in this list.
 
 On a phone each page mounts its own tab strip. It opens where the last strip of that destination was scrolled to,
 moved only as far as needed to show the current tab, before the page paints, so it never jumps or slides.
@@ -192,7 +224,8 @@ so it keeps tap behaviour; keyboards get each rail icon's tooltip on focus.
 status from `status()` in `dom/web/api.py`: `activity` (the pose), `presence`, `line` (his words), `tone` and `href`.
 The pose comes from `activity()`, the same function Home's Orbit uses: a running turn (the dispatcher's turn slots),
 then an active desktop task, then a scheduled job generating now (`ScheduledJobs.current`), then sleep. Presence comes
-from `presence_rows` in `dom/web/shared.py`, which the Chats page and Home read too. Nothing comes from a timer, so a
+from `presence_rows` in `dom/web/shared.py`, which the chat list, the Chats data and Home read too. "replying in …"
+links to that chat (`/app?chat=…`). Nothing comes from a timer, so a
 crash can't leave the pill claiming work.
 
 - `StatusPill` (`components/shell/`) shows `line` as a link to `href`. Its tone is live work (teal, its dot pulses

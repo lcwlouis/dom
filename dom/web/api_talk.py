@@ -1,7 +1,7 @@
 """JSON API for the Talk page (the owner DM, written to from the dashboard) and the debug traces it shows.
 
 `GET /api/talk` is the page's poll: the newest messages on the first call, then only those after the cursor, plus
-whether Dom is composing. `chat` opens another approved chat the way the Chats page shows it (one line per message,
+whether Dom is composing. `chat` opens another approved chat (one line per message,
 with who wrote it, and the chat's event notes); the first page lists the chats to pick from. `POST /api/talk/note`
 adds the owner's note to another chat's context: an event in that chat's history, which Dom reads on his next turn
 there and nobody in the chat sees. `POST /api/talk/send` sends one message through dom.talk: text, with a photo or a file as
@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom import talk
+from dom import talk, turn_log
 from dom.models import GENERATED_MEDIA
 from dom.tracer import redact_text
 from dom.web.api import _line
@@ -76,9 +76,9 @@ def _media(row) -> dict | None:
     }
 
 
-def _message(row, full: bool = True) -> dict:
+def _message(row, full: bool = True, turns: dict[int, dict] | None = None) -> dict:
     """One row as the page shows it. The owner's DM in full; any other chat one line per message with who wrote it,
-    as the Chats page shows it (the dashboard is not a place to read friends' chats), and its event notes whole: they
+    (the dashboard is not a place to read friends' chats), and its event notes whole: they
     are Dom's own context, not what anyone wrote."""
     if row.role == "event":
         return {
@@ -96,7 +96,57 @@ def _message(row, full: bool = True) -> dict:
         "who": "Dom" if mine else "You" if full else (row.sender_name or "Someone"),
         "text": row.text if full else _line(row), "at": row.created_at,
         "origin": row.origin, "edited": row.is_edited, "media": media,
+        # The owner's DM only: on Dom's messages, the turn that sent them (model, tokens, cost, time and lane).
+        **({"turn": (turns or {}).get(row.id)} if full and mine else {}),
     }
+
+
+TURN_LEAD_HOURS = 6  # how long before a message the turn that sent it may have started
+TURN_SLACK_MS = 2000  # a bubble saved just after the turn's clock stopped still belongs to it
+
+
+def _tokens(calls: list[dict], key: str) -> int | None:
+    values = [call.get(key) for call in calls if isinstance(call.get(key), int)]
+    return sum(values) if values else None
+
+
+async def _message_turns(app, chat_id: int, rows) -> dict[int, dict]:
+    """The turn behind each of Dom's messages on this page, by message row id: the chat's latest turn that started
+    before the message and was still running when it was saved, looked up per message. Model, tokens (in, cached, out)
+    over the turn's own calls (not the work recorded after it), its cost from the usage rows linked to it (None for a
+    turn from before they were linked), how long it took and the lane it ran in. A message no turn covers (a reminder,
+    an opener before the turn log) has none."""
+    sent = [(row.id, row.created_at) for row in rows if row.role == "assistant"]
+    if not sent:
+        return {}
+    try:
+        stamps = [datetime.fromisoformat(at).astimezone(timezone.utc).isoformat() for _, at in sent]
+        turns = await app.store.turns_for_messages(chat_id, stamps, lead_hours=TURN_LEAD_HOURS, slack_ms=TURN_SLACK_MS)
+    except Exception as error:  # a bad stamp or a store error: the bubbles go without it
+        log.warning("could not match chat %s messages to their turns (%s)", chat_id, type(error).__name__)
+        return {}
+    found: dict[int, dict] = {}
+    for (row_id, _), turn in zip(sent, turns):
+        if turn is None:
+            continue
+        try:
+            calls = [
+                call for call in json.loads(turn["model_calls"] or "[]") if isinstance(call, dict) and not call.get("after")
+            ]
+            visits = turn_log.visits_in(json.loads(turn["trace"] or "[]"))
+            # Turns from before the fast lane have no lane in their visits: they ran in the one lane there was.
+            lane = visits[-1].get("lane", "main") if visits else None
+        except (ValueError, TypeError, AttributeError):  # a row written by hand or damaged: the turn shows without them
+            calls, lane = [], None
+        found[row_id] = {
+            "id": turn["id"], "model": turn["model"], "fallback": bool(turn["fallback"]), "calls": turn["calls"],
+            "input_tokens": _tokens(calls, "input_tokens"), "cached_tokens": _tokens(calls, "cached_tokens"),
+            "output_tokens": _tokens(calls, "output_tokens"),
+            "cost_usd": round(turn["cost_usd"], 6) if turn["cost_usd"] is not None else None,
+            "cost_estimated": bool(turn["cost_estimated"]),
+            "duration_ms": turn["duration_ms"], "first_bubble_ms": turn["first_bubble_ms"], "lane": lane,
+        }
+    return found
 
 
 async def _approved(app) -> list[dict]:
@@ -145,10 +195,11 @@ async def read_talk(
             chat_id, FIRST_PAGE, before_id=before, include_events=not full, include_reports=full,
         )
         rows, has_more = list(reversed(newest)), cursor is not None
+    turns = await _message_turns(app, chat_id, rows) if full else None
     data: dict = {
         "chat_id": chat_id,
         "full": full,
-        "messages": [_message(row, full) for row in rows],
+        "messages": [_message(row, full, turns) for row in rows],
         "has_more": has_more,
         "typing": app.dispatch.turn_running(chat_id) or (chat_id == app.owner_id and app.talk_commands_running > 0),
         "traced": app.traces is not None,

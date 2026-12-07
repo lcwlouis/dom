@@ -1,0 +1,216 @@
+<script lang="ts">
+  import Info from "@lucide/svelte/icons/info";
+  import { onMount } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
+  import { getJSON, type ChatList, type ChatListItem, type ChatsData, type HomeData } from "$lib/api";
+  import PageHeader from "$lib/components/PageHeader.svelte";
+  import PageTabs from "$lib/components/PageTabs.svelte";
+  import ChatInfo from "$lib/components/chat/ChatInfo.svelte";
+  import ChatSwitcher from "$lib/components/chat/ChatSwitcher.svelte";
+  import Conversation from "$lib/components/chat/Conversation.svelte";
+  import IconButton from "$lib/components/kit/IconButton.svelte";
+  import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
+  import PinnedWorkspace from "$lib/components/kit/PinnedWorkspace.svelte";
+  import { buttonVariants } from "$lib/components/ui/button";
+  import { Label } from "$lib/components/ui/label";
+  import * as Sheet from "$lib/components/ui/sheet";
+  import { Switch } from "$lib/components/ui/switch";
+  import type { Destination, Tab } from "$lib/nav";
+  import { route } from "$lib/router.svelte";
+
+  // Chat, where the dashboard opens (/app): Talk and Chats in one place, conversation first (Stage 1, S4). The chat on
+  // screen fills the page; its title is the switcher that opens every other chat, newest first after your DM, and All
+  // chats for the rest. Its info (presence, vibe, personality, media, fresh start, and in a group Leave)
+  // sits beside it on a wide screen and slides in on a phone. The address says which chat (`?chat=`, none for your
+  // DM), whether Trace is on (`?trace=1`) and which turn a link opened (`?turn=`), so old /app/talk and /app/chats
+  // links, a search hit and the status pill all land on the right chat. Switching chats here keeps the history: Back
+  // returns to the chat before.
+  let { destination, tab }: { destination: Destination; tab: Tab } = $props();
+
+  const PANEL_MS = 15_000;
+  const params = $derived(new URLSearchParams(route.search));
+  const asked = $derived.by(() => {
+    const value = params.get("chat");
+    return value && /^-?\d+$/.test(value) ? Number(value) : null;
+  });
+  const tracing = $derived(params.get("trace") === "1");
+  const turn = $derived(params.get("turn") && /^\d+$/.test(params.get("turn")!) ? Number(params.get("turn")) : null);
+
+  let list = $state<ChatList | null>(null);
+  let chats = $state<ChatsData | null>(null);
+  let home = $state<HomeData | null>(null);
+  const dm = $derived(list?.chats.find((chat) => chat.scope === "owner_dm"));
+  // null is the owner's DM, however a link named it.
+  const chatId = $derived(asked !== null && asked === dm?.id ? null : asked);
+  const current = $derived<ChatListItem | undefined>(chatId === null ? dm : list?.chats.find((chat) => chat.id === chatId));
+  const title = $derived(chatId === null ? "Your DM" : (current?.title ?? "This chat"));
+
+  // What the conversation on screen reported: whether traces are on at all, and whether Dom is typing there.
+  let traced = $state(true);
+  let typing = $state(false);
+  let opened = $state(false); // the page's first conversation scrolls a wide screen to it; a switch later doesn't
+  let infoOpen = $state(false);
+  const wide = new MediaQuery("(min-width: 1024px)");
+
+  const abort = new AbortController();
+  async function loadList() {
+    try {
+      list = await getJSON<ChatList>("/api/chats/list", abort.signal);
+    } catch {
+      // the switcher keeps the last list it had
+    }
+  }
+  async function loadChats() {
+    try {
+      chats = await getJSON<ChatsData>("/api/chats", abort.signal);
+    } catch {
+      // the info keeps the last answer
+    }
+  }
+  async function loadHome() {
+    try {
+      home = await getJSON<HomeData>("/api/home", abort.signal);
+    } catch {
+      // Dom right now is a convenience: it keeps the last answer
+    }
+  }
+  onMount(() => {
+    loadList();
+    loadChats();
+    loadHome();
+    const timer = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      loadList();
+      loadHome();
+    }, PANEL_MS);
+    return () => {
+      abort.abort();
+      clearInterval(timer);
+    };
+  });
+
+  /** Change what the address says, in place: the router's search follows, and with it the chat on screen. */
+  function go(change: (url: URL) => void, push: boolean) {
+    const url = new URL(location.href);
+    change(url);
+    if (url.search === location.search) return;
+    if (push) history.pushState({}, "", url);
+    else history.replaceState(history.state, "", url);
+    route.search = url.search;
+  }
+
+  // A row in the switcher switches here without the router's page change (which scrolls to the top and moves focus
+  // to the heading). A modified click still opens the row's link as usual, in a new tab or window.
+  function switchTo(chat: ChatListItem, event: MouseEvent) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    traced = true;
+    typing = false;
+    go((url) => {
+      if (chat.scope === "owner_dm") url.searchParams.delete("chat");
+      else url.searchParams.set("chat", String(chat.id));
+      url.searchParams.delete("turn");
+    }, true);
+    // The new chat's conversation has its own title: focus goes back there, as it would to the one that was clicked
+    // (once the popover has closed and tried to return it to the old one).
+    setTimeout(() => document.querySelector<HTMLElement>("[data-talk-card] [data-popover-trigger]")?.focus());
+  }
+
+  function setTracing(value: boolean) {
+    go((url) => {
+      if (value) url.searchParams.set("trace", "1");
+      else {
+        url.searchParams.delete("trace");
+        url.searchParams.delete("turn");
+      }
+    }, false);
+  }
+
+  /** Dom finished a turn or a command: what the list, the info and Dom right now show may have changed. */
+  function settled() {
+    loadList();
+    loadHome();
+  }
+
+  const word = { online: "online", asleep: "asleep", offline: "away" } as const;
+  const sub = $derived.by(() => {
+    if (!current) return "";
+    if (typing || current.typing) return chatId === null ? "typing…" : "Dom is replying…";
+    const presence = `${word[current.state]}${current.until ? ` till ${current.until}` : ""}`;
+    return chatId === null ? `Dom is ${presence}` : `${current.scope === "group" ? "Group" : "Friend's DM"} · Dom is ${presence}`;
+  });
+  // The info's chat: the Chats data for its settings, named the way the list names it (never by its id).
+  const infoChat = $derived.by(() => {
+    const row = chats?.chats.find((chat) => chat.id === (chatId ?? dm?.id));
+    return row && current ? { ...row, title: chatId === null ? "your DM" : current.title } : row;
+  });
+</script>
+
+{#snippet info()}
+  <ChatInfo chat={infoChat} data={chats} {home} onchange={(fresh) => ((chats = fresh), loadList())} />
+{/snippet}
+
+{#snippet bar()}
+  <ChatSwitcher {list} current={chatId ?? dm?.id ?? 0} {title} {sub} onopen={loadList} onswitch={switchTo} />
+  {#if chatId !== null}
+    <InfoGlyph label="About this chat" class="max-sm:hidden">One line a message, the way Dom reads it here. A note you add only Dom sees.</InfoGlyph>
+  {/if}
+  <span class="ml-auto flex shrink-0 items-center gap-1.5">
+    <Switch id="talk-trace" checked={tracing} onCheckedChange={setTracing} disabled={!traced} />
+    <Label for="talk-trace">Trace</Label>
+    <InfoGlyph label="About Trace">Shows every turn's full audit between the messages: triage, the exact prompt, each model call with its request and response, tools, checks, delivery and what ran after. Secrets are redacted.</InfoGlyph>
+  </span>
+  <Sheet.Root bind:open={infoOpen}>
+    <Sheet.Trigger>
+      {#snippet child({ props })}<IconButton {...props} label="Chat info" icon={Info} variant="ghost" class="shrink-0 lg:hidden" />{/snippet}
+    </Sheet.Trigger>
+    <Sheet.Content onswipe={() => (infoOpen = false)}>
+      <div class="flex items-center justify-between px-4 pt-4 pb-2">
+        <Sheet.Title class="text-lg font-semibold tracking-tight">Chat info</Sheet.Title>
+        <Sheet.Close class={buttonVariants({ variant: "ghost", size: "sm" })}>Done</Sheet.Close>
+      </div>
+      <div class="overflow-y-auto px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">{@render info()}</div>
+    </Sheet.Content>
+  </Sheet.Root>
+{/snippet}
+
+<!-- On a phone the page's header gives its room to the conversation: the card's own bar names the chat. The heading
+     stays for screen readers and for the router, which moves focus to it. -->
+<div class="max-lg:sr-only">
+  <PageHeader
+    kicker={destination.label}
+    title={chatId === null ? "Dom" : title}
+    subtitle={chatId === null
+      ? "The same conversation as your Telegram DM. What you write here goes there too. Open any other chat from its title."
+      : "Read along, one line a message. A note you add here only Dom sees, on his next turn in this chat."}
+  />
+</div>
+<!-- Chat's tabs (this conversation, All chats) on a wide screen; on a phone the menu has them. -->
+<div class="max-lg:hidden"><PageTabs {destination} {tab} /></div>
+
+<!-- On a wide screen the header scrolls away and the card and the info fill the screen (PinnedWorkspace). -->
+<PinnedWorkspace class="max-lg:flex max-lg:min-h-0 max-lg:flex-1 max-lg:flex-col" bodyClass="max-lg:flex max-lg:min-h-0 max-lg:flex-1 max-lg:flex-col">
+  <div class="grid gap-6 max-lg:min-h-0 max-lg:flex-1 grid-rows-[minmax(0,1fr)] lg:h-full lg:grid-cols-[minmax(0,1fr)_19rem]">
+    {#key `${chatId}:${tracing}`}
+      <Conversation
+        {chatId}
+        {tracing}
+        {turn}
+        {title}
+        first={!opened}
+        header={bar}
+        onstate={(state) => {
+          opened = opened || !state.failed;
+          traced = state.traced;
+          typing = state.typing;
+        }}
+        onsettled={settled}
+      />
+    {/key}
+    {#if wide.current}
+      <aside class="lg:min-h-0 lg:overflow-y-auto" aria-label="Chat info">
+        <div class="rounded-xl border bg-surface p-4">{@render info()}</div>
+      </aside>
+    {/if}
+  </div>
+</PinnedWorkspace>

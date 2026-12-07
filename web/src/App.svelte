@@ -4,7 +4,7 @@
   import TopBar from "$lib/components/shell/TopBar.svelte";
   import Toaster from "$lib/components/Toaster.svelte";
   import * as Tooltip from "$lib/components/ui/tooltip";
-  import { gallery, locate, moved, search, secretEntry, waiting } from "$lib/nav";
+  import { forwarded, gallery, locate, search, secretEntry, waiting } from "$lib/nav";
   import { interceptLinks, navigate, route } from "$lib/router.svelte";
   import { shell } from "$lib/shell.svelte";
   import { sidebar } from "$lib/sidebar.svelte";
@@ -12,6 +12,7 @@
   import Access from "./routes/Access.svelte";
   import Gallery from "./routes/Gallery.svelte";
   import Briefs from "./routes/Briefs.svelte";
+  import Chat from "./routes/Chat.svelte";
   import Chats from "./routes/Chats.svelte";
   import Desk from "./routes/Desk.svelte";
   import Files from "./routes/Files.svelte";
@@ -25,7 +26,6 @@
   import Jobs from "./routes/Jobs.svelte";
   import Plugins from "./routes/Plugins.svelte";
   import PluginReview from "./routes/PluginReview.svelte";
-  import Talk from "./routes/Talk.svelte";
   import TracePage from "./routes/TracePage.svelte";
   import Turns from "./routes/Turns.svelte";
   import Usage from "./routes/Usage.svelte";
@@ -45,7 +45,7 @@
   // Pages outside the four destinations (Waiting, Search, secret entry, the gallery) mark none of them as current.
   const aside = $derived(isGallery || isWaiting || isSearch || isSecret);
   const current = $derived(aside ? { ...where.destination, id: "" } : where.destination);
-  // Talk on a phone is a chat app's screen: the shell is exactly the visible height (Talk.svelte keeps
+  // Talk on a phone is a chat app's screen: the shell is exactly the visible height (chat/Conversation.svelte keeps
   // --visible-height and --visible-top on the visual viewport, which shrinks and pans while the keyboard is up), the
   // page never scrolls, and the conversation scrolls inside its card.
   const fill = $derived(!aside && where.tab?.id === "talk");
@@ -54,10 +54,11 @@
   // /app/system/turns/{id}: one turn's trace.
   const traced = $derived(where.tab?.id === "turns" ? Number(route.path.slice(where.tab.href.length + 1)) || null : null);
 
-  // An old address inside the app (Talk's /app/talk) forwards to where the page lives now, keeping its query.
+  // An old address inside the app (/app/talk, or /app/chats naming a chat) forwards to where it lives now, keeping its
+  // query, so the link still opens the right chat.
   $effect(() => {
-    const target = moved[route.path];
-    if (target) navigate(`${target}${route.search}`, { replace: true });
+    const target = forwarded(route.path, route.search);
+    if (target) navigate(target, { replace: true });
   });
 
   // The menu's waiting dot, the status pill and the Orbit's pose: fresh on every page change, and every ten seconds
@@ -128,7 +129,7 @@
         {:else if where.tab?.id === "overview"}
           <Home destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "talk"}
-          <Talk destination={where.destination} tab={where.tab} />
+          <Chat destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "chats"}
           <Chats destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "activities"}
