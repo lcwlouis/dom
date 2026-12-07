@@ -4253,11 +4253,25 @@ class Store:
                     "SELECT text, sent_msg_id FROM cross_chat WHERE mind_id = ? AND kind IN ('alert', 'owner_note') "
                     "AND status = 'sent' ORDER BY id", (row["id"],),
                 ).fetchall()
-                row["ping_text"] = pings[-1]["text"] if pings else ""
                 row["ping_msg_ids"] = [ping["sent_msg_id"] for ping in pings if ping["sent_msg_id"] is not None]
+                # A ping that told him of other asks too is no one ask's words: each keeps its own gist instead.
+                row["shared_ping"] = self._ping_shared(row["id"])
+                row["ping_text"] = pings[-1]["text"] if pings and not row["shared_ping"] else ""
             return rows
 
         return await self._run(select)
+
+    def _ping_shared(self, mind_id: int) -> bool:
+        return self._conn.execute(
+            "SELECT 1 FROM cross_chat c JOIN cross_chat o ON o.sent_msg_id = c.sent_msg_id AND o.target_chat_id = c.target_chat_id "
+            "WHERE c.mind_id = ? AND c.kind IN ('alert', 'owner_note') AND c.status = 'sent' AND c.sent_msg_id IS NOT NULL "
+            "AND o.kind IN ('alert', 'owner_note') AND o.status = 'sent' AND o.mind_id IS NOT ? LIMIT 1",
+            (mind_id, mind_id),
+        ).fetchone() is not None
+
+    async def ping_shared(self, mind_id: int) -> bool:
+        """Whether the message that told the owner of this ask told him of another ask too (pings sent together)."""
+        return await self._run(self._ping_shared, mind_id)
 
     async def replied_to(self, chat_id: int | None, msg_ids: Iterable[int | None]) -> set[int]:
         """The messages these messages of a chat reply to."""

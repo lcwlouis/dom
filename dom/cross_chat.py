@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -234,6 +235,8 @@ class CrossChat:
         ):
             asked = await asked_send.owner_asked(self.dispatch, source, target, owner_texts)
         may_send = undo and config.cross_chat_auto_send and (not held or asked is not None)
+        if mind_id is not None and await self.store.ping_shared(mind_id):
+            may_send = False  # his ping told him of other chats' asks too: he sees exactly what goes, on a card
         undo_seconds = config.cross_chat_undo_seconds if may_send else None
         if await self._file(
             source, target, title, text, reason, scene=clean_scene, voice=voice, video_note=video_note,
@@ -246,6 +249,23 @@ class CrossChat:
                 "he cancels it, so don't say it has been sent yet."
             )
         return HELD_RESULT if held else "Waiting for the owner's OK on a card; it goes out once approved."
+
+    async def _source_digest(self, mind_id: int) -> str | None:
+        """A digest of the message an ask rests on, as it reads now (None when Dom has no copy of it)."""
+        item = await self.store.mind_item(mind_id)
+        message = await self.store.get_message(item["source_chat_id"], item["source_msg_id"]) if item else None
+        return hashlib.sha256(message.text.encode()).hexdigest() if message is not None else None
+
+    async def _answer_still_due(self, mind_id: int, body: dict) -> None:
+        """At the send, an answer's ask must still wait on the owner: not closed (he answered there himself), not
+        expired, and the message it rests on neither deleted nor changed since the answer was drafted."""
+        item = await self.store.mind_item(mind_id)
+        if item is None or item["state"] not in ("open", "acting", "waiting"):
+            raise DeliveryRefused("the ask was closed")
+        if datetime.fromisoformat(item["expires_at"]) <= self.now():
+            raise DeliveryRefused("the ask expired")
+        if "source_digest" in body and await self._source_digest(mind_id) != body["source_digest"]:
+            raise DeliveryRefused("the message it answers was changed or deleted")
 
     async def _answer_for(self, ask: object, target: int) -> int:
         """The ask a message passes the owner's answer to: one he was told about, still open, from the chat it goes to."""
@@ -296,6 +316,8 @@ class CrossChat:
         }
         if score is None and (target < 0 or auto):
             body["leak_unavailable"] = True  # a score was wanted and could not be had (not "a private chat is never scored")
+        if mind_id is not None and (digest := await self._source_digest(mind_id)) is not None:
+            body["source_digest"] = digest  # the send checks the message it answers is still there, unchanged
         if held:
             body["outside_content"] = True  # the card says why it asks
             if asked is not None and not cleared:
@@ -732,6 +754,8 @@ class CrossChat:
                         raise DeliveryRefused("expired")
                     if not await self.store.is_chat_approved(target):
                         raise DeliveryRefused("chat gone")
+                    if row["kind"] == "message" and row.get("mind_id") is not None:
+                        await self._answer_still_due(row["mind_id"], body)
 
                 try:
                     silent = row["kind"] != "message" and self.dispatch.presence._sleep_end(at, self.dispatch._habits()) is not None
@@ -778,7 +802,7 @@ class CrossChat:
                     await self.store.change_cross_chat(
                         item_id, "sending", "dropped", self.now().isoformat(), reason=str(error),
                     )
-                    settle = str(error) == "expired"
+                    settle = str(error) == "expired" or row.get("mind_id") is not None
                 except Exception as error:
                     gone = isinstance(error, TelegramForbiddenError) or (
                         isinstance(error, TelegramBadRequest) and CHAT_GONE.search(str(error)) is not None
