@@ -17,7 +17,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 from dom import asked_send, guard, pings
 from dom.active_context import db as pac_db
 from dom.actions import Actions, Bubble, VideoNote
-from dom.mind import CODE_ASK, ask_gist, asks_first, describe_rule, switch_for
+from dom.mind import CODE_ASK, ask_gist, asks_first, describe_rule, ping_lessons, switch_for
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
 from dom.style import scrub_dashes
 from dom.turn_ledger import HELD_RESULT
@@ -106,9 +106,15 @@ class CrossChat:
         bare reply waits for Jev's `for_owner` answer (`noticed`), since replying to him is not always asking for him."""
         if not msg.mentions_owner or msg.is_bot or msg.chat_type == "private" or msg.sender_id == self.app.owner_id:
             return  # the owner naming himself is no call for his attention
-        if msg.replies_to_owner and self.app.config.between_chats.pings == "on" and self.dispatch.judging(msg):
-            return
-        await self._ping(msg, "group", "replied to the owner" if msg.replies_to_owner else "mentioned the owner")
+        why = "replied to the owner" if msg.replies_to_owner else "mentioned the owner"
+        if self.app.config.between_chats.pings == "on":
+            if (held := await self._held_by_words(msg)) is not None and not self.dispatch.judging(msg):
+                # His words may cover this and no Jev answer is coming to weigh them: no ping, only the log.
+                await self._ping(msg, "group", f"{why}; Jev could not weigh the owner's words", held=held)
+                return
+            if (held is not None or msg.replies_to_owner) and self.dispatch.judging(msg):
+                return  # `noticed` decides, with Jev's answer
+        await self._ping(msg, "group", why)
 
     async def noticed(self, msg: IncomingMessage, verdict: Triage | None) -> None:
         """Act on Jev's `for_owner` answer about an arrival (None when it was not asked or could not be had). Taken only
@@ -125,7 +131,16 @@ class CrossChat:
             if verdict is not None and verdict.for_owner is not None and verdict.for_owner_confidence is not None
             else "Jev gave no answer"
         )
-        deferred = msg.replies_to_owner and mode == "on"  # only an arrival calls this, so `alert` left it here
+        held = await self._held_by_words(msg) if mode == "on" and msg.mentions_owner else None
+        # only an arrival calls this, so `alert` left these here: a bare reply, or a ping the owner's words may cover
+        deferred = mode == "on" and (msg.replies_to_owner or held is not None)
+        if held is not None:  # only a confident "someone is asking" pings past his words; nothing else does
+            why = "replied to the owner" if msg.replies_to_owner else "mentioned the owner"
+            if call in ("asking", "urgent"):
+                await self._ping(msg, scope, f"{why}; {judged}", level=call)
+            else:
+                await self._ping(msg, scope, f"{why}; {judged}", held=held)
+            return
         if msg.mentions_owner and not deferred:  # pinged on arrival: Jev's answer only goes in the log
             if verdict is not None:
                 verdict_note = judged + (": would not have pinged" if msg.replies_to_owner and call == "no" else "")
@@ -141,12 +156,19 @@ class CrossChat:
             # Jev judged the group's newest messages, not one sender: the ping names nobody it cannot be sure of.
             await self._ping(msg, scope, judged, level=call, deliver=mode == "on", named=scope != "group")
 
+    async def _held_by_words(self, msg: IncomingMessage) -> dict | None:
+        """The first rule in which the owner said in words never to be pinged about things from this chat or person:
+        a ping it may cover waits for Jev to weigh his words (`noticed`)."""
+        return next(iter(ping_lessons(await self.store.mind_rules(), msg.chat_id, msg.sender_id)), None)
+
     async def _ping(
         self, msg: IncomingMessage, scope: str, why: str, *, level: str = "", deliver: bool = True, named: bool = True,
+        held: dict | None = None,
     ) -> None:
         """Tell the owner someone wants him, and note the ask. `deliver` False (a ping only shadow knows of) notes it
         alone. In shadow the alert itself goes as it always did. `named` False says "Someone" and ties the ask to the
-        chat, not to the sender of the newest message."""
+        chat, not to the sender of the newest message. `held` (a rule in the owner's words that may cover it, which
+        Jev did not weigh past) logs it as that rule's, unsent."""
         name = (" ".join(msg.sender_name.split())[:128] if named else "") or "Someone"
         title = " ".join(msg.chat_title.split())[:128] or ("a DM with me" if scope == "friend_dm" else "a group")
         text = f'👋 {name} is asking for you in "{title}"' if scope == "group" else f"👋 {name} is asking for you, in a DM with me"
@@ -160,6 +182,10 @@ class CrossChat:
         )
         if again and mode == "on":
             return  # Dom already told him: the chat's own note says so, and its turn can say it
+        if rule is None and held is not None:  # his words may cover it and Jev did not say otherwise
+            rule = held
+            if ask is not None:
+                ask["why"] += f"; not pinged: the owner's rule #{held['id']}"
         if rule is not None:  # the owner said never to ping him about this: logged, not sent
             await self._note_refused(msg.chat_id, at, ask, rule)
             return
@@ -190,6 +216,12 @@ class CrossChat:
         )
         if again and mode == "on":
             raise ValueError("You already told the owner about this person's ask and he hasn't answered yet.")
+        if rule is None and mode == "on" and (held := ping_lessons(
+            await self.store.mind_rules(), source, newest["sender_user_id"] if newest else None,
+        )) and not await self.dispatch.asked_past_words(source, [rule["description"] for rule in held]):
+            rule = held[0]  # his words may cover this, and Jev did not say someone here still wants him
+            if ask is not None:
+                ask["why"] += f"; not pinged: the owner's rule #{rule['id']}"
         if rule is not None:
             await self._note_refused(source, at, ask, rule)
             raise ValueError("The owner asked not to be told about this. Don't tell him; say so if they ask.")
@@ -296,13 +328,15 @@ class CrossChat:
             # His ping told him of other chats' asks too, or Dom has no copy of the message it answers to check again
             # at the send: he sees exactly what goes, on a card.
             may_send = False
-        if mind_id is not None:  # the owner's answer to an ask: his rules about this chat come first
-            rules = await self.store.mind_rules()
-            flow = ("ask", source, (await self.store.mind_item(mind_id))["said_by"], target)
-            if (rule := switch_for(rules, "never", *flow)) is not None:
-                raise ValueError(f"The owner told you not to pass his answers on to {title} (rule #{rule['id']}).")
-            if asks_first(rules, *flow):
-                may_send = False  # he wants to see these first: a card
+        if (against := await self._rule_against(target, mind_id)) is not None:  # his rules come first, ask or not
+            effect, rule = against
+            if effect == "never":
+                what = "pass his answers on to" if mind_id is not None else "carry anything to"
+                raise ValueError(
+                    f"The owner told you never to {what} {title} (rule #{rule['id']}). Tell him; he can remove the rule "
+                    "on the Between chats page."
+                )
+            may_send = False  # he wants to see these first: a card
         undo_seconds = config.cross_chat_undo_seconds if may_send else None
         if await self._file(
             source, target, title, text, reason, scene=clean_scene, voice=voice, video_note=video_note,
@@ -315,6 +349,28 @@ class CrossChat:
                 "he cancels it, so don't say it has been sent yet."
             )
         return HELD_RESULT if held else "Waiting for the owner's OK on a card; it goes out once approved."
+
+    async def _rule_against(self, target: int, mind_id: int | None) -> tuple[str, dict] | None:
+        """The owner's rule that stops a message to `target` ("never") or makes it wait for his card ("ask"), or None.
+        An answer to an ask (`mind_id`) is checked as that ask's flow: pings and answers, its asker, that chat. Any
+        other message is checked against the rules naming its chat or, for a friend's DM, that person, so an answer
+        cannot slip past them by leaving out its ask; there a rule about pings, or his words, ask him first, and only
+        a rule about everything without words refuses. Rules about every chat ("never ping me") are not about sends."""
+        rules, owner = await self.store.mind_rules(), self.app.owner_id
+        if mind_id is not None:
+            item = await self.store.mind_item(mind_id)
+            flow = ("ask", owner, item["said_by"] if item else None, target)
+            if (rule := switch_for(rules, "never", *flow)) is not None:
+                return "never", rule
+            return ("ask", rule) if (rule := asks_first(rules, *flow)) is not None else None
+        named = [rule for rule in rules if rule["scope"] != "all"]
+        person = target if target > 0 else None
+        if (rule := switch_for(named, "never", None, owner, person, target)) is not None:
+            return "never", rule
+        for kind in (None, "ask"):
+            if (rule := switch_for(named, "never", kind, owner, person, target) or asks_first(named, kind, owner, person, target)):
+                return "ask", rule
+        return None
 
     async def _source_digest(self, mind_id: int) -> str | None:
         """A digest of the message an ask rests on, as it reads now (None when Dom has no copy of it)."""
@@ -380,6 +436,8 @@ class CrossChat:
             "source_chat_id": source, "target_chat_id": target, "target_title": title[:128],
             "text": text, "reason": reason, "leak_score": score,
         }
+        if relay:
+            body["relay"] = True  # the owner's own typed text: his rules about Dom's drafts do not hold it back
         if score is None and (target < 0 or auto):
             body["leak_unavailable"] = True  # a score was wanted and could not be had (not "a private chat is never scored")
         if mind_id is not None and (digest := await self._source_digest(mind_id)) is not None:
@@ -892,6 +950,11 @@ class CrossChat:
                         raise DeliveryRefused("chat gone")
                     if row["kind"] == "message" and row.get("mind_id") is not None:
                         await self._answer_still_due(row["mind_id"], body)
+                    if row["kind"] == "message" and not body.get("relay"):  # a rule saved since it was drafted
+                        if (against := await self._rule_against(target, row.get("mind_id"))) is not None and (
+                            against[0] == "never" or row["send_after"] is not None  # an approved card had his OK
+                        ):
+                            raise DeliveryRefused(f"the owner's rule #{against[1]['id']}")
 
                 try:
                     silent = row["kind"] != "message" and self.dispatch.presence._sleep_end(at, self.dispatch._habits()) is not None

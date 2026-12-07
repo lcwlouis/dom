@@ -336,10 +336,11 @@ class Dispatcher:
         try:
             await self._triage_arrival_body(arrival)
         finally:
-            # A cancelled arrival (its chat migrated, or Dom is stopping) settles only a reply `alert` left to it, so
-            # that ping is not lost; anything else it would have noticed goes unnoticed, as Jev never answered.
+            # A cancelled arrival (its chat migrated, or Dom is stopping) settles only a ping `alert` left to it (a
+            # reply, or a mention held for the owner's words), so it is not lost; anything else it would have noticed
+            # goes unnoticed, as Jev never answered.
             task = asyncio.current_task()
-            if task is None or not task.cancelling() or arrival.msg.replies_to_owner:
+            if task is None or not task.cancelling() or arrival.msg.mentions_owner:
                 try:
                     await self.cross_chat.noticed(arrival.msg, arrival.owner_call)
                 except Exception:
@@ -383,6 +384,27 @@ class Dispatcher:
             turn_log.event("triage", mode="for_owner", state="asleep", scope=scope, verdict=verdict)
         arrival.note_owner_call(verdict)
 
+    async def asked_past_words(self, chat_id: int, lessons: list[str]) -> bool:
+        """Whether Jev, weighing the owner's words (`lessons`), is sure someone in this chat's newest messages wants
+        him, for a note Dom writes him from here (`tell_owner`). No Jev, no answer or an unsure one is no."""
+        if self.jev is None:
+            return False
+        labels = await self.app.store.person_labels(self.app.owner_id)
+        rows = await self.app.store.get_window_from(chat_id, None, TRIAGE_WINDOW * 2)
+        try:
+            with model_request("triage", chat_id, partial(self.model_allowed, chat_id)):
+                await check_model_allowed()
+                verdict = await triage_for_owner(
+                    self.jev, persona_card(self.app.home), self._triage_xml(chat_id, rows), ", ".join(labels) or "the owner",
+                    lessons,
+                )
+        except (JevUnavailable, ModelCallSkipped):
+            return False
+        except Exception:
+            log.exception("could not weigh the owner's words for chat %s", chat_id)
+            return False
+        return verdict.owner_call in ("asking", "urgent")
+
     async def _triage_arrival_body(self, arrival: Arrival) -> None:
         msg = arrival.msg
         chat_id = msg.chat_id
@@ -393,7 +415,8 @@ class Dispatcher:
             scope = store.scope_for(chat_id, msg.chat_type)
             owner = await self._owner_names(msg, scope)
             # What the owner taught Dom about pings from here goes to Jev with the question (cross-chat §5.4).
-            lessons = ping_lessons(await store.mind_rules(), chat_id, msg.sender_id) if owner is not None else []
+            lessons = [rule["description"] for rule in ping_lessons(await store.mind_rules(), chat_id, msg.sender_id)] \
+                if owner is not None else []
             if (state == "asleep" and scope != "owner_dm") or (state == "offline" and scope == "friend_dm"):
                 if owner is not None and self.jev is not None:
                     await self._asleep_owner_check(arrival, scope, owner, lessons)

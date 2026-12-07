@@ -44,8 +44,10 @@ it came from and what became of it.
 
 Tell Dom what you want in your DM: "stop pinging me from the book club", "never ping me about Sam", or "don't ping me
 about polls". A plain rule (a chat or a person, never or ask me first) is kept exactly. One with reasons ("polls are
-never for me") is weighed when Jev judges whether someone is asking for you, and before passing an answer on to that
-chat Dom shows you a card. The preview of an answer Dom is passing on also has **Don't do that**: it stops that message
+never for me") is weighed when Jev judges whether someone is asking for you: a mention it may cover pings you only when
+Jev is sure someone still wants you. A rule about a chat or a person also holds for anything Dom drafts to them: he
+shows you a card first, and a "never" rule about everything there stops it. A rule you save while a message waits to go
+stops that message too. The preview of an answer Dom is passing on also has **Don't do that**: it stops that message
 (or says it is too late) and asks what to stop. **This chat** and **This person** make their next answers wait for your
 card; **Things like this** makes every answer wait for it, until you remove the rule; **Never mind** saves nothing. **Today → Between chats** lists your rules
 with **Remove**, and each chat has a switch, **Things said here may be passed on**: off, that chat's pings always come

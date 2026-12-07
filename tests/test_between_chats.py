@@ -1004,7 +1004,7 @@ async def test_a_never_rule_refuses_to_pass_an_answer_on(make_app):
     await pinged(app)
     await rule(app, action="add", effect="never", chat="The Group")
     refused = await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP))
-    assert refused.startswith("error:") and "not to pass his answers on" in refused
+    assert refused.startswith("error:") and "never to pass his answers on" in refused
 
 
 async def test_the_log_lists_rules_and_the_owner_removes_one_or_seals_a_chat(make_app, browser):
@@ -1189,16 +1189,18 @@ async def test_a_voice_answer_is_checked_again_right_before_it_is_sent(make_app)
     assert (answer["status"], answer["drop_reason"]) == ("dropped", "the ask was closed")
 
 
-async def test_only_never_words_about_pings_reach_jev(make_app):
+async def test_only_never_words_reach_jev(make_app):
     app = make_app()
     await setup(app)
     await rule(app, action="add", effect="free", chat="The Group", description="trivia is always fine to ping")
     await rule(app, action="add", effect="ask", chat="The Group", description="ask me about lunch plans")
-    await rule(app, action="add", effect="never", about="everything", chat="The Group", description="no work stuff")
     jev = await with_jev(app, Jev("no", 0.95))
     await say(app, "anyone up for trivia?", msg_id=5)
-    instructions = jev.calls[0][1]["for_owner"]["instructions"]
-    assert "The owner told Dom" not in instructions
+    assert "The owner told Dom" not in jev.calls[0][1]["for_owner"]["instructions"]
+    # never-words about everything in this chat cover its pings too
+    await rule(app, action="add", effect="never", about="everything", chat="The Group", description="no work stuff")
+    await say(app, "anyone free for the work call?", msg_id=6)
+    assert 'The owner told Dom: "no work stuff"' in jev.calls[-1][1]["for_owner"]["instructions"]
 
 
 async def test_never_words_about_pings_anywhere_leave_answers_alone(make_app):
@@ -1246,3 +1248,119 @@ async def test_a_turn_that_read_outside_content_cannot_change_rules(make_app):
     call = {"function": {"name": "between_chats", "arguments": json.dumps({"action": "add", "effect": "free"})}}
     refused = await execute_tool_call(call, offered, ctx)
     assert refused.startswith("error: Not changed") and rules(app) == []
+
+
+# ---- 1e, cross-family review: rules hold for every send and for mentions -------------------------------------------
+
+
+async def test_rules_about_a_chat_hold_for_a_message_without_an_ask(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await rule(app, action="add", effect="never", about="everything", chat="The Group")
+    refused = await draft(app, chat=str(GROUP), text="he says yes")  # no ask given: the rule still holds
+    assert refused.startswith("error:") and "rule #1" in refused
+    await rule(app, action="remove", id="1")
+    await rule(app, action="add", effect="never", chat="The Group")  # about pings and answers: the owner sees a card
+    card = await draft(app, chat=str(GROUP), text="he says yes")
+    assert card == "Waiting for the owner's OK on a card; it goes out once approved."
+    await app.store.resolve_person(FRIEND, "@fran", "Fran")
+    await rule(app, action="add", effect="ask", person="Fran")  # a person's rule holds for their DM
+    assert (await draft(app, chat=str(FRIEND), text="he says hi")).startswith("Waiting for the owner's OK")
+    await rule(app, action="add", effect="never")  # "never ping me", everywhere: not about sending
+    await approve_chat(app, GROUP - 1, "Book Club")
+    assert "sent yet" in await draft(app, chat=str(GROUP - 1), text="lunch at 2")
+
+
+@pytest.mark.parametrize(("effect", "ask"), [("never", True), ("ask", True), ("never", False)])
+async def test_a_rule_saved_while_a_send_waits_stops_it(make_app, effect, ask):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    args = {"ask": ask_id(app, GROUP)} if ask else {}
+    assert "sent yet" in await draft(app, chat=str(GROUP), text="he says yes", **args)
+    await process_ready(app)
+    await rule(app, action="add", effect=effect, about="pings" if ask else "everything", chat="The Group")
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    assert app.bot.of("send", GROUP) == []
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    assert answer["status"] == "dropped" and answer["drop_reason"] == "the owner's rule #1"
+
+
+async def test_never_words_hold_a_mention_until_jev_weighs_them(make_app):
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="never", description="don't ping me about memes")
+    jev = await with_jev(app, Jev("no", 0.95))
+    await mention(app, 5, text=f"{HANDLE} look at this meme")
+    assert app.bot.of("send", OWNER) == []  # Jev says the owner's words cover it
+    assert "memes" in jev.calls[0][1]["for_owner"]["instructions"]
+    jev.for_owner = "asking"
+    app.dispatch.now.advance(hours=1)
+    await mention(app, 6, sender=FRIEND + 1)
+    assert len(app.bot.of("send", OWNER)) == 1  # a real ask still pings
+
+
+async def test_without_jev_never_words_keep_a_mention_from_pinging(make_app):
+    from dom.jev import JevUnavailable
+
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="never", description="don't ping me about memes")
+    await with_jev(app, Jev(failure=JevUnavailable("down")))
+    await mention(app, 5)
+    assert app.bot.of("send", OWNER) == []
+    [item] = items(app)
+    assert item["state"] == "dropped" and "rule #1" in item["why"]
+    app.dispatch.jev = None  # no Jev at all: the same
+    app.dispatch.now.advance(hours=1)
+    await mention(app, 6, sender=FRIEND + 1)
+    assert app.bot.of("send", OWNER) == []
+
+
+async def test_shadow_sends_the_owner_only_what_main_already_sent(make_app):
+    """Before this stack a mention or a reply to the owner in a group sent today's alert; in shadow that alone goes."""
+    app = make_app(contents=[VOICE])
+    await setup(app, "shadow")
+    await rule(app, action="add", effect="never", chat="The Group")
+    await rule(app, action="add", effect="never", description="don't ping me about memes")
+    jev = await with_jev(app, NoticeJev(), online=(GROUP, FRIEND))
+    await mention(app, 5)  # a mention: today's alert, rules and words only logged
+    await say(app, "anyone know if he's coming?", msg_id=6)  # Jev-noticed, no mention: logged only
+    await say(app, "can you ask him something for me?", msg_id=7, chat=FRIEND)  # a friend's DM: logged only
+    sent = [call[2] for call in app.bot.of("send", OWNER)]
+    assert sent == ['👋 Fran is asking for you in "The Group" · https://t.me/c/9/5']
+    assert all(item["shadow"] for item in items(app))  # composing a ping is logged only (spec §5.5)
+    jev.quiet = False
+    [row] = await app.store.cross_chat_items()
+    note = await owner_says(app, "yes", msg_id=40, reply_to=row["sent_msg_id"])
+    assert "<answering_ask>" not in note and app.bot.of("send", GROUP) == []
+
+
+async def test_never_words_weigh_on_doms_own_note_too(make_app):
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="never", chat=str(FRIEND), description="don't ping me about her memes")
+    jev = await with_jev(app, Jev("no", 0.95), online=())
+    await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, msg_id=3, text="lol look at this meme").model_copy(
+        update={"date": app.dispatch.now()},
+    ))
+    note = await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="Fran sent you a meme.", reason="Fun")
+    assert note.startswith("error:") and "asked not to be told" in note
+    assert "her memes" in jev.calls[-1][1]["for_owner"]["instructions"]
+    [item] = items(app)
+    assert item["state"] == "dropped" and "rule #1" in item["why"]
+    jev.for_owner = "asking"  # Jev is sure she still wants him: the note goes
+    await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, msg_id=4, text="also can he call me?").model_copy(
+        update={"date": app.dispatch.now()},
+    ))
+    assert await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="Fran asks you to call.", reason="She asked") \
+        == "Sent to the owner."
+    app.dispatch.jev = None  # no Jev to weigh his words: no note
+    await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, msg_id=5, text="and another meme").model_copy(
+        update={"date": app.dispatch.now() + timedelta(hours=2)},
+    ))
+    app.dispatch.now.advance(hours=2)
+    assert (await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="One more meme.", reason="Fun")).startswith("error:")

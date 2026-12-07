@@ -62,12 +62,12 @@ def switch_for(rules: list[dict], effect: str, *args) -> dict | None:
                  and rule_applies(rule, *args)), None)
 
 
-def ping_lessons(rules: list[dict], source_chat_id: int, person_id: int | None) -> list[str]:
-    """What the owner said in words about not being pinged from this chat or by this person, for Jev's question
-    whether someone is asking for him. Only rules about pings that say never: Jev reads them as "answer no", which
-    words saying "fine" or "ask me first" never mean."""
-    return [rule["description"] for rule in rules if rule["description"] and rule["kind"] == "ask"
-            and rule["effect"] == "never" and rule_applies(rule, "ask", source_chat_id, person_id)]
+def ping_lessons(rules: list[dict], source_chat_id: int, person_id: int | None) -> list[dict]:
+    """The rules in which the owner said in words not to be pinged from this chat or by this person (about pings, or
+    about everything), for Jev's question whether someone is asking for him. Only rules that say never: Jev reads them
+    as "answer no", which words saying "fine" or "ask me first" never mean."""
+    return [rule for rule in rules if rule["description"] and rule["effect"] == "never"
+            and rule_applies(rule, "ask", source_chat_id, person_id)]
 
 
 def asks_first(rules: list[dict], *args) -> dict | None:

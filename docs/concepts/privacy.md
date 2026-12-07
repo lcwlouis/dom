@@ -596,8 +596,13 @@ beyond the models listed above.
   the chat or person (Telegram IDs), never / ask me first / fine, and, when you
   gave reasons, your words. A plain rule is enforced in code. Words that say
   not to ping you are given only to the Jev question that judges whether
-  someone in that chat (or that person) is asking for you; other words only
-  make Dom ask you before passing an answer on. A turn that read outside
+  someone in that chat (or that person) is asking for you; a ping they may
+  cover, even a mention or Dom's own note, goes only when Jev is sure someone
+  still wants you, and never without Jev. Other words only make Dom ask you
+  before passing an answer on. A rule naming a chat or a person holds for
+  every message Dom drafts to it, an answer or not: a rule about everything
+  that says never refuses it, any other makes it wait for your card. A rule
+  saved while a message waits to go stops it. A turn that read outside
   content cannot change the rules. Each chat's switch (**Things said here may be passed on**,
   on the Between chats page) keeps that chat's asks out of the ping writer:
   its pings go as the fixed line. Rules are listed and removed on that page.
