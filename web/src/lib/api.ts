@@ -1,6 +1,17 @@
 import type { Activity } from "$lib/components/Orbit.svelte";
 import { toast } from "$lib/toast.svelte";
 
+/** Dom right now, for the status pill and the Orbit's pose on every page (`status` in dom/web/api.py). `tone` is how
+ * the pill looks: live work, something waiting for the owner, awake and idle, or resting (asleep or away). */
+export type ShellStatus = {
+  activity: Activity;
+  presence: "online" | "asleep" | "offline";
+  line: string;
+  tone: "live" | "waiting" | "idle" | "rest";
+  href: string;
+};
+export type ShellData = { waiting: number; version: string; status: ShellStatus | null };
+
 export type Upcoming = {
   at: string; when: string; kind: "reminder" | "calendar" | "checkin" | "sending"; text: string;
 };

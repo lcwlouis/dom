@@ -5,18 +5,24 @@
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import SearchBox from "$lib/components/shell/SearchBox.svelte";
   import MenuSheet from "$lib/components/shell/MenuSheet.svelte";
+  import StatusPill from "$lib/components/shell/StatusPill.svelte";
   import type { Destination, Tab } from "$lib/nav";
+  import { shell } from "$lib/shell.svelte";
+  import { sidebar } from "$lib/sidebar.svelte";
   import { theme } from "$lib/theme.svelte";
+  import { cn } from "$lib/utils";
 
-  // Phone: one slim line (logo, menu, theme) that scrolls away with the page. Desktop: the breadcrumb.
+  // Phone: one slim line (the Orbit in Dom's pose, the status pill, search, menu, theme) that scrolls away with the
+  // page. Desktop: the breadcrumb, and the status pill when the sidebar is folded to a rail (open, the sidebar has it).
   let { destination, tab, title, path, current }: { destination: Destination; tab?: Tab; title?: string; path: string; current: Destination } = $props();
 </script>
 
 <header>
   <div class="mx-auto flex h-12 max-w-[68rem] items-center gap-2 px-4 sm:px-6 lg:h-20 lg:gap-3 lg:px-9">
-    <a href="/app" class="flex items-center gap-2 lg:hidden">
-      <Orbit size="sm" activity="idle" class="size-7" />
-      <span class="text-lg font-semibold tracking-tight">dom<span class="text-signal">.</span></span>
+    <a href="/app" class="flex shrink-0 items-center gap-2 lg:hidden">
+      <!-- The pill says the same in words, so the pose is decoration here. -->
+      <span aria-hidden="true"><Orbit size="sm" activity={shell.status?.activity ?? "idle"} waiting={shell.waiting > 0} class="size-7" /></span>
+      <span class="text-lg font-semibold tracking-tight max-sm:sr-only">dom<span class="text-signal">.</span></span>
     </a>
     <nav aria-label="Breadcrumb" class="hidden text-sm lg:block">
       <ol class="flex items-center gap-2 text-muted-foreground">
@@ -33,6 +39,9 @@
         {/if}
       </ol>
     </nav>
+    {#if shell.status}
+      <StatusPill status={shell.status} class={cn("min-w-0 shrink", !sidebar.collapsed && "lg:hidden")} />
+    {/if}
     <div class="ml-auto flex items-center gap-2">
       <SearchBox />
       <MenuSheet {path} {current} />

@@ -4,6 +4,7 @@
   import PanelLeftOpen from "@lucide/svelte/icons/panel-left-open";
   import type { Component } from "svelte";
   import Orbit from "$lib/components/Orbit.svelte";
+  import StatusPill from "$lib/components/shell/StatusPill.svelte";
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { destinations, waiting, type Destination } from "$lib/nav";
   import { shell } from "$lib/shell.svelte";
@@ -101,7 +102,8 @@
   onpointerleave={leave}
 >
   <div class="flex items-center gap-2">
-    <!-- The logo spot is the fold button: the orbit at rest, the panel glyph on hover or keyboard focus. -->
+    <!-- The logo spot is the fold button: the Orbit in Dom's pose (what he's doing, and an amber dot when something
+         waits for you), the panel glyph on hover or keyboard focus. -->
     <Tooltip.Root>
       <Tooltip.Trigger>
         {#snippet child({ props })}
@@ -117,7 +119,9 @@
             aria-keyshortcuts="["
             data-sidebar-toggle
           >
-            <span class="group-hover/logo:hidden group-focus-visible/logo:hidden" aria-hidden="true"><Orbit size="sm" activity="idle" /></span>
+            <span class="group-hover/logo:hidden group-focus-visible/logo:hidden [--orbit-bg:var(--rail)]" aria-hidden="true">
+              <Orbit size="sm" activity={shell.status?.activity ?? "idle"} waiting={shell.waiting > 0} />
+            </span>
             <span class="hidden group-hover/logo:block group-focus-visible/logo:block" aria-hidden="true">
               {#if sidebar.collapsed}<PanelLeftOpen class="size-[1.15rem]" />{:else}<PanelLeftClose class="size-[1.15rem]" />{/if}
             </span>
@@ -134,6 +138,10 @@
       </a>
     {/if}
   </div>
+  <!-- The status pill sits under Dom's name; folded to a rail, the top bar carries it (TopBar.svelte). -->
+  {#if !compact && shell.status}
+    <StatusPill status={shell.status} class="mt-3 self-start" />
+  {/if}
 
   <nav id="sidebar-nav" aria-label="Main" class={cn("flex w-full flex-1 flex-col", compact ? "mt-6 items-center" : "mt-8")}>
     <ul class={cn("flex flex-col gap-1", !compact && "w-full")}>

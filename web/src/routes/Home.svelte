@@ -142,7 +142,7 @@
   <div class="grid gap-4 lg:grid-cols-[1.45fr_1fr]">
     <Card.Root class="orbit-grid" aria-labelledby="presence-title">
       <Card.Content class="flex items-center gap-4 sm:gap-8">
-        <Orbit activity={home.activity} class="-my-2 size-28 sm:size-52" />
+        <Orbit activity={home.activity} waiting={home.waiting.count > 0} class="-my-2 size-28 [--orbit-bg:var(--card)] sm:size-52" />
         <div class="min-w-0 flex-1">
           <p class="kicker text-signal">01 / Presence</p>
           <h2 id="presence-title" class="mt-2 text-[2.1rem] leading-none font-semibold tracking-tight">
