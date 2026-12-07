@@ -2545,20 +2545,20 @@ class Dispatcher:
 
     async def _recent_builds(self, chat_id: int) -> list[dict]:
         """What Dom's code checked on the latest finished builds: what a reply may say about them (turn_ledger). A
-        plugin build's plugin is live only while the owner's approval is of the hash its receipt checked."""
+        plugin build's plugin is live only while the registry runs the hash its receipt checked: approved, and those
+        bytes on disk."""
         rows = await self.app.store.desktop_tasks(chat_id, limit=15)
         found = [
             (row, receipt) for row in rows if row.get("project") and (receipt := projects.receipt_of(row)) is not None
         ][:3]
-        approved = {}
+        live = set()  # the registry's approved plugins: the approved bytes, verified on disk
         if any(isinstance(receipt.get("plugin"), dict) for _, receipt in found):
-            approved = {item["name"]: item["approved_hash"] for item in await self.app.store.list_plugins()
-                        if item["status"] == "approved"}
+            live = {(plugin.manifest.name, plugin.hash) for plugin in await self.app.plugins.approved()}
         builds = []
         for row, receipt in found:
             summary = {"id": row["public_id"], **projects.summary(receipt)}
             if isinstance(plugin := receipt.get("plugin"), dict):
-                summary["live"] = plugin.get("hash") is not None and approved.get(plugin.get("name")) == plugin.get("hash")
+                summary["live"] = (plugin.get("name"), plugin.get("hash")) in live
             builds.append(summary)
         return builds
 

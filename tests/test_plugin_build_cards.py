@@ -71,6 +71,25 @@ async def test_the_card_needs_the_review_and_the_very_bytes_the_build_checked(ma
     assert [plugin.hash for plugin in await app.plugins.approved()] == [digest]
     latest, = await app.dispatch._recent_builds(OWNER)
     assert latest["live"] is True and projects.summary_backs("The dice plugin is live.", [latest]) is True
+    # Live means the registry runs it: approved bytes on disk. A changed or missing folder is not live.
+    (app.home.root / "plugins" / "dice_passes").rename(app.home.root / "dice-moved")
+    assert (await app.dispatch._recent_builds(OWNER))[0]["live"] is False
+    (app.home.root / "dice-moved").rename(app.home.root / "plugins" / "dice_passes")
+    assert (await app.dispatch._recent_builds(OWNER))[0]["live"] is True
+    main.write_text(checked + "# changed after approval\n")  # a new version, pending: the approved one is off
+    assert (await app.dispatch._recent_builds(OWNER))[0]["live"] is False
+
+
+def test_a_live_claim_is_about_the_plugin_it_names_never_the_latest_other_one():
+    weather = {"project": "owner/plugin-weather", "plugin_name": "weather", "plugin": "pass", "outcome": "done", "live": True}
+    dice = {"project": "owner/plugin-dice-passes", "plugin_name": "dice_passes", "plugin": "pass", "outcome": "done",
+            "live": False}
+    newest_first = [weather, dice]
+    assert projects.summary_backs("The dice passes plugin is live.", newest_first) is False
+    assert projects.summary_backs("dice_passes is live now, the plugin is on.", newest_first) is False
+    assert projects.summary_backs("The weather plugin is live.", newest_first) is True
+    assert projects.named("the bus times plugin", "owner/plugin-bus-times", "bus_times")
+    assert not projects.named("the busy times", "owner/plugin-bus-times", "bus_times")
 
 
 async def test_a_card_body_whose_files_are_not_the_checked_ones_is_refused(make_app):
@@ -129,6 +148,8 @@ async def test_draft_plugin_says_so_and_does_nothing_when_builds_are_off(make_ap
     ("I built you a bus-times plugin.", {"plugin"}),
     ("I made sure the plugin has tests.", set()),
     ("It goes live on Tuesday once you approve.", set()),
+    ("It's enabled now.", {"live"}),
+    ("I turned it on for you.", {"live"}),
 ])
 def test_made_and_live_are_claims_the_receipt_must_back(text, claims):
     assert projects.claimed(text) & {"plugin", "live"} == claims
