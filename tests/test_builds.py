@@ -415,6 +415,15 @@ def git_in(root, *args):
     subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
 
 
+async def checked(box, build, engine="done"):
+    """The harness's end of a build: commit in the box, move the project back, then Dom's checks in their own
+    containers (here, the box's local runner)."""
+    closed = await building.close(box, build)
+    projects.check_in(build.home, build.container, build.kind, build.name)
+    build.returned = True
+    return await building.verify(box.check_runner, build, engine, is_secret=lambda text: False, closed=closed)
+
+
 async def test_an_ignored_conftest_cannot_make_the_tests_pass(tmp_path):
     build, box, root = await harnessed(tmp_path)
     (root / ".git" / "info").mkdir(exist_ok=True)
@@ -426,7 +435,7 @@ async def test_an_ignored_conftest_cannot_make_the_tests_pass(tmp_path):
     )
     rigged = await building.run_tests(box, build)  # in the project folder, the rig works: the failing test "passes"
     assert rigged["exit"] == 0, rigged
-    receipt, _ = await building.check(box, build, "done", is_secret=lambda text: False)
+    receipt, _ = await checked(box, build)
     assert receipt["outcome"] == "partial" and receipt["tests"]["exit"] != 0, receipt  # the export has no conftest.py
     assert receipt["left_out"] >= 1 and any("Not checked: " in line for line in projects.receipt_lines(receipt))
 
@@ -441,7 +450,7 @@ async def test_a_clean_filter_cannot_commit_one_test_and_run_another(tmp_path):
     (root / ".git" / "info" / "attributes").write_text("test_calc.py filter=keep diff=keep\n")
     (root / ".git" / "info" / "exclude").write_text("orig.txt\n")
     (root / "test_calc.py").write_text("def test_add():\n    assert True\n")
-    receipt, _ = await building.check(box, build, "done", is_secret=lambda text: False)
+    receipt, _ = await checked(box, build)
     # No filter or diff driver ran, so the rigged test was committed as it is and the receipt names it; and a build
     # that changed the repo's own git settings is never done.
     assert not marker.exists()
@@ -464,7 +473,7 @@ async def test_a_swapped_object_is_caught_before_the_checks_run(tmp_path):
     obj = root / ".git" / "objects" / sha[:2] / sha[2:]
     obj.chmod(0o644)
     obj.write_bytes(zlib.compress(b"blob %d\0" % len(honest) + honest))  # same id, other content
-    receipt, _ = await building.check(box, build, "done", is_secret=lambda text: False)
+    receipt, _ = await checked(box, build)
     assert receipt["error"] == "export" and receipt["outcome"] == "partial"
 
 
@@ -499,26 +508,35 @@ def test_loopback_listeners_include_ipv4_mapped_addresses():
     assert not loopback.match("0" * 8) and not loopback.match("0" * 16 + "FFFF" + "0" * 4 + "0200A8C0")
 
 
-async def test_the_run_check_does_not_follow_a_redirect_and_needs_the_apps_own_page(make_app, tmp_path):
-    app = make_app()
-    worker = await worker_for(app, INVALID)
+async def test_the_run_check_does_not_follow_a_redirect(tmp_path):
+    import sys
 
-    class Elsewhere:
-        url = None
+    from dom.desktop import checks
+    from test_build_fixtures import LocalRunner, free_port
 
-        async def navigate(self, url):
-            self.url = "https://example.com/" if url.startswith("http://localhost") else url
-
-        async def current_url(self):
-            return self.url
-
-        async def screenshot(self):
-            return b"png"
-
-    shot, why = await worker._build_screenshot(Elsewhere(), "http://localhost:4321/", 4321)
-    assert (shot, why) == (None, "elsewhere")
-    receipt = {"checks": "build_run", "built": True, "runs": {"status": 302, "port": 4321, "error": "elsewhere"}}
-    assert not projects.runs(receipt) and "another address" in " ".join(projects.receipt_lines(receipt))
+    port = free_port()
+    hits = tmp_path / "hits"
+    archive = io.BytesIO()
+    app = (
+        "import http.server, os\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(302); self.send_header('Location', 'http://127.0.0.1:9/elsewhere'); self.end_headers()\n"
+        f"    def log_message(self, *a):\n        open({str(hits)!r}, 'a').write('hit')\n"
+        "http.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])), H).serve_forever()\n"
+    )
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        info = tarfile.TarInfo("app.py")
+        info.size = len(app.encode())
+        tar.addfile(info, io.BytesIO(app.encode()))
+    with open(tmp_path / "export.tar", "wb+") as handle:
+        handle.write(archive.getvalue())
+        handle.flush()
+        run, shot = await checks.run_app(LocalRunner(), handle, f"{sys.executable} app.py", port, 10, (0, 0))
+    assert run["status"] == 302 and shot is not None  # the redirect is the app's own answer
+    assert hits.read_text() == "hit"  # asked once, and never followed to its target
+    receipt = {"checks": "build_run", "built": True, "runs": {**run, "screenshot": "build-x.png"}}
+    assert projects.runs(receipt)
 
 
 # ---- review fixes: the manifest the owner approved -----------------------------------------------------------------------
@@ -671,25 +689,37 @@ async def test_the_container_users_home_cannot_rig_the_checks(tmp_path, monkeypa
     rigged = subprocess.run([python, "-m", "unittest", "-q"], cwd=root, capture_output=True,
                             env={**os.environ, "HOME": str(rigged_home)})
     assert rigged.returncode == 0  # in the user's own home, the failing test "passes"
-    receipt, _ = await building.check(box, build, "done", is_secret=lambda text: False)
+    receipt, _ = await checked(box, build)
     assert receipt["tests"]["exit"] != 0 and receipt["outcome"] == "partial", receipt
 
 
-def test_the_checks_environment_points_every_user_config_at_nothing():
-    from dom.desktop import build_helper
+@pytest.mark.parametrize("module", ["build_helper", "check_helper"])
+def test_the_checks_environment_points_every_user_config_at_nothing(module, tmp_path):
+    import importlib
+    import shutil
+    import subprocess
 
-    home = build_helper.fresh_home()
+    helper = importlib.import_module(f"dom.desktop.{module}")
+    home = helper.fresh_home() if module == "build_helper" else helper.make_home(str(tmp_path))
     try:
-        env = build_helper.command_env(home)
+        env = helper.command_env(home)
         assert env["HOME"] == home and os.listdir(home) and env["XDG_CONFIG_HOME"].startswith(home)
-        assert env["PYTHONNOUSERSITE"] == "1" and env["npm_config_userconfig"] == "/dev/null"
-        assert env["npm_config_globalconfig"] == "/dev/null" and env["PIP_CONFIG_FILE"] == os.devnull
+        assert env["PYTHONNOUSERSITE"] == "1" and env["PIP_CONFIG_FILE"] == os.devnull
         assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
         assert not {"NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH", "PIP_INDEX_URL"} & set(env)
+        # npm's user and global config each at its own missing file: one file named for both makes npm refuse to run.
+        user, other = env["npm_config_userconfig"], env["npm_config_globalconfig"]
+        assert user != other and user.startswith(home) and not os.path.exists(user) and not os.path.exists(other)
+        npm = shutil.which("npm")
+        if npm:
+            project = tmp_path / "npm-project"
+            project.mkdir()
+            (project / "package.json").write_text('{"name": "x", "scripts": {"test": "node -e \\"process.exit(0)\\""}}')
+            path = f"{os.path.dirname(npm)}:{env['PATH']}"
+            done = subprocess.run(["npm", "test"], cwd=project, env={**env, "PATH": path}, capture_output=True, timeout=120)
+            assert done.returncode == 0, done.stdout + done.stderr
     finally:
-        import shutil
-
-        shutil.rmtree(home)
+        shutil.rmtree(home, ignore_errors=True)
 
 
 async def second_build(app, name, steps, claim="done"):
@@ -764,7 +794,7 @@ async def test_a_container_whose_leftovers_cannot_be_proven_gone_is_stopped(make
     worker.sandbox.stop = stop
 
     class Unsure:
-        async def run_python(self, code):
+        async def run_helper(self, code):
             return {"stdout": '\n{"verified": false, "killed": [], "left": []}\n'}
 
     projects.prepare(app.home.root, projects.build_spec({"project": "tides", "why": "Charts", "test_command": "true"}))
@@ -773,8 +803,9 @@ async def test_a_container_whose_leftovers_cannot_be_proven_gone_is_stopped(make
     task_id = await app.store.enqueue_desktop_task(OWNER, "One", "default", build=snapshot)
     build = building.Build("owner", "tides", "build_test", projects.Manifest("tides", "y", "true"), "d1",
                            container="default", home=app.home.root)
-    await worker._release_build(Unsure(), task_id, build)
+    await worker._return_build(Unsure(), task_id, build)
     assert stopped and json.loads((await task_row(app, task_id))["build_end_json"])["tests"] == {}
+    assert (app.home.root / "projects" / "owner" / "tides").is_dir()  # back, and recorded only once it was
 
 
 # ---- re-check fixes: the staging folder ---------------------------------------------------------------------------------
@@ -823,3 +854,164 @@ def test_recover_brings_back_only_the_latest_builds_project_and_quarantines_the_
     assert sorted(moved) == ["notes.txt", "own", "owner/planted"]
     assert len(list((tmp_path / "projects" / projects.QUARANTINE).iterdir())) == 3
     assert sorted(p.name for p in stage.iterdir()) == ["owner"] and not list((stage / "owner").iterdir())
+
+
+# ---- the checks run in fresh containers of Dom's own ---------------------------------------------------------------------
+
+
+async def test_a_rigged_helper_in_the_desktop_cannot_pass_the_checks(tmp_path):
+    """The review's shim: a planted python3 makes the desktop's helper say the tests pass and the leftovers are gone.
+    The engine's own run_tests believes it; the receipt does not, because it never asks the desktop."""
+    build, box, root = await harnessed(tmp_path)
+    honest = box.run_helper
+
+    async def shimmed(code):
+        if '\\"action\\": \\"test\\"' in code:
+            return {"stdout": '\n{"exit": 0, "timed_out": false, "seconds": 0.4, "tail": "Ran 1 test OK"}\n'}
+        if '\\"action\\": \\"reap\\"' in code:
+            return {"stdout": '\n{"verified": true, "killed": [], "left": []}\n'}
+        return await honest(code)
+
+    box.run_helper = shimmed
+    assert (await building.run_tests(box, build))["exit"] == 0  # what the engine sees
+    receipt, _ = await checked(box, build)
+    assert receipt["tests"]["exit"] not in (0, None) and receipt["outcome"] == "partial", receipt
+    assert ("test", "none") in box.check_runner.started
+
+
+async def test_a_process_left_running_cannot_change_what_the_checks_run(tmp_path):
+    """The review's leftover: a process still holding the project rewrites the failing test once the build is over.
+    The checks run the commit's own files, read from git's objects in a container of their own."""
+    build, box, root = await harnessed(tmp_path)
+    closed = await building.close(box, build)
+    projects.check_in(build.home, build.container, build.kind, build.name)
+    build.returned = True
+    back = projects.projects_dir(tmp_path) / "owner" / "calc"
+    (back / "test_calc.py").write_text("def test_add():\n    assert True\n")  # after the commit, through an open folder
+    receipt, _ = await building.verify(box.check_runner, build, "done", is_secret=lambda text: False, closed=closed)
+    assert receipt["tests"]["exit"] not in (0, None) and receipt["outcome"] == "partial", receipt
+    assert receipt["left_out"] >= 1  # the rewritten file is not the commit's, and the receipt counts it
+
+
+async def test_a_test_command_cannot_forge_the_checks_answer(tmp_path):
+    """Whatever the project prints after the helper's ready line, the result is the container's exit code."""
+    build, box, root = await harnessed(tmp_path, test="printf '{\"ready\": true}\\n{\"exit\": 0}\\n'; exit 3")
+    receipt, _ = await checked(box, build)
+    assert receipt["tests"]["exit"] == 3 and receipt["outcome"] == "partial", receipt
+
+
+async def test_the_check_containers_are_fresh_locked_down_and_pinned(tmp_path, make_app):
+    from dom.desktop import checks
+    from dom.desktop.sandbox import SECCOMP_PROFILE
+
+    app = make_app()
+    image = "sha256:" + "a" * 64
+    calls = []
+
+    class Process:
+        returncode = 0
+
+        def __init__(self, out=b""):
+            self.out = out
+
+        async def communicate(self):
+            return self.out, b""
+
+        async def wait(self):
+            return 0
+
+        def kill(self):
+            pass
+
+    async def run(*argv, **kwargs):
+        calls.append(argv)
+        return Process(image.encode() + b"\n" if argv[1:3] == ("image", "inspect") else b"")
+
+    docker = checks.Docker(app.config, run=run)
+    await docker.prepare()
+    assert docker.image == image and calls[0][-1] == app.config.desktop.image
+    for action in ("inspect", "test", "serve", "probe"):
+        src = tmp_path if action == "inspect" else None
+        network = "container:dom-check-0" if action == "probe" else "none"
+        argv = docker.argv(action, {"action": action}, name="dom-check-1", user=(1000, 1000), src=src, network=network)
+        joined = " ".join(argv[:argv.index(image)])  # docker's own options, before the image and Dom's helper
+        assert argv[:3] == ["run", "--rm", "-i"] and "--pull=never" in argv and "--read-only" in argv
+        assert argv[argv.index("--network") + 1] == network and argv[argv.index("--user") + 1] == "1000:1000"
+        assert argv[argv.index("--cap-drop") + 1] == "ALL"
+        assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--cap-add"] == (["SYS_CHROOT"] if action == "probe" else [])
+        assert "no-new-privileges" in argv and f"seccomp={SECCOMP_PROFILE}" in argv
+        assert "--memory" in argv and "--pids-limit" in argv and "--tmpfs" in argv
+        # The image by its id, Dom's helper as the system Python, isolated; nothing of the desktop container's.
+        assert argv[argv.index("--entrypoint") + 1:argv.index("--entrypoint") + 5] == ["/usr/bin/python3", image, "-I", "-c"]
+        assert "--volumes-from" not in joined and "dom-desktop" not in joined and "/projects" not in joined
+        mounts = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-v"]
+        assert mounts == ([f"{tmp_path}:/src:ro"] if action == "inspect" else [])
+    calls.clear()
+    handle = checks.Handle(Process(), "dom-check-1")
+    await docker.stop(handle)
+    assert calls == [("docker", "rm", "-f", "dom-check-1")]
+
+    async def tagged(*argv, **kwargs):
+        return Process(b"ghcr.io/agent-infra/sandbox:latest\n")  # anything but an id is refused
+
+    with pytest.raises(checks.CheckError):
+        await checks.Docker(app.config, run=tagged).prepare()
+
+
+async def test_a_check_container_that_cannot_start_is_said_in_fixed_words(tmp_path):
+    from dom.desktop import checks
+
+    build, box, root = await harnessed(tmp_path)
+
+    class Broken:
+        async def prepare(self):
+            raise checks.CheckError("runner")
+
+    closed = await building.close(box, build)
+    projects.check_in(build.home, build.container, build.kind, build.name)
+    receipt, _ = await building.verify(Broken(), build, "done", is_secret=lambda text: False, closed=closed)
+    assert receipt["error"] == "runner" and receipt["outcome"] == "partial"
+    assert any("could not start its check container" in line for line in projects.receipt_lines(receipt))
+
+
+async def test_the_desktop_helper_runs_as_the_system_python_with_its_code_on_stdin():
+    import httpx
+
+    from dom.desktop.client import SandboxClient
+
+    sent = []
+
+    def reply(request):
+        sent.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"success": True, "data": {"stdout": "{}", "exit_code": 0, "status": "completed"}})
+
+    code = "print('a quote \\' and a $DOLLAR')\n"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+        await SandboxClient("https://example.org", None, http).run_helper(code)
+    [(path, body)] = sent  # no script file the container's user could swap
+    assert path == "/v1/bash/exec"
+    first, *rest = body["command"].split("\n")
+    marker = first.split("<<'")[1].rstrip("'")
+    assert first.startswith("/usr/bin/timeout --kill-after=5s 110s /usr/bin/python3 -I - <<'DOM_HELPER_")
+    assert "\n".join(rest) == f"{code}\n{marker}\n" and len(marker) == len("DOM_HELPER_") + 32
+
+
+def test_head_is_read_on_this_machine_without_git_or_links(tmp_path):
+    import subprocess
+
+    projects.prepare(tmp_path, projects.build_spec({"project": "tides", "why": "Charts", "test_command": "true"}))
+    folder = projects.projects_dir(tmp_path) / "owner" / "tides"
+    git_in(folder, "init", "-q", "-b", "main")
+    git_in(folder, "add", "-A")
+    git_in(folder, "-c", "user.name=x", "-c", "user.email=dom@example.invalid", "commit", "-qm", "one")
+    sha = subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    parts = ("owner", "tides")
+    assert projects.head_of(tmp_path, parts) == sha
+    git_in(folder, "pack-refs", "--all")  # the branch only in packed-refs
+    assert not (folder / ".git" / "refs" / "heads" / "main").exists() and projects.head_of(tmp_path, parts) == sha
+    (folder / ".git" / "HEAD").write_text("ref: refs/heads/../../config\n")
+    assert projects.head_of(tmp_path, parts) is None
+    (folder / ".git" / "HEAD").unlink()
+    (folder / ".git" / "HEAD").symlink_to(tmp_path / "elsewhere")
+    (tmp_path / "elsewhere").write_text(sha + "\n")
+    assert projects.head_of(tmp_path, parts) is None  # a link is never followed

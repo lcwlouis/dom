@@ -493,6 +493,49 @@ def git_settings(home: Path, parts: tuple[str, ...]) -> dict[str, str]:
     return found
 
 
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_BRANCH = re.compile(r"refs/heads/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
+
+
+def _read_git(home: Path, parts: tuple[str, ...], folder: tuple[str, ...], name: str, limit: int) -> bytes | None:
+    try:
+        fd = _open_dir(home, (*parts, ".git", *folder))
+    except OSError:
+        return None
+    try:
+        handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    with os.fdopen(handle, "rb") as stream:
+        return stream.read(limit) if stat.S_ISREG(os.fstat(stream.fileno()).st_mode) else None
+
+
+def head_of(home: Path, parts: tuple[str, ...]) -> str | None:
+    """The commit a project's HEAD names, read on this machine from `.git/HEAD` and its branch (a loose ref, or
+    `packed-refs`), every part opened without following links, and without running git. None when it cannot be read.
+    Blocks: call it through a thread."""
+    raw = _read_git(home, parts, (), "HEAD", 4096)
+    text = raw.decode("utf-8", errors="replace").strip() if raw is not None else ""
+    if _SHA.fullmatch(text):
+        return text
+    ref = text.removeprefix("ref: ").strip() if text.startswith("ref: ") else ""
+    pieces = ref.split("/")
+    if not _BRANCH.fullmatch(ref) or any(piece in (".", "..") or piece.endswith(".lock") for piece in pieces):
+        return None
+    loose = _read_git(home, parts, tuple(pieces[:-1]), pieces[-1], 4096)
+    if loose is not None:
+        value = loose.decode("utf-8", errors="replace").strip()
+        return value if _SHA.fullmatch(value) else None
+    packed = _read_git(home, parts, (), "packed-refs", 20_000_000) or b""
+    for line in packed.decode("utf-8", errors="replace").splitlines():
+        sha, _, name = line.strip().partition(" ")
+        if name == ref and _SHA.fullmatch(sha):
+            return sha
+    return None
+
+
 UNRECORDED = "(the last build's end was not recorded)"
 
 
@@ -920,6 +963,7 @@ CHECK_ERRORS = {
     "base": "the commit the build started from is gone.",
     "export": "the commit could not be read out cleanly for the checks.",
     "checks": "the checks stopped before they finished.",
+    "runner": "Dom could not start its check container on this computer.",
 }
 
 

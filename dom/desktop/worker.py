@@ -25,7 +25,7 @@ import httpx
 
 from dom.actions import SendFile
 from dom.agent import _well_formed
-from dom.desktop import build as building, guest_files, network, tools
+from dom.desktop import build as building, checks, guest_files, network, tools
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
@@ -1037,10 +1037,7 @@ class DesktopWorker:
                 outcome = (outcome[0], (*outcome[1], *await self._close_build(client, run, progress)), outcome[2])
         finally:
             if build is not None:  # however the task ended, the project leaves the container
-                try:
-                    await self._release_build(client, task_id, build)
-                finally:
-                    projects.check_in(self.app.home.root, self.container, build.kind, build.name)
+                await self._return_build(client, task_id, build)
         if getattr(self.sandbox, "workspace_mounted", False):
             await workspace.check_cap(self.app, fresh=True)  # a task that ends with the folder full tells the owner once
         return outcome
@@ -1082,29 +1079,40 @@ class DesktopWorker:
             raise
         return build
 
-    async def _release_build(self, client: SandboxClient, task_id: int, build: building.Build) -> None:
-        """Before the project leaves the container: kill whatever there still touches /projects (a server or shell the
-        build left, which could otherwise keep editing the project through its open folder), stopping the whole
-        container when that cannot be done for certain; then record the test fingerprints the next build compares."""
+    async def _return_build(self, client: SandboxClient, task_id: int, build: building.Build) -> None:
+        """Move the project out of the container, once. First kill whatever there still touches /projects (a server
+        or shell the build left), stopping the whole container when the helper does not confirm it. The helper runs
+        through the container's own shell, so this is housekeeping, not a boundary: nothing the checks or the receipt
+        rely on is read in the container. Then, with the project back here, record the test fingerprints the next build
+        compares; a project that could not come back records nothing, which the next build reads as unknown."""
+        if build.returned:
+            return
+        build.returned = True
         try:
-            answer = await building.helper(client, {"action": "reap", "mount": build.mount})
-            clean = answer.get("verified") is True and not answer.get("left")
-        except (SandboxError, OSError, ValueError, TimeoutError):
-            clean = False
-        if not clean and (stop := getattr(self.sandbox, "stop", None)) is not None:
-            log.warning("build %s: processes left in /projects could not all be stopped; stopping the desktop", build.ref)
             try:
-                await stop()
-            except SandboxError as exc:
-                log.warning("could not stop the desktop after a build (%s)", exc)
-            else:
-                self.screen_reset()
-        end = await asyncio.to_thread(projects.fingerprint, build.home, build.parts)
+                answer = await building.helper(client, {"action": "reap", "mount": build.mount})
+                clean = answer.get("verified") is True and not answer.get("left")
+            except (SandboxError, OSError, ValueError, TimeoutError):
+                clean = False
+            if not clean and (stop := getattr(self.sandbox, "stop", None)) is not None:
+                log.warning("build %s: processes left in /projects could not all be stopped; stopping the desktop", build.ref)
+                try:
+                    await stop()
+                except SandboxError as exc:
+                    log.warning("could not stop the desktop after a build (%s)", exc)
+                else:
+                    self.screen_reset()
+        finally:
+            projects.check_in(build.home, self.container, build.kind, build.name)
+        if projects.staged_in(build.home, build.kind, build.name) is not None:
+            return
+        end = await asyncio.to_thread(projects.fingerprint, build.home, build.home_parts)
         await self.app.store.set_build_end(task_id, json.dumps({"tests": end}))
 
     async def _close_build(self, client: SandboxClient, run: Run, progress: Progress) -> tuple[SendFile, ...]:
-        """Dom's own checks once the engine stopped: they write the receipt and decide the outcome, whatever the engine
-        said. Returns the screenshot of the running app, when there is one."""
+        """Dom's own checks once the engine stopped: commit what it left in the container, move the project back here,
+        then check it in fresh containers of Dom's own (dom/desktop/checks.py). They write the receipt and decide the
+        outcome, whatever the engine said. Returns the screenshot of the running app, when there is one."""
         build = run.build
         assert build is not None
         config = self.app.config
@@ -1112,31 +1120,16 @@ class DesktopWorker:
         def is_secret(text: str) -> bool:
             return redact_secrets(text, config) != text
 
-        receipt, files = await building.check(
-            client, build, progress.outcome or None, is_secret=is_secret, screenshot=partial(self._build_screenshot, client),
-        )
+        closed = await building.close(client, build)
+        await self._return_build(client, run.task_id, build)
+        runner = getattr(self.sandbox, "check_runner", None) or checks.Docker(config)
+        receipt, files = await building.verify(runner, build, progress.outcome or None, is_secret=is_secret, closed=closed)
         receipt["tests"] = receipt.get("tests") and {
             **receipt["tests"], "tail": redact_secrets(self._redact(client, receipt["tests"].get("tail", ""), run), config),
         }
         await self.app.store.set_desktop_receipt(run.task_id, json.dumps(receipt, ensure_ascii=False))
         progress.outcome = receipt["outcome"]
         return files
-
-    async def _build_screenshot(self, client: SandboxClient, url: str, port: int) -> tuple[bytes | None, str | None]:
-        """The running app as the browser shows it, opened by Dom's own code, not the engine: (PNG, None), or (None, why)
-        as a projects.RUN_ERRORS key. A page that took the browser anywhere but the app's own port is no screenshot of
-        the app."""
-        try:
-            async with asyncio.timeout(30):
-                await client.navigate(url)
-                await asyncio.sleep(1)
-                if building.loopback_port(await self._browser_url(client)) != port:
-                    await client.navigate("about:blank")
-                    return None, "elsewhere"
-                return await client.screenshot(), None
-        except Exception as exc:
-            log.info("could not take the build's screenshot (%s)", type(exc).__name__)
-            return None, "screenshot"
 
     async def work_own(
         self, row: dict, brief: str, owner: int, guard: Callable[[SandboxClient], Awaitable[str | None]],

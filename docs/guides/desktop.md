@@ -315,7 +315,8 @@ run in the project folder, and `port` (3000–5899, except 4096, which the image
 user check). The folder is empty except during a build: Dom moves the one project being built into it when the build
 starts and back when it ends, however it ends. Before moving it back, Dom kills every process in the container that
 still touches `/projects` (its working folder, an open or mapped file). If it cannot be sure none is left, it stops
-the container. At startup and before every owner task, Dom clears the folder. Only the project the container's latest
+the container. That is housekeeping, so leftovers don't watch the next build, not a boundary: it runs through the
+container's own shell, which a build can rig, and the checks never rely on it. At startup and before every owner task, Dom clears the folder. Only the project the container's latest
 build named goes back to `owner/`; anything else found there goes to `projects/.quarantine/` and is logged, never into
 `owner/`. A plain owner task sees an empty `/projects`. No other project, and nothing of `own/`, is ever in a
 container. Guest and `self-work` containers get no `/projects` at all. While a project is in a build it is missing from
@@ -347,14 +348,19 @@ never count as the build's work.
   and they can run any git command.
 - `run_tests`: the manifest's test command, in its own process group, killed after `[desktop.builds] test_seconds`
   (default 100). It returns the exit code and the last 3,000 characters of output. The test and run commands get a
-  fresh, empty home (with its XDG folders) and no per-user config: no Python user site (`PYTHONNOUSERSITE`), no npm
-  user or global config, no pip config and no global git config. Nothing the build left in the container user's own
-  home (a `usercustomize.py`, an `.npmrc`) reaches them.
+  fresh, empty home (with its XDG folders) and no per-user config: no Python user site (`PYTHONNOUSERSITE`), npm's user
+  and global config each at its own missing file (npm refuses one file named for both), no pip config and no global
+  git config. This run is for the engine to see where it stands; the receipt never uses it.
 - `serve` and `stop_server`: start the run command with `HOST=127.0.0.1` and `PORT` set and wait up to
   `serve_seconds` (default 30) for the port to answer. A redirect is the answer, never followed. A port that already
   answers is refused, and a server listening on anything but loopback (`127.0.0.1`, `::1` or `::ffff:127.0.0.1`) is
   stopped. The app's process id is kept by Dom, not in a file in the container. `stop_server` stops only a process that
-  still leads its own group in the folder it was started in.
+  still leads its own group in the folder it was started in. Like `run_tests`, this is the engine's own view.
+
+These tools run Dom's helper in the container as `/usr/bin/python3 -I`, with its code on stdin, so a `python3`
+planted earlier on the container user's `PATH`, a user site or a script file swapped in /tmp is not what runs. The
+shell that starts it is still the container user's own (the sandbox's shell reads `~/.bashrc`, and a function there
+can stand in for any command), so nothing it answers counts for the receipt.
 
 The tools add no package installs and no network: the container's network rules are unchanged.
 
@@ -362,27 +368,47 @@ The tools add no package installs and no network: the container's network rules 
 `http://localhost:<port>/` (or `127.0.0.1`), on the manifest's port only, to look at the app. Every other local port
 stays closed, the sandbox's own API included, and a page that redirects there is sent back to a blank tab.
 
-**The receipt.** When the build ends, however it ends, Dom's code stops the server and commits whatever changed. It
-then reads that commit out into a fresh folder in the container, straight from git's objects. No filter or attribute
-is applied, each object is checked against its id, and links and submodules are left out. The checks run there, on
-the commit alone. A file the build left outside the commit (an ignored `conftest.py`, say) never reaches them, and the
-receipt counts such files. The checks use the manifest copy taken when the build started, so a build that rewrites
-`dom-project.toml` cannot change how it is judged. The receipt has:
+**The receipt.** When the build ends, however it ends, Dom's code stops the server and commits whatever changed, in
+the container. Then the project leaves the container, and Dom checks it with containers of its own, started with the
+docker CLI on this computer. Nothing of the desktop container is used: no commit of it, no volume, no process.
+
+- Each check container comes from the sandbox image by its id (resolved once per build, `--pull=never`), so a build
+  cannot change it: what a build writes in its own container stays in that container's layer. It runs as the project
+  folder's owner (never root) with `--cap-drop ALL`, `no-new-privileges`, Dom's seccomp profile, a read-only root, an
+  empty `/tmp`, no network but its own loopback, memory and process limits, and a time limit, and it is removed
+  afterwards. Dom's helper in it is `/usr/bin/python3 -I`.
+- **Reading the commit.** The first container gets the project read-only. It reads the commit HEAD names (Dom reads
+  HEAD from the project's files on this computer) and what changed since the build began from git's objects alone,
+  through an empty git folder of its own, so no repo config, hook, filter or attribute is read. Each object is checked
+  against its id, and links and submodules are left out. It hands back the commit's files as a tar. No project code
+  runs in it.
+- **Tests.** The second container gets only that tar. Dom's helper writes the files, says it is ready, and becomes
+  the test command, with a fresh home and no per-user config. The result is the container's exit code, which Docker
+  reports. Whatever the project prints or does inside cannot pass for Dom's answer.
+- **Runs.** The app runs from the tar in a third container with `HOST=127.0.0.1` and `PORT`. A fourth, the probe,
+  shares only its loopback, not its processes or files. It asks the port for `/` without following a redirect, and
+  takes the screenshot with a headless browser whose own sandbox stays on (the probe keeps `SYS_CHROOT` for it, one of
+  the desktop container's own capabilities). No project code runs in the probe.
+
+So a file the build left outside the commit (an ignored `conftest.py`, say) never reaches the checks, and the receipt
+counts such files. Nothing still running in the desktop container, and nothing it changed there (a planted
+`python3`, a replaced `npm`), can reach them either. The checks use the manifest copy taken when the build started, so
+a build that rewrites `dom-project.toml` cannot change how it is judged. The receipt has:
 
 - **Built**: a new commit, with its files and line counts.
 - **Tests**: pass or fail with the exit code, or timed out. Test files the build added, removed or changed are listed.
   These come from fingerprints Dom took on the host when the build began, compared with the commit, so they don't
   rest on what git in the container says.
-- **Runs**: the port answered 200–399 and a screenshot of the app's own page was saved, which is sent to the owner
-  with the report. A page that takes the browser to another address is no screenshot of the app.
+- **Runs**: the port answered 200–399 in the check containers and the probe took a screenshot of the page, which is
+  sent to the owner with the report.
 - **Looks right**: always "not checked by code".
 - The test and run commands the checks used.
 
 A build that changed the repo's own git settings (`.git/config` or a file in `.git/info/`, where excludes and
 attributes live) is never done. Neither is one whose project's test files changed between the end of the last build
-and its own start. Dom records fingerprints of the test files as each build leaves the container and compares them
-when the next build arrives. A build that never recorded its end (a crash) counts as a change. A hand edit to the
-tests between builds therefore costs one build its "done"; the build after it is judged normally. Dom fingerprints those files on the host when the build begins and again when it ends.
+and its own start. Dom fingerprints the test files on this computer once each build's project is back, and compares
+them when the next build arrives. A build that never recorded its end (a crash) counts as a change. A hand edit to the
+tests between builds therefore costs one build its "done"; the build after it is judged normally.
 Why a check could not finish is shown in fixed words; what git or the project printed stays in Dom's log.
 
 A build is **done** only when every check it asked for passed and the engine also said done. A check that failed
@@ -393,12 +419,10 @@ latest build, never to another project's receipt. A denial, condition or doubt b
 ("not all tests pass", "once the tests pass") means it isn't one. The output tail stored with the receipt has secrets
 redacted. Changed files with text that looks like a secret are flagged on the receipt.
 
-**What the checks still trust.** The checks run in the container, as the same user as the engine. A process the
-engine starts and leaves running (outside `/projects`) can still interfere with them while they run, for example by
-rewriting the export of the commit. The image's Node toolchain (`/opt/fnm`, `/opt/nodejs`, which
-`/usr/local/bin/node` links to) is writable by that user, so a Node-based check is only as trustworthy as the
-container. Python checks use the image's root-owned `/usr/bin/python3`. Running the checks as another user is the
-next step.
+**What the checks trust.** Docker on this computer, the sandbox image as Docker holds it (by id), and the project's
+own git objects, each checked against its id. They do not trust the desktop container or anything its helper says.
+The probe's browser renders the build's own page with its sandbox on, in a container with nothing of the owner's and no
+network beyond the app's loopback.
 
 **Size.** A project may hold 200 MB and all projects 2,000 MB (`project_mb`, `total_mb`), dependency folders
 (`node_modules`, `.venv`, `__pycache__` and the like) included. Dom measures after every step of a build, and a build
@@ -406,8 +430,8 @@ over either cap stops.
 
 **Files and backups.** The dashboard's Files page has a **Projects** root: read-only, `.git` hidden, links and
 hidden files not shown. A project shows its recent commits and the checks from its latest receipt. Dom's host process
-never runs git on a project, because a repository's own config can run programs. The commit list comes from the
-receipt. `dom backup` archives projects the way it does the workspace, without links and without dependency folders.
+never runs git on a project, because a repository's own config can run programs (the checks run git in a container
+of their own, with no repo config). The commit list comes from the receipt. `dom backup` archives projects the way it does the workspace, without links and without dependency folders.
 
 ## Sandbox responses
 

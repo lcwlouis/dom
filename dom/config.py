@@ -656,7 +656,9 @@ class BuildsConfig(BaseModel):
         description="Seconds the project's test command may run, for the build's run_tests tool and for the check after it.",
     )
     serve_seconds: int = Field(
-        30, ge=5, le=60, description="Seconds the project's run command has to answer on its port before serve gives up.",
+        30, ge=5, le=60,
+        description="Seconds the project's run command has to answer on its port, for the build's serve tool and for the "
+        "run check after it.",
     )
     project_mb: int = Field(
         200, ge=10, le=5000,

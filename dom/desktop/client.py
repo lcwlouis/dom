@@ -402,6 +402,19 @@ class SandboxClient:
             raise SandboxError("invalid sandbox bash response")
         return {key: result.get(key) for key in ("exit_code", "stdout", "stderr")}
 
+    async def run_helper(self, code: str) -> dict:
+        """Dom's own Python (the build helper) in the container: the system interpreter by its full path, isolated
+        (-I: no user site, no PYTHON* variables, not the current folder), with the code on stdin, so no file the
+        container's user can write, and no PATH entry, is the program. Defence in depth only: the receipt never rests
+        on what this answers (see dom/desktop/checks.py)."""
+        marker = f"DOM_HELPER_{secrets.token_hex(16)}"
+        result = await self.bash(
+            f"/usr/bin/timeout --kill-after=5s 110s /usr/bin/python3 -I - <<'{marker}'\n{code}\n{marker}\n"
+        )
+        if not isinstance(result, dict):
+            raise SandboxError("invalid sandbox bash response")
+        return {key: result.get(key) for key in ("exit_code", "stdout", "stderr")}
+
     async def read_file(self, path: str) -> dict | None:
         return await self._json("file/read", {"file": path})
 

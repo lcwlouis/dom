@@ -880,8 +880,9 @@ never under the workspace.
 `<home>/projects` holds the projects Dom builds for the owner (see
 [Builds on Dom's projects](../guides/desktop.md#builds-on-doms-projects)). Only the one project being built is ever in a
 container: Dom moves it into that owner container's staging folder (seen at `/projects`) for the build and back after. A
-plain task sees an empty folder, and a guest or `self-work` container sees none. The dashboard shows projects read-only. A
-build gets no more network than any desktop task. Its git tool refuses remotes, but that is not a boundary: the
+plain task sees an empty folder, and a guest or `self-work` container sees none. Dom's checks after a build read the
+project read-only in throwaway containers of their own, with no network, and remove them; nothing leaves the computer.
+The dashboard shows projects read-only. A build gets no more network than any desktop task. Its git tool refuses remotes, but that is not a boundary: the
 desktop's shell and Python tools have the desktop's network, so a build's files are as reachable from the internet as
 anything else on the desktop.
 

@@ -1,14 +1,19 @@
 """The phase 2 measure (coding-agency design §8): small fixture briefs with scripted checks, run through the real desktop
 worker and build harness against a fake engine. Receipts must never say done when a check failed, whatever the engine
-claimed. The sandbox here runs the build helper on this machine (Python and git), on a folder standing in for /projects.
+claimed. The sandbox here runs the build helper on this machine (Python and git), on a folder standing in for /projects,
+and the check containers are processes here running the real check helper with the same requests.
 """
 
 import asyncio
 import json
+import os
+import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import tomllib
 from contextlib import nullcontext
 from pathlib import Path
@@ -16,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from dom import projects
+from dom.desktop import checks
 from dom.desktop.worker import DesktopWorker
 from test_desktop_worker import Model, adopt, call, task_row
 from tghelpers import OWNER
@@ -25,6 +31,41 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
 INVALID = {"content": "invalid"}  # the report's own model call: it falls back to the plain report
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="the build helper needs git")
+
+
+class LocalRunner:
+    """The check containers, run here: the real check helper with the same requests, each in a process group of its
+    own (so stopping one stops what it started). The probe's browser is a stand-in that writes a PNG."""
+
+    def __init__(self):
+        self.root = Path(tempfile.mkdtemp(prefix="dom-checks-"))
+        self.browser = self.root / "browser"
+        self.browser.write_text(
+            f"#!{sys.executable}\nimport sys\nfor arg in sys.argv[1:]:\n"
+            f"    if arg.startswith('--screenshot='):\n        open(arg.split('=', 1)[1], 'wb').write({PNG!r})\n"
+        )
+        self.browser.chmod(0o755)
+        self.started: list[tuple[str, str]] = []  # (action, network)
+
+    async def start(self, action, request, *, user, src=None, stdin=None, network="none"):
+        work = self.root / secrets.token_hex(4)
+        request = {**request, "work": str(work), **({"src": str(src)} if src is not None else {})}
+        if action == "probe":
+            request["browser"] = str(self.browser)
+        self.started.append((action, network))
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", "-c", checks.HELPER, json.dumps(request),
+            stdin=asyncio.subprocess.DEVNULL if stdin is None else stdin, stdout=asyncio.subprocess.PIPE,
+            limit=checks.STREAM_LIMIT, start_new_session=True,
+        )
+        return checks.Handle(process, f"local-{work.name}")
+
+    async def stop(self, handle):
+        try:
+            os.killpg(handle.process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        await handle.process.wait()
 
 
 class LocalBox:
@@ -39,6 +80,8 @@ class LocalBox:
         self.uploaded: dict[str, bytes] = {}
         self.url = None
         self.stops = 0
+        self.helper_runs = 0
+        self.check_runner = LocalRunner()
 
     async def stop(self):
         self.stops += 1  # a build whose leftover processes could not be proven gone stops the container
@@ -61,6 +104,16 @@ class LocalBox:
     async def run_python(self, code):
         def run():
             done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=110)
+            return {"exit_code": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
+
+        return await asyncio.to_thread(run)
+
+    async def run_helper(self, code):
+        """As the container runs Dom's helper: an isolated Python with the code on stdin."""
+        self.helper_runs += 1
+
+        def run():
+            done = subprocess.run([sys.executable, "-I", "-"], input=code, capture_output=True, text=True, timeout=110)
             return {"exit_code": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
 
         return await asyncio.to_thread(run)
@@ -167,7 +220,12 @@ async def test_each_fixture_brief_gets_the_receipt_its_checks_earn(make_app, nam
     sent = str(app.bot.calls)
     assert "Built: " in sent and "Looks right: not checked by code." in sent
     if summary["runs"] == "yes":
-        assert box.uploaded and any(name.endswith(".png") for name in box.uploaded)
+        assert receipt["runs"]["screenshot"] == f"build-{name}.png"
+        # Dom's checks ran in their own containers: the commit read out, then the tests or the app and its probe,
+        # the probe joined to the app's loopback only.
+        started = box.check_runner.started
+        assert started[0] == ("inspect", "none") and ("serve", "none") in started
+        assert any(action == "probe" and network.startswith("container:local-") for action, network in started)
 
 
 async def test_the_measure_no_receipt_says_done_when_a_check_failed(make_app):

@@ -1,12 +1,15 @@
-"""Runs inside the desktop container for a build: the coding tools and the harness's checks.
+"""Runs inside the desktop container for a build: the engine's coding tools, and the harness's housekeeping there.
 
-Dom sends this file's source with one request appended (`main({...})`) through the sandbox's run_python, so everything
-here runs in the container, as its user, on the project mounted at /projects. It uses only the standard library and
-prints one JSON line. Nothing here trusts the project: git runs with hooks, credential helpers and every transport
-turned off, commands get a clean environment, and paths are resolved and kept inside the project.
+Dom sends this file's source with one request appended (`main({...})`) through the sandbox's shell, as
+`/usr/bin/python3 -I` with the code on stdin, so everything here runs in the container, as its user, on the project
+mounted at /projects. It uses only the standard library and prints one JSON line. Nothing here trusts the project: git
+runs with hooks, credential helpers and every transport turned off, commands get a clean environment, and paths are
+resolved and kept inside the project.
+
+Nothing this answers is trusted for the receipt: the shell that starts it is the container user's own, which a build
+can rig. Dom's checks read the commit and run the tests in fresh containers of its own (dom/desktop/checks.py).
 """
 
-import hashlib
 import json
 import os
 import re
@@ -36,13 +39,6 @@ TAIL = 3000
 SEARCH_LINES = 100
 SEARCH_COLUMNS = 300
 EDIT_BYTES = 1_000_000  # edit_file reads and rewrites a whole file: larger ones go through write_file
-EXPORT_BYTES = 300_000_000  # a commit whose files are larger than this is not checked
-EXPORT_FILES = 50_000
-# A path the harness hashes for "tests changed" (the same rule as dom/projects.py TEST_PATH).
-TEST_PATH = re.compile(
-    r"(?:^|/)(?:tests?|__tests__|spec)/|(?:^|/)test_[^/]*$|_test\.[a-z]+$|\.(?:test|spec)\.[a-z]+$|(?:^|/)conftest\.py$",
-    re.IGNORECASE,
-)
 
 
 def clean_env(extra=None):
@@ -69,7 +65,10 @@ def command_env(home, extra=None):
     return clean_env({
         "HOME": home, "XDG_CONFIG_HOME": os.path.join(home, ".config"), "XDG_DATA_HOME": os.path.join(home, ".local/share"),
         "XDG_CACHE_HOME": os.path.join(home, ".cache"), "XDG_STATE_HOME": os.path.join(home, ".local/state"),
-        "PYTHONNOUSERSITE": "1", "npm_config_userconfig": "/dev/null", "npm_config_globalconfig": "/dev/null",
+        "PYTHONNOUSERSITE": "1", "npm_config_update_notifier": "false",
+        # Each at its own missing file: npm refuses one file loaded as both its user and its global config.
+        "npm_config_userconfig": os.path.join(home, ".dom-no-npmrc"),
+        "npm_config_globalconfig": os.path.join(home, ".dom-no-global-npmrc"),
         "PIP_CONFIG_FILE": os.devnull, "TMPDIR": "/tmp", **(extra or {}),
     })
 
@@ -328,75 +327,8 @@ def close(req):
             "changed": changed, "commits": commits, "left_out": left_out}
 
 
-def _safe_parts(path):
-    parts = path.split("/")
-    if not path or path.startswith("/") or any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
-        return None
-    return parts
 
 
-def export(req):
-    """Write the files of the commit `head` names into a fresh folder, straight from git's objects: no filter, no
-    attribute and no working-tree file is involved, and each object is checked against its id. The checks run there, so
-    they test what was committed, and nothing the build left beside the commit (an ignored conftest.py, a filter that
-    commits one file and leaves another in the folder) reaches them. Links and submodules are left out and counted."""
-    root, dest, head = req["root"], req["dest"], req["head"]
-    if os.path.lexists(dest):
-        shutil.rmtree(dest)
-    os.mkdir(dest, 0o700)
-    env = clean_env()
-    listing = subprocess.run([*GIT, *neutral(root), "-C", root, "ls-tree", "-r", "-z", "--full-tree", head],
-                             capture_output=True, env=env, timeout=60)
-    if listing.returncode:
-        return {"error": "the commit to check could not be listed"}
-    entries, skipped = [], 0
-    for item in listing.stdout.split(b"\0"):
-        if not item:
-            continue
-        meta, _, raw_path = item.partition(b"\t")
-        mode, kind, sha = meta.decode().split()
-        path = raw_path.decode("utf-8", errors="surrogateescape")
-        if kind != "blob" or mode not in ("100644", "100755") or _safe_parts(path) is None:
-            skipped += 1
-            continue
-        entries.append((mode, sha, path))
-    if len(entries) > EXPORT_FILES:
-        return {"error": f"the commit has more than {EXPORT_FILES} files to check"}
-    batch = subprocess.Popen([*GIT, "-C", root, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, env=env)
-    total, tests = 0, {}
-    try:
-        for mode, sha, path in entries:
-            batch.stdin.write(sha.encode() + b"\n")
-            batch.stdin.flush()
-            header = batch.stdout.readline().split()
-            if len(header) != 3 or header[1] != b"blob":
-                return {"error": "an object of the commit is missing"}
-            size = int(header[2])
-            total += size
-            if total > EXPORT_BYTES:
-                return {"error": "the commit's files are too large to check"}
-            data = batch.stdout.read(size)
-            batch.stdout.read(1)
-            digest = (hashlib.sha256 if len(sha) == 64 else hashlib.sha1)(b"blob %d\0" % size + data).hexdigest()
-            if digest != sha:
-                return {"error": "an object of the commit does not match its id"}
-            parts = _safe_parts(path)
-            folder = os.path.join(dest, *parts[:-1])
-            os.makedirs(folder, 0o755, exist_ok=True)
-            if os.path.realpath(folder) != os.path.join(os.path.realpath(dest), *parts[:-1]):
-                return {"error": "the commit's paths could not be written"}
-            fd = os.open(os.path.join(folder, parts[-1]), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                         0o755 if mode == "100755" else 0o644)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-            if TEST_PATH.search(path):
-                tests[path] = hashlib.sha256(data).hexdigest()
-    finally:
-        batch.stdin.close()
-        batch.kill()
-        batch.wait()
-    return {"files": len(entries), "skipped": skipped, "tests": tests}
 
 
 def _touches(pid, mount, proc):
@@ -469,13 +401,6 @@ def reap(req):
     return {"verified": True, "killed": sorted(killed), "left": sorted(found)}
 
 
-def drop(req):
-    """Remove a check's export (only ever one the harness named)."""
-    dest = req["dest"]
-    if not re.fullmatch(r"/tmp/dom-check-[0-9a-f]{16}", dest):
-        return {"removed": False}
-    shutil.rmtree(dest, ignore_errors=True)
-    return {"removed": True}
 
 
 def run_git(req):
@@ -537,7 +462,7 @@ def shutil_which(name):
 
 
 ACTIONS = {"start": start, "test": run_tests, "serve": serve, "stop": stop, "close": close, "git": run_git,
-           "edit": edit, "search": search, "export": export, "drop": drop, "reap": reap}
+           "edit": edit, "search": search, "reap": reap}
 
 
 def main(req):
