@@ -54,44 +54,33 @@ checks that it starts and rolls back on failure.
 ## Quick start
 
 You need Linux or macOS with Git, [uv](https://docs.astral.sh/uv/) and Python 3.12, a Telegram account, and an
-[OpenRouter](https://openrouter.ai) API key. This runs Dom in the foreground to try it; for a service that starts at
-boot, follow [Run Dom on a Raspberry Pi](docs/guides/raspberry-pi.md).
+[OpenRouter](https://openrouter.ai) API key. This is the quickest way to try Dom; for an always-on service on a Pi,
+follow [Run Dom on a Raspberry Pi](docs/guides/raspberry-pi.md).
 
 1. **Create the bot.** In Telegram, message [BotFather](https://core.telegram.org/bots/tutorial#obtain-your-bot-token), send `/newbot` and keep the token.
    To let Dom see ordinary group messages, turn off *Group Privacy* in the bot's settings.
 
-2. **Install Dom and make a home folder** for its settings and memory:
+2. **Install Dom:**
 
    ```sh
    git clone https://github.com/lcwlouis/dom.git
    cd dom
    uv sync --frozen
-   uv run dom init ~/dom-home --timezone Asia/Singapore   # your own IANA timezone
    ```
 
-   `init` prints a claim code (also saved in `~/dom-home/.claim`). You'll need it in step 5.
-
-3. **Add your keys:**
+3. **Set it up.** This makes a home folder for Dom's settings and memory, takes your keys, checks each one and starts
+   Dom:
 
    ```sh
-   cp ~/dom-home/.env.example ~/dom-home/.env
-   chmod 600 ~/dom-home/.env
+   uv run dom setup ~/dom-home
    ```
 
-   Set `TELEGRAM_BOT_TOKEN` and `OPENROUTER_API_KEY` in `~/dom-home/.env`. Then open `~/dom-home/SOUL.md` and make Dom
-   yours.
+   Prefer a browser? Add `--web`.
 
-4. **Check and start it:**
+4. **Claim it.** Setup prints a `/claim <code>` line. Open a private chat with your bot and send it. Then send `/wake`
+   and say hi.
 
-   ```sh
-   uv run dom doctor ~/dom-home
-   uv run dom run ~/dom-home
-   ```
-
-   On a first run, `doctor` warns that there is no owner, database or backup yet; that's expected. Plugins need
-   Bubblewrap on Linux, so on macOS the plugin checks warn too.
-
-5. **Claim it.** Open a private chat with your bot and send `/claim <code>`. Then send `/wake` and say hi.
+To set it up by hand instead, follow [Set up by hand](docs/getting-started/quick-start.md#set-up-by-hand).
 
 Next: [your first day with Dom](docs/getting-started/first-day.md) covers adding Dom to a group, the dashboard and
 spend limits.

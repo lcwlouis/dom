@@ -690,8 +690,33 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
     return _unique_ids([check for check in checks if wanted(check.module)])
 
 
+TROUBLESHOOTING = "docs/guides/troubleshooting.md"
+# Every check id that docs/guides/troubleshooting.md has a section for. `openrouter.spend` and `models` are families:
+# one section covers `openrouter.spend.<variable>` and every `models.<role>` without a section of its own.
+DOCUMENTED_IDS = frozenset({
+    "backups", "bwrap", "config", "config.unknown", "database", "desktop", "disk", "gifs", "google.client",
+    "google.connected", "home", "jobs.budget", "jobs.paused", "jobs.prereq", "jobs.search", "memory", "models",
+    "models.chat", "models.search", "models.triage", "online", "openrouter.spend", "owner", "plugin.sandbox",
+    "secrets", "self-work", "service.oom-policy", "soul", "studio", "stt", "t3", "telegram.bot-change",
+    "telegram.menu", "telegram.privacy", "telegram.token", "timezone", "video-links", "web", "workspace",
+})
+
+
+def anchor_for(check_id: str) -> str | None:
+    """The troubleshooting section for a check id, or None when it has none."""
+    if check_id in DOCUMENTED_IDS:
+        return check_id
+    if check_id.startswith("openrouter.spend."):
+        return "openrouter.spend"
+    if check_id.startswith("models."):
+        return "models"
+    return None
+
+
 def format_check(check: Check) -> str:
-    return f"{check.status} {check.name}: {check.detail}"
+    line = f"{check.status} {check.name}: {check.detail}"
+    anchor = anchor_for(check.id) if check.status != "ok" else None
+    return f"{line} → {TROUBLESHOOTING}#{anchor}" if anchor else line
 
 
 def run(home: Path, *, online: bool = False) -> int:

@@ -47,6 +47,13 @@ the home's `media/` folder (size-capped by `studio.keep_cap_mb`), and Dom looks 
 a generated photo before sending it when Dom's chat model takes images. See
 [Media Dom sees and sends](../concepts/privacy.md#media-dom-sees-and-sends).
 
+## Set it up
+
+**Settings → Setup → Studio**, or `dom setup <home> studio`, asks where the studio runs (on this machine, on a rented
+cloud GPU, or external APIs only), asks for its address and token, and tests it with a harmless health request. See
+[Choose where the studio runs](#choose-where-the-studio-runs). Outside Dom you run the studio itself on its host
+([studio guide](../../studio/README.md)) and, for a cloud GPU, join it and Dom's host to one Tailscale network.
+
 ## How readily Dom adds media
 
 `studio.spontaneity` sets how readily Dom adds a voice note, video note or photo unprompted, in replies and when

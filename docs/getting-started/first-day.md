@@ -1,7 +1,24 @@
 # Your first day with Dom
 
-Once you've [claimed Dom and tried a DM](quick-start.md), shape Dom's voice, try one group and make a first backup.
-You can do this with the same home folder you created in the quick start.
+Once you've [claimed Dom and tried a DM](quick-start.md), see what is set up, shape Dom's voice, try one group and make
+a first backup. You can do this with the same home folder you created in the quick start.
+
+## See what is set up
+
+Open **Settings → Setup** in the dashboard (`uv run dom dashboard-link ~/dom-home` prints a link, as
+[below](#open-the-dashboard-on-your-phone)), or send `/setup` in your DM for the same list as a card. It shows each part
+of Dom in three groups: **Required**, **Recommended** and **Optional**. A part that isn't set up is just listed as not
+set up. Nothing nags you about it.
+
+- **Set up** or **Change** opens the same wizard as `dom setup`, at that part. Search, Google, the media studio and
+  scheduled jobs are here.
+- **Check** asks the live services, such as Telegram and your model providers. It can use a little of your balance, and
+  runs at most once every 30 seconds per part.
+- A part the browser can't change shows the command to run on the machine Dom runs on instead. The Telegram bot token and
+  how the dashboard itself is reached are never changed from the dashboard.
+- A part that needs attention says why and links to [Troubleshooting](../guides/troubleshooting.md).
+
+`/setup` never takes a secret and refuses anything shaped like a key.
 
 ## Make Dom sound like your Dom
 
@@ -22,9 +39,14 @@ administrator. Send a message in the group and use the approval card in your DM.
 `/pending` in your DM to bring it back.
 
 Dom chooses when to reply, so try addressing Dom by name. Use `/status` to check presence and `/chats` to see the
-groups and DMs Dom knows. Presence is per chat and quiet hours follow your configured time zone. Use `/wake` or
+groups and DMs Dom knows. See [Groups and friends](../guides/groups-and-friends.md).
+
+## Presence and sleep
+
+Presence is per chat: an approved chat can be online, offline or asleep. Setup asked when Dom sleeps (a window of four
+to eleven hours, `23:59-07:30` by default), and the window follows your configured time zone. Dom adjusts it later from
+your chat rhythm. Change it in **Settings → Setup → Time and place** or with `dom setup ~/dom-home basics`. Use `/wake` or
 `/sleep` in your own DM, with an approved chat ID if you want to target that chat.
-See [Groups and friends](../guides/groups-and-friends.md).
 
 ## Set a spending limit
 
@@ -32,19 +54,20 @@ The default daily cap is USD 1. Set a monthly cap if you want a ceiling across t
 per-area limits for chat, media, search, desktop and memory. Your DM still adds to the reported totals.
 It is exempt from caps by default, so set `cap_owner_dm = true` if you want those limits to apply in your DM too.
 
-Edit `~/dom-home/config.toml` and restart Dom to apply file changes. With the dashboard enabled, you can make these
-changes in **Settings → Spend** without restarting. See [Spend limits](../guides/spend-limits.md).
+Setup asks for the daily and monthly caps. Change them any time in **Settings → Spend** without restarting, or edit
+`~/dom-home/config.toml` and restart Dom. See [Spend limits](../guides/spend-limits.md).
 
-## Try the dashboard on your machine
+## Open the dashboard on your phone
 
-The dashboard starts off. To try it locally, keep the listener on `127.0.0.1` and use a bearer token as described
-in [Local testing with a bearer token](../guides/dashboard.md#local-testing-with-a-bearer-token). The local mode needs
-the token in an HTTP header on each request, including requests from a browser. The guide includes a command to
-check access.
+On the machine that runs Dom, `uv run dom dashboard-link ~/dom-home` prints a one-time sign-in link for a dashboard set
+to **This machine only**. It works once, for 10 minutes, and signs that browser in for 14 days. Over SSH it also prints
+the `ssh -L` line that forwards the port to your own computer. A phone can't reach this machine, so for a phone, or any
+other device, put the dashboard behind Cloudflare Access: choose it in `dom setup ~/dom-home dashboard`, then follow
+[Publish with Cloudflare Access](../guides/dashboard.md#publish-with-cloudflare-access). Sign in there with your
+Access login.
 
 Home shows presence and what is waiting for you. Use **Chats** to see conversations, **Memory** to inspect notes
-and **Settings → Spend** to review costs. To open the dashboard from another device, follow the
-[Cloudflare Access setup](../guides/dashboard.md).
+and **Settings → Spend** to review costs.
 
 ## Make a first backup
 

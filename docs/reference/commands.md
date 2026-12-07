@@ -11,6 +11,7 @@ them in its command menu and shows the numbered action buttons on command cards.
 | --- | --- |
 | `/claim <code>` | Claim a new bot from a private chat using the code from `dom init`. |
 | `/status` | Shows presence, unread messages and usage. |
+| `/setup` | Shows what is set up and what isn't, as a card that closes itself, with a dashboard link when `web.public_url` is set. It never takes a secret and refuses anything shaped like a key. Change a part in **Settings → Setup**, or with `dom setup <home> <module>`. |
 | `/chats` | Lists groups and DMs Dom knows about. |
 | `/pending` | Resends pending chat approval prompts. |
 | `/wake [chat_id]`, `/sleep [chat_id]` | Changes presence in the owner DM or a specified approved chat. An unqualified `/wake` confirms the wake before catching up. |
@@ -55,7 +56,8 @@ Run commands in the Dom app environment. Here `<home>` is the path to your home 
 | `dom init <home>` | Create a home and claim code. Use `--timezone` to set the time zone. |
 | `dom run <home>` | Run the Telegram bot. |
 | `dom doctor <home>` | Check configuration and health. Add `--online` to contact Telegram and model providers. |
-| `dom setup <home>` | [Guided setup](../getting-started/quick-start.md#guided-terminal-setup). Add a module name to configure one part, such as `studio` for [where the studio runs](../guides/studio.md#choose-where-the-studio-runs). |
+| `dom setup <home> [module]` | [Guided setup](#dom-setup), in the terminal or with `--web` in your browser. Add a module name to configure one part, such as `studio` for [where the studio runs](../guides/studio.md#choose-where-the-studio-runs). |
+| `dom dashboard-link <home>` | Print a one-time sign-in link for the dashboard on this machine ([details](#dom-dashboard-link)). |
 | `dom install-service <home>` | Preview systemd user units. Add `--yes` to install and start them. |
 | `dom deploy <home> <tag>` | Deploy a tagged release in the [Pi service layout](../guides/update-and-roll-back.md). |
 | `dom backup <home>` and `dom restore <archive> <home>` | Archive the home and database or restore into an empty home. |
@@ -67,3 +69,25 @@ Run commands in the Dom app environment. Here `<home>` is the path to your home 
 | `dom memory requeue-import <home>` | Count approved imports still waiting to be filed. `--apply` backs up and requeues eligible facts. |
 | `dom import-v2 <old_workspace> <home> --owner-id <id>` | Import a V2 workspace. |
 | `dom eval tone --home <home>` and `dom eval pairs --home <home> --out <file>` | Inspect reply style or write a set of reply comparisons inside the home. |
+
+### `dom setup`
+
+`dom setup <home> [module] [options]` walks the setup steps from [the quick start](../getting-started/quick-start.md#set-up-dom),
+creating the home when the folder is missing or empty. On a claimed home with no module it prints each part's status and
+asks which to change. The modules are `telegram`, `models`, `basics`, `persona`, `spend`, `dashboard`, `backups`,
+`search`, `google`, `studio` and `jobs`. **Settings → Setup** in the dashboard runs the same steps.
+
+| Option | What it does |
+| --- | --- |
+| `--web` | Set up in your browser, then start Dom in the same process. Opens a page on this machine only with a one-time sign-in link. It takes no module, `--offline`, `--studio` or `--new-claim-code`, and refuses while Dom runs from the home. `dom run <home>` on a brand-new home does the same. |
+| `--lan [ADDRESS]` | With `--web`: serve the page over HTTPS on one private or Tailscale address of this machine, for 30 minutes. The certificate is self-signed and its SHA-256 fingerprint is printed. Needs a terminal and a typed `yes`. See [Setup mode](../guides/troubleshooting.md#setup-mode). |
+| `--offline` | Skip the live checks and save values untested. |
+| `--new-claim-code` | Replace `.claim` while the home is unclaimed. Never after a claim. |
+| `--studio local\|cloud\|apis`, `--studio-url <address>` | Answer the studio's questions up front ([Choose where the studio runs](../guides/studio.md#choose-where-the-studio-runs)). |
+
+### `dom dashboard-link`
+
+`dom dashboard-link <home>` prints a fresh one-time sign-in link, `http://127.0.0.1:<port>/app/login#c=<code>`. It works
+once and expires in 10 minutes. Use it for setup mode, or for a dashboard that has only a token and listens on this
+machine, where it sets a 14-day browser cookie. It prints nothing for a dashboard behind Cloudflare Access and says so.
+Over SSH it also prints the `ssh -L` line to run on your own computer. See the [dashboard guide](../guides/dashboard.md#this-machine-only).

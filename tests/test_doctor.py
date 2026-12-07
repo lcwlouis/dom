@@ -361,7 +361,7 @@ def test_doctor_stops_after_one_line_when_home_is_missing(tmp_path, capsys):
     missing = tmp_path / "missing"
     assert main(["doctor", str(missing), "--online"]) == 1
     assert capsys.readouterr().out.splitlines() == [
-        "fail home: Instance home does not exist or is not a directory.",
+        "fail home: Instance home does not exist or is not a directory. → docs/guides/troubleshooting.md#home",
     ]
     assert not missing.exists()
 
@@ -517,12 +517,16 @@ def test_collect_exposes_stable_ids_and_limits_modules(tmp_path):
     ]
 
 
-def test_format_check_omits_dead_troubleshooting_link_and_ids_stay_unique(home, monkeypatch):
+def test_format_check_links_documented_problems_and_ids_stay_unique(home, monkeypatch):
     ok_check = doctor.Check("ok", "owner", "owner", "owner", "Claimed.")
     assert doctor.format_check(ok_check) == "ok owner: Claimed."
     spend_warn = doctor.Check("warn", "OpenRouter spend (OPENROUTER_API_KEY)", "openrouter.spend.openrouter_api_key", "models", "No spend.")
-    assert doctor.format_check(spend_warn) == "warn OpenRouter spend (OPENROUTER_API_KEY): No spend."
-    assert "troubleshooting.md" not in doctor.format_check(spend_warn)
+    assert doctor.format_check(spend_warn) == (
+        "warn OpenRouter spend (OPENROUTER_API_KEY): No spend. → docs/guides/troubleshooting.md#openrouter.spend"
+    )
+    unknown = doctor.Check("warn", "x", "something.new", "home", "Odd.")
+    assert doctor.format_check(unknown) == "warn x: Odd."  # no section, so no link
+    assert doctor.anchor_for("models.embedding") == "models" and doctor.anchor_for("models.chat") == "models.chat"
 
     # Repeated custom roles and colliding/secret-shaped OpenRouter variable names produce unique, secret-free check IDs.
     secret_role = "sk-or-v1-" + "aa11" * 8
