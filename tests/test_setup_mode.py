@@ -343,6 +343,19 @@ def real_port(monkeypatch):
     return port
 
 
+async def listening(port: int) -> None:
+    """Wait until something accepts connections on the port: a server task takes a moment to start on a slow machine."""
+    for _ in range(200):
+        try:
+            _, writer = await asyncio.open_connection("127.0.0.1", port)
+        except OSError:
+            await asyncio.sleep(0.05)
+        else:
+            writer.close()
+            return
+    pytest.fail("nothing started listening")
+
+
 async def drive(home: Path, port: int, then):
     """Run setup mode on a real socket until `then(client, link)` has finished the flow."""
     said: list[str] = []
@@ -410,12 +423,32 @@ async def test_the_login_survives_handover_to_the_real_dashboard_on_the_same_por
     app.config = app.config.model_copy(update={"web": app.config.web.model_copy(update={"port": real_port, "dev_token_env": "DOM_TEST_TOKEN"})})
     auth = Auth(app.config)
     async with serving(app, auth, carried_session=handover.carried_session):  # the port is free again: no clash
+        await listening(real_port)
         async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(), base_url=origin, cookies=jar) as client:
             same = await client.get("/api/home", headers=FETCH)
             assert same.status_code == 200 and same.json() == {"setup": True}  # signed in, before the claim
             assert (await client.get("/api/onboarding/state", headers=FETCH)).json()["claimed"] is False
         async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(), base_url=origin) as stranger:
             assert (await stranger.get("/api/home", headers=FETCH)).status_code == 403
+
+
+async def test_the_link_is_printed_only_once_the_page_accepts_connections(home, real_port):
+    answered: list[bool] = []
+
+    def say(line: str) -> None:
+        if "#c=" in line:
+            try:
+                socket.create_connection(("127.0.0.1", real_port), timeout=1).close()
+                answered.append(True)
+            except OSError:
+                answered.append(False)
+
+    task = asyncio.create_task(setup_mode.run(
+        home, running_pid=lambda _home: None, tty=True, say=say, open_browser=lambda _url: None, lifetime=0.5,
+    ))
+    await asyncio.wait_for(task, 15)
+    assert answered == [True]
+    assert not (home / setup_mode.LISTENING_FILE).exists()
 
 
 async def test_without_a_terminal_the_link_is_not_logged_or_made(home, real_port, caplog):
