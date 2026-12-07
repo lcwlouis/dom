@@ -79,7 +79,7 @@ asks which to change. The modules are `telegram`, `models`, `basics`, `persona`,
 
 | Option | What it does |
 | --- | --- |
-| `--web` | Set up in your browser, then start Dom in the same process. Opens a page on this machine only with a one-time sign-in link. It takes no module, `--offline`, `--studio` or `--new-claim-code`, and refuses while Dom runs from the home. `dom run <home>` on a brand-new home does the same. |
+| `--web` | Set up in your browser, then start Dom in the same process. Opens a page on this machine only with a one-time sign-in link. It takes no module, `--offline`, `--studio`, `--studio-url` or `--new-claim-code`, and refuses while Dom runs from the home. `dom run <home>` on a brand-new home does the same. |
 | `--lan [ADDRESS]` | With `--web`: serve the page over HTTPS on one private or Tailscale address of this machine, for 30 minutes. The certificate is self-signed and its SHA-256 fingerprint is printed. Needs a terminal and a typed `yes`. See [Setup mode](../guides/troubleshooting.md#setup-mode). |
 | `--offline` | Skip the live checks and save values untested. |
 | `--new-claim-code` | Replace `.claim` while the home is unclaimed. Never after a claim. |
@@ -89,5 +89,5 @@ asks which to change. The modules are `telegram`, `models`, `basics`, `persona`,
 
 `dom dashboard-link <home>` prints a fresh one-time sign-in link, `http://127.0.0.1:<port>/app/login#c=<code>`. It works
 once and expires in 10 minutes. Use it for setup mode, or for a dashboard that has only a token and listens on this
-machine, where it sets a 14-day browser cookie. It prints nothing for a dashboard behind Cloudflare Access and says so.
+machine, where it sets a 14-day browser cookie. It prints nothing for a dashboard behind Cloudflare Access and says so. A new link replaces any unused earlier one. On a configured home whose dashboard is off it exits with an error and points to `dom setup <home> dashboard`. The cookie lasts 14 days and is renewed while you use it.
 Over SSH it also prints the `ssh -L` line to run on your own computer. See the [dashboard guide](../guides/dashboard.md#this-machine-only).

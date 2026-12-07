@@ -16,7 +16,7 @@ set up. Nothing nags you about it.
   runs at most once every 30 seconds per part.
 - A part the browser can't change shows the command to run on the machine Dom runs on instead. The Telegram bot token and
   how the dashboard itself is reached are never changed from the dashboard.
-- A part that needs attention says why and links to [Troubleshooting](../guides/troubleshooting.md).
+- A part that needs attention says why and shows the path of its section in [Troubleshooting](../guides/troubleshooting.md).
 
 `/setup` never takes a secret and refuses anything shaped like a key.
 

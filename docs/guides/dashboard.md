@@ -5,13 +5,13 @@ Open the owner dashboard on the machine that runs Dom, or put it behind Cloudfla
 ## Set it up
 
 Pick the dashboard's door once, in first setup or later with `dom setup <home> dashboard`: **Off**, **This machine
-only** or **Cloudflare Access**. The browser never changes this part: **Settings → Setup → Dashboard** shows the
+only** or **Cloudflare Access**. The running dashboard never changes this part: **Settings → Setup → Dashboard** shows the
 command to run on the machine Dom runs on. Setup checks the port, and for Access it fetches your team's signing key.
 Outside Dom you only create the Cloudflare tunnel and Access application, as described [below](#publish-with-cloudflare-access).
 
 ## This machine only
 
-This is the default choice. The dashboard listens on `127.0.0.1` (port 8484 unless you pick another; the media studio
+This is the default on a first run. The dashboard listens on `127.0.0.1` (port 8484 unless you pick another; the media studio
 uses 8080 by default) and keeps a random token in `DOM_DASHBOARD_TOKEN` in `.env`. Run this on the machine that runs
 Dom:
 

@@ -5,8 +5,8 @@ Add `--online` if you want to check Telegram and send small synthetic requests t
 Online probes can incur usage.
 
 A line that isn't `ok` ends with `→ docs/guides/troubleshooting.md#<check>`. Find that check by its id further down
-this page. **Settings → Setup** in the dashboard shows the same checks, with a link here for a part that needs
-attention.
+this page. **Settings → Setup** in the dashboard shows the path of the section for a part that needs attention. Some
+ids, such as the Google, studio and Telegram-token sections, come up only in Setup and never in `dom doctor`.
 
 ## Warnings on a new home folder
 
@@ -53,7 +53,8 @@ doesn't enter setup mode: run `dom setup <home> telegram` instead.
 5 wrong tries. Run `dom dashboard-link <home>` for a new one and open it in a browser on the machine that runs Dom.
 Copy the whole line: the code sits after the `#`.
 
-**The page says "Bad host".** Open it at `127.0.0.1`, `localhost` or `[::1]`, with the port, as the link shows.
+**The page says "Bad host".** Open it at `127.0.0.1`, `localhost` or `[::1]`, with the port, as the link shows. With
+`--lan`, open it at exactly the address and port the link shows: no hostname, MagicDNS name or loopback.
 
 **The port is in use.** Setup prints `Port 8484 on 127.0.0.1 is in use`. Stop what is using it, or set `[web] port` in
 `config.toml` and run again.
@@ -239,7 +240,7 @@ again.
 ## openrouter.spend
 
 Reads how much is left under an OpenRouter key's own limit. A warning means nothing is left, so raise the limit in
-OpenRouter. A failure means the key couldn't be read: check the key. A key with no limit passes.
+OpenRouter. If the key couldn't be read, `dom doctor` warns and setup's key check fails: check the key. A key with no limit passes.
 
 <a id="owner"></a>
 

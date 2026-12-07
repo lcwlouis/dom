@@ -11,7 +11,7 @@ Drive access covers files created by Dom or handed over by the owner.
 
 Dom needs your own Google OAuth client, and making it is the part outside Dom: follow
 [Create the OAuth client](#create-the-oauth-client-once) in the Google Cloud console. Then add its ID and secret with
-**Settings → Setup → Google** or `dom setup <home> google`. Setup shows the exact redirect URI to allow, which needs the
+**Settings → Setup → Google** or `dom setup <home> google`. The terminal prints the exact redirect URI to allow, and the dashboard shows it on Services → Google. It needs the
 dashboard's `web.public_url` (https). The dashboard accepts the client only while Google isn't connected: disconnect
 first to change it. Finish with **Connect Google** in Settings → Services → Google.
 

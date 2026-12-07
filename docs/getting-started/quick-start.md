@@ -44,13 +44,15 @@ uv run dom setup ~/dom-home --web
 ```
 
 Setup opens a small web page on this machine only, at `http://127.0.0.1:8484` unless you set another port, with the
-same steps as the terminal. Open the one-time link it prints (your browser opens it for you unless you are on SSH).
+same steps as the terminal. Open the one-time link it prints (your browser opens it for you unless you are on SSH or use `--lan`).
 The link works once, lasts 10 minutes and stops working after 5 wrong tries. A fresh one comes from
 `uv run dom dashboard-link ~/dom-home`.
 
-When the required steps pass, press **Start Dom**. The page closes and Dom starts in the same terminal, on the same
-port and with the same sign-in, with no restart. The page then shows the `/claim` line to send. Leave the terminal
-open: Dom runs in it.
+When the required steps pass, press **Start Dom**. The page closes and Dom starts in the same terminal, with no
+restart. If the Dashboard step is **This machine only** and you kept the port, the dashboard continues on the same port
+and you stay signed in. With Cloudflare Access or Off there is no dashboard on that page, and after `--lan` the
+dashboard listens on this machine only, so use `dom dashboard-link` on it. The page then shows the `/claim` line to
+send. Leave the terminal open: Dom runs in it.
 
 - `dom run ~/dom-home` on a brand-new home does the same without the flag: nobody has claimed it and the bot token or
   the OpenRouter key is missing. That is how a service starts in setup mode.
@@ -59,7 +61,7 @@ open: Dom runs in it.
   30 minutes, with a certificate made for the session. Setup prints the certificate's SHA-256 fingerprint to compare
   with the browser's warning, and asks you to type `yes`. It needs a terminal. A Raspberry Pi over SSH usually uses a
   port forward instead: see [Raspberry Pi deployment](../guides/raspberry-pi.md#set-up-dom-on-the-pi).
-- `--web` doesn't take a module name, `--offline`, `--studio` or `--new-claim-code`.
+- `--web` doesn't take a module name, `--offline`, `--studio`, `--studio-url` or `--new-claim-code`.
 - If the page doesn't work, see [Setup mode](../guides/troubleshooting.md#setup-mode).
 
 ### What setup asks
@@ -70,11 +72,11 @@ open: Dom runs in it.
 | OpenRouter key | Your OpenRouter key | Reads the key's remaining limit, with a tip to set a credit limit on it. |
 | Chat model | OpenRouter (the default, with zero data retention), a server on your network, or another provider | Sends a one-token message. A provider without zero data retention gets a one-time note. |
 | Jev | Nothing: Jev uses your OpenRouter key | Asks Jev one question and checks the answer. |
-| Time zone and place | Your [IANA time zone](https://www.iana.org/time-zones), country and a place for the weather line | Checks the time zone. No network call. |
-| Sleep hours | When Dom sleeps | No check. Dom adjusts it from your chat rhythm later. |
+| Time zone and place | Your [IANA time zone](https://www.iana.org/time-zones), country and a place for the weather line (a place needs its latitude and longitude too, all three together) | Checks the time zone. No network call. |
+| Sleep hours | When Dom sleeps, as `HH:MM-HH:MM` | Checks the window is four to eleven hours. Dom adjusts it from your chat rhythm later. |
 | Persona name | What to call Dom | No check. Shape the character later in `SOUL.md`. |
 | Spend caps | A daily and a monthly cap in USD (0 means none) | Checks the amounts. |
-| Dashboard | Off, **This machine only** or Cloudflare Access | This machine only checks the port. Access fetches the team's signing key. See [Dashboard](../guides/dashboard.md). |
+| Dashboard | Off, **This machine only** (the default on a first run) or Cloudflare Access | This machine only checks the port. Access fetches the team's signing key. See [Dashboard](../guides/dashboard.md). |
 
 `--offline` skips the live checks and saves the values marked untested.
 
@@ -126,6 +128,6 @@ uv run dom run ~/dom-home
 
 On a fresh home, `doctor` warns that you haven't claimed the bot, the database doesn't exist yet and there are no
 backups. On macOS it also warns that the Linux plugin sandbox is unavailable. Resolve any failures before starting.
-Each line that isn't `ok` links to its section in [Troubleshooting](../guides/troubleshooting.md). Leave Dom running
+Each line that isn't `ok` ends with the path of its section in [Troubleshooting](../guides/troubleshooting.md). Leave Dom running
 while you [claim it](#claim-dom-and-say-hi) and chat, and run one polling process per Telegram bot token. Press Ctrl+C
 in the terminal when you're done. [Set up by hand](../guides/troubleshooting.md#set-up-by-hand) lists the same steps.

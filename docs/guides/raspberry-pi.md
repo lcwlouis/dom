@@ -83,7 +83,8 @@ setup mode, a web page on the Pi's own loopback:
 
 Run the `ssh -L ...` line that `dashboard-link` prints on your own computer, then open the printed link in that
 computer's browser. It works once and lasts 10 minutes; run `dashboard-link` again for a new one. When the required
-steps pass, **Start Dom** hands over to the normal dashboard on the same port. Without a forward, `--lan` offers the
+steps pass, **Start Dom** hands over to the normal dashboard on the same port if the Dashboard step is **This machine
+only** and you kept the port. Without a forward, `--lan` offers the
 page over HTTPS on one private or Tailscale address for 30 minutes
 (`.venv/bin/python -m dom setup ~/dom/instance --web --lan`, from an SSH terminal). See
 [Setup mode](troubleshooting.md#setup-mode) for the certificate warning.
