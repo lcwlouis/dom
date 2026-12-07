@@ -110,8 +110,13 @@ class Mind:
             )
         who = escape(await self._name(item["said_by"]))
         him = "the owner" if scope == "owner_dm" else "him"
+        his = "the owner's" if scope == "owner_dm" else "his"
         told = item["state"] == "waiting"
-        if item["gist"] == CODE_ASK:
+        if item.get("answered"):
+            what = f"{who} asked for the owner. You passed {his} answer on"
+            if item["gist"] != CODE_ASK:
+                what = f'{who} wanted the owner ({escape(item["gist"].rstrip(" .!?"))}). You passed {his} answer on'
+        elif item["gist"] == CODE_ASK:
             what = f"{who} asked for the owner. " + (f"You told {him}" if told else f"You're letting {him} know")
         else:
             gist = escape(item["gist"].rstrip(" .!?"))

@@ -36,7 +36,9 @@ told you instead of pinging you twice, and the ask closes when you write in that
 ask that does not name you ("anyone know if he's coming?"), in a group or a friend's DM, and lets a reply to you that
 only chats with you go by. The ping reads like a text from a friend ("Sam's asking in Trivia Night if you're still
 coming tonight"); asks within two minutes arrive as one message, asks that come while you said you are away wait for
-the time you gave, and an urgent one comes at once. The default,
+the time you gave, and an urgent one comes at once. To answer, reply to the ping (or just say the answer, if it is
+clear which ask it is for): Dom passes it back to that chat with the usual 30-second preview, and the ask closes. After it
+is sent the preview offers **Unsend** for 48 hours. The default,
 `shadow`, keeps today's alert and only logs what Dom would have done. **Today → Between chats** lists every ask, where
 it came from and what became of it.
 

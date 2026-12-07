@@ -110,8 +110,11 @@ MIGRATIONS: list[tuple[int, str]] = [
     (57, "0056_builds.sql"),
     (58, "0057_mind.sql"),
     (59, "0058_mind_asks.sql"),
+    (60, "0059_mind_answers.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
+UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
+ANSWER_PASSED = "passed on the owner's answer"
 
 _PRESENCE_COLUMNS = ("is_sleeping", "sleep_until", "is_offline", "offline_until", "online_until")
 _CHAT_AUTH_STATUSES = {"approved", "pending_approval", "ignored", "left", "blocked"}
@@ -3775,11 +3778,13 @@ class Store:
 
     async def create_cross_chat_card(
         self, body: dict, at: str, day_start: str, *, auto_approved: bool = False, undo_seconds: int | None = None,
+        mind_id: int | None = None,
     ) -> None:
         """File a message for another chat with the owner. `auto_approved` files it already approved and queued, with
         its own source so the Waiting page shows it went out without a card (the owner asked, and the checks were clean).
         `undo_seconds` holds that queued send back for the owner's window to cancel it. The history says "Queued":
-        only the delivery worker's `sent` transition says it reached the chat."""
+        only the delivery worker's `sent` transition says it reached the chat. `mind_id` links it to the `ask` it
+        answers (dom.mind), at most once per chat while an earlier answer is pending or sent."""
         def create() -> None:
             source, target = body["source_chat_id"], body["target_chat_id"]
             with self._tx() as conn:
@@ -3799,15 +3804,20 @@ class Store:
                     raise ValueError("There are already three messages about to go out. Wait for them or let the owner cancel one.")
                 if self._cross_chat_send_count(day_start) >= 10:
                     raise ValueError("The daily limit for messages to other chats has been reached.")
+                if mind_id is not None and conn.execute(
+                    "SELECT 1 FROM cross_chat WHERE mind_id = ? AND target_chat_id = ? AND status != 'dropped'",
+                    (mind_id, target),
+                ).fetchone():
+                    raise ValueError("You already passed the owner's answer on to that chat.")
                 status = "queued" if auto_approved else "awaiting_approval"
                 # Until the owner is shown the preview `send_after` only carries the window's length (filing time plus
                 # window); `set_cross_chat_preview` makes it the real time the send may go out.
                 send_after = (datetime.fromisoformat(at) + timedelta(seconds=undo_seconds)).isoformat() if undo_seconds is not None else None
                 body["item_id"] = conn.execute(
                     "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, status, "
-                    "created_at, updated_at, send_after, status_history) VALUES ('message', ?, ?, ?, ?, ?, ?, ?, ?, "
-                    "json_array(json_object('status', ?, 'at', ?))) RETURNING id",
-                    (source, target, body["text"], body["reason"], status, at, at, send_after, status, at),
+                    "created_at, updated_at, send_after, mind_id, status_history) VALUES ('message', ?, ?, ?, ?, ?, ?, ?, "
+                    "?, ?, json_array(json_object('status', ?, 'at', ?))) RETURNING id",
+                    (source, target, body["text"], body["reason"], status, at, at, send_after, mind_id, status, at),
                 ).fetchone()[0]
                 kind_label = "video note" if body.get("video_note") else "voice note" if body.get("voice") else "message"
                 title = f'Send a {kind_label} to "{body["target_title"]}"'
@@ -3949,7 +3959,7 @@ class Store:
         """Previews whose send is no longer pending, so their Cancel button must become the outcome."""
         def select() -> list[dict[str, Any]]:
             return [dict(row) for row in self._conn.execute(
-                "SELECT id, preview_msg_id, status, drop_reason FROM cross_chat WHERE preview_msg_id IS NOT NULL "
+                "SELECT id, preview_msg_id, status, drop_reason, sent_msg_id FROM cross_chat WHERE preview_msg_id IS NOT NULL "
                 "AND status IN ('sent', 'dropped', 'awaiting_approval')",
             )]
 
@@ -4062,7 +4072,17 @@ class Store:
     @staticmethod
     def _follow_delivery(conn: sqlite3.Connection, item_id: int, kind: str, status: str, why: str | None, at: str) -> None:
         """An item follows the delivery that carries it: a ping that reached the owner waits for his answer; one that
-        did not is dropped with the delivery's reason."""
+        did not is dropped with the delivery's reason. The owner's answer, once it reached the asking chat, closes the
+        ask; one that did not go (cancelled, refused) leaves it waiting for another try."""
+        if kind == "message":
+            if status == "sent":
+                conn.execute(
+                    "UPDATE mind SET state = 'done', updated_at = ?, "
+                    "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
+                    "WHERE id = ? AND state IN ('open', 'acting', 'waiting')",
+                    (at, ANSWER_PASSED, ANSWER_PASSED, item_id),
+                )
+            return
         if status == "sent":
             state = "waiting" if kind in ("alert", "owner_note") else "done"
             conn.execute(
@@ -4073,6 +4093,61 @@ class Store:
                 "UPDATE mind SET state = 'dropped', drop_reason = ?, updated_at = ? WHERE id = ? "
                 "AND state IN ('open', 'acting')", (why or "not sent", at, item_id),
             )
+
+    async def claim_unsend(self, item_id: int, at: datetime) -> tuple[str, dict[str, Any] | None]:
+        """Take a sent message back: mark it unsent, once, if Telegram still lets a bot delete it. Answers `claimed`
+        with the row, or why not (`unsent before`, `too old`, `not sent`, `unknown`)."""
+        def claim() -> tuple[str, dict[str, Any] | None]:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT c.*, (SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
+                    "FROM cross_chat c WHERE c.id = ? AND c.kind = 'message'", (item_id,),
+                ).fetchone()
+                if row is None:
+                    return "unknown", None
+                if row["unsent_at"] is not None:
+                    return "unsent before", None
+                if row["status"] != "sent" or row["sent_msg_id"] is None:
+                    return "not sent", None
+                if at - datetime.fromisoformat(row["updated_at"]) >= UNSEND_WINDOW:
+                    return "too old", None
+                conn.execute("UPDATE cross_chat SET unsent_at = ? WHERE id = ?", (_iso(at), item_id))
+                return "claimed", dict(row)
+
+        return await self._run(claim)
+
+    async def finish_unsend(self, item_id: int, at: datetime, *, deleted: bool) -> None:
+        """After the delete: tell the owner's DM it was taken back, or give the claim back when Telegram refused."""
+        def finish() -> None:
+            event = None
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT c.*, (SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
+                    "FROM cross_chat c WHERE c.id = ?", (item_id,),
+                ).fetchone()
+                if row is None:
+                    return
+                if not deleted:
+                    conn.execute("UPDATE cross_chat SET unsent_at = NULL WHERE id = ?", (item_id,))
+                    return
+                conn.execute(
+                    "UPDATE cross_chat SET status_history = json_insert(status_history, '$[#]', "
+                    "json_object('status', 'unsent', 'at', ?)) WHERE id = ?", (_iso(at), item_id),
+                )
+                if row["mind_id"] is not None:
+                    conn.execute(
+                        "UPDATE mind SET updated_at = ?, why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, "
+                        "1, 600) WHERE id = ?", (_iso(at), "the owner unsent the answer", "the owner unsent the answer",
+                                                 row["mind_id"]),
+                    )
+                title = row["target_title"] or str(row["target_chat_id"])
+                event = f'Unsent the message to "{title}": {" ".join(row["text"].split())[:80]}'
+                if self.owner_id is not None:
+                    self._insert_owner_event(conn, event, _iso(at))
+            if event and self.owner_id is not None:
+                self._append_owner_event_transcript(event, _iso(at))
+
+        await self._run(finish)
 
     async def prune_cross_chat(self, before: datetime) -> None:
         """Drop old finished messages to other chats. An undo send's proposal has no other record of how it ended, so
@@ -4164,6 +4239,41 @@ class Store:
 
         return await self._run(select)
 
+    async def waiting_asks(self, now: datetime, *, shadow: bool) -> list[dict[str, Any]]:
+        """Asks the owner was told about and has not answered, newest first, each with its ping's text and the ids of
+        the owner-DM messages that carried it (a reply to one answers that ask)."""
+        def select() -> list[dict[str, Any]]:
+            rows = [dict(row) for row in self._conn.execute(
+                "SELECT m.*, (SELECT title FROM chats WHERE chat_id = CAST(m.source_chat_id AS TEXT)) AS chat_title "
+                "FROM mind m WHERE kind = 'ask' AND state = 'waiting' AND shadow = ? AND expires_at > ? "
+                "ORDER BY id DESC LIMIT 8", (int(shadow), _iso(now)),
+            )]
+            for row in rows:
+                pings = self._conn.execute(
+                    "SELECT text, sent_msg_id FROM cross_chat WHERE mind_id = ? AND kind IN ('alert', 'owner_note') "
+                    "AND status = 'sent' ORDER BY id", (row["id"],),
+                ).fetchall()
+                row["ping_text"] = pings[-1]["text"] if pings else ""
+                row["ping_msg_ids"] = [ping["sent_msg_id"] for ping in pings if ping["sent_msg_id"] is not None]
+            return rows
+
+        return await self._run(select)
+
+    async def replied_to(self, chat_id: int | None, msg_ids: Iterable[int | None]) -> set[int]:
+        """The messages these messages of a chat reply to."""
+        ids = [msg_id for msg_id in msg_ids if msg_id is not None]
+        if chat_id is None or not ids:
+            return set()
+
+        def select() -> set[int]:
+            marks = ",".join("?" * len(ids))
+            return {row[0] for row in self._conn.execute(
+                f"SELECT reply_to_msg_id FROM messages WHERE chat_id = ? AND msg_id IN ({marks}) "
+                "AND reply_to_msg_id IS NOT NULL", (str(chat_id), *ids),
+            )}
+
+        return await self._run(select)
+
     async def add_mind_ask(self, source_chat_id: int, at: datetime, ask: dict[str, Any]) -> int | None:
         """Note an ask with no delivery (one only shadow knows of). None when this message already has one."""
         def insert() -> int | None:
@@ -4229,18 +4339,25 @@ class Store:
             )]
             for row in rows:
                 row["deliveries"] = [dict(delivery) for delivery in self._conn.execute(
-                    "SELECT id, kind, target_chat_id, status, drop_reason, created_at, updated_at, text FROM cross_chat "
-                    "WHERE mind_id = ? ORDER BY id", (row["id"],),
+                    "SELECT id, kind, target_chat_id, status, drop_reason, created_at, updated_at, text, unsent_at, "
+                    "(SELECT title FROM chats WHERE chat_id = CAST(target_chat_id AS TEXT)) AS target_title "
+                    "FROM cross_chat WHERE mind_id = ? ORDER BY id", (row["id"],),
                 )]
             return rows
 
         return await self._run(select)
 
     async def live_mind_items(self, now: datetime) -> list[dict[str, Any]]:
-        """Unfinished, unexpired items, newest first, with only the newest `happening` line of each chat."""
+        """Unfinished, unexpired items, newest first, with only the newest `happening` line of each chat. An ask whose
+        answer Dom passed on (and the owner did not take back) stays until it expires, marked `answered`, so the asking
+        chat knows."""
         def select() -> list[dict[str, Any]]:
             rows = self._conn.execute(
-                "SELECT * FROM mind m WHERE state NOT IN ('done', 'dropped') AND expires_at > :now AND "
+                "SELECT m.*, EXISTS (SELECT 1 FROM cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' "
+                "AND c.status = 'sent' AND c.unsent_at IS NULL) AS answered FROM mind m "
+                "WHERE (state NOT IN ('done', 'dropped') OR (kind = 'ask' AND state = 'done' AND EXISTS (SELECT 1 FROM "
+                "cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' AND c.status = 'sent' AND c.unsent_at IS NULL))) "
+                "AND expires_at > :now AND "
                 "(kind != 'happening' OR id = (SELECT MAX(id) FROM mind n WHERE n.kind = 'happening' "
                 "AND n.source_chat_id = m.source_chat_id AND n.state NOT IN ('done', 'dropped') "
                 "AND n.expires_at > :now)) ORDER BY id DESC",

@@ -575,6 +575,15 @@ beyond the models listed above.
   When one ping covers asks from more than one chat, Dom's own history in your
   DM keeps each ask's fixed line, not his words, so a later turn there never
   reads one chat's ask while writing to another.
+- **Your answer, back to the asking chat.** With pings on, when you reply to a
+  ping, or Jev says (0.8 or more) that your new message answers one of the asks
+  you were told about, Dom's turn is told which ask; he passes your answer on
+  with the usual 30-second preview, or asks you first. For that check Jev gets
+  only your own new messages and, for each ask waiting on you, who asked, where,
+  and the ping Dom sent you. After a send the preview offers **Unsend** for 48
+  hours (Telegram's limit): it deletes Dom's message in that chat and hides it
+  from his own history there; people may already have read it. In shadow Dom
+  only logs that your message would have been taken as the answer.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,

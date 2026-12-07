@@ -98,7 +98,7 @@ async def test_a_draft_in_a_reply_turn_previews_then_sends_itself_after_the_dela
     assert 'Sent to "Book club": lunch is at 2' in texts
     # the preview's Cancel button becomes what happened
     [(_, _, _, markup)] = app.bot.of("markup", OWNER)
-    assert buttons(markup) == [[("✅ Sent", "noop")]]
+    assert buttons(markup) == [[("✅ Sent", "noop"), ("Unsend", f"undo:unsend:{item['id']}")]]
 
 
 async def test_the_window_starts_when_the_preview_is_shown_not_when_the_draft_is_filed(make_app, client):

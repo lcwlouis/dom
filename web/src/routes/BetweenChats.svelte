@@ -64,6 +64,23 @@
                 {#if row.why}
                   <p class="mt-1 text-sm break-words text-muted-foreground">Why: {row.why}</p>
                 {/if}
+                {#each row.deliveries.filter((delivery) => delivery.kind === "message") as answer (answer.id)}
+                  <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+                    <span class="break-words">
+                      Your answer to "{answer.to}": {answer.unsent_at ? `unsent ${answer.unsent_at}` : answer.status}
+                    </span>
+                    {#if answer.may_unsend}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={page.busy}
+                        onclick={() => page.write("/api/between-chats/unsend", { id: answer.id })}
+                      >
+                        Unsend
+                      </Button>
+                    {/if}
+                  </p>
+                {/each}
               </div>
             </Card.Content>
           </Card.Root>

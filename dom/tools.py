@@ -1302,7 +1302,7 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
         scene=str(args.get("scene") or ""),
         undo=ctx.reply_turn, held=ctx.tainted,
         owner_texts=ctx.owner_texts if ctx.owner_texts_unread and ctx.sender_id == ctx.owner_id else None,
-        sent_as_asked=ctx.taint.sent_as_asked,
+        sent_as_asked=ctx.taint.sent_as_asked, ask=args.get("ask"),
     )
 
 
@@ -1335,6 +1335,7 @@ MESSAGE_CHAT = Tool(
             "voice": {"type": "boolean", "description": "Send as a voice note instead of plain text (uses Studio TTS)"},
             "video_note": {"type": "boolean", "description": "Send as a round video note / telebubble (uses Studio video)"},
             "scene": {"type": "string", "maxLength": 200, "description": "Optional scene description when video_note=true"},
+            "ask": {"type": "integer", "description": "When this passes on the owner's answer to an ask, its number"},
             **_DELIVERY_FIELDS,
         },
         "required": ["chat", "text", "reason"],

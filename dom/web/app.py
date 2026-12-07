@@ -28,7 +28,7 @@ from dom.web.api_media import GUARDED_PREFIX as MEDIA_GET_PREFIX, JSON_POSTS as 
 from dom.web.api_world import GUARDED_PREFIX as WORLD_GET_PREFIX, JSON_POSTS as WORLD_POSTS, router as world_router
 from dom.web.api_memory import GUARDED_GETS as MEMORY_GETS, JSON_POSTS as MEMORY_POSTS, router as memory_router
 from dom.web.api_activities import JSON_POSTS as ACTIVITY_POSTS, router as activities_router
-from dom.web.api_between import GUARDED_GETS as BETWEEN_GETS, router as between_router
+from dom.web.api_between import GUARDED_GETS as BETWEEN_GETS, JSON_POSTS as BETWEEN_POSTS, router as between_router
 from dom.web.api_noticings import JSON_POSTS as NOTICINGS_POSTS, router as noticings_router
 from dom.web.api_search import GUARDED_GETS as SEARCH_GETS, router as search_router
 from dom.web.api_system import JSON_POSTS as SYSTEM_POSTS, router as system_router
@@ -103,7 +103,7 @@ def create_app(dom: App, auth: Auth) -> FastAPI:
             request.method == "POST"
             and request.url.path in (
                 JSON_POSTS | PROVIDER_POSTS | STUDIO_POSTS | SPEND_POSTS | SERVICES_POSTS | VIEWER_JSON_POSTS | CHAT_POSTS
-                | MEMORY_POSTS | ACTIVITY_POSTS | WORK_POSTS | JOBS_POSTS | WAITING_POSTS | SYSTEM_POSTS | GOALS_POSTS | NOTICINGS_POSTS | MEDIA_POSTS
+                | MEMORY_POSTS | ACTIVITY_POSTS | WORK_POSTS | JOBS_POSTS | WAITING_POSTS | SYSTEM_POSTS | GOALS_POSTS | NOTICINGS_POSTS | MEDIA_POSTS | BETWEEN_POSTS
                 | WORLD_POSTS | TALK_POSTS | ACCESS_POSTS | GOOGLE_POSTS | ASSISTANT_POSTS | FILES_POSTS | GUEST_FILES_POSTS
             )
             and is_json(request) and "Origin" in request.headers
