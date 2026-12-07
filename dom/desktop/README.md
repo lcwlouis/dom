@@ -10,6 +10,15 @@ them read-only (issue #233; [API key gateway](../../docs/guides/desktop.md#api-k
 - `nginx-server-port-proxy.conf.template` is empty. The image's version routed a `Host` of `<port>-<anything>` to
   that port inside the container without the key.
 
+# Browser policy
+
+`browser-policy.json` is a Chromium managed policy that Dom mounts read-only at
+`/etc/chromium/policies/managed/zz-dom-loopback-guard.json` in every local container (issue #237;
+[Browser loopback guard](../../docs/guides/desktop.md#browser-loopback-guard)). It blocks Local Network Access for
+every site and blocks navigation to the image's keyless loopback ports (`client.KEYLESS_PORTS`) on any host. Its name
+sorts after the image's policy files (`policies.json`, `url_filter.json` and others), so where they set the same
+policy, Dom's wins.
+
 # Chromium seccomp profile
 
 `seccomp-chromium.json` is adapted from the Moby project's Docker default

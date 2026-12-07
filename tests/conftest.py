@@ -41,6 +41,20 @@ def desktop_gateway_guarded(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def desktop_browser_guarded(request, monkeypatch):
+    """The fake sandbox APIs in tests cannot run a page, so the start-time browser check (issue #237) passes unless a
+    test is marked `real_browser_guard`, as the tests of the check itself are."""
+    if request.node.get_closest_marker("real_browser_guard"):
+        return
+    from dom.desktop.client import SandboxClient
+
+    async def guarded(self):
+        return None
+
+    monkeypatch.setattr(SandboxClient, "browser_open", guarded)
+
+
+@pytest.fixture(autouse=True)
 def no_real_whatsapp(monkeypatch):
     """No test may find the reader's real folder: the fixed location points nowhere."""
     from dom.whatsapp import paths

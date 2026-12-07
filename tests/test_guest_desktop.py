@@ -17,7 +17,7 @@ from dom.desktop import network
 from dom.desktop import worker as worker_module
 from dom.desktop.client import SandboxError
 from dom.desktop.fleet import DesktopFleet
-from dom.desktop.sandbox import DEFAULT, GATEWAY_MOUNTS, GUEST, LocalSandbox, Refused, desktop_profile_path
+from dom.desktop.sandbox import BROWSER_POLICY_MOUNT, DEFAULT, GATEWAY_MOUNTS, GUEST, LocalSandbox, Refused, desktop_profile_path
 from dom.desktop.worker import ENDED_SHORT, GUEST_SYSTEM_PROMPT, OwnRun, Run
 from dom.llm import ChatClient
 from dom.tools import REQUEST_GUEST_DESKTOP, TurnCtx, enabled_tools
@@ -369,9 +369,11 @@ async def run_container(tmp_path, name):
 async def test_the_guest_container_has_no_profile_no_logins_and_no_mounts_of_the_owners(tmp_path):
     docker, guest = await run_container(tmp_path, GUEST)
     [args] = docker.started()
-    # The only mounts are Dom's read-only API gateway files (issue #233), none of them the owner's.
+    # The only mounts are Dom's read-only API gateway files (issue #233) and browser policy (issue #237), none of them
+    # the owner's.
     mounts = [args[i + 1] for i, arg in enumerate(args) if arg == "-v"]
-    assert mounts == [arg for arg in GATEWAY_MOUNTS if arg != "-v"] and all(mount.endswith(":ro") for mount in mounts)
+    assert mounts == [arg for arg in (*GATEWAY_MOUNTS, *BROWSER_POLICY_MOUNT) if arg != "-v"]
+    assert all(mount.endswith(":ro") for mount in mounts)
     assert not any("/home/gem" in arg or "/workspace" in arg or str(tmp_path) in arg for arg in args)
     assert not desktop_profile_path(local_config(tmp_path), GUEST).exists()  # no profile directory, on disk or anywhere
     assert docker.probes()  # the firewall is still proven before every start
@@ -379,7 +381,7 @@ async def test_the_guest_container_has_no_profile_no_logins_and_no_mounts_of_the
 
     docker, _ = await run_container(tmp_path, DEFAULT)  # for contrast: the owner's container mounts all three, too
     [args] = docker.started()
-    assert sum(arg == "-v" for arg in args) == 3 + len(GATEWAY_MOUNTS) // 2
+    assert sum(arg == "-v" for arg in args) == 3 + (len(GATEWAY_MOUNTS) + len(BROWSER_POLICY_MOUNT)) // 2
     assert any(arg.endswith(":/home/gem/.config/browser") for arg in args) and any(arg.endswith(":/workspace") for arg in args)
     assert any(arg.endswith(":/projects") for arg in args)
 

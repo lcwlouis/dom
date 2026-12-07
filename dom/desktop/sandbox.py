@@ -20,7 +20,7 @@ import httpx
 from dom import projects, workspace
 from dom.config import Config, DesktopHost
 from dom.desktop import network, offline
-from dom.desktop.client import GATEWAY_OPEN, SandboxClient, SandboxError
+from dom.desktop.client import BROWSER_OPEN, GATEWAY_OPEN, SandboxClient, SandboxError
 
 Status = Literal["off", "stopped", "starting", "ready", "error"]
 log = logging.getLogger(__name__)
@@ -59,6 +59,15 @@ SECCOMP_PROFILE = Path(__file__).resolve().with_name("seccomp-chromium.json")
 GATEWAY = Path(__file__).resolve().with_name("gateway")
 GATEWAY_FILES = ("nginx-server-with-auth.conf", "nginx-server-port-proxy.conf.template")
 GATEWAY_MOUNTS = tuple(arg for name in GATEWAY_FILES for arg in ("-v", f"{GATEWAY / name}:/opt/gem/{name}:ro"))
+# The desktop's own browser must not reach the image's keyless services on the container's loopback (issue #237;
+# client.KEYLESS_PORTS): a managed Chromium policy, mounted read-only and named to sort after the image's own policy
+# files, so it wins where they disagree, and two switches. LocalNetworkAccessChecksWebSockets puts websockets under
+# Local Network Access too (Chromium 146 leaves them out, and the VNC bridge on 6080 has no password). The address
+# override makes the API's own port count as public, so the start-time check (SandboxClient.browser_open) can load a
+# page there that stands in for any web site; that port wants the key anyway.
+BROWSER_POLICY = Path(__file__).resolve().with_name("browser-policy.json")
+BROWSER_POLICY_MOUNT = ("-v", f"{BROWSER_POLICY}:/etc/chromium/policies/managed/zz-dom-loopback-guard.json:ro")
+BROWSER_ARGS = "--enable-features=LocalNetworkAccessChecksWebSockets --ip-address-space-overrides=127.0.0.1:8080=public"
 LAN_REACHABLE = "LAN reachable from the sandbox; run dom desktop-setup"
 REMOTE_UNCONFIRMED = (
     "remote desktop not started: set [desktop] remote_isolation_confirmed = true once the remote host blocks access to your LAN"
@@ -629,7 +638,8 @@ class LocalSandbox:
             *CAPABILITY_ARGS,
             "-e", "SANDBOX_API_KEY", "-e", "DISABLE_CODE_SERVER=true",
             "-e", "DISABLE_NODEJS_REPL=true", "-e", "DISABLE_MCP_BROWSER=true", "-e", "DISABLE_JUPYTER=true",
-            *GATEWAY_MOUNTS, *profile_mount, *mount, settings.image,
+            "-e", f"BROWSER_EXTRA_ARGS={BROWSER_ARGS}", *GATEWAY_MOUNTS, *BROWSER_POLICY_MOUNT, *profile_mount, *mount,
+            settings.image,
             env={"SANDBOX_API_KEY": key},  # keeps the key out of the process list
         )
         if code:
@@ -645,7 +655,10 @@ class LocalSandbox:
                 else:
                     failure = "browser did not start"
                     await self._wait_until_ready(client.browser_tabs)
-                    failure = None
+                    failure = "browser loopback check did not finish"
+                    # Nothing uses the container yet, so the check's tab cannot get in a task's way.
+                    what = await client.browser_open()
+                    failure = None if what is None else BROWSER_OPEN.format(what=what)
         except TimeoutError:
             if failure == "API not healthy" and await self._exited():
                 failure = ("the desktop container stopped while starting; if the sandbox image was updated, it may not "

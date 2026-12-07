@@ -97,6 +97,52 @@ that answers any of them. Start the remote container with the same two mounts:
 -v /path/to/dom/desktop/gateway/nginx-server-port-proxy.conf.template:/opt/gem/nginx-server-port-proxy.conf.template:ro
 ```
 
+## Browser loopback guard
+
+Inside the container, the image serves several things on loopback with no key: its trusted internal router on
+`127.0.0.1:8081` and its API server on `:8091` (both run shell commands, and their CORS accepts any origin), a
+websocket bridge on `:6080` to the VNC server on `:5900` (no password), and the browser's debugging port `:9222`. The
+gateway above only guards the published port. A web page open in the desktop's own browser could call these
+directly and get shell access, which undoes the rule that keeps Dom's self-directed tasks and guest tasks off shell
+and Python (issue #237).
+
+Dom adds two things to every local container:
+
+- A Chromium managed policy, mounted read-only at `/etc/chromium/policies/managed/zz-dom-loopback-guard.json`
+  ([`dom/desktop/browser-policy.json`](../../dom/desktop/browser-policy.json)). It blocks Local Network Access for
+  every site, so a web page cannot send a request to loopback or a private address, and Chromium does not ask
+  first. It also blocks navigation to ports 5900, 6080, 8081, 8091 and 9222 on any host name or address
+  (`localhost`, `[::1]`, `0.0.0.0`, the container's IP, a DNS name that resolves to loopback), because Local
+  Network Access does not cover top-level navigation. It empties the allow lists, and its name sorts after the
+  image's own policy files, so where they set the same policy, Dom's wins.
+- Two Chromium switches, passed in `BROWSER_EXTRA_ARGS`. `--enable-features=LocalNetworkAccessChecksWebSockets`
+  puts websockets under the same check (Chromium 146 leaves them out, so any site could open the VNC bridge).
+  `--ip-address-space-overrides=127.0.0.1:8080=public` makes the API's own port count as a public site, so Dom
+  can test the guard without the internet. That port wants the key for everything except `GET /v1/ping`.
+
+After the browser answers, and before anything uses the container, Dom opens a tab on
+`http://127.0.0.1:8080/v1/ping`, a page Chromium treats as a public site. From that page it tries
+`fetch()` to 8081, 8091 and 9222 (as `127.0.0.1` and `localhost`) and a websocket to 6080. Then it tries to open
+each of the five ports as a page. Every attempt must fail. A request still waiting after 5 seconds counts as
+reached: without the policy, Chromium shows a permission prompt instead of refusing. Dom closes the tab
+afterwards. If anything got through, or the check could not run, Dom removes the container and names what the
+page reached. Without the policy or without the switches, the check fails.
+
+What the guard does not cover: a page served from inside the container itself, such as a build's app on
+`localhost:3000`, is on loopback too, so Local Network Access does not apply to it. Dom's own browse tool opens
+only public host names on ports 80 and 443, nothing in the container listens on those ports, and pages cannot
+navigate to the keyless ports. Build containers already give their tasks a shell.
+
+A remote sandbox should get the same policy file and switches:
+
+```sh
+-v /path/to/dom/desktop/browser-policy.json:/etc/chromium/policies/managed/zz-dom-loopback-guard.json:ro
+-e "BROWSER_EXTRA_ARGS=--enable-features=LocalNetworkAccessChecksWebSockets --ip-address-space-overrides=127.0.0.1:8080=public"
+```
+
+Dom does not run the browser check on a remote sandbox. The check opens a tab and switches to it, and a remote
+sandbox's browser may already be in use by a task when Dom connects.
+
 ## Reapply at boot
 
 On a systemd host, put a unit like this in
