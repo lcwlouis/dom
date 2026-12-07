@@ -11,7 +11,7 @@ from datetime import datetime
 from functools import partial
 from typing import Literal
 
-from dom import turn_log
+from dom import projects, turn_log
 from dom.actions import MOVE_REMINDER_REQUEST, Actions, Bubble, RequestedAction, completion_sentences, promised_action, requested_actions
 from dom.jev import JevUnavailable
 from dom.notice import shorten
@@ -60,6 +60,7 @@ _PENDING_PREFIX = ("asked the owner", "waiting for the owner's", "shown to the o
 _REFUSED_PREFIX = ("error:", "tool not available", "search failed", "search unavailable", "not started", "not sent:", "couldn't ")
 _RECEIPT_FIELDS = (
     "id", "when", "text", "repeat", "title", "status", "last_fired", "goal_id", "reason", "include_history", "unchecked_result",
+    "project", "checks",
 )
 
 
@@ -549,6 +550,28 @@ def _claimed(pattern: re.Pattern, text: str) -> bool:
     return False
 
 
+def _build_receipts(ctx, ledger: TurnLedger) -> tuple[list[dict], list[dict]]:
+    """The builds in sight of this turn: those still running or queued, and the receipts of finished ones (from a status
+    check this turn, or the latest ones the turn note carries)."""
+    running = [row for row in _active(ctx, ledger, "desktop") if row.get("project")]
+    rows = [row for item in ledger.match("desktop_task_control", "status") for row in item.facts.get("tasks", [item.facts])]
+    checked = [row["checks"] for row in rows if isinstance(row.get("checks"), dict)]
+    return running, [*checked, *getattr(ctx, "recent_builds", ())]
+
+
+def _build_claim(clean: str, ledger: TurnLedger, ctx) -> tuple[bool, str] | None:
+    """A sentence that says a build is built, passes its tests or runs stands only on a receipt Dom's code wrote that
+    says so (design §3). None when the sentence claims none of that or no build is in sight."""
+    if not projects.claimed(clean):
+        return None
+    running, receipts = _build_receipts(ctx, ledger)
+    if not running and not receipts:
+        return None
+    if projects.summary_backs(clean, receipts):
+        return True, ""
+    return False, "build running" if running else "build receipt"
+
+
 def _active(ctx, ledger: TurnLedger, kind: str) -> list[dict]:
     if kind == "remind":
         tool, lookup, key, seed, finished, active = (
@@ -656,6 +679,8 @@ def _verdict(
         or (_BARE_DONE.search(clean) and not any(item.mutation and item.outcome == "done" for item in ledger.entries))
     ) and not (re.search(r"\b(?:other|earlier|still)\b", clean, re.I) and _active(ctx, ledger, "desktop")):
         return False, "held task"
+    if (build := _build_claim(clean, ledger, ctx)) is not None:
+        return build
     # The asynchronous memory pass reports applied writes itself. Chat replies have no receipt for those writes.
     memory_requested = _MEMORY_REQUEST.search(owner_text)
     if (
@@ -822,6 +847,17 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
         return [Bubble(text="\n".join(lines))]
     if "reminder history" in reasons:
         return [Bubble(text="i can't confirm that one fired from what i've got here.")]
+    if "build running" in reasons:
+        return [Bubble(text="it's still running, so nothing is built or tested yet. i'll tell you what my checks say when it's done.")]
+    if "build receipt" in reasons:
+        _, receipts = _build_receipts(ctx, ledger)
+        if receipts:
+            item = receipts[0]
+            return [Bubble(text=(
+                f"going by what my own checks found on {item.get('project')}: built {'yes' if item.get('built') else 'no'}, "
+                f"tests {item.get('tests')}, runs {item.get('runs')}."
+            ))]
+        return [Bubble(text="i can only go by what my own checks found, and they don't say that.")]
     if "desktop status" in reasons:
         tasks = _active(ctx, ledger, "desktop")
         if tasks:

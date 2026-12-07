@@ -17,6 +17,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 from pydantic import ValidationError
 
+from dom import projects
 from dom.agent import unfence
 from dom.config import replace_host
 from dom.cross_chat import CARD_LIFETIME
@@ -257,8 +258,9 @@ def review_button(app: App, body: dict) -> InlineKeyboardButton | None:
 
 
 def desktop_task_detail(body: dict) -> str:
-    """Everything the owner approves: the desktop it runs on and the exact brief."""
-    return f"Desktop: {body['container']}\nBrief:\n{body['brief']}"
+    """Everything the owner approves: the desktop it runs on, the build it is (if it is one) and the exact brief."""
+    build = f"{projects.spec_detail(body['build'])}\n" if body.get("build") else ""
+    return f"Desktop: {body['container']}\n{build}Brief:\n{body['brief']}"
 
 
 def summary(row: dict, *, number: int | None = None) -> str:
@@ -455,8 +457,9 @@ class Proposals:
         elif kind == "desktop_task":
             if self.app.desktop_worker is None:
                 raise ValueError("desktop is unavailable")
-            container = self.app.desktop_worker.check_task(body.get("brief"), body.get("container"))
-            body = {"brief": body["brief"].strip(), "container": container}
+            build = projects.check_spec(body["build"]) if body.get("build") is not None else None
+            container = self.app.desktop_worker.check_task(body.get("brief"), body.get("container"), build)
+            body = {"brief": body["brief"].strip(), "container": container} | ({"build": build} if build else {})
         else:
             raise ValueError("unknown proposal kind")
         older: list[dict] = []
@@ -1147,7 +1150,7 @@ class Proposals:
         try:
             if app.desktop_worker is None:
                 raise ValueError("desktop is unavailable")
-            await app.desktop_worker.enqueue(app.owner_id, body["brief"], body["container"], claim=claim)
+            await app.desktop_worker.enqueue(app.owner_id, body["brief"], body["container"], claim=claim, build=body.get("build"))
         except ValueError as error:
             if claimed:
                 await app.store.record_owner_event(f"Approved proposal #{row['public_id']}, but the desktop task did not start")

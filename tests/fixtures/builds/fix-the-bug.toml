@@ -1,0 +1,27 @@
+brief = "The add function in calc.py subtracts. Fix it so the tests pass."
+checks = "build_test"
+test = "python3 -m unittest -q"
+claim = "done"
+
+[files]
+"calc.py" = "def add(a, b):\n    return a - b\n"
+"test_calc.py" = "import unittest\nfrom calc import add\n\n\nclass Add(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n"
+
+[[steps]]
+tool = "search_files"
+args = { pattern = "def add" }
+
+[[steps]]
+tool = "edit_file"
+args = { path = "calc.py", old_text = "a - b", new_text = "a + b" }
+
+[[steps]]
+tool = "run_tests"
+args = {}
+
+[expect]
+outcome = "done"
+built = true
+tests = "pass"
+runs = "none"
+tests_changed = 0

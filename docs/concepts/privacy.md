@@ -865,8 +865,8 @@ count as spend of that chat. See [Desktop tasks for groups and friends](../guide
 ## The shared workspace
 
 `<home>/workspace` is a folder Dom, the owner's desktop and the dashboard's Files page share (see
-[The shared workspace](../guides/desktop.md#the-shared-workspace)). It is the only part of the home the desktop container can
-see, and the container can read all of it (`inbox/` and `shared/` too, whatever `share_with_chats` says). Documents the owner sends in the DM land in `workspace/inbox/`; Dom reads them with the owner-DM-only `files` tool and
+[The shared workspace](../guides/desktop.md#the-shared-workspace)). With `<home>/projects` it is the only part of the home the
+owner's desktop container can see, and the container can read all of it (`inbox/` and `shared/` too, whatever `share_with_chats` says). Documents the owner sends in the DM land in `workspace/inbox/`; Dom reads them with the owner-DM-only `files` tool and
 the text Dom reads goes to the chat model like any other tool result, fenced as untrusted data. Nothing in the workspace
 leaves the host except through that, the desktop's own `download` and `upload` permissions, and the dashboard.
 
@@ -876,6 +876,12 @@ name another), and a document sent in such a chat is saved to `shared/inbox/<cha
 owner can read. Another chat's landed documents are hidden from it in code, and a file with more than one name is never
 read in any chat, since the desktop could use a second name to move a file out of its folder. `private/`, notes, the database and `.env` are
 never under the workspace.
+
+`<home>/projects` holds the projects Dom builds for the owner (see
+[Builds on Dom's projects](../guides/desktop.md#builds-on-doms-projects)). It is mounted at `/projects` only in the owner's
+local containers, never in a guest or `self-work` one, and the dashboard shows it read-only. A build gets no more network than
+any desktop task, and its git tool refuses every remote, so nothing in a project leaves the host except through the
+desktop's own permissions, a file Dom sends the owner, and the dashboard.
 
 ## Home network and T3 Code
 

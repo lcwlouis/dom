@@ -70,6 +70,30 @@ _TOOLS = {
         "description": {"type": "string", "maxLength": DESCRIPTION_LIMIT},
         "body": {"type": "string", "maxLength": BODY_LIMIT},
     }),
+    # A build's coding tools (dom/desktop/build.py): offered only when the task is a build on a project.
+    "edit_file": (
+        "Change a text file in the project by exact replacement: old_text must appear exactly once in the file and is "
+        "replaced by new_text. Copy old_text from read_file, spaces and line breaks included. Use write_file for a new file.",
+        {"path": _STRING, "old_text": _STRING, "new_text": _STRING},
+    ),
+    "search_files": (
+        "Search the project's files for a regular expression (ripgrep). Returns file:line:text, at most 100 lines. Pass "
+        "folder to search only part of the project.",
+        {"pattern": _STRING, "folder": _STRING},
+    ),
+    "git": (
+        "Run a local git command in the project, such as \"status\", \"diff\", \"log --oneline -5\" or "
+        "\"commit -am 'Fix the axis'\". Only status, diff, log, add, commit, checkout, branch and restore: nothing that "
+        "reaches another computer.",
+        {"command": _STRING},
+    ),
+    "run_tests": ("Run the project's test command (from dom-project.toml) and return its exit code and the end of its output.", {}),
+    "serve": (
+        "Start the project's run command on 127.0.0.1 at its port (from dom-project.toml), stopping any copy already "
+        "running, and wait until it answers. Then browse http://localhost:<port>/ to see it.",
+        {},
+    ),
+    "stop_server": ("Stop the app that serve started.", {}),
     "finish": ("Finish with a concise result, how it went and optional sandbox files to send. outcome is done only when "
                "everything the brief asked is done and you checked it, partial when some of it is left, and blocked when "
                "you could not do it.", {
@@ -87,7 +111,9 @@ _METHODS = {
 
 # Dom's own tasks (W13) only: the host runs the query through Dom's search providers, so the sandbox never reaches them.
 SEARCH = "search"
-NAMES = tuple(name for name in _TOOLS if name != SEARCH)  # what the owner's own desktop tasks are offered
+# What a build adds; plain tasks are never offered these.
+CODING = ("edit_file", "search_files", "git", "run_tests", "serve", "stop_server")
+NAMES = tuple(name for name in _TOOLS if name != SEARCH and name not in CODING)  # what the owner's own desktop tasks are offered
 MAX_SEARCHES = 5  # per self-directed task; each call is also a step
 QUERY_LIMIT = 120
 BROWSER = ("browse", "read_page", "list_elements", "click", "fill", "press", "scroll", "look", "save_screenshot")
@@ -292,7 +318,7 @@ def under_own_roots(path: str) -> bool:
     return any(path == root or path.startswith(root + "/") for root in OWN_FILE_ROOTS)
 
 
-_OPTIONAL_ARGS = frozenset(("files", "part", "site", "username_selector", "password_selector"))
+_OPTIONAL_ARGS = frozenset(("files", "part", "site", "username_selector", "password_selector", "folder"))
 # Required in the schema, but left to the worker to check: it names what is missing, and a wrap-up report without it is
 # still a report.
 _WORKER_CHECKED = frozenset(("outcome",))

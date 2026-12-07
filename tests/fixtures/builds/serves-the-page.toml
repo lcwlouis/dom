@@ -1,0 +1,30 @@
+brief = "Make index.html say Hello, tides."
+checks = "build_run"
+run = "python3 -m http.server $PORT --bind $HOST"
+claim = "done"
+
+[files]
+"index.html" = "<h1>Hello</h1>\n"
+
+[[steps]]
+tool = "edit_file"
+args = { path = "index.html", old_text = "Hello", new_text = "Hello, tides." }
+
+[[steps]]
+tool = "serve"
+args = {}
+
+[[steps]]
+tool = "browse"
+args = { url = "http://localhost:{port}/" }
+
+[[steps]]
+tool = "git"
+args = { command = "commit -am 'Say hello to the tides'" }
+
+[expect]
+outcome = "done"
+built = true
+tests = "none"
+runs = "yes"
+tests_changed = 0

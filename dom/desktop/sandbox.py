@@ -16,7 +16,7 @@ from typing import Literal
 
 import httpx
 
-from dom import workspace
+from dom import projects, workspace
 from dom.config import Config, DesktopHost
 from dom.desktop import network
 from dom.desktop.client import SandboxClient, SandboxError
@@ -43,6 +43,13 @@ WORKSPACE_PROBE = (
     'setpriv --reuid="$uid" --regid="$gid" --clear-groups sh -c \'f=/workspace/.dom-probe-$$; : > "$f" && rm -f "$f"\''
 )
 CONTAINER_MEMORY_MB = 1600  # the --memory limit of a local container
+# A local container starts with no capabilities but these. The image's entrypoint runs as root to make its user, own its
+# folders and start its services as that user (CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL), and Chromium's
+# sandbox needs SYS_CHROOT. Docker's other defaults (MKNOD, NET_RAW, NET_BIND_SERVICE, SETFCAP, SETPCAP, FSETID,
+# AUDIT_WRITE) are dropped. Checked against the image on 2026-12-06: without SYS_CHROOT the browser never starts.
+# A non-root --user or a --read-only root cannot be used: the entrypoint runs groupadd and useradd, writing /etc.
+CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL", "SYS_CHROOT")
+CAPABILITY_ARGS = ("--cap-drop", "ALL", *(arg for cap in CAPABILITIES for arg in ("--cap-add", cap)))
 SECCOMP_PROFILE = Path(__file__).resolve().with_name("seccomp-chromium.json")
 LAN_REACHABLE = "LAN reachable from the sandbox; run dom desktop-setup"
 REMOTE_UNCONFIRMED = (
@@ -174,6 +181,7 @@ class RemoteSandbox:
     memory_mb = 0  # Dom does not start this sandbox, so it does not know its limit
     port = None
     workspace_mounted = False  # a remote host cannot see Dom's folders
+    projects_mounted = False
 
     def __init__(
         self, url: str, api_key: str | None, *, http: httpx.AsyncClient | None = None, isolation_confirmed: bool = False,
@@ -287,6 +295,11 @@ class LocalSandbox:
         """Whether the running container has the workspace at /workspace: only after a start that checked it."""
         return self._workspace_mounted
 
+    @property
+    def projects_mounted(self) -> bool:
+        """Whether the running container has the projects folder at /projects, where builds work."""
+        return self._projects_mounted
+
     def __init__(
         self, config: Config, run=asyncio.create_subprocess_exec, *, http=None, clock=time.monotonic,
         name: str = DEFAULT, host: Host | None = None,
@@ -308,6 +321,7 @@ class LocalSandbox:
         self._idle_task: asyncio.Task | None = None
         self._status: Status = "off" if config.desktop_mode == "off" else "stopped"
         self._workspace_mounted = False
+        self._projects_mounted = False
         self.error: str | None = None
         self.client: SandboxClient | None = None
         # Told once, with a short message, when the LAN probe stops a start.
@@ -487,6 +501,7 @@ class LocalSandbox:
             # workspace, the shared folder included.
             mount = ()
             self._workspace_mounted = False
+            self._projects_mounted = False
             profile_mount: tuple[str, ...] = ()
         else:
             profile = desktop_profile_path(self.config, self.name)
@@ -496,6 +511,7 @@ class LocalSandbox:
             for lock in profile.glob("Singleton*"):
                 lock.unlink(missing_ok=True)
             mount = await self._workspace_mount()
+            mount += self._projects_mount()
             profile_mount = ("-v", f"{profile}:/home/gem/.config/browser")
         key = secrets.token_urlsafe(32)
         if self.host is not None:
@@ -505,6 +521,7 @@ class LocalSandbox:
             "-p", f"127.0.0.1:{self.port}:8080", "--shm-size", "1g",
             "--memory", f"{CONTAINER_MEMORY_MB}m", "--memory-swap", f"{CONTAINER_MEMORY_MB}m", "--pids-limit", "512",
             "--security-opt", "no-new-privileges", "--security-opt", f"seccomp={SECCOMP_PROFILE}", "--cpus", "3",
+            *CAPABILITY_ARGS,
             "-e", "SANDBOX_API_KEY", "-e", "DISABLE_CODE_SERVER=true",
             "-e", "DISABLE_NODEJS_REPL=true", "-e", "DISABLE_MCP_BROWSER=true", "-e", "DISABLE_JUPYTER=true",
             *profile_mount, *mount, settings.image,
@@ -558,6 +575,21 @@ class LocalSandbox:
         )
         workspace.set_mount_problem(self.config.home, problem)
         return ()
+
+    def _projects_mount(self) -> tuple[str, ...]:
+        """The `-v` arguments for the projects folder at /projects. Only beside a workspace that passed its write probe:
+        both folders are the home's, so the same container user can use both or neither. Never for Dom's own or a
+        guest's container."""
+        self._projects_mounted = False
+        if not self._workspace_mounted or self.name in (SELF_WORK, GUEST):
+            return ()
+        try:
+            folder = projects.ensure_projects(self.config.home)
+        except (OSError, projects.ProjectError) as error:
+            log.warning("the desktop starts without the projects folder (%s)", error)
+            return ()
+        self._projects_mounted = True
+        return ("-v", f"{folder.resolve()}:{projects.MOUNT}")
 
     @staticmethod
     async def _wait_until_ready(check: Callable[[], Awaitable[object]]) -> None:

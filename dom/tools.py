@@ -15,7 +15,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 from pydantic import ValidationError
 
-from dom import global_search, own_code
+from dom import global_search, own_code, projects
 from dom.actions import MOVE_REMINDER_REQUEST
 from dom.turn_ledger import HELD_TASK_RESULT, UNSUPPORTED_NAG
 from dom.active_context import history as _carried
@@ -78,6 +78,7 @@ class TurnCtx:
     owner_texts_unread: bool = False  # they are what this turn answers, not an answered message it is going back to
     active_reminders: tuple[dict, ...] = ()
     active_desktop_tasks: tuple[dict, ...] = ()
+    recent_builds: tuple[dict, ...] = ()  # receipts of the latest finished builds, as dom.projects.summary gives them
     scheduled_job: bool = False  # a tool-free scheduled job: its text reports screened sources (turn_ledger.job_claim)
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
     taint: Taint = field(default_factory=Taint)
@@ -684,19 +685,30 @@ def _web_search_tool(client: SearchClient | SearchRouter) -> Tool:
 async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.desktop is None:
         return "error: desktop tasks are available only in the owner's DM"
-    if ctx.tainted:  # outside content may have asked for this task: it waits for the owner's Approve
-        return await _hold_desktop_task(args, ctx)
     try:
-        task_id = await ctx.desktop.enqueue(ctx.chat_id, args.get("brief"), args.get("container"))
+        build = projects.build_spec(args)
+    except projects.ProjectError as exc:
+        return f"error: Not started and not queued: {exc}."
+    if build is not None and ctx.app is not None and not ctx.app.config.desktop.builds.enabled:
+        return "error: Not started and not queued: builds are turned off ([desktop.builds] enabled = false). Tell the owner."
+    if ctx.tainted:  # outside content may have asked for this task: it waits for the owner's Approve
+        return await _hold_desktop_task(args, ctx, build)
+    try:
+        task_id = await ctx.desktop.enqueue(ctx.chat_id, args.get("brief"), args.get("container"), build=build)
     except ValueError as exc:  # nothing waits for a slot, so say so: the model once told the owner it was "on the waiting list"
         return f"error: Not started and not queued: {exc}. Tell the owner it did not start; they can ask again later."
-    return json.dumps({"id": await ctx.store.public_id("d", task_id), "status": "pending"})
+    started = {"id": await ctx.store.public_id("d", task_id), "status": "pending"}
+    if build is not None:
+        started["project"] = projects.rel(build["kind"], build["name"])
+    return json.dumps(started)
 
 
-async def _hold_desktop_task(args: dict, ctx: TurnCtx) -> str:
+async def _hold_desktop_task(args: dict, ctx: TurnCtx, build: dict | None = None) -> str:
     if ctx.app is None:
         return "error: Not started and not queued: it needs the owner's OK and no card could be made."
     body = {"brief": args.get("brief"), "container": args.get("container")}
+    if build is not None:
+        body["build"] = build
     try:
         await ctx.app.proposals.create("desktop_task", "Start a desktop task", body, "start_desktop_task")
     except ValueError as exc:
@@ -717,11 +729,22 @@ START_DESKTOP_TASK = Tool(
         "desktop; leave it out for the main one. Each container runs one task at a time, and a host refuses "
         "(with a reason) when it is full or short of memory. Once this turn has read outside content (web, mail, files, "
         "other people's messages, a desktop result), the task waits on an approval card instead; the result says so. "
-        "Never tell him it has started until it has."
+        "Never tell him it has started until it has. "
+        "A build: only when the owner asks you to make or change a small program. Give project (its name; it lives in "
+        "projects/owner/ on the desktop); for a new project also why (one line), and test_command and/or run_command with "
+        "port (3000-5899). checks says what must pass for it to be done: build_test (default), build_run or "
+        "build_test_run. No packages can be installed. When it ends, your own code checks it and writes a receipt; say "
+        "built, tests pass or it runs only when the receipt does, and that it is still running while it runs."
     ),
     schema={"type": "object", "properties": {
         "brief": {"type": "string", "maxLength": 2000},
         "container": {"type": "string", "maxLength": 24},
+        "project": {"type": "string", "maxLength": 40},
+        "why": {"type": "string", "maxLength": projects.WHY_LIMIT},
+        "test_command": {"type": "string", "maxLength": projects.COMMAND_LIMIT},
+        "run_command": {"type": "string", "maxLength": projects.COMMAND_LIMIT},
+        "port": {"type": "integer", "minimum": projects.PORTS.start, "maximum": projects.PORTS.stop - 1},
+        "checks": {"type": "string", "enum": list(projects.CHECKS)},
     }, "required": ["brief"]},
     handler=_start_desktop_task, scopes={"owner_dm"}, live=True,
 )

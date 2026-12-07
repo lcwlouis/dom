@@ -45,6 +45,13 @@ the user, PID and network namespace flags on `clone`. It keeps the default
 deny action, and Dom keeps Docker’s `no-new-privileges`, process and memory
 limits. [Profile provenance and rule changes](../../dom/desktop/README.md)
 
+A local container starts with `--cap-drop ALL` and gets back only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`,
+`SETGID`, `KILL` and `SYS_CHROOT`. The image's entrypoint runs as root to add its user, change file owners and start
+its services under that user; Chromium's own sandbox needs `SYS_CHROOT`. Without it the browser never answers on its
+debugging port. The container does not run as a non-root `--user` or with a read-only root filesystem, because the
+AIO Sandbox image does not start that way. As another user, the entrypoint stops on `mkdir: cannot create directory
+'/var/run/gem': Permission denied`. Read-only, it exits with code 10 on `groupadd: cannot lock /etc/group`.
+
 Dom disables Jupyter for local containers. `run_python` writes a temporary
 script and runs it with `python3` through the Bash API. Each call runs in a
 fresh interpreter and returns stdout, stderr and the exit code.
@@ -282,6 +289,78 @@ container and a remote desktop host never do. The browser profile stays outside 
   file is, and Dom's file tools for that chat's scope (the same topic, never wider than the chat). It does not run if a turn
   that ran meanwhile already found the file saved, or if Dom has gone offline (the event waits in the chat for Dom's next turn).
 
+## Builds on Dom's projects
+
+When the owner asks Dom to make or fix something, it can do the work as a **build**: a desktop task on one project,
+with its own tools and a receipt that Dom's code writes from checks it ran itself. Builds are for the owner only. They
+start only from the owner's DM, run only in a local container and never in Dom's own `self-work` container. Turn them
+off with `[desktop.builds] enabled = false`.
+
+**Projects.** `<home>/projects/` has `owner/` (things the owner asked for) and `own/` (kept for Dom's own projects,
+which this release does not build). Each project is a folder and a git repository, with a `dom-project.toml`:
+
+```toml
+name = "tide-chart"
+why = "A chart of this week's tides for the harbour"
+test = "python3 -m unittest"
+run = "python3 app.py"
+port = 4321
+```
+
+`name` is lowercase letters, digits and hyphens, up to 40. `why` is one line. `test` and `run` are shell commands
+run in the project folder, and `port` (3000–5899, except 4096, which the image uses) is where `run` must answer. A
+local owner container mounts `<home>/projects` at `/projects` only when the workspace mount works for it too (same
+user check), and never in a guest or `self-work` container.
+
+**Asking for one.** `start_desktop_task` takes `project` (the name), and for a new project `why`, `test_command`,
+`run_command` and `port`, plus `checks`: `build_test` (the default), `build_run` or `build_test_run`. A new project is
+made only when the task starts, never earlier. A build whose checks need a command the project doesn't have is refused
+before it starts. After outside content, the build waits on the usual Approve/Reject card, which also shows the
+project and its checks.
+
+**The tools.** Besides the usual desktop tools, a build gets:
+
+- `edit_file`: an exact replacement. `old_text` must match exactly once.
+- `search_files`: ripgrep over the project, capped at 100 lines. The results are fenced as untrusted data.
+- `git`: only `status`, `diff`, `log`, `add`, `commit`, `checkout`, `branch` and `restore`. `remote`, `push`, `fetch`,
+  `pull`, `clone`, `config`, `credential` and the rest are refused by name, as are options before the subcommand and
+  options that run programs (`--exec`, `--upload-pack`, `--ext-diff` and the like). Every git call runs with hooks,
+  credential helpers, fsmonitor and every transport turned off (`protocol.allow=never`).
+- `run_tests`: the manifest's test command, in its own process group, killed after `[desktop.builds] test_seconds`
+  (default 100). It returns the exit code and the last 3,000 characters of output.
+- `serve` and `stop_server`: start the run command with `HOST=127.0.0.1` and `PORT` set and wait up to
+  `serve_seconds` (default 30) for the port to answer. A port that already answers is refused, and a server listening
+  on anything but loopback is stopped.
+
+The tools take no package installs and add no network: the container's network rules are unchanged.
+
+**The localhost exception.** The desktop browser never opens local addresses. During a build it may open
+`http://localhost:<port>/` (or `127.0.0.1`), on the manifest's port only, to look at the app. Every other local port
+stays closed, the sandbox's own API included, and a page that redirects there is sent back to a blank tab.
+
+**The receipt.** When the build ends, however it ends, Dom's code stops the server, commits whatever changed, and runs
+the checks itself. It uses the manifest copy taken when the build started, so a build that rewrites
+`dom-project.toml` cannot change how it is judged. The receipt has:
+
+- **Built**: a new commit, with its files and line counts.
+- **Tests**: pass or fail with the exit code, or timed out. Test files the build changed are listed.
+- **Runs**: the port answered 200–399 and a screenshot was saved, which is sent to the owner with the report.
+- **Looks right**: always "not checked by code".
+
+A build is **done** only when every check it asked for passed and the engine also said done. A check that failed
+makes it partly done (blocked if the engine said blocked), whatever the engine claimed. The report quotes the receipt
+in code's words. Neither the report nor a later reply in the chat may say "tests pass", "it runs" or "built" unless
+the latest receipt shows it; a reply that does is replaced. The output tail stored with the receipt has secrets
+redacted. Changed files with text that looks like a secret are flagged on the receipt.
+
+**Size.** A project may hold 200 MB and all projects 2,000 MB (`project_mb`, `total_mb`), not counting dependency folders
+(`node_modules`, `.venv`, `__pycache__` and the like). A build over the cap stops.
+
+**Files and backups.** The dashboard's Files page has a **Projects** root: read-only, `.git` hidden, links and
+hidden files not shown. A project shows its recent commits and the checks from its latest receipt. Dom's host process
+never runs git on a project, because a repository's own config can run programs. The commit list comes from the
+receipt. `dom backup` archives projects the way it does the workspace, without links and without dependency folders.
+
 ## Sandbox responses
 
 Dom asks the sandbox for `Accept-Encoding: identity` and refuses any response
@@ -345,7 +424,9 @@ such a task a plain line says it too. A skill is proposed only from a task that 
 **Long tasks.** The newest 10 tool results are sent to the model whole. Once 30 are whole, all but the newest 10 are cut to
 their first 600 characters, in one batch so that the prompt cache is rewritten rarely (a task of 50 steps does it once);
 an approved skill the task opened stays whole. Only the text of old results changes: the model's own replies, thinking
-included, go back as they were.
+included, go back as they were. A task whose step budget is over 50 (a larger `max_steps`, or an extension that takes it
+past 50) prunes old results instead of cutting them: past the newest 10, each becomes one line naming the tool it came
+from. It prunes before the budget goes past 50, not after.
 
 ## Dashboard handoff
 

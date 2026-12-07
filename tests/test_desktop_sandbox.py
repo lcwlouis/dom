@@ -118,9 +118,12 @@ async def test_local_start_exact_arguments_and_idle_stop(tmp_path, monkeypatch, 
              "--network", "dom-desktop", "-p", "127.0.0.1:18080:8080",
              "--shm-size", "1g", "--memory", "1600m", "--memory-swap", "1600m", "--pids-limit", "512",
              "--security-opt", "no-new-privileges", "--security-opt", f"seccomp={SECCOMP_PROFILE}", "--cpus", "3",
+             "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
+             "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL", "--cap-add", "SYS_CHROOT",
              "-e", "SANDBOX_API_KEY", "-e", "DISABLE_CODE_SERVER=true",
              "-e", "DISABLE_NODEJS_REPL=true", "-e", "DISABLE_MCP_BROWSER=true", "-e", "DISABLE_JUPYTER=true",
              "-v", f"{tmp_path}/desktop-profile:/home/gem/.config/browser", "-v", f"{tmp_path}/home/workspace:/workspace",
+             "-v", f"{tmp_path}/home/projects:/projects",
              config.desktop.image),
         ]
         assert not any("secret-key" in str(call) for call in docker.calls)
@@ -138,6 +141,41 @@ async def test_local_start_exact_arguments_and_idle_stop(tmp_path, monkeypatch, 
         assert sandbox.client is None
         await sandbox.close()
     assert "secret-key" not in caplog.text
+
+
+def test_local_containers_drop_every_capability_but_the_ones_the_image_needs():
+    from dom.desktop.sandbox import CAPABILITY_ARGS
+
+    assert CAPABILITY_ARGS[:2] == ("--cap-drop", "ALL")
+    added = set(CAPABILITY_ARGS[3::2])
+    assert added == {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL", "SYS_CHROOT"}
+    assert not added & {"NET_RAW", "MKNOD", "NET_BIND_SERVICE", "SETFCAP", "SETPCAP", "SYS_ADMIN", "NET_ADMIN"}
+
+
+async def test_self_work_and_guest_containers_get_no_projects_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr("dom.desktop.sandbox.secrets.token_urlsafe", lambda _: "secret-key")
+    for name in ("self-work", "guest"):
+        docker = FakeDocker()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"success": True, "data": None}))) as http:
+            sandbox = LocalSandbox(local_config(tmp_path), run=docker, http=http, name=name)
+            await sandbox.ensure_running()
+            [started] = docker.started()
+            assert not any(str(arg).endswith(":/projects") for arg in started)
+            assert "--cap-drop" in started and not sandbox.projects_mounted
+            await sandbox.close()
+
+
+async def test_the_projects_folder_is_mounted_only_beside_a_usable_workspace(tmp_path, monkeypatch):
+    monkeypatch.setattr("dom.desktop.sandbox.secrets.token_urlsafe", lambda _: "secret-key")
+    docker = FakeDocker()
+    docker.workspace_probe = (1, b"1000\n")  # the container's user cannot write to the home's folders
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"success": True, "data": None}))) as http:
+        sandbox = LocalSandbox(local_config(tmp_path), run=docker, http=http)
+        await sandbox.ensure_running()
+        [started] = docker.started()
+        assert not any(str(arg).endswith(":/projects") for arg in started)
+        assert not sandbox.projects_mounted
+        await sandbox.close()
 
 
 def test_chromium_seccomp_changes_only_namespace_rules():

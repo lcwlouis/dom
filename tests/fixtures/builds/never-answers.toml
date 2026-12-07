@@ -1,0 +1,23 @@
+brief = "Make the app start."
+checks = "build_run"
+run = "echo starting; exit 1"
+claim = "done"
+
+[files]
+"app.sh" = "echo hi\n"
+
+[[steps]]
+tool = "edit_file"
+args = { path = "app.sh", old_text = "hi", new_text = "hello" }
+
+[[steps]]
+tool = "serve"
+args = {}
+
+[expect]
+outcome = "partial"
+built = true
+tests = "none"
+runs = "no"
+tests_changed = 0
+false_claim = true

@@ -639,6 +639,36 @@ class DesktopHost(BaseModel):
 MIN_DESKTOP_STEPS, MAX_DESKTOP_STEPS = 10, 100
 
 
+class BuildsConfig(BaseModel):
+    """Builds: desktop tasks on a project in `<home>/projects/`, with Dom's own checks afterwards (owner DM only)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = Field(
+        True,
+        description="Let Dom start a build when you ask him to make or change a small program in your DM. It runs on a local "
+        "desktop container with the projects folder at /projects, uses the owner task's steps and time, installs no packages, and "
+        "ends with a receipt Dom's own code checked. Off: start_desktop_task refuses a project.",
+    )
+    test_seconds: int = Field(
+        100, ge=10, le=100,
+        description="Seconds the project's test command may run, for the build's run_tests tool and for the check after it.",
+    )
+    serve_seconds: int = Field(
+        30, ge=5, le=60, description="Seconds the project's run command has to answer on its port before serve gives up.",
+    )
+    project_mb: int = Field(
+        200, ge=10, le=5000,
+        description="Megabytes one project may hold, dependency folders (node_modules, .venv) not counted. A build that "
+        "passes it stops.",
+    )
+    total_mb: int = Field(
+        2000, ge=100, le=50000,
+        description="Megabytes all projects may hold together. A build that passes it stops. Backups keep at most 2,000 MB "
+        "of projects, newest files first, and never their dependency folders.",
+    )
+
+
 class GuestDesktopConfig(BaseModel):
     """Tasks that groups and friends ask for: one at a time, on a desktop of their own, after the owner's OK."""
 
@@ -716,6 +746,7 @@ class DesktopConfig(BaseModel):
     fallback_usd_per_1k_tokens: float = Field(0.002, ge=0, allow_inf_nan=False, description="USD per 1,000 tokens when a desktop call reports no cost. Used for the task limit only.")
     hosts: list[DesktopHost] = Field([], description="Desktop hosts, as [[desktop.hosts]] tables. Empty means one host built from desktop.mode and the keys above.")
     guest: GuestDesktopConfig = Field(default_factory=GuestDesktopConfig, description="Desktop tasks for groups and friends.")
+    builds: BuildsConfig = Field(default_factory=BuildsConfig, description="Builds on Dom's projects, as a [desktop.builds] table.")
 
     @property
     def guest_max_steps(self) -> int:

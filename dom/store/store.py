@@ -107,6 +107,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (54, "0053_video_links.sql"),
     (55, "0054_desktop_outcome.sql"),
     (56, "0055_scheduled_jobs.sql"),
+    (57, "0056_builds.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -3085,16 +3086,21 @@ class Store:
 
     async def enqueue_desktop_task(
         self, chat_id: int, brief: str, container: str = "default", *, guest: tuple[int, str, str] | None = None,
+        build: dict | None = None,
     ) -> int | None:
         """Queue a task on a container; None if that container already has an active task. `guest` is (chat id, chat
-        title, who asked) for a task that a group or a friend asked for: it is still the owner's row."""
+        title, who asked) for a task that a group or a friend asked for: it is still the owner's row. `build` is the
+        snapshot of a build (dom.projects.prepare)."""
         def enqueue() -> int | None:
-            if chat_id != self.owner_id:
+            if chat_id != self.owner_id or (guest and build):
                 return None
+            project = f"{build['kind']}/{build['name']}" if build else None
             row = self._conn.execute(
                 "INSERT INTO desktop_tasks (chat_id, brief, status, created_at, container, guest_chat_id, guest_chat_title, guest_asker, "
-                "artifact_token) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id",
-                (chat_id, brief, _now(), container, *(guest or (None, None, None)), secrets.token_hex(8) if guest else None),
+                "artifact_token, project, build_json) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT DO NOTHING RETURNING id",
+                (chat_id, brief, _now(), container, *(guest or (None, None, None)), secrets.token_hex(8) if guest else None,
+                 project, json.dumps(build, ensure_ascii=False) if build else None),
             ).fetchone()
             return row["id"] if row else None
 
@@ -3186,6 +3192,24 @@ class Store:
             return dict(row) if row else None
 
         return await self._run(update)
+
+    async def set_desktop_receipt(self, task_id: int, receipt_json: str) -> None:
+        """Keep a running build's receipt: what Dom's own code checked once the engine stopped."""
+        await self._run(lambda: self._conn.execute(
+            "UPDATE desktop_tasks SET receipt_json = ? WHERE id = ? AND project IS NOT NULL "
+            "AND status IN ('running', 'waiting_owner')",
+            (receipt_json, task_id),
+        ))
+
+    async def project_builds(self, project: str, limit: int = 5) -> list[dict[str, Any]]:
+        """The latest builds on a project ("owner/<name>"), newest first."""
+        def select() -> list[dict[str, Any]]:
+            return [dict(row) for row in self._conn.execute(
+                "SELECT * FROM desktop_tasks WHERE project = ? AND chat_id = ? ORDER BY id DESC LIMIT ?",
+                (project, self.owner_id, limit),
+            )]
+
+        return await self._run(select)
 
     async def set_desktop_budget(
         self, task_id: int, steps_budget: int, extra_steps: int = 0, auto_extra_steps: int | None = None,

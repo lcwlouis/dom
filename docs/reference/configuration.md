@@ -141,6 +141,7 @@ Init creates the tables below. Omitted triage, media and drafting tables use the
 | `desktop.fallback_usd_per_1k_tokens` | `0.002` | USD per 1,000 tokens when a desktop call reports no cost. Used for the task limit only. |
 | `desktop.hosts` | `[]` | Desktop hosts, as [[desktop.hosts]] tables. Empty means one host built from desktop.mode and the keys above. |
 | `desktop.guest` | A table, below | Desktop tasks for groups and friends. |
+| `desktop.builds` | A table, below | Builds on Dom's projects, as a [desktop.builds] table. |
 
 ### Desktop hosts
 
@@ -172,6 +173,18 @@ A group or a friend may ask Dom for a web lookup that needs the desktop. It wait
 | `desktop.guest.allow_screenshots` | `false` | Allow approved guest desktop tasks to take and send browser screenshots to the asking chat. Even when off, you can grant screenshots for a timed session. |
 | `desktop.guest.session_hours` | `3.0` | Default hours a timed guest desktop session approval lasts (including screenshots). |
 | `desktop.guest.keep_artifacts_days` | `14` | Days Dom keeps the screenshots a guest task sent to its chat, for you to look at under Work, then Files, then Guest desktop. They are kept apart from the workspace. Zero keeps none. |
+
+### Builds
+
+A build is a desktop task on one project in `<home>/projects/`, which a local owner container sees at `/projects`. Dom's own code commits the work and runs the project's checks afterwards, and only those decide whether it is done. See [Desktop](../guides/desktop.md#builds-on-doms-projects).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `desktop.builds.enabled` | `true` | Let Dom start a build when you ask him to make or change a small program in your DM. It runs on a local desktop container with the projects folder at /projects, uses the owner task's steps and time, installs no packages, and ends with a receipt Dom's own code checked. Off: start_desktop_task refuses a project. |
+| `desktop.builds.test_seconds` | `100` | Seconds the project's test command may run, for the build's run_tests tool and for the check after it. |
+| `desktop.builds.serve_seconds` | `30` | Seconds the project's run command has to answer on its port before serve gives up. |
+| `desktop.builds.project_mb` | `200` | Megabytes one project may hold, dependency folders (node_modules, .venv) not counted. A build that passes it stops. |
+| `desktop.builds.total_mb` | `2000` | Megabytes all projects may hold together. A build that passes it stops. Backups keep at most 2,000 MB of projects, newest files first, and never their dependency folders. |
 
 ## Studio
 
