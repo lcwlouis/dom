@@ -40,6 +40,10 @@ def latest_slot(now: datetime, clock: str, tz: ZoneInfo, days: int = 127) -> tup
     raise ValueError("the schedule must select at least one weekday")
 
 
+# What a vet returns, instead of a reason to hold, when the composed text says there is nothing to send.
+NOTHING_TO_SEND = "nothing to send"
+
+
 class _SendDeferred(Exception):
     pass
 
@@ -109,6 +113,9 @@ async def compose_and_deliver(
                     reason = await vet(actions)
                     if is_job and not await still_wanted():
                         return "off"
+                    if reason == NOTHING_TO_SEND:
+                        turn_log.outcome(f"Nothing to say in the {label}")
+                        return "nothing"
                     if reason:
                         turn_log.outcome(f"Held the {label}: {reason}")
                         return "held"
