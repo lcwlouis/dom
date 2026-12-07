@@ -1105,3 +1105,121 @@ def test_a_replace_that_repeats_another_line_leaves_one_copy(tmp_path):
     assert home.memory_write("private/NOTES.md", "replace", "- Likes tea", "- Likes green tea", source="1").ok
     assert files(tmp_path, "private/NOTES.md") == "- Likes tea"
     assert "Likes green tea" in files(tmp_path, "private/NOTES.former.md")
+
+
+# ---- second review -------------------------------------------------------------------------
+
+async def test_one_remove_spanning_several_lines_counts_each_line(make_app, tmp_path):
+    before = "- Gym locker is 214\n- Employed at Acme\n- Desk is by the window\n- Walks to work"
+    files(tmp_path, "private/NOTES.md", before)
+    app = make_app(contents=(ops({"file": "NOTES.md", "op": "remove", "old": "\n".join(before.split("\n")[:3])}),))
+    await put(app, OWNER, 1, "forget my locker", sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert files(tmp_path, "private/NOTES.md") == before  # the locker line can't take two unnamed lines with it
+
+
+@pytest.mark.parametrize(("said", "drops"), [
+    ("forget my high school", ("- Went to Hillside", "- Desk is by the window")),  # one thing, two words
+    ("忘记我的高中学校", ("- Went to Hillside", "- Desk is by the window")),  # one thing, several pairs
+    ("forget my locker and my job", ("- Gym locker is 214", "- Employed at Acme")),  # the job is its own thing
+])
+async def test_unmatched_words_vouch_once_per_thing_named(make_app, tmp_path, said, drops):
+    before = ["- Gym locker is 214", "- Employed at Acme", "- Went to Hillside", "- Desk is by the window"]
+    files(tmp_path, "private/NOTES.md", "\n".join(before))
+    app = make_app(contents=(ops(*({"file": "NOTES.md", "op": "remove", "old": line} for line in drops)),))
+    await put(app, OWNER, 1, said, sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    after = files(tmp_path, "private/NOTES.md").splitlines()
+    if "locker and my job" in said:
+        assert after == ["- Went to Hillside", "- Desk is by the window"]
+    else:
+        assert after == before  # one thing named vouches for one line, not two
+
+
+def test_a_staged_line_that_never_reached_the_note_is_not_archived(tmp_path):
+    from dom import notes as notes_module
+    from dom.home import _record_problem
+
+    files(tmp_path, "private/NOTES.md", "- Likes tea")
+    home = Home(tmp_path, allow_private=True)
+    staged = home.staged()
+    assert staged.memory_write("private/NOTES.md", "add", "Walks daily", source="1").ok
+    assert staged.memory_write("private/NOTES.md", "replace", "- Walks daily after lunch", "- Walks daily", source="1").ok
+    assert staged.memory_write("private/NOTES.md", "remove", "", "- Likes tea", source="1").ok
+    change = staged._stage["private/NOTES.md"]
+    record = {"note": "private/NOTES.md", "archive": "private/NOTES.former.md", "before": change.before,
+              "text": change.text, "former_before": "", "former": ""}
+    written = {}
+    home_write = Home._write_regular
+
+    def keep(self, rel, content):
+        written[rel] = content
+        home_write(self, rel, content)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Home, "_write_regular", keep)
+        assert staged.commit_staged()
+    record = json.loads(written[notes_module.pending_rel("private/NOTES.md")])
+    assert _record_problem("private/NOTES.md", record) is None
+    former = files(tmp_path, "private/NOTES.former.md")
+    assert "Likes tea" in former and "Walks daily" not in former.replace("Walks daily after lunch", "")
+    assert files(tmp_path, "private/NOTES.md") == "- Walks daily after lunch"
+
+
+def test_a_staged_pin_in_a_group_counts_cores_without_reading_private_notes(tmp_path):
+    from datetime import date
+
+    files(tmp_path, "memory/MEMORY.md", "- a")
+    files(tmp_path, "private/USER.md", "- Owner pin {core owner 2026-01-01: who}")
+    staged = Home(tmp_path, allow_private=False).staged()
+    assert staged.memory_write("memory/MEMORY.md", "add", "b", source="-5").ok
+    assert not staged.pin_line("memory/MEMORY.md", "- a", "why", 1, date(2026, 12, 7), "-5").ok  # the owner's counts
+
+
+def test_a_staged_home_reads_its_own_held_changes(tmp_path):
+    files(tmp_path, "private/NOTES.md", "- Likes tea")
+    staged = Home(tmp_path, allow_private=True).staged()
+    staged.memory_write("private/NOTES.md", "add", "Walks daily", source="1")
+    assert staged.read("private/NOTES.md") == "- Likes tea\n- Walks daily"
+
+
+def test_a_replace_cannot_write_a_kept_line_twice(tmp_path):
+    files(tmp_path, "private/NOTES.md", "- Likes tea\n- Walks daily")
+    home = Home(tmp_path, allow_private=True)
+    assert home.memory_write("private/NOTES.md", "replace", "- Likes tea\n- Likes tea", "- Likes tea", source="1").ok
+    assert files(tmp_path, "private/NOTES.md") == "- Likes tea\n- Walks daily"
+
+
+def test_a_dot_bullet_is_reshaped_beside_a_prose_line(tmp_path):
+    files(tmp_path, "private/NOTES.md", "Name: Sam\n- Likes tea")
+    home = Home(tmp_path, allow_private=True)
+    assert home.memory_write("private/NOTES.md", "replace", "Name: Sam\n• Likes coffee", "Name: Sam\n- Likes tea",
+                             source="1").ok
+    assert files(tmp_path, "private/NOTES.md") == "Name: Sam\n- Likes coffee"
+
+
+def test_dated_lines_added_together_keep_their_numbers(tmp_path):
+    home = Home(tmp_path, allow_private=True)
+    assert home.memory_write("private/NOTES.md", "add", "10. Dez: dinner\n12. Dez: concert", source="1").ok
+    assert home.memory_write("private/NOTES.md", "add", "1. Walks\n2. Reads", source="1").ok
+    assert files(tmp_path, "private/NOTES.md").splitlines() == [
+        "- 10. Dez: dinner", "- 12. Dez: concert", "- Walks", "- Reads",
+    ]
+
+
+async def test_a_question_in_a_tidy_up_is_not_asked(make_app, tmp_path, monkeypatch):
+    files(tmp_path, "private/NOTES.md", "\n".join(["- " + "p" * 2140, "- Dinner on 5 Dec"]))
+    app = make_app(contents=(
+        ops(add("NOTES.md", "Wants a unit converter " + "z" * 60)),
+        ops({"op": "question", "file": "NOTES.md", "old": "- Dinner on 5 Dec", "message": 1, "text": "Dinner on 6 Dec"}),
+    ))
+    doctor_on(app)
+    asked = []
+
+    async def queue(*args):
+        asked.append(args)
+
+    monkeypatch.setattr(app.memory_doctor, "queue_dated_plan", queue)
+    await put(app, OWNER, 1, "can you build me a unit converter", sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert asked == []

@@ -191,6 +191,7 @@ _NOT_ASKED = re.compile(
     r"别|勿|不要|不能)$", re.I,
 )
 _SENTENCE_END = re.compile(r"[.!?\n。！？]")
+_AND = re.compile(r"(?<![a-z])and(?![a-z])|&|、|和|以及|还有", re.I)
 # A request about a reminder, an alarm or a timer is about live state, never the notes: it unlocks no removal.
 _LIVE_STATE = re.compile(r"(?<![a-z])(?:remind(?:er)?s?|alarms?|timers?)(?![a-z])|提醒|闹钟|鬧鐘", re.I)
 # Words of a request to forget that don't name what is to be forgotten.
@@ -237,11 +238,13 @@ def _forget_requests(messages: list[StoredMessage], owner_id: int) -> list[froze
                 end = _SENTENCE_END.search(text, match.end())
                 end = end.start() if end else len(text)
                 sentence = re.sub(_CHINESE_FORGET, " ", text[match.start():end])  # or its characters pair with the next
-                words = notes.topic_words(sentence) - _REQUEST_WORDS - names
-                words = notes.shared_words(words, words)  # Chinese or Japanese grammar names nothing
                 start = max((found.end() for found in _SENTENCE_END.finditer(text, 0, match.start())), default=0)
-                if not _LIVE_STATE.search(text[start:end]):
-                    found.append(words)
+                if _LIVE_STATE.search(text[start:end]):
+                    continue
+                # Each thing it names ("my locker and my job") is a request of its own; "high school" is one thing.
+                things = [frozenset(notes.shared_words(words, words))  # Chinese or Japanese grammar names nothing
+                          for part in _AND.split(sentence) if (words := notes.topic_words(part) - _REQUEST_WORDS - names)]
+                found.extend([thing for thing in things if thing] or [frozenset()])
     return found
 
 
@@ -263,9 +266,8 @@ class _RemovalCheck:
         # A request covers the lines that use its words. Which lines it means can't be told in code when it only points
         # ("forget that"), when the reply removes only one line, or when no note uses its words (other words for the
         # same thing: "forget my job"): then the model's choice stands, so what the owner asked for is never refused.
-        # Each word no note uses vouches for one line, never for more lines than such words.
-        unnamed = sum(len(request) for request in self.requests
-                      if not any(notes.shared_words(words, request) for words in held))
+        # Each thing named that no note mentions vouches for one line, never for more.
+        unnamed = sum(not any(notes.shared_words(words, request) for words in held) for request in self.requests)
         named = [request for request in self.requests if request]
         uncovered = sum(
             not any(notes.shared_words(notes.topic_words(line), request) for line in lines if old in line
@@ -550,14 +552,15 @@ class MemoryPass:
         check = None
         if scope == "owner_dm" and not consolidation:
             lines = [line for rel in offered.values() for line in self._read(home, rel).split("\n")]
-            removed = [op["old"] for op in ops if isinstance(op, dict) and op.get("op") == "remove"
-                       and isinstance(op.get("old"), str) and op["old"].strip()]
+            # Each line a remove would take, not each op: one `old` may span several lines.
+            removed = [part for op in ops if isinstance(op, dict) and op.get("op") == "remove"
+                       and isinstance(op.get("old"), str) for part in op["old"].split("\n") if part.strip()]
             check = _RemovalCheck(messages, chat_id, lines, removed, self._today())
         queue = deque((op, False) for op in ops)
         while queue:
             op, again = queue.popleft()
             if isinstance(op, dict) and op.get("op") == "question":
-                if held:
+                if held and not consolidation:  # a tidy-up may yet be dropped: only the first reply asks
                     await self._question(home, chat_id, offered, op, messages)
                 continue
             if status is not None and isinstance(op, dict):

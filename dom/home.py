@@ -69,8 +69,8 @@ _JOURNAL_HEADING = re.compile(r"^## \d{4}-\d{2}-\d{2}[ \t\r]*$", re.MULTILINE)
 # Every bullet mark a model may start a line with: dashes, stars and the dot kinds.
 _BULLET_PREFIX = re.compile(r"^(?:[-*+]\s+|[•·◦▪‣●]\s*)+")
 # A numbered list's mark ("1." or "1)"). A lone one may be the fact's own words ("10. Dez", "1. FC Köln"), so only an
-# add whose every line is numbered loses it.
-_NUMBERED = re.compile(r"^\d{1,3}[.)]\s+")
+# add whose lines are numbered 1, 2, 3 … loses it.
+_NUMBERED = re.compile(r"^(\d{1,3})[.)]\s+")
 
 
 
@@ -186,8 +186,10 @@ def _bullet(line: str) -> str:
 
 
 def _unique_lines(lines: list[str], fresh: Iterable[int], taken: Iterable[str]) -> list[str]:
-    """`lines` without each fresh bullet (by index) that repeats a line in `taken` or an earlier fresh one."""
-    seen, fresh = {line.rstrip() for line in taken}, set(fresh)
+    """`lines` without each fresh bullet (by index) that repeats a line in `taken`, a line of `lines` that isn't fresh,
+    or an earlier fresh one."""
+    fresh = set(fresh)
+    seen = {line.rstrip() for line in taken} | {line.rstrip() for i, line in enumerate(lines) if i not in fresh}
     out = []
     for index, line in enumerate(lines):
         if index in fresh and notes.is_bullet(line):
@@ -230,7 +232,11 @@ class Home:
             if any(self._current(rel, staged=False) != change.before for rel, change in self._stage.items()):
                 return False
             for rel, change in self._stage.items():
-                self._write_note(rel, change.before, change.text, list(change.former), change.today)
+                # Only the note's own lines that left it are archived: a line an earlier write of the stage added and a
+                # later one replaced never reached the note (and the crash record would refuse it).
+                held, kept = Counter(line.rstrip() for line in change.before.split("\n")), set(change.text.split("\n"))
+                former = [(line, why) for line, why in change.former if held[line.rstrip()] and line not in kept]
+                self._write_note(rel, change.before, change.text, former, change.today)
             for rel, line, day in self._stage_marks:
                 self.dates.mark(rel, line, day)
         self._stage, self._stage_marks = {}, []
@@ -257,6 +263,8 @@ class Home:
 
     def read(self, rel: str) -> str:
         path = self._resolve(rel)
+        if self._stage and rel in self._stage:
+            return self._stage[rel].text
         return path.read_text() if path.is_file() else ""
 
     def recently_saved(self, rel: str, raw: str, now: datetime) -> bool:
@@ -339,8 +347,8 @@ class Home:
 
         if op == "add":
             parts = [part.strip() for part in text.splitlines()]
-            listed = [part for part in parts if part]
-            if len(listed) > 1 and all(_NUMBERED.match(_BULLET_PREFIX.sub("", part)) for part in listed):
+            listed = [_NUMBERED.match(_BULLET_PREFIX.sub("", part)) for part in parts if part]
+            if len(listed) > 1 and [int(m.group(1)) if m else 0 for m in listed] == list(range(1, len(listed) + 1)):
                 parts = [_NUMBERED.sub("", _BULLET_PREFIX.sub("", part)) for part in parts]
             line = self._shaped(rel, "\n".join(_bullet(part) for part in parts), source, entities)
             if not text.strip() or any(notes.blank_body(part) for part in line.splitlines()):
@@ -379,17 +387,21 @@ class Home:
                 # A bullet stays a bullet, whatever shape (or none) the replacement came in. Only a line the write
                 # changes is reshaped: a line it keeps as it was (a whole-file rewrite keeps most) stays as written,
                 # and a line loses its bullet-less shape only when every line it replaces was a bullet.
-                kept = {line.rstrip() for line in touched}
                 bullets = any(line.strip() for line in touched) and all(
                     notes.is_bullet(line) for line in touched if line.strip() and not line.lstrip().startswith("#"))
-                replaced = [
-                    self._shaped(rel, line if line.rstrip() in kept or not line.strip() or line.lstrip().startswith("#")
-                                 or not (bullets or notes.is_bullet(line)) else _bullet(line), source, entities)
-                    for line in (before + text + after).split("\n")
-                ]
+                keep = Counter(line.rstrip() for line in touched)  # each line the write keeps, as often as it was there
+                replaced, fresh = [], []
+                for line in (before + text + after).split("\n"):
+                    if keep[line.rstrip()]:
+                        keep[line.rstrip()] -= 1
+                    else:
+                        fresh.append(len(replaced))
+                        if line.strip() and not line.lstrip().startswith("#") and (
+                                bullets or _BULLET_PREFIX.match(line.lstrip())):
+                            line = _bullet(line)
+                    replaced.append(self._shaped(rel, line, source, entities))
                 if any(line.strip() and notes.blank_body(line) for line in replaced):
                     return WriteResult(False, current, "replace needs `text`")
-                fresh = range(len(replaced)) if not kept else [i for i, line in enumerate(replaced) if line.rstrip() not in kept]
                 replaced = _unique_lines(replaced, fresh, lines[:first] + lines[last + 1:])
                 lines[first:last + 1] = replaced
                 former = [(line, "replaced") for line in _missing_lines("\n".join(touched), replaced)]
@@ -693,11 +705,12 @@ class Home:
 
     def _core_count(self) -> int:
         """How many core memories there are, counting a staged Home's held changes."""
+        every = self.scoped(True)  # the cap counts the owner's private pins too, whatever this Home may read
         if not self._stage:
-            return len(self.scoped(True).core_memories())
+            return len(every.core_memories())
         return len([
-            raw for rel in self.scoped(True).note_rels()
-            for raw in (self._stage[rel].text if rel in self._stage else self.read(rel)).split("\n")
+            raw for rel in dict.fromkeys([*every.note_rels(), *self._stage])
+            for raw in (self._stage[rel].text if rel in self._stage else every.read(rel)).split("\n")
             if notes.parse_line(raw).core is not None
         ])
 
