@@ -553,13 +553,22 @@ async def test_the_default_profile_is_never_reset_and_a_named_one_is_emptied(mak
     named = LocalSandbox(config, name=CONTAINER)
     named._status = "stopped"
 
-    async def no_docker(*args, **kwargs):
-        return 1, b""
+    async def no_answer(*args, **kwargs):
+        return 1, b""  # Docker answers nothing: the container may still be there, using the profile
 
-    named._docker = no_docker
+    named._docker = no_answer
     profile = desktop_profile_path(config, CONTAINER)
     (profile / "Default").mkdir(parents=True)
     (profile / "Default" / "Cookies").write_text("session")
+    with pytest.raises(SandboxError):
+        await named.reset_profile()
+    assert (profile / "Default" / "Cookies").exists()
+
+    async def no_container(*args, **kwargs):
+        # no such container: inspect fails, and Docker lists none by that name
+        return (0, b"") if args[0] == "ps" else (1, b"")
+
+    named._docker = no_container
     await named.reset_profile()
     assert not profile.exists()
     assert desktop_profile_path(config).name != profile.name

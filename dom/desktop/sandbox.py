@@ -329,6 +329,9 @@ class LocalSandbox:
         self._workspace_mounted = False
         self._projects_mounted = False
         self.error: str | None = None
+        # The last removal of this container failed (Docker could not stop it, remove it, or say it was gone): the
+        # container may still be there, as a build left it. Cleared once it is gone.
+        self.removal_failed = False
         self.client: SandboxClient | None = None
         # Told once, with a short message, when the LAN probe stops a start.
         self.alert: Callable[[str], Awaitable[None]] | None = None
@@ -377,7 +380,7 @@ class LocalSandbox:
         """Best effort: nothing else owns the container, so stop and remove it whatever state it is in.
         Failures are logged; the result says whether the container is gone."""
         try:
-            if (await self._docker("container", "inspect", "--format", "{{.State.Running}}", self.container))[0]:
+            if await self._state() is None:
                 return True  # no such container
             gone = True
             for verb in ("stop", "rm"):
@@ -386,14 +389,43 @@ class LocalSandbox:
                     gone = False
             return gone
         except SandboxError:
-            log.warning("could not discard the desktop container: Docker is unavailable")
+            log.warning("could not discard the desktop container: Docker could not remove it or say it was gone")
             return False
+
+    async def _state(self) -> bytes | None:
+        """Whether this container runs (`b"true"` or `b"false"`), or None only when Docker says it has no such
+        container. Raises SandboxError when Docker can't say: an inspect that failed for another reason (the daemon,
+        say) is never taken for a container that is gone."""
+        code, running = await self._docker("container", "inspect", "--format", "{{.State.Running}}", self.container)
+        if code == 0:
+            return running.strip()
+        code, names = await self._docker("ps", "-a", "--filter", f"name=^{self.container}$", "--format", "{{.Names}}")
+        if code or self.container in names.decode(errors="replace").split():
+            self.removal_failed = True
+            raise SandboxError("Docker could not say whether the desktop container is gone")
+        return None
 
     async def _remove_container(self, running: bool) -> None:
         if running and (await self._docker("stop", self.container))[0]:
+            self.removal_failed = True
             raise SandboxError("could not stop the desktop container")
         if (await self._docker("rm", self.container))[0]:
+            self.removal_failed = True
             raise SandboxError("could not remove the desktop container")
+        self.removal_failed = False
+
+    async def retry_removal(self) -> bool:
+        """Try once more to remove a container whose removal failed (dom.desktop.worker: after a build it must go
+        before any task runs). True when it is gone and this container can start again."""
+        async with self._lock:
+            if self._status != "error" or not self.removal_failed:
+                return self._status != "error"
+            try:
+                await self._stop()
+            except SandboxError as exc:
+                log.warning("the desktop container still could not be removed (%s)", exc)
+                return False
+            return True
 
     async def ensure_running(self) -> SandboxClient:
         async with self._lock:
@@ -574,10 +606,9 @@ class LocalSandbox:
         if (await self._docker("image", "inspect", settings.image))[0]:
             raise SandboxError("image not present")
         await self._verify_firewall()
-        exists, running = await self._docker("container", "inspect", "--format", "{{.State.Running}}", self.container)
-        if exists == 0:
+        if (state := await self._state()) is not None:
             # A previous Dom process may have exited with its key still in memory.
-            await self._remove_container(running.strip() == b"true")
+            await self._remove_container(state == b"true")
         guest = self.name == GUEST
         if guest:
             # Nothing is mounted: no browser profile (so no logins, and nothing survives the container) and no
@@ -707,13 +738,13 @@ class LocalSandbox:
         if self._status == "off":
             return
         try:
-            exists, running = await self._docker("container", "inspect", "--format", "{{.State.Running}}", self.container)
-            if exists == 0:
-                await self._remove_container(running.strip() == b"true")
+            if (state := await self._state()) is not None:
+                await self._remove_container(state == b"true")
         except SandboxError as exc:
             self._status = "error"
             self.error = str(exc)
             raise
+        self.removal_failed = False
         self.client = None
         self.error = None
         self._status = "stopped"

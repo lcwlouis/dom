@@ -105,6 +105,9 @@ GUEST_SYSTEM_PROMPT = (
     "outcome: done, partial or blocked."
 )
 SEARCH_ANSWER_LIMIT = 2000  # of a prose search provider's answer, kept beside the pages it cites
+# Why a task is refused while a container Dom must remove first (after a build, say) is still there.
+NOT_REMOVED = ("Dom tried again and Docker still could not remove the desktop container, so no task can run there "
+               "until it is gone; check Docker on the desktop host (docker ps -a, docker rm -f) and ask again")
 GUEST_POLL_SECONDS = 15  # how often a guest task waiting for the desktop looks again
 ACTIVE = ("queued", "running", "waiting_owner")
 RESTARTING = "Dom is restarting; try again once he is back"
@@ -387,7 +390,22 @@ class DesktopWorker:
         return self._work_seconds if self._work_seconds is not None else self.app.config.desktop.max_minutes * 60
 
     def available(self) -> bool:
-        return self.sandbox.status() in ("stopped", "starting", "ready")
+        """Whether a task may be queued here. A container whose removal failed (after a build, say) counts: queueing
+        a task is what retries the removal (`_unblock`)."""
+        status = self.sandbox.status()
+        return status in ("stopped", "starting", "ready") or (
+            status == "error" and getattr(self.sandbox, "removal_failed", False))
+
+    async def _unblock(self) -> None:
+        """Before a task is queued: retry the removal of a container whose removal failed, or say exactly why the
+        task can't be queued. Raises ValueError."""
+        retry = getattr(self.sandbox, "retry_removal", None)
+        if self.sandbox.status() == "error" and getattr(self.sandbox, "removal_failed", False) and retry is not None:
+            if not await retry():
+                raise ValueError(NOT_REMOVED)
+            log.info("the %s desktop container was removed on a retry", self.container)
+        if not self.available():
+            raise ValueError("desktop is unavailable")
 
     def busy(self) -> bool:
         """A task is queued or running here, or the container is being stopped after a cancel."""
@@ -508,8 +526,7 @@ class DesktopWorker:
                 raise ValueError(f"I'm already on something{self._where}")
             if self._stopping:
                 raise ValueError("I'm shutting down the desktop; try again in a moment")
-            if not self.available():
-                raise ValueError("desktop is unavailable")
+            await self._unblock()
             snapshot = approved = None
             if build is not None:
                 if not self.app.config.desktop.builds.enabled:
@@ -755,8 +772,7 @@ class DesktopWorker:
                 raise ValueError("I'm already on a task for someone else")
             if self._stopping:
                 raise ValueError("I'm shutting down the desktop; try again in a moment")
-            if not self.available():
-                raise ValueError("desktop is unavailable")
+            await self._unblock()
             task_id = await self.app.store.enqueue_desktop_task(
                 owner, brief.strip(), self.container, guest=(chat_id, " ".join(title.split())[:120], " ".join(asker.split())[:80]),
             )
@@ -1173,8 +1189,10 @@ class DesktopWorker:
         return True
 
     async def _report_not_removed(self, when: str) -> None:
-        text = (f"{when}, Dom could not remove the {self.container} desktop container. It stays cut off from the "
-                "internet, and no task runs in it: the next one starts only once Dom can remove it.")
+        text = (f"{when}, Dom could not remove the {self.container} desktop container. It stays as the build left it, "
+                "cut off from the internet, and runs nothing. When a desktop task is next asked for there, Dom tries to "
+                "remove it again: if that works, the task starts in a fresh container; if Docker still can't remove "
+                "it, the task is refused with that reason.")
         try:
             await self.app.store.record_owner_event(text)
         except Exception as exc:
