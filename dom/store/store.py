@@ -3962,7 +3962,9 @@ class Store:
             return [dict(row) for row in self._conn.execute(
                 "SELECT c.*, p.status AS approval_status, p.created_at AS card_created_at, p.body_json AS proposal_body_json, "
                 "(SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title, "
-                "(SELECT shadow FROM mind WHERE id = c.mind_id) AS mind_shadow "
+                "(SELECT shadow FROM mind WHERE id = c.mind_id) AS mind_shadow, "
+                "(SELECT state FROM mind WHERE id = c.mind_id) AS mind_state, "
+                "(SELECT expires_at FROM mind WHERE id = c.mind_id) AS mind_expires_at "
                 f"FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id {predicate} {order}",
             )]
 
@@ -3987,10 +3989,11 @@ class Store:
     async def change_cross_chat(
         self, item_id: int, before: str, after: str, at: str, *, target: int | None = None,
         day_start: str | None = None, reason: str | None = None, sent_msg_id: int | None = None,
-        text: str | None = None, quiet: bool = False,
+        text: str | None = None, quiet: bool = False, note: str | None = None,
     ) -> bool:
         """Move one delivery from `before` to `after`. `text` replaces what it says (a ping sent in Dom's own words);
-        `quiet` adds no note to the owner's DM (it is there already, as Dom's own message)."""
+        `quiet` adds no note to the owner's DM (it is there already, as Dom's own message); `note` is the note to add
+        instead of the row's own (the fixed lines of several pings sent as one message)."""
         def change() -> bool:
             event = None
             with self._tx() as conn:
@@ -4044,6 +4047,8 @@ class Store:
                     conn.execute("UPDATE cross_chat SET text = ? WHERE id = ?", (text, item_id))
                 if quiet:
                     event = None
+                elif note is not None and event is not None:
+                    event = note
                 if event and self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
                 if row["mind_id"] is not None and status in ("sent", "dropped"):

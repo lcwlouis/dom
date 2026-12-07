@@ -415,6 +415,9 @@ class CrossChat:
             if await self._settle(row):
                 return True
         voiced = [row for row in rows if self._voiced(row)]
+        for row in voiced:
+            if await self._stale_ping(row):
+                return True
         if voiced:
             hold = await self._pings_wait_until(voiced)
             if hold is None:
@@ -447,6 +450,19 @@ class CrossChat:
         return (
             row["kind"] == "alert" and row["status"] == "queued" and row.get("mind_id") is not None
             and not row.get("mind_shadow") and self.app.config.between_chats.pings == "on"
+        )
+
+    async def _stale_ping(self, row: dict) -> bool:
+        """Drop a waiting ping whose ask closed (the owner wrote in that chat) or expired while it gathered or waited
+        for him to be back: he must not be told about something already settled."""
+        if row["mind_state"] not in ("open", "acting"):
+            why = "answered"
+        elif datetime.fromisoformat(row["mind_expires_at"]) <= self.now():
+            why = "expired"
+        else:
+            return False
+        return await self.store.change_cross_chat(
+            row["id"], "queued", "dropped", self.now().isoformat(), reason=why, quiet=True,
         )
 
     async def _away_until(self, now: datetime) -> datetime | None:
@@ -509,6 +525,7 @@ class CrossChat:
                         row["id"], "sending", "sent" if sent else "dropped", self.now().isoformat(),
                         sent_msg_id=sent[0] if sent else None, reason=None if sent else "refused",
                         text=composed, quiet=composed is not None or index > 0,
+                        note=text if composed is None and index == 0 else None,
                     )
             finally:
                 self._sending = False

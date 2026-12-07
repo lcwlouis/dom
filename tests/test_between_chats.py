@@ -560,6 +560,45 @@ async def test_while_the_owner_is_away_pings_wait_for_one_digest(make_app):
     assert sent[2] == VOICE and len(await app.store.cross_chat_items()) == 2
 
 
+async def test_a_waiting_ping_whose_ask_closed_is_not_sent(make_app):
+    """The owner answered in the group himself while his ping waited for him to be back: it is dropped, quietly."""
+    from dom.active_context import db as pac_db
+
+    app = make_app(contents=[VOICE])
+    await setup(app)
+    back = app.dispatch.now() + timedelta(hours=3)
+    with app.store._tx() as conn:
+        pac_db.write_slot(conn, app.dispatch.now(), "availability", "everywhere", {"state": "away", "t": None}, back,
+                          seq=1, action="availability")
+    await mention(app, 5)
+    app.dispatch.now.advance(hours=1)
+    await handle_message(app, owner_message(app, msg_id=6).model_copy(update={"date": app.dispatch.now()}))
+    app.dispatch.now.at = back
+    await process_ready(app)
+    assert app.bot.of("send", OWNER) == [] and app.script.requests == []
+    [row] = await app.store.cross_chat_items()
+    assert (row["status"], row["drop_reason"]) == ("dropped", "answered")
+    assert await app.store.get_recent_chat_window(OWNER, 5) == []  # no note about it either
+    assert items(app)[0]["state"] == "done"
+
+
+async def test_fixed_lines_sent_together_are_all_noted(make_app):
+    app = make_app(contents=["<b>not plain</b>"])  # the writer's answer is refused: the fixed lines go
+    await setup(app)
+    for chat, sender in ((GROUP, FRIEND), (GROUP - 1, FRIEND + 1)):
+        await approve_chat(app, chat)
+        message = tg(chat_id=chat, sender=sender, msg_id=5, text=f"{HANDLE} are you coming tonight?", chat_type="supergroup",
+                     entities=[MessageEntity(type="mention", offset=0, length=len(HANDLE))])
+        await handle_message(app, message.model_copy(update={"date": app.dispatch.now()}))
+        await process_ready(app)
+    app.dispatch.now.advance(seconds=pings.GATHER.total_seconds())
+    await process_ready(app)
+    [sent] = app.bot.of("send", OWNER)
+    assert sent[2].count("is asking for you") == 2
+    [event] = await app.store.get_recent_chat_window(OWNER, 5)
+    assert event.role == "event" and event.text == sent[2]
+
+
 async def test_shadow_writes_the_ping_it_would_have_sent_and_sends_todays_line(make_app):
     app = make_app(contents=[VOICE])
     await setup(app, "shadow")
