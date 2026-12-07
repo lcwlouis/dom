@@ -725,6 +725,16 @@ async def _hold_desktop_task(args: dict, ctx: TurnCtx, build: dict | None = None
         return "error: Not started and not queued: it needs the owner's OK and no card could be made."
     body = {"brief": args.get("brief"), "container": args.get("container")}
     if build is not None:
+        if not build.get("create"):  # the card shows the commands it will run: the ones the last build used
+            rows = await ctx.app.store.project_builds(projects.rel(build["kind"], build["name"]))
+            approved = projects.approved_from(rows)
+            if approved is None:
+                try:
+                    approved = await asyncio.to_thread(projects.read_manifest, ctx.app.home.root, build["kind"], build["name"])
+                except projects.ProjectError as exc:
+                    return f"error: Not started and not queued: {exc}."
+            if approved is not None:
+                build = {**build, "shown": approved.as_dict()}
         body["build"] = build
     try:
         await ctx.app.proposals.create("desktop_task", "Start a desktop task", body, "start_desktop_task")

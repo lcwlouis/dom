@@ -567,9 +567,14 @@ def _build_claim(clean: str, ledger: TurnLedger, ctx) -> tuple[bool, str] | None
     running, receipts = _build_receipts(ctx, ledger)
     if not running and not receipts:
         return None
+    # A claim is about the projects it names, or else the latest build. One still running has no receipt yet.
+    named_running = [row for row in running if projects.named(clean, row.get("project"))]
+    named_any = named_running or [item for item in receipts if projects.named(clean, item.get("project"))]
+    if named_running or (running and not named_any):
+        return False, "build running"
     if projects.summary_backs(clean, receipts):
         return True, ""
-    return False, "build running" if running else "build receipt"
+    return False, "build receipt"
 
 
 def _active(ctx, ledger: TurnLedger, kind: str) -> list[dict]:
@@ -824,7 +829,7 @@ async def _judge(uncertain: list[tuple[int, int, str, str]], ledger: TurnLedger,
     return blocked
 
 
-def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
+def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> list[Bubble]:
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
     if ledger.job_proposed() and reasons <= {"job", "reminder", "unset reminder"} and not reminder_changes:
         return [Bubble(text="that job card is waiting on your ok. nothing runs until you approve it.")]
@@ -852,7 +857,7 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx) -> list[Bubble]:
     if "build receipt" in reasons:
         _, receipts = _build_receipts(ctx, ledger)
         if receipts:
-            item = receipts[0]
+            item = next((row for row in receipts if projects.named(draft, row.get("project"))), receipts[0])
             return [Bubble(text=(
                 f"going by what my own checks found on {item.get('project')}: built {'yes' if item.get('built') else 'no'}, "
                 f"tests {item.get('tests')}, runs {item.get('runs')}."
@@ -981,4 +986,5 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
     for reason, line in (("held send", WAITING_LINE), ("held task", WAITING_TASK_LINE)):
         if kept and reason in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
             kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
-    return actions.model_copy(update={"bubbles": kept or _fallback(ledger, set(bad.values()), ctx)})
+    draft = " ".join(bubble.text for bubble in actions.bubbles)
+    return actions.model_copy(update={"bubbles": kept or _fallback(ledger, set(bad.values()), ctx, draft)})

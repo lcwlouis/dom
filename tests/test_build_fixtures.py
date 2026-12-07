@@ -130,7 +130,7 @@ async def run_fixture(make_app, name: str) -> tuple[dict, dict, LocalBox, object
     folder = projects.projects_dir(app.home.root) / "owner" / name
     for path, content in fixture["files"].items():
         (folder / path).write_text(content)
-    box = LocalBox(projects.projects_dir(app.home.root))
+    box = LocalBox(projects.stage(app.home.root, "default"))  # what the container sees at /projects: its staging folder
     root = projects.container_path("owner", name, box.projects_mount)
     steps = [call(step["tool"], **fill(step["args"], root, port)) for step in fixture.get("steps", [])]
     app.sandbox = box

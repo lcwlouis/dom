@@ -180,11 +180,11 @@ A build is a desktop task on one project in `<home>/projects/`, which a local ow
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `desktop.builds.enabled` | `true` | Let Dom start a build when you ask him to make or change a small program in your DM. It runs on a local desktop container with the projects folder at /projects, uses the owner task's steps and time, installs no packages, and ends with a receipt Dom's own code checked. Off: start_desktop_task refuses a project. |
+| `desktop.builds.enabled` | `true` | Let Dom start a build when you ask him to make or change a small program in your DM. It runs on a local desktop container, which sees only that one project at /projects and only during the build. It uses the owner task's steps and time, installs no packages, and ends with a receipt Dom's own code checked. Off: start_desktop_task refuses a project, and an approval card tapped later does not start one. |
 | `desktop.builds.test_seconds` | `100` | Seconds the project's test command may run, for the build's run_tests tool and for the check after it. |
 | `desktop.builds.serve_seconds` | `30` | Seconds the project's run command has to answer on its port before serve gives up. |
-| `desktop.builds.project_mb` | `200` | Megabytes one project may hold, dependency folders (node_modules, .venv) not counted. A build that passes it stops. |
-| `desktop.builds.total_mb` | `2000` | Megabytes all projects may hold together. A build that passes it stops. Backups keep at most 2,000 MB of projects, newest files first, and never their dependency folders. |
+| `desktop.builds.project_mb` | `200` | Megabytes one project may hold, dependency folders (node_modules, .venv) included. Measured after every step of a build; a build that passes it stops. |
+| `desktop.builds.total_mb` | `2000` | Megabytes all projects may hold together, dependency folders included. A build that passes it stops. Backups keep at most 2,000 MB of projects, newest files first, and never their dependency folders. |
 
 ## Studio
 

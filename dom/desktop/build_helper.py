@@ -6,9 +6,11 @@ prints one JSON line. Nothing here trusts the project: git runs with hooks, cred
 turned off, commands get a clean environment, and paths are resolved and kept inside the project.
 """
 
+import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -22,10 +24,24 @@ GIT = [
     "git", "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "credential.helper=",
     "-c", "core.fsmonitor=false", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "user.name=Dom",
     "-c", "user.email=dom@example.invalid", "-c", "core.pager=cat", "-c", "diff.external=", "-c", "safe.directory=*",
+    "-c", "core.editor=:", "-c", "sequence.editor=:", "-c", "core.askPass=", "-c", "core.sshCommand=",
+    "-c", "core.attributesFile=/dev/null", "-c", "gpg.program=false",
 ]
+# The keys of a repo's own config that name a program git would run on its files: a filter (clean, smudge, process)
+# or a diff driver (textconv, command). Each one the repo defines is overridden empty on every call, which git reads as
+# "no filter" or "no driver", so neither the engine's tools nor the harness ever runs it.
+DRIVERS = re.compile(r"^(filter|diff)\.(.+)\.(clean|smudge|process|required|textconv|command)$", re.IGNORECASE)
 TAIL = 3000
 SEARCH_LINES = 100
 SEARCH_COLUMNS = 300
+EDIT_BYTES = 1_000_000  # edit_file reads and rewrites a whole file: larger ones go through write_file
+EXPORT_BYTES = 300_000_000  # a commit whose files are larger than this is not checked
+EXPORT_FILES = 50_000
+# A path the harness hashes for "tests changed" (the same rule as dom/projects.py TEST_PATH).
+TEST_PATH = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|spec)/|(?:^|/)test_[^/]*$|_test\.[a-z]+$|\.(?:test|spec)\.[a-z]+$|(?:^|/)conftest\.py$",
+    re.IGNORECASE,
+)
 
 
 def clean_env(extra=None):
@@ -35,8 +51,30 @@ def clean_env(extra=None):
     return env
 
 
+def neutral(root):
+    """`-c` overrides that switch off every filter and diff driver the repo's config defines (see DRIVERS)."""
+    try:
+        done = subprocess.run([*GIT, "-C", root, "config", "--get-regexp", r"^(filter|diff)\."], capture_output=True,
+                              text=True, errors="replace", env=clean_env(), timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    names = set()
+    for line in done.stdout.splitlines():
+        match = DRIVERS.match(line.split(" ", 1)[0])
+        if match:
+            names.add((match.group(1).lower(), match.group(2)))
+    args = []
+    for kind, name in sorted(names):
+        keys = ("clean", "smudge", "process") if kind == "filter" else ("textconv", "command")
+        for key in keys:
+            args += ["-c", f"{kind}.{name}.{key}="]
+        if kind == "filter":
+            args += ["-c", f"filter.{name}.required=false"]
+    return args
+
+
 def git(root, *args, check=False, timeout=60):
-    done = subprocess.run([*GIT, "-C", root, *args], capture_output=True, text=True, errors="replace",
+    done = subprocess.run([*GIT, *neutral(root), "-C", root, *args], capture_output=True, text=True, errors="replace",
                           env=clean_env(), timeout=timeout)
     if check and done.returncode:
         raise RuntimeError(f"git {args[0]} failed: {(done.stderr or done.stdout).strip()[-300:]}")
@@ -94,7 +132,12 @@ def start(req):
     if head.returncode:
         git(root, "add", "-A", check=True)
         git(root, "commit", "-q", "--allow-empty", "--no-verify", "-m", req["message"], check=True)
-        head = git(root, "rev-parse", "--verify", "HEAD", check=True)
+    else:
+        # What changed since the last commit (a hand edit, a manifest the owner restated) is not the build's work.
+        git(root, "add", "-A", check=True)
+        if git(root, "diff", "--cached", "--quiet").returncode:
+            git(root, "commit", "-q", "--no-verify", "-m", req.get("before") or req["message"], check=True)
+    head = git(root, "rev-parse", "--verify", "HEAD", check=True)
     return {"base": head.stdout.strip()}
 
 
@@ -141,23 +184,38 @@ def _listeners(port):
     return found if any_table else None
 
 
-# 127.0.0.0/8 as /proc/net/tcp writes it (little-endian, so the 127 comes last), and ::1 as /proc/net/tcp6 does.
-# /proc/net/tcp addresses in hex, little-endian per word: 127.x.x.x ends in 7F; ::1 is 24 zeros, then 01 and six zeros.
-_LOOPBACK = re.compile(r"^(?:[0-9A-F]{6}7F|0{24}010{6})$", re.IGNORECASE)
+# /proc/net/tcp addresses in hex, little-endian per 32-bit word: 127.x.x.x ends in 7F; in /proc/net/tcp6, ::1 is 24
+# zeros then 01 and six zeros, and an IPv4-mapped ::ffff:127.x.x.x is 16 zeros, FFFF0000, then the IPv4 word.
+_LOOPBACK = re.compile(r"^(?:[0-9A-F]{6}7F|0{24}010{6}|0{16}FFFF0{4}[0-9A-F]{6}7F)$", re.IGNORECASE)
+
+
+def _owned(pid, root):
+    """Whether `pid` leads its own process group and runs in `root` (the export the harness or a tool served from)."""
+    try:
+        if os.getpgid(pid) != pid:
+            return False
+        if not os.path.isdir("/proc/self"):  # no /proc (not Linux): the group alone says it
+            return True
+        return os.path.realpath(os.readlink(f"/proc/{pid}/cwd")) == os.path.realpath(root)
+    except (OSError, ValueError):
+        return False
 
 
 def stop(req):
-    try:
-        with open(req["pidfile"]) as handle:
-            pid = int(handle.read().strip())
-    except (OSError, ValueError):
+    """Stop the app a serve started. The host keeps its process id (nothing the engine can write), and the process
+    must still lead its group in the folder it was started in, so a reused id is never killed."""
+    pid = req.get("pid")
+    if not isinstance(pid, int) or pid <= 1 or not _owned(pid, req["root"]):
         return {"stopped": False}
-    stopped = kill_group(pid)
-    try:
-        os.unlink(req["pidfile"])
-    except OSError:
-        pass
-    return {"stopped": stopped}
+    return {"stopped": kill_group(pid)}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # the answer is the app's own: a redirect is its status, never followed
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
 
 
 def serve(req):
@@ -169,8 +227,7 @@ def serve(req):
         process = subprocess.Popen(["sh", "-c", req["command"]], cwd=req["root"],
                                    env=clean_env({"HOST": "127.0.0.1", "PORT": str(port)}), stdin=subprocess.DEVNULL,
                                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    with open(req["pidfile"], "w") as handle:
-        handle.write(str(process.pid))
+    req = {**req, "pid": process.pid}
     end = time.monotonic() + req["seconds"]
     status, error = None, ""
     while time.monotonic() < end:
@@ -178,7 +235,7 @@ def serve(req):
             error = f"the run command exited with {process.returncode} before the port answered"
             break
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as response:
+            with _OPENER.open(f"http://127.0.0.1:{port}/", timeout=2) as response:
                 status = response.status
             break
         except urllib.error.HTTPError as answer:
@@ -200,7 +257,8 @@ def serve(req):
                         "log": _log_tail(req["log"])}
     if status is None:
         stop(req)
-    return {"status": status, "error": error, "bind": bind, "log": _log_tail(req["log"])}
+        return {"status": None, "error": error, "bind": bind, "log": _log_tail(req["log"])}
+    return {"status": status, "error": error, "bind": bind, "log": _log_tail(req["log"]), "pid": process.pid}
 
 
 def _log_tail(path):
@@ -225,21 +283,102 @@ def close(req):
     if git(root, "cat-file", "-e", f"{base}^{{commit}}").returncode:
         return {"head": head, "commit": commit, "error": "the commit the build started from is gone"}
     files = insertions = deletions = 0
-    for line in git(root, "diff", "--numstat", "--no-renames", base, head, check=True).stdout.splitlines():
+    for line in git(root, "diff", "--numstat", "--no-renames", "--no-textconv", "--no-ext-diff", base, head, check=True).stdout.splitlines():
         added, removed, _ = (line.split("\t", 2) + ["", ""])[:3]
         files += 1
         insertions += int(added) if added.isdigit() else 0
         deletions += int(removed) if removed.isdigit() else 0
     changed = []
-    for line in git(root, "diff", "--name-status", "--no-renames", base, head, check=True).stdout.splitlines()[:500]:
+    for line in git(root, "diff", "--name-status", "--no-renames", "--no-textconv", "--no-ext-diff", base, head, check=True).stdout.splitlines()[:500]:
         status, _, path = line.partition("\t")
         changed.append([status[:1], path])
     commits = []
     for line in git(root, "log", "-n", "8", "--format=%H%x1f%s%x1f%cI", head).stdout.splitlines():
         sha, subject, when = (line.split("\x1f") + ["", "", ""])[:3]
         commits.append({"sha": sha[:12], "subject": subject[:120], "at": when})
+    left_out = git(root, "ls-files", "--others", "-z").stdout.count("\0")
     return {"head": head, "commit": commit, "diff": {"files": files, "insertions": insertions, "deletions": deletions},
-            "changed": changed, "commits": commits}
+            "changed": changed, "commits": commits, "left_out": left_out}
+
+
+def _safe_parts(path):
+    parts = path.split("/")
+    if not path or path.startswith("/") or any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
+        return None
+    return parts
+
+
+def export(req):
+    """Write the files of the commit `head` names into a fresh folder, straight from git's objects: no filter, no
+    attribute and no working-tree file is involved, and each object is checked against its id. The checks run there, so
+    they test what was committed, and nothing the build left beside the commit (an ignored conftest.py, a filter that
+    commits one file and leaves another in the folder) reaches them. Links and submodules are left out and counted."""
+    root, dest, head = req["root"], req["dest"], req["head"]
+    if os.path.lexists(dest):
+        shutil.rmtree(dest)
+    os.mkdir(dest, 0o700)
+    env = clean_env()
+    listing = subprocess.run([*GIT, *neutral(root), "-C", root, "ls-tree", "-r", "-z", "--full-tree", head],
+                             capture_output=True, env=env, timeout=60)
+    if listing.returncode:
+        return {"error": "the commit to check could not be listed"}
+    entries, skipped = [], 0
+    for item in listing.stdout.split(b"\0"):
+        if not item:
+            continue
+        meta, _, raw_path = item.partition(b"\t")
+        mode, kind, sha = meta.decode().split()
+        path = raw_path.decode("utf-8", errors="surrogateescape")
+        if kind != "blob" or mode not in ("100644", "100755") or _safe_parts(path) is None:
+            skipped += 1
+            continue
+        entries.append((mode, sha, path))
+    if len(entries) > EXPORT_FILES:
+        return {"error": f"the commit has more than {EXPORT_FILES} files to check"}
+    batch = subprocess.Popen([*GIT, "-C", root, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, env=env)
+    total, tests = 0, {}
+    try:
+        for mode, sha, path in entries:
+            batch.stdin.write(sha.encode() + b"\n")
+            batch.stdin.flush()
+            header = batch.stdout.readline().split()
+            if len(header) != 3 or header[1] != b"blob":
+                return {"error": "an object of the commit is missing"}
+            size = int(header[2])
+            total += size
+            if total > EXPORT_BYTES:
+                return {"error": "the commit's files are too large to check"}
+            data = batch.stdout.read(size)
+            batch.stdout.read(1)
+            digest = (hashlib.sha256 if len(sha) == 64 else hashlib.sha1)(b"blob %d\0" % size + data).hexdigest()
+            if digest != sha:
+                return {"error": "an object of the commit does not match its id"}
+            parts = _safe_parts(path)
+            folder = os.path.join(dest, *parts[:-1])
+            os.makedirs(folder, 0o755, exist_ok=True)
+            if os.path.realpath(folder) != os.path.join(os.path.realpath(dest), *parts[:-1]):
+                return {"error": "the commit's paths could not be written"}
+            fd = os.open(os.path.join(folder, parts[-1]), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o755 if mode == "100755" else 0o644)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            if TEST_PATH.search(path):
+                tests[path] = hashlib.sha256(data).hexdigest()
+    finally:
+        batch.stdin.close()
+        batch.kill()
+        batch.wait()
+    return {"files": len(entries), "skipped": skipped, "tests": tests}
+
+
+def drop(req):
+    """Remove a check's export (only ever one the harness named)."""
+    dest = req["dest"]
+    if not re.fullmatch(r"/tmp/dom-check-[0-9a-f]{16}", dest):
+        return {"removed": False}
+    shutil.rmtree(dest, ignore_errors=True)
+    return {"removed": True}
 
 
 def run_git(req):
@@ -252,6 +391,8 @@ def edit(req):
     if target is None:
         return {"error": "path must be a file in this project (not in .git)"}
     try:
+        if os.path.getsize(target) > EDIT_BYTES:
+            return {"error": f"path {req['path']} is larger than {EDIT_BYTES // 1_000_000} MB; edit_file changes smaller files (use write_file)"}
         with open(target, encoding="utf-8") as handle:
             text = handle.read()
     except FileNotFoundError:
@@ -299,7 +440,7 @@ def shutil_which(name):
 
 
 ACTIONS = {"start": start, "test": run_tests, "serve": serve, "stop": stop, "close": close, "git": run_git,
-           "edit": edit, "search": search}
+           "edit": edit, "search": search, "export": export, "drop": drop}
 
 
 def main(req):

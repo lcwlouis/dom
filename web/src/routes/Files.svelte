@@ -42,7 +42,7 @@
   const MAX_UPLOAD = 20_000_000;
   const AREAS: { id: Area; label: string; blurb: string }[] = [
     { id: "workspace", label: "Workspace", blurb: "Shared with Dom and his desktop (it is /workspace there)." },
-    { id: "projects", label: "Projects", blurb: "What Dom builds, one git repo each (it is /projects on his desktop). Read-only here." },
+    { id: "projects", label: "Projects", blurb: "What Dom builds, one git repo each. A build has its project on his desktop while it runs. Read-only here." },
     { id: "home", label: "Dom's files", blurb: "What Dom may read: memory, media, briefs and skills. Read-only." },
     { id: "guest", label: "Guest desktop", blurb: "Screenshots that tasks for groups and friends sent to their chats. Apart from the workspace." },
   ];

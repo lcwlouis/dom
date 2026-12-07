@@ -123,7 +123,7 @@ async def test_local_start_exact_arguments_and_idle_stop(tmp_path, monkeypatch, 
              "-e", "SANDBOX_API_KEY", "-e", "DISABLE_CODE_SERVER=true",
              "-e", "DISABLE_NODEJS_REPL=true", "-e", "DISABLE_MCP_BROWSER=true", "-e", "DISABLE_JUPYTER=true",
              "-v", f"{tmp_path}/desktop-profile:/home/gem/.config/browser", "-v", f"{tmp_path}/home/workspace:/workspace",
-             "-v", f"{tmp_path}/home/projects:/projects",
+             "-v", f"{tmp_path}/home/projects/.building/default:/projects",
              config.desktop.image),
         ]
         assert not any("secret-key" in str(call) for call in docker.calls)

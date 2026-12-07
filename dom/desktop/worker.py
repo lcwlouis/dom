@@ -510,16 +510,26 @@ class DesktopWorker:
                 raise ValueError("I'm shutting down the desktop; try again in a moment")
             if not self.available():
                 raise ValueError("desktop is unavailable")
-            snapshot = None
+            snapshot = approved = None
             if build is not None:
+                if not self.app.config.desktop.builds.enabled:
+                    raise ValueError("builds are turned off ([desktop.builds] enabled = false)")
+                # A build that never finished here (a crash, a restart) gives its project back first.
+                await asyncio.to_thread(projects.recover, self.app.home.root, self.container)
+                project = projects.rel(build["kind"], build["name"])
+                if await self.app.store.active_build(project) is not None:
+                    raise ValueError(f"a build on {project} is already queued or running; one build at a time")
+                approved = projects.approved_from(await self.app.store.project_builds(project))
                 # Checked before the admission, which may take a one-use approval; made after it.
-                await asyncio.to_thread(projects.precheck, self.app.home.root, build)
+                await asyncio.to_thread(projects.precheck, self.app.home.root, build, approved)
             if admit is not None and (reason := await admit()):
                 raise ValueError(reason)
             if build is not None:
-                snapshot = await asyncio.to_thread(projects.prepare, self.app.home.root, build)
+                snapshot = await asyncio.to_thread(projects.prepare, self.app.home.root, build, approved)
             task_id = await self.app.store.enqueue_desktop_task(chat_id, brief.strip(), self.container, build=snapshot)
             if task_id is None:
+                if snapshot is not None:
+                    raise ValueError(f"I'm already on something{self._where}, or a build on that project is running")
                 raise ValueError(f"I'm already on something{self._where}")
             try:
                 bind_inbox(self.app.home.root, task_id)
@@ -999,13 +1009,17 @@ class DesktopWorker:
         )
         run.tool = partial(self._owner_tool, run)
         try:
-            outcome = await self._loop(client, run, progress)
-        except LimitReached:
-            if build is not None:  # cut short: the receipt still says what Dom's code found
-                progress.files = (*progress.files, *await self._close_build(client, run, progress))
-            raise
-        if build is not None:
-            outcome = (outcome[0], (*outcome[1], *await self._close_build(client, run, progress)), outcome[2])
+            try:
+                outcome = await self._loop(client, run, progress)
+            except LimitReached:
+                if build is not None:  # cut short: the receipt still says what Dom's code found
+                    progress.files = (*progress.files, *await self._close_build(client, run, progress))
+                raise
+            if build is not None:
+                outcome = (outcome[0], (*outcome[1], *await self._close_build(client, run, progress)), outcome[2])
+        finally:
+            if build is not None:  # however the task ended, the project leaves the container
+                projects.check_in(self.app.home.root, self.container, build.kind, build.name)
         if getattr(self.sandbox, "workspace_mounted", False):
             await workspace.check_cap(self.app, fresh=True)  # a task that ends with the folder full tells the owner once
         return outcome
@@ -1020,7 +1034,18 @@ class DesktopWorker:
         settings = self.app.config.desktop.builds
         build = building.Build.from_row(row, getattr(self.sandbox, "projects_mount", projects.MOUNT))
         build.test_seconds, build.serve_seconds = settings.test_seconds, settings.serve_seconds
-        await building.start(client, build)
+        build.container, build.home = self.container, self.app.home.root
+        try:
+            await asyncio.to_thread(projects.recover, build.home, self.container)
+            await asyncio.to_thread(projects.check_out, build.home, self.container, build.kind, build.name)
+        except projects.ProjectError as error:
+            raise SandboxError(f"the build could not start: {error}") from None
+        try:
+            build.tests_before = await asyncio.to_thread(projects.fingerprint, build.home, build.parts)
+            await building.start(client, build)
+        except BaseException:
+            projects.check_in(build.home, self.container, build.kind, build.name)
+            raise
         return build
 
     async def _close_build(self, client: SandboxClient, run: Run, progress: Progress) -> tuple[SendFile, ...]:
@@ -1034,8 +1059,7 @@ class DesktopWorker:
             return redact_secrets(text, config) != text
 
         receipt, files = await building.check(
-            client, build, progress.outcome or None, home=self.app.home.root, is_secret=is_secret,
-            screenshot=partial(self._build_screenshot, client),
+            client, build, progress.outcome or None, is_secret=is_secret, screenshot=partial(self._build_screenshot, client),
         )
         receipt["tests"] = receipt.get("tests") and {
             **receipt["tests"], "tail": redact_secrets(self._redact(client, receipt["tests"].get("tail", ""), run), config),
@@ -1044,16 +1068,21 @@ class DesktopWorker:
         progress.outcome = receipt["outcome"]
         return files
 
-    async def _build_screenshot(self, client: SandboxClient, url: str) -> bytes | None:
-        """The running app as the browser shows it, or None. Opened by Dom's own code, not the engine."""
+    async def _build_screenshot(self, client: SandboxClient, url: str, port: int) -> tuple[bytes | None, str | None]:
+        """The running app as the browser shows it, opened by Dom's own code, not the engine: (PNG, None), or (None, why)
+        as a projects.RUN_ERRORS key. A page that took the browser anywhere but the app's own port is no screenshot of
+        the app."""
         try:
             async with asyncio.timeout(30):
                 await client.navigate(url)
                 await asyncio.sleep(1)
-                return await client.screenshot()
+                if building.loopback_port(await self._browser_url(client)) != port:
+                    await client.navigate("about:blank")
+                    return None, "elsewhere"
+                return await client.screenshot(), None
         except Exception as exc:
             log.info("could not take the build's screenshot (%s)", type(exc).__name__)
-            return None
+            return None, "screenshot"
 
     async def work_own(
         self, row: dict, brief: str, owner: int, guard: Callable[[SandboxClient], Awaitable[str | None]],
@@ -1188,7 +1217,7 @@ class DesktopWorker:
                         if run.build is not None and (too_big := await asyncio.to_thread(
                             projects.size_problem, self.app.home.root, run.build.kind, run.build.name,
                             project_mb=self.app.config.desktop.builds.project_mb,
-                            total_mb=self.app.config.desktop.builds.total_mb,
+                            total_mb=self.app.config.desktop.builds.total_mb, container=run.build.container,
                         )):
                             raise SandboxError(too_big)
                         name = ""

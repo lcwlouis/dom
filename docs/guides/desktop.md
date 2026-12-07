@@ -308,53 +308,85 @@ port = 4321
 ```
 
 `name` is lowercase letters, digits and hyphens, up to 40. `why` is one line. `test` and `run` are shell commands
-run in the project folder, and `port` (3000–5899, except 4096, which the image uses) is where `run` must answer. A
-local owner container mounts `<home>/projects` at `/projects` only when the workspace mount works for it too (same
-user check), and never in a guest or `self-work` container.
+run in the project folder, and `port` (3000–5899, except 4096, which the image uses) is where `run` must answer.
+
+**Which container sees what.** A local owner container mounts its own staging folder,
+`<home>/projects/.building/<container>/`, at `/projects`, and only when the workspace mount works for it too (same
+user check). The folder is empty except during a build: Dom moves the one project being built into it when the build
+starts and back when it ends, however it ends (a build cut short by a crash is moved back before the next build on
+that container). A plain owner task sees an empty `/projects`. No other project, and nothing of `own/`, is ever in a
+container. Guest and `self-work` containers get no `/projects` at all. While a project is in a build it is missing from
+the Files page, and one build per project runs at a time.
 
 **Asking for one.** `start_desktop_task` takes `project` (the name), and for a new project `why`, `test_command`,
 `run_command` and `port`, plus `checks`: `build_test` (the default), `build_run` or `build_test_run`. A new project is
 made only when the task starts, never earlier. A build whose checks need a command the project doesn't have is refused
-before it starts. After outside content, the build waits on the usual Approve/Reject card, which also shows the
-project and its checks.
+before it starts. After outside content, the build waits on the usual Approve/Reject card, which shows the project, its
+checks and the test and run commands it will use.
+
+**The approved manifest.** Dom keeps the manifest each build used in its own database. The next build compares the
+project's `dom-project.toml` with it. If the file changed in between (a build edited it, say), the build is refused
+and the refusal names what changed. To build anyway, the owner states the commands again (`why`, `test_command`,
+`run_command`, `port`): Dom writes them to the file and that build uses them. Stating them on any build updates the
+manifest the same way. Changes to the project made before the build starts are committed as their own commit, so they
+never count as the build's work.
 
 **The tools.** Besides the usual desktop tools, a build gets:
 
-- `edit_file`: an exact replacement. `old_text` must match exactly once.
+- `edit_file`: an exact replacement. `old_text` must match exactly once, in a file of at most 1 MB.
 - `search_files`: ripgrep over the project, capped at 100 lines. The results are fenced as untrusted data.
 - `git`: only `status`, `diff`, `log`, `add`, `commit`, `checkout`, `branch` and `restore`. `remote`, `push`, `fetch`,
   `pull`, `clone`, `config`, `credential` and the rest are refused by name, as are options before the subcommand and
   options that run programs (`--exec`, `--upload-pack`, `--ext-diff` and the like). Every git call runs with hooks,
-  credential helpers, fsmonitor and every transport turned off (`protocol.allow=never`).
+  credential helpers, fsmonitor, editors and every transport turned off (`protocol.allow=never`), and with every
+  filter and diff driver the repo's own config defines overridden empty. This list shapes what the engine is offered;
+  it is **not** a network boundary. The desktop's `run_shell` and `run_python` tools still have the desktop's network,
+  and they can run any git command.
 - `run_tests`: the manifest's test command, in its own process group, killed after `[desktop.builds] test_seconds`
   (default 100). It returns the exit code and the last 3,000 characters of output.
 - `serve` and `stop_server`: start the run command with `HOST=127.0.0.1` and `PORT` set and wait up to
-  `serve_seconds` (default 30) for the port to answer. A port that already answers is refused, and a server listening
-  on anything but loopback is stopped.
+  `serve_seconds` (default 30) for the port to answer. A redirect is the answer, never followed. A port that already
+  answers is refused, and a server listening on anything but loopback (`127.0.0.1`, `::1` or `::ffff:127.0.0.1`) is
+  stopped. The app's process id is kept by Dom, not in a file in the container. `stop_server` stops only a process that
+  still leads its own group in the folder it was started in.
 
-The tools take no package installs and add no network: the container's network rules are unchanged.
+The tools add no package installs and no network: the container's network rules are unchanged.
 
 **The localhost exception.** The desktop browser never opens local addresses. During a build it may open
 `http://localhost:<port>/` (or `127.0.0.1`), on the manifest's port only, to look at the app. Every other local port
 stays closed, the sandbox's own API included, and a page that redirects there is sent back to a blank tab.
 
-**The receipt.** When the build ends, however it ends, Dom's code stops the server, commits whatever changed, and runs
-the checks itself. It uses the manifest copy taken when the build started, so a build that rewrites
+**The receipt.** When the build ends, however it ends, Dom's code stops the server and commits whatever changed. It
+then reads that commit out into a fresh folder in the container, straight from git's objects. No filter or attribute
+is applied, each object is checked against its id, and links and submodules are left out. The checks run there, on
+the commit alone. A file the build left outside the commit (an ignored `conftest.py`, say) never reaches them, and the
+receipt counts such files. The checks use the manifest copy taken when the build started, so a build that rewrites
 `dom-project.toml` cannot change how it is judged. The receipt has:
 
 - **Built**: a new commit, with its files and line counts.
-- **Tests**: pass or fail with the exit code, or timed out. Test files the build changed are listed.
-- **Runs**: the port answered 200–399 and a screenshot was saved, which is sent to the owner with the report.
+- **Tests**: pass or fail with the exit code, or timed out. Test files the build added, removed or changed are listed.
+  These come from fingerprints Dom took on the host when the build began, compared with the commit, so they don't
+  rest on what git in the container says.
+- **Runs**: the port answered 200–399 and a screenshot of the app's own page was saved, which is sent to the owner
+  with the report. A page that takes the browser to another address is no screenshot of the app.
 - **Looks right**: always "not checked by code".
+- The test and run commands the checks used.
+
+A build that changed the repo's own git settings (`.git/config` or a file in `.git/info/`, where excludes and
+attributes live) is never done. Dom fingerprints those files on the host when the build begins and again when it ends.
+Why a check could not finish is shown in fixed words; what git or the project printed stays in Dom's log.
 
 A build is **done** only when every check it asked for passed and the engine also said done. A check that failed
 makes it partly done (blocked if the engine said blocked), whatever the engine claimed. The report quotes the receipt
 in code's words. Neither the report nor a later reply in the chat may say "tests pass", "it runs" or "built" unless
-the latest receipt shows it; a reply that does is replaced. The output tail stored with the receipt has secrets
+the receipt backs it; a reply that does is replaced. A claim is matched to the projects the reply names, or else to the
+latest build, never to another project's receipt. A denial, condition or doubt before the claim in its own clause
+("not all tests pass", "once the tests pass") means it isn't one. The output tail stored with the receipt has secrets
 redacted. Changed files with text that looks like a secret are flagged on the receipt.
 
-**Size.** A project may hold 200 MB and all projects 2,000 MB (`project_mb`, `total_mb`), not counting dependency folders
-(`node_modules`, `.venv`, `__pycache__` and the like). A build over the cap stops.
+**Size.** A project may hold 200 MB and all projects 2,000 MB (`project_mb`, `total_mb`), dependency folders
+(`node_modules`, `.venv`, `__pycache__` and the like) included. Dom measures after every step of a build, and a build
+over either cap stops.
 
 **Files and backups.** The dashboard's Files page has a **Projects** root: read-only, `.git` hidden, links and
 hidden files not shown. A project shows its recent commits and the checks from its latest receipt. Dom's host process

@@ -2,8 +2,13 @@
 
 The work happens in the desktop container: each call sends `build_helper.py` with one request through the sandbox's
 run_python and reads its one line of JSON. The harness's checks after the engine stops are Dom's own: it commits what
-the engine left, runs the test command from the manifest copy the build started with, starts the app and looks at it,
-and writes the receipt from what it saw. The engine's words are never read for any of that.
+the engine left, reads that commit out into a fresh folder straight from git's objects, runs the test command from the
+manifest copy the build started with there, starts the app from there and looks at it, and writes the receipt from what
+it saw. Which test files changed comes from fingerprints Dom took on this machine when the build began. The engine's
+words are never read for any of that.
+
+The git tool's allowlist keeps the engine's own git calls local, but it is not a boundary while the desktop's shell
+and Python tools have the network: it shapes what the engine is offered, nothing more.
 """
 
 from __future__ import annotations
@@ -12,8 +17,9 @@ import asyncio
 import ipaddress
 import json
 import logging
+import secrets
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -97,8 +103,11 @@ class Build:
     ref: str  # the task's public id
     mount: str = projects.MOUNT
     base: str = ""  # the commit the build started from
-    manifest_text: str = ""
-    served: bool = False
+    container: str = ""  # whose staging folder holds the project during the build
+    home: Path | None = None
+    tests_before: dict[str, str] = field(default_factory=dict)  # projects.fingerprint when the build began
+    git_before: dict[str, str] = field(default_factory=dict)  # projects.git_settings once the build's repo was ready
+    served: tuple[int, str] | None = None  # the app serve started: its process id and the folder it runs in
     test_seconds: int = TEST_SECONDS
     serve_seconds: int = SERVE_SECONDS
 
@@ -117,8 +126,9 @@ class Build:
         return projects.rel(self.kind, self.name)
 
     @property
-    def pidfile(self) -> str:
-        return f"/tmp/dom-serve-{self.name}.pid"
+    def parts(self) -> tuple[str, ...]:
+        """Where the project is on this machine during the build, below the projects folder."""
+        return projects.staged(self.container, self.kind, self.name)
 
     @property
     def log(self) -> str:
@@ -148,11 +158,17 @@ async def helper(client: SandboxClient, request: dict) -> dict:
 
 
 async def start(client: SandboxClient, build: Build) -> None:
-    """Make the project a git repo if it is not one yet, and note the commit the build starts from."""
-    answer = await helper(client, {"action": "start", "root": build.root, "message": f"Start {build.name}"})
+    """Make the project a git repo if it is not one yet, commit what was there before the build (a hand edit, a manifest
+    the owner restated), and note the commit the build starts from."""
+    answer = await helper(client, {
+        "action": "start", "root": build.root, "message": f"Start {build.name}", "before": f"Before build #{build.ref}",
+    })
     if answer.get("error"):
-        raise SandboxError(f"could not start the build: {answer['error']}")
+        log.warning("build %s could not start (%s)", build.ref, str(answer["error"])[:300])
+        raise SandboxError("could not start the build: the project could not be made a git repo or committed")
     build.base = answer["base"]
+    if build.home is not None:
+        build.git_before = await asyncio.to_thread(projects.git_settings, build.home, build.parts)
 
 
 # ---- the tools -------------------------------------------------------------------------------------------------------
@@ -188,29 +204,40 @@ def git_args(command: str) -> list[str]:
     return words
 
 
-async def run_tests(client: SandboxClient, build: Build) -> dict:
+async def run_tests(client: SandboxClient, build: Build, root: str | None = None) -> dict:
     command = build.manifest.test
     if not command:
         return {"error": "no test command"}
-    answer = await helper(client, {"action": "test", "root": build.root, "command": command, "seconds": build.test_seconds})
+    answer = await helper(client, {
+        "action": "test", "root": root or build.root, "command": command, "seconds": build.test_seconds,
+    })
     if answer.get("error"):
-        return {"command": command, "exit": None, "timed_out": False, "seconds": 0, "tail": "", "error": answer["error"]}
+        log.warning("build %s tests could not run (%s)", build.ref, str(answer["error"])[:300])
+        return {"command": command, "exit": None, "timed_out": False, "seconds": 0, "tail": "", "error": "start"}
     return {"command": command, **answer}
 
 
-async def serve(client: SandboxClient, build: Build) -> dict:
+async def serve(client: SandboxClient, build: Build, root: str | None = None) -> dict:
+    """Start the app (from the project, or from `root`, the harness's export), stopping the one before. The process id
+    stays here, on the host, where the engine cannot change it."""
     manifest = build.manifest
+    await stop(client, build)
+    folder = root or build.root
     answer = await helper(client, {
-        "action": "serve", "root": build.root, "command": manifest.run, "port": manifest.port,
-        "seconds": build.serve_seconds, "pidfile": build.pidfile, "log": build.log,
+        "action": "serve", "root": folder, "command": manifest.run, "port": manifest.port,
+        "seconds": build.serve_seconds, "log": build.log,
     })
-    build.served = answer.get("status") is not None
+    if answer.get("status") is not None and isinstance(answer.get("pid"), int):
+        build.served = (answer["pid"], folder)
     return answer
 
 
 async def stop(client: SandboxClient, build: Build) -> dict:
-    build.served = False
-    return await helper(client, {"action": "stop", "pidfile": build.pidfile})
+    if build.served is None:
+        return {"stopped": False}
+    pid, folder = build.served
+    build.served = None
+    return await helper(client, {"action": "stop", "pid": pid, "root": folder})
 
 
 async def tool(client: SandboxClient, build: Build, name: str, args: dict) -> Any:
@@ -266,52 +293,80 @@ async def tool(client: SandboxClient, build: Build, name: str, args: dict) -> An
 
 
 async def check(
-    client: SandboxClient, build: Build, engine: str | None, *, home: Path, is_secret, screenshot=None,
+    client: SandboxClient, build: Build, engine: str | None, *, is_secret, screenshot=None,
 ) -> tuple[dict, tuple[SendFile, ...]]:
     """After the engine stopped: Dom's own checks, and the receipt they make. `engine` is the outcome the engine
-    claimed (None when it gave none). `screenshot` opens the running app and returns a PNG, or None."""
+    claimed (None when it gave none). `screenshot(url, port)` opens the running app and returns (PNG or None, an
+    error key of projects.RUN_ERRORS or None).
+
+    The checks run on a fresh export of the commit, never on the project folder: a file the build left outside the
+    commit (ignored, or put there by a filter) cannot reach them. What failed is recorded as a fixed key; what git or
+    the project printed stays in the log."""
     receipt: dict = {"project": build.project, "checks": build.checks, "base": build.base, "built": False,
                      "manifest": build.manifest.as_dict(), "engine": engine}
     files: tuple[SendFile, ...] = ()
+    dest = f"/tmp/dom-check-{secrets.token_hex(8)}"
     try:
         await stop(client, build)  # whatever the engine left running; the harness starts its own
         closed = await helper(client, {
             "action": "close", "root": build.root, "base": build.base, "message": f"Dom build #{build.ref}",
         })
-        if closed.get("error") and "head" not in closed:
-            raise SandboxError(closed["error"])
-        receipt.update(head=closed.get("head"), commit=closed.get("commit"), diff=closed.get("diff") or {},
-                       commits=closed.get("commits") or [])
         if closed.get("error"):
-            receipt["error"] = closed["error"]
+            log.warning("build %s could not be committed (%s)", build.ref, str(closed["error"])[:300])
+            receipt["error"] = "base" if "head" in closed else "commit"
+            raise _Stop
+        receipt.update(head=closed.get("head"), commit=closed.get("commit"), diff=closed.get("diff") or {},
+                       commits=closed.get("commits") or [], left_out=int(closed.get("left_out") or 0))
         changed = closed.get("changed") or []
-        receipt["built"] = not closed.get("error") and closed.get("head") != build.base and bool(changed)
-        receipt["tests_changed"] = [path for _, path in changed if projects.TEST_PATH.search(path)][:50]
+        receipt["built"] = closed.get("head") != build.base and bool(changed)
         receipt["manifest_changed"] = any(path == projects.MANIFEST for _, path in changed)
         written = [path for status, path in changed if status != "D"]
-        receipt["secrets"] = await asyncio.to_thread(projects.scan_secrets, home, build.kind, build.name, written, is_secret)
+        if build.home is not None:
+            receipt["secrets"] = await asyncio.to_thread(projects.scan_secrets, build.home, build.parts, written, is_secret)
+            settings = await asyncio.to_thread(projects.git_settings, build.home, build.parts)
+            receipt["git_settings_changed"] = settings != build.git_before
+        exported = await helper(client, {"action": "export", "root": build.root, "dest": dest, "head": closed["head"]})
+        if exported.get("error"):
+            log.warning("build %s could not be exported for the checks (%s)", build.ref, str(exported["error"])[:300])
+            receipt["error"] = "export"
+            raise _Stop
+        after = exported.get("tests") if isinstance(exported.get("tests"), dict) else {}
+        receipt["tests_changed"] = projects.tests_changed(build.tests_before, after)[:50]
         if build.manifest.test:
-            receipt["tests"] = await run_tests(client, build)
+            receipt["tests"] = await run_tests(client, build, dest)
         if build.manifest.run and build.manifest.port:
-            files = await _run_check(client, build, receipt, screenshot)
+            files = await _run_check(client, build, receipt, screenshot, dest)
+    except _Stop:
+        pass
     except (SandboxError, OSError, ValueError, TimeoutError) as error:
         log.warning("build %s checks stopped (%s)", build.ref, type(error).__name__)
-        receipt["error"] = f"the checks could not finish ({str(error)[:200]})"
+        receipt["error"] = "checks"
+    finally:
+        try:
+            await stop(client, build)
+            await helper(client, {"action": "drop", "dest": dest})
+        except (SandboxError, OSError, ValueError, TimeoutError):
+            log.info("build %s: the check's export was not removed", build.ref)
     receipt["outcome"] = projects.outcome(receipt, engine)
     if isinstance(receipt.get("tests"), dict):
         receipt["tests"]["tail"] = receipt["tests"].get("tail", "")[-2000:]
     return receipt, files
 
 
-async def _run_check(client: SandboxClient, build: Build, receipt: dict, screenshot) -> tuple[SendFile, ...]:
+class _Stop(Exception):
+    """The checks cannot go on; the receipt already says why."""
+
+
+async def _run_check(client: SandboxClient, build: Build, receipt: dict, screenshot, root: str) -> tuple[SendFile, ...]:
     port = build.manifest.port
-    answer = await serve(client, build)
+    answer = await serve(client, build, root)
     run = {"command": build.manifest.run, "port": port, "status": answer.get("status"), "bind": answer.get("bind")}
     if answer.get("status") is None:
-        run["error"] = answer.get("error") or "the port did not answer"
+        error = str(answer.get("error") or "")
+        run["error"] = "bind" if "network interface" in error else "busy" if "already answers" in error else "start"
         receipt["runs"] = run
         return ()
-    shot = await screenshot(f"http://localhost:{port}/") if screenshot is not None else None
+    shot, problem = await screenshot(f"http://localhost:{port}/", port) if screenshot is not None else (None, "screenshot")
     files: tuple[SendFile, ...] = ()
     if shot:
         path = f"{OUTBOX}/build-{build.name}.png"
@@ -319,6 +374,6 @@ async def _run_check(client: SandboxClient, build: Build, receipt: dict, screens
         run["screenshot"] = path
         files = (SendFile(f"build-{build.name}.png", shot),)
     else:
-        run["error"] = "the app answered, but no screenshot could be taken"
+        run["error"] = problem or "screenshot"
     receipt["runs"] = run
     return files

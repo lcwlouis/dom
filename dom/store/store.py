@@ -683,6 +683,8 @@ class UnreadText(NamedTuple):
     msg_id: int | None = None
 
 
+ACTIVE_BUILD = "('queued', 'running', 'waiting_owner')"  # a build in these holds its project
+
 class Store:
     @classmethod
     def read_only(cls, home: Path | str, owner_id: int | None) -> Store:
@@ -3095,12 +3097,14 @@ class Store:
             if chat_id != self.owner_id or (guest and build):
                 return None
             project = f"{build['kind']}/{build['name']}" if build else None
+            # One build per project at a time, whichever container: a second one is refused in the same statement.
             row = self._conn.execute(
                 "INSERT INTO desktop_tasks (chat_id, brief, status, created_at, container, guest_chat_id, guest_chat_title, guest_asker, "
-                "artifact_token, project, build_json) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT DO NOTHING RETURNING id",
+                "artifact_token, project, build_json) SELECT ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ? "
+                "WHERE ? IS NULL OR NOT EXISTS (SELECT 1 FROM desktop_tasks WHERE project = ? "
+                f"AND status IN {ACTIVE_BUILD}) ON CONFLICT DO NOTHING RETURNING id",
                 (chat_id, brief, _now(), container, *(guest or (None, None, None)), secrets.token_hex(8) if guest else None,
-                 project, json.dumps(build, ensure_ascii=False) if build else None),
+                 project, json.dumps(build, ensure_ascii=False) if build else None, project, project),
             ).fetchone()
             return row["id"] if row else None
 
@@ -3200,6 +3204,17 @@ class Store:
             "AND status IN ('running', 'waiting_owner')",
             (receipt_json, task_id),
         ))
+
+    async def active_build(self, project: str) -> dict[str, Any] | None:
+        """The build on a project ("owner/<name>") that is queued, running or waiting for the owner, or None."""
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute(
+                f"SELECT * FROM desktop_tasks WHERE project = ? AND chat_id = ? AND status IN {ACTIVE_BUILD} LIMIT 1",
+                (project, self.owner_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._run(select)
 
     async def project_builds(self, project: str, limit: int = 5) -> list[dict[str, Any]]:
         """The latest builds on a project ("owner/<name>"), newest first."""

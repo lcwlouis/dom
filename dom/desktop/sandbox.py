@@ -577,14 +577,15 @@ class LocalSandbox:
         return ()
 
     def _projects_mount(self) -> tuple[str, ...]:
-        """The `-v` arguments for the projects folder at /projects. Only beside a workspace that passed its write probe:
-        both folders are the home's, so the same container user can use both or neither. Never for Dom's own or a
-        guest's container."""
+        """The `-v` arguments for this container's projects staging folder at /projects: empty, except for the one
+        project a build on this container moves in for its length (dom.projects.check_out). Only beside a workspace
+        that passed its write probe: both folders are the home's, so the same container user can use both or neither.
+        Never for Dom's own or a guest's container."""
         self._projects_mounted = False
         if not self._workspace_mounted or self.name in (SELF_WORK, GUEST):
             return ()
         try:
-            folder = projects.ensure_projects(self.config.home)
+            folder = projects.stage(self.config.home, self.name)
         except (OSError, projects.ProjectError) as error:
             log.warning("the desktop starts without the projects folder (%s)", error)
             return ()
