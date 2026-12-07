@@ -33,7 +33,7 @@ from dom.desktop.files import (
 )
 from dom.desktop.permissions import DesktopAction, host_matches_site, normalize_site
 from dom.desktop.sandbox import DEFAULT, NetworkUntouched, Refused
-from dom import projects, workspace
+from dom import guard, projects, workspace
 from dom.workspace import MOUNT as WORKSPACE_MOUNT
 from dom.desktop.vnc_type import vnc_type_text
 from dom.llm import ChatBudgetExhausted, MissingProviderKey
@@ -1076,13 +1076,27 @@ class DesktopWorker:
         build.container, build.home = self.container, self.app.home.root
         await self._recover_staging()
         if build.samples:  # the only internet such a build sees: through the browser, before the cut (spec §4)
-            build.fetched = await samples.fetch(client, build.home, build.kind, build.name, build.samples)
+            build.fetched = await samples.fetch(
+                client, build.home, build.kind, build.name, build.samples, self._sample_refusal)
         await self._cut_internet(build)
         try:
             return await self._move_in(client, row, build)
         except BaseException:
             await asyncio.shield(self._remove_after_build(build))
             raise
+
+    async def _sample_refusal(self, url: str) -> str | None:
+        """Why a build may not fetch this sample URL, or None: private notes in it (even spelled into its query), or
+        a site rule other than Allow. Nobody is asked mid-build, so Ask counts as no."""
+        try:
+            await asyncio.to_thread(
+                guard.check_local_private_text, self.app.config, self.app.home, projects.sample_texts([url]))
+        except ValueError:
+            return "notes"
+        host = url_host(url) or ""
+        if await self.app.desktop_permissions.resolve("visit_site", normalize_site(host) or host) != "allow":
+            return "refused"
+        return None
 
     async def _cut_internet(self, build: building.Build) -> None:
         """No internet in the container for the build, proven from inside it, or no build. A cut that failed may be

@@ -123,7 +123,7 @@ class LocalBox:
         # `network`. A stop removes the container, so the next one is open again.
         self.net = "open"
         self.network: list[str] = []
-        self.pages: dict[str, str] = {}  # sample pages on the web (dom.desktop.samples): opening one is in `network` too
+        self.pages: dict[str, str] = {}  # sample pages on the web (dom.desktop.samples): fetching one is in `network` too
         self.cut_fails = self.stop_fails = False
         self.state = "ready"
         self.removal_failed = False  # as LocalSandbox: a stop that failed leaves the container in "error"
@@ -213,12 +213,17 @@ class LocalBox:
     async def navigate(self, url):
         self.visited.append(url)
         self.url = url
-        if url in self.pages:
-            self.network.append(f"open {url}")
         return {}
 
     async def current_url(self):
         return self.url
+
+    async def fetch_url(self, url, limit):
+        """As SandboxClient.fetch_url: Dom's own fetch from the container, here from `pages`; logged in `network`."""
+        self.network.append(f"open {url}")
+        if url not in self.pages:
+            return {"error": "unopened"}
+        return {"status": 200, "type": "application/json", "body": self.pages[url].encode()[:limit + 1]}
 
     async def browser_tabs(self):
         return [{"url": self.url or "about:blank", "is_active": True}]

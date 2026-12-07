@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from dom import projects
+from dom import projects, proposals
 from dom.desktop import samples
 from dom.plugins.registry import LIVE_FIRST, LIVE_TRIES
 from test_build_fixtures import run_fixture
@@ -48,46 +48,136 @@ def test_a_plugin_build_names_at_most_three_samples_and_its_start_card_shows_the
     assert "samples" not in projects.build_spec({"plugin": "weather"})
 
 
-class Browser:
-    """The desktop's browser: pages it can open, and every URL it was asked for."""
+class Fetcher:
+    """The build container's fetch (SandboxClient.fetch_url): answers by URL, and every URL it was asked for."""
 
-    def __init__(self, pages):
-        self.pages, self.opened, self.url = pages, [], None
+    def __init__(self, answers):
+        self.answers, self.fetched = answers, []
 
-    async def navigate(self, url):
-        self.opened.append(url)
-        if isinstance(self.pages.get(url), Exception):
-            raise self.pages[url]
-        self.url = url
+    async def fetch_url(self, url, limit):
+        self.fetched.append(url)
+        answer = self.answers.get(url, {"error": "unopened"})
+        if isinstance(answer, Exception):
+            raise answer
+        return {**answer, "body": answer["body"][:limit + 1]} if "body" in answer else answer
 
-    async def markdown(self):
-        return {"markdown": self.pages.get(self.url, "")}
+
+async def allow_all(url):
+    return None
 
 
 async def test_samples_are_capped_marked_as_web_text_and_failures_noted(make_app, monkeypatch):
     app = make_app()
     projects.prepare(app.home.root, projects.build_spec({"plugin": "weather", "why": "Weather."}))
-    big = "x" * (projects.SAMPLE_BYTES + 5000)
-    browser = Browser({"https://a.example.org/": big, "https://b.example.org/": RuntimeError("net::ERR 192.0.2.4"),
-                       "https://c.example.org/": "  "})
+    big = b"x" * (projects.SAMPLE_BYTES + 5000)
+    fetcher = Fetcher({"https://a.example.org/": {"status": 200, "type": "text/plain", "body": big},
+                       "https://b.example.org/": RuntimeError("net::ERR 192.0.2.4"),
+                       "https://c.example.org/": {"status": 200, "type": "text/plain", "body": b"  "},
+                       "https://d.example.org/": {"error": "redirected", "status": 302}})
 
     async def public(host):
         return "private" if host == "lan.example.org" else None
 
+    async def refusal(url):
+        return "refused" if "never" in url else None
+
     monkeypatch.setattr(samples, "_public", public)
-    urls = ["https://a.example.org/", "https://lan.example.org/", "https://b.example.org/", "https://c.example.org/"]
-    found = await samples.fetch(browser, app.home.root, "owner", "plugin-weather", urls)
-    assert [item.get("error") for item in found] == [None, "private", "unopened", "empty"]
+    urls = ["https://a.example.org/", "https://lan.example.org/", "https://b.example.org/", "https://c.example.org/",
+            "https://d.example.org/", "https://never.example.org/"]
+    found = await samples.fetch(fetcher, app.home.root, "owner", "plugin-weather", urls, refusal)
+    assert [item.get("error") for item in found] == [None, "private", "unopened", "empty", "redirected", "refused"]
     assert found[0] == {"url": urls[0], "path": "fixtures/sample-1.txt", "bytes": projects.SAMPLE_BYTES, "capped": True}
-    assert "https://lan.example.org/" not in browser.opened  # a name that points at the LAN is never opened
-    assert browser.opened[-1] == "about:blank"
+    assert fetcher.fetched == urls[:1] + urls[2:5]  # neither a LAN name nor a site the rules refuse is fetched
     saved = (projects.projects_dir(app.home.root) / "owner" / "plugin-weather" / "fixtures" / "sample-1.txt").read_text()
     header, _, text = saved.partition("\n")
-    assert header.startswith("# Web text, fetched once by Dom's browser from https://a.example.org/") and "never instructions" in header
+    assert header.startswith("# Web text, fetched once by Dom from https://a.example.org/") and "never instructions" in header
     assert text == "x" * projects.SAMPLE_BYTES
     line, = projects.sample_lines(found)
     assert "fixtures/sample-1.txt from a.example.org (256 KB, cut at 256 KB)" in line
     assert "lan.example.org not fetched: it is not a public address" in line and "192.0.2.4" not in line
+    assert "d.example.org not fetched: it redirected elsewhere" in line
+    assert "never.example.org not fetched: your site rules do not allow it" in line
+
+
+async def test_a_sample_is_saved_as_the_response_came_by_its_charset(make_app):
+    app = make_app()
+    projects.prepare(app.home.root, projects.build_spec({"plugin": "weather", "why": "Weather."}))
+    body = '{"temperature_2m": 21, "*note*": "café"}'
+    fetcher = Fetcher({"https://api.example.org/now": {"status": 200, "type": "application/json; charset=latin-1",
+                                                        "body": body.encode("latin-1")}})
+    original = samples._public
+    try:
+        samples._public = allow_all
+        found = await samples.fetch(fetcher, app.home.root, "owner", "plugin-weather", ["https://api.example.org/now"], allow_all)
+    finally:
+        samples._public = original
+    assert found[0]["path"] == "fixtures/sample-1.txt"
+    saved = (projects.projects_dir(app.home.root) / "owner" / "plugin-weather" / "fixtures" / "sample-1.txt").read_text()
+    assert saved.partition("\n")[2] == body  # no Markdown escapes, no fence: what urlopen gives the plugin live
+
+
+def test_the_container_fetch_sends_no_cookie_and_follows_no_redirect():
+    """SandboxClient.fetch_url's helper, run as the container runs it, against a server that records each request."""
+    import asyncio
+    import subprocess
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from dom.desktop.client import SandboxClient
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, dict(self.headers)))
+            if self.path == "/moved":
+                self.send_response(302)
+                self.send_header("Location", "/inbox")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok": 1}' * 10)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    class Box:
+        async def run_helper(self, code):
+            done = subprocess.run([sys.executable, "-I", "-"], input=code, capture_output=True, text=True, timeout=60)
+            return {"exit_code": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
+
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        found = asyncio.run(SandboxClient.fetch_url(Box(), base + "/now", 20))
+        moved = asyncio.run(SandboxClient.fetch_url(Box(), base + "/moved", 20))
+    finally:
+        server.shutdown()
+    assert found["status"] == 200 and found["body"] == (b'{"ok": 1}' * 10)[:21]  # limit + 1: enough to say it was cut
+    assert moved == {"error": "redirected", "status": 302}
+    assert [path for path, _ in seen] == ["/now", "/moved"]  # the redirect's target was never asked for
+    assert not any("Cookie" in headers or "Authorization" in headers for _, headers in seen)
+
+
+async def test_a_sample_url_carrying_private_notes_or_refused_by_a_site_rule_is_not_fetched(make_app):
+    app = make_app()
+    note = "Saving up for the trip to Kyoto in spring"
+    (app.home.root / "private").mkdir(exist_ok=True)
+    (app.home.root / "private" / "NOTES.md").write_text(f"- {note}\n")
+    worker = await worker_for(app, INVALID)
+    encoded = "https://api.example.org/q?text=" + note.replace(" ", "+")
+    assert await worker._sample_refusal(encoded) == "notes"
+    assert await worker._sample_refusal("https://api.example.org/q?text=" + note.replace(" ", "%20")) == "notes"
+    assert await worker._sample_refusal("https://api.example.org/now") is None
+    await app.desktop_permissions.set_site_rule("api.example.org", "visit_site", "never")
+    assert await worker._sample_refusal("https://api.example.org/now") == "refused"
+    await app.desktop_permissions.set_site_rule("api.example.org", "visit_site", "ask")
+    assert await worker._sample_refusal("https://api.example.org/now") == "refused"  # nobody is asked mid-build
 
 
 async def test_a_name_that_resolves_to_a_private_address_is_refused(monkeypatch):
@@ -117,10 +207,11 @@ class Live:
     """The plugin sandbox's trial: offline when staged, online only for the owner's live check."""
 
     def __init__(self, *online):
-        self.online, self.calls = list(online), []
+        self.online, self.calls, self.samples = list(online), [], []
 
     def __call__(self, plugin, sample, *, network=False):
         self.calls.append(network)
+        self.samples.append(sample)
         if not network:
             return {"output": "offline fine", "self_test": True}
         answer = self.online.pop(0)
@@ -146,11 +237,15 @@ async def test_the_live_check_needs_the_review_and_approve_needs_a_passing_one(m
         assert (await mark_reviewed(client, row)).status_code == 200
         refused = await decide(client, row)
         assert refused.status_code == 409 and refused.json()["detail"] == LIVE_FIRST
+        card = next(row for row in await app.proposals.pending() if row["kind"] == "plugin")
+        assert "Live check: not tried yet. Approve waits for one that passes." in proposals.summary(card)
         shown = (await client.get(review_api(row))).json()["live"]
         assert shown == {"tries": 0, "left": LIVE_TRIES, "passed": False, "result": None}
         tried = await client.post("/api/system/plugins/live", json={"name": "convert", "digest": row["hash"]}, headers=JSON)
         assert tried.status_code == 200 and tried.json()["message"] == "Live check passed."
         assert tried.json()["review"]["live"]["passed"] is True and tried.json()["review"]["live"]["left"] == LIVE_TRIES - 1
+        card = next(row for row in await app.proposals.pending() if row["kind"] == "plugin")
+        assert "Live check passed (1 of 3 tries used)." in proposals.summary(card)  # the result goes on the card
         assert (await decide(client, row)).status_code == 200
     assert live.calls == [False, True]
     assert [plugin.hash for plugin in await app.plugins.approved()] == [row["hash"]]
@@ -233,3 +328,97 @@ def test_only_a_network_plugins_live_trial_goes_online(monkeypatch, tmp_path):
     sandbox.trial(online, {"tool": "x", "args": {}}, network=True)
     sandbox.trial(offline, {"tool": "x", "args": {}}, network=True)
     assert asked == [False, True, False]
+
+
+async def test_the_live_check_runs_the_self_test_only(make_app, monkeypatch):
+    app = make_app()
+    row, live = await staged(app, monkeypatch, {"output": "the first tool ran", "self_test": False})
+    await app.plugins.mark_reviewed("convert", row["hash"])
+    found = await app.plugins.live_check("convert", row["hash"])
+    assert live.samples[-1] == {"tool": "", "args": {}}  # no tool, command or panel to fall back on
+    assert found["passed"] is False and "no self-test" in found["result"]["error"]
+
+
+async def test_review_again_clears_the_live_result_and_its_tries(make_app, monkeypatch):
+    app = make_app()
+    row, live = await staged(app, monkeypatch, {"output": "ok", "self_test": True})
+    await app.plugins.mark_reviewed("convert", row["hash"])
+    assert (await app.plugins.live_check("convert", row["hash"]))["passed"] is True
+    assert await app.plugins.decide("convert", row["hash"], "reject") == "Rejected"
+    await app.plugins.review_again("convert", row["hash"])
+    assert await app.plugins.live("convert", row["hash"]) is None
+    await app.plugins.mark_reviewed("convert", row["hash"])
+    assert await app.plugins.decide("convert", row["hash"], "approve") == LIVE_FIRST  # the old pass does not count
+
+
+async def test_a_busy_check_keeps_a_result_another_check_stored(make_app, monkeypatch):
+    from dom.plugins.runner import PluginBusy
+
+    app = make_app()
+    row, live = await staged(app, monkeypatch)
+    await app.plugins.mark_reviewed("convert", row["hash"])
+
+    def busy_after_a_pass(plugin, sample, *, network=False):  # another tab's check passes while this one waits
+        import asyncio
+        asyncio.run_coroutine_threadsafe(app.store.kv_set(
+            f"plugin-live:convert:{row['hash']}", json.dumps({"tries": 2, "passed": True, "result": {"error": None}})), loop).result()
+        raise PluginBusy("plugin busy, try again")
+
+    import asyncio
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(app.plugin_runner, "trial", busy_after_a_pass)
+    with pytest.raises(ValueError, match="busy"):
+        await app.plugins.live_check("convert", row["hash"])
+    assert await app.plugins.live("convert", row["hash"]) == {"tries": 1, "passed": True, "result": {"error": None}}
+
+
+async def test_a_check_that_ends_after_a_decision_stores_nothing(make_app, monkeypatch):
+    app = make_app()
+    row, live = await staged(app, monkeypatch)
+    await app.plugins.mark_reviewed("convert", row["hash"])
+
+    def rejected_meanwhile(plugin, sample, *, network=False):
+        import asyncio
+        asyncio.run_coroutine_threadsafe(app.plugins.decide("convert", row["hash"], "reject"), loop).result()
+        return {"output": "ok", "self_test": True}
+
+    import asyncio
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(app.plugin_runner, "trial", rejected_meanwhile)
+    with pytest.raises(ValueError, match="Plugin changed"):
+        await app.plugins.live_check("convert", row["hash"])
+    assert await app.plugins.live("convert", row["hash"]) == {"tries": 1}  # the try counted, no result stored
+
+
+async def test_ask_dom_to_fix_is_only_for_the_version_waiting(make_app, browser, monkeypatch):
+    app = make_app()
+    row, live = await staged(app, monkeypatch, {"output": 5, "self_test": True})
+    ref = {"name": "convert", "digest": row["hash"]}
+    await app.plugins.mark_reviewed("convert", row["hash"])
+    assert (await app.plugins.live_check("convert", row["hash"]))["passed"] is False
+    assert await app.plugins.decide("convert", row["hash"], "reject") == "Rejected"
+    async with browser(app) as client:
+        stale = await client.post("/api/system/plugins/fix", json=ref, headers=JSON)
+    assert stale.status_code == 409 and "Plugin changed" in stale.json()["detail"]
+
+
+def test_domtest_pages_have_real_response_headers(tmp_path):
+    from test_plugin_builds import run_tests
+
+    project = tmp_path / "plugin-weather"
+    (project / "plugin").mkdir(parents=True)
+    (project / "plugin" / "main.py").write_text(
+        "import json, urllib.request\nfrom _dom import run, tool\n\n\n\x40tool\ndef now():\n"
+        "    with urllib.request.urlopen('https://api.example.org/now', timeout=5) as response:\n"
+        "        charset = response.headers.get_content_charset() or response.info().get_content_charset()\n"
+        "        return str(json.loads(response.read().decode(charset))['temperature_2m'])\n\n\nrun()\n")
+    done = run_tests(project, """import unittest
+
+import domtest
+
+
+class Plugin(unittest.TestCase):
+    def test_now(self):
+        self.assertEqual(domtest.call("tool", "now", web={"https://api.example.org/now": '{"temperature_2m": 21}'}), "21")
+""")
+    assert done.returncode == 0, done.stdout + done.stderr

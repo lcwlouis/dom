@@ -704,7 +704,10 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
         return "error: desktop tasks are available only in the owner's DM"
     try:
         build = projects.build_spec(args)
-    except projects.ProjectError as exc:
+        if build is not None and build.get("samples") and ctx.app is not None:  # checked again before each fetch
+            await asyncio.to_thread(
+                check_local_private_text, ctx.app.config, ctx.app.home, projects.sample_texts(build["samples"]))
+    except (projects.ProjectError, ValueError) as exc:
         return f"error: Not started and not queued: {exc}."
     if build is not None and ctx.app is not None and not ctx.app.config.desktop.builds.enabled:
         return "error: Not started and not queued: builds are turned off ([desktop.builds] enabled = false). Tell the owner."

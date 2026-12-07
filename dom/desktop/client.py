@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import re
@@ -204,6 +205,29 @@ BROWSER_OPEN = (
     "(docs/guides/desktop.md#browser-loopback-guard)"
 )
 
+
+# Dom's sample fetch (fetch_url), run as `/usr/bin/python3 -I -` with this on stdin. URL_JSON and LIMIT are filled in.
+FETCH_HELPER = """
+import base64, json, urllib.error, urllib.request
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+request = urllib.request.Request(URL_JSON, headers={"User-Agent": "Mozilla/5.0 (compatible)", "Accept": "*/*"})
+try:
+    with opener.open(request, timeout=30) as response:
+        found = {"status": response.status, "type": response.headers.get("Content-Type", ""),
+                 "body": base64.b64encode(response.read(LIMIT)).decode("ascii")}
+except urllib.error.HTTPError as error:
+    found = {"error": "redirected" if 300 <= error.code < 400 else "status", "status": error.code}
+except Exception:
+    found = {"error": "unopened"}
+print(json.dumps(found))
+"""
 
 class SandboxClient:
     def __init__(self, base_url: str, api_key: str | None, http: httpx.AsyncClient):
@@ -519,6 +543,26 @@ class SandboxClient:
         if not isinstance(result, dict):
             raise SandboxError("invalid sandbox bash response")
         return {key: result.get(key) for key in ("exit_code", "stdout", "stderr")}
+
+    async def fetch_url(self, url: str, limit: int) -> dict:
+        """GET one URL from inside this container with Dom's own isolated Python (run_helper): no browser, so no
+        cookie, login or stored state goes with it, no proxy, and no redirect followed. Returns {"status", "type",
+        "body": bytes (at most limit + 1)} or {"error": a key}. Only before a build's internet is cut
+        (dom.desktop.samples); the container cannot reach the LAN either way."""
+        code = FETCH_HELPER.replace("URL_JSON", json.dumps(url)).replace("LIMIT", str(int(limit) + 1))
+        result = await self.run_helper(code)
+        try:
+            found = json.loads((result.get("stdout") or "").strip().splitlines()[-1])
+        except (ValueError, IndexError, AttributeError):
+            return {"error": "unopened"}
+        if not isinstance(found, dict):
+            return {"error": "unopened"}
+        if isinstance(found.get("body"), str):
+            try:
+                found["body"] = base64.b64decode(found["body"], validate=True)
+            except ValueError:
+                return {"error": "unopened"}
+        return found
 
     async def read_file(self, path: str) -> dict | None:
         return await self._json("file/read", {"file": path})

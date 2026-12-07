@@ -202,6 +202,9 @@ async def plugin_fix(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Review)
     _name(update.name)
+    row = next((row for row in await app.store.list_plugins() if row["name"] == update.name), None)
+    if row is None or row["hash"] != update.digest or row["status"] != "pending":
+        raise HTTPException(409, "Plugin changed. Open the dashboard to review the current version.")
     live = await app.plugins.live(update.name, update.digest)
     result = (live or {}).get("result")
     if not isinstance(result, dict) or live.get("passed"):

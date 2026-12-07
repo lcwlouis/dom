@@ -3485,8 +3485,9 @@ class Store:
                 row = conn.execute("SELECT status FROM plugins WHERE name = ? AND hash = ?", (name, digest)).fetchone()
                 if row is None or row["status"] != "disabled" or not self._set_plugin_status(name, digest, "pending"):
                     return False
-                conn.execute(
-                    "DELETE FROM kv WHERE key IN (?, ?)", (f"plugin-reviewed:{name}:{digest}", f"plugin-ended:{name}:{digest}"),
+                conn.execute(  # a live check counts for the review it followed: review again, try it live again
+                    "DELETE FROM kv WHERE key IN (?, ?, ?)",
+                    (f"plugin-reviewed:{name}:{digest}", f"plugin-ended:{name}:{digest}", f"plugin-live:{name}:{digest}"),
                 )
                 return True
 

@@ -277,11 +277,19 @@ class PluginRegistry:
             async with self._trial_lock:
                 result = await asyncio.to_thread(test_run, self.runner, plugin, network=True)
         except (PluginBusy, PluginsUnavailable) as error:
-            await self.store.kv_set(key, json.dumps(before))  # it never ran: the try is not used up
+            async with self.lock:  # it never ran: the try is not used up, and a result another check stored stays
+                now = await self.live(name, digest)
+                if now is not None and now["tries"] > 0:
+                    await self.store.kv_set(key, json.dumps({**now, "tries": now["tries"] - 1}))
             raise ValueError(str(error) or "Plugins are busy. Try again in a moment.") from None
-        found = {"tries": before["tries"] + 1, "result": result,
-                 "passed": result["error"] is None and result["label"] == "self-test"}
-        await self.store.kv_set(key, json.dumps(found))
+        async with self.lock:  # only onto the version it ran on, still waiting: never after a delete, a decision or a new review
+            row = next((row for row in await self.store.list_plugins() if row["name"] == name), None)
+            now = await self.live(name, digest)
+            if row is None or row["hash"] != digest or row["status"] != "pending" or now is None:
+                raise ValueError("Plugin changed while it was tried live. Open the dashboard to review the current version.")
+            found = {"tries": now["tries"], "result": result,
+                     "passed": result["error"] is None and result["label"] == "self-test"}
+            await self.store.kv_set(key, json.dumps(found))
         await self.store.record_owner_event(
             f"Tried plugin {name} ({digest[:12]}) live: {'passed' if found['passed'] else 'failed'}"
         )

@@ -34,7 +34,7 @@ _NO_STORAGE = object()
 _BOOT = ("import runpy, sys; sys.path.insert(0, {lib!r}); sys.path.append({folder!r}); {web}"
          "runpy.run_path({main!r}, run_name='__main__')")
 _WEB = """
-import io, json, urllib.error, urllib.request
+import http.client, io, json, urllib.error, urllib.request
 from unittest import mock
 with open({pages!r}, encoding="utf-8") as _file:
     _pages = json.load(_file)
@@ -42,7 +42,8 @@ class _Page(io.BytesIO):
     def __init__(self, url, data):
         super().__init__(data)
         self.url, self.status, self.code = url, 200, 200
-        self.headers = {{"Content-Type": "text/plain; charset=utf-8"}}
+        self.headers = http.client.HTTPMessage()  # as urlopen's: get_content_charset() and friends work
+        self.headers["Content-Type"] = "text/plain; charset=utf-8"
     def getcode(self):
         return 200
     def geturl(self):
@@ -56,7 +57,7 @@ def _open(url, *args, **kwargs):
     return _Page(address, _pages[address].encode("utf-8"))
 mock.patch("urllib.request.urlopen", _open).start()
 """
-_HEADER = "# Web text, fetched once by Dom's browser"
+_HEADER = "# Web text, fetched once by Dom "  # dom.projects.sample_header
 
 
 class PluginError(Exception):

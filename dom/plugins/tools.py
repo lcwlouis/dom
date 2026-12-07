@@ -44,7 +44,7 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         if why is not None and not isinstance(why, str):
             raise ValueError("why must be text")
         urls = projects.check_samples(args.get("sample_urls"))
-        check_local_private_text(app.config, app.home, [name, brief, why or "", *urls])
+        check_local_private_text(app.config, app.home, [name, brief, why or "", *projects.sample_texts(urls)])
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
     except (ValueError, projects.ProjectError) as error:
         return f"error: Not started: {error}."
@@ -63,7 +63,7 @@ DRAFT_PLUGIN_TOOL = Tool(
         "plugin-<name>. Describe in brief what it should do, the agent tools, Telegram commands or dashboard panels "
         "it needs, and whether it needs owner-only offline storage or network access; why is one line for a new "
         "plugin. A network plugin's build has no internet: give up to 3 public https:// sample_urls of the pages it "
-        "reads, which Dom's browser saves once before the internet is cut, for its offline tests. Use only public information. Leave out private notes, chat history, memory and credentials. When the "
+        "reads, which Dom saves once before the internet is cut, for its offline tests. Use only public information. Leave out private notes, chat history, memory and credentials. When the "
         "build is done, your own code checks it, and a card waits for the owner's review. Say you made it only when "
         "the build's receipt says done, and that it is live only once the owner has approved it."
     ),
