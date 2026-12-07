@@ -6,11 +6,12 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import time
 from collections.abc import Awaitable, Callable, Collection
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Literal
 
@@ -43,6 +44,7 @@ WORKSPACE_PROBE = (
     'setpriv --reuid="$uid" --regid="$gid" --clear-groups sh -c \'f=/workspace/.dom-probe-$$; : > "$f" && rm -f "$f"\''
 )
 CONTAINER_MEMORY_MB = 1600  # the --memory limit of a local container
+DESKTOP_USER = "gem"  # the image's own user, which its entrypoint makes and runs the browser and tools as
 # A local container starts with no capabilities but these. The image's entrypoint runs as root to make its user, own its
 # folders and start its services as that user (CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL), and Chromium's
 # sandbox needs SYS_CHROOT. Docker's other defaults (MKNOD, NET_RAW, NET_BIND_SERVICE, SETFCAP, SETPCAP, FSETID,
@@ -428,6 +430,38 @@ class LocalSandbox:
 
     async def free_memory_mb(self) -> int | None:
         return self.host.free_memory() if self.host is not None else None
+
+    async def exec_helper(self, code: str) -> dict:
+        """Dom's helper code in this running container, started from this machine with `docker exec` as the desktop's
+        user: the system Python by its full path, isolated, with the code on stdin. No shell of the container, and so
+        no ~/.bashrc, PATH entry or user site the build could have changed, chooses what runs."""
+        try:
+            process = await self._run(
+                "docker", "exec", "-i", "-u", DESKTOP_USER, self.container, "/usr/bin/timeout", "-s", "KILL", "100s",
+                "/usr/bin/python3", "-I", "-",
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError:
+            raise SandboxError("Docker is unavailable") from None
+        try:
+            async with asyncio.timeout(120):
+                stdout, stderr = await process.communicate(code.encode())
+        except TimeoutError:
+            with suppress(ProcessLookupError):
+                process.kill()
+            raise SandboxError("the helper did not finish in time") from None
+        return {"exit_code": process.returncode, "stdout": stdout.decode("utf-8", errors="replace"),
+                "stderr": stderr.decode("utf-8", errors="replace")}
+
+    async def remove_check_containers(self) -> int:
+        """Remove every build check container (label dom.check=1) a previous Dom process left: one Dom killed mid-check
+        never removed its own. Returns how many."""
+        code, output = await self._docker("ps", "-aq", "--filter", "label=dom.check=1")
+        ids = [line for line in output.decode(errors="replace").split() if re.fullmatch(r"[0-9a-f]{12,64}", line)]
+        if code or not ids:
+            return 0
+        await self._docker("rm", "-f", *ids)
+        return len(ids)
 
     async def existing_names(self) -> list[str]:
         """Names of the desktop containers Docker has now, running or not, as Dom's container names."""

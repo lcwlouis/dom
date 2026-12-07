@@ -3,8 +3,10 @@
 Once a build's project has left the desktop container, Dom's own code starts containers of its own with the docker
 CLI, from the sandbox image by its id (never anything the build's container made: no commit of it, no volume of it,
 nothing but the project's own folder, read-only, and then the commit's files). Each one gets no network but loopback,
-no capabilities, a read-only root, an empty /tmp, a non-root user, Dom's seccomp profile, `no-new-privileges`, memory,
-process and time limits, and is removed afterwards. `check_helper.py` runs in them as `/usr/bin/python3 -I -c`.
+no capabilities, a read-only root, an empty /tmp, a non-root user, Docker's default seccomp profile (the probe, whose
+browser needs more, Dom's own), `no-new-privileges`, no healthcheck, and memory and process limits. Its command runs
+under `/usr/bin/timeout -s KILL`, so it ends even if Dom does not, Dom removes it when done, and Dom removes any left
+at startup (label `dom.check=1`). `check_helper.py` runs in them as `/usr/bin/python3 -I -c`.
 
 1. `inspect`, with the project mounted read-only: reads the commit to check from git's objects through an empty git
    folder (no repo config, hook, filter or attribute), checks each object against its id, says what changed since the
@@ -49,6 +51,9 @@ IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 INSPECT_SECONDS = 180
 UNPACK_SECONDS = 60  # writing the commit's files before the command starts
 PROBE_MARGIN = 90  # beyond the app's start time: the screenshot (45 s at most) and the containers' own start
+BACKSTOP = 30  # what a container's own `timeout -s KILL` allows beyond Dom's limit for it
+DOCKER_SECONDS = 30  # a docker CLI call of Dom's own (inspect, rm, ps)
+LABEL = "dom.check=1"
 STREAM_LIMIT = 8_000_000  # the longest line read: the probe's answer carries the screenshot
 ARCHIVE_BYTES = 260_000_000  # the commit's files (200 MB at most) and the tar's own headers
 TAIL_BYTES = 3000
@@ -64,9 +69,11 @@ LIMITS = {
     "probe": ("--memory", "768m", "--memory-swap", "768m", "--pids-limit", "128", "--cpus", "1", "--shm-size", "256m",
               "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m"),
 }
-# The probe's browser keeps its own sandbox, which needs SYS_CHROOT (one of the desktop container's own capabilities);
-# every other check container has none.
+# The probe's browser keeps its own sandbox, which needs SYS_CHROOT (one of the desktop container's own capabilities,
+# only in the bounding set for a non-root user) and Dom's seccomp profile; every other check container has no
+# capability and Docker's default profile.
 CAPABILITIES = {"probe": ("SYS_CHROOT",)}
+SECCOMP = {"probe": ("--security-opt", f"seccomp={SECCOMP_PROFILE}")}
 
 
 class CheckError(Exception):
@@ -100,10 +107,17 @@ class Docker:
         self.image: str | None = None
 
     async def _docker(self, *args: str) -> tuple[int, bytes]:
+        """One docker CLI call, given DOCKER_SECONDS: a daemon that hangs can't hold the checks (or a cleanup) forever."""
         try:
             process = await self._run("docker", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-            stdout, _ = await process.communicate()
         except OSError:
+            raise CheckError("runner") from None
+        try:
+            async with asyncio.timeout(DOCKER_SECONDS):
+                stdout, _ = await process.communicate()
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
             raise CheckError("runner") from None
         return process.returncode, stdout
 
@@ -116,25 +130,27 @@ class Docker:
         self.image = image
 
     def argv(self, action: str, request: dict, *, name: str, user: tuple[int, int], src: Path | None,
-             network: str) -> list[str]:
+             network: str, limit: int) -> list[str]:
         assert self.image is not None
         mount = ("-v", f"{src}:{SRC}:ro") if src is not None else ()
         caps = tuple(arg for cap in CAPABILITIES.get(action, ()) for arg in ("--cap-add", cap))
         return [
-            "run", "--rm", "-i", "--name", name, "--pull=never", "--network", network, "--read-only",
+            "run", "--rm", "-i", "--name", name, "--pull=never", "--network", network, "--read-only", "--no-healthcheck",
             "--user", f"{user[0]}:{user[1]}", "--cap-drop", "ALL", *caps,
-            "--security-opt", "no-new-privileges", "--security-opt", f"seccomp={SECCOMP_PROFILE}",
-            *LIMITS[action], "--label", "dom.check=1", "--workdir", "/tmp", *mount,
-            "--entrypoint", "/usr/bin/python3", self.image,
-            "-I", "-c", HELPER, json.dumps({**request, "work": WORK, **({"src": SRC} if src is not None else {})}),
+            "--security-opt", "no-new-privileges", *SECCOMP.get(action, ()),
+            *LIMITS[action], "--label", LABEL, "--workdir", "/tmp", *mount,
+            "--entrypoint", "/usr/bin/timeout", self.image, "-s", "KILL", f"{limit + BACKSTOP}s",
+            "/usr/bin/python3", "-I", "-c", HELPER,
+            json.dumps({**request, "work": WORK, **({"src": SRC} if src is not None else {})}),
         ]
 
-    async def start(self, action: str, request: dict, *, user: tuple[int, int], src: Path | None = None,
+    async def start(self, action: str, request: dict, *, user: tuple[int, int], limit: int, src: Path | None = None,
                     stdin: int | None = None, network: str = "none") -> Handle:
+        """Start one check container. `limit` is how long Dom gives it; the container kills itself a little later."""
         if self.image is None:
             await self.prepare()
         name = f"dom-check-{secrets.token_hex(8)}"
-        argv = self.argv(action, request, name=name, user=user, src=src, network=network)
+        argv = self.argv(action, request, name=name, user=user, src=src, network=network, limit=limit)
         try:
             process = await self._run(
                 "docker", *argv, stdin=asyncio.subprocess.DEVNULL if stdin is None else stdin,
@@ -175,10 +191,17 @@ def _failure(answer: dict) -> CheckError:
     return CheckError(answer["error"] if answer.get("error") in ("commit", "base", "export") else "checks")
 
 
-async def inspect(runner, project: Path, base: str, head: str, user: tuple[int, int]) -> tuple[dict, IO[bytes]]:
-    """What the build committed, and the commit's files as a tar in an unnamed file here (the caller closes it)."""
-    archive = tempfile.TemporaryFile()
-    handle = await runner.start("inspect", {"action": "inspect", "base": base, "head": head}, user=user, src=project)
+async def inspect(runner, project: Path, base: str, head: str, user: tuple[int, int],
+                  scratch: Path) -> tuple[dict, IO[bytes]]:
+    """What the build committed, and the commit's files as a tar in an unnamed file in `scratch` (a folder of Dom's
+    home, not /tmp, which can be memory); the caller closes it."""
+    handle = await runner.start("inspect", {"action": "inspect", "base": base, "head": head}, user=user, src=project,
+                                limit=INSPECT_SECONDS)
+    try:
+        archive = tempfile.TemporaryFile(dir=scratch)
+    except BaseException:
+        await runner.stop(handle)
+        raise
     try:
         answer = await _line(handle, INSPECT_SECONDS)
         if answer.get("error"):
@@ -213,7 +236,8 @@ def _rewind(archive: IO[bytes]) -> int:
 
 async def run_tests(runner, archive: IO[bytes], command: str, seconds: int, user: tuple[int, int]) -> dict:
     """The test command on the commit's files. Exit code from Docker; the output's end, as the project printed it."""
-    handle = await runner.start("test", {"action": "test", "test": command}, user=user, stdin=_rewind(archive))
+    handle = await runner.start("test", {"action": "test", "test": command}, user=user, stdin=_rewind(archive),
+                                limit=UNPACK_SECONDS + seconds)
     process = handle.process
     try:
         ready = await _line(handle, UNPACK_SECONDS)
@@ -250,7 +274,8 @@ async def run_app(runner, archive: IO[bytes], command: str, port: int, seconds: 
     """Start the app on the commit's files, then probe it from a container that shares only its loopback: the run
     check's facts, and the screenshot when there is one."""
     run: dict = {"command": command, "port": port, "status": None}
-    app = await runner.start("serve", {"action": "serve", "run": command, "port": port}, user=user, stdin=_rewind(archive))
+    app = await runner.start("serve", {"action": "serve", "run": command, "port": port}, user=user,
+                             stdin=_rewind(archive), limit=UNPACK_SECONDS + seconds + PROBE_MARGIN)
     probe = None
     drain = None
     try:
@@ -259,7 +284,7 @@ async def run_app(runner, archive: IO[bytes], command: str, port: int, seconds: 
             raise _failure(ready)
         drain = asyncio.ensure_future(app.process.stdout.read())  # nothing follows the ready line; keep the pipe open
         probe = await runner.start("probe", {"action": "probe", "port": port, "serve_seconds": seconds}, user=user,
-                                   network=f"container:{app.name}")
+                                   network=f"container:{app.name}", limit=seconds + PROBE_MARGIN)
         try:
             answer = await _line(probe, seconds + PROBE_MARGIN)
         except CheckError:

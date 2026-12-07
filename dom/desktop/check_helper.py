@@ -14,8 +14,8 @@ Each action runs in its own container:
   become the project's command. From then on nothing this file prints is read: Dom takes the test result from the
   container's exit code, which Docker reports, and the project's output only as the tail it shows.
 - `probe` runs in a container that shares only the app container's loopback (its own processes, files and /proc).
-  It asks the app's port for / without following a redirect and takes a screenshot with a headless browser, its own
-  sandbox on. No project code runs in it, so its JSON line is Dom's.
+  It asks the app's port for / without following a redirect (only a 2xx page counts) and takes a screenshot with a
+  headless browser, its own sandbox on. No project code runs in it, so its JSON line is Dom's.
 
 Standard library only (the image's Python 3.10).
 """
@@ -347,7 +347,7 @@ def probe(req):
             time.sleep(0.3)
     if status is None:
         return {"status": None, "error": "start"}
-    if not 200 <= status < 400:
+    if not 200 <= status < 300:  # a redirect is no page of the app's own: it is never followed, and never counts
         return {"status": status, "error": "status"}
     shot = screenshot(req, work, port)
     if shot is None:

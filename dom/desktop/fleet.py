@@ -264,6 +264,7 @@ class DesktopFleet:
 
     async def recover(self) -> None:
         """After a restart: remove every container the last process left, restart queued tasks, fail the rest."""
+        await self._remove_check_containers()
         store, chat_id = self.app.store, self.app.owner_id
         rows = await store.desktop_tasks(chat_id, active=True) if chat_id is not None else []
         drop_stale(self.app.home.root, {row["id"] for row in rows if row["status"] == "queued"})
@@ -293,6 +294,16 @@ class DesktopFleet:
                 lane_rows.append(row)
             await lane.worker.recover(lane_rows)
         await self.drop_idle()
+
+    async def _remove_check_containers(self) -> None:
+        local = next((lane.sandbox for lane in self.lanes.values() if hasattr(lane.sandbox, "remove_check_containers")), None)
+        if local is None:
+            return
+        try:
+            if removed := await local.remove_check_containers():
+                log.info("removed %d build check container(s) a previous process left", removed)
+        except SandboxError as exc:
+            log.warning("could not remove build check containers left by a previous process (%s)", exc)
 
     async def _leftovers(self) -> list[str]:
         local = next((lane.sandbox for lane in self.lanes.values() if hasattr(lane.sandbox, "existing_names")), None)

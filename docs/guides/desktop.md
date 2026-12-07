@@ -315,8 +315,9 @@ run in the project folder, and `port` (3000–5899, except 4096, which the image
 user check). The folder is empty except during a build: Dom moves the one project being built into it when the build
 starts and back when it ends, however it ends. Before moving it back, Dom kills every process in the container that
 still touches `/projects` (its working folder, an open or mapped file). If it cannot be sure none is left, it stops
-the container. That is housekeeping, so leftovers don't watch the next build, not a boundary: it runs through the
-container's own shell, which a build can rig, and the checks never rely on it. At startup and before every owner task, Dom clears the folder. Only the project the container's latest
+the container. Dom runs that from this computer with `docker exec` and the image's own `/usr/bin/python3 -I`, not
+through the container's shell, so a rigged `~/.bashrc` or `PATH` can't answer for it. It is still housekeeping, so
+leftovers don't watch the next build, not a boundary: the checks never rely on it. At startup and before every owner task, Dom clears the folder. Only the project the container's latest
 build named goes back to `owner/`; anything else found there goes to `projects/.quarantine/` and is logged, never into
 `owner/`. A plain owner task sees an empty `/projects`. No other project, and nothing of `own/`, is ever in a
 container. Guest and `self-work` containers get no `/projects` at all. While a project is in a build it is missing from
@@ -374,9 +375,12 @@ docker CLI on this computer. Nothing of the desktop container is used: no commit
 
 - Each check container comes from the sandbox image by its id (resolved once per build, `--pull=never`), so a build
   cannot change it: what a build writes in its own container stays in that container's layer. It runs as the project
-  folder's owner (never root) with `--cap-drop ALL`, `no-new-privileges`, Dom's seccomp profile, a read-only root, an
-  empty `/tmp`, no network but its own loopback, memory and process limits, and a time limit, and it is removed
-  afterwards. Dom's helper in it is `/usr/bin/python3 -I`.
+  folder's owner (never root) with `--cap-drop ALL`, `no-new-privileges`, Docker's default seccomp profile, a read-only
+  root, an empty `/tmp`, no network but its own loopback, no healthcheck, and memory and process limits. Dom's helper
+  in it is `/usr/bin/python3 -I`, started under the image's `/usr/bin/timeout -s KILL`, so the container ends a little
+  after Dom's own time limit even if Dom is gone. Dom removes it when done, and at startup removes any check container
+  (label `dom.check=1`) a previous Dom process left. The commit's files pass through an unnamed file under
+  `<home>/projects/.checks/`, not `/tmp`.
 - **Reading the commit.** The first container gets the project read-only. It reads the commit HEAD names (Dom reads
   HEAD from the project's files on this computer) and what changed since the build began from git's objects alone,
   through an empty git folder of its own, so no repo config, hook, filter or attribute is read. Each object is checked
@@ -387,8 +391,9 @@ docker CLI on this computer. Nothing of the desktop container is used: no commit
   reports. Whatever the project prints or does inside cannot pass for Dom's answer.
 - **Runs.** The app runs from the tar in a third container with `HOST=127.0.0.1` and `PORT`. A fourth, the probe,
   shares only its loopback, not its processes or files. It asks the port for `/` without following a redirect, and
-  takes the screenshot with a headless browser whose own sandbox stays on (the probe keeps `SYS_CHROOT` for it, one of
-  the desktop container's own capabilities). No project code runs in the probe.
+  takes the screenshot with a headless browser whose own sandbox stays on (the probe keeps `SYS_CHROOT` and Dom's
+  seccomp profile for it, as the desktop container has). Only a 2xx page counts: a redirect is never followed and
+  never passes. No project code runs in the probe.
 
 So a file the build left outside the commit (an ignored `conftest.py`, say) never reaches the checks, and the receipt
 counts such files. Nothing still running in the desktop container, and nothing it changed there (a planted
@@ -399,8 +404,8 @@ a build that rewrites `dom-project.toml` cannot change how it is judged. The rec
 - **Tests**: pass or fail with the exit code, or timed out. Test files the build added, removed or changed are listed.
   These come from fingerprints Dom took on the host when the build began, compared with the commit, so they don't
   rest on what git in the container says.
-- **Runs**: the port answered 200–399 in the check containers and the probe took a screenshot of the page, which is
-  sent to the owner with the report.
+- **Runs**: the port answered with a page (2xx) in the check containers and the probe took a screenshot of it, which
+  is sent to the owner with the report.
 - **Looks right**: always "not checked by code".
 - The test and run commands the checks used.
 
@@ -420,7 +425,9 @@ latest build, never to another project's receipt. A denial, condition or doubt b
 redacted. Changed files with text that looks like a secret are flagged on the receipt.
 
 **What the checks trust.** Docker on this computer, the sandbox image as Docker holds it (by id), and the project's
-own git objects, each checked against its id. They do not trust the desktop container or anything its helper says.
+own git objects, each checked against its id. The commit to check is read on this computer from `.git/HEAD` and its
+branch; anything git could read differently (a link, a folder, a branch named twice in `packed-refs`) stops the checks
+instead of guessing. They do not trust the desktop container or anything its helper says.
 The probe's browser renders the build's own page with its sandbox on, in a container with nothing of the owner's and no
 network beyond the app's loopback.
 

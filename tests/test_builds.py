@@ -508,7 +508,7 @@ def test_loopback_listeners_include_ipv4_mapped_addresses():
     assert not loopback.match("0" * 8) and not loopback.match("0" * 16 + "FFFF" + "0" * 4 + "0200A8C0")
 
 
-async def test_the_run_check_does_not_follow_a_redirect(tmp_path):
+async def test_a_redirect_is_never_followed_and_never_counts_as_running(tmp_path):
     import sys
 
     from dom.desktop import checks
@@ -533,10 +533,11 @@ async def test_the_run_check_does_not_follow_a_redirect(tmp_path):
         handle.write(archive.getvalue())
         handle.flush()
         run, shot = await checks.run_app(LocalRunner(), handle, f"{sys.executable} app.py", port, 10, (0, 0))
-    assert run["status"] == 302 and shot is not None  # the redirect is the app's own answer
+    # The redirect is the app's own answer, never followed, and no page: the app does not count as running.
+    assert run["status"] == 302 and run["error"] == "status" and shot is None
     assert hits.read_text() == "hit"  # asked once, and never followed to its target
     receipt = {"checks": "build_run", "built": True, "runs": {**run, "screenshot": "build-x.png"}}
-    assert projects.runs(receipt)
+    assert not projects.runs(receipt) and "a redirect does not count" in " ".join(projects.receipt_lines(receipt))
 
 
 # ---- review fixes: the manifest the owner approved -----------------------------------------------------------------------
@@ -795,7 +796,12 @@ async def test_a_container_whose_leftovers_cannot_be_proven_gone_is_stopped(make
 
     class Unsure:
         async def run_helper(self, code):
-            return {"stdout": '\n{"verified": false, "killed": [], "left": []}\n'}
+            raise AssertionError("the reap goes through docker exec, not the container's shell")
+
+    async def unsure(code):
+        return {"stdout": '\n{"verified": false, "killed": [], "left": []}\n'}
+
+    worker.sandbox.exec_helper = unsure
 
     projects.prepare(app.home.root, projects.build_spec({"project": "tides", "why": "Charts", "test_command": "true"}))
     projects.check_out(app.home.root, "default", "owner", "tides")
@@ -933,16 +939,21 @@ async def test_the_check_containers_are_fresh_locked_down_and_pinned(tmp_path, m
     for action in ("inspect", "test", "serve", "probe"):
         src = tmp_path if action == "inspect" else None
         network = "container:dom-check-0" if action == "probe" else "none"
-        argv = docker.argv(action, {"action": action}, name="dom-check-1", user=(1000, 1000), src=src, network=network)
+        argv = docker.argv(action, {"action": action}, name="dom-check-1", user=(1000, 1000), src=src, network=network,
+                           limit=100)
         joined = " ".join(argv[:argv.index(image)])  # docker's own options, before the image and Dom's helper
         assert argv[:3] == ["run", "--rm", "-i"] and "--pull=never" in argv and "--read-only" in argv
+        assert "--no-healthcheck" in argv and "--label" in argv and argv[argv.index("--label") + 1] == "dom.check=1"
         assert argv[argv.index("--network") + 1] == network and argv[argv.index("--user") + 1] == "1000:1000"
         assert argv[argv.index("--cap-drop") + 1] == "ALL"
         assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--cap-add"] == (["SYS_CHROOT"] if action == "probe" else [])
-        assert "no-new-privileges" in argv and f"seccomp={SECCOMP_PROFILE}" in argv
+        # Dom's seccomp profile only where the probe's browser needs it; Docker's default everywhere else.
+        assert "no-new-privileges" in argv and (f"seccomp={SECCOMP_PROFILE}" in argv) == (action == "probe")
         assert "--memory" in argv and "--pids-limit" in argv and "--tmpfs" in argv
-        # The image by its id, Dom's helper as the system Python, isolated; nothing of the desktop container's.
-        assert argv[argv.index("--entrypoint") + 1:argv.index("--entrypoint") + 5] == ["/usr/bin/python3", image, "-I", "-c"]
+        # The image by its id; a kill timer of its own that doesn't depend on Dom; then Dom's helper as the system
+        # Python, isolated. Nothing of the desktop container's.
+        at = argv.index("--entrypoint")
+        assert argv[at + 1:at + 9] == ["/usr/bin/timeout", image, "-s", "KILL", "130s", "/usr/bin/python3", "-I", "-c"]
         assert "--volumes-from" not in joined and "dom-desktop" not in joined and "/projects" not in joined
         mounts = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-v"]
         assert mounts == ([f"{tmp_path}:/src:ro"] if action == "inspect" else [])
@@ -1015,3 +1026,124 @@ def test_head_is_read_on_this_machine_without_git_or_links(tmp_path):
     (folder / ".git" / "HEAD").symlink_to(tmp_path / "elsewhere")
     (tmp_path / "elsewhere").write_text(sha + "\n")
     assert projects.head_of(tmp_path, parts) is None  # a link is never followed
+
+
+async def test_a_hung_docker_cli_cannot_hold_the_checks(make_app, monkeypatch):
+    from dom.desktop import checks
+
+    monkeypatch.setattr(checks, "DOCKER_SECONDS", 0.2)
+    killed = []
+
+    class Hung:
+        returncode = None
+
+        async def communicate(self):
+            await asyncio.sleep(60)
+
+        def kill(self):
+            killed.append(True)
+
+    async def run(*argv, **kwargs):
+        return Hung()
+
+    with pytest.raises(checks.CheckError):
+        await asyncio.wait_for(checks.Docker(make_app().config, run=run).prepare(), 5)
+    assert killed
+
+
+async def test_check_containers_get_limits_of_their_own_and_the_tar_stays_off_tmp(tmp_path, monkeypatch):
+    from dom.desktop import checks
+
+    build, box, root = await harnessed(tmp_path)
+    made = []
+    real = checks.tempfile.TemporaryFile
+
+    def recorded(*args, **kwargs):
+        made.append(kwargs.get("dir"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(checks.tempfile, "TemporaryFile", recorded)
+    await checked(box, build)
+    assert made == [projects.projects_dir(tmp_path) / ".checks"]
+    assert box.check_runner.limits == {"inspect": checks.INSPECT_SECONDS, "test": checks.UNPACK_SECONDS + 60}
+
+    class Refused:
+        async def start(self, *args, **kwargs):
+            raise checks.CheckError("runner")
+
+    made.clear()
+    with pytest.raises(checks.CheckError):
+        await checks.inspect(Refused(), root, build.base, build.base, (0, 0), tmp_path)
+    assert made == []  # no file made for a container that never started
+
+
+async def test_the_reap_runs_from_this_machine_with_docker_exec(tmp_path, make_app):
+    from dom.desktop.sandbox import LocalSandbox
+
+    calls = []
+
+    class Process:
+        returncode = 0
+
+        async def communicate(self, data=None):
+            calls.append(data)
+            return b'{"verified": true}\n', b""
+
+    async def run(*argv, **kwargs):
+        calls.append((argv, kwargs.get("stdin")))
+        return Process()
+
+    sandbox = LocalSandbox(make_app().config, run=run)
+    answer = await sandbox.exec_helper("print('hi')")
+    (argv, stdin), data = calls
+    assert argv == ("docker", "exec", "-i", "-u", "gem", "dom-desktop", "/usr/bin/timeout", "-s", "KILL", "100s",
+                    "/usr/bin/python3", "-I", "-")
+    assert data == b"print('hi')" and answer["stdout"] == '{"verified": true}\n'
+    await sandbox.close()
+
+
+def test_head_never_disagrees_with_git(tmp_path):
+    """Git reads a branch's own file before packed-refs, and the last packed line: the host reader takes no guess."""
+    import subprocess
+
+    projects.prepare(tmp_path, projects.build_spec({"project": "tides", "why": "Charts", "test_command": "true"}))
+    folder = projects.projects_dir(tmp_path) / "owner" / "tides"
+    git_in(folder, "init", "-q", "-b", "main")
+    git_in(folder, "add", "-A")
+    git_in(folder, "-c", "user.name=x", "-c", "user.email=dom@example.invalid", "commit", "-qm", "good")
+    good = subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    (folder / "x").write_text("bad\n")
+    git_in(folder, "add", "-A")
+    git_in(folder, "-c", "user.name=x", "-c", "user.email=dom@example.invalid", "commit", "-qm", "bad")
+    bad = subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    parts, heads = ("owner", "tides"), folder / ".git" / "refs" / "heads"
+    # (a) the branch file is a link to the bad commit, packed-refs holds the good one: git takes the link's.
+    (folder / ".git" / "packed-refs").write_text(f"{good} refs/heads/main\n")
+    (heads / "main").unlink()
+    (tmp_path / "bad-ref").write_text(bad + "\n")
+    (heads / "main").symlink_to(tmp_path / "bad-ref")
+    assert projects.head_of(tmp_path, parts) is None
+    # A folder, too, is no branch file.
+    (heads / "main").unlink()
+    (heads / "main").mkdir()
+    assert projects.head_of(tmp_path, parts) is None
+    (heads / "main").rmdir()
+    # (b) the branch listed twice in packed-refs: git takes the last.
+    (folder / ".git" / "packed-refs").write_text(f"{good} refs/heads/main\n{bad} refs/heads/main\n")
+    assert projects.head_of(tmp_path, parts) is None
+    # Once, and no branch file: that one.
+    (folder / ".git" / "packed-refs").write_text(f"# pack-refs with: peeled\n{good} refs/heads/main\n")
+    assert projects.head_of(tmp_path, parts) == good
+
+
+def test_a_folder_where_a_file_should_be_never_stops_the_host_reads(tmp_path):
+    projects.prepare(tmp_path, projects.build_spec({"project": "tides", "why": "Charts", "test_command": "true"}))
+    folder = projects.projects_dir(tmp_path) / "owner" / "tides"
+    (folder / ".git" / "info").mkdir(parents=True)
+    (folder / ".git" / "config").write_text("[core]\n")
+    before = projects.git_settings(tmp_path, ("owner", "tides"))
+    (folder / ".git" / "info" / "exclude").mkdir()
+    after = projects.git_settings(tmp_path, ("owner", "tides"))
+    assert after != before and after[".git/info/exclude"] == "not a file"  # a change, and no crash
+    (folder / "notes").mkdir()
+    assert projects.read_in(tmp_path, ("owner", "tides"), "notes", 100) is None

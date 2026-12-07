@@ -236,6 +236,20 @@ def stage(home: Path, container: str) -> Path:
     return projects_dir(home) / BUILDING / container
 
 
+CHECKS_DIR = ".checks"  # projects/.checks/: the checks' scratch files (unnamed, gone when closed)
+
+
+def scratch(home: Path) -> Path:
+    """A folder of Dom's own for the checks' temporary files, on disk under the home rather than in /tmp (which can be
+    memory). Made if missing, mode 0700, never through a link."""
+    root = os.open(ensure_projects(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.close(_subdir(root, CHECKS_DIR, 0o700))
+    finally:
+        os.close(root)
+    return projects_dir(home) / CHECKS_DIR
+
+
 def _move(home: Path, source: tuple[str, ...], target: tuple[str, ...], name: str) -> None:
     """Rename `name` from one folder of the projects folder to another, by directory descriptors (no link followed,
     no name replaced)."""
@@ -304,10 +318,11 @@ def read_in(home: Path, parts: tuple[str, ...], path: str, limit: int) -> bytes 
         return None
     finally:
         os.close(folder)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        os.close(fd)  # a folder, a device or a hard link: never opened as a file (fdopen refuses a folder)
+        return None
     with os.fdopen(fd, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            return None
         return handle.read(limit)
 
 
@@ -485,9 +500,12 @@ def git_settings(home: Path, parts: tuple[str, ...]) -> dict[str, str]:
                     handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                 except OSError:
                     continue
+                if not stat.S_ISREG(os.fstat(handle).st_mode):
+                    found["/".join((*folder, name))] = "not a file"  # a folder in its place is a change too
+                    os.close(handle)
+                    continue
                 with os.fdopen(handle, "rb") as stream:
-                    if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                        found["/".join((*folder, name))] = hashlib.sha256(stream.read(1_000_000)).hexdigest()
+                    found["/".join((*folder, name))] = hashlib.sha256(stream.read(1_000_000)).hexdigest()
         finally:
             os.close(fd)
     return found
@@ -497,27 +515,51 @@ _SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _BRANCH = re.compile(r"refs/heads/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 
 
-def _read_git(home: Path, parts: tuple[str, ...], folder: tuple[str, ...], name: str, limit: int) -> bytes | None:
+_ABSENT = object()  # _read_git: the file is not there at all (as opposed to there but unusable)
+
+
+def _read_git(home: Path, parts: tuple[str, ...], folder: tuple[str, ...], name: str, limit: int) -> bytes | object | None:
+    """A file below the project's `.git`: its bytes; _ABSENT when it (or a folder on the way) does not exist; None when
+    something is there but is no plain readable file (a link, a folder, a device, unreadable). Never follows a link."""
     try:
         fd = _open_dir(home, (*parts, ".git", *folder))
+    except FileNotFoundError:
+        return _ABSENT
     except OSError:
         return None
     try:
         handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        return _ABSENT
     except OSError:
         return None
     finally:
         os.close(fd)
-    with os.fdopen(handle, "rb") as stream:
-        return stream.read(limit) if stat.S_ISREG(os.fstat(stream.fileno()).st_mode) else None
+    try:
+        regular = stat.S_ISREG(os.fstat(handle).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(handle)
+        return None
+    try:
+        with os.fdopen(handle, "rb") as stream:
+            data = stream.read(limit + 1)
+    except OSError:
+        return None
+    return data if len(data) <= limit else None
 
 
 def head_of(home: Path, parts: tuple[str, ...]) -> str | None:
-    """The commit a project's HEAD names, read on this machine from `.git/HEAD` and its branch (a loose ref, or
-    `packed-refs`), every part opened without following links, and without running git. None when it cannot be read.
-    Blocks: call it through a thread."""
+    """The commit a project's HEAD names, read on this machine from `.git/HEAD` and its branch, every part opened
+    without following links, and without running git. It must agree with git or say nothing: the branch's own file
+    wins; `packed-refs` counts only when that file is truly absent, and then only if it names the branch once. A link,
+    a non-regular or unreadable file, or anything git might read differently gives None, and the checks stop. Blocks:
+    call it through a thread."""
     raw = _read_git(home, parts, (), "HEAD", 4096)
-    text = raw.decode("utf-8", errors="replace").strip() if raw is not None else ""
+    if not isinstance(raw, bytes):
+        return None
+    text = raw.decode("utf-8", errors="replace").strip()
     if _SHA.fullmatch(text):
         return text
     ref = text.removeprefix("ref: ").strip() if text.startswith("ref: ") else ""
@@ -525,15 +567,20 @@ def head_of(home: Path, parts: tuple[str, ...]) -> str | None:
     if not _BRANCH.fullmatch(ref) or any(piece in (".", "..") or piece.endswith(".lock") for piece in pieces):
         return None
     loose = _read_git(home, parts, tuple(pieces[:-1]), pieces[-1], 4096)
-    if loose is not None:
+    if isinstance(loose, bytes):
         value = loose.decode("utf-8", errors="replace").strip()
         return value if _SHA.fullmatch(value) else None
-    packed = _read_git(home, parts, (), "packed-refs", 20_000_000) or b""
+    if loose is not _ABSENT:
+        return None
+    packed = _read_git(home, parts, (), "packed-refs", 20_000_000)
+    if not isinstance(packed, bytes):
+        return None
+    found = []
     for line in packed.decode("utf-8", errors="replace").splitlines():
         sha, _, name = line.strip().partition(" ")
-        if name == ref and _SHA.fullmatch(sha):
-            return sha
-    return None
+        if name.strip() == ref:
+            found.append(sha)
+    return found[0] if len(found) == 1 and _SHA.fullmatch(found[0]) else None
 
 
 UNRECORDED = "(the last build's end was not recorded)"
@@ -863,7 +910,7 @@ def tests_pass(receipt: dict) -> bool:
 def runs(receipt: dict) -> bool:
     run = receipt.get("runs")
     status = run.get("status") if isinstance(run, dict) else None
-    return type(status) is int and 200 <= status < 400 and bool(run.get("screenshot"))
+    return type(status) is int and 200 <= status < 300 and bool(run.get("screenshot"))
 
 
 def passed(receipt: dict) -> dict[str, bool]:
@@ -968,7 +1015,7 @@ CHECK_ERRORS = {
 
 
 RUN_ERRORS = {
-    "status": "the port did not answer with success",
+    "status": "the port did not answer with a page of its own (2xx); a redirect does not count",
     "start": "the app did not answer on its port in time",
     "bind": "the app listened beyond 127.0.0.1",
     "busy": "the port already answered before the app started",

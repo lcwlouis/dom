@@ -151,9 +151,11 @@ class Build:
         )
 
 
-async def helper(client: SandboxClient, request: dict) -> dict:
-    """Run one helper request in the container and return its JSON answer."""
-    result = await client.run_helper(f"{HELPER}\nmain(json.loads({json.dumps(json.dumps(request))}))\n")
+async def helper(client: SandboxClient, request: dict, *, via=None) -> dict:
+    """Run one helper request in the container and return its JSON answer. `via` runs the code another way than
+    through the sandbox's shell (LocalSandbox.exec_helper: `docker exec` from this machine)."""
+    run = via or client.run_helper
+    result = await run(f"{HELPER}\nmain(json.loads({json.dumps(json.dumps(request))}))\n")
     stdout = result.get("stdout") if isinstance(result, dict) else None
     lines = [line for line in (stdout or "").splitlines() if line.strip()]
     try:
@@ -353,7 +355,8 @@ async def verify(
         user = checks.owner(folder)
         if prepare := getattr(runner, "prepare", None):
             await prepare()
-        answer, archive = await checks.inspect(runner, folder, build.base, head, user)
+        scratch = await asyncio.to_thread(projects.scratch, home)
+        answer, archive = await checks.inspect(runner, folder, build.base, head, user, scratch)
         changed = [item for item in answer.get("changed") or [] if isinstance(item, list) and len(item) == 2]
         receipt.update(head=head, commit=head if head != build.base else None, diff=answer.get("diff") or {},
                        commits=answer.get("commits") or [], left_out=int(answer.get("left_out") or 0))

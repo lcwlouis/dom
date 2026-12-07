@@ -46,13 +46,15 @@ class LocalRunner:
         )
         self.browser.chmod(0o755)
         self.started: list[tuple[str, str]] = []  # (action, network)
+        self.limits: dict[str, int] = {}
 
-    async def start(self, action, request, *, user, src=None, stdin=None, network="none"):
+    async def start(self, action, request, *, user, limit, src=None, stdin=None, network="none"):
         work = self.root / secrets.token_hex(4)
         request = {**request, "work": str(work), **({"src": str(src)} if src is not None else {})}
         if action == "probe":
             request["browser"] = str(self.browser)
         self.started.append((action, network))
+        self.limits[action] = limit
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-I", "-c", checks.HELPER, json.dumps(request),
             stdin=asyncio.subprocess.DEVNULL if stdin is None else stdin, stdout=asyncio.subprocess.PIPE,
@@ -81,6 +83,7 @@ class LocalBox:
         self.url = None
         self.stops = 0
         self.helper_runs = 0
+        self.exec_runs = 0
         self.check_runner = LocalRunner()
 
     async def stop(self):
@@ -107,6 +110,11 @@ class LocalBox:
             return {"exit_code": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
 
         return await asyncio.to_thread(run)
+
+    async def exec_helper(self, code):
+        """As LocalSandbox runs the reap from the host with docker exec: the same isolated Python, code on stdin."""
+        self.exec_runs += 1
+        return await self.run_helper(code)
 
     async def run_helper(self, code):
         """As the container runs Dom's helper: an isolated Python with the code on stdin."""

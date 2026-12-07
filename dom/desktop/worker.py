@@ -1081,16 +1081,18 @@ class DesktopWorker:
 
     async def _return_build(self, client: SandboxClient, task_id: int, build: building.Build) -> None:
         """Move the project out of the container, once. First kill whatever there still touches /projects (a server
-        or shell the build left), stopping the whole container when the helper does not confirm it. The helper runs
-        through the container's own shell, so this is housekeeping, not a boundary: nothing the checks or the receipt
-        rely on is read in the container. Then, with the project back here, record the test fingerprints the next build
+        or shell the build left), stopping the whole container when the helper does not confirm it. On a local desktop
+        the helper starts from this machine with `docker exec`, not through the container's shell. It is still
+        housekeeping, so leftovers don't watch the next build, not a boundary: a process of the same user could get in
+        its way, and nothing the checks or the receipt rely on is read in the container. Then, with the project back here, record the test fingerprints the next build
         compares; a project that could not come back records nothing, which the next build reads as unknown."""
         if build.returned:
             return
         build.returned = True
         try:
             try:
-                answer = await building.helper(client, {"action": "reap", "mount": build.mount})
+                answer = await building.helper(client, {"action": "reap", "mount": build.mount},
+                                               via=getattr(self.sandbox, "exec_helper", None))
                 clean = answer.get("verified") is True and not answer.get("left")
             except (SandboxError, OSError, ValueError, TimeoutError):
                 clean = False
