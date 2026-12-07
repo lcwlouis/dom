@@ -537,7 +537,7 @@ async def test_no_retry_loop_full_notes_wait_for_a_change_and_failures_for_the_o
     await app.memory_import.tick()
     assert len(app.script.requests) == MAX_ATTEMPTS + 1
     assert await app.memory_import.waiting() == {"count": 2, "full": [{"file": "private/NOTES.md", "count": 1}], "stuck": 1, "disputed": 0, "retrying": 0}
-    assert "couldn't be placed after 3 tries" in organized_notices(app)[-1]
+    assert "couldn't be placed after repeated tries" in organized_notices(app)[-1]
 
     # The owner makes room in NOTES.md: the held fact is tried again (and placed), the stuck one still waits.
     put(app.home, "private/NOTES.md", "- Short note")
@@ -1649,30 +1649,97 @@ async def test_a_fact_the_condense_dropped_with_room_left_is_placed_on_its_retry
     assert private(app).read("private/USER.md").endswith("- Coffee: black\n- Allergic to penicillin")
 
 
-async def test_a_batch_that_keeps_failing_shrinks_until_the_fact_that_breaks_it_is_alone(make_app):
-    """One fact whose plan always comes back empty must not strand the rest of its batch, nor cost paid calls forever."""
+async def test_a_batch_that_keeps_failing_shrinks_until_the_fact_that_breaks_it_is_alone(make_app, monkeypatch):
+    """One fact whose plan always breaks the call must not strand the facts beside it, nor cost paid calls forever:
+    every batch that holds it fails, whatever else is in it."""
+    import re
     from dom.memory_import import MAX_ERRORS
 
     app = make_app()
     now = await downtime(app)
-    await stage_all(app, "Asked about the weather once", "Likes tea", "Plays chess")
-    for _ in range(MAX_ERRORS + 3):
-        ready = await app.memory_import.ready()
-        if not ready:
-            break
-        filed = [{"text": item["text"], "facts": [n]} for n, item in enumerate(ready, 1)
-                 if item["text"] != "Asked about the weather once"]
-        app.script.contents = [json.dumps({"notes_add": filed, "known": []})]
+    bad = "Asked about the weather once"
+    await stage_all(app, bad, "Likes tea", "Plays chess", "Owns a red kettle")
+    calls = []
+
+    async def ask(system, user):
+        calls.append(user)
+        if bad in user:
+            raise ValueError("the reply could not be read")
+        facts = re.findall(r"^(\d+)\. (.+)$", user.split("<imported_facts>")[1], re.M)
+        return {"notes_add": [{"text": text, "facts": [int(n)]} for n, text in facts]}
+
+    monkeypatch.setattr(app.memory_import, "_ask", ask)
+    for _ in range(40):
         await app.memory_import.tick()
         now += timedelta(seconds=MAX_ERROR_BACKOFF_SECONDS + 1)
         app.dispatch.now.at = now
         await downtime_until(app, now)
+        if len(await app.memory_import.staged()) == 1 and not await app.memory_import.ready():
+            break
     (item,) = await app.memory_import.staged()
-    assert item["text"] == "Asked about the weather once" and item["errors"] == MAX_ERRORS
+    assert item["text"] == bad and item["errors"] == MAX_ERRORS
     assert (await app.memory_import.waiting())["stuck"] == 1  # it waits for Try again, and the owner is told
-    calls = len(app.script.requests)
+    assert len(calls) <= MAX_ERRORS + 6
+    # A healthy fact ahead of one with failed calls is batched without it: the batch takes the smallest cap among its
+    # facts, fewest failed calls first.
+    items = await app.memory_import.staged()
+    items[0].update(errors=MAX_ERRORS - 2, retry_at=now.isoformat())
+    items.insert(0, {"text": "Has a blue bike", "source": "import:claude", "staged_at": ""})
+    await app.memory_import._save_staged(items)
+    app.memory_import._retry_after = None
+    before = len(calls)
     await app.memory_import.tick()
-    assert len(app.script.requests) == calls
+    batches = [call.split("<imported_facts>")[1] for call in calls[before:]]
+    (bike,) = [batch for batch in batches if "Has a blue bike" in batch]
+    assert bad not in bike
+    assert [item["text"] for item in await app.memory_import.staged()] == [bad]
+
+
+async def test_a_batch_that_needs_no_plan_is_no_failed_call(make_app):
+    """A fact the owner asked to add is written by itself, and one about Dom's own abilities is left out: an empty
+    plan for only those is no failure."""
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Has a blue bike", "Dom can't see videos")
+    items = await app.memory_import.staged()
+    items[0]["add"] = "owner"
+    await app.memory_import._save_staged(items)
+    app.script.contents = [json.dumps({"notes_add": [], "known": []})]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert "Has a blue bike" in private(app).read("private/NOTES.md")
+
+
+async def test_a_fresh_try_has_no_stale_hint(make_app):
+    """A held fact's "X is full" and a failed call's "the organizer failed" tell the next try nothing true or useful."""
+    app = make_app()
+    now = await downtime(app)
+    await stage_all(app, "Swims on Fridays", "Likes tea")
+    items = await app.memory_import.staged()
+    items[0].update(held="private/NOTES.md", held_version="x", replanned="yes", reason="private/NOTES.md is full")
+    items[1].update(errors=1, retry_at=now.isoformat(), reason="the organizer failed")
+    await app.memory_import._save_staged(items)
+    assert await app.memory_import.retry() == 2
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Swims on Fridays", "facts": [1]},
+                                                     {"text": "Likes tea", "facts": [2]}]})]
+    await app.memory_import.tick()
+    assert "last try" not in app.script.requests[0]["messages"][1]["content"]
+
+
+async def test_a_fact_stuck_by_failed_calls_is_not_told_as_three_tries(make_app):
+    from dom.memory_import import MAX_ERRORS
+
+    app = make_app()
+    await downtime(app)
+    await stage_all(app, "Likes tea")
+    items = await app.memory_import.staged()
+    items[0].update(errors=MAX_ERRORS - 1)
+    await app.memory_import._save_staged(items)
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    await app.memory_import._notify_done()
+    notice = organized_notices(app)[-1]
+    assert "couldn't be placed" in notice and "3 tries" not in notice
 
 
 async def test_a_failed_call_keeps_the_reason_of_the_last_real_try(make_app):

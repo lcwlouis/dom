@@ -74,6 +74,7 @@ MAX_ATTEMPTS = 3  # failures (other than a full note) before a fact waits for th
 # After MAX_ERRORS in a row, a fact waits for the owner's Try again like one that failed MAX_ATTEMPTS times.
 MAX_ERROR_BACKOFF_SECONDS = 6 * 3600
 MAX_ERRORS = 8
+ORGANIZER_FAILED = "the organizer failed"  # a failed call's reason: it tells the next try nothing, so it isn't shown
 NOTICE_LINE_LIMIT = 200  # the notice names full notes by path, so its lines may run past the usual 80 characters
 MAX_FULL_NAMED = 3  # full notes the notice names; the rest are counted ("and 4 more (see Memory)")
 LEFT_OUT_NAMED = 3  # left-out lines Dom's event quotes, each cut to LEFT_OUT_LINE_CHARS; the rest are counted
@@ -753,15 +754,27 @@ def _new_note(rel: str, entity_notes: set[str]) -> bool:
     return rel.startswith("memory/") and rel not in entity_notes
 
 
+def _batch(ready: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The next batch: fewest failed calls first, at most the smallest cap of the facts in it (BATCH_SIZE halved for
+    each failed call in a row), so a fact that keeps breaking the call ends up alone and never holds back the rest."""
+    batch: list[dict[str, Any]] = []
+    for item in sorted(ready, key=lambda item: item.get("errors", 0)):  # stable: queue order otherwise
+        if len(batch) >= max(1, BATCH_SIZE >> item.get("errors", 0)):
+            break
+        batch.append(item)
+    return batch
+
+
 def _stuck(item: dict[str, Any]) -> bool:
     """Whether a staged fact waits for the owner's Try again: too many failed tries, or failed calls in a row."""
     return item.get("attempts", 0) >= MAX_ATTEMPTS or item.get("errors", 0) >= MAX_ERRORS
 
 
 def _fresh_try(item: dict[str, Any]) -> None:
-    """Clear what holds a staged fact back (see _WAIT_FIELDS), keeping why its last try failed for the next one."""
+    """Clear what holds a staged fact back (see _WAIT_FIELDS), keeping why its last try failed for the next one. A full
+    note's reason goes with its wait: the fresh try finds out again whether the note has room."""
     for name in _WAIT_FIELDS:
-        if name != "reason":
+        if name != "reason" or item.get("held"):
             item.pop(name, None)
 
 
@@ -994,7 +1007,7 @@ class MemoryImport:
             ready = await self.ready()
             if not ready:
                 break
-            batch = ready[:max(1, BATCH_SIZE >> ready[0].get("errors", 0))]  # smaller after each failed call
+            batch = _batch(ready)
             try:
                 outcome = await self._organize_batch(batch)
             except ModelCallSkipped:
@@ -1003,7 +1016,7 @@ class MemoryImport:
             except Exception:
                 log.exception("downtime memory import organizer failed")
                 self._retry_after = self.app.dispatch.now() + timedelta(seconds=RETRY_BACKOFF_SECONDS)
-                await self._settle(batch, _Outcome(errored=dict.fromkeys(range(len(batch)), "the organizer failed")))
+                await self._settle(batch, _Outcome(errored=dict.fromkeys(range(len(batch)), ORGANIZER_FAILED)))
                 break
             self._retry_after = None
             await self._settle(batch, outcome)
@@ -1189,7 +1202,8 @@ class MemoryImport:
             f"{n}. {escape(item['text'])}"
             + (" (the owner says it is not in the notes yet)" if item.get("add") else "")
             + (_held_hint(item["held"], entity_notes) if item.get("held")
-               else f" (last try: {escape(item['reason'])})" if item.get("reason") else "")
+               else f" (last try: {escape(item['reason'])})" if item.get("reason", ORGANIZER_FAILED) != ORGANIZER_FAILED
+               else "")
             for n, item in enumerate(batch, 1)
         )
         user_prompt = (
@@ -1208,8 +1222,10 @@ class MemoryImport:
             (isinstance(_entry_text(plan.get("user_md")), str) and bool(_entry_text(plan["user_md"]).strip()))
             or any(isinstance(plan.get(name), list) and bool(plan[name]) for name in ("notes_add", "entities", "reminders", "known"))
         )
-        if batch and not has_any:
-            raise ValueError("organizer returned an empty plan for a non-empty batch")
+        # Only a fact the plan must place makes an empty plan a failed call: one the owner asked to add is written by
+        # itself, and one about Dom's own abilities is left out.
+        if not has_any and any(not item.get("add") and not _states_own_capability(item["text"]) for item in batch):
+            raise ValueError("organizer returned an empty plan for a batch that needs one")
         return await self._apply_plan(plan, home, batch)
 
     async def _apply_plan(self, plan: dict[str, Any], home, batch: Sequence[dict[str, Any]] = ()) -> _Outcome:
@@ -1539,7 +1555,7 @@ class MemoryImport:
         if waiting["retrying"]:
             waits.append(f"{waiting['retrying']} will be tried again shortly.")
         if waiting["stuck"]:
-            waits.append(f"{waiting['stuck']} couldn't be placed after {MAX_ATTEMPTS} tries; Try again on the Memory page.")
+            waits.append(f"{waiting['stuck']} couldn't be placed after repeated tries; Try again on the Memory page.")
         if disputed := waiting["disputed"]:
             waits.append(
                 f"{disputed} {'is' if disputed == 1 else 'are'} already in your notes, Dom thinks, but the line he named "
