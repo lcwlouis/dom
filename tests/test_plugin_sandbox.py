@@ -11,6 +11,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -67,18 +68,33 @@ def kind(request):
         assert leftover_containers() == []  # every call's container is removed, whatever happened
 
 
-def make_runner(kind, home, store=None):
+LABELS: set[str] = set()  # the labels of the container runners these tests made: their homes' containers
+
+
+def make_runner(kind, home, store=None, **settings):
     if kind == "container":
-        return ContainerRunner(home=home, store=store, settings=DesktopConfig(lan_probes=LAN_PROBES))
+        runner = ContainerRunner(home=home, store=store, settings=DesktopConfig(**{"lan_probes": LAN_PROBES, **settings}))
+        LABELS.add(runner.label)
+        return runner
     return PluginRunner(home=home, store=store)
 
 
-def leftover_containers():
+def leftover_containers(labels=None):
+    """Containers left by the runners these tests made, and only those: other Dom processes may share this Docker."""
     if shutil.which("docker") is None:
         return []
-    done = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={container_runner.LABEL}"],
+    found = []
+    for label in sorted(LABELS if labels is None else labels):
+        done = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"],
+                              capture_output=True, text=True, timeout=30)
+        found += done.stdout.split()
+    return found
+
+
+def running(name):
+    done = subprocess.run(["docker", "inspect", "--format", "{{.State.Running}}", name],
                           capture_output=True, text=True, timeout=30)
-    return done.stdout.split()
+    return done.returncode == 0 and done.stdout.strip() == "true"
 
 
 def run_plugin(tmp_path, kind, source, *, manifest=MANIFEST, args=None):
@@ -543,14 +559,85 @@ def test_the_container_probe_fails_closed(tmp_path, kind, monkeypatch):
     monkeypatch.setattr(container_runner, "seccomp_profile", lambda network: '{"defaultAction": "SCMP_ACT_ALLOW"}')
     reason = loose._probe()
     assert "fork allowed" in reason and "unix sockets allowed" in reason and "internet sockets allowed" in reason
+    # Checked by number too: an older libseccomp skips a name it does not know, and the probe must notice.
+    for name in ("clone3", "socketpair", "io_uring_setup", "listen"):
+        assert f"{name} not refused" in reason
     monkeypatch.undo()
     # A LAN target that answers from nowhere proves nothing: offline plugins run, network plugins do not.
-    silent = ContainerRunner(home=tmp_path / "other", settings=DesktopConfig(lan_probes=["192.0.2.1:9"]))
+    silent = make_runner(kind, tmp_path / "other", lan_probes=["192.0.2.1:9"])
     assert silent.self_test() and "lan_probes" in silent.network_ready()
-    lost = ContainerRunner(home=tmp_path / "lost", settings=DesktopConfig(lan_probes=LAN_PROBES, plugin_network="nowhere"))
+    lost = make_runner(kind, tmp_path / "lost", plugin_network="nowhere")
     assert "desktop-setup" in lost.network_ready()
     folder = write_plugin(tmp_path / "lost", NETWORK)
     plugin = read_plugin(folder)
     with pytest.raises(PluginsUnavailable, match="Network plugins are unavailable"):
         lost.run(folder, "length", {"text": "hi"}, plugin.manifest, approved_hash=plugin.hash)
     assert leftover_containers() == []
+
+
+ORPHAN = "import time; time.sleep(120)"
+
+
+@CONTAINER_ONLY
+def test_a_container_a_dead_dom_left_is_removed_once_its_deadline_passes(tmp_path, kind):
+    """Another process's container (a `dom doctor`, or a Dom that died mid-call) carries a deadline. A call removes it
+    only once that has passed, never while a live call may still be waiting for it."""
+    home = tmp_path / "home"
+    folder = write_plugin(home)
+    (folder / "main.py").write_text("from _dom import run, tool\n\n@tool\ndef length(**kw):\n    return 'ran'\n\nrun()\n")
+    plugin = read_plugin(folder)
+    instance = make_runner(kind, home)
+    assert instance.self_test(), instance.last_failure
+    orphan = f"dom-plugin-orphan-{os.getpid()}"
+    deadline = int(time.time()) + 6
+    try:
+        subprocess.run(["docker", "run", "-d", "--rm", "--name", orphan, "--pull=never", "--network", "none",
+                        "--label", instance.label, "--label", f"{container_runner.DEADLINE}={deadline}",
+                        "--entrypoint", "python3", container_runner.IMAGE, "-c", ORPHAN],
+                       capture_output=True, timeout=60, check=True)
+        assert instance.run(folder, "length", {}, plugin.manifest, approved_hash=plugin.hash) == "ran"
+        assert running(orphan)  # not yet past its deadline: it may be a live call of another process
+        time.sleep(max(0.0, deadline + 1 - time.time()))
+        assert instance.run(folder, "length", {}, plugin.manifest, approved_hash=plugin.hash) == "ran"
+        assert not running(orphan) and leftover_containers({instance.label}) == []
+    finally:
+        subprocess.run(["docker", "rm", "-f", orphan], capture_output=True, timeout=30)
+
+
+@CONTAINER_ONLY
+def test_the_alarm_ends_a_container_whose_dom_died(tmp_path, kind, monkeypatch):
+    """The plugin is PID 1, which ignores SIGALRM at its default action; the bootstrap's handler makes the alarm end it
+    (the manifest's timeout plus the start margin) even with no Dom left to remove it."""
+    home = tmp_path / "home"
+    manifest = MANIFEST.replace('version = "1"', 'version = "1"\ntimeout_seconds = 1')
+    folder = write_plugin(home, manifest)
+    (folder / "main.py").write_text(f"{ORPHAN}\nfrom _dom import run\nrun()\n")  # never reads its request
+    plugin = read_plugin(folder)
+    instance = make_runner(kind, home)
+    assert instance.self_test(), instance.last_failure
+
+    def dom_dies(process, *args, **kwargs):  # the docker CLI goes with Dom; the container does not
+        name = process.args[process.args.index("--name") + 1]
+        waited = time.monotonic()
+        while not running(name) and time.monotonic() - waited < 20:
+            time.sleep(0.2)
+        process.kill()
+        process.wait()
+        raise PluginError("Dom died")
+
+    monkeypatch.setattr(container_runner, "exchange", dom_dies)
+    monkeypatch.setattr(instance, "remove", lambda name: None)
+    started = time.monotonic()
+    with pytest.raises(PluginError, match="Dom died"):
+        instance.run(folder, "length", {}, plugin.manifest, approved_hash=plugin.hash)
+    left = leftover_containers({instance.label})
+    try:
+        assert left and all(running(name) for name in left)
+        alarm = 1 + container_runner.START_SECONDS
+        while any(running(name) for name in left) and time.monotonic() - started < alarm + 10:
+            time.sleep(0.5)
+        assert not any(running(name) for name in left)
+        assert time.monotonic() - started < alarm + 10
+    finally:
+        for name in left:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)

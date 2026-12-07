@@ -66,19 +66,23 @@ def in_vm() -> bool:
     return sys.platform != "linux"
 
 
-def bridges(config: Config) -> list[tuple[str, str, str, bool]]:
-    """Dom's two bridges as (name, subnet, chain, isolated): the desktop's, and the plugins' (container runner)."""
+def bridges(config: Config, plugins: bool = True) -> list[tuple[str, str, str, bool]]:
+    """Dom's bridges as (name, subnet, chain, isolated): the desktop's, and with `plugins` the plugins' (only the
+    container runner uses it, on a host without Bubblewrap: container_runner.uses_containers)."""
     settings = config.desktop
     desktop = str(ipaddress.IPv4Network(settings.subnet))
-    plugins = str(ipaddress.IPv4Network(settings.plugin_subnet))
-    if ipaddress.IPv4Network(desktop).overlaps(ipaddress.IPv4Network(plugins)):
-        raise ValueError("[desktop] plugin_subnet must not overlap [desktop] subnet")
-    return [(settings.network, desktop, CHAIN, False), (settings.plugin_network, plugins, PLUGIN_CHAIN, True)]
+    found = [(settings.network, desktop, CHAIN, False)]
+    if plugins:
+        plugin = str(ipaddress.IPv4Network(settings.plugin_subnet))
+        if ipaddress.IPv4Network(desktop).overlaps(ipaddress.IPv4Network(plugin)):
+            raise ValueError("[desktop] plugin_subnet must not overlap [desktop] subnet")
+        found.append((settings.plugin_network, plugin, PLUGIN_CHAIN, True))
+    return found
 
 
-def create_bridges(config: Config, run=subprocess.run) -> None:
+def create_bridges(config: Config, run=subprocess.run, plugins: bool = True) -> None:
     """Create each bridge that is missing, and check the ones that exist (docker only: no firewall)."""
-    for name, subnet, _, isolated in bridges(config):
+    for name, subnet, _, isolated in bridges(config, plugins):
         inspect = run(["docker", "network", "inspect", name], capture_output=True, text=True)
         if inspect.returncode:
             options = ["-o", f"{ICC}=false"] if isolated else []
@@ -88,17 +92,22 @@ def create_bridges(config: Config, run=subprocess.run) -> None:
             verify_network(json.loads(inspect.stdout)[0], subnet, isolated=isolated)
 
 
-def firewall_script(config: Config) -> str:
+def firewall_script(config: Config, plugins: bool = True) -> str:
     """The same chains and jumps as `setup`, as an idempotent shell script, for a Docker host Dom cannot run iptables on
-    itself: Docker Desktop's Linux VM on a Mac (docs/guides/desktop.md#docker-desktop-on-a-mac)."""
+    itself: Docker Desktop's Linux VM on a Mac (docs/guides/desktop.md#docker-desktop-on-a-mac). As `setup` does, it
+    inserts each missing rule at its place and never flushes a chain, so no rule is ever missing while it runs."""
+    found = bridges(config, plugins)
+
+    def ensure(chain: str, position: int, rule: tuple[str, ...]) -> str:
+        return (f"{shlex.join(['iptables', '-w', '-C', chain, *rule])} 2>/dev/null || "
+                f"{shlex.join(['iptables', '-w', '-I', chain, str(position), *rule])}")
+
     lines = ["#!/bin/sh", "set -e"]
-    for _, subnet, chain, _ in bridges(config):
-        lines += [f"iptables -w -N {chain} 2>/dev/null || true", f"iptables -w -F {chain}"]
-        lines += [shlex.join(["iptables", "-w", "-A", chain, *rule]) for rule in rules(subnet)]
-        for parent in ("DOCKER-USER", "INPUT"):
-            entry = jump(subnet, chain)
-            lines.append(f"{shlex.join(['iptables', '-w', '-C', parent, *entry])} 2>/dev/null || "
-                         f"{shlex.join(['iptables', '-w', '-I', parent, '1', *entry])}")
+    for _, subnet, chain, _ in found:
+        lines.append(f"iptables -w -N {chain} 2>/dev/null || true")
+        lines += [ensure(chain, position, rule) for position, rule in enumerate(rules(subnet), 1)]
+    for parent in ("DOCKER-USER", "INPUT"):
+        lines += [ensure(parent, position, jump(subnet, chain)) for position, (_, subnet, chain, _) in enumerate(found, 1)]
     return "\n".join([*lines, 'echo "dom firewall applied"', ""])
 
 
@@ -137,10 +146,10 @@ def _ensure_first(run, parent: str, wanted: list[tuple[str, ...]]) -> None:
         _change(run, "-D", parent, str(number + len(wanted)))
 
 
-def setup(config: Config, run=subprocess.run) -> None:
-    """Both bridges, each with its chain, and the jumps to them first in DOCKER-USER and INPUT (a Linux Docker host)."""
-    create_bridges(config, run)
-    found = bridges(config)
+def setup(config: Config, run=subprocess.run, plugins: bool = True) -> None:
+    """The bridges, each with its chain, and the jumps to them first in DOCKER-USER and INPUT (a Linux Docker host)."""
+    create_bridges(config, run, plugins)
+    found = bridges(config, plugins)
     for _, subnet, chain, _ in found:
         if _query(run, "-S", chain).returncode:
             _change(run, "-N", chain)

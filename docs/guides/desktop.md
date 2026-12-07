@@ -36,18 +36,20 @@ both parent chains and moves it back to rule 1 if another tool displaced it, so 
 rerun after Docker restarts is always safe. Rules from an older Dom that sit
 directly in `DOCKER-USER` or `INPUT` are redundant and can be deleted.
 
-Setup also makes a second bridge for [plugins](../plugins/reference.md#limits-shared-by-every-surface) on hosts
-without Bubblewrap: `dom-plugins`, subnet `172.30.1.0/24` (`[desktop] plugin_network` and `plugin_subnet`), created
+On a host without Bubblewrap, such as a Mac, where [plugins](../plugins/reference.md#limits-shared-by-every-surface)
+run in containers, setup also makes a second bridge: `dom-plugins`, subnet `172.30.1.0/24` (`[desktop] plugin_network` and `plugin_subnet`), created
 with `com.docker.network.bridge.enable_icc=false` so containers on it cannot reach each other. Its own chain,
 `DOM-PLUGINS`, holds the same rules for its subnet, so a network plugin reaches the internet but not your LAN, this
 host, a desktop container or another plugin. Both jumps sit at the top of `DOCKER-USER` and `INPUT`, the desktop's
-first. The two subnets must not overlap.
+first. The two subnets must not overlap. A host with Bubblewrap (the Pi) gets neither the bridge nor the chain, so
+`plugin_subnet` does not matter there.
 
 ## Docker Desktop on a Mac
 
 Docker Desktop runs containers in a Linux VM, and the firewall has to live in that VM: the Mac has no iptables, and
 the VM starts afresh with Docker Desktop. On a Mac, `dom desktop-setup <home> --yes` creates both bridges and writes
-the rules to `<home>/desktop-firewall.sh`, an idempotent script, instead of applying them. Apply it in the VM from a
+the rules to `<home>/desktop-firewall.sh` instead of applying them. Like setup on Linux, the script only inserts
+missing rules at their place and never flushes a chain, so it is safe to run again. Apply it in the VM from a
 small privileged container on the VM's own network, which Docker starts again whenever Docker Desktop starts:
 
 ```sh
@@ -60,7 +62,8 @@ docker run -d --name dom-firewall --restart=always --privileged --net=host dom-f
 
 After a Dom upgrade that changes the rules, run `desktop-setup` again, rebuild the image and replace the container
 (`docker rm -f dom-firewall`, then the last two commands). Dom never trusts the script ran: the desktop proves the
-cut before every start, and network plugins before a call, at most five minutes after the last proof. Until the
+cut before every start, and network plugins before calls, reusing a proof for five minutes (so a call may end up to
+five minutes plus its own timeout after the last proof). Until the
 rules are in place, local desktop tasks and network plugins are off. On a Mac without Bubblewrap, plugins run in
 containers: offline plugins need only Docker, but with no Docker at all, no plugin runs, offline ones included.
 

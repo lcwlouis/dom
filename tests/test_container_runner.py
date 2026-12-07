@@ -30,7 +30,8 @@ def options(argv, name):
     return [argv[index + 1] for index, word in enumerate(argv) if word == name]
 
 
-def test_each_call_is_a_fresh_locked_down_container_from_the_pinned_image(tmp_path):
+def test_each_call_is_a_fresh_locked_down_container_from_the_pinned_image(tmp_path, monkeypatch):
+    monkeypatch.setattr(container_runner, "now", lambda: 1000.5)
     folder, lib, profile = tmp_path / "code" / "convert", tmp_path / "lib", tmp_path / "seccomp.json"
     argv = runner(tmp_path).argv("dom-plugin-1", folder, lib, profile, Manifest.parse(MANIFEST), False)
     assert argv[:4] == ["/usr/bin/docker", "run", "--rm", "-i"]
@@ -44,11 +45,15 @@ def test_each_call_is_a_fresh_locked_down_container_from_the_pinned_image(tmp_pa
     assert options(argv, "--mount") == [f"type=bind,source={folder},target=/plugin,readonly",
                                         f"type=bind,source={lib},target=/dom,readonly"]
     assert "-v" not in argv and "--privileged" not in argv  # nothing else from this machine
-    assert option(argv, "--label").startswith("dom.plugin=") and option(argv, "--label") == runner(tmp_path).label
+    # This home's label, and a deadline past Dom's own wait (the manifest's 10 seconds, the start margin, the backstop).
+    assert options(argv, "--label") == [runner(tmp_path).label, "dom.deadline=1020"]
+    assert runner(tmp_path).label.startswith("dom.plugin=")
     assert IMAGE.startswith("python:") and "\x40sha256:" in IMAGE and argv[argv.index(IMAGE) - 1] == "/usr/bin/env"
     assert argv[argv.index(IMAGE) + 1:argv.index(IMAGE) + 3] == ["-i", "PATH=/usr/local/bin:/usr/bin:/bin"]
-    # No fork, so no `timeout`: the container ends itself with an alarm a little after Dom stops waiting.
-    assert "signal.alarm(15)" in argv[-1] and argv[-4:-1] == ["-I", "-S", "-c"]
+    # No fork, so no `timeout`: the container ends itself with an alarm a little after Dom stops waiting. The plugin is
+    # PID 1, which ignores a signal left at its default action, so the alarm has a handler.
+    assert "signal.signal(signal.SIGALRM, lambda *_: os._exit(124)); signal.alarm(15);" in argv[-1]
+    assert argv[-4:-1] == ["-I", "-S", "-c"]
 
 
 def test_a_comma_in_the_temporary_folder_stays_in_the_mount(tmp_path):
@@ -121,15 +126,35 @@ def test_a_host_without_docker_has_no_container_runner(tmp_path, monkeypatch):
 class Docker:
     """A docker CLI that answers from a table and records each call."""
 
-    def __init__(self, **codes):
-        self.calls, self.envs, self.codes = [], [], codes
+    def __init__(self, listed=b"", **codes):
+        self.calls, self.envs, self.codes, self.listed = [], [], codes, listed
 
     def __call__(self, argv, **kwargs):
         self.calls.append(argv[1:])
         self.envs.append(kwargs.get("env"))
         if kwargs.get("timeout") is None:
             raise AssertionError("every docker call has a timeout")
-        return subprocess.CompletedProcess(argv, self.codes.get(argv[1], 0), b"", b"")
+        out = self.listed if argv[1] == "ps" else b""
+        return subprocess.CompletedProcess(argv, self.codes.get(argv[1], 0), out, b"")
+
+
+def test_the_sweep_removes_only_this_homes_containers_past_their_deadline(tmp_path, monkeypatch):
+    monkeypatch.setattr(container_runner, "now", lambda: 2000.0)
+    docker = Docker(listed=b"live 2005\ndead 1999\nold \n")
+    sweeping = runner(tmp_path, run=docker)
+    sweeping._sweep()
+    listing, *removals = docker.calls
+    assert listing[:4] == ["ps", "-a", "--filter", f"label={sweeping.label}"]  # this home only
+    assert listing[-1] == '{{.ID}} {{.Label "dom.deadline"}}'
+    # A live call, this process's or another's (`dom doctor`), is never past its deadline: it stays.
+    assert removals == [["rm", "-f", "dead"], ["rm", "-f", "old"]]
+
+
+def test_the_sweep_never_stops_a_call(tmp_path):
+    def broken(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+
+    runner(tmp_path, run=broken)._sweep()  # logs and goes on
 
 
 def test_a_silent_docker_daemon_is_named_and_the_cli_gets_a_minimal_environment(tmp_path, monkeypatch):

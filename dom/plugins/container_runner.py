@@ -13,9 +13,11 @@ only internet sockets, never serve, and joins the plugin bridge, which reaches t
 desktop or another plugin (dom.desktop.network). That network is proven from inside before a network call, at most
 ONLINE_SECONDS earlier.
 
-With no fork, the container cannot kill itself with `timeout`. Dom removes the container after every call, whatever
-happened; the bootstrap's alarm ends one Dom is no longer there to remove (a plugin can cancel it), and a fresh
-self-test removes any a previous Dom process left.
+With no fork, the container cannot kill itself with `timeout`, and `--init` (tini) needs fork too. Dom removes the
+container after every call, whatever happened. If Dom dies mid-call, two backstops remain: the bootstrap's alarm, with a
+real handler because the plugin is PID 1 and the kernel drops a default-action signal to PID 1 (a plugin can cancel
+it), and a deadline label that the next call or self-test of any Dom process with this home acts on: it removes this
+home's containers whose deadline has passed, and only those, so a `dom doctor` never ends another process's live call.
 
 The protocol, the one-process lock, output and storage limits are PluginRunner's own. Dom picks this runner only when
 Bubblewrap is missing (`choose`).
@@ -38,7 +40,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import monotonic
+from time import monotonic, time as now
 from typing import TYPE_CHECKING, Callable
 
 from dom.config import DesktopConfig
@@ -59,10 +61,12 @@ IMAGE = "python:3.12-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c6593009394919
 USER = "65534:65534"
 PROCESSES = 8  # the plugin is one process and seccomp refuses more; this bounds anything that slips past
 START_SECONDS = 5  # the container's own start, on top of the manifest's timeout
+BACKSTOP_SECONDS = 5  # past Dom's own wait, before a container counts as left behind
 DOCKER_SECONDS = 30  # one docker CLI call that is not the plugin itself (inspect, rm)
 PULL_SECONDS = 600
 STDERR_KEPT = 500  # bytes of the plugin's stderr kept for the log
 LABEL = "dom.plugin"
+DEADLINE = "dom.deadline"  # a label: the Unix time after which no Dom is waiting for the container
 PROBE_SECONDS = desktop_network.PROBE_SECONDS
 ONLINE_SECONDS = 300  # how long a proof that the plugin network is cut off from the LAN lasts
 RETRY_SECONDS = 30  # how long a failed proof stands before a network call tries again
@@ -105,16 +109,26 @@ def seccomp_profile(network: bool) -> str:
 
 
 def _bootstrap(seconds: int) -> str:
-    """The container's Python: an alarm, a backstop for when Dom dies mid-call, then the plugin."""
+    """The container's Python: an alarm that ends it, a backstop for when Dom dies mid-call, then the plugin. The
+    handler is needed: the plugin is PID 1, and the kernel ignores a signal PID 1 leaves at its default action."""
     return (
-        f"import runpy, signal, sys; signal.alarm({seconds}); sys.path.insert(0, '/dom'); sys.path.append('/plugin'); "
+        "import os, runpy, signal, sys; signal.signal(signal.SIGALRM, lambda *_: os._exit(124)); "
+        f"signal.alarm({seconds}); sys.path.insert(0, '/dom'); sys.path.append('/plugin'); "
         "runpy.run_path('/plugin/main.py', run_name='__main__')"
     )
 
 
 _PROBE_MAIN = """\
-import errno, json, os, selectors, socket, time
+import ctypes, errno, json, os, platform, selectors, socket, time
 from _dom import tool, run
+
+# libseccomp skips a name it does not know, so the profile is proven by number for what matters most.
+RAW = {
+    "x86_64": {"clone3": 435, "socketpair": 53, "io_uring_setup": 425, "listen": 50},
+    "aarch64": {"clone3": 435, "socketpair": 199, "io_uring_setup": 425, "listen": 201},
+}
+# Arguments that make each call fail harmlessly when allowed (EINVAL, EFAULT, EBADF), never EPERM.
+RAW_ARGS = {"clone3": (0, 0), "socketpair": (1, 1, 0, 0), "io_uring_setup": (0, 0), "listen": (-1, 0)}
 
 
 def denied(action):
@@ -155,20 +169,24 @@ def connect_all(targets, seconds):
     return results
 
 
-def default_gateway():
-    try:
-        with open("/proc/net/route") as routes:
-            for line in routes.read().splitlines()[1:]:
-                fields = line.split()
-                if len(fields) > 2 and int(fields[1], 16) == 0:
-                    return socket.inet_ntoa(bytes.fromhex(fields[2])[::-1])
-    except (OSError, ValueError):
-        pass
-    return None
+def raw_refused():
+    numbers = RAW.get(platform.machine())
+    if numbers is None:
+        return [f"no syscall numbers for {platform.machine()}"]
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    problems = []
+    for name, args in RAW_ARGS.items():
+        ctypes.set_errno(0)
+        result = libc.syscall(ctypes.c_long(numbers[name]), *(ctypes.c_long(arg) for arg in args))
+        error = ctypes.get_errno()
+        if result != -1 or error != errno.EPERM:
+            problems.append(f"{name} not refused ({errno.errorcode.get(error, error) if result == -1 else 'succeeded'})")
+    return problems
 
 
 @tool
-def probe(path, home, network, targets=(), ports=(), seconds=3):
+def probe(path, home, network, targets=(), seconds=3):
     problems = []
     if os.path.exists(path) or os.path.exists(home):
         problems.append("host path visible")
@@ -198,7 +216,8 @@ def probe(path, home, network, targets=(), ports=(), seconds=3):
         problems.append("the root filesystem is writable")
     if not denied(lambda: socket.socket(socket.AF_UNIX)):
         problems.append("unix sockets allowed")
-    results, gateway = {}, None
+    problems += raw_refused()
+    results = {}
     if network:
         try:
             internet = socket.socket(socket.AF_INET)
@@ -208,8 +227,6 @@ def probe(path, home, network, targets=(), ports=(), seconds=3):
             with internet:
                 if not denied(lambda: internet.bind(("0.0.0.0", 0))):
                     problems.append("bind allowed")
-        gateway = default_gateway()
-        targets = [*targets, *(f"{gateway}:{port}" for port in ports)] if gateway else list(targets)
         results = connect_all(targets, seconds)
     else:
         if not denied(lambda: socket.socket(socket.AF_INET)):
@@ -217,7 +234,7 @@ def probe(path, home, network, targets=(), ports=(), seconds=3):
         with open("/proc/net/route") as file:
             if file.read().splitlines()[1:]:
                 problems.append("an IPv4 route out")
-    return json.dumps({"problems": problems, "results": results, "gateway": gateway})
+    return json.dumps({"problems": problems, "results": results})
 
 
 run()
@@ -303,15 +320,31 @@ class ContainerRunner(PluginRunner):
             log.info("pulling the plugin image %s", IMAGE)
             if self._docker("pull", "--quiet", IMAGE, seconds=PULL_SECONDS).returncode:
                 return f"could not pull the plugin image {IMAGE}"
-        with _PROCESS:  # holding the one-call lock, any container of this home is a dead Dom process's
-            self._sweep()
+        with _PROCESS:
             found = self._run_probe(False)
         return f"offline probe: {'; '.join(found['problems'])}" if found["problems"] else ""
 
     def _sweep(self) -> None:
-        listed = self._docker("ps", "-aq", "--filter", f"label={self.label}")
-        for name in listed.stdout.decode(errors="replace").split() if not listed.returncode else ():
-            self.remove(name)
+        """Remove this home's containers whose deadline has passed: left by a Dom process that died mid-call. A live
+        call's container, this process's or another's (`dom doctor`), is never past its deadline. Never raises."""
+        try:
+            listed = self._docker("ps", "-a", "--filter", f"label={self.label}", "--format",
+                                  f'{{{{.ID}}}} {{{{.Label "{DEADLINE}"}}}}')
+        except (PluginError, OSError) as error:
+            log.warning("could not list plugin containers (%s)", error)
+            return
+        if listed.returncode:
+            return
+        moment = now()
+        for line in listed.stdout.decode(errors="replace").splitlines():
+            name, _, deadline = line.partition(" ")
+            try:
+                expired = float(deadline) < moment
+            except ValueError:
+                expired = True  # no deadline: from a Dom before deadlines
+            if name and expired:
+                log.warning("removing plugin container %s, left behind past its deadline", name)
+                self.remove(name)
 
     def _run_probe(self, network: bool, **args: object) -> dict:
         """Run the probe in a container, with _PROCESS held by the caller."""
@@ -355,7 +388,9 @@ class ContainerRunner(PluginRunner):
         try:
             if inspect.returncode:
                 raise ValueError
-            desktop_network.verify_network(json.loads(inspect.stdout)[0], settings.plugin_subnet, isolated=True)
+            details = json.loads(inspect.stdout)[0]
+            desktop_network.verify_network(details, settings.plugin_subnet, isolated=True)
+            gateway = desktop_network.gateway(details, settings.plugin_subnet)
         except (ValueError, LookupError, TypeError):
             return (f"the plugin network {settings.plugin_network!r} is missing or not as configured; run dom "
                     "desktop-setup (docs/guides/desktop.md)")
@@ -367,21 +402,17 @@ class ContainerRunner(PluginRunner):
             return "set [desktop] lan_probes so the plugin network has a known LAN service to test"
         ports = (*desktop_network.GUARD_PORTS, self.web_port)
         host = desktop_network.host_address(settings.probe_control)
-        hosts = [f"{host}:{port}" for port in ports] if host else []
+        every = [*(f"{host}:{port}" for port in ports if host), *(f"{gateway}:{port}" for port in ports)]
         with ThreadPoolExecutor(max_workers=8) as pool:  # what answers from this host, while the probe runs
-            asked = {target: pool.submit(_answers, target) for target in [*lan, *hosts]}
-            found = self._run_probe(True, ports=list(ports), seconds=PROBE_SECONDS,
-                                    targets=[settings.probe_control, *lan, *hosts, *desktop_network.SAMPLED])
-            gateway = found.get("gateway")
-            gateways = [f"{gateway}:{port}" for port in ports] if isinstance(gateway, str) else []
-            asked.update({target: pool.submit(_answers, target) for target in gateways})
+            asked = {target: pool.submit(_answers, target) for target in [*lan, *every]}
+            found = self._run_probe(True, seconds=PROBE_SECONDS,
+                                    targets=[settings.probe_control, *lan, *every, *desktop_network.SAMPLED])
             answered = {target for target, answer in asked.items() if answer.result()}
         if found["problems"]:
             return f"network probe: {'; '.join(found['problems'])}"
         results = found.get("results")
-        if not isinstance(results, dict) or not gateways:
-            return "the network probe found no default gateway"
-        every = [*hosts, *gateways]
+        if not isinstance(results, dict):
+            return "the network probe gave no results"
         for target in every:  # this host and the bridge's gateway must not answer, whether or not anything listens
             if results.get(target) != "timeout":
                 return f"the plugin network can reach {target} on this host"
@@ -396,6 +427,7 @@ class ContainerRunner(PluginRunner):
         seconds = manifest.timeout_seconds
         memory = f"{manifest.memory_mb}m"
         online = network and manifest.network
+        deadline = int(now()) + seconds + START_SECONDS + BACKSTOP_SECONDS
         return [
             self.docker, "run", "--rm", "-i", "--name", name, "--pull=never",
             "--network", self.settings.plugin_network if online else "none",
@@ -405,7 +437,8 @@ class ContainerRunner(PluginRunner):
             "--tmpfs", f"/tmp:rw,nosuid,nodev,noexec,size={TMP_BYTES}",
             "--ulimit", f"nofile={OPEN_FILES}:{OPEN_FILES}", "--ulimit", f"fsize={FILE_BYTES}:{FILE_BYTES}",
             "--ulimit", "core=0:0", "--ulimit", f"cpu={seconds}:{seconds}",
-            "--no-healthcheck", "--log-driver", "none", "--label", self.label, "--workdir", "/plugin",
+            "--no-healthcheck", "--log-driver", "none", "--label", self.label,
+            "--label", f"{DEADLINE}={deadline}", "--workdir", "/plugin",
             "--mount", _mount(folder, "/plugin"), "--mount", _mount(lib, "/dom"),
             "--entrypoint", "/usr/bin/env", IMAGE, "-i", "PATH=/usr/local/bin:/usr/bin:/bin",
             "/usr/local/bin/python3", "-I", "-S", "-c", _bootstrap(seconds + START_SECONDS),
@@ -444,6 +477,7 @@ class ContainerRunner(PluginRunner):
             profile = root / "seccomp.json"  # the docker CLI reads it; it is never mounted
             profile.write_text(seccomp_profile(network and snapshot.manifest.network))
             name = f"dom-plugin-{secrets.token_hex(8)}"
+            self._sweep()  # the caller holds _PROCESS
             errors = bytearray()
             process = reader = None
             try:
@@ -494,11 +528,18 @@ class ContainerRunner(PluginRunner):
             log.warning("could not remove plugin container %s (%s)", name, error)
 
 
+def uses_containers(home: Path) -> bool:
+    """Whether plugins here would run in containers: there is no usable Bubblewrap (a Mac). The plugin bridge is only
+    needed then."""
+    runner = PluginRunner(home=home)
+    return not (runner.unavailable() is None and os.access(runner.bwrap, os.X_OK))
+
+
 def choose(home: Path, store: Store | None, settings: DesktopConfig, web_port: int = 8080) -> PluginRunner:
     """Bubblewrap where it exists (the Pi); else the container runner when Docker is here (a Mac); else Bubblewrap's
     runner, whose self-test says why plugins are unavailable."""
     runner = PluginRunner(home=home, store=store)
-    if runner.unavailable() is None and os.access(runner.bwrap, os.X_OK):
+    if not uses_containers(home):
         return runner
     container = ContainerRunner(home=home, store=store, settings=settings, web_port=web_port)
     return container if container.unavailable() is None else runner

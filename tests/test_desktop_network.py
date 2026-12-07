@@ -116,15 +116,26 @@ def test_the_plugin_subnet_must_not_overlap_the_desktops(tmp_path):
         setup(config, Runner())
 
 
-def test_the_vm_script_builds_the_same_chains_and_jumps(tmp_path):
+def test_the_vm_script_inserts_the_same_chains_and_jumps_without_flushing(tmp_path):
     script = firewall_script(Config(home=tmp_path, desktop_mode="local"))
+    assert " -F " not in script and " -D " not in script and script.startswith("#!/bin/sh\nset -e\n")
     for chain, subnet in ((CHAIN, SUBNET), (PLUGIN_CHAIN, PLUGINS)):
-        assert f"iptables -w -F {chain}" in script
-        for rule in rules(subnet):
-            assert shlex.join(["iptables", "-w", "-A", chain, *rule]) in script
-        for parent in ("DOCKER-USER", "INPUT"):
-            assert shlex.join(["iptables", "-w", "-I", parent, "1", *jump(subnet, chain)]) in script
-    assert script.startswith("#!/bin/sh\nset -e\n")
+        for position, rule in enumerate(rules(subnet), 1):
+            assert (f"{shlex.join(['iptables', '-w', '-C', chain, *rule])} 2>/dev/null || "
+                    f"{shlex.join(['iptables', '-w', '-I', chain, str(position), *rule])}") in script.splitlines()
+    for parent in ("DOCKER-USER", "INPUT"):
+        for position, entry in enumerate(JUMPS, 1):
+            assert shlex.join(["iptables", "-w", "-I", parent, str(position), *entry]) in script
+    assert PLUGIN_CHAIN not in firewall_script(Config(home=tmp_path, desktop_mode="local"), plugins=False)
+
+
+def test_a_host_with_bubblewrap_gets_no_plugin_bridge(tmp_path):
+    config = Config(home=tmp_path, desktop_mode="local")
+    clashing = config.model_copy(update={"desktop": config.desktop.model_copy(update={"plugin_subnet": "172.16.0.0/12"})})
+    runner = Runner()
+    setup(clashing, runner, plugins=False)  # a clashing plugin subnet does not matter where it is never used
+    assert list(runner.networks) == ["dom-desktop"] and PLUGIN_CHAIN not in runner.chains
+    assert runner.chains["DOCKER-USER"] == [jump(SUBNET)]
 
 
 def test_setup_is_idempotent(tmp_path, capsys):
@@ -197,17 +208,19 @@ def test_desktop_cli_accepts_home(tmp_path, monkeypatch):
     (tmp_path / "config.toml").write_text('[desktop]\nmode = "local"\n')
     seen = []
     monkeypatch.setattr(network, "in_vm", lambda: False)
-    monkeypatch.setattr("dom.cli.desktop_network.setup", lambda config: seen.append(config.home))
+    monkeypatch.setattr("dom.plugins.container_runner.uses_containers", lambda home: False)
+    monkeypatch.setattr("dom.cli.desktop_network.setup", lambda config, plugins: seen.append((config.home, plugins)))
     assert main(["desktop-setup", str(tmp_path), "--yes"]) == 0
-    assert seen == [tmp_path]
+    assert seen == [(tmp_path, False)]  # Bubblewrap here: no plugin bridge
 
 
 def test_desktop_cli_on_a_mac_writes_the_vm_script(tmp_path, monkeypatch, capsys):
     (tmp_path / "config.toml").write_text('[desktop]\nmode = "local"\n')
     created = []
     monkeypatch.setattr(network, "in_vm", lambda: True)
-    monkeypatch.setattr("dom.cli.desktop_network.setup", lambda config: pytest.fail("no iptables on a Mac"))
-    monkeypatch.setattr("dom.cli.desktop_network.create_bridges", lambda config: created.append(config.home))
+    monkeypatch.setattr("dom.plugins.container_runner.uses_containers", lambda home: True)
+    monkeypatch.setattr("dom.cli.desktop_network.setup", lambda config, plugins: pytest.fail("no iptables on a Mac"))
+    monkeypatch.setattr("dom.cli.desktop_network.create_bridges", lambda config, plugins: created.append(config.home))
     assert main(["desktop-setup", str(tmp_path), "--yes"]) == 0
     assert created == [tmp_path]
     assert (tmp_path / "desktop-firewall.sh").read_text() == firewall_script(Config(home=tmp_path, desktop_mode="local"))
