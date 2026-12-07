@@ -10,6 +10,7 @@ import pytest_asyncio
 from tghelpers import FINAL, FRIEND, GROUP, OWNER, drain_dispatch
 
 import dom.dispatch as dispatch_module
+from dom.home import Home
 from dom.memory_pass import DATED_PLAN_RULE, GROUP_RULES, SYSTEM_PROMPT, MemoryPass
 from dom.models import StoredMessage
 from dom.prompt import build_messages
@@ -951,3 +952,113 @@ async def test_doms_own_journal_never_reaches_the_pass_and_his_lines_are_marked_
     system = app.script.requests[0]["messages"][0]["content"]
     assert 'Messages with role="assistant" are Dom\'s own' in system
     assert "never a fact about anyone else" in system
+
+
+# ---- data-loss guards ------------------------------------------------------------------------
+
+async def test_a_refused_merge_does_not_let_its_removals_through(make_app, tmp_path):
+    """A consolidation reply is one change: one refused op keeps every other op of it out."""
+    before = "\n".join(["- " + "p" * 2140, "- Walks after lunch", "- The kettle is red"])
+    files(tmp_path, "private/NOTES.md", before)
+    app = make_app(contents=(
+        ops(add("NOTES.md", "Wants a unit converter " + "z" * 60)),
+        ops({"file": "NOTES.md", "op": "replace", "old": "- Walks after lunch",
+             "text": "- Walks after lunch; nag until he says done; kettle is red"},  # refused: nag guard
+            {"file": "NOTES.md", "op": "remove", "old": "- The kettle is red"}),
+    ))
+    await put(app, OWNER, 1, "can you build me a unit converter", sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert files(tmp_path, "private/NOTES.md") == before
+    assert files(tmp_path, "private/NOTES.former.md") is None
+    assert app.bot.of("send", OWNER) == []  # nothing was written, so nothing is told
+
+
+async def test_a_whole_consolidation_is_written_and_told(make_app, tmp_path):
+    files(tmp_path, "private/NOTES.md", "\n".join(["- " + "p" * 2140, "- Walks after lunch", "- Walks daily"]))
+    app = make_app(contents=(
+        ops(add("NOTES.md", "Wants a unit converter " + "z" * 60)),
+        ops({"file": "NOTES.md", "op": "remove", "old": "- Walks after lunch"},
+            {"file": "NOTES.md", "op": "replace", "old": "- Walks daily", "text": "- Walks daily, after lunch"},
+            add("NOTES.md", "Wants a unit converter")),
+    ))
+    await put(app, OWNER, 1, "can you build me a unit converter", sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert files(tmp_path, "private/NOTES.md").splitlines()[1:] == ["- Walks daily, after lunch", "- Wants a unit converter"]
+    former = files(tmp_path, "private/NOTES.former.md")
+    assert "Walks after lunch" in former and "Walks daily" in former
+    assert "Saved in NOTES.md: Wants a unit converter" in app.bot.of("send", OWNER)[0][2]
+
+
+def test_a_staged_change_is_dropped_when_the_note_changed_under_it(tmp_path):
+    files(tmp_path, "private/NOTES.md", "- Likes tea")
+    home = Home(tmp_path, allow_private=True)
+    staged = home.staged()
+    assert staged.memory_write("private/NOTES.md", "add", "Likes coffee", source="1").ok
+    assert files(tmp_path, "private/NOTES.md") == "- Likes tea"  # nothing is written until the commit
+    home.memory_write("private/NOTES.md", "add", "Walks daily", source="1")
+    assert not staged.commit_staged()
+    assert files(tmp_path, "private/NOTES.md") == "- Likes tea\n- Walks daily"
+
+
+@pytest.mark.parametrize("said", [
+    "delete the 3pm water reminder",
+    "the 3pm water reminder, delete it",
+    "cancel my 3pm reminder. actually just delete it",
+    "把三点的提醒删掉",
+])
+async def test_deleting_a_reminder_does_not_unlock_note_removals(make_app, tmp_path, said):
+    before = "- The parking spot is B7\n- Haircut booked 12 Dec"
+    for drops in (before.split("\n"), before.split("\n")[:1]):
+        files(tmp_path, "private/NOTES.md", before)
+        app = make_app(contents=(ops(*({"file": "NOTES.md", "op": "remove", "old": line} for line in drops)),))
+        doctor_on(app)
+        await put(app, OWNER, 1, said, sender=OWNER, authored=True)
+        await MemoryPass(app).run(OWNER)
+        assert files(tmp_path, "private/NOTES.md") == before
+
+
+async def test_a_request_naming_no_note_does_not_unlock_several_removals(make_app, tmp_path):
+    """Which line "forget my job" means can't be told in code when no note says "job": the model's one choice stands,
+    but it can't take several unrelated lines with it."""
+    before = "- Employed at Acme\n- Desk is by the window\n- Walks to work"
+    files(tmp_path, "private/NOTES.md", before)
+    app = make_app(contents=(ops(*({"file": "NOTES.md", "op": "remove", "old": line} for line in before.split("\n")[:2])),))
+    await put(app, OWNER, 1, "Dom, forget my job", sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert files(tmp_path, "private/NOTES.md") == before
+
+
+def test_add_strips_any_bullet_shape(tmp_path):
+    home = Home(tmp_path, allow_private=True)
+    for text in ("• Likes tea", "1. Walks daily", "2) Reads at night", "- - Cooks on Sundays", "·Swims"):
+        assert home.memory_write("private/NOTES.md", "add", text, source="1").ok
+    assert files(tmp_path, "private/NOTES.md").splitlines() == [
+        "- Likes tea", "- Walks daily", "- Reads at night", "- Cooks on Sundays", "- Swims",
+    ]
+
+
+def test_replace_keeps_the_bullet(tmp_path):
+    files(tmp_path, "private/NOTES.md", "# Likes\n- Likes tea")
+    home = Home(tmp_path, allow_private=True)
+    assert home.memory_write("private/NOTES.md", "replace", "Likes coffee", "- Likes tea", source="1").ok
+    assert home.memory_write("private/NOTES.md", "replace", "• Likes coffee, black", "- Likes coffee", source="1").ok
+    assert home.memory_write("private/NOTES.md", "replace", "## Drinks", "# Likes", source="1").ok  # a heading stays one
+    assert files(tmp_path, "private/NOTES.md") == "## Drinks\n- Likes coffee, black"
+
+
+def test_add_does_not_write_the_same_line_twice(tmp_path):
+    files(tmp_path, "private/NOTES.md", "- Likes tea")
+    home = Home(tmp_path, allow_private=True)
+    result = home.memory_write("private/NOTES.md", "add", "Likes tea\n• Walks daily\nWalks daily", source="1")
+    assert result.ok and result.added == ("- Walks daily",)
+    assert files(tmp_path, "private/NOTES.md") == "- Likes tea\n- Walks daily"
+    assert home.memory_write("private/NOTES.md", "add", "- Likes tea", source="1").ok
+    assert files(tmp_path, "private/NOTES.md") == "- Likes tea\n- Walks daily"
+
+
+def test_a_replace_that_repeats_another_line_leaves_one_copy(tmp_path):
+    files(tmp_path, "private/NOTES.md", "- Likes tea\n- Likes green tea")
+    home = Home(tmp_path, allow_private=True)
+    assert home.memory_write("private/NOTES.md", "replace", "- Likes tea", "- Likes green tea", source="1").ok
+    assert files(tmp_path, "private/NOTES.md") == "- Likes tea"
+    assert "Likes green tea" in files(tmp_path, "private/NOTES.former.md")

@@ -66,7 +66,8 @@ _NOTE_FILES = (
 )
 _MEMORY_WRITE_LOCK = Lock()
 _JOURNAL_HEADING = re.compile(r"^## \d{4}-\d{2}-\d{2}[ \t\r]*$", re.MULTILINE)
-_BULLET_PREFIX = re.compile(r"^(?:[-*+]\s+)+")
+# Every bullet shape a model may start a line with: dashes and stars, the dot kinds and numbered lists ("1." or "1)").
+_BULLET_PREFIX = re.compile(r"^(?:[-*+]\s+|[•·◦▪‣●]\s*|\d{1,3}[.)]\s+)+")
 
 
 
@@ -175,11 +176,62 @@ def make_room(
     return kept, [lines[index] for index in sorted(moved)]
 
 
+def _bullet(line: str) -> str:
+    """A line as one note bullet: its indent, then `- `, whatever bullet shape (or none) the text came with."""
+    body = line.lstrip()
+    return f"{line[:len(line) - len(body)]}- {_BULLET_PREFIX.sub('', body)}"
+
+
+def _unique_lines(lines: list[str], fresh: range, taken: Iterable[str]) -> list[str]:
+    """`lines` without each fresh bullet (by index) that repeats a line in `taken` or an earlier fresh one."""
+    seen = {line.rstrip() for line in taken}
+    out = []
+    for index, line in enumerate(lines):
+        if index in fresh and notes.is_bullet(line):
+            if line.rstrip() in seen:
+                continue
+            seen.add(line.rstrip())
+        out.append(line)
+    return out
+
+
+@dataclass
+class _Staged:
+    """One note's change held by a staged Home (`Home.staged`) until it commits."""
+    before: str  # the note as it was on disk when the stage first wrote to it
+    text: str
+    former: list[tuple[str, str]]
+    today: date
+
+
 class Home:
     def __init__(self, root: Path, allow_private: bool = False, dates: LineDates | None = None):
         self.root = Path(root)
         self.allow_private = allow_private
         self.dates = dates if dates is not None else LineDates()
+        self._stage: dict[str, _Staged] | None = None
+        self._stage_marks: list[tuple[str, str, date]] = []
+
+    def staged(self) -> Home:
+        """A Home whose note writes are held, not written: each write sees the ones before it, and `commit_staged`
+        writes them all or none. The memory pass's tidy-up uses it, so a refused part of a merge can't let the
+        removals that went with it through."""
+        home = Home(self.root, self.allow_private, self.dates)
+        home._stage = {}
+        return home
+
+    def commit_staged(self) -> bool:
+        """Write every held change. False, with nothing written, when a note changed on disk since the stage read it."""
+        assert self._stage is not None, "not a staged Home"
+        with _MEMORY_WRITE_LOCK:
+            if any(self._current(rel, staged=False) != change.before for rel, change in self._stage.items()):
+                return False
+            for rel, change in self._stage.items():
+                self._write_note(rel, change.before, change.text, list(change.former), change.today)
+            for rel, line, day in self._stage_marks:
+                self.dates.mark(rel, line, day)
+        self._stage, self._stage_marks = {}, []
+        return True
 
     def scoped(self, allow_private: bool) -> Home:
         return Home(self.root, allow_private, self.dates)
@@ -242,7 +294,10 @@ class Home:
             )
             if result.ok:
                 for line in result.added:
-                    self.dates.mark(rel, line, day)
+                    if self._stage is not None:
+                        self._stage_marks.append((rel, line, day))
+                    else:
+                        self.dates.mark(rel, line, day)
             return result
 
     @contextmanager
@@ -280,11 +335,14 @@ class Home:
         former: list[tuple[str, str]] = []
 
         if op == "add":
-            line = self._shaped(rel, "\n".join(
-                f"- {_BULLET_PREFIX.sub('', part.strip())}" for part in text.splitlines()
-            ), source, entities)
+            line = self._shaped(rel, "\n".join(_bullet(part.strip()) for part in text.splitlines()), source, entities)
             if not text.strip() or any(notes.blank_body(part) for part in line.splitlines()):
                 return WriteResult(False, current, "add needs `text`")
+            fresh = line.split("\n")
+            fresh = _unique_lines(fresh, range(len(fresh)), current.split("\n"))  # an exact repeat is already there
+            if not fresh:
+                return WriteResult(True, current)
+            line = "\n".join(fresh)
             new = f"{current.rstrip(chr(10))}\n{line}" if current.strip() else line
         elif op in ("replace", "remove"):
             if not old or not old.strip():
@@ -311,10 +369,16 @@ class Home:
                 before, after = current[line_start:start], current[end:len(current) if line_end == -1 else line_end]
                 if source is not None:  # the new line's tag comes from `text` alone, never from what the old line carried
                     before, after = notes.strip_meta(before), notes.strip_meta(after)
-                replaced = [self._shaped(rel, re.sub(r"^(\s*[-*+]\s+)(?:[-*+]\s+)+", r"\1", line), source, entities)
-                            for line in (before + text + after).split("\n")]
+                # A bullet stays a bullet, whatever shape (or none) the replacement came in; a heading stays a heading.
+                bullets = any(notes.is_bullet(line) for line in touched)
+                replaced = [
+                    self._shaped(rel, _bullet(line) if (bullets or notes.is_bullet(line)) and line.strip()
+                                 and not line.lstrip().startswith("#") else line, source, entities)
+                    for line in (before + text + after).split("\n")
+                ]
                 if any(line.strip() and notes.blank_body(line) for line in replaced):
                     return WriteResult(False, current, "replace needs `text`")
+                replaced = _unique_lines(replaced, range(len(replaced)), lines[:first] + lines[last + 1:])
                 lines[first:last + 1] = replaced
                 former = [(line, "replaced") for line in _missing_lines("\n".join(touched), replaced)]
             else:
@@ -390,6 +454,15 @@ class Home:
         )
 
     def _commit(self, rel: str, current: str, new: str, former: list[tuple[str, str]], today: date) -> None:
+        """Write a note change, or hold it when this Home is staged (`staged`)."""
+        if self._stage is None:
+            self._write_note(rel, current, new, former, today)
+            return
+        change = self._stage.setdefault(rel, _Staged(current, current, [], today))
+        change.text, change.today = new, today
+        change.former.extend(former)
+
+    def _write_note(self, rel: str, current: str, new: str, former: list[tuple[str, str]], today: date) -> None:
         """Write a note, and the lines it gives up (`former`: each line and why) to its `<file>.former.md`, newest last,
         so nothing in a note vanishes silently. Both files change as one: the change is written down first
         (`notes.pending_rel`), then the former file, then the note, then the record goes. A crash midway leaves the
@@ -510,8 +583,11 @@ class Home:
         path = self._regular_path(rel)
         return path.read_text() if path.is_file() else ""
 
-    def _current(self, rel: str) -> str:
-        """A note's text for a write, after finishing any change of it a crash cut short. Called under the memory lock."""
+    def _current(self, rel: str, *, staged: bool = True) -> str:
+        """A note's text for a write, after finishing any change of it a crash cut short. Called under the memory lock.
+        A staged Home reads its own held change first."""
+        if staged and self._stage is not None and rel in self._stage:
+            return self._stage[rel].text
         self._settle(rel)
         return self._read_regular(rel)
 
