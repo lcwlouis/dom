@@ -313,8 +313,11 @@ run in the project folder, and `port` (3000–5899, except 4096, which the image
 **Which container sees what.** A local owner container mounts its own staging folder,
 `<home>/projects/.building/<container>/`, at `/projects`, and only when the workspace mount works for it too (same
 user check). The folder is empty except during a build: Dom moves the one project being built into it when the build
-starts and back when it ends, however it ends (a build cut short by a crash is moved back before the next build on
-that container). A plain owner task sees an empty `/projects`. No other project, and nothing of `own/`, is ever in a
+starts and back when it ends, however it ends. Before moving it back, Dom kills every process in the container that
+still touches `/projects` (its working folder, an open or mapped file). If it cannot be sure none is left, it stops
+the container. At startup and before every owner task, Dom clears the folder. Only the project the container's latest
+build named goes back to `owner/`; anything else found there goes to `projects/.quarantine/` and is logged, never into
+`owner/`. A plain owner task sees an empty `/projects`. No other project, and nothing of `own/`, is ever in a
 container. Guest and `self-work` containers get no `/projects` at all. While a project is in a build it is missing from
 the Files page, and one build per project runs at a time.
 
@@ -343,7 +346,10 @@ never count as the build's work.
   it is **not** a network boundary. The desktop's `run_shell` and `run_python` tools still have the desktop's network,
   and they can run any git command.
 - `run_tests`: the manifest's test command, in its own process group, killed after `[desktop.builds] test_seconds`
-  (default 100). It returns the exit code and the last 3,000 characters of output.
+  (default 100). It returns the exit code and the last 3,000 characters of output. The test and run commands get a
+  fresh, empty home (with its XDG folders) and no per-user config: no Python user site (`PYTHONNOUSERSITE`), no npm
+  user or global config, no pip config and no global git config. Nothing the build left in the container user's own
+  home (a `usercustomize.py`, an `.npmrc`) reaches them.
 - `serve` and `stop_server`: start the run command with `HOST=127.0.0.1` and `PORT` set and wait up to
   `serve_seconds` (default 30) for the port to answer. A redirect is the answer, never followed. A port that already
   answers is refused, and a server listening on anything but loopback (`127.0.0.1`, `::1` or `::ffff:127.0.0.1`) is
@@ -373,7 +379,10 @@ receipt counts such files. The checks use the manifest copy taken when the build
 - The test and run commands the checks used.
 
 A build that changed the repo's own git settings (`.git/config` or a file in `.git/info/`, where excludes and
-attributes live) is never done. Dom fingerprints those files on the host when the build begins and again when it ends.
+attributes live) is never done. Neither is one whose project's test files changed between the end of the last build
+and its own start. Dom records fingerprints of the test files as each build leaves the container and compares them
+when the next build arrives. A build that never recorded its end (a crash) counts as a change. A hand edit to the
+tests between builds therefore costs one build its "done"; the build after it is judged normally. Dom fingerprints those files on the host when the build begins and again when it ends.
 Why a check could not finish is shown in fixed words; what git or the project printed stays in Dom's log.
 
 A build is **done** only when every check it asked for passed and the engine also said done. A check that failed
@@ -383,6 +392,13 @@ the receipt backs it; a reply that does is replaced. A claim is matched to the p
 latest build, never to another project's receipt. A denial, condition or doubt before the claim in its own clause
 ("not all tests pass", "once the tests pass") means it isn't one. The output tail stored with the receipt has secrets
 redacted. Changed files with text that looks like a secret are flagged on the receipt.
+
+**What the checks still trust.** The checks run in the container, as the same user as the engine. A process the
+engine starts and leaves running (outside `/projects`) can still interfere with them while they run, for example by
+rewriting the export of the commit. The image's Node toolchain (`/opt/fnm`, `/opt/nodejs`, which
+`/usr/local/bin/node` links to) is writable by that user, so a Node-based check is only as trustworthy as the
+container. Python checks use the image's root-owned `/usr/bin/python3`. Running the checks as another user is the
+next step.
 
 **Size.** A project may hold 200 MB and all projects 2,000 MB (`project_mb`, `total_mb`), dependency folders
 (`node_modules`, `.venv`, `__pycache__` and the like) included. Dom measures after every step of a build, and a build

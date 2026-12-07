@@ -334,26 +334,88 @@ def check_in(home: Path, container: str, kind: str, name: str) -> None:
         log.warning("project %s/%s stayed in the %s staging folder (%s)", kind, name, container, type(error).__name__)
 
 
-def recover(home: Path, container: str) -> None:
-    """Move back whatever a build that never finished (a crash, a restart) left in this container's staging folder."""
+QUARANTINE = ".quarantine"  # projects/.quarantine/: what a container left in its staging folder that is no project of a build
+
+
+def _quarantine(home: Path, parts: tuple[str, ...], name: str, container: str) -> None:
+    """Move one entry out of a staging folder into projects/.quarantine/ under a new name, by directory descriptors;
+    it never lands in owner/."""
+    root = os.open(projects_dir(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        folder = stage(home, container) / OWNER
-        names = [entry.name for entry in os.scandir(folder) if NAME.fullmatch(entry.name)]
-    except (OSError, ProjectError):
-        return
-    for name in names:
-        check_in(home, container, OWNER, name)
+        target = _subdir(root, QUARANTINE, 0o700)
+        try:
+            source = _open_dir(home, parts)
+            try:
+                os.rename(name, f"{container}-{int(time.time())}-{os.urandom(3).hex()}-{name[:60]}",
+                          src_dir_fd=source, dst_dir_fd=target)
+            finally:
+                os.close(source)
+        finally:
+            os.close(target)
+    finally:
+        os.close(root)
+
+
+def recover(home: Path, container: str, keep: str | None) -> list[str]:
+    """Clear this container's staging folder after a build that never finished (a crash, a restart, a cancel at the
+    wrong moment). Only `keep`, the project this container's latest build named, goes back to owner/. Anything else
+    (another name, a file, a link, an own/ folder the container made) is quarantined and logged, never imported. Returns
+    what was quarantined. Never raises."""
+    quarantined: list[str] = []
+    try:
+        stage(home, container)
+        base = (BUILDING, container)
+        fd = _open_dir(home, base)
+        try:
+            top = sorted(os.listdir(fd))
+        finally:
+            os.close(fd)
+        for entry in top:
+            if entry != OWNER:
+                _quarantine(home, base, entry, container)
+                quarantined.append(entry)
+        fd = _open_dir(home, (*base, OWNER))
+        try:
+            names = sorted(os.listdir(fd))
+        finally:
+            os.close(fd)
+        for name in names:
+            if name == keep and NAME.fullmatch(name):
+                check_in(home, container, OWNER, name)
+                if not os.path.lexists(projects_dir(home) / BUILDING / container / OWNER / name):
+                    continue
+            _quarantine(home, (*base, OWNER), name, container)
+            quarantined.append(f"{OWNER}/{name}")
+    except (OSError, ProjectError) as error:
+        log.warning("the %s staging folder could not be cleared (%s)", container, type(error).__name__)
+    if quarantined:
+        log.warning("moved %s from the %s staging folder to projects/%s", ", ".join(quarantined), container, QUARANTINE)
+    return quarantined
 
 
 def staged_in(home: Path, kind: str, name: str) -> str | None:
-    """The container whose staging folder holds this project (a build on it is running), or None."""
+    """The container whose staging folder holds this project (a build on it is running), or None. Walked without
+    following links."""
     try:
-        with os.scandir(projects_dir(home) / BUILDING) as containers:
-            for entry in containers:
-                if entry.is_dir(follow_symlinks=False) and os.path.lexists(Path(entry.path) / kind / name):
-                    return entry.name
+        fd = _open_dir(home, (BUILDING,))
     except OSError:
         return None
+    try:
+        containers = sorted(os.listdir(fd))
+    finally:
+        os.close(fd)
+    for container in containers:
+        try:
+            folder = _open_dir(home, (BUILDING, container, kind))
+        except OSError:
+            continue
+        try:
+            os.stat(name, dir_fd=folder, follow_symlinks=False)
+            return container
+        except OSError:
+            continue
+        finally:
+            os.close(folder)
     return None
 
 
@@ -429,6 +491,29 @@ def git_settings(home: Path, parts: tuple[str, ...]) -> dict[str, str]:
         finally:
             os.close(fd)
     return found
+
+
+UNRECORDED = "(the last build's end was not recorded)"
+
+
+def drift_since(previous: list[dict], now: dict[str, str]) -> list[str]:
+    """The test files that changed between the end of the last build on a project and the start of this one, outside
+    any build Dom checked: a process the last build left, or a hand edit. `previous` are the project's earlier build
+    rows, newest first; the last one that reached the container counts (`build_end_json` set when it moved in, and
+    replaced by its fingerprints when it moved out). One that moved in and never recorded its end (a crash) counts as
+    a change. Empty before a project's first build."""
+    for row in previous:
+        raw = row.get("build_end_json")
+        if not raw:
+            continue  # never reached the container: nothing ran on the project
+        try:
+            before = json.loads(raw).get("tests")
+        except (AttributeError, ValueError):
+            return [UNRECORDED]
+        if not isinstance(before, dict):
+            return [UNRECORDED]
+        return tests_changed(before, now)
+    return []
 
 
 def tests_changed(before: dict[str, str], after: dict[str, str]) -> list[str]:
@@ -748,7 +833,8 @@ def outcome(receipt: dict, engine: str | None) -> str:
     A failed check is partial, or blocked when the engine said it was blocked; the engine's own claim never lifts it."""
     checks = CHECKS.get(receipt.get("checks"), ("built", "tests", "runs"))
     seen = passed(receipt)
-    if all(seen[check] for check in checks) and engine == "done" and not receipt.get("git_settings_changed"):
+    rigged = receipt.get("git_settings_changed") or receipt.get("tests_changed_between")
+    if all(seen[check] for check in checks) and engine == "done" and not rigged:
         return "done"
     return "blocked" if engine == "blocked" else "partial"
 
@@ -799,6 +885,15 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
             lines.append(f"Test files changed in this build: {len(changed)}.")
     if receipt.get("manifest_changed"):
         lines.append(f"The build changed {MANIFEST}; the checks used the copy it started with, and the next build needs its commands stated again.")
+    if between := receipt.get("tests_changed_between"):
+        if between == [UNRECORDED]:
+            lines.append("Dom has no record of the project as the last build left it, so test changes since then can't "
+                         "be ruled out and this build is not done.")
+        else:
+            lines.append(
+                f"Test files changed since the last build ended ({len(between)}), outside any build Dom checked, so "
+                "this build is not done."
+            )
     if receipt.get("git_settings_changed"):
         lines.append("The build changed the repo's own git settings (.git/config or .git/info), so it is not done.")
     if left := receipt.get("left_out"):

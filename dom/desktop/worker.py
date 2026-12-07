@@ -515,7 +515,7 @@ class DesktopWorker:
                 if not self.app.config.desktop.builds.enabled:
                     raise ValueError("builds are turned off ([desktop.builds] enabled = false)")
                 # A build that never finished here (a crash, a restart) gives its project back first.
-                await asyncio.to_thread(projects.recover, self.app.home.root, self.container)
+                await self._recover_staging()
                 project = projects.rel(build["kind"], build["name"])
                 if await self.app.store.active_build(project) is not None:
                     raise ValueError(f"a build on {project} is already queued or running; one build at a time")
@@ -539,6 +539,22 @@ class DesktopWorker:
             self._launch(task_id, chat_id)
             return task_id
 
+    async def _recover_staging(self) -> None:
+        """Clear this container's projects staging folder: the project its latest build named goes back to owner/,
+        anything else is quarantined (dom.projects.recover). Only where a staging folder exists (a local owner
+        container), and only when no build is running here."""
+        home = self.app.home.root
+        if not (projects.projects_dir(home) / projects.BUILDING / self.container).is_dir():
+            return
+        row = await self.app.store.last_container_build(self.container)
+        keep = None
+        if row is not None:
+            try:
+                keep = json.loads(row["build_json"])["name"]
+            except (KeyError, TypeError, ValueError):
+                keep = None
+        projects.recover(home, self.container, keep)
+
     def _launch(self, task_id: int, chat_id: int, *, guest: bool = False) -> None:
         # Do not inherit the caller's chat request or turn-log context.
         run = self._run_guest_task if guest else self._run
@@ -555,6 +571,7 @@ class DesktopWorker:
                 log.warning("could not stop a stray desktop container (%s)", exc)
             else:
                 self.screen_reset()
+        await self._recover_staging()  # a build the previous process never finished gives its project back
         chat_id = self.app.owner_id
         if rows is None:
             rows = await self.app.store.desktop_tasks(chat_id, active=True, container=self.container) if chat_id is not None else []
@@ -979,6 +996,7 @@ class DesktopWorker:
     ) -> tuple[str, tuple[SendFile, ...], Skill | None]:
         task_id, chat_id, work_seconds = row["id"], row["chat_id"], self.work_seconds
         deadline = asyncio.get_running_loop().time() + work_seconds
+        await self._recover_staging()  # before every owner task: /projects holds nothing but this task's own build
         async with asyncio.timeout_at(deadline):
             client = await self.sandbox.ensure_running()
             await self._restore_screen(client)
@@ -1019,7 +1037,10 @@ class DesktopWorker:
                 outcome = (outcome[0], (*outcome[1], *await self._close_build(client, run, progress)), outcome[2])
         finally:
             if build is not None:  # however the task ended, the project leaves the container
-                projects.check_in(self.app.home.root, self.container, build.kind, build.name)
+                try:
+                    await self._release_build(client, task_id, build)
+                finally:
+                    projects.check_in(self.app.home.root, self.container, build.kind, build.name)
         if getattr(self.sandbox, "workspace_mounted", False):
             await workspace.check_cap(self.app, fresh=True)  # a task that ends with the folder full tells the owner once
         return outcome
@@ -1035,18 +1056,51 @@ class DesktopWorker:
         build = building.Build.from_row(row, getattr(self.sandbox, "projects_mount", projects.MOUNT))
         build.test_seconds, build.serve_seconds = settings.test_seconds, settings.serve_seconds
         build.container, build.home = self.container, self.app.home.root
+        await self._recover_staging()
+        previous = [item for item in await self.app.store.project_builds(build.project, limit=20) if item["id"] != row["id"]]
+        # Synchronous on purpose: no await between the move in and the protection that moves it back, so a cancel or
+        # a timeout can never leave the project in the container's folder.
         try:
-            await asyncio.to_thread(projects.recover, build.home, self.container)
-            await asyncio.to_thread(projects.check_out, build.home, self.container, build.kind, build.name)
+            projects.check_out(build.home, self.container, build.kind, build.name)
         except projects.ProjectError as error:
             raise SandboxError(f"the build could not start: {error}") from None
+        fingerprinted = False
         try:
             build.tests_before = await asyncio.to_thread(projects.fingerprint, build.home, build.parts)
+            fingerprinted = True
+            build.tests_between = projects.drift_since(previous, build.tests_before)
+            # In the container from here: a crash before the end is recorded shows on the next build's receipt.
+            await self.app.store.set_build_end(row["id"], json.dumps({"open": True}))
             await building.start(client, build)
         except BaseException:
             projects.check_in(build.home, self.container, build.kind, build.name)
+            if fingerprinted:  # the engine never ran: the project is as it was when it moved in
+                try:
+                    await self.app.store.set_build_end(row["id"], json.dumps({"tests": build.tests_before}))
+                except Exception:
+                    log.info("build %s: its end was not recorded", build.ref)
             raise
         return build
+
+    async def _release_build(self, client: SandboxClient, task_id: int, build: building.Build) -> None:
+        """Before the project leaves the container: kill whatever there still touches /projects (a server or shell the
+        build left, which could otherwise keep editing the project through its open folder), stopping the whole
+        container when that cannot be done for certain; then record the test fingerprints the next build compares."""
+        try:
+            answer = await building.helper(client, {"action": "reap", "mount": build.mount})
+            clean = answer.get("verified") is True and not answer.get("left")
+        except (SandboxError, OSError, ValueError, TimeoutError):
+            clean = False
+        if not clean and (stop := getattr(self.sandbox, "stop", None)) is not None:
+            log.warning("build %s: processes left in /projects could not all be stopped; stopping the desktop", build.ref)
+            try:
+                await stop()
+            except SandboxError as exc:
+                log.warning("could not stop the desktop after a build (%s)", exc)
+            else:
+                self.screen_reset()
+        end = await asyncio.to_thread(projects.fingerprint, build.home, build.parts)
+        await self.app.store.set_build_end(task_id, json.dumps({"tests": end}))
 
     async def _close_build(self, client: SandboxClient, run: Run, progress: Progress) -> tuple[SendFile, ...]:
         """Dom's own checks once the engine stopped: they write the receipt and decide the outcome, whatever the engine

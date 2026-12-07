@@ -38,6 +38,10 @@ class LocalBox:
         self.visited: list[str] = []
         self.uploaded: dict[str, bytes] = {}
         self.url = None
+        self.stops = 0
+
+    async def stop(self):
+        self.stops += 1  # a build whose leftover processes could not be proven gone stops the container
 
     def status(self):
         return "ready"

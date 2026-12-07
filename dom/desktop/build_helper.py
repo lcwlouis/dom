@@ -15,6 +15,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -45,10 +46,32 @@ TEST_PATH = re.compile(
 
 
 def clean_env(extra=None):
-    env = {"PATH": PATH, "HOME": os.environ.get("HOME", "/tmp"), "LANG": "C.UTF-8", "CI": "1", "TERM": "dumb",
-           "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    """The environment every command here runs with: nothing of the caller's, and no git config but the repo's own."""
+    env = {"PATH": PATH, "HOME": "/nonexistent", "LANG": "C.UTF-8", "CI": "1", "TERM": "dumb",
+           "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+           "PYTHONDONTWRITEBYTECODE": "1"}
     env.update(extra or {})
     return env
+
+
+def fresh_home():
+    """An empty home for a test or run command, so nothing the build left in the container user's own home (a
+    usercustomize.py, an .npmrc, a pip.conf, a .pth in the user site) reaches it."""
+    home = tempfile.mkdtemp(prefix="dom-home-", dir="/tmp")
+    for folder in (".config", ".local/share", ".cache", ".local/state"):
+        os.makedirs(os.path.join(home, folder), 0o700, exist_ok=True)
+    return home
+
+
+def command_env(home, extra=None):
+    """clean_env for the project's own commands: a fresh home, and every per-user config source we know of pointed
+    at nothing (Python's user site, npm's user and global config, pip's config, git's global config)."""
+    return clean_env({
+        "HOME": home, "XDG_CONFIG_HOME": os.path.join(home, ".config"), "XDG_DATA_HOME": os.path.join(home, ".local/share"),
+        "XDG_CACHE_HOME": os.path.join(home, ".cache"), "XDG_STATE_HOME": os.path.join(home, ".local/state"),
+        "PYTHONNOUSERSITE": "1", "npm_config_userconfig": "/dev/null", "npm_config_globalconfig": "/dev/null",
+        "PIP_CONFIG_FILE": os.devnull, "TMPDIR": "/tmp", **(extra or {}),
+    })
 
 
 def neutral(root):
@@ -143,16 +166,20 @@ def start(req):
 
 def run_tests(req):
     began = time.monotonic()
-    process = subprocess.Popen(["sh", "-c", req["command"]], cwd=req["root"], env=clean_env(),
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               start_new_session=True)
+    home = fresh_home()
     try:
-        out, _ = process.communicate(timeout=req["seconds"])
-        timed_out = False
-    except subprocess.TimeoutExpired:
-        kill_group(process.pid, 1.0)
-        out, _ = process.communicate()
-        timed_out = True
+        process = subprocess.Popen(["sh", "-c", req["command"]], cwd=req["root"], env=command_env(home),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+        try:
+            out, _ = process.communicate(timeout=req["seconds"])
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            kill_group(process.pid, 1.0)
+            out, _ = process.communicate()
+            timed_out = True
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
     return {"exit": None if timed_out else process.returncode, "timed_out": timed_out,
             "seconds": round(time.monotonic() - began, 1), "tail": tail(out or b"")}
 
@@ -225,7 +252,7 @@ def serve(req):
         return {"status": None, "error": f"port {port} already answers before the app started"}
     with open(req["log"], "wb") as log:
         process = subprocess.Popen(["sh", "-c", req["command"]], cwd=req["root"],
-                                   env=clean_env({"HOST": "127.0.0.1", "PORT": str(port)}), stdin=subprocess.DEVNULL,
+                                   env=command_env(fresh_home(), {"HOST": "127.0.0.1", "PORT": str(port)}), stdin=subprocess.DEVNULL,
                                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     req = {**req, "pid": process.pid}
     end = time.monotonic() + req["seconds"]
@@ -372,6 +399,76 @@ def export(req):
     return {"files": len(entries), "skipped": skipped, "tests": tests}
 
 
+def _touches(pid, mount, proc):
+    """Whether a process has its cwd, root, executable, an open file or a mapped file in `mount`. None when its
+    /proc entry cannot be read (another user's process, or gone)."""
+    def inside_mount(path):
+        return path == mount or path.startswith(mount + "/")
+
+    base = os.path.join(proc, pid)
+    try:
+        links = [os.readlink(os.path.join(base, name)) for name in ("cwd", "root", "exe") if os.path.lexists(os.path.join(base, name))]
+        for fd in os.listdir(os.path.join(base, "fd")):
+            try:
+                links.append(os.readlink(os.path.join(base, "fd", fd)))
+            except OSError:
+                continue
+    except PermissionError:
+        return None
+    except OSError:
+        return None
+    if any(inside_mount(link) for link in links):
+        return True
+    try:
+        with open(os.path.join(base, "maps")) as handle:
+            return any(inside_mount(line.split(None, 5)[5].strip()) for line in handle if len(line.split(None, 5)) == 6)
+    except OSError:
+        return False
+
+
+def _ancestors():
+    found, pid = set(), os.getpid()
+    while pid > 1 and pid not in found:
+        found.add(pid)
+        try:
+            with open(f"/proc/{pid}/stat") as handle:
+                pid = int(handle.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return found
+
+
+def reap(req):
+    """Kill every process that still touches the projects folder (cwd, root, executable, open or mapped files), so
+    nothing the build left running can reach the project once it is moved out. `verified` is false when /proc cannot
+    say (then the host stops the container instead). `dry` only lists them."""
+    mount, proc = req["mount"].rstrip("/"), req.get("proc") or "/proc"
+    if not os.path.isdir(proc):
+        return {"verified": False, "killed": [], "left": []}
+    spared = _ancestors() if proc == "/proc" else set()
+
+    def scan():
+        return [int(name) for name in os.listdir(proc)
+                if name.isdigit() and int(name) not in spared and _touches(name, mount, proc)]
+
+    found = scan()
+    if req.get("dry"):
+        return {"verified": True, "killed": [], "left": sorted(found)}
+    killed = set()
+    for _ in range(3):
+        if not found:
+            break
+        for pid in found:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                killed.add(pid)
+            except (ProcessLookupError, PermissionError):
+                continue
+        time.sleep(0.2)
+        found = scan()
+    return {"verified": True, "killed": sorted(killed), "left": sorted(found)}
+
+
 def drop(req):
     """Remove a check's export (only ever one the harness named)."""
     dest = req["dest"]
@@ -440,7 +537,7 @@ def shutil_which(name):
 
 
 ACTIONS = {"start": start, "test": run_tests, "serve": serve, "stop": stop, "close": close, "git": run_git,
-           "edit": edit, "search": search, "export": export, "drop": drop}
+           "edit": edit, "search": search, "export": export, "drop": drop, "reap": reap}
 
 
 def main(req):

@@ -3205,6 +3205,23 @@ class Store:
             (receipt_json, task_id),
         ))
 
+    async def set_build_end(self, task_id: int, end_json: str) -> None:
+        """Keep what a build left: the fingerprints of its project's test files once it was moved out of the container."""
+        await self._run(lambda: self._conn.execute(
+            "UPDATE desktop_tasks SET build_end_json = ? WHERE id = ? AND project IS NOT NULL", (end_json, task_id),
+        ))
+
+    async def last_container_build(self, container: str) -> dict[str, Any] | None:
+        """The latest build row on a container: the one project its staging folder may hold after a crash."""
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute(
+                "SELECT * FROM desktop_tasks WHERE container = ? AND chat_id = ? AND project IS NOT NULL ORDER BY id DESC LIMIT 1",
+                (container, self.owner_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._run(select)
+
     async def active_build(self, project: str) -> dict[str, Any] | None:
         """The build on a project ("owner/<name>") that is queued, running or waiting for the owner, or None."""
         def select() -> dict[str, Any] | None:

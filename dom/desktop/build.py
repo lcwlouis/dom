@@ -107,6 +107,7 @@ class Build:
     home: Path | None = None
     tests_before: dict[str, str] = field(default_factory=dict)  # projects.fingerprint when the build began
     git_before: dict[str, str] = field(default_factory=dict)  # projects.git_settings once the build's repo was ready
+    tests_between: list[str] = field(default_factory=list)  # test files changed since the last build ended
     served: tuple[int, str] | None = None  # the app serve started: its process id and the folder it runs in
     test_seconds: int = TEST_SECONDS
     serve_seconds: int = SERVE_SECONDS
@@ -330,6 +331,8 @@ async def check(
             log.warning("build %s could not be exported for the checks (%s)", build.ref, str(exported["error"])[:300])
             receipt["error"] = "export"
             raise _Stop
+        if build.tests_between:
+            receipt["tests_changed_between"] = build.tests_between[:50]
         after = exported.get("tests") if isinstance(exported.get("tests"), dict) else {}
         receipt["tests_changed"] = projects.tests_changed(build.tests_before, after)[:50]
         if build.manifest.test:

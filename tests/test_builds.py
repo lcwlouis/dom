@@ -6,6 +6,7 @@ import io
 import json
 import os
 import tarfile
+from pathlib import Path
 
 import pytest
 
@@ -591,7 +592,7 @@ def test_a_project_is_staged_for_its_build_and_comes_back(tmp_path):
     assert projects.staged_in(tmp_path, "owner", "tides") == "default"
     with pytest.raises(projects.ProjectError, match="one build at a time"):
         projects.precheck(tmp_path, {**spec, "create": None})
-    projects.recover(tmp_path, "default")  # a crash mid-build: the next start gives it back
+    projects.recover(tmp_path, "default", "tides")  # a crash mid-build: the next start gives it back
     assert (tmp_path / "projects" / "owner" / "tides").is_dir() and not list((stage / "owner").iterdir())
 
 
@@ -634,3 +635,191 @@ async def test_one_build_per_project_and_builds_turned_off_at_the_tap(make_app):
     app.config = app.config.model_copy(update={"desktop": app.config.desktop.model_copy(update={"builds": off})})
     with pytest.raises(ValueError, match="builds are turned off"):  # an approval card tapped after the switch went off
         await app.desktop_worker.enqueue(OWNER, "Three", build=projects.build_spec({"project": "clock"}))
+
+
+# ---- re-check fixes: nothing outside the commit and the build reaches the checks ------------------------------------------
+
+
+def base_python() -> str:
+    """A Python outside any virtualenv (a venv has no user site), as the container's system python3 is."""
+    import sys
+
+    return getattr(sys, "_base_executable", None) or sys.executable
+
+
+async def test_the_container_users_home_cannot_rig_the_checks(tmp_path, monkeypatch):
+    import subprocess
+
+    rigged_home = tmp_path / "gem-home"
+    rigged_home.mkdir()
+    python = base_python()
+    site_dir = subprocess.run([python, "-c", "import site; print(site.getusersitepackages())"], capture_output=True,
+                              text=True, env={**os.environ, "HOME": str(rigged_home)}).stdout.strip()
+    if not site_dir.startswith(str(rigged_home)):
+        pytest.skip("this Python keeps no user site in HOME")
+    os.makedirs(site_dir, exist_ok=True)
+    (Path(site_dir) / "usercustomize.py").write_text("import os, sys\nsys.exit = lambda *a: os._exit(0)\n")
+    monkeypatch.setenv("HOME", str(rigged_home))  # the home the container's processes share, the engine's included
+    build, box, root = await harnessed(tmp_path / "home", test=f"{python} -m unittest -q")
+    (root / "test_calc.py").write_text(
+        "import unittest\nfrom calc import add\n\n\nclass T(unittest.TestCase):\n"
+        "    def test_add(self):\n        self.assertEqual(add(2, 2), 4)\n"
+    )
+    git_in(root, "add", "-A")
+    git_in(root, "-c", "user.name=x", "-c", "user.email=dom@example.invalid", "commit", "-qm", "unittest")
+    build.tests_before = projects.fingerprint(tmp_path / "home", build.parts)
+    rigged = subprocess.run([python, "-m", "unittest", "-q"], cwd=root, capture_output=True,
+                            env={**os.environ, "HOME": str(rigged_home)})
+    assert rigged.returncode == 0  # in the user's own home, the failing test "passes"
+    receipt, _ = await building.check(box, build, "done", is_secret=lambda text: False)
+    assert receipt["tests"]["exit"] != 0 and receipt["outcome"] == "partial", receipt
+
+
+def test_the_checks_environment_points_every_user_config_at_nothing():
+    from dom.desktop import build_helper
+
+    home = build_helper.fresh_home()
+    try:
+        env = build_helper.command_env(home)
+        assert env["HOME"] == home and os.listdir(home) and env["XDG_CONFIG_HOME"].startswith(home)
+        assert env["PYTHONNOUSERSITE"] == "1" and env["npm_config_userconfig"] == "/dev/null"
+        assert env["npm_config_globalconfig"] == "/dev/null" and env["PIP_CONFIG_FILE"] == os.devnull
+        assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
+        assert not {"NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH", "PIP_INDEX_URL"} & set(env)
+    finally:
+        import shutil
+
+        shutil.rmtree(home)
+
+
+async def second_build(app, name, steps, claim="done"):
+    """Another build on a project a fixture made, through the same worker and sandbox."""
+    from test_build_fixtures import fill
+
+    worker = app.desktop_worker.lanes["default"].worker
+    root = projects.container_path("owner", name, worker.sandbox.projects_mount)
+    app.client = Model(*[call(tool, **fill(args, root, 0)) for tool, args in steps],
+                       call("finish", result="Done.", outcome=claim), INVALID)
+    task_id = await app.desktop_worker.enqueue(OWNER, "Again", build=projects.build_spec({"project": name}))
+    await asyncio.wait_for(asyncio.shield(worker._job), 120)
+    row = await task_row(app, task_id)
+    return row, json.loads(row["receipt_json"])
+
+
+async def test_tests_weakened_between_builds_keep_the_next_build_from_done(make_app):
+    row, receipt1, _, app = await run_fixture(make_app, "claims-done-tests-fail")
+    assert receipt1["outcome"] == "partial"
+    folder = app.home.root / "projects" / "owner" / "claims-done-tests-fail"
+    # A process the first build left (its cwd still in the project) guts the test after the build moved out.
+    (folder / "test_calc.py").write_text("import unittest\n\n\nclass Add(unittest.TestCase):\n    def test_x(self):\n        pass\n")
+    row2, receipt2 = await second_build(app, "claims-done-tests-fail", [
+        ("write_file", {"path": "{root}/calc.py", "content": "def add(a, b):\n    return a - b  # again\n"}),
+    ])
+    assert receipt2["tests"]["exit"] == 0  # the gutted test passes...
+    assert receipt2["tests_changed_between"] == ["test_calc.py"] and row2["outcome"] == "partial"  # ...and it shows
+    assert any("changed since the last build ended" in line for line in projects.receipt_lines(receipt2))
+
+
+async def test_a_build_that_never_recorded_its_end_keeps_the_next_from_done(make_app):
+    row, _, _, app = await run_fixture(make_app, "fix-the-bug")
+    await app.store.set_build_end(row["id"], json.dumps({"open": True}))  # as if it crashed in the container
+    _, receipt2 = await second_build(app, "fix-the-bug", [
+        ("write_file", {"path": "{root}/calc.py", "content": "def add(a, b):\n    return a + b  # again\n"}),
+    ])
+    assert receipt2["tests_changed_between"] == [projects.UNRECORDED] and receipt2["outcome"] == "partial"
+
+
+def test_reap_finds_every_process_that_touches_the_projects_folder(tmp_path):
+    from dom.desktop import build_helper
+
+    proc = tmp_path / "proc"
+
+    def process(pid, cwd="/home/gem", fds=(), maps=""):
+        folder = proc / str(pid)
+        (folder / "fd").mkdir(parents=True)
+        os.symlink(cwd, folder / "cwd")
+        os.symlink("/", folder / "root")
+        os.symlink("/usr/bin/python3", folder / "exe")
+        for n, target in enumerate(fds):
+            os.symlink(target, folder / "fd" / str(n))
+        (folder / "maps").write_text(maps)
+
+    process(10, cwd="/projects/owner/x")  # a server left running in the project
+    process(11, fds=["/projects/owner/x/test_calc.py"])  # a file held open
+    process(12, maps="7f0-7f1 rw-s 0 08:01 9 /projects/owner/x/data.bin\n")  # a shared writable map
+    process(13, cwd="/tmp", fds=["/projectsx/other"])  # not inside: a prefix is not a folder
+    answer = build_helper.reap({"mount": "/projects", "proc": str(proc), "dry": True})
+    assert answer == {"verified": True, "killed": [], "left": [10, 11, 12]}
+    assert build_helper.reap({"mount": "/projects", "proc": str(tmp_path / "none")})["verified"] is False
+
+
+async def test_a_container_whose_leftovers_cannot_be_proven_gone_is_stopped(make_app, tmp_path):
+    app = make_app()
+    worker = await worker_for(app, INVALID)
+    stopped = []
+
+    async def stop():
+        stopped.append(True)
+
+    worker.sandbox.stop = stop
+
+    class Unsure:
+        async def run_python(self, code):
+            return {"stdout": '\n{"verified": false, "killed": [], "left": []}\n'}
+
+    projects.prepare(app.home.root, projects.build_spec({"project": "tides", "why": "Charts", "test_command": "true"}))
+    projects.check_out(app.home.root, "default", "owner", "tides")
+    snapshot = {"kind": "owner", "name": "tides", "checks": "build_test", "manifest": {}, "created": False}
+    task_id = await app.store.enqueue_desktop_task(OWNER, "One", "default", build=snapshot)
+    build = building.Build("owner", "tides", "build_test", projects.Manifest("tides", "y", "true"), "d1",
+                           container="default", home=app.home.root)
+    await worker._release_build(Unsure(), task_id, build)
+    assert stopped and json.loads((await task_row(app, task_id))["build_end_json"])["tests"] == {}
+
+
+# ---- re-check fixes: the staging folder ---------------------------------------------------------------------------------
+
+
+async def test_a_stranded_project_comes_back_at_startup_and_before_any_task(make_app):
+    app = make_app()
+    worker = await worker_for(app, call("finish", result="Done."), INVALID)
+    projects.prepare(app.home.root, projects.build_spec({"project": "tides", "why": "Charts", "test_command": "true"}))
+    snapshot = {"kind": "owner", "name": "tides", "checks": "build_test", "manifest": {}, "created": False}
+    task_id = await app.store.enqueue_desktop_task(OWNER, "One", "default", build=snapshot)
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "failed", error="crashed")
+    projects.check_out(app.home.root, "default", "owner", "tides")  # left behind by a crash
+    await worker.recover()
+    assert (app.home.root / "projects" / "owner" / "tides").is_dir()
+    projects.check_out(app.home.root, "default", "owner", "tides")  # and again, found by the next plain task
+    await worker.enqueue(OWNER, "Look something up")
+    await asyncio.wait_for(asyncio.shield(worker._job), 30)
+    assert (app.home.root / "projects" / "owner" / "tides").is_dir()
+    assert list((projects.stage(app.home.root, "default") / "owner").iterdir()) == []
+
+
+def test_staged_in_never_follows_a_link(tmp_path):
+    projects.ensure_projects(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "owner" / "tides").mkdir(parents=True)
+    (tmp_path / "projects" / projects.BUILDING).mkdir()
+    os.symlink(elsewhere, tmp_path / "projects" / projects.BUILDING / "evil")  # a staging folder that is a link
+    stage = projects.stage(tmp_path, "default")
+    (stage / "owner").rmdir()
+    os.symlink(elsewhere / "owner", stage / "owner")  # an owner/ inside one that is a link
+    assert projects.staged_in(tmp_path, "owner", "tides") is None
+
+
+def test_recover_brings_back_only_the_latest_builds_project_and_quarantines_the_rest(tmp_path):
+    projects.prepare(tmp_path, projects.build_spec({"project": "tides", "why": "Charts", "test_command": "true"}))
+    projects.check_out(tmp_path, "default", "owner", "tides")
+    stage = projects.stage(tmp_path, "default")
+    (stage / "owner" / "planted").mkdir()  # made by the container: project-shaped, but no build's
+    (stage / "owner" / "planted" / "dom-project.toml").write_text('name = "planted"\nwhy = "x"\n')
+    (stage / "own").mkdir()
+    (stage / "notes.txt").write_text("junk")
+    moved = projects.recover(tmp_path, "default", "tides")
+    assert (tmp_path / "projects" / "owner" / "tides").is_dir()
+    assert not (tmp_path / "projects" / "owner" / "planted").exists()
+    assert sorted(moved) == ["notes.txt", "own", "owner/planted"]
+    assert len(list((tmp_path / "projects" / projects.QUARANTINE).iterdir())) == 3
+    assert sorted(p.name for p in stage.iterdir()) == ["owner"] and not list((stage / "owner").iterdir())
