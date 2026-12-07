@@ -598,6 +598,28 @@ def test_dashboard_local_access_and_turn_off(tmp_path, monkeypatch):
     assert DASHBOARD.apply(ctx_for(home), {"mode": "off"}).changed is False
 
 
+def test_search_defaults_to_openrouter_and_can_return_to_it(tmp_path, monkeypatch):
+    clear_secret_env(monkeypatch)
+    home = tmp_path / "search-default"
+    init_home(home, "UTC")
+    (home / ".env").write_text(f"OPENROUTER_API_KEY={OR_KEY}\n")
+    ctx = ctx_for(home)
+    fields = SEARCH.fields(ctx)
+    assert fields[0].default == "openrouter" and [choice.value for choice in fields[0].choices][0] == "openrouter"
+
+    async def check(values):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(standard_handler())) as http:
+            return await SEARCH.test(ctx_for(home, http=http), values)
+
+    assert asyncio.run(check({})).status == "ok"  # the starter route, answered by its default
+    before = (home / "config.toml").read_bytes()
+    assert SEARCH.apply(ctx, {}).changed is False and (home / "config.toml").read_bytes() == before
+    SEARCH.apply(ctx, {"provider": "tavily", "key": TAVILY_KEY})
+    assert load_config(home).models["search"].provider == "tavily"
+    assert SEARCH.apply(ctx_for(home), {"provider": "openrouter"}).changed is True
+    assert load_config(home).models["search"].provider in (None, "openrouter")
+
+
 def test_search_module_searxng_403_hint_and_tavily_save(tmp_path, monkeypatch):
     clear_secret_env(monkeypatch)
     home = tmp_path / "search-home"
