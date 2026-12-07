@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import time
 from collections.abc import Awaitable, Callable, Collection
 from contextlib import contextmanager, nullcontext, suppress
@@ -43,6 +44,9 @@ WORKSPACE_PROBE = (
     '[ -n "$gid" ] || gid="$uid"; echo "$uid"; '
     'setpriv --reuid="$uid" --regid="$gid" --clear-groups sh -c \'f=/workspace/.dom-probe-$$; : > "$f" && rm -f "$f"\''
 )
+# Docker Desktop (macOS) shares host folders through its VM with ownership mapped: whatever uid writes in the container,
+# the host sees Dom's user as the owner. So a passing write probe is enough there, whatever uid the container runs as.
+OWNERS_MAPPED = sys.platform == "darwin"
 CONTAINER_MEMORY_MB = 1600  # the --memory limit of a local container
 DESKTOP_USER = "gem"  # the image's own user, which its entrypoint makes and runs the browser and tools as
 # A local container starts with no capabilities but these. The image's entrypoint runs as root to make its user, own its
@@ -719,7 +723,7 @@ class LocalSandbox:
         )
         words = output.split()
         owner = folder.stat().st_uid
-        if code == 0 and words and words[0] == str(owner).encode():
+        if code == 0 and words and (OWNERS_MAPPED or words[0] == str(owner).encode()):
             workspace.set_mount_problem(self.config.home, None)
             self._workspace_mounted = True
             return mount

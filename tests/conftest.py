@@ -27,6 +27,13 @@ def lan_probes_answer(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def desktop_owners_as_on_linux(monkeypatch):
+    """Tests run the workspace ownership check as Linux does (the host sees the container's uid), on any machine; the
+    tests of Docker Desktop's owner mapping set it back."""
+    monkeypatch.setattr("dom.desktop.sandbox.OWNERS_MAPPED", False)
+
+
+@pytest.fixture(autouse=True)
 def desktop_gateway_guarded(request, monkeypatch):
     """The fake sandbox APIs in tests answer every request, key or not, so the start-time gateway check (issue #233)
     would refuse them all. It passes unless a test is marked `real_gateway`, as the tests of the check itself are."""

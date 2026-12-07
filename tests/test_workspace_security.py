@@ -869,3 +869,17 @@ def test_without_user_uid_the_probe_names_an_existing_user(tmp_path):
 def test_the_probe_fails_when_it_cannot_tell_the_desktops_user(tmp_path):
     result, log = _run_probe(tmp_path, {"USER": "gem"})
     assert result.returncode != 0 and not log
+
+
+@pytest.mark.parametrize(("probe", "mounted"), [((0, b"1000\n"), True), ((1, b"1000\n"), False)])
+async def test_docker_desktop_maps_owners_so_a_passing_write_is_enough(tmp_path, monkeypatch, probe, mounted):
+    """On macOS the container's uid 1000 writes files the host sees as Dom's own, so only the write itself counts."""
+    from test_desktop_sandbox import FakeDocker
+
+    monkeypatch.setattr("dom.desktop.sandbox.OWNERS_MAPPED", True)
+    docker = FakeDocker()
+    docker.workspace_probe = probe
+    sandbox, config = await start_sandbox(tmp_path, docker)
+    assert sandbox.workspace_mounted is mounted
+    assert (workspace.mount_problem(config.home) is None) is mounted
+    await sandbox.close()
