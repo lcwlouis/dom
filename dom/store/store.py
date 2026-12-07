@@ -732,9 +732,11 @@ class Store:
         self._conn.execute("PRAGMA busy_timeout=5000")
         # An older build (a rollback) knows nothing of `mind`, so it can forget a chat and leave that chat's items here:
         # drop them before anything reads the list.
-        self._conn.execute(
-            "DELETE FROM mind WHERE NOT EXISTS (SELECT 1 FROM chats c WHERE c.chat_id = CAST(mind.source_chat_id AS TEXT))"
-        )
+        if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mind'").fetchone():
+            self._conn.execute(
+                "DELETE FROM mind WHERE NOT EXISTS "
+                "(SELECT 1 FROM chats c WHERE c.chat_id = CAST(mind.source_chat_id AS TEXT))"
+            )
         if owner_id is not None:
             self._conn.execute(
                 "UPDATE chats SET authorization_status = 'approved' "
