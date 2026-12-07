@@ -94,7 +94,7 @@ def _chat_fields(ctx: Context, values: Values) -> list[Field]:
 def _search_fields(ctx: Context, values: Values) -> list[Field]:
     current = ctx.config.models.get("search")
     default = current.provider if current and current.provider else "openrouter"
-    choices = tuple(Choice(preset.kind, preset.name) for preset in SEARCH_PRESETS.values())
+    choices = (Choice("openrouter", "OpenRouter"), *(Choice(preset.kind, preset.name) for preset in SEARCH_PRESETS.values()))
     fields = [Field("provider", "Search provider", "choice", default, choices)]
     provider = values.get("provider", default)
     if preset := SEARCH_PRESETS.get(provider):
@@ -127,13 +127,13 @@ def _endpoint(ctx: Context, role: str, values: Values) -> ProviderEndpoint:
                 key_env = OPENROUTER_KEY
             candidate = ProviderInput(base_url=address, model=model, api_key_env=key_env)
         else:
-            preset = SEARCH_PRESETS[choice]
             if choice == "openrouter":
                 candidate = ProviderInput(**(
                     current.model_dump(exclude={"fallbacks"}) if current and current.provider in (None, "openrouter")
                     else _starter("search").model_dump()
                 ))
             else:
+                preset = SEARCH_PRESETS[choice]
                 candidate = ProviderInput(
                     base_url=answers.get("url") or (current.base_url if current and current.provider == choice else preset.base_url),
                     provider=choice, api_key_env=key_env,
