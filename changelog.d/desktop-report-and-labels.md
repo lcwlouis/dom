@@ -1,0 +1,3 @@
+- **Long desktop task reports arrive in Dom's own words again.** When his report filled four messages and the task also needed a status or receipt line under it, the send failed and you got the plain receipt. His last two messages now join so the line fits.
+- **No raw chat ids or members' names for unnamed chats.** Dashboard messages after you wake, sleep, leave, freshen or leave a note in an unnamed chat now say "a group with no name" or "a friend's DM". A group with no name is also no longer called after whoever spoke in it last when Dom sends to it.
+- **Job preview reasons start with a capital.** "Output screen could not decide" and similar now read like the labels around them.

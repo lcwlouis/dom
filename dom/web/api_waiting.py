@@ -246,7 +246,7 @@ async def decide_chat(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, ChatDecision)
     chat, label = await owner.decide_pending_chat(app, update.chat_id, update.decision, WHO)
-    message = f"{label}: {owner.display_title(chat, app.owner_id)}" if chat is not None else "Already handled."
+    message = f"{label}: {owner.toast_title(chat, app.owner_id)}" if chat is not None else "Already handled."
     return {"ok": chat is not None, "message": message, **await _view(app, update.kind, update.source)}
 
 
