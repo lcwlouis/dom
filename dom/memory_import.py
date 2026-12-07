@@ -51,11 +51,15 @@ REPORT_KEY = "import:report"  # what the organizer did since the owner's last "o
 # Once per release that changes how facts are routed, the queue is looked at again by itself (`MemoryImport._rejudge`).
 # REJUDGE_KEY holds the release whose look ran, so it runs once per upgrade, never in a loop.
 REJUDGE_KEY = "import:rejudged"
-REJUDGE_VERSION = "0.9.5"  # 0.9.5: place, project and goal notes make room, so facts held for one may file now
+# 0.9.5: place, project and goal notes make room, so facts held for one may file now. 0.9.21: a failed organizer call no
+# longer charges its facts an attempt, and a retry is told why the last try failed, so facts stuck at MAX_ATTEMPTS
+# (mostly by failed calls) get a fresh try too.
+REJUDGE_VERSION = "0.9.21"
 REJUDGE_PROGRESS_KEY = "import:rejudging"  # v0.9.1's re-judge cut short kept its progress here; cleared by the next look
 _REJUDGED = ("disputed", "confirmed", "retried")  # what the report keeps of it, for the notice
 # The queue fields that say why a fact waits (a failure's backoff, a full note); Try again and "Add it" clear them.
-_WAIT_FIELDS = ("attempts", "retry_at", "reason", "held", "held_version", "replanned")
+# Try again and the upgrade's fresh try keep `reason`, so the next try is told why the last one failed.
+_WAIT_FIELDS = ("attempts", "errors", "retry_at", "reason", "held", "held_version", "replanned")
 BATCH_SIZE = 20
 MAX_JEV_CALLS = 2  # the second judge's decisions per batch: the plan's, and a condensed USER.md rewrite's
 # New entity notes one batch may start. A batch of BATCH_SIZE facts rarely brings more than a few new subjects, and
@@ -64,6 +68,9 @@ MAX_JEV_CALLS = 2  # the second judge's decisions per batch: the plan's, and a c
 MAX_NEW_ENTITY_NOTES = 3
 RETRY_BACKOFF_SECONDS = 300  # times the attempts so far, before a fact that failed is tried again
 MAX_ATTEMPTS = 3  # failures (other than a full note) before a fact waits for the owner's Try again
+# A failed organizer call (an outage, an unreadable or empty reply) is no fact's failure: it charges no attempt, and its
+# facts wait RETRY_BACKOFF_SECONDS doubled for each such call in a row, at most this long, then are tried again.
+MAX_ERROR_BACKOFF_SECONDS = 6 * 3600
 NOTICE_LINE_LIMIT = 200  # the notice names full notes by path, so its lines may run past the usual 80 characters
 MAX_FULL_NAMED = 3  # full notes the notice names; the rest are counted ("and 4 more (see Memory)")
 LEFT_OUT_NAMED = 3  # left-out lines Dom's event quotes, each cut to LEFT_OUT_LINE_CHARS; the rest are counted
@@ -107,6 +114,8 @@ _ORGANIZE_SYSTEM = (
     "Do not invent facts or duplicate existing lines: when a fact is already a line of an existing file, list it in "
     "\"known\" with that line copied exactly; Dom checks that the line holds the fact, and asks the owner when it "
     "doesn't. A fact marked (the owner says it is not in the notes yet) must be written, never listed as known. "
+    "A fact marked (last try: …) was not placed before, for that reason: place it this time in a line that keeps all "
+    "of its specific words. "
     + NO_CAPABILITY_NOTES + " "
     "Return ONLY valid JSON with keys: "
     '{"user_md": {"text": string, "facts": [number]} or null, "notes_add": [{"text": string, "facts": [number]}], '
@@ -347,8 +356,9 @@ def _done_keys(raw: str | None) -> set[str]:
 
 def _staged_items(raw: str | None) -> list[dict[str, Any]]:
     """The staged queue as stored. Beside its text, a fact may carry how often it failed (`attempts`, `retry_at`,
-    `reason`), the full note it didn't fit in (`held`, `held_version`, and `replanned` once a try told it so was full
-    too: then it waits for room), the reminder proposal or legacy reminder filed for it (`reminder`),
+    `reason`), how many organizer calls in a row failed on it (`errors`), the full note it didn't fit in (`held`,
+    `held_version`, and `replanned` once a try told it so was full too: then it waits for room), the reminder proposal
+    or legacy reminder filed for it (`reminder`),
     the line the organizer said already holds it when the content check disagreed (`disputed`, the line, and
     `disputed_file`, its note; either may be empty), and the owner's "Add it" (`add`)."""
     if not raw:
@@ -370,9 +380,10 @@ def _staged_items(raw: str | None) -> list[dict[str, Any]]:
                 "source": str(item.get("source") or "import:other"),
                 "staged_at": str(item.get("staged_at") or ""),
             }
-            attempts = item.get("attempts")
-            if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 0:
-                entry["attempts"] = attempts
+            for name in ("attempts", "errors"):
+                count = item.get(name)
+                if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+                    entry[name] = count
             for name in ("retry_at", "reason", "held", "held_version", "replanned", "reminder", "add"):
                 if isinstance(item.get(name), str) and item[name]:
                     entry[name] = item[name]
@@ -408,6 +419,7 @@ class _Outcome:
     left_out: set[int] = field(default_factory=set)  # the fact itself states Dom's own abilities (reported)
     full: dict[int, str] = field(default_factory=dict)  # stays queued: the note it belongs in is full
     failed: dict[int, str] = field(default_factory=dict)  # stays queued: retried a few times, with the reason
+    errored: dict[int, str] = field(default_factory=dict)  # stays queued: the organizer call failed, charging no attempt
     deferred: set[int] = field(default_factory=set)  # stays queued: a model call the spend rules held back
     files: set[str] = field(default_factory=set)
     moved: dict[str, int] = field(default_factory=dict)  # lines moved to a note's archive to make room, by note
@@ -471,6 +483,7 @@ class _Plan:
         self.entity_notes = set(home.list_entity_notes())  # the ones that exist: any other is a new note
         self.new_notes: set[str] = set()  # the new entity notes this batch started (at most MAX_NEW_ENTITY_NOTES)
         self.failures: dict[int, list[str]] = {i: [] for i in range(len(self.facts))}
+        self.refused: dict[int, str] = {}  # a line the plan tied to a fact that doesn't hold it, for the next try
         self.out = _Outcome()
 
     def claims(self, entries: object) -> dict[int, list[_Claim]]:
@@ -589,6 +602,9 @@ class _Plan:
         """The lines worth writing: each keeps only the facts the plan's lines (`pool`) carry together."""
         kept = []
         for line in lines:
+            for i in line.ids:
+                if not self._carried(i, [other for other in pool if i in other.ids]):
+                    self.refused.setdefault(i, line.text)
             line.ids = {i for i in line.ids if self._carried(i, [other for other in pool if i in other.ids])}
             if line.ids:
                 kept.append(line)
@@ -656,6 +672,8 @@ class _Plan:
                 out.deferred.add(i)
             elif "condensed" in self.failures[i]:
                 out.failed[i] = "the condense of private/USER.md left it out"
+            elif i in self.refused:
+                out.failed[i] = f'the organizer did not place it: its line "{shorten(self.refused[i], 120)}" missed part of it'
             else:
                 out.failed[i] = "the organizer did not place it"
         return out
@@ -730,6 +748,13 @@ def _new_note(rel: str, entity_notes: set[str]) -> bool:
     """Whether `rel` is an entity note that doesn't exist yet: one a fact was held for only because the batch had
     started MAX_NEW_ENTITY_NOTES already."""
     return rel.startswith("memory/") and rel not in entity_notes
+
+
+def _fresh_try(item: dict[str, Any]) -> None:
+    """Clear what holds a staged fact back (see _WAIT_FIELDS), keeping why its last try failed for the next one."""
+    for name in _WAIT_FIELDS:
+        if name != "reason":
+            item.pop(name, None)
 
 
 def _held_hint(rel: str, entity_notes: set[str]) -> str:
@@ -888,8 +913,9 @@ class MemoryImport:
             return True
 
     async def retry(self) -> int:
-        """The owner's Try again: every staged fact is tried at the next downtime, held and failed ones included. A
-        disputed fact keeps waiting for the owner's own answer (asked again, the organizer would say the same)."""
+        """The owner's Try again: every staged fact is tried at the next downtime, held and failed ones included, each
+        told why its last try failed (`reason`). A disputed fact keeps waiting for the owner's own answer (asked again,
+        the organizer would say the same)."""
         async with self._lock:
             items = await self.staged()
             retried = 0
@@ -897,8 +923,7 @@ class MemoryImport:
                 if "disputed" in item:
                     continue
                 retried += 1
-                for name in _WAIT_FIELDS:
-                    item.pop(name, None)
+                _fresh_try(item)
             await self._save_staged(items)
             self._retry_after = None
             return retried
@@ -931,27 +956,27 @@ class MemoryImport:
         return await self.app.store.kv_get(REJUDGE_KEY) != REJUDGE_VERSION
 
     async def _rejudge(self) -> None:
-        """The upgrade's one look at the queue (see REJUDGE_KEY). 0.9.5: place, project and goal notes make room, so
-        every fact held for room in a full note loses its wait and the organizer tries it afresh. Nothing else changes:
-        a fact waiting for the owner's word (disputed) keeps waiting for him and is never judged again here (a fact
-        that reverses its line, "anna owes ben" for "ben owes anna", can read to the word check like the line itself,
-        and only the owner can say), and a failed fact keeps its backoff. No paid call. The count goes into the next
-        "organized" notice."""
+        """The upgrade's one look at the queue (see REJUDGE_KEY): every fact held for room in a full note (0.9.5: place,
+        project and goal notes make room) and every fact stuck at MAX_ATTEMPTS (0.9.21: failed calls charged them, and
+        their retries were blind) loses its wait, and the organizer tries it afresh, told why the last try failed.
+        Nothing else changes: a fact waiting for the owner's word (disputed) keeps waiting for him and is never judged
+        again here (a fact that reverses its line, "anna owes ben" for "ben owes anna", can read to the word check like
+        the line itself, and only the owner can say), and a fact still within its tries keeps its backoff. No paid call.
+        The count goes into the next "organized" notice."""
         app = self.app
         async with self._lock:
             items, retried = await self.staged(), 0
             for item in items:
-                if "disputed" not in item and item.get("held"):
+                if "disputed" not in item and (item.get("held") or item.get("attempts", 0) >= MAX_ATTEMPTS):
                     retried += 1
-                    for name in _WAIT_FIELDS:
-                        item.pop(name, None)
+                    _fresh_try(item)
             updates = {STAGED_KEY: _dump_staged(items), REJUDGE_KEY: REJUDGE_VERSION, REJUDGE_PROGRESS_KEY: ""}
             if retried:
                 report = await self._report()
                 report["rejudged"] = {"disputed": 0, "confirmed": 0, "retried": retried}
                 updates[REPORT_KEY] = json.dumps(report)
             await app.store.kv_set_many(updates)
-        log.info("import queue looked at again for %s: %s fact(s) held for room tried afresh", REJUDGE_VERSION, retried)
+        log.info("import queue looked at again for %s: %s held or stuck fact(s) tried afresh", REJUDGE_VERSION, retried)
 
     async def organize_downtime(self) -> dict[str, Any]:
         """Organize staged imported facts in batches while Dom is in downtime (offline or asleep). A fact leaves the
@@ -970,7 +995,7 @@ class MemoryImport:
             except Exception:
                 log.exception("downtime memory import organizer failed")
                 self._retry_after = self.app.dispatch.now() + timedelta(seconds=RETRY_BACKOFF_SECONDS)
-                await self._settle(batch, _Outcome(failed=dict.fromkeys(range(len(batch)), "the organizer failed")))
+                await self._settle(batch, _Outcome(errored=dict.fromkeys(range(len(batch)), "the organizer failed")))
                 break
             self._retry_after = None
             await self._settle(batch, outcome)
@@ -1007,6 +1032,8 @@ class MemoryImport:
             kept[_key(batch[i]["text"])] = ("failed", reason)
         for i in outcome.deferred:
             kept[_key(batch[i]["text"])] = ("deferred", "")
+        for i, reason in outcome.errored.items():
+            kept[_key(batch[i]["text"])] = ("errored", reason)
         known: set[int] = set()
 
         def change(stored: dict[str, str | None]) -> dict[str, str]:
@@ -1025,7 +1052,7 @@ class MemoryImport:
                         item.pop(name, None)
                     item["disputed_file"], item["disputed"] = disputed[key]
                 elif what == "full":
-                    for name in ("retry_at", "reason", "replanned"):
+                    for name in ("retry_at", "reason", "replanned", "errors"):
                         item.pop(name, None)
                     if key in replanned:  # this try was told its note was full, and found no other place either
                         item["replanned"] = "yes"
@@ -1033,8 +1060,15 @@ class MemoryImport:
                     item["held_version"] = content_version(home.read(detail))
                     item["reason"] = (f"{detail} would be a new note past the batch's limit"
                                       if _new_note(detail, entity_notes) else f"{detail} is full")
-                elif what in ("failed", "deferred"):
+                elif what == "errored":
                     for name in ("held", "held_version", "replanned"):
+                        item.pop(name, None)
+                    item["errors"] = errors = item.get("errors", 0) + 1
+                    wait = min(RETRY_BACKOFF_SECONDS * 2 ** min(errors - 1, 30), MAX_ERROR_BACKOFF_SECONDS)
+                    item["retry_at"] = (now + timedelta(seconds=wait)).isoformat()
+                    item["reason"] = detail
+                elif what in ("failed", "deferred"):
+                    for name in ("held", "held_version", "replanned", *(("errors",) if what == "failed" else ())):
                         item.pop(name, None)
                     attempts = item.get("attempts", 0) + (what == "failed")
                     if attempts:
@@ -1146,7 +1180,8 @@ class MemoryImport:
         facts_block = "\n".join(
             f"{n}. {escape(item['text'])}"
             + (" (the owner says it is not in the notes yet)" if item.get("add") else "")
-            + (_held_hint(item["held"], entity_notes) if item.get("held") else "")
+            + (_held_hint(item["held"], entity_notes) if item.get("held")
+               else f" (last try: {escape(item['reason'])})" if item.get("reason") else "")
             for n, item in enumerate(batch, 1)
         )
         user_prompt = (
@@ -1487,7 +1522,7 @@ class MemoryImport:
                 said.append(f"of the {count} fact{_s(count)} he thought {'was' if count == 1 else 'were'} already in "
                             f"your notes, he confirmed {confirmed}")
             if retried := rejudged["retried"]:
-                said.append(f"{retried} fact{_s(retried)} held for room got a fresh try")
+                said.append(f"{retried} waiting fact{_s(retried)} got a fresh try")
             parts.append("After the update, Dom looked at the waiting facts again: " + "; ".join(said) + ".")
         notice = list(parts)
         waits = []

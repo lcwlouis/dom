@@ -1,8 +1,10 @@
 import json
+from datetime import timedelta
 
 import pytest
 from aiogram.types import Document
 
+from dom.memory_import import MAX_ATTEMPTS, MAX_ERROR_BACKOFF_SECONDS, RETRY_BACKOFF_SECONDS
 from dom.telegram import handlers
 from test_owner_events import events, press
 from test_traits import put
@@ -559,15 +561,82 @@ async def downtime_until(app, now):
     )
 
 
-async def test_a_failing_organizer_counts_attempts_for_the_whole_batch(make_app):
+async def test_a_failing_organizer_call_charges_no_fact_an_attempt(make_app):
+    """A bad reply or an outage is the call's fault, not the facts': they wait out a growing backoff, never get stuck."""
     app = make_app()
-    await downtime(app)
+    now = await downtime(app)
     await stage_all(app, "Likes tea")
     app.script.contents = ["not json"]
     await app.memory_import.tick()
     (item,) = await app.memory_import.staged()
-    assert item["attempts"] == 1 and item["reason"] == "the organizer failed"
+    assert "attempts" not in item and item["errors"] == 1 and item["reason"] == "the organizer failed"
+    assert item["retry_at"] == (now + timedelta(seconds=RETRY_BACKOFF_SECONDS)).isoformat()
     assert organized_notices(app) == []  # nothing filed, nothing held: nothing to report yet
+    assert (await app.memory_import.waiting())["retrying"] == 1
+
+
+async def test_fifteen_minutes_of_bad_replies_does_not_strand_a_batch(make_app):
+    app = make_app()
+    now = await downtime(app)
+    await stage_all(app, *[f"Owns gadget number {n}" for n in range(12)])
+    for attempt in range(1, 4):
+        app.script.contents = ["not json"]
+        await app.memory_import.tick()
+        assert len(app.script.requests) == attempt
+        backoff = timedelta(seconds=RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1))  # it doubles with each failed call
+        assert {item["retry_at"] for item in await app.memory_import.staged()} == {(now + backoff).isoformat()}
+        now += backoff + timedelta(seconds=1)
+        app.dispatch.now.at = now
+        await downtime_until(app, now)
+    waiting = await app.memory_import.waiting()
+    assert (waiting["stuck"], waiting["retrying"]) == (0, 12)
+    assert {item["errors"] for item in await app.memory_import.staged()} == {3}
+    # Past a few doublings the wait stops growing: failed calls alone never park the queue for good.
+    items = await app.memory_import.staged()
+    for item in items:
+        item["errors"] = 20
+    await app.memory_import._save_staged(items)
+    app.script.contents = ["not json"]
+    await app.memory_import.tick()
+    assert (await app.memory_import.staged())[0]["retry_at"] == (
+        now + timedelta(seconds=MAX_ERROR_BACKOFF_SECONDS)).isoformat()
+
+
+async def test_a_retry_tells_the_organizer_why_the_last_try_failed(make_app):
+    app = make_app()
+    now = await downtime(app)
+    await stage_all(app, "Plays chess on Sundays", "Likes tea", "Allergic to penicillin and peanuts")
+    plan = json.dumps({"notes_add": [{"text": "Likes tea", "facts": [2]}, {"text": "Allergic to penicillin", "facts": [3]}]})
+    app.script.contents = [plan]
+    await app.memory_import.tick()
+    now += timedelta(seconds=RETRY_BACKOFF_SECONDS + 1)
+    app.dispatch.now.at = now
+    await downtime_until(app, now)
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Plays chess on Sundays", "facts": [1]}]})]
+    await app.memory_import.tick()
+    prompt = app.script.requests[1]["messages"][1]["content"]
+    chess = next(line for line in prompt.splitlines() if "Plays chess on Sundays" in line)
+    assert "last try" in chess and "did not place" in chess
+    penicillin = next(line for line in prompt.splitlines() if "Allergic to penicillin and peanuts" in line)
+    assert '"Allergic to penicillin"' in penicillin  # the line it refused is named, so the same miss isn't repeated
+    assert "last try" in app.script.requests[1]["messages"][0]["content"]  # the organizer is told what the mark means
+
+
+async def test_try_again_keeps_the_reason_for_the_next_try(make_app):
+    app = make_app()
+    now = await downtime(app)
+    await stage_all(app, "Plays chess on Sundays")
+    items = await app.memory_import.staged()
+    items[0].update(attempts=MAX_ATTEMPTS, retry_at=now.isoformat(), reason="the organizer did not place it")
+    await app.memory_import._save_staged(items)
+    assert (await app.memory_import.waiting())["stuck"] == 1
+    assert await app.memory_import.retry() == 1
+    (item,) = await app.memory_import.staged()
+    assert "attempts" not in item and "retry_at" not in item and item["reason"] == "the organizer did not place it"
+    app.script.contents = [json.dumps({"notes_add": [{"text": "Plays chess on Sundays", "facts": [1]}]})]
+    await app.memory_import.tick()
+    assert "last try: the organizer did not place it" in app.script.requests[0]["messages"][1]["content"]
+    assert await app.memory_import.staged() == []
 
 
 async def test_a_fact_already_in_a_full_user_md_counts_as_known_not_waiting(make_app):
