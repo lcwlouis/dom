@@ -1,38 +1,39 @@
-"""JSON API for the Chats page: every approved chat with its presence, preset and sliders, the everywhere preset
-and vibe, and the sticker sets.
+"""JSON API for chats on the dashboard (Talk's switcher and chat info, and All chats): every approved chat with its
+presence, preset and sliders, the everywhere preset and vibe, and the sticker sets.
 
 Each write runs the same dom.telegram.owner function the Telegram buttons use, so every
 check and owner event is shared. A write answers with its message and the fresh page data. A write that did nothing
-(an unknown chat, a preset that is gone) is a 4xx carrying that message. The chat list carries only counts and titles.
-A chat's recent messages are their own read: the owner's DM in full, every other chat one line per message, as Home
-shows Dom's replies; the dashboard is not a place to read friends' chats.
+(an unknown chat, a preset that is gone) is a 4xx carrying that message. `/api/chats` carries only counts and titles;
+`/api/chats/list`, the switcher, adds each chat's last line, one line as the conversation shows it. A chat's recent
+messages are their own read: the owner's DM in full, every other chat one line per message, as Home shows Dom's
+replies; the dashboard is not a place to read friends' chats.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom import tracer, traits, turn_log
+from dom import tracer, traits
 from dom.reachability import check_reachability
 from dom.telegram import owner
 from dom.traits import NAMES
 from dom.web.api import _line, _local, _when
-from dom.web.api_talk import _media
+from dom.web.api_talk import _media, _message_turns
 from dom.web.model_settings import _input
-from dom.web.shared import WHO, _chats, _title, owner_app
+from dom.web.shared import WHO, _chats, _title, owner_app, presence_rows
 from dom.web.studio_settings import MediaStanding, media_standing
 
 router = APIRouter()
 log = logging.getLogger("dom.web")
 STICKER_PREVIEWS = "/api/stickers/previews"
 STICKER_SETS = "/api/stickers/sets"
+CHAT_LIST = "/api/chats/list"
+GUARDED_GETS = {CHAT_LIST}  # each chat's last line: same-site browsers only, like Talk's own read
 JSON_POSTS = {
     "/api/chats/action", "/api/chats/preset", "/api/chats/traits", "/api/chats/traits/reset",
     "/api/chats/reachability", "/api/chats/hide", "/api/chats/forget", "/api/chats/fresh",
@@ -142,6 +143,57 @@ async def _view(app) -> dict:
 @router.get("/api/chats")
 async def read_chats(request: Request) -> dict:
     return await _view(owner_app(request))
+
+
+def _list_title(chat: dict, owner_id: int) -> str:
+    """The chat's name as the list shows it: never its id, which shared._title falls back to for a chat with no name."""
+    if chat["id"] == owner_id:
+        return "Your DM"
+    title = chat["title"]
+    if title == str(chat["id"]) or title.endswith(f" {chat['id']}"):
+        return "A group with no name" if chat["id"] < 0 else "A friend's DM"
+    return title
+
+
+@router.get(CHAT_LIST)
+async def list_chats(request: Request) -> dict:
+    """The chat switcher: every approved chat with its presence, unread count and last line, the owner's DM first and
+    then the most recent. A last line is what the conversation itself shows for that chat: the owner's DM and any other
+    chat as one line (`_line`), with who wrote it; a private-scope message never reaches another chat's line (the
+    store hides it). `more` counts the chats Dom can't reach, and the hidden ones, which live on All chats. `relay` says
+    whether Send as Dom is on (the "Send messages to other chats without a card" switch)."""
+    app = owner_app(request)
+    rows = await presence_rows(app)
+    if not any(row["id"] == app.owner_id for row in rows):
+        rows.insert(0, {"id": app.owner_id, "title": "Your DM", "scope": "owner_dm", "state": "offline", "when": ""})
+    chats, order = [], {}
+    for row in rows:
+        chat_id = row["id"]
+        unread, _ = await app.store.get_unread(chat_id)
+        newest, _ = await app.store.get_recent_chat_messages(chat_id, 1)
+        last = newest[0] if newest else None
+        own = chat_id == app.owner_id
+        order[chat_id] = (last.created_at, last.id) if last is not None else ("", 0)
+        chats.append({
+            "id": chat_id, "title": _list_title(row, app.owner_id), "scope": row["scope"],
+            "state": row["state"], "until": row["when"], "unread": 0 if own else unread,
+            "typing": app.dispatch.turn_running(chat_id),
+            "last": {
+                "who": "Dom" if last.role == "assistant" else "You" if own else (last.sender_name or "Someone"),
+                "text": _line(last), "at": last.created_at,
+            } if last is not None else None,
+        })
+    owner_dm = [chat for chat in chats if chat["id"] == app.owner_id]
+    others = sorted(
+        (chat for chat in chats if chat["id"] != app.owner_id),
+        key=lambda chat: order[chat["id"]], reverse=True,
+    )
+    gone = await app.store.list_unreachable_chats(include_hidden=True)
+    return {
+        "chats": owner_dm + others,
+        "more": {"unreachable": sum(not row["hidden"] for row in gone), "hidden": sum(bool(row["hidden"]) for row in gone)},
+        "relay": bool(app.config.cross_chat_auto_send),
+    }
 
 
 @router.get("/api/chats/unreachable")
@@ -261,54 +313,6 @@ async def read_messages(
         "next_before": next_before,
         "has_more": next_before is not None,
     }
-
-
-TURN_LEAD_HOURS = 6  # how long before a message the turn that sent it may have started
-TURN_SLACK_MS = 2000  # a bubble saved just after the turn's clock stopped still belongs to it
-
-
-def _tokens(calls: list[dict], key: str) -> int | None:
-    values = [call.get(key) for call in calls if isinstance(call.get(key), int)]
-    return sum(values) if values else None
-
-
-async def _message_turns(app, chat_id: int, rows) -> dict[int, dict]:
-    """The turn behind each of Dom's messages on this page, by message row id: the chat's latest turn that started
-    before the message and was still running when it was saved, looked up per message. Model, tokens (in, cached, out)
-    over the turn's own calls (not the work recorded after it), its cost from the usage rows linked to it (None for a
-    turn from before they were linked), how long it took and the lane it ran in. A message no turn covers (a reminder,
-    an opener before the turn log) has none."""
-    sent = [(row.id, row.created_at) for row in rows if row.role == "assistant"]
-    if not sent:
-        return {}
-    try:
-        stamps = [datetime.fromisoformat(at).astimezone(timezone.utc).isoformat() for _, at in sent]
-        turns = await app.store.turns_for_messages(chat_id, stamps, lead_hours=TURN_LEAD_HOURS, slack_ms=TURN_SLACK_MS)
-    except Exception as error:  # a bad stamp or a store error: the bubbles go without it
-        log.warning("could not match chat %s messages to their turns (%s)", chat_id, type(error).__name__)
-        return {}
-    found: dict[int, dict] = {}
-    for (row_id, _), turn in zip(sent, turns):
-        if turn is None:
-            continue
-        try:
-            calls = [
-                call for call in json.loads(turn["model_calls"] or "[]") if isinstance(call, dict) and not call.get("after")
-            ]
-            visits = turn_log.visits_in(json.loads(turn["trace"] or "[]"))
-            # Turns from before the fast lane have no lane in their visits: they ran in the one lane there was.
-            lane = visits[-1].get("lane", "main") if visits else None
-        except (ValueError, TypeError, AttributeError):  # a row written by hand or damaged: the turn shows without them
-            calls, lane = [], None
-        found[row_id] = {
-            "id": turn["id"], "model": turn["model"], "fallback": bool(turn["fallback"]), "calls": turn["calls"],
-            "input_tokens": _tokens(calls, "input_tokens"), "cached_tokens": _tokens(calls, "cached_tokens"),
-            "output_tokens": _tokens(calls, "output_tokens"),
-            "cost_usd": round(turn["cost_usd"], 6) if turn["cost_usd"] is not None else None,
-            "cost_estimated": bool(turn["cost_estimated"]),
-            "duration_ms": turn["duration_ms"], "first_bubble_ms": turn["first_bubble_ms"], "lane": lane,
-        }
-    return found
 
 
 async def _done(app, message: str) -> dict:

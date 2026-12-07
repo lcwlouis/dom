@@ -81,7 +81,8 @@ async def status(app: App, waiting: int) -> dict:
     if pose == "replying":
         chat = next((row for row in rows if app.dispatch.turn_running(row["id"])), None)
         dm = chat is not None and chat["scope"] == "owner_dm"
-        line, tone, href = "typing…" if dm else f"replying in {chat['title']}" if chat else "replying…", "live", "/app" if dm else "/app/chats"
+        line, tone = "typing…" if dm else f"replying in {chat['title']}" if chat else "replying…", "live"
+        href = f"/app?chat={chat['id']}" if chat is not None and not dm else "/app"  # the chat itself, in Chat
     elif pose == "desktop":
         task = desktop_tasks[0]
         if task["status"] == "waiting_owner":

@@ -137,7 +137,7 @@ async def test_shell_status_says_what_dom_is_doing_in_his_words(make_app, browse
 
     async with app.dispatch._turn_slot(GROUP):
         assert {k: v for k, v in (await now()).items() if k != "presence"} == {
-            "activity": "replying", "line": "replying in Book Club", "tone": "live", "href": "/app/chats",
+            "activity": "replying", "line": "replying in Book Club", "tone": "live", "href": f"/app?chat={GROUP}",
         }
     async with app.dispatch._turn_slot(OWNER):
         assert ((typing := await now())["line"], typing["href"]) == ("typing…", "/app")

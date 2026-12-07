@@ -15,7 +15,7 @@ router = APIRouter()
 GUARDED_GETS = {"/api/search"}  # same-site browsers only
 
 PAGES = {
-    "chat": "/app/chats", "memory": "/app/memory", "brief": "/app/work/briefs", "reminder": "/app/work/reminders",
+    "chat": "/app", "memory": "/app/memory", "brief": "/app/work/briefs", "reminder": "/app/work/reminders",
     "task": "/app/work", "skill": "/app/work/own-work", "plugin": "/app/system/plugins",
 }
 
@@ -27,6 +27,8 @@ def _href(hit: global_search.Hit) -> str:
         return f"{PAGES['task']}?task={quote(hit.ref, safe='')}"
     if hit.kind == "reminder":
         return f"{PAGES['reminder']}?id={quote(hit.ref, safe='')}"
+    if hit.kind == "chat":  # the conversation itself, opened on that chat in Chat
+        return f"{PAGES['chat']}?chat={quote(hit.ref, safe='')}" if hit.ref else PAGES["chat"]
     return PAGES[hit.kind]
 
 

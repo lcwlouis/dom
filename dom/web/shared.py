@@ -117,7 +117,7 @@ def _title(chat: dict, owner_id: int | None) -> str:
 
 async def presence_rows(app: App, *, habits: Habits | None = None) -> list[dict]:
     """Each approved chat's presence as its next turn would find it (writes nothing): id, title, scope, state, until
-    and `when` (until as Dom's local HH:MM). The Chats page, Home and the shell's status pill all read it from here."""
+    and `when` (until as Dom's local HH:MM). The chat list, the chats' info, Home and the shell's status pill all read it from here."""
     rows = await app.store.list_approved_chats()
     tz = ZoneInfo(app.config.timezone)
     return [

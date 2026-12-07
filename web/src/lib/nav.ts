@@ -49,9 +49,12 @@ export const destinations: Destination[] = [
     tabs: [
       {
         id: "talk", label: "Talk", href: "/app", icon: MessagesSquare,
-        blurb: "Talk to Dom here, in the same conversation as your Telegram DM, with every turn's trace a switch away.",
+        blurb: "Your DM with Dom and every other chat he is in, one at a time, each with its trace a switch away and its settings in its info.",
       },
-      { id: "chats", label: "Chats", href: "/app/chats", icon: MessageCircle, blurb: "Every chat Dom is in: presence, presets and personality per chat." },
+      {
+        id: "chats", label: "All chats", href: "/app/chats", icon: MessageCircle,
+        blurb: "Every chat at a glance, the vibe everywhere, chats Dom can't reach and his sticker sets.",
+      },
     ],
   },
   {
@@ -97,6 +100,14 @@ export const destinations: Destination[] = [
 
 /** Addresses that moved inside the app: the old one forwards to the new one, keeping its query (`?chat=`, `?trace=`). */
 export const moved: Record<string, string> = { "/app/talk": "/app" };
+
+/** Where an old in-app address goes now, with its query, or null when it stays. /app/chats is All chats, but a link
+ * there that names a chat, a trace or a turn (from before Chats and Talk merged) opens that chat in Talk. */
+export function forwarded(path: string, search: string): string | null {
+  if (moved[path]) return `${moved[path]}${search}`;
+  if (path === "/app/chats" && /[?&](chat|trace|turn)=/.test(search)) return `/app${search}`;
+  return null;
+}
 
 // Everything waiting for the owner's yes or no: at the foot of the desktop sidebar and the top of the phone menu, with its count.
 export const waiting = { label: "Waiting for you", href: "/app/waiting", blurb: "Everything Dom won't do until you say so." };

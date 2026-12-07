@@ -1229,7 +1229,23 @@ export type TalkMessage = {
   origin: string | null;
   edited: boolean;
   media: { kind: string; url: string | null; description: string | null } | null;
+  /** The owner's DM only, on Dom's messages: the turn that sent it (null when none was running). */
+  turn?: MessageTurn | null;
 };
+
+/** GET /api/chats/list: the chat switcher. The owner's DM first, then the most recent; each with its last line (one
+ *  line, privacy-filtered as the conversation shows it) and unread count. `more` counts what lives on All chats. */
+export type ChatListItem = {
+  id: number;
+  title: string;
+  scope: "owner_dm" | "friend_dm" | "group";
+  state: "online" | "asleep" | "offline";
+  until: string;
+  unread: number;
+  typing: boolean;
+  last: { who: string; text: string; at: string } | null;
+};
+export type ChatList = { chats: ChatListItem[]; more: { unreachable: number; hidden: number }; relay: boolean };
 
 /** One stored trace part (a turn, the work after it, or background work), as listed beside the messages. */
 export type TraceSummary = { id: number; turn_id: number | null; kind: string; label: string; at: string; outcome: string; size: number };
