@@ -149,6 +149,8 @@ async def test_wizard_writes_need_a_same_origin_json_post(dashboard):
         assert (await client.post("/api/onboarding/apply", json=body, headers={"Origin": "https://evil.example"})).status_code == 403
         assert (await client.post("/api/onboarding/apply", content=b"x", headers={"Origin": ORIGIN})).status_code == 403
         assert (await client.post("/api/onboarding/apply", json={"step": "nope", "values": {}}, headers=JSON)).status_code == 400
+        huge = await client.post("/api/onboarding/apply", content=b'{"step":"' + b"x" * 40000 + b'"}', headers=JSON)
+        assert huge.status_code == 400  # refused unread, not parsed
 
 
 async def test_the_key_editor_refuses_the_configured_dashboard_token(dashboard):

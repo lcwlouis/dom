@@ -5,12 +5,14 @@ and where first-run setup stands once Dom has started. The steps are the ones th
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 
 from fastapi import APIRouter, HTTPException, Request
 
 from dom.onboarding import status as setup_status, web as steps_web
 from dom.onboarding.engine import SetupError
+from dom.web.login_page import read_body
 from dom.web.model_settings import _CONFIG_WRITE
 
 router = APIRouter()
@@ -26,9 +28,9 @@ def _ctx(request: Request):
 
 
 async def _body(request: Request) -> dict:
-    raw = await request.body()
+    raw = await read_body(request, MAX_BODY)
     try:
-        data = {} if not raw else (await request.json()) if len(raw) <= MAX_BODY else None
+        data = None if raw is None else ({} if not raw else json.loads(raw))
     except ValueError:
         data = None
     if not isinstance(data, dict):
