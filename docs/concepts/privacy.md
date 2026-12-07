@@ -865,8 +865,8 @@ count as spend of that chat. See [Desktop tasks for groups and friends](../guide
 ## The shared workspace
 
 `<home>/workspace` is a folder Dom, the owner's desktop and the dashboard's Files page share (see
-[The shared workspace](../guides/desktop.md#the-shared-workspace)). It is the only part of the home the desktop container can
-see, and the container can read all of it (`inbox/` and `shared/` too, whatever `share_with_chats` says). Documents the owner sends in the DM land in `workspace/inbox/`; Dom reads them with the owner-DM-only `files` tool and
+[The shared workspace](../guides/desktop.md#the-shared-workspace)). With the one project a build moves in for its length, it is the only part of the
+home the owner's desktop container can see, and the container can read all of it (`inbox/` and `shared/` too, whatever `share_with_chats` says). Documents the owner sends in the DM land in `workspace/inbox/`; Dom reads them with the owner-DM-only `files` tool and
 the text Dom reads goes to the chat model like any other tool result, fenced as untrusted data. Nothing in the workspace
 leaves the host except through that, the desktop's own `download` and `upload` permissions, and the dashboard.
 
@@ -876,6 +876,15 @@ name another), and a document sent in such a chat is saved to `shared/inbox/<cha
 owner can read. Another chat's landed documents are hidden from it in code, and a file with more than one name is never
 read in any chat, since the desktop could use a second name to move a file out of its folder. `private/`, notes, the database and `.env` are
 never under the workspace.
+
+`<home>/projects` holds the projects Dom builds for the owner (see
+[Builds on Dom's projects](../guides/desktop.md#builds-on-doms-projects)). Only the one project being built is ever in a
+container: Dom moves it into that owner container's staging folder (seen at `/projects`) for the build and back after. A
+plain task sees an empty folder, and a guest or `self-work` container sees none. Dom's checks after a build read the
+project read-only in throwaway containers of their own, with no network, and remove them; nothing leaves the computer.
+The dashboard shows projects read-only. A build gets no more network than any desktop task. Its git tool refuses remotes, but that is not a boundary: the
+desktop's shell and Python tools have the desktop's network, so a build's files are as reachable from the internet as
+anything else on the desktop.
 
 ## Home network and T3 Code
 

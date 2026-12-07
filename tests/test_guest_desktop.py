@@ -374,10 +374,11 @@ async def test_the_guest_container_has_no_profile_no_logins_and_no_mounts_of_the
     assert docker.probes()  # the firewall is still proven before every start
     assert "--security-opt" in args and "--pids-limit" in args and "--memory" in args and not guest.workspace_mounted
 
-    docker, _ = await run_container(tmp_path, DEFAULT)  # for contrast: the owner's container mounts both
+    docker, _ = await run_container(tmp_path, DEFAULT)  # for contrast: the owner's container mounts all three
     [args] = docker.started()
-    assert sum(arg == "-v" for arg in args) == 2
+    assert sum(arg == "-v" for arg in args) == 3
     assert any(arg.endswith(":/home/gem/.config/browser") for arg in args) and any(arg.endswith(":/workspace") for arg in args)
+    assert any(arg.endswith(":/projects") for arg in args)
 
 
 async def test_a_guest_task_has_no_saved_logins_no_secrets_and_no_handoff_in_code(make_app):

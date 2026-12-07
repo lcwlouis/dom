@@ -15,7 +15,7 @@ from dom import workspace
 from dom.config import HOST_NAME
 from dom.desktop.client import SandboxError
 from dom.desktop.files import drop_stale
-from dom.desktop.sandbox import DEFAULT, GUEST, Host, LocalSandbox, RemoteSandbox, read_free_memory_mb
+from dom.desktop.sandbox import DEFAULT, GUEST, SELF_WORK, Host, LocalSandbox, RemoteSandbox, read_free_memory_mb
 from dom.desktop.worker import ACTIVE, DesktopWorker, check_brief
 
 if TYPE_CHECKING:
@@ -47,6 +47,7 @@ class Lane:
 
 
 GUEST_ONLY = "that desktop is kept for tasks that groups and friends ask for"
+BUILDS_LOCAL = "builds run only in a local desktop container, where the projects folder is"
 
 
 class DesktopFleet:
@@ -206,25 +207,29 @@ class DesktopFleet:
         finally:
             await self.drop_idle()
 
-    def check_task(self, brief: object, container: object = None) -> str:
+    def check_task(self, brief: object, container: object = None, build: dict | None = None) -> str:
         """The container an owner task with this brief would run in, or ValueError saying why it never could. Starts
         nothing and creates no container; whether it can run right now is `enqueue`'s call."""
         check_brief(brief)
         name, host = self._resolve(container)
         if name == GUEST or host.config.guest:
             raise ValueError(GUEST_ONLY)
+        if build is not None and host.config.mode != "local":
+            raise ValueError(BUILDS_LOCAL)
         return name
 
     async def enqueue(
         self, chat_id: int, brief: str, container: str | None = None, *,
-        claim: Callable[[], Awaitable[str | None]] | None = None,
+        claim: Callable[[], Awaitable[str | None]] | None = None, build: dict | None = None,
     ) -> int:
         """`claim` is asked last, once nothing else stands in the way: it takes an approval that may be used only once,
-        or returns why the task must not start."""
+        or returns why the task must not start. `build` makes the task a build on a project (dom.projects.build_spec)."""
         await self.drop_idle()
         lane = self.lane(container)
         if self.for_guests(lane):
             raise ValueError(GUEST_ONLY)
+        if build is not None and (lane.host.config.mode != "local" or lane.name == SELF_WORK):
+            raise ValueError(BUILDS_LOCAL)
 
         async def admit() -> str | None:
             if reason := await self._refusal(lane):
@@ -232,7 +237,7 @@ class DesktopFleet:
             return await claim() if claim is not None else None
 
         try:
-            return await lane.worker.enqueue(chat_id, brief, admit=admit)
+            return await lane.worker.enqueue(chat_id, brief, admit=admit, build=build)
         finally:
             await self.drop_idle()
 
@@ -259,6 +264,7 @@ class DesktopFleet:
 
     async def recover(self) -> None:
         """After a restart: remove every container the last process left, restart queued tasks, fail the rest."""
+        await self._remove_check_containers()
         store, chat_id = self.app.store, self.app.owner_id
         rows = await store.desktop_tasks(chat_id, active=True) if chat_id is not None else []
         drop_stale(self.app.home.root, {row["id"] for row in rows if row["status"] == "queued"})
@@ -288,6 +294,16 @@ class DesktopFleet:
                 lane_rows.append(row)
             await lane.worker.recover(lane_rows)
         await self.drop_idle()
+
+    async def _remove_check_containers(self) -> None:
+        local = next((lane.sandbox for lane in self.lanes.values() if hasattr(lane.sandbox, "remove_check_containers")), None)
+        if local is None:
+            return
+        try:
+            if removed := await local.remove_check_containers():
+                log.info("removed %d build check container(s) a previous process left", removed)
+        except SandboxError as exc:
+            log.warning("could not remove build check containers left by a previous process (%s)", exc)
 
     async def _leftovers(self) -> list[str]:
         local = next((lane.sandbox for lane in self.lanes.values() if hasattr(lane.sandbox, "existing_names")), None)

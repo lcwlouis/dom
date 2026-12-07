@@ -25,7 +25,7 @@ import httpx
 
 from dom.actions import SendFile
 from dom.agent import _well_formed
-from dom.desktop import guest_files, network, tools
+from dom.desktop import build as building, checks, guest_files, network, tools
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
@@ -33,7 +33,7 @@ from dom.desktop.files import (
 )
 from dom.desktop.permissions import DesktopAction, host_matches_site, normalize_site
 from dom.desktop.sandbox import DEFAULT, Refused
-from dom import workspace
+from dom import projects, workspace
 from dom.workspace import MOUNT as WORKSPACE_MOUNT
 from dom.desktop.vnc_type import vnc_type_text
 from dom.llm import ChatBudgetExhausted, MissingProviderKey
@@ -119,6 +119,10 @@ RESERVE_SECONDS = 180.0
 KEEP_RESULTS = 10
 TRIM_BATCH = 20
 SHORTENED_CHARS = 600
+# A run whose step budget is past this prunes its old results instead of shortening them: past the newest KEEP_RESULTS,
+# each becomes one line saying which tool it was. It happens before any budget is raised past it, not after.
+PRUNE_STEPS = 50
+PRUNED = "(an older {name} result, pruned to keep this long task's context small)"
 REPEAT_WARNING = 3  # the same call with the same result this many times in a row: the model is told
 REPEAT_STOP = 6  # and at this many, the task is wrapped up as blocked
 # Tools whose reply says only that they ran: what the screen shows afterwards tells a repeat from progress.
@@ -244,6 +248,7 @@ class Run:
     inbox: str = ""  # the sandbox directory the owner's documents were uploaded to; none for a task without any
     work_seconds: float = 600  # the working time that goes with the starting budget; each extension adds its share
     extensions: int = 0  # how often the budget was extended; the first time needs no card
+    build: building.Build | None = None  # a build on a project: the coding tools, the localhost exception, the receipt
     base_steps: int = field(init=False)  # the budget it started with; max_steps grows when it is extended
 
     def __post_init__(self) -> None:
@@ -287,15 +292,24 @@ class _Repeats:
 
 
 class _Results:
-    """The tool results a run still sends whole, and the shortening of the older ones."""
+    """The tool results a run still sends whole, and the shortening (or, on a long budget, pruning) of the older ones."""
 
     def __init__(self) -> None:
         self.whole: list[tuple[int, str]] = []  # (index in the messages, the full text)
+        self.names: dict[int, str] = {}  # index in the messages -> the tool that gave it, for every result
+        self.pruned: set[int] = set()
 
-    def trim(self, messages: list[dict]) -> None:
-        """Shorten the text of the older tool results. Nothing else in the history changes: the model's own replies,
-        thinking included, go back as they were."""
+    def add(self, index: int, text: str, name: str) -> None:
+        self.whole.append((index, text))
+        self.names[index] = name or "tool"
+
+    def trim(self, messages: list[dict], *, prune: bool = False) -> None:
+        """Shorten the text of the older tool results, or prune them to one line each when `prune`. Nothing else in the
+        history changes: the model's own replies, thinking included, go back as they were."""
         if len(self.whole) <= KEEP_RESULTS + TRIM_BATCH:
+            return
+        if prune:
+            self.prune(messages)
             return
         old, self.whole = self.whole[:-KEEP_RESULTS], self.whole[-KEEP_RESULTS:]
         edited = [index for index, text in old if len(text) > SHORTENED_CHARS]
@@ -305,6 +319,16 @@ class _Results:
             if index in edited:  # a new dict: a request already sent keeps what it was sent
                 content = tools.untrusted(text, limit=SHORTENED_CHARS) + "\n(older result, shortened)"
                 messages[index] = {**messages[index], "content": content}
+
+    def prune(self, messages: list[dict]) -> None:
+        """Every result but the newest KEEP_RESULTS becomes one line naming its tool, shortened ones included."""
+        keep = {index for index, _ in self.whole[-KEEP_RESULTS:]}
+        self.whole = self.whole[-KEEP_RESULTS:]
+        for index, name in self.names.items():
+            if index in keep or index in self.pruned:
+                continue
+            self.pruned.add(index)
+            messages[index] = {**messages[index], "content": PRUNED.format(name=name)}
 
 
 def check_brief(brief: object) -> None:
@@ -467,10 +491,11 @@ class DesktopWorker:
 
     async def enqueue(
         self, chat_id: int, brief: str, container: str | None = None, *,
-        admit: Callable[[], Awaitable[str | None]] | None = None,
+        admit: Callable[[], Awaitable[str | None]] | None = None, build: dict | None = None,
     ) -> int:
         """Queue a task on this container. `admit` returns why the container may not start now (host full,
-        too little memory), or None; it runs once nothing else stands in the way."""
+        too little memory), or None; it runs once nothing else stands in the way. `build` is what a build asked for
+        (dom.projects.build_spec): its project is made or read last, once the task may start."""
         if chat_id != self.app.owner_id:
             raise ValueError("desktop tasks are available only in the owner's DM")
         check_brief(brief)
@@ -485,10 +510,26 @@ class DesktopWorker:
                 raise ValueError("I'm shutting down the desktop; try again in a moment")
             if not self.available():
                 raise ValueError("desktop is unavailable")
+            snapshot = approved = None
+            if build is not None:
+                if not self.app.config.desktop.builds.enabled:
+                    raise ValueError("builds are turned off ([desktop.builds] enabled = false)")
+                # A build that never finished here (a crash, a restart) gives its project back first.
+                await self._recover_staging()
+                project = projects.rel(build["kind"], build["name"])
+                if await self.app.store.active_build(project) is not None:
+                    raise ValueError(f"a build on {project} is already queued or running; one build at a time")
+                approved = projects.approved_from(await self.app.store.project_builds(project))
+                # Checked before the admission, which may take a one-use approval; made after it.
+                await asyncio.to_thread(projects.precheck, self.app.home.root, build, approved)
             if admit is not None and (reason := await admit()):
                 raise ValueError(reason)
-            task_id = await self.app.store.enqueue_desktop_task(chat_id, brief.strip(), self.container)
+            if build is not None:
+                snapshot = await asyncio.to_thread(projects.prepare, self.app.home.root, build, approved)
+            task_id = await self.app.store.enqueue_desktop_task(chat_id, brief.strip(), self.container, build=snapshot)
             if task_id is None:
+                if snapshot is not None:
+                    raise ValueError(f"I'm already on something{self._where}, or a build on that project is running")
                 raise ValueError(f"I'm already on something{self._where}")
             try:
                 bind_inbox(self.app.home.root, task_id)
@@ -497,6 +538,22 @@ class DesktopWorker:
             await self.app.store.record_owner_event(f"Queued desktop task #{await self.app.store.public_id('d', task_id)}")
             self._launch(task_id, chat_id)
             return task_id
+
+    async def _recover_staging(self) -> None:
+        """Clear this container's projects staging folder: the project its latest build named goes back to owner/,
+        anything else is quarantined (dom.projects.recover). Only where a staging folder exists (a local owner
+        container), and only when no build is running here."""
+        home = self.app.home.root
+        if not (projects.projects_dir(home) / projects.BUILDING / self.container).is_dir():
+            return
+        row = await self.app.store.last_container_build(self.container)
+        keep = None
+        if row is not None:
+            try:
+                keep = json.loads(row["build_json"])["name"]
+            except (KeyError, TypeError, ValueError):
+                keep = None
+        projects.recover(home, self.container, keep)
 
     def _launch(self, task_id: int, chat_id: int, *, guest: bool = False) -> None:
         # Do not inherit the caller's chat request or turn-log context.
@@ -514,6 +571,7 @@ class DesktopWorker:
                 log.warning("could not stop a stray desktop container (%s)", exc)
             else:
                 self.screen_reset()
+        await self._recover_staging()  # a build the previous process never finished gives its project back
         chat_id = self.app.owner_id
         if rows is None:
             rows = await self.app.store.desktop_tasks(chat_id, active=True, container=self.container) if chat_id is not None else []
@@ -938,6 +996,7 @@ class DesktopWorker:
     ) -> tuple[str, tuple[SendFile, ...], Skill | None]:
         task_id, chat_id, work_seconds = row["id"], row["chat_id"], self.work_seconds
         deadline = asyncio.get_running_loop().time() + work_seconds
+        await self._recover_staging()  # before every owner task: /projects holds nothing but this task's own build
         async with asyncio.timeout_at(deadline):
             client = await self.sandbox.ensure_running()
             await self._restore_screen(client)
@@ -946,27 +1005,133 @@ class DesktopWorker:
                 attached = []
             else:
                 attached = await upload_inbox(self.app.home.root, client, task_id, row["public_id"])
+            build = await self._open_build(client, row)
         brief = row["brief"]
         if attached:
             brief += f"\n\nThe owner attached files in {inbox_dir(row["public_id"])}/: " + ", ".join(attached)
         system_prompt = WORKER_SYSTEM_PROMPT + REPOSITORY_NOTE.format(url=self.app.config.update.repo_url)
         if getattr(self.sandbox, "workspace_mounted", False):
             system_prompt += WORKSPACE_NOTE.format(mount=WORKSPACE_MOUNT)
+        if build is not None:
+            system_prompt += build.note()
         if skills := skills_list(self.app.home):
             system_prompt += "\nApproved skill names and descriptions: " + json.dumps(skills, ensure_ascii=False)
         budget = self.max_steps
         await self.app.store.set_desktop_budget(task_id, budget)
+        names = frozenset(tools.NAMES) | (frozenset(building.NAMES) if build is not None else frozenset())
         run = Run(
-            task_id, chat_id, row["started_at"], system_prompt, brief, frozenset(tools.NAMES), budget, deadline,
+            task_id, chat_id, row["started_at"], system_prompt, brief, names, budget, deadline,
             step=lambda steps, until: self._step(task_id, chat_id, steps, until), tool=self._tool,
             ask_more=self._ask_more, redactions=progress.redactions, work_seconds=work_seconds,
-            inbox=inbox_dir(row["public_id"]),
+            inbox=inbox_dir(row["public_id"]), build=build,
         )
         run.tool = partial(self._owner_tool, run)
-        outcome = await self._loop(client, run, progress)
+        try:
+            try:
+                outcome = await self._loop(client, run, progress)
+            except LimitReached:
+                if build is not None:  # cut short: the receipt still says what Dom's code found
+                    progress.files = (*progress.files, *await self._close_build(client, run, progress))
+                raise
+            if build is not None:
+                outcome = (outcome[0], (*outcome[1], *await self._close_build(client, run, progress)), outcome[2])
+        finally:
+            if build is not None:  # however the task ended, the project leaves the container
+                await self._return_build(client, task_id, build)
         if getattr(self.sandbox, "workspace_mounted", False):
             await workspace.check_cap(self.app, fresh=True)  # a task that ends with the folder full tells the owner once
         return outcome
+
+    async def _open_build(self, client: SandboxClient, row: dict) -> building.Build | None:
+        """The build a task is, ready to work on, or None for a plain task. A build needs the projects folder in this
+        container: a remote desktop, or one started without the folder, cannot run it."""
+        if not row.get("build_json"):
+            return None
+        if not getattr(self.sandbox, "projects_mounted", False):
+            raise SandboxError("builds need a local desktop with the projects folder mounted; see the Files page")
+        settings = self.app.config.desktop.builds
+        build = building.Build.from_row(row, getattr(self.sandbox, "projects_mount", projects.MOUNT))
+        build.test_seconds, build.serve_seconds = settings.test_seconds, settings.serve_seconds
+        build.container, build.home = self.container, self.app.home.root
+        await self._recover_staging()
+        previous = [item for item in await self.app.store.project_builds(build.project, limit=20) if item["id"] != row["id"]]
+        # Synchronous on purpose: no await between the move in and the protection that moves it back, so a cancel or
+        # a timeout can never leave the project in the container's folder.
+        try:
+            projects.check_out(build.home, self.container, build.kind, build.name)
+        except projects.ProjectError as error:
+            raise SandboxError(f"the build could not start: {error}") from None
+        fingerprinted = False
+        try:
+            build.tests_before = await asyncio.to_thread(projects.fingerprint, build.home, build.parts)
+            fingerprinted = True
+            build.tests_between = projects.drift_since(previous, build.tests_before)
+            # In the container from here: a crash before the end is recorded shows on the next build's receipt.
+            await self.app.store.set_build_end(row["id"], json.dumps({"open": True}))
+            await building.start(client, build)
+        except BaseException:
+            projects.check_in(build.home, self.container, build.kind, build.name)
+            if fingerprinted:  # the engine never ran: the project is as it was when it moved in
+                try:
+                    await self.app.store.set_build_end(row["id"], json.dumps({"tests": build.tests_before}))
+                except Exception:
+                    log.info("build %s: its end was not recorded", build.ref)
+            raise
+        return build
+
+    async def _return_build(self, client: SandboxClient, task_id: int, build: building.Build) -> None:
+        """Move the project out of the container, once. First kill whatever there still touches /projects (a server
+        or shell the build left), stopping the whole container when the helper does not confirm it. On a local desktop
+        the helper starts from this machine with `docker exec`, not through the container's shell. It is still
+        housekeeping, so leftovers don't watch the next build, not a boundary: a process of the same user could get in
+        its way, and nothing the checks or the receipt rely on is read in the container. Then, with the project back here, record the test fingerprints the next build
+        compares; a project that could not come back records nothing, which the next build reads as unknown."""
+        if build.returned:
+            return
+        build.returned = True
+        try:
+            try:
+                answer = await building.helper(client, {"action": "reap", "mount": build.mount},
+                                               via=getattr(self.sandbox, "exec_helper", None))
+                clean = answer.get("verified") is True and not answer.get("left")
+            except (SandboxError, OSError, ValueError, TimeoutError):
+                clean = False
+            if not clean and (stop := getattr(self.sandbox, "stop", None)) is not None:
+                log.warning("build %s: processes left in /projects could not all be stopped; stopping the desktop", build.ref)
+                try:
+                    await stop()
+                except SandboxError as exc:
+                    log.warning("could not stop the desktop after a build (%s)", exc)
+                else:
+                    self.screen_reset()
+        finally:
+            projects.check_in(build.home, self.container, build.kind, build.name)
+        if projects.staged_in(build.home, build.kind, build.name) is not None:
+            return
+        end = await asyncio.to_thread(projects.fingerprint, build.home, build.home_parts)
+        await self.app.store.set_build_end(task_id, json.dumps({"tests": end}))
+
+    async def _close_build(self, client: SandboxClient, run: Run, progress: Progress) -> tuple[SendFile, ...]:
+        """Dom's own checks once the engine stopped: commit what it left in the container, move the project back here,
+        then check it in fresh containers of Dom's own (dom/desktop/checks.py). They write the receipt and decide the
+        outcome, whatever the engine said. Returns the screenshot of the running app, when there is one."""
+        build = run.build
+        assert build is not None
+        config = self.app.config
+
+        def is_secret(text: str) -> bool:
+            return redact_secrets(text, config) != text
+
+        closed = await building.close(client, build)
+        await self._return_build(client, run.task_id, build)
+        runner = getattr(self.sandbox, "check_runner", None) or checks.Docker(config)
+        receipt, files = await building.verify(runner, build, progress.outcome or None, is_secret=is_secret, closed=closed)
+        receipt["tests"] = receipt.get("tests") and {
+            **receipt["tests"], "tail": redact_secrets(self._redact(client, receipt["tests"].get("tail", ""), run), config),
+        }
+        await self.app.store.set_desktop_receipt(run.task_id, json.dumps(receipt, ensure_ascii=False))
+        progress.outcome = receipt["outcome"]
+        return files
 
     async def work_own(
         self, row: dict, brief: str, owner: int, guard: Callable[[SandboxClient], Awaitable[str | None]],
@@ -1051,7 +1216,7 @@ class DesktopWorker:
                     if clock() >= run.soft_deadline:
                         why = "time"
                         break
-                    results.trim(messages)
+                    results.trim(messages, prune=run.max_steps > PRUNE_STEPS)
                     try:
                         async with asyncio.timeout_at(run.soft_deadline) as limit:
                             try:
@@ -1098,6 +1263,12 @@ class DesktopWorker:
                         self.sandbox.touch()
                         if getattr(self.sandbox, "workspace_mounted", False) and await workspace.check_cap(self.app):
                             raise SandboxError(workspace.FULL_MESSAGE)  # the mount has no quota: stop what fills it
+                        if run.build is not None and (too_big := await asyncio.to_thread(
+                            projects.size_problem, self.app.home.root, run.build.kind, run.build.name,
+                            project_mb=self.app.config.desktop.builds.project_mb,
+                            total_mb=self.app.config.desktop.builds.total_mb, container=run.build.container,
+                        )):
+                            raise SandboxError(too_big)
                         name = ""
                         try:
                             name, args = tools.arguments(call["function"])
@@ -1205,7 +1376,7 @@ class DesktopWorker:
                                 )
                         content += f"\n[{run.budget_left(steps)}]"
                         if name != "skill_view":  # a skill is a reference for the whole task
-                            results.whole.append((len(messages), text))
+                            results.add(len(messages), text, name)
                         messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
                 # A guest task's time is the guest limit: running out of it wraps up, and no extension adds any.
                 if why in ("loop", "early", "cost") or run.ask_more is None or (run.guest and why == "time"):
@@ -1215,6 +1386,8 @@ class DesktopWorker:
                 run.deadline += clock() - before  # the wait for the owner is not working time
                 if not granted:
                     break
+                if run.max_steps + granted > PRUNE_STEPS:  # pruned before the budget goes past it, never after
+                    results.prune(messages)
                 # More steps come with a matching share of working time, except for a guest task.
                 run.extensions += 1
                 run.max_steps += granted
@@ -1544,8 +1717,15 @@ class DesktopWorker:
             if refusal is not None:
                 return refusal
             return await client.upload_browser_file(args["selector"], norm)
-        if name == "browse" and (refusal := await self._open_refusal(run, args["url"])) is not None:
-            return refusal
+        if run.build is not None and name in building.NAMES:
+            return await building.tool(client, run.build, name, args)
+        if name == "browse":
+            local = building.loopback_port(args["url"]) if run.build is not None else None
+            if local is not None:
+                if local != run.build.manifest.port:
+                    return building.LOCAL_REFUSAL.format(port=run.build.manifest.port or "(none)")
+            elif (refusal := await self._open_refusal(run, args["url"])) is not None:
+                return refusal
         if name == "save_screenshot":
             stem = PurePosixPath(safe_filename(args.get("name"))).stem or "screenshot"
             path = f"{OUTBOX_DIR}/{'' if self.container == DEFAULT else self.container + '-'}{stem}.png"
@@ -1575,7 +1755,15 @@ class DesktopWorker:
         redirect or a late navigation can reach a site this run was not cleared for: it gets the same Ask, Allow or
         Never as opening it with browse (credentials spec §5.1). Checked after every page tool, so a host that could
         not be read once is caught by the next one. A refusal closes the page, and the result of the action, which
-        may be that page's text, is dropped for the refusal."""
+        may be that page's text, is dropped for the refusal. A build's own app, on its declared port of the
+        container's localhost, is the one exception; any other local address is closed."""
+        if run.build is not None:
+            local = building.loopback_port(await self._browser_url(client))
+            if local is not None:
+                if local == run.build.manifest.port:
+                    return None
+                await self._close_page(client)
+                return building.LOCAL_REFUSAL.format(port=run.build.manifest.port or "(none)") + " The page was closed."
         host = await self._browser_host(client)
         canonical = normalize_site(host) or host if host else None  # an IP literal is its own site, as for browse
         if not canonical:

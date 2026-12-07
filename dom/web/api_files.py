@@ -1,5 +1,6 @@
-"""JSON API for the Files page: browse the shared workspace and what Dom may read in his home, preview text and
-images, upload into the workspace, download, and delete from it.
+"""JSON API for the Files page: browse the shared workspace, Dom's projects and what Dom may read in his home, preview
+text and images, upload into the workspace, download, and delete from it. Projects are read-only here; a project's
+folder also lists its recent commits, as the latest build's receipt recorded them (the dashboard never runs git).
 
 Every path goes through dom/workspace.py: no `..`, no links, nothing outside the workspace or the home's four readable
 folders (memory, media, briefs, skills, which are read-only here). `private/`, `.env` and the database are never
@@ -23,7 +24,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom import workspace
+from dom import projects, workspace
 from dom.web.model_settings import _input
 from dom.web.shared import owner_app
 from dom.workspace import IMAGE_TYPES, MAX_FILE_BYTES, Tree, WorkspaceError
@@ -34,7 +35,7 @@ PREFIX = "/api/files"
 GUARDED_PREFIX = PREFIX + "/"
 JSON_POSTS = {f"{PREFIX}/upload", f"{PREFIX}/delete"}
 MAX_UPLOAD = MAX_FILE_BYTES * 4 // 3 + 4096  # the file as base64 with JSON around it
-Area = Literal["workspace", "home"]
+Area = Literal["workspace", "home", "projects"]
 
 
 class Strict(BaseModel):
@@ -56,9 +57,25 @@ def _tree(request: Request, area: str) -> Tree:
     if area == "home":
         return workspace.home_view(app.home.root)
     try:
+        if area == "projects":
+            return projects.tree(app.home.root)
         return workspace.workspace(app.home.root)
-    except WorkspaceError as error:
+    except (WorkspaceError, projects.ProjectError) as error:
         raise HTTPException(409, str(error)) from None
+
+
+async def _project_history(app, path: str) -> dict | None:
+    """For a project's own folder (`owner/<name>`): its recent commits and its latest build's checks, from the receipt."""
+    kind, _, name = path.partition("/")
+    if kind not in projects.KINDS or not projects.NAME.fullmatch(name):
+        return None
+    for row in await app.store.project_builds(projects.rel(kind, name)):
+        if (receipt := projects.receipt_of(row)) is not None:
+            return {
+                "commits": receipt.get("commits") or [], "build": row["public_id"],
+                "checks": projects.summary(receipt), "checked_at": row.get("finished_at"),
+            }
+    return {"commits": [], "build": None, "checks": None, "checked_at": None}
 
 
 def _refused(error: WorkspaceError) -> HTTPException:
@@ -73,8 +90,9 @@ async def list_files(request: Request, area: Area = "workspace", path: str = Que
     except WorkspaceError as error:
         raise _refused(error) from None
     shared = area == "workspace"
+    history = await _project_history(owner_app(request), listing["path"]) if area == "projects" else None
     return {
-        "area": area, "writable": tree.writable, **listing,
+        "area": area, "writable": tree.writable, **listing, "project": history,
         # What the page tells the owner beside the files: the desktop runs without the workspace, or it is over its cap.
         "mount_problem": workspace.mount_problem(request.app.state.dom.home.root) if shared else None,
         "full": shared and await asyncio.to_thread(workspace.measure, request.app.state.dom.home.root, fresh=True) > workspace.MAX_TOTAL_BYTES,

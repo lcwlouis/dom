@@ -10,7 +10,7 @@ has its pages as tabs under its header.
 | --- | --- | --- |
 | **Chat** | **Talk**, **Chats** | Talk is the same private conversation you have with Dom in Telegram, with turn details available, and can open any approved chat. Chats lists approved and pending chats, with presence, presets, personality and a card for sticker sets. |
 | **Today** | **Today**, **Tasks**, **Reminders**, **Jobs**, **Own work** | Presence, today's vibe, goals and recent activity, then what Dom is doing for you: desktop tasks, reminders, scheduled jobs, his own work and skills. |
-| **Library** | **Memory**, **Review**, **World**, **Briefs**, **Files**, **Media** | Notes and persona, edits and imports to review, Dom's routines and places, the briefs he wrote, the shared workspace, and saved media and exports. |
+| **Library** | **Memory**, **Review**, **World**, **Briefs**, **Files**, **Media** | Notes and persona, edits and imports to review, Dom's routines and places, the briefs he wrote, the shared workspace and the projects he builds (read-only, with their recent commits and checks), and saved media and exports. |
 | **Settings** | **Settings**, **Access**, **Plugins**, **Spend**, **Usage**, **Activities**, **Carried history**, **Context**, **Turn log** | Models, providers, permissions and services; saved logins and approvals history; plugins and spend; what other chats may know about you, where enabled; and the turn log. |
 | **Waiting for you** | | Pending decisions across chats, memory and tasks, at the foot of the sidebar and the top of the phone menu. |
 

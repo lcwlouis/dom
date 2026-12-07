@@ -716,6 +716,38 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("files: a project shows its commits and the checks Dom's own code ran, read-only", async ({ page }) => {
+    const problems = await watch(page);
+    const entry = (name: string, kind: "dir" | "file") => ({ name, kind, size: kind === "file" ? 120 : null, modified: "2026-11-22T17:30:00+00:00" });
+    const listing = (path: string, entries: unknown[], project: unknown = null) => ({
+      area: "projects", path, writable: false, entries, truncated: false, mount_problem: null, full: false, project,
+    });
+    await page.route("**/api/files/list?area=projects*", async (route) => {
+      const path = new URL(route.request().url()).searchParams.get("path") ?? "";
+      if (path === "") return route.fulfill({ json: listing("", [entry("own", "dir"), entry("owner", "dir")]) });
+      if (path === "owner") return route.fulfill({ json: listing("owner", [entry("tide-chart", "dir")]) });
+      return route.fulfill({ json: listing("owner/tide-chart", [entry("app.py", "file"), entry("dom-project.toml", "file")], {
+        build: "d2", checked_at: "2026-11-22T17:30:00+00:00",
+        checks: { built: true, tests: "fail", runs: "yes", outcome: "partial", required: "build_test_run" },
+        commits: [
+          { sha: "4f1c2a9e0b7d", subject: "Dom build #d2: chart the week's tides", at: "2026-11-22T17:30:00+00:00" },
+          { sha: "9a03be51c2f4", subject: "Start tide-chart", at: "2026-11-22T17:10:00+00:00" },
+        ],
+      }) });
+    });
+    await page.goto("/app/work/files");
+    await page.getByRole("button", { name: "Projects", exact: true }).click();
+    await expect(page.getByText("What Dom builds, one git repo each")).toBeVisible();
+    const entries = page.getByRole("list", { name: "Files and folders" });
+    await entries.getByRole("button", { name: "owner, folder" }).click();
+    await entries.getByRole("button", { name: "tide-chart, folder" }).click();
+    const history = page.getByRole("region", { name: "Recent commits" });
+    await expect(history.getByText("Start tide-chart")).toBeVisible();
+    await expect(history.getByText("Last build checked by Dom's code: built yes, tests fail, runs yes. Not done.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upload here" })).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+
   test("files: a workspace listing that lands after switching area is dropped, so Upload never shows for the wrong place", async ({ page }) => {
     const problems = await watch(page);
     let release: () => void = () => {};

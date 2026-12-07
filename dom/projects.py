@@ -1,0 +1,1125 @@
+"""Dom's projects: git repos under `<home>/projects/` that builds work on, their manifest, and the receipt rules.
+
+A build is a desktop task on one project (coding-agency design §1). The project folder lives in the home. For the
+length of a build, and only then, Dom moves that one project into the container's staging folder
+(`projects/.building/<container>/`), which is what the owner's local container sees at `/projects`; afterwards it moves
+it back. No other project, and nothing of `own/`, is ever in a container, and a plain task sees an empty `/projects`.
+Dom's own projects go in `own/` and the ones the owner asked for in `owner/`; this phase builds only `owner/` projects,
+and only when the owner asks.
+
+Each project has a small `dom-project.toml`: its name, a one-line why, the test command, the run command and the port.
+Dom's code writes it when the project is made or when the owner restates its commands, and a build keeps the copy it
+started with: the harness checks with that copy, so an engine that edits the file changes nothing on the receipt. The
+next build compares the file with the copy the last build used and refuses a file that changed in between, until the
+owner states the commands again.
+
+A receipt (§3) says only what Dom's code checked itself after the engine stopped. `outcome` turns those checks into
+`done`, `partial` or `blocked`; it is the one place that decides, and it never says done when a required check failed.
+
+The folder is written by the desktop container, so every read here goes through `workspace.Tree` (no links, one name
+per file). Dom's host never runs git on a project: a repo's own config could make git run a program. Everything git is
+asked happens inside the container.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import stat
+import time
+import tomllib
+from dataclasses import asdict, dataclass
+from pathlib import Path, PurePosixPath
+
+from dom.workspace import Tree, WorkspaceError
+
+log = logging.getLogger(__name__)
+
+PROJECTS_DIR = "projects"
+MOUNT = "/projects"  # where the owner's desktop sees the folder
+OWN, OWNER = "own", "owner"
+KINDS = (OWN, OWNER)
+MANIFEST = "dom-project.toml"
+NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
+WHY_LIMIT = 200
+COMMAND_LIMIT = 500
+# The ports a project may serve on, inside the container. Well clear of the sandbox's own services (its API, VNC and
+# the browser's debugging port), and the harness refuses a port that already answers before it starts the app.
+PORTS = range(3000, 5900)
+RESERVED_PORTS = frozenset({4096})  # the sandbox image's own coding-agent port
+# What a build must show to be done. Every set includes a commit: no commit, nothing was built.
+CHECKS = {
+    "build_test": ("built", "tests"),
+    "build_run": ("built", "runs"),
+    "build_test_run": ("built", "tests", "runs"),
+}
+CHECK_WORDS = {"build_test": "build and test", "build_run": "build and run", "build_test_run": "build, test and run"}
+# Files a change to which is a change to the tests, shown on the receipt so "tests pass" after deleting tests shows.
+TEST_PATH = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|spec)/|(?:^|/)test_[^/]*$|_test\.[a-z]+$|\.(?:test|spec)\.[a-z]+$|(?:^|/)conftest\.py$",
+    re.IGNORECASE,
+)
+# Folders a project's dependencies or caches live in: counted toward the size caps (they fill the disk like anything
+# else), but not backed up and not fingerprinted.
+DEPENDENCY_DIRS = frozenset({
+    "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".next",
+})
+PROJECT_MB = 200  # per project, dependency folders included
+TOTAL_MB = 2000  # all projects
+BUILDING = ".building"  # projects/.building/<container>/: what that container sees at /projects, during a build only
+FINGERPRINT_FILES = 5000
+FINGERPRINT_BYTES = 50_000_000
+MAX_WALK = 200_000
+USAGE_TTL = 5.0
+SCAN_BYTES = 1_000_000  # a changed file larger than this is not scanned for secrets
+SCAN_FILES = 200
+
+
+class ProjectError(ValueError):
+    """A refusal with a sentence fit for the model or the owner."""
+
+
+@dataclass(frozen=True)
+class Manifest:
+    name: str
+    why: str
+    test: str = ""
+    run: str = ""
+    port: int | None = None
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+def _line(value: object, field: str, limit: int, *, required: bool = False) -> str:
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise ProjectError(f"{field} must be text")
+    text = value.strip()
+    if "\n" in text or "\r" in text or "\0" in text:
+        raise ProjectError(f"{field} must be one line")
+    if len(text) > limit:
+        raise ProjectError(f"{field} is longer than {limit} characters")
+    if required and not text:
+        raise ProjectError(f"{field} is required")
+    return text
+
+
+def check_name(name: object) -> str:
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        raise ProjectError("project must be 1 to 40 lowercase letters, digits and hyphens, starting and ending with a letter or digit")
+    return name
+
+
+def check_port(port: object) -> int | None:
+    if port is None:
+        return None
+    if type(port) is not int or port not in PORTS or port in RESERVED_PORTS:
+        raise ProjectError(f"port must be a whole number from {PORTS.start} to {PORTS.stop - 1}, but not 4096")
+    return port
+
+
+def manifest_from(values: dict) -> Manifest:
+    """A manifest from the fields a build asked for, or ProjectError naming the field that is wrong."""
+    manifest = Manifest(
+        name=check_name(values.get("name")),
+        why=_line(values.get("why"), "why", WHY_LIMIT, required=True),
+        test=_line(values.get("test"), "test_command", COMMAND_LIMIT),
+        run=_line(values.get("run"), "run_command", COMMAND_LIMIT),
+        port=check_port(values.get("port")),
+    )
+    if manifest.run and manifest.port is None:
+        raise ProjectError("a project with a run_command needs a port")
+    return manifest
+
+
+def parse_manifest(text: str) -> Manifest:
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        raise ProjectError(f"{MANIFEST} is not valid TOML") from None
+    unknown = set(data) - {"name", "why", "test", "run", "port"}
+    if unknown:
+        raise ProjectError(f"{MANIFEST} has keys it should not: {', '.join(sorted(unknown))}")
+    return manifest_from(data)
+
+
+def render_manifest(manifest: Manifest) -> str:
+    # JSON strings are TOML basic strings: the same escapes, double quotes and no raw control characters.
+    lines = [
+        "# Written by Dom when the project was made. A build checks with the copy it started with.",
+        f"name = {json.dumps(manifest.name)}",
+        f"why = {json.dumps(manifest.why, ensure_ascii=False)}",
+        f"test = {json.dumps(manifest.test, ensure_ascii=False)}",
+        f"run = {json.dumps(manifest.run, ensure_ascii=False)}",
+    ]
+    if manifest.port is not None:
+        lines.append(f"port = {manifest.port}")
+    return "\n".join(lines) + "\n"
+
+
+# ---- the folder ------------------------------------------------------------------------------------------------------
+
+
+def projects_dir(home: Path) -> Path:
+    return Path(home) / PROJECTS_DIR
+
+
+def ensure_projects(home: Path) -> Path:
+    """The projects folder with `own/` and `owner/`, created owner-only. A link in its place is refused."""
+    folder = projects_dir(home)
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except FileExistsError:
+        pass
+    if folder.is_symlink() or not folder.is_dir():
+        raise ProjectError("The projects folder must be a regular folder in the home.")
+    for kind in KINDS:
+        child = folder / kind
+        try:
+            child.mkdir(mode=0o755, exist_ok=True)
+        except FileExistsError:
+            pass
+        if child.is_symlink() or not child.is_dir():
+            raise ProjectError(f"projects/{kind} must be a regular folder.")
+    return folder
+
+
+def tree(home: Path) -> Tree:
+    """The dashboard's read-only view of every project."""
+    return Tree(ensure_projects(home), writable=False)
+
+
+def rel(kind: str, name: str) -> str:
+    return f"{kind}/{name}"
+
+
+def container_path(kind: str, name: str, mount: str = MOUNT) -> str:
+    return f"{mount.rstrip('/')}/{kind}/{name}"
+
+
+# ---- staging: the one project a build works on, in its container's folder ---------------------------------------------
+
+
+def _subdir(parent: int, name: str, mode: int) -> int:
+    try:
+        os.mkdir(name, mode, dir_fd=parent)
+    except FileExistsError:
+        pass
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+
+
+def stage(home: Path, container: str) -> Path:
+    """The folder a local owner container sees at /projects (`projects/.building/<container>`), made if missing, with
+    `owner/` in it. Empty except during a build. A link anywhere on the way is refused."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", container):
+        raise ProjectError("a container name the projects folder can use is lowercase letters, digits and hyphens")
+    root = os.open(ensure_projects(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        building = _subdir(root, BUILDING, 0o700)
+        try:
+            mine = _subdir(building, container, 0o755)
+            try:
+                os.close(_subdir(mine, OWNER, 0o755))
+            finally:
+                os.close(mine)
+        finally:
+            os.close(building)
+    except OSError as error:
+        raise ProjectError(f"the projects staging folder could not be made ({type(error).__name__})") from None
+    finally:
+        os.close(root)
+    return projects_dir(home) / BUILDING / container
+
+
+CHECKS_DIR = ".checks"  # projects/.checks/: the checks' scratch files (unnamed, gone when closed)
+
+
+def scratch(home: Path) -> Path:
+    """A folder of Dom's own for the checks' temporary files, on disk under the home rather than in /tmp (which can be
+    memory). Made if missing, mode 0700, never through a link."""
+    root = os.open(ensure_projects(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.close(_subdir(root, CHECKS_DIR, 0o700))
+    finally:
+        os.close(root)
+    return projects_dir(home) / CHECKS_DIR
+
+
+def _move(home: Path, source: tuple[str, ...], target: tuple[str, ...], name: str) -> None:
+    """Rename `name` from one folder of the projects folder to another, by directory descriptors (no link followed,
+    no name replaced)."""
+    root = os.open(projects_dir(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    opened = []
+    try:
+        def walk(parts: tuple[str, ...]) -> int:
+            fd = root
+            for part in parts:
+                fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                opened.append(fd)
+            return fd
+
+        src, dst = walk(source), walk(target)
+        info = os.stat(name, dir_fd=src, follow_symlinks=False)
+        if not stat.S_ISDIR(info.st_mode):
+            raise ProjectError(f"project {name} is not a folder")
+        try:
+            os.stat(name, dir_fd=dst, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ProjectError(f"project {name} could not be moved: something is already there")
+        os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)
+    finally:
+        for fd in reversed(opened):
+            os.close(fd)
+        os.close(root)
+
+
+def _open_dir(home: Path, parts: tuple[str, ...]) -> int:
+    """A directory below the projects folder, opened one part at a time without following links (the container can
+    put a link anywhere in its staging folder). OSError when any part is missing or not a folder."""
+    fd = os.open(projects_dir(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts:
+            if part in ("", ".", "..") or "/" in part:
+                raise FileNotFoundError(part)
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def staged(container: str, kind: str, name: str) -> tuple[str, ...]:
+    """The parts, below the projects folder, of a project staged for a container's build."""
+    return (BUILDING, container, kind, name)
+
+
+def read_in(home: Path, parts: tuple[str, ...], path: str, limit: int) -> bytes | None:
+    """A regular file's first `limit` bytes, `path` below the folder `parts` names, every part opened without following
+    links; None when it is not there, not a regular file or has more than one name."""
+    pure = PurePosixPath(path)
+    if pure.is_absolute() or not pure.parts or any(part in ("..", ".git") for part in pure.parts):
+        return None
+    try:
+        folder = _open_dir(home, (*parts, *pure.parts[:-1]))
+    except OSError:
+        return None
+    try:
+        fd = os.open(pure.parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except OSError:
+        return None
+    finally:
+        os.close(folder)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        os.close(fd)  # a folder, a device or a hard link: never opened as a file (fdopen refuses a folder)
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        return handle.read(limit)
+
+
+def check_out(home: Path, container: str, kind: str, name: str) -> Path:
+    """Move a project into its container's staging folder for a build; return where it now is on this machine."""
+    stage(home, container)
+    try:
+        _move(home, (kind,), (BUILDING, container, kind), name)
+    except FileNotFoundError:
+        raise ProjectError(f"there is no project {name}") from None
+    except OSError as error:
+        raise ProjectError(f"project {name} could not be moved in for the build ({type(error).__name__})") from None
+    return projects_dir(home) / BUILDING / container / kind / name
+
+
+def check_in(home: Path, container: str, kind: str, name: str) -> None:
+    """Move a project back from its container's staging folder once the build is over. Never raises: a project that
+    cannot go back stays staged (out of every other container, whose staging folders are their own) and is logged."""
+    try:
+        _move(home, (BUILDING, container, kind), (kind,), name)
+    except FileNotFoundError:
+        pass
+    except (OSError, ProjectError) as error:
+        log.warning("project %s/%s stayed in the %s staging folder (%s)", kind, name, container, type(error).__name__)
+
+
+QUARANTINE = ".quarantine"  # projects/.quarantine/: what a container left in its staging folder that is no project of a build
+
+
+def _quarantine(home: Path, parts: tuple[str, ...], name: str, container: str) -> None:
+    """Move one entry out of a staging folder into projects/.quarantine/ under a new name, by directory descriptors;
+    it never lands in owner/."""
+    root = os.open(projects_dir(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        target = _subdir(root, QUARANTINE, 0o700)
+        try:
+            source = _open_dir(home, parts)
+            try:
+                os.rename(name, f"{container}-{int(time.time())}-{os.urandom(3).hex()}-{name[:60]}",
+                          src_dir_fd=source, dst_dir_fd=target)
+            finally:
+                os.close(source)
+        finally:
+            os.close(target)
+    finally:
+        os.close(root)
+
+
+def recover(home: Path, container: str, keep: str | None) -> list[str]:
+    """Clear this container's staging folder after a build that never finished (a crash, a restart, a cancel at the
+    wrong moment). Only `keep`, the project this container's latest build named, goes back to owner/. Anything else
+    (another name, a file, a link, an own/ folder the container made) is quarantined and logged, never imported. Returns
+    what was quarantined. Never raises."""
+    quarantined: list[str] = []
+    try:
+        stage(home, container)
+        base = (BUILDING, container)
+        fd = _open_dir(home, base)
+        try:
+            top = sorted(os.listdir(fd))
+        finally:
+            os.close(fd)
+        for entry in top:
+            if entry != OWNER:
+                _quarantine(home, base, entry, container)
+                quarantined.append(entry)
+        fd = _open_dir(home, (*base, OWNER))
+        try:
+            names = sorted(os.listdir(fd))
+        finally:
+            os.close(fd)
+        for name in names:
+            if name == keep and NAME.fullmatch(name):
+                check_in(home, container, OWNER, name)
+                if not os.path.lexists(projects_dir(home) / BUILDING / container / OWNER / name):
+                    continue
+            _quarantine(home, (*base, OWNER), name, container)
+            quarantined.append(f"{OWNER}/{name}")
+    except (OSError, ProjectError) as error:
+        log.warning("the %s staging folder could not be cleared (%s)", container, type(error).__name__)
+    if quarantined:
+        log.warning("moved %s from the %s staging folder to projects/%s", ", ".join(quarantined), container, QUARANTINE)
+    return quarantined
+
+
+def staged_in(home: Path, kind: str, name: str) -> str | None:
+    """The container whose staging folder holds this project (a build on it is running), or None. Walked without
+    following links."""
+    try:
+        fd = _open_dir(home, (BUILDING,))
+    except OSError:
+        return None
+    try:
+        containers = sorted(os.listdir(fd))
+    finally:
+        os.close(fd)
+    for container in containers:
+        try:
+            folder = _open_dir(home, (BUILDING, container, kind))
+        except OSError:
+            continue
+        try:
+            os.stat(name, dir_fd=folder, follow_symlinks=False)
+            return container
+        except OSError:
+            continue
+        finally:
+            os.close(folder)
+    return None
+
+
+def fingerprint(home: Path, parts: tuple[str, ...]) -> dict[str, str]:
+    """The SHA-256 of each test file (TEST_PATH) in a project folder on this machine (`parts` below the projects
+    folder), read without following links, skipping .git and dependency folders. Taken when a build starts: the harness
+    compares the commit it checks with it, so "tests changed" never rests on what git in the container says. Blocks:
+    call it through a thread."""
+    found: dict[str, str] = {}
+    seen = size = 0
+    stack: list[tuple[int, str]] = []
+    try:
+        stack.append((_open_dir(home, parts), ""))
+    except OSError:
+        return found
+    try:
+        while stack:
+            current, prefix = stack.pop()
+            try:
+                with os.scandir(current) as scan:
+                    entries = list(scan)
+                for entry in entries:
+                    seen += 1
+                    if seen > FINGERPRINT_FILES or size > FINGERPRINT_BYTES:
+                        return found
+                    path = f"{prefix}{entry.name}"
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISDIR(info.st_mode) and entry.name != ".git" and entry.name not in DEPENDENCY_DIRS:
+                        try:
+                            stack.append((os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current), path + "/"))
+                        except OSError:
+                            continue
+                    elif stat.S_ISREG(info.st_mode) and TEST_PATH.search(path):
+                        try:
+                            fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=current)
+                        except OSError:
+                            continue
+                        with os.fdopen(fd, "rb") as handle:
+                            data = handle.read(FINGERPRINT_BYTES)
+                        size += len(data)
+                        found[path] = hashlib.sha256(data).hexdigest()
+            finally:
+                os.close(current)
+    finally:
+        for left, _ in stack:
+            os.close(left)
+    return found
+
+
+def git_settings(home: Path, parts: tuple[str, ...]) -> dict[str, str]:
+    """The SHA-256 of the repo's own settings files (`.git/config` and each file in `.git/info/`: excludes, attributes),
+    read on this machine without following links. A build that changes them could hide a file from the commit or have
+    git rewrite one on its way in, so a change keeps the build from being done. Blocks: call it through a thread."""
+    found: dict[str, str] = {}
+    for folder, names in ((".git",), ("config",)), ((".git", "info"), None):
+        try:
+            fd = _open_dir(home, (*parts, *folder))
+        except OSError:
+            continue
+        try:
+            listed = names if names is not None else sorted(os.listdir(fd))[:50]
+            for name in listed:
+                try:
+                    handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(os.fstat(handle).st_mode):
+                    found["/".join((*folder, name))] = "not a file"  # a folder in its place is a change too
+                    os.close(handle)
+                    continue
+                with os.fdopen(handle, "rb") as stream:
+                    found["/".join((*folder, name))] = hashlib.sha256(stream.read(1_000_000)).hexdigest()
+        finally:
+            os.close(fd)
+    return found
+
+
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_BRANCH = re.compile(r"refs/heads/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
+
+
+_ABSENT = object()  # _read_git: the file is not there at all (as opposed to there but unusable)
+
+
+def _read_git(home: Path, parts: tuple[str, ...], folder: tuple[str, ...], name: str, limit: int) -> bytes | object | None:
+    """A file below the project's `.git`: its bytes; _ABSENT when it (or a folder on the way) does not exist; None when
+    something is there but is no plain readable file (a link, a folder, a device, unreadable). Never follows a link."""
+    try:
+        fd = _open_dir(home, (*parts, ".git", *folder))
+    except FileNotFoundError:
+        return _ABSENT
+    except OSError:
+        return None
+    try:
+        handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        return _ABSENT
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        regular = stat.S_ISREG(os.fstat(handle).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(handle)
+        return None
+    try:
+        with os.fdopen(handle, "rb") as stream:
+            data = stream.read(limit + 1)
+    except OSError:
+        return None
+    return data if len(data) <= limit else None
+
+
+def head_of(home: Path, parts: tuple[str, ...]) -> str | None:
+    """The commit a project's HEAD names, read on this machine from `.git/HEAD` and its branch, every part opened
+    without following links, and without running git. It must agree with git or say nothing: the branch's own file
+    wins; `packed-refs` counts only when that file is truly absent, and then only if it names the branch once. A link,
+    a non-regular or unreadable file, or anything git might read differently gives None, and the checks stop. Blocks:
+    call it through a thread."""
+    raw = _read_git(home, parts, (), "HEAD", 4096)
+    if not isinstance(raw, bytes):
+        return None
+    text = raw.decode("utf-8", errors="replace").strip()
+    if _SHA.fullmatch(text):
+        return text
+    ref = text.removeprefix("ref: ").strip() if text.startswith("ref: ") else ""
+    pieces = ref.split("/")
+    if not _BRANCH.fullmatch(ref) or any(piece in (".", "..") or piece.endswith(".lock") for piece in pieces):
+        return None
+    loose = _read_git(home, parts, tuple(pieces[:-1]), pieces[-1], 4096)
+    if isinstance(loose, bytes):
+        value = loose.decode("utf-8", errors="replace").strip()
+        return value if _SHA.fullmatch(value) else None
+    if loose is not _ABSENT:
+        return None
+    packed = _read_git(home, parts, (), "packed-refs", 20_000_000)
+    if not isinstance(packed, bytes):
+        return None
+    found = []
+    for line in packed.decode("utf-8", errors="replace").splitlines():
+        sha, _, name = line.strip().partition(" ")
+        if name.strip() == ref:
+            found.append(sha)
+    return found[0] if len(found) == 1 and _SHA.fullmatch(found[0]) else None
+
+
+UNRECORDED = "(the last build's end was not recorded)"
+
+
+def drift_since(previous: list[dict], now: dict[str, str]) -> list[str]:
+    """The test files that changed between the end of the last build on a project and the start of this one, outside
+    any build Dom checked: a process the last build left, or a hand edit. `previous` are the project's earlier build
+    rows, newest first; the last one that reached the container counts (`build_end_json` set when it moved in, and
+    replaced by its fingerprints when it moved out). One that moved in and never recorded its end (a crash) counts as
+    a change. Empty before a project's first build."""
+    for row in previous:
+        raw = row.get("build_end_json")
+        if not raw:
+            continue  # never reached the container: nothing ran on the project
+        try:
+            before = json.loads(raw).get("tests")
+        except (AttributeError, ValueError):
+            return [UNRECORDED]
+        if not isinstance(before, dict):
+            return [UNRECORDED]
+        return tests_changed(before, now)
+    return []
+
+
+def tests_changed(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """The test files added, removed or changed between two fingerprints, sorted."""
+    return sorted(path for path in set(before) | set(after) if before.get(path) != after.get(path))
+
+
+def read_manifest(home: Path, kind: str, name: str) -> Manifest | None:
+    """The project's manifest, None when there is no such project. ProjectError when it exists but is unusable."""
+    view = Tree(ensure_projects(home), writable=False)
+    try:
+        view.list(rel(kind, name))
+    except WorkspaceError:
+        return None
+    try:
+        _, data = view.read_bytes(f"{rel(kind, name)}/{MANIFEST}", limit=20_000)
+    except WorkspaceError:
+        raise ProjectError(f"project {name} has no readable {MANIFEST}") from None
+    manifest = parse_manifest(data.decode("utf-8", errors="replace"))
+    if manifest.name != name:
+        raise ProjectError(f"{MANIFEST} of {name} names another project ({manifest.name})")
+    return manifest
+
+
+def approved_from(rows: list[dict]) -> Manifest | None:
+    """The manifest the latest build of a project used (`Store.project_builds`, newest first): the copy the owner last
+    approved, kept by Dom, not the file the container could change. None before a project's first build."""
+    for row in rows:
+        try:
+            return Manifest(**json.loads(row["build_json"])["manifest"])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
+def manifest_drift(disk: Manifest, approved: Manifest) -> str:
+    """How the file on disk differs from the approved copy, in one line."""
+    changes = []
+    for field in ("why", "test", "run", "port"):
+        before, after = getattr(approved, field), getattr(disk, field)
+        if before != after:
+            changes.append(f"{field} {json.dumps(before, ensure_ascii=False)} → {json.dumps(after, ensure_ascii=False)}")
+    return "; ".join(changes)
+
+
+def _manifest_for(home: Path, spec: dict, approved: Manifest | None) -> tuple[Manifest | None, str | None]:
+    """The manifest a build will use, and what Dom writes ("create" a new project, "rewrite" its manifest, or None):
+    the commands the request states, else the file on disk when it still matches the approved copy. ProjectError when
+    the file changed since the last build."""
+    disk = read_manifest(home, spec["kind"], spec["name"])
+    if spec.get("create"):
+        stated = manifest_from(spec["create"])
+        return stated, "create" if disk is None else "rewrite" if disk != stated else None
+    if disk is None:
+        return None, None
+    if approved is not None and disk != approved:
+        raise ProjectError(
+            f"{MANIFEST} of {spec['name']} changed since the last build used it ({manifest_drift(disk, approved)}). "
+            "Nothing was started. To build with it, ask again stating its why, test_command, run_command and port; "
+            "to go back, state the ones it had."
+        )
+    return disk, None
+
+
+def precheck(home: Path, spec: dict, approved: Manifest | None = None) -> None:
+    """ProjectError when a build could never start: no such project and nothing to make it from, an unreadable
+    manifest or one that changed since the last build, or required checks the project has no command for. Reads only.
+    Blocks: call it through a thread."""
+    if (where := staged_in(home, spec["kind"], spec["name"])) is not None:
+        raise ProjectError(f"project {spec['name']} is in a build on the {where} desktop already; one build at a time")
+    manifest, _ = _manifest_for(home, spec, approved)
+    if manifest is None:
+        raise ProjectError(
+            f"there is no project {spec['name']} yet: to make it, give why (and test_command, or run_command and port)"
+        )
+    if problem := missing_checks(manifest, spec["checks"]):
+        raise ProjectError(problem)
+
+
+def prepare(home: Path, spec: dict, approved: Manifest | None = None) -> dict:
+    """Make or read the project a build asked for, and return the build's snapshot: the project and the manifest
+    copy the harness checks with. Commands the request states are written to the project's manifest. Blocks: call it
+    through a thread."""
+    kind, name = spec["kind"], spec["name"]
+    if (where := staged_in(home, kind, name)) is not None:
+        raise ProjectError(f"project {name} is in a build on the {where} desktop already; one build at a time")
+    manifest, write = _manifest_for(home, spec, approved)
+    if manifest is None:
+        raise ProjectError(f"there is no project {name} yet: to make it, give why (and test_command, or run_command and port)")
+    if write == "create":
+        _create(ensure_projects(home) / kind, name, render_manifest(manifest).encode())
+    elif write == "rewrite":
+        _rewrite(ensure_projects(home) / kind, name, render_manifest(manifest).encode())
+    created = write == "create"
+    if problem := missing_checks(manifest, spec["checks"]):
+        raise ProjectError(problem)
+    return {"kind": kind, "name": name, "checks": spec["checks"], "manifest": manifest.as_dict(), "created": created}
+
+
+def _rewrite(parent: Path, name: str, manifest: bytes) -> None:
+    """Replace an existing project's manifest with the one the owner stated, without following any link."""
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        folder = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            temp = f".{MANIFEST}.{os.urandom(6).hex()}"
+            out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=folder)
+            with os.fdopen(out, "wb") as handle:
+                handle.write(manifest)
+            try:
+                os.replace(temp, MANIFEST, src_dir_fd=folder, dst_dir_fd=folder)
+            except OSError:
+                os.unlink(temp, dir_fd=folder)
+                raise ProjectError(f"the {MANIFEST} of {name} could not be replaced") from None
+        finally:
+            os.close(folder)
+    finally:
+        os.close(fd)
+
+
+def _create(parent: Path, name: str, manifest: bytes) -> None:
+    """A new project folder holding only its manifest, made without following any link the container may have left."""
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            os.mkdir(name, 0o755, dir_fd=fd)
+        except FileExistsError:
+            raise ProjectError(f"project {name} could not be made: something is already there") from None
+        folder = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            out = os.open(MANIFEST, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=folder)
+            with os.fdopen(out, "wb") as handle:
+                handle.write(manifest)
+        finally:
+            os.close(folder)
+    finally:
+        os.close(fd)
+
+
+def build_spec(args: dict) -> dict | None:
+    """What a `start_desktop_task` call asks to build, checked without touching the disk; None for a plain task.
+    ProjectError names the argument that is wrong."""
+    name = args.get("project")
+    extras = [key for key in ("why", "test_command", "run_command", "port", "checks") if args.get(key) not in (None, "")]
+    if name in (None, ""):
+        if extras:
+            raise ProjectError(f"{extras[0]} only goes with project")
+        return None
+    check_name(name)
+    checks = args.get("checks") or "build_test"
+    if checks not in CHECKS:
+        raise ProjectError(f"checks must be one of {', '.join(CHECKS)}")
+    create = None
+    if args.get("why") not in (None, ""):
+        create = manifest_from({
+            "name": name, "why": args.get("why"), "test": args.get("test_command"), "run": args.get("run_command"),
+            "port": args.get("port"),
+        }).as_dict()
+    return {"kind": OWNER, "name": name, "checks": checks, "create": create}
+
+
+def check_spec(spec: object) -> dict:
+    """A stored build spec (an approval card's body) checked again as `build_spec` made it; ProjectError if it is not."""
+    if not isinstance(spec, dict) or spec.get("kind") != OWNER:
+        raise ProjectError("a build can only be on one of the owner's projects")
+    create = spec.get("create")
+    if create is not None and not isinstance(create, dict):
+        raise ProjectError("the new project's details are not readable")
+    fields = {"project": spec.get("name"), "checks": spec.get("checks")}
+    if create:
+        fields |= {"why": create.get("why"), "test_command": create.get("test"), "run_command": create.get("run"),
+                   "port": create.get("port")}
+    checked = build_spec(fields)
+    if checked is None:
+        raise ProjectError("a build needs a project")
+    if isinstance(shown := spec.get("shown"), dict):
+        checked["shown"] = manifest_from({**shown, "name": checked["name"], "why": shown.get("why") or "-"}).as_dict()
+    return checked
+
+
+def missing_checks(manifest: Manifest, checks: str) -> str | None:
+    """Why a build with these required checks could never be done on this project, or None."""
+    needed = CHECKS[checks]
+    if "tests" in needed and not manifest.test:
+        return f"project {manifest.name} has no test command, so a build that must pass tests could never be done; ask for build_run, or make the project with a test_command"
+    if "runs" in needed and not (manifest.run and manifest.port):
+        return f"project {manifest.name} has no run command and port, so a build that must run could never be done; ask for build_test"
+    return None
+
+
+def spec_detail(spec: dict) -> str:
+    """The lines an approval card shows about a build: the project, its checks, and the commands it will run (the ones
+    the request states, or the ones the project had when the card was made, in `shown`)."""
+    lines = [f"Project: projects/{spec['kind']}/{spec['name']}", f"Checks: {CHECK_WORDS[spec['checks']]}"]
+    commands = spec.get("create") or spec.get("shown")
+    if spec.get("create"):
+        lines.append(f"Project's why (stated, written to {MANIFEST}): {commands['why']}")
+    if isinstance(commands, dict):
+        lines.append(f"Test command: {commands.get('test') or '(none)'}")
+        run = commands.get("run")
+        lines.append(f"Run command: {run} (port {commands.get('port')})" if run else "Run command: (none)")
+    return "\n".join(lines)
+
+
+def command_lines(manifest: dict | None) -> list[str]:
+    """The commands a receipt's checks ran, as the owner approved them."""
+    if not isinstance(manifest, dict):
+        return []
+    run = manifest.get("run")
+    return [
+        f"Test command: {manifest.get('test') or '(none)'}",
+        f"Run command: {run} (port {manifest.get('port')})" if run else "Run command: (none)",
+    ]
+
+
+# ---- size --------------------------------------------------------------------------------------------------------------
+
+
+def _used(folder: int) -> tuple[int, int]:
+    """Bytes in regular files below an open directory, dependency folders included, without following links, and the
+    files seen."""
+    total = seen = 0
+    stack = [os.dup(folder)]
+    try:
+        while stack:
+            current = stack.pop()
+            try:
+                with os.scandir(current) as scan:
+                    entries = list(scan)
+                for entry in entries:
+                    seen += 1
+                    if seen > MAX_WALK:
+                        return total, seen
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(info.st_mode):
+                        total += info.st_size
+                    elif stat.S_ISDIR(info.st_mode):
+                        try:
+                            stack.append(os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current))
+                        except OSError:
+                            continue
+            finally:
+                os.close(current)
+    finally:
+        for left in stack:
+            os.close(left)
+    return total, seen
+
+
+_measured: dict[str, tuple[float, int, int]] = {}
+
+
+def size_problem(
+    home: Path, kind: str, name: str, *, project_mb: int = PROJECT_MB, total_mb: int = TOTAL_MB, fresh: bool = False,
+    container: str | None = None,
+) -> str | None:
+    """Why a build on this project must stop for size (the project or all projects over their caps, dependency folders
+    counted), or None. With `container`, the project is the one staged for that container's build. The walk is reused
+    for a few seconds, so a check between every step stays cheap. Blocks: call it through a thread."""
+    key = f"{home}:{container}:{kind}/{name}"
+    now = time.monotonic()
+    hit = _measured.get(key)
+    if hit is None or fresh or now - hit[0] >= USAGE_TTL:
+        try:
+            root = os.open(projects_dir(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            return None
+        try:
+            total, seen = _used(root)
+            try:
+                project = _open_dir(home, staged(container, kind, name) if container else (kind, name))
+            except OSError:
+                mine = 0
+            else:
+                try:
+                    mine, _ = _used(project)
+                finally:
+                    os.close(project)
+        finally:
+            os.close(root)
+        if seen > MAX_WALK:
+            total = 1 << 62  # a flood of tiny files counts as over any cap
+        hit = (now, mine, total)
+        _measured[key] = hit
+    _, mine, total = hit
+    if mine > project_mb * 1_000_000:
+        return f"project {name} is over its {project_mb} MB cap, so the build stopped"
+    if total > total_mb * 1_000_000:
+        return f"the projects folder is over its {total_mb} MB cap, so the build stopped"
+    return None
+
+
+# ---- receipts --------------------------------------------------------------------------------------------------------
+
+
+def tests_pass(receipt: dict) -> bool:
+    tests = receipt.get("tests")
+    return isinstance(tests, dict) and tests.get("exit") == 0 and not tests.get("timed_out")
+
+
+def runs(receipt: dict) -> bool:
+    run = receipt.get("runs")
+    status = run.get("status") if isinstance(run, dict) else None
+    return type(status) is int and 200 <= status < 300 and bool(run.get("screenshot"))
+
+
+def passed(receipt: dict) -> dict[str, bool]:
+    """Each check as Dom's code saw it."""
+    return {"built": receipt.get("built") is True, "tests": tests_pass(receipt), "runs": runs(receipt)}
+
+
+def outcome(receipt: dict, engine: str | None) -> str:
+    """The build's outcome from its checks: done only when every required check passed and the engine itself said done.
+    A failed check is partial, or blocked when the engine said it was blocked; the engine's own claim never lifts it."""
+    checks = CHECKS.get(receipt.get("checks"), ("built", "tests", "runs"))
+    seen = passed(receipt)
+    rigged = receipt.get("git_settings_changed") or receipt.get("tests_changed_between")
+    if all(seen[check] for check in checks) and engine == "done" and not rigged:
+        return "done"
+    return "blocked" if engine == "blocked" else "partial"
+
+
+def summary(receipt: dict) -> dict:
+    """The receipt as the chat model and the claim check see it: facts, no command output."""
+    seen = passed(receipt)
+    tests = receipt.get("tests")
+    run = receipt.get("runs")
+    return {
+        "project": receipt.get("project"),
+        "required": CHECK_WORDS.get(receipt.get("checks"), ""),
+        "built": seen["built"],
+        "tests": "none" if not isinstance(tests, dict) else "pass" if seen["tests"] else "fail",
+        "runs": "none" if not isinstance(run, dict) else "yes" if seen["runs"] else "no",
+        "tests_changed": len(receipt.get("tests_changed") or []),
+        "outcome": receipt.get("outcome"),
+    }
+
+
+def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
+    """What Dom's code checked, in its own words, for the owner and Dom's history. No engine words or command output;
+    without `names`, no file names either (the engine chose them), only how many."""
+    lines = []
+    diff = receipt.get("diff") or {}
+    if receipt.get("built"):
+        lines.append(
+            f"Built: commit {str(receipt.get('head') or '')[:10]}, {diff.get('files', 0)} files, "
+            f"+{diff.get('insertions', 0)} −{diff.get('deletions', 0)}."
+        )
+    else:
+        lines.append("Built: no. Nothing new was committed.")
+    tests = receipt.get("tests")
+    if not isinstance(tests, dict):
+        lines.append("Tests: not run (the project has no test command)." if not receipt.get("error") else "Tests: not run.")
+    elif tests.get("timed_out"):
+        lines.append(f"Tests: timed out after {tests.get('seconds', 0):.0f}s.")
+    elif tests.get("exit") is None:
+        lines.append("Tests: could not be run.")
+    else:
+        word = "pass" if tests["exit"] == 0 else "fail"
+        lines.append(f"Tests: {word} (exit {tests['exit']}, {tests.get('seconds', 0):.0f}s).")
+    if changed := receipt.get("tests_changed"):
+        if names:
+            shown = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
+            lines.append(f"Tests changed in this build: {shown}.")
+        else:
+            lines.append(f"Test files changed in this build: {len(changed)}.")
+    if receipt.get("manifest_changed"):
+        lines.append(f"The build changed {MANIFEST}; the checks used the copy it started with, and the next build needs its commands stated again.")
+    if between := receipt.get("tests_changed_between"):
+        if between == [UNRECORDED]:
+            lines.append("Dom has no record of the project as the last build left it, so test changes since then can't "
+                         "be ruled out and this build is not done.")
+        else:
+            lines.append(
+                f"Test files changed since the last build ended ({len(between)}), outside any build Dom checked, so "
+                "this build is not done."
+            )
+    if receipt.get("git_settings_changed"):
+        lines.append("The build changed the repo's own git settings (.git/config or .git/info), so it is not done.")
+    if left := receipt.get("left_out"):
+        lines.append(f"Not checked: {left} file(s) the build left outside the commit (the checks ran on the commit alone).")
+    run = receipt.get("runs")
+    if isinstance(run, dict):
+        if runs(receipt):
+            lines.append(f"Runs: port {run.get('port')} answered {run.get('status')} and a screenshot was saved.")
+        else:
+            lines.append(f"Runs: no ({RUN_ERRORS.get(run.get('error'), RUN_ERRORS['status'])}).")
+    if found := receipt.get("secrets"):
+        lines.append(f"Secret-like text in {len(found)} changed file(s): check before this leaves the box.")
+    if receipt.get("error"):
+        lines.append(f"Checks incomplete: {CHECK_ERRORS.get(receipt['error'], CHECK_ERRORS['checks'])}")
+    lines.extend(command_lines(receipt.get("manifest")))
+    lines.append("Looks right: not checked by code.")
+    return lines
+
+
+# Why the checks could not finish, in fixed words: what git or the project printed stays in the logs, never on the
+# receipt the owner reads as Dom's own.
+CHECK_ERRORS = {
+    "commit": "the build's work could not be committed or compared.",
+    "base": "the commit the build started from is gone.",
+    "export": "the commit could not be read out cleanly for the checks.",
+    "checks": "the checks stopped before they finished.",
+    "runner": "Dom could not start its check container on this computer.",
+}
+
+
+RUN_ERRORS = {
+    "status": "the port did not answer with a page of its own (2xx); a redirect does not count",
+    "start": "the app did not answer on its port in time",
+    "bind": "the app listened beyond 127.0.0.1",
+    "busy": "the port already answered before the app started",
+    "screenshot": "the app answered, but no screenshot could be taken",
+    "elsewhere": "the browser ended up on another address than the app's own",
+}
+
+
+# Words in a reply that claim a check. A claim stands only when the receipt shows that check passed.
+CLAIMS = {
+    "built": re.compile(r"\b(?:built it|(?:it'?s|it is|the build is) (?:built|done)|build (?:passed|succeeded|worked|is green)|committed (?:it|the change|the fix))\b", re.I),
+    "tests": re.compile(r"\b(?:(?:all |the )?tests? (?:all |now )?(?:pass(?:ed|es|ing)?|(?:are|is) (?:green|passing))|all green|green tests)\b", re.I),
+    "runs": re.compile(r"\b(?:it runs|it'?s running|(?:the )?app (?:is )?(?:running|up)|(?:it'?s|it is) (?:up|live) on|serving on)\b", re.I),
+}
+# A word that, before a claim in the same clause, turns it into something else: a denial ("not all tests pass"), a
+# condition ("once the tests pass") or a doubt ("I can't say the tests pass"). Elsewhere in the sentence it says nothing
+# about the claim: "the tests pass now, no errors left" still claims they pass.
+_UNCLAIM = re.compile(
+    r"\b(?:not|no|never|none|nothing|without|n't|didn'?t|don'?t|doesn'?t|isn'?t|aren'?t|wasn'?t|weren'?t|won'?t|can'?t|"
+    r"cannot|couldn'?t|haven'?t|hasn'?t|fail(?:ed|s|ing)?|if|whether|once|until|unless|when|before|after|hope|hoping|"
+    r"expect|should|would|might|may|maybe|check|checking|see|make sure|confirm|verify)\b",
+    re.I,
+)
+_CLAUSES = re.compile(r"[,;:()\u2014\u2013]|\s-\s|\b(?:but|and|though|although|while|yet|so)\b", re.I)
+
+
+def claimed(text: str) -> set[str]:
+    """The checks a reply claims passed. A claim counts unless a denial, condition or doubt comes before it in its own
+    clause; a question claims nothing."""
+    found = set()
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if sentence.rstrip().endswith("?"):
+            continue
+        for clause in _CLAUSES.split(sentence):
+            for check, pattern in CLAIMS.items():
+                for match in pattern.finditer(clause):
+                    if not _UNCLAIM.search(clause[:match.start()]):
+                        found.add(check)
+                        break
+    return found
+
+
+def unbacked(text: str, receipt: dict | None) -> set[str]:
+    """The checks a reply claims that this receipt does not back (all of them when there is no receipt)."""
+    claims = claimed(text)
+    if receipt is None:
+        return claims
+    seen = passed(receipt)
+    return {check for check in claims if not seen[check]}
+
+
+def named(text: str, project: object) -> bool:
+    """Whether a reply names this project ("owner/tide-chart" is named by "tide-chart")."""
+    if not isinstance(project, str) or "/" not in project:
+        return False
+    name = project.rsplit("/", 1)[1]
+    return re.search(rf"(?<![a-z0-9-]){re.escape(name)}(?![a-z0-9-])", text, re.I) is not None
+
+
+def summary_backs(text: str, summaries: list[dict]) -> bool | None:
+    """Whether the receipts a reply is about back every check it claims; None when it claims none. A reply is about the
+    builds whose projects it names, or else the latest build only (`summaries` newest first): another project's
+    passing receipt never backs it."""
+    claims = claimed(text)
+    if not claims:
+        return None
+    about = [item for item in summaries if named(text, item.get("project"))]
+    if about:
+        latest: dict[str, dict] = {}
+        for item in about:
+            latest.setdefault(item.get("project"), item)
+        about = list(latest.values())
+    else:
+        about = summaries[:1]
+    if not about:
+        return False
+    for item in about:
+        seen = {"built": item.get("built") is True, "tests": item.get("tests") == "pass", "runs": item.get("runs") == "yes"}
+        if not all(seen[check] for check in claims):
+            return False
+    return True
+
+
+def scan_secrets(home: Path, parts: tuple[str, ...], paths: list[str], is_secret) -> list[str]:
+    """The changed files whose text `is_secret` flags, read from the project folder on this machine (`parts` below the
+    projects folder, staged for the build) without following links; skips what it cannot read. Blocks: call it through
+    a thread."""
+    hits = []
+    for path in paths[:SCAN_FILES]:
+        if any(part.startswith(".") for part in PurePosixPath(path).parts):
+            continue
+        data = read_in(home, parts, path, SCAN_BYTES)
+        if data is not None and is_secret(data.decode("utf-8", errors="replace")):
+            hits.append(path)
+    return hits
+
+
+def receipt_of(row: dict) -> dict | None:
+    """A task row's build receipt, or None (not a build, not checked yet, or unreadable)."""
+    raw = row.get("receipt_json")
+    if not raw:
+        return None
+    try:
+        receipt = json.loads(raw)
+    except ValueError:
+        return None
+    return receipt if isinstance(receipt, dict) else None

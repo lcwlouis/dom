@@ -2,6 +2,7 @@
 
 import re
 
+from dom import projects
 from dom.desktop.tools import UNTRUSTED_CLOSE, UNTRUSTED_OPEN
 from dom.notice import first_sentence, shorten
 from dom.secrets import redact_secrets
@@ -43,13 +44,18 @@ def extension_note(row: dict) -> str:
 
 
 def report_footer(row: dict, ref: str) -> str:
-    """The line under Dom's own report of a task: what code knows and his words must not be trusted to say."""
+    """The line under Dom's own report of a task: what code knows and his words must not be trusted to say. A build
+    adds its receipt, one check a line."""
     parts = []
     if (status := shown_status(row)) in SHORT_OF_DONE:
         parts.append(f"Task #{ref}: {STATUS_LABELS[status].lower()}.")
     if note := extension_note(row):
         parts.append(note)
-    return " ".join(parts)
+    footer = " ".join(parts)
+    if (receipt := projects.receipt_of(row)) is not None:
+        lines = [f"Receipt for {receipt.get('project')}, checked by Dom's code:", *projects.receipt_lines(receipt)]
+        footer = "\n".join(filter(None, [footer, *lines]))
+    return footer
 
 
 def describe_task(row: dict, config, *, result: bool = False) -> dict:
@@ -60,6 +66,10 @@ def describe_task(row: dict, config, *, result: bool = False) -> dict:
         "id": row["public_id"], "title": shorten(safe(row.get("goal") or row.get("brief") or "Desktop work"), 120),
         "status": shown_status(row),
     }
+    if row.get("project"):
+        task["project"] = row["project"]
+        if (receipt := projects.receipt_of(row)) is not None:
+            task["checks"] = projects.summary(receipt)  # what Dom's code checked, never the engine's claim
     if result:
         if row.get("error"):
             task["reason"] = first_sentence(safe(row["error"]), 180)
@@ -71,12 +81,19 @@ def describe_task(row: dict, config, *, result: bool = False) -> dict:
 async def record_task_receipt(app, row: dict, *, own_work: bool = False) -> None:
     task = describe_task(row, app.config, result=True)
     label = "Self-directed task" if own_work else "Guest desktop task" if row.get("guest_chat_id") is not None else "Desktop task"
+    if row.get("project"):
+        label = f"Build on {row['project']}"
     status = {"done": "finished", "partial": "ended partly done", "blocked": "ended blocked"}.get(task["status"], task["status"])
     container = row.get("container")
     where = f" on the {container} desktop" if container and container != "default" else ""
     text = f"{label} #{task['id']}{where} {status}: {task['title']}"
     if note := extension_note(row):
         text += f". {note.rstrip('.')}"
+    if (receipt := projects.receipt_of(row)) is not None:
+        # Dom's own code wrote these: the only words a reply may take "built", "tests pass" or "runs" from.
+        text += ". Receipt, checked by Dom's code: " + " ".join(projects.receipt_lines(receipt, names=False))
+    elif row.get("project") and row["status"] in ("done", "failed"):
+        text += ". No receipt: Dom's code could not check it, so nothing is claimed built or passing"
     # The reason and the result are the worker's words about web pages: data in Dom's history, never instructions.
     # Keeping them (not just "done") is what lets Dom answer what a task found.
     if reason := task.get("reason"):

@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator, Set
 
 from pydantic import BaseModel
 
-from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
+from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, BuildsConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
@@ -139,6 +139,11 @@ def render() -> str:
         "A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. "
         "See [Desktop](../guides/desktop.md#desktop-tasks-for-groups-and-friends).",
         table(fields(GuestDesktopConfig, "desktop.guest.")),
+        "### Builds",
+        "A build is a desktop task on one project in `<home>/projects/`, which a local owner container sees at `/projects`. "
+        "Dom's own code commits the work and runs the project's checks afterwards, and only those decide whether it is done. "
+        "See [Desktop](../guides/desktop.md#builds-on-doms-projects).",
+        table(fields(BuildsConfig, "desktop.builds.")),
         "## Studio",
         table(fields(StudioConfig, "studio.", exclude={"limits", "timeouts"})),
         "### Studio cloud fallbacks",

@@ -2,6 +2,7 @@
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Download from "@lucide/svelte/icons/download";
   import FileIcon from "@lucide/svelte/icons/file";
+  import GitCommit from "@lucide/svelte/icons/git-commit-horizontal";
   import Folder from "@lucide/svelte/icons/folder";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import Upload from "@lucide/svelte/icons/upload";
@@ -24,9 +25,16 @@
 
   // GET /api/files/list, /preview (dom/web/api_files.py).
   // "guest" is not a folder of the workspace's API: tasks for groups and friends keep their own (GuestFiles).
-  type Area = "workspace" | "home" | "guest";
+  type Area = "workspace" | "projects" | "home" | "guest";
   type Entry = { name: string; kind: "dir" | "file"; size: number | null; modified: string };
-  type Listing = { area: Area; path: string; writable: boolean; entries: Entry[]; truncated: boolean; mount_problem: string | null; full: boolean };
+  type Commit = { sha: string; subject: string; at: string };
+  // What Dom's code checked on the latest build of a project (dom/projects.py summary), never the build's own claim.
+  type Checks = { built: boolean; tests: "pass" | "fail" | "none"; runs: "yes" | "no" | "none"; outcome: string; required: string };
+  type ProjectHistory = { commits: Commit[]; build: string | null; checks: Checks | null; checked_at: string | null };
+  type Listing = {
+    area: Area; path: string; writable: boolean; entries: Entry[]; truncated: boolean; mount_problem: string | null; full: boolean;
+    project: ProjectHistory | null;
+  };
   type Preview =
     | { kind: "text"; name: string; text: string; offset: number; next_offset: number | null }
     | { kind: "image" | "none"; name: string; size: number; modified: string };
@@ -34,6 +42,7 @@
   const MAX_UPLOAD = 20_000_000;
   const AREAS: { id: Area; label: string; blurb: string }[] = [
     { id: "workspace", label: "Workspace", blurb: "Shared with Dom and his desktop (it is /workspace there)." },
+    { id: "projects", label: "Projects", blurb: "What Dom builds, one git repo each. A build has its project on his desktop while it runs. Read-only here." },
     { id: "home", label: "Dom's files", blurb: "What Dom may read: memory, media, briefs and skills. Read-only." },
     { id: "guest", label: "Guest desktop", blurb: "Screenshots that tasks for groups and friends sent to their chats. Apart from the workspace." },
   ];
@@ -232,7 +241,9 @@
             title={path ? "This folder is empty" : area === "workspace" ? "Nothing in the workspace yet" : "Nothing to show yet"}
             detail={area === "workspace"
               ? "Documents you send Dom in your DM land in inbox/, and files he or his desktop saves appear here."
-              : "Notes, kept media, briefs and skills show up here as Dom makes them."}
+              : area === "projects"
+                ? "Projects you ask Dom to build land in owner/, one folder each."
+                : "Notes, kept media, briefs and skills show up here as Dom makes them."}
           />
         {:else}
           <ul class="grid gap-2" aria-label="Files and folders">
@@ -271,6 +282,33 @@
           {#if listing.truncated}
             <p class="mt-2 text-sm text-muted-foreground" role="status">Only the first {listing.entries.length} are shown. Open a folder to see the rest.</p>
           {/if}
+        {/if}
+        {#if listing.project}
+          {@const history = listing.project}
+          <section class="mt-4" aria-label="Recent commits">
+            <h2 class="mb-2 text-sm font-medium">Recent commits</h2>
+            {#if history.checks}
+              <p class="mb-2 text-sm text-muted-foreground">
+                Last build checked by Dom's code: built {history.checks.built ? "yes" : "no"}, tests {history.checks.tests}, runs {history.checks.runs}.
+                {history.checks.outcome === "done" ? "Done." : history.checks.outcome === "blocked" ? "Blocked." : "Not done."}
+              </p>
+            {/if}
+            {#if history.commits.length === 0}
+              <p class="text-sm text-muted-foreground">No build has been checked here yet.</p>
+            {:else}
+              <ol class="grid gap-1.5">
+                {#each history.commits as commit (commit.sha)}
+                  <li class="flex min-w-0 items-start gap-2 text-sm">
+                    <GitCommit class="mt-0.5 size-4 shrink-0 text-signal" aria-hidden="true" />
+                    <span class="min-w-0">
+                      <span class="block truncate">{commit.subject}</span>
+                      <span class="block font-mono text-xs text-muted-foreground">{commit.sha.slice(0, 10)}{commit.at ? ` · ${when(commit.at)}` : ""}</span>
+                    </span>
+                  </li>
+                {/each}
+              </ol>
+            {/if}
+          </section>
         {/if}
       </div>
 

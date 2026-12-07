@@ -15,7 +15,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from dom import workspace
+from dom import projects, workspace
 
 log = logging.getLogger(__name__)
 
@@ -27,39 +27,44 @@ OVER_LIMIT = "files over the size limit"
 OVER_CAP = "files over the cap"
 
 
-def _archive_workspace(tar: tarfile.TarFile, home: Path) -> None:
-    """Archive `workspace/` without trusting any name in it. The desktop container writes there while the backup
-    runs, so a file may be replaced by a link, or a second name given to one of the owner's files, at any moment.
-    Each directory is opened relative to its parent with O_NOFOLLOW, each file the same way and checked on the open
-    descriptor (a regular file with one name), and the bytes come from that descriptor. Everything else is skipped and
-    counted. No more than the workspace's size cap is archived, and when the files do not all fit the newest are kept."""
+def _archive_workspace(
+    tar: tarfile.TarFile, home: Path, folder: str = workspace.WORKSPACE_DIR, projects_cap: int = projects.TOTAL_MB * 1_000_000,
+) -> None:
+    """Archive `workspace/` (or `projects/`) without trusting any name in it. The desktop container writes there while
+    the backup runs, so a file may be replaced by a link, or a second name given to one of the owner's files, at any
+    moment. Each directory is opened relative to its parent with O_NOFOLLOW, each file the same way and checked on the
+    open descriptor (a regular file with one name), and the bytes come from that descriptor. Everything else is skipped
+    and counted. No more than the folder's size cap is archived, and when the files do not all fit the newest are kept.
+    A project's dependency folders (node_modules, .venv...) are left out: they can be made again."""
+    cap = workspace.MAX_TOTAL_BYTES if folder == workspace.WORKSPACE_DIR else projects_cap
+    leave_out = frozenset() if folder == workspace.WORKSPACE_DIR else projects.DEPENDENCY_DIRS
     try:
-        root = os.open(home / workspace.WORKSPACE_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        root = os.open(home / folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except FileNotFoundError:
         return
     except OSError:
-        log.warning("the workspace is not a plain folder, so it was not archived")
+        log.warning("the %s folder is not a plain folder, so it was not archived", folder)
         return
     try:
         candidates: list[tuple[float, str, int]] = []
-        _scan(root, workspace.WORKSPACE_DIR, candidates)
-        kept, room = set(), workspace.MAX_TOTAL_BYTES
+        _scan(root, folder, candidates, leave_out)
+        kept, room = set(), cap
         for _, arcname, size in sorted(candidates, key=lambda item: (-item[0], item[1])):  # newest first
             if size <= room:
                 kept.add(arcname)
                 room -= size
         skipped = {UNREADABLE: 0, OVER_LIMIT: 0, OVER_CAP: 0}
         capped: list[str] = []
-        _archive_directory(tar, root, workspace.WORKSPACE_DIR, kept, [workspace.MAX_TOTAL_BYTES], skipped, capped)
+        _archive_directory(tar, root, folder, kept, [cap], skipped, capped, leave_out)
     finally:
         os.close(root)
     if any(skipped.values()):
         what = ", ".join(f"{count} {kind}" for kind, count in skipped.items() if count)
-        log.warning("the workspace backup skipped %s%s", what, f" (not kept: {_names(capped)})" if capped else "")
+        log.warning("the %s backup skipped %s%s", folder, what, f" (not kept: {_names(capped, folder)})" if capped else "")
 
 
-def _names(paths: list[str], limit: int = 10) -> str:
-    shown = ", ".join(path.removeprefix(workspace.WORKSPACE_DIR + "/") for path in paths[:limit])
+def _names(paths: list[str], folder: str = workspace.WORKSPACE_DIR, limit: int = 10) -> str:
+    shown = ", ".join(path.removeprefix(folder + "/") for path in paths[:limit])
     return shown + (f" and {len(paths) - limit} more" if len(paths) > limit else "")
 
 
@@ -90,14 +95,16 @@ def _skip_staging(name: str, info: os.stat_result) -> bool:
     return stat.S_ISREG(info.st_mode) and workspace.is_staging(name)
 
 
-def _scan(directory: int, arcname: str, found: list[tuple[float, str, int]]) -> None:
+def _scan(directory: int, arcname: str, found: list[tuple[float, str, int]], leave_out: frozenset[str] = frozenset()) -> None:
     """The files that could be archived, with their age and size, so the cap can be spent on the newest first."""
     for name, info in _entries(directory):
         child = f"{arcname}/{name}"
         if stat.S_ISDIR(info.st_mode):
+            if name in leave_out:
+                continue
             if (sub := _open_directory(directory, name)) is not None:
                 try:
-                    _scan(sub, child, found)
+                    _scan(sub, child, found, leave_out)
                 finally:
                     os.close(sub)
         elif stat.S_ISREG(info.st_mode) and not _skip_staging(name, info):
@@ -107,7 +114,7 @@ def _scan(directory: int, arcname: str, found: list[tuple[float, str, int]]) -> 
 
 def _archive_directory(
     tar: tarfile.TarFile, directory: int, arcname: str, kept: set[str], budget: list[int], skipped: dict[str, int],
-    capped: list[str],
+    capped: list[str], leave_out: frozenset[str] = frozenset(),
 ) -> None:
     info = tarfile.TarInfo(arcname)
     info.type, info.mode, info.mtime = tarfile.DIRTYPE, 0o700, os.fstat(directory).st_mtime
@@ -117,11 +124,13 @@ def _archive_directory(
             continue
         child = f"{arcname}/{name}"
         if stat.S_ISDIR(info.st_mode):
+            if name in leave_out:
+                continue
             if (sub := _open_directory(directory, name)) is None:
                 skipped[UNREADABLE] += 1
                 continue
             try:
-                _archive_directory(tar, sub, child, kept, budget, skipped, capped)
+                _archive_directory(tar, sub, child, kept, budget, skipped, capped, leave_out)
             finally:
                 os.close(sub)
         elif stat.S_ISREG(info.st_mode):
@@ -166,8 +175,8 @@ def _home_files(tar: tarfile.TarFile, home: Path, folder: Path, destination: Pat
             continue
         if folder == destination and ARCHIVE_NAME.fullmatch(name):
             continue
-        if folder == home and name == "workspace":
-            _archive_workspace(tar, home)  # the desktop writes there: walked by descriptors, not by name
+        if folder == home and name in (workspace.WORKSPACE_DIR, projects.PROJECTS_DIR):
+            _archive_workspace(tar, home, name)  # the desktop writes there: walked by descriptors, not by name
             continue
         if folder == home and name.startswith("traces.db"):  # debug traces: large and short-lived (tracer.retention_days)
             continue
