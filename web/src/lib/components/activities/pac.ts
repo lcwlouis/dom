@@ -14,7 +14,7 @@ import Power from "@lucide/svelte/icons/power";
 import Radio from "@lucide/svelte/icons/radio";
 import type { PacMode } from "$lib/api";
 
-/** What other chats may know (PAC): the words and glyphs Memory → Activities and Carried history share. */
+/** What other chats may know (PAC): the words and glyphs Settings → Activities and Carried history share. */
 
 /** A family's code as a name: "at_home" reads "At home". */
 export function familyName(family: string): string {

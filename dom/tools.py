@@ -13,21 +13,23 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 import httpx
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
+from pydantic import ValidationError
 
-from dom import global_search, own_code
+from dom import global_search, own_code, projects
 from dom.actions import MOVE_REMINDER_REQUEST
 from dom.turn_ledger import HELD_TASK_RESULT, UNSUPPORTED_NAG
 from dom.active_context import history as _carried
 from dom._version import VERSION
 from dom.briefs import LIMITS as BRIEF_LIMITS, write_brief
 from dom.cross_chat import MAX_REASON, MAX_TEXT
-from dom.desktop.receipts import describe_task
+from dom.desktop.receipts import describe_task, shown_status
 from dom.guard import check_local_private_text
 
 from dom.home import Home
 from dom.models import Scope
 from dom.notice import shorten
 from dom.presence import Habits, Presence
+from dom.scheduled import JobSpec, job_validation_message, schedule_label
 from dom.search import SearchClient, SearchRouter
 from dom.skills import BODY_LIMIT, NAME_LIMIT, skills_list, view_text
 from dom.store import Store
@@ -76,6 +78,8 @@ class TurnCtx:
     owner_texts_unread: bool = False  # they are what this turn answers, not an answered message it is going back to
     active_reminders: tuple[dict, ...] = ()
     active_desktop_tasks: tuple[dict, ...] = ()
+    recent_builds: tuple[dict, ...] = ()  # receipts of the latest finished builds, as dom.projects.summary gives them
+    scheduled_job: bool = False  # a tool-free scheduled job: its text reports screened sources (turn_ledger.job_claim)
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
     taint: Taint = field(default_factory=Taint)
 
@@ -282,6 +286,8 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         if row is None or (isinstance(ref, str) and ref.startswith("r") and row["public_id"] != ref):
             return "error: reminder not found; use list to find its id"
         if action == "update":
+            if isinstance(new_text := args.get("text"), str) and new_text != row["text"] and await ctx.reminders.holds(new_text):
+                return _instruction_refused(ctx)
             result = await ctx.reminders.update(reminder_id, args, expected_created_at=row["created_at"])
         elif await ctx.reminders.cancel(reminder_id, row["created_at"]):
             result = ctx.reminders.describe({**row, "status": "cancelled"})
@@ -292,8 +298,10 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     goal_id = None
     if goal_ref is not None:
         if ctx.app is None or (goal_id := await ctx.app.store.resolve("g", goal_ref)) is None or await ctx.app.goals.get(goal_id) is None:
-            return f"error: Goal #{goal_ref} not found."
+            return UNKNOWN_GOAL
     text, repeat = args.get("text"), args.get("repeat", "")
+    if isinstance(text, str) and await ctx.reminders.holds(text):
+        return _instruction_refused(ctx)
     try:
         reminder_id, due = await ctx.reminders.schedule(args.get("when"), text, args.get("importance", "normal"), repeat)
     except PastReminderTime:
@@ -313,6 +321,28 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     return json.dumps(result)
 
 
+UNKNOWN_GOAL = (
+    "error: goal_id does not match any of the owner's goals, so nothing was saved. goal_id is optional and is only "
+    "ever an id the goals tool listed. Call remind again with goal_id left out entirely, and do not guess another id."
+)
+INSTRUCTION_TEXT_REFUSED = (
+    "error: this text reads like an instruction for you, and a reminder is sent word for word, so nothing was saved. "
+    "Write it as a note to the owner. For scheduled work that looks something up or composes something, use propose_job "
+    "if it is offered; otherwise say you can't schedule that."
+)
+INSTRUCTION_TEXT_JOBS_OFF = (
+    "error: this text reads like an instruction for you, and a reminder is sent word for word, so nothing was saved. "
+    "Scheduled jobs are turned off, so Dom can't look something up or compose it on a schedule. Tell the owner that "
+    "plainly. If a plain note would still help (for example \"Check the top tech headline\"), offer to set that as a "
+    "reminder, and call remind again only after he agrees."
+)
+
+
+def _instruction_refused(ctx: TurnCtx) -> str:
+    jobs = getattr(getattr(getattr(ctx.app, "config", None), "jobs", None), "enabled", True)
+    return INSTRUCTION_TEXT_REFUSED if jobs else INSTRUCTION_TEXT_JOBS_OFF
+
+
 NO_NAGGING = (
     "This reminder fires once at that time (or once per repeat). Nothing re-pings him until he says done, and "
     "critical does not do that either. Tell him plainly, and don't promise to keep nagging."
@@ -330,10 +360,14 @@ REMIND_TOOL = Tool(
         "Importance: critical is delivered even while you sleep and a failed delivery is retried until it goes "
         "through; normal waits until you wake; casual may be skipped if it is hours late. Every reminder fires once per "
         "occurrence: none nags, re-pings or follows up until he says done, so never promise that. "
+        "A reminder's text is a plain note sent to the owner, never an instruction for you: for scheduled work that looks "
+        "something up or composes something, use propose_job when it is offered. "
         "Give an ISO-8601 date and time in the configured timezone or "
         "with an offset. For a clear clock time given without a date, use its next occurrence in the owner's time zone. "
         "The result gives the scheduled local time, reminder text and repeat setting. "
-        "Pass goal_id to link the reminder to one of the owner's goals."
+        "goal_id is optional and almost always left out: pass it only to link the reminder to a goal whose id the "
+        "goals tool listed this turn, and never make one up. If propose_job is not offered, scheduled jobs are turned "
+        "off: say so plainly rather than retrying, and offer a plain reminder only if one fits."
     ),
     schema={
         "type": "object",
@@ -346,11 +380,149 @@ REMIND_TOOL = Tool(
             "importance": {"type": "string", "enum": ["critical", "normal", "casual"], "default": "normal"},
             "repeat": {"type": "string", "enum": ["", "daily", "weekdays", "weekly"], "default": ""},
             "repeat_phrase": {"type": "string", "description": "Quote the owner's exact words specifying the recurring cadence in their language."},
-            "goal_id": {"type": "string", "description": "A goal's id, as the goals tool lists it"},
+            "goal_id": {"type": "string", "description": "Optional. Omit it. Only an existing goal's id exactly as the goals tool listed it; never invent one, and never pass a placeholder such as auto, none or 0."},
         },
         "required": ["action"],
     },
     handler=_remind,
+    scopes={"owner_dm"},
+)
+
+
+async def _propose_job(args: dict, ctx: TurnCtx) -> str:
+    if ctx.app is None or not ctx.is_owner_dm():
+        return "error: scheduled jobs are available only in the owner's DM"
+    if not ctx.app.config.jobs.enabled:
+        return "error: scheduled jobs are off"
+    try:
+        spec = JobSpec.model_validate({
+            "title": args.get("title"),
+            "instruction": args.get("instruction"),
+            "queries": args.get("queries") if args.get("queries") is not None else [],
+            "days": args.get("days"),
+            "at": args.get("at"),
+        })
+    except ValidationError as exc:
+        return f"error: {job_validation_message(exc)}"
+    try:
+        outside = {"outside_content": True} if ctx.tainted else {}
+        proposal_id = await ctx.app.proposals.create("job", spec.title, spec.model_dump() | outside, "dm")
+    except ValueError as exc:
+        return f"error: {exc}"
+    ref = await ctx.app.store.public_id("p", proposal_id)
+    return json.dumps({
+        "id": ref,
+        "status": "proposed",
+        "title": spec.title,
+        "schedule": schedule_label(spec.days, spec.at),
+        "queries": spec.queries,
+    }, ensure_ascii=False)
+
+
+PROPOSE_JOB_TOOL = Tool(
+    name="propose_job",
+    description=(
+        "Owner's DM only. Propose scheduled work that looks something up or composes something: a brief, a price check, an alert. "
+        "Sends an approval card to the owner (nothing runs until they approve it). Draft any web search queries from the request "
+        "(0 to 2 queries; use {today} for the local date). days is a 7-bit mask with Monday=1, Tuesday=2, Wednesday=4, Thursday=8, "
+        "Friday=16, Saturday=32, Sunday=64 (127=daily, 31=weekdays, 96=weekends); at is local HH:MM."
+    ),
+    schema={
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "maxLength": 60},
+            "instruction": {"type": "string", "maxLength": 1000},
+            "queries": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 120},
+                "maxItems": 2,
+                "default": [],
+            },
+            "days": {"type": "integer", "minimum": 1, "maximum": 127},
+            "at": {"type": "string", "description": "Local 24-hour time HH:MM"},
+        },
+        "required": ["title", "instruction", "days", "at"],
+        "additionalProperties": False,
+    },
+    handler=_propose_job,
+    scopes={"owner_dm"},
+)
+
+
+async def _jobs(args: dict, ctx: TurnCtx) -> str:
+    app = ctx.app
+    if app is None or not ctx.is_owner_dm():
+        return "error: scheduled jobs are available only in the owner's DM"
+    if not app.config.jobs.enabled:
+        return "error: scheduled jobs are off"
+    action = args.get("action")
+    if action == "list":
+        rows = await app.store.list_jobs()
+        last_runs = {}
+        for row in rows:
+            runs = await app.store.job_runs(row["id"])
+            if run := next((run for run in runs if not run["slot"].startswith("preview:")), None):
+                last_runs[row["id"]] = {"date": run["slot"], "state": run["state"]}
+        return json.dumps([
+            {
+                "id": row["public_id"],
+                "title": row["title"],
+                "schedule": schedule_label(row["days"], row["at"]),
+                "days": row["days"],
+                "at": row["at"],
+                "queries": row["queries"],
+                "instruction": row["instruction"],
+                "status": row["status"],
+                "paused_reason": row["paused_reason"],
+                "failures": row["failures"],
+                "last_run": last_runs.get(row["id"]),
+            }
+            for row in rows
+        ], ensure_ascii=False)
+    if action in ("pause", "resume"):
+        raw_id = args.get("job_id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            return "error: job_id must be a job's id, as the jobs list shows it"
+        if action == "resume" and ctx.tainted:  # outside content may have asked for this: pausing is safe, resuming is not
+            return (
+                "error: Not resumed: Dom read outside content in this turn, so only the owner resumes a job. "
+                "Tell the owner they can resume it on the dashboard."
+            )
+        job = await app.store.get_job(raw_id.strip())
+        if job is None:
+            return f"error: Job #{raw_id.strip()} not found."
+        if action == "pause":
+            if not await app.scheduled.pause(job["public_id"]):
+                return f"error: Job #{job['public_id']} changed while pausing it, so it was not paused. Check the jobs list and try again."
+            await app.store.record_owner_event(f"Paused job #{job['public_id']} ({job['title']})")
+            return json.dumps({"id": job["public_id"], "title": job["title"], "status": "paused"}, ensure_ascii=False)
+        try:
+            resumed = await app.scheduled.resume(job["public_id"])
+        except ValueError as exc:
+            return f"error: {exc}"
+        if not resumed:
+            return f"error: Job #{job['public_id']} changed while resuming it, so it was not resumed. Check the jobs list and try again."
+        await app.store.record_owner_event(f"Resumed job #{job['public_id']} ({job['title']})")
+        return json.dumps({"id": job["public_id"], "title": job["title"], "status": "active"}, ensure_ascii=False)
+    return "error: action must be list, pause or resume"
+
+
+JOBS_TOOL = Tool(
+    name="jobs",
+    description=(
+        "Owner's DM only. List scheduled jobs, or pause or resume one by its job id (resuming is refused after Dom has read outside content). "
+        "Deleting a job and editing what it does happen on the dashboard, or through a new propose_job card."
+    ),
+    schema={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["list", "pause", "resume"]},
+            "job_id": {"type": "string", "description": "A job's id, as action=list shows it"},
+        },
+        "required": ["action"],
+        "additionalProperties": False,
+    },
+    handler=_jobs,
     scopes={"owner_dm"},
 )
 
@@ -530,19 +702,40 @@ def _web_search_tool(client: SearchClient | SearchRouter) -> Tool:
 async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.desktop is None:
         return "error: desktop tasks are available only in the owner's DM"
-    if ctx.tainted:  # outside content may have asked for this task: it waits for the owner's Approve
-        return await _hold_desktop_task(args, ctx)
     try:
-        task_id = await ctx.desktop.enqueue(ctx.chat_id, args.get("brief"), args.get("container"))
+        build = projects.build_spec(args)
+    except projects.ProjectError as exc:
+        return f"error: Not started and not queued: {exc}."
+    if build is not None and ctx.app is not None and not ctx.app.config.desktop.builds.enabled:
+        return "error: Not started and not queued: builds are turned off ([desktop.builds] enabled = false). Tell the owner."
+    if ctx.tainted:  # outside content may have asked for this task: it waits for the owner's Approve
+        return await _hold_desktop_task(args, ctx, build)
+    try:
+        task_id = await ctx.desktop.enqueue(ctx.chat_id, args.get("brief"), args.get("container"), build=build)
     except ValueError as exc:  # nothing waits for a slot, so say so: the model once told the owner it was "on the waiting list"
         return f"error: Not started and not queued: {exc}. Tell the owner it did not start; they can ask again later."
-    return json.dumps({"id": await ctx.store.public_id("d", task_id), "status": "pending"})
+    started = {"id": await ctx.store.public_id("d", task_id), "status": "pending"}
+    if build is not None:
+        started["project"] = projects.rel(build["kind"], build["name"])
+    return json.dumps(started)
 
 
-async def _hold_desktop_task(args: dict, ctx: TurnCtx) -> str:
+async def _hold_desktop_task(args: dict, ctx: TurnCtx, build: dict | None = None) -> str:
     if ctx.app is None:
         return "error: Not started and not queued: it needs the owner's OK and no card could be made."
     body = {"brief": args.get("brief"), "container": args.get("container")}
+    if build is not None:
+        if not build.get("create"):  # the card shows the commands it will run: the ones the last build used
+            rows = await ctx.app.store.project_builds(projects.rel(build["kind"], build["name"]))
+            approved = projects.approved_from(rows)
+            if approved is None:
+                try:
+                    approved = await asyncio.to_thread(projects.read_manifest, ctx.app.home.root, build["kind"], build["name"])
+                except projects.ProjectError as exc:
+                    return f"error: Not started and not queued: {exc}."
+            if approved is not None:
+                build = {**build, "shown": approved.as_dict()}
+        body["build"] = build
     try:
         await ctx.app.proposals.create("desktop_task", "Start a desktop task", body, "start_desktop_task")
     except ValueError as exc:
@@ -563,11 +756,22 @@ START_DESKTOP_TASK = Tool(
         "desktop; leave it out for the main one. Each container runs one task at a time, and a host refuses "
         "(with a reason) when it is full or short of memory. Once this turn has read outside content (web, mail, files, "
         "other people's messages, a desktop result), the task waits on an approval card instead; the result says so. "
-        "Never tell him it has started until it has."
+        "Never tell him it has started until it has. "
+        "A build: only when the owner asks you to make or change a small program. Give project (its name; it lives in "
+        "projects/owner/ on the desktop); for a new project also why (one line), and test_command and/or run_command with "
+        "port (3000-5899). checks says what must pass for it to be done: build_test (default), build_run or "
+        "build_test_run. No packages can be installed. When it ends, your own code checks it and writes a receipt; say "
+        "built, tests pass or it runs only when the receipt does, and that it is still running while it runs."
     ),
     schema={"type": "object", "properties": {
         "brief": {"type": "string", "maxLength": 2000},
         "container": {"type": "string", "maxLength": 24},
+        "project": {"type": "string", "maxLength": 40},
+        "why": {"type": "string", "maxLength": projects.WHY_LIMIT},
+        "test_command": {"type": "string", "maxLength": projects.COMMAND_LIMIT},
+        "run_command": {"type": "string", "maxLength": projects.COMMAND_LIMIT},
+        "port": {"type": "integer", "minimum": projects.PORTS.start, "maximum": projects.PORTS.stop - 1},
+        "checks": {"type": "string", "enum": list(projects.CHECKS)},
     }, "required": ["brief"]},
     handler=_start_desktop_task, scopes={"owner_dm"}, live=True,
 )
@@ -609,7 +813,7 @@ async def _desktop_task_control(args: dict, ctx: TurnCtx) -> str:
         changed = ctx.desktop is not None and await ctx.desktop.cancel(ctx.chat_id, task_id, expected_ref=ref, wait_report=False)
     if not changed:
         latest = await get(task_id)
-        status = latest["status"] if latest is not None and latest["public_id"] == ref else "unavailable"
+        status = shown_status(latest) if latest is not None and latest["public_id"] == ref else "unavailable"
         return f"error: task #{ref} was not cancelled; its current status is {status}"
     return json.dumps({"action": action, **describe_task({**row, "status": "cancelled"}, ctx.app.config)}, ensure_ascii=False)
 
@@ -1150,7 +1354,7 @@ REQUEST_GUEST_DESKTOP = Tool(
     description=(
         "When someone here asks for something that needs a web search, a look at a website, or a screenshot of a public page, "
         "and you cannot answer it yourself, you may propose a small desktop task. The owner decides first (unless this chat has "
-        "an active timed session); he may say no, and you will not say why. Write a short brief of what to look up, using only "
+        "a day pass from an earlier one); he may say no, and you will not say why. Write a short brief of what to look up, using only "
         "what was said in THIS chat. Never include anything from the owner's DM, private notes or other chats, and never any secret. "
         "Tell the person you'll check, in your own words, then carry on. The answer comes back to this chat by itself. "
         "The task only reads public web pages: it cannot log in, post, buy or send anything."
@@ -1163,20 +1367,22 @@ REQUEST_GUEST_DESKTOP = Tool(
 
 async def _guest_desktop_access(args: dict, ctx: TurnCtx) -> str:
     if ctx.app is None or not ctx.is_owner_dm():
-        return "Only the owner can manage guest desktop sessions."
+        return "Only the owner can manage guest desktop day passes."
     app = ctx.app
     action = str(args.get("action") or "").strip().lower()
     chat_query = args.get("chat")
     try:
-        target, title = await app.dispatch.cross_chat._target(chat_query)
+        target, title = await app.dispatch.cross_chat.resolve_chat(chat_query)
     except ValueError as exc:
         return f"error: {exc}"
     if action == "status":
         grant = await app.guest_desktop.session_grant(target)
         if grant is None:
-            return f"No active guest desktop session for {title}."
-        shots = "with screenshots" if grant.get("screenshots") else "without screenshots"
-        return f"Guest desktop session active for {title} ({shots}) until {grant['until'].isoformat()}."
+            return f"No active guest desktop day pass or session for {title}."
+        shots = (
+            f"with screenshots until {grant['screenshots_until'].isoformat()}" if grant["screenshots"] else "without screenshots"
+        )
+        return f"Guest desktop day pass active for {title} until {grant['until'].isoformat()} ({shots})."
     if action == "grant":
         hours = args.get("hours")
         screenshots = True if args.get("screenshots") is None else bool(args.get("screenshots"))
@@ -1189,16 +1395,17 @@ async def _guest_desktop_access(args: dict, ctx: TurnCtx) -> str:
     if action == "revoke":
         await app.guest_desktop.revoke_session(target)
         await app.store.record_owner_event(f"Revoked guest desktop session for {title}")
-        return f"Revoked guest desktop session for {title}."
+        return f"Revoked the guest desktop day pass and any session for {title}."
     return "error: action must be status, grant, revoke, or run"
 
 
 GUEST_DESKTOP_ACCESS = Tool(
     name="guest_desktop_access",
     description=(
-        "Manage timed guest desktop sessions (and screenshot permission) for an approved group or friend chat. "
-        "grant: allow guest desktop tasks in that chat for a few hours (default 3h, max 12h) with optional screenshots=true. "
-        "revoke: end an active session early. status: check whether a session is active. "
+        "Manage an approved group or friend chat's desktop day pass and timed sessions (and screenshot permission). A chat "
+        "gets a day pass, until midnight, when the owner allows one of its requests. "
+        "grant: allow guest desktop tasks in that chat without a card for a few hours (default 3h, max 12h) with optional "
+        "screenshots=true. revoke: end the day pass or session early. status: check whether one is active. "
         "run: queue a desktop task for that chat yourself (brief required, written from what was said in that chat); it runs "
         "on the guest desktop with no logins or files of yours, never on your own desktop, and the answer goes to that chat. "
         "Use run, not start_desktop_task, to retry or start a task for a group or friend."
@@ -1238,6 +1445,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     the end of the owner block, so a change there reshapes only what follows it."""
     from dom import booking, files_tools, google_files, google_tools
     from dom.devices import FIND_DEVICES_TOOL
+    from dom.memory_checkup import MEMORY_CHECKUP_TOOL
     from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
     from dom.preferred_name import SET_PREFERRED_NAME_TOOL
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL, offered
@@ -1269,7 +1477,9 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         *files_tools.offered(app, scope),
     ]
     if app.config.memory_self_edit:  # a setting, so it changes rarely; sits before the tools that come and go
-        owner_only.append(PROPOSE_MEMORY_EDIT_TOOL)
+        owner_only.extend((PROPOSE_MEMORY_EDIT_TOOL, MEMORY_CHECKUP_TOOL))
+    if app.config.jobs.enabled:
+        owner_only.extend((PROPOSE_JOB_TOOL, JOBS_TOOL))
     if app.config.studio.event_day_max_multiplier > 1 and any(
         getattr(app.config.studio, switch) for switch in ("voice", "video_notes", "images", "special")
     ):

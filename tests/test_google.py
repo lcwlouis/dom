@@ -571,7 +571,7 @@ async def test_home_calendar_is_owner_only_read_only_and_bounded_to_today_and_to
     assert all("attendees(self,responseStatus)" in request.url.params["fields"] for request in reads)
 
     clock = app.google.clock()
-    app.google.clock = lambda: clock + 60
+    app.google.clock = lambda: clock + 61  # past the minute, with room for float rounding
     fake.statuses = [403, 200]
     assert len((await client.get(path, headers=HEADERS)).json()["events"]) == 3
     assert not fake.statuses
@@ -579,7 +579,9 @@ async def test_home_calendar_is_owner_only_read_only_and_bounded_to_today_and_to
     assert (await client.get(path, headers=HEADERS)).json() == {"events": []}
 
 
-async def test_home_calendar_shares_concurrent_reads_and_expires_by_clock_day_and_connection(setup, monkeypatch):
+@pytest.mark.parametrize("uptime", [70.123, 100.7, 5000.25])  # the machine's uptime must not decide the result
+async def test_home_calendar_shares_concurrent_reads_and_expires_by_clock_day_and_connection(setup, monkeypatch, uptime):
+    monkeypatch.setattr("dom.google.monotonic", lambda: uptime)
     app, fake, client = await ready(setup, "calendar_read")
     # A whole number of seconds, so adding steps below is exact: from a raw monotonic reading, which depends on the
     # machine's uptime, (c + 30 + 30) - c can round to just under the 60 second TTL.

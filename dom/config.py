@@ -47,7 +47,7 @@ SPEND_AREAS = get_args(SpendArea)
 # (0.7) holds from a little more than "nothing private", so a hint is enough. Relaxed (2.0) holds only what reveals a
 # private fact, so allusions and innocent mentions pass.
 LeakScan = Literal["strict", "standard", "relaxed", "off"]
-LEAK_SCAN_CUTOFFS = {"strict": 0.7, "standard": 1.2, "relaxed": 2.0}
+LEAK_SCAN_CUTOFFS = {"strict": 0.7, "standard": 1.5, "relaxed": 2.0}
 LEAK_LEVEL_TOLERANCE = 0.1  # a legacy `leak_threshold` this close to a level's cutoff is shown as that level
 
 # The service a saved provider talks to: any OpenAI-compatible endpoint, OpenRouter, Google Gemini (direct, for media)
@@ -238,6 +238,28 @@ class AssistantConfig(BaseModel):
         return value
 
 
+JobSpendLimit = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)] | Literal["unlimited"]
+JobCountLimit = Annotated[int, Field(strict=True, ge=0)] | Literal["unlimited"]
+
+
+class JobsConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = Field(False, description="Run owner-approved scheduled jobs in the owner's DM.")
+    day_usd: JobSpendLimit = Field(
+        0.30, description='Daily USD cap for all jobs and previews. 0 blocks every run; "unlimited" removes this cap.',
+    )
+    run_usd: JobSpendLimit = Field(0.10, description='USD cap for one scheduled slot or preview. "unlimited" removes this cap.')
+    active_limit: JobCountLimit = Field(10, description='Maximum active jobs. "unlimited" removes the count cap.')
+
+    @field_validator("day_usd", "run_usd", "active_limit", mode="before")
+    @classmethod
+    def _unlimited(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip().lower() == "unlimited":
+            return "unlimited"
+        return value
+
+
 class WorkspaceConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -258,13 +280,21 @@ class SelfWorkConfig(BaseModel):
     enabled: bool = Field(
         True,
         description=(
-            "Let Dom plan up to three self-directed tasks during nightly reflection and run them in a local desktop "
-            "container once a verified network guard blocks the LAN. Inert without a local desktop host."
+            "Let Dom plan self-directed reading during nightly reflection and run it while he sleeps, in a local desktop "
+            "container once a verified network guard blocks the LAN. Inert without a local desktop host; plans nothing "
+            "without a decisions model ([models.triage]) to check the topics."
         ),
     )
-    delay_hours: float = Field(3, ge=0, le=48, allow_inf_nan=False, description="Hours after the plan is announced before a task may start.")
-    max_minutes: int = Field(20, ge=1, le=60, description="Largest working-time budget, in minutes, that one task may plan.")
-    max_steps: int = Field(25, ge=1, le=60, description="Largest step budget (tool calls and model turns) that one task may plan.")
+    max_tasks: int = Field(1, ge=1, le=3, description="Most self-directed tasks Dom may plan in one night.")
+    delay_hours: float = Field(
+        3, ge=0, le=48, allow_inf_nan=False,
+        description=(
+            "Hours after the plan is announced before a task may start. Tasks start only while Dom is asleep, so a delay "
+            "that outlasts the night leaves them to expire."
+        ),
+    )
+    max_minutes: int = Field(30, ge=1, le=60, description="Largest working-time budget, in minutes, that one task may plan.")
+    max_steps: int = Field(40, ge=1, le=60, description="Largest step budget (tool calls and model turns) that one task may plan.")
 
 
 MIN_TRIAGE_CONFIDENCE, MAX_TRIAGE_CONFIDENCE = 0.0, 1.0
@@ -611,6 +641,39 @@ class DesktopHost(BaseModel):
 MIN_DESKTOP_STEPS, MAX_DESKTOP_STEPS = 10, 100
 
 
+class BuildsConfig(BaseModel):
+    """Builds: desktop tasks on a project in `<home>/projects/`, with Dom's own checks afterwards (owner DM only)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = Field(
+        True,
+        description="Let Dom start a build when you ask him to make or change a small program in your DM. It runs on a local "
+        "desktop container, which sees only that one project at /projects and only during the build. It uses the owner task's "
+        "steps and time, installs no packages, and ends with a receipt Dom's own code checked. Off: start_desktop_task refuses "
+        "a project, and an approval card tapped later does not start one.",
+    )
+    test_seconds: int = Field(
+        100, ge=10, le=100,
+        description="Seconds the project's test command may run, for the build's run_tests tool and for the check after it.",
+    )
+    serve_seconds: int = Field(
+        30, ge=5, le=60,
+        description="Seconds the project's run command has to answer on its port, for the build's serve tool and for the "
+        "run check after it.",
+    )
+    project_mb: int = Field(
+        200, ge=10, le=5000,
+        description="Megabytes one project may hold, dependency folders (node_modules, .venv) included. Measured after "
+        "every step of a build; a build that passes it stops.",
+    )
+    total_mb: int = Field(
+        2000, ge=100, le=50000,
+        description="Megabytes all projects may hold together, dependency folders included. A build that passes it stops. "
+        "Backups keep at most 2,000 MB of projects, newest files first, and never their dependency folders.",
+    )
+
+
 class GuestDesktopConfig(BaseModel):
     """Tasks that groups and friends ask for: one at a time, on a desktop of their own, after the owner's OK."""
 
@@ -618,15 +681,18 @@ class GuestDesktopConfig(BaseModel):
 
     enabled: bool = Field(
         True,
-        description="Let Dom offer a desktop task to a group or a friend's DM. Each one still waits for your Allow once; "
-        "there is no Allow always. Inert without a desktop host with room for another container.",
+        description="Let Dom offer a desktop task to a group or a friend's DM. The first one waits for your Allow, which also "
+        "lets that chat run more read-only tasks until midnight in your timezone; there is no Allow always. Inert without a "
+        "desktop host with room for another container.",
     )
     max_steps: int | None = Field(
         None, ge=5, le=MAX_DESKTOP_STEPS,
         description="Step budget (tool calls and model turns) of one guest task. Unset: the same as desktop.max_steps. "
-        "When a task is about to run out, you may extend it, up to three times this budget in all.",
+        "A task that runs out of steps is extended once without asking, then you are asked, up to three times this budget and 150 steps in all.",
     )
-    max_minutes: int = Field(5, ge=1, le=30, description="Working-time limit of one guest task, in minutes.")
+    max_minutes: int = Field(
+        10, ge=1, le=30, description="Working-time budget of one guest task, in minutes. Running out of it wraps the task up; no extension adds time.",
+    )
     task_cost_cap_usd: float = Field(
         0.25, ge=0, allow_inf_nan=False, description="Per-guest-task USD limit, counting its model calls and the reply. Zero disables this limit.",
     )
@@ -666,10 +732,16 @@ class DesktopConfig(BaseModel):
     subnet: str = Field("172.30.0.0/24", description="IPv4 CIDR of the desktop bridge. Choose a subnet separate from your LAN and other bridges.")
     port: int = Field(18080, ge=1, le=65535, description="Loopback host port for the default local container. Further containers take the next free ports.")
     max_steps: int = Field(
-        30, ge=MIN_DESKTOP_STEPS, le=MAX_DESKTOP_STEPS,
-        description="Step budget (tool calls and model turns) of a desktop task the owner asked for. When a task is about "
-        "to run out, the owner may extend it, up to three times this budget in all. Guest tasks follow this budget too "
-        "while [desktop.guest] max_steps is unset. Dom's own tasks keep their planned budgets.",
+        50, ge=MIN_DESKTOP_STEPS, le=MAX_DESKTOP_STEPS,
+        description="Step budget (tool calls and model turns) of a desktop task the owner asked for. A task that runs out of "
+        "steps or time is extended once without asking, then the owner is asked, up to three times this budget and 150 steps "
+        "in all. Guest tasks follow this budget too while [desktop.guest] max_steps is unset. Dom's own tasks keep their "
+        "planned budgets.",
+    )
+    max_minutes: int = Field(
+        20, ge=5, le=60,
+        description="Working-time budget, in minutes, of a desktop task the owner asked for; waiting for the owner does not "
+        "count. The task is wrapped up shortly before it ends, and each extension adds a matching share.",
     )
     task_cost_cap_usd: float = Field(0.5, ge=0, allow_inf_nan=False, description="Per-desktop-task USD limit. Zero disables this limit.")
     lan_probes: list[str] = Field([], description="LAN targets local mode must prove it cannot reach, as IPv4:port or <name>.local:port (resolved on every check). Required in local mode.")
@@ -679,6 +751,7 @@ class DesktopConfig(BaseModel):
     fallback_usd_per_1k_tokens: float = Field(0.002, ge=0, allow_inf_nan=False, description="USD per 1,000 tokens when a desktop call reports no cost. Used for the task limit only.")
     hosts: list[DesktopHost] = Field([], description="Desktop hosts, as [[desktop.hosts]] tables. Empty means one host built from desktop.mode and the keys above.")
     guest: GuestDesktopConfig = Field(default_factory=GuestDesktopConfig, description="Desktop tasks for groups and friends.")
+    builds: BuildsConfig = Field(default_factory=BuildsConfig, description="Builds on Dom's projects, as a [desktop.builds] table.")
 
     @property
     def guest_max_steps(self) -> int:
@@ -760,6 +833,14 @@ class T3Config(BaseModel):
         description="Exact version of the installed t3 npm package.",
     )
     node: str = Field("~/.local/node/bin/node", description="Path to the user-local Node.js executable.")
+    auto_update: bool = Field(
+        True,
+        description="Update the T3 Code bridge by itself to a release at least 7 days old in the same 0.MINOR, and roll back if it fails. Anything bigger, or this off: Dom offers it in your DM.",
+    )
+    ignore_scripts: bool = Field(
+        True,
+        description="Install T3 Code updates without running npm install scripts. The current releases have none.",
+    )
 
 
 REPO_URL = "https://github.com/lcwlouis/dom.git"
@@ -1160,6 +1241,12 @@ class Config(BaseModel):
         500, ge=10, description="Safety bound on the messages in one chat's window, for chats of very short messages: "
         "past it a trim also happens, down to 60% of it. Not the normal trigger.",
     )
+    group_own_history: int = Field(
+        4, description="How many of Dom's latest messages in a group's window stay in the prompt when the window trims "
+        "or starts fresh; his older ones are left out so he copies himself less. Everyone else's messages stay, and "
+        "his own newer ones pile up again until the next trim. Nothing is deleted: search and the memory pass still "
+        "read them, and a reply to one of them quotes its start. DMs are not affected. Zero or less shows them all.",
+    )
     daily_spend_cap_usd: float = Field(1.0, ge=0, allow_inf_nan=False, description="Daily USD cap, the normal pace: once today's paid calls reach it, friends' and groups' chats and their background work pause until midnight in `timezone`. The owner's DM is exempt unless `cap_owner_dm` is on, and so is background work done for it (reflection, the memory pass, the look before a send, aged media), which obeys only the monthly cap and the area limits. Zero disables the cap.")
     monthly_spend_cap_usd: float = Field(0.0, ge=0, allow_inf_nan=False, description="Monthly USD ceiling for the calendar month in `timezone`, over every paid call: chat, media, search, desktop tasks, embeddings, summaries and studio cloud backups. Once reached, friends' and groups' chats and all background work, the owner's included, pause until the 1st; one-offs such as event days draw only on the month's unused budget and never pass it. The owner's own turns in the DM are exempt unless `cap_owner_dm` is on. Zero disables the cap.")
     cap_owner_dm: bool = Field(False, description="Make the owner's DM obey both spend caps. Off (the default), the owner's own chat is never paused by a cap, though what it spends still counts toward them. A cap is checked before each paid call and the cost counts once it returns, so calls already in flight (one per lane, the owner DM's included, plus background work) can finish past it by their own cost.")
@@ -1169,6 +1256,7 @@ class Config(BaseModel):
     )
     openers: OpenersConfig = Field(default_factory=OpenersConfig)
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
+    jobs: JobsConfig = Field(default_factory=JobsConfig)
     workspace: WorkspaceConfig = Field(default_factory=WorkspaceConfig)
     dispatch: DispatchConfig = Field(default_factory=DispatchConfig)
     presence: PresenceConfig = Field(default_factory=PresenceConfig)
@@ -1211,9 +1299,9 @@ class Config(BaseModel):
     leak_check: bool = Field(True, description="Use Jev to screen eligible outbound text and network plugin calls for private information.")
     leak_scan: LeakScan | None = Field(
         None,
-        description="How strictly the leak check holds messages back: `strict` (0.7), `standard` (1.2) or `relaxed` (2.0) as the minimum Jev score on a 0-3 scale, or `off`, which skips the Jev check (the local check for private text and credentials in public files and plugin inputs always stays on). Unset, the legacy `leak_threshold` applies.",
+        description="How strictly the leak check holds messages back: `strict` (0.7), `standard` (1.5) or `relaxed` (2.0) as the minimum Jev score on a 0-3 scale, or `off`, which skips the Jev check (the local check for private text and credentials in public files and plugin inputs always stays on). Unset, the legacy `leak_threshold` applies.",
     )
-    leak_threshold: float = Field(1.2, ge=0, le=3, description="Legacy: minimum Jev score on a 0-3 scale that holds back an outbound reply or online plugin call. Used only while `leak_scan` is unset; a value near a level is shown as that level, any other as custom.")
+    leak_threshold: float = Field(1.5, ge=0, le=3, description="Legacy: minimum Jev score on a 0-3 scale that holds back an outbound reply or online plugin call. Used only while `leak_scan` is unset; a value near a level is shown as that level, any other as custom.")
     menu_card_minutes: float = Field(
         45, ge=0, le=2880, allow_inf_nan=False,
         description="Minutes after which Telegram menu cards (`/status`, `/chats`, `/preset`, `/plugins`, `/proposals`, `/reminders`) delete themselves, checked once a minute and at startup. Telegram cannot delete a message older than 48 hours, so a card that old only loses its buttons. Zero keeps cards until closed.",

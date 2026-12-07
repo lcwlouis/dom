@@ -216,3 +216,28 @@ def test_dashboard_app_sources_allow_npm_scopes_svelte_tags_and_css_rules_only_i
     result = scan(repository)
     assert result.returncode == 1
     assert result.stdout.count("Telegram handle") == 3
+
+
+def test_swift_attributes_are_allowed_only_in_swift_sources(repository):
+    attributes = "@" + "testable import Reader\n@" + "Suite struct Checks {}\n@" + "discardableResult func f() {}"
+    track(repository, "mac/reader/Tests/Checks.swift", attributes)
+    assert scan(repository).returncode == 0
+
+    track(repository, "mac/reader/Sources/Note.swift", f"// ask {PLANTED['Telegram handle']}")
+    track(repository, "docs/swift.md", "@" + "testable")
+    result = scan(repository)
+    assert result.returncode == 1
+    assert result.stdout.count("Telegram handle") == 2
+
+
+def test_the_desktop_gateways_named_locations_are_allowed_only_in_nginx_files(repository):
+    named = "location @" + "proxy_with_auth {\n    default @" + "proxy_without_auth;"
+    track(repository, "dom/desktop/gateway/server.conf", named)
+    track(repository, "dom/desktop/gateway/port.conf.template", named)
+    assert scan(repository).returncode == 0
+
+    track(repository, "dom/desktop/gateway/other.conf", f"# ask {PLANTED['Telegram handle']}")
+    track(repository, "docs/nginx.md", "@" + "proxy_with_auth")
+    result = scan(repository)
+    assert result.returncode == 1
+    assert result.stdout.count("Telegram handle") == 2

@@ -6,9 +6,10 @@ import { PREVIEW_PORT as PORT } from "./preview";
 const PREVIEW_NOW = new Date("2026-11-22T20:30:00Z");
 const viewports = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;
 const pages: { name: string; path: string; heading: string; tab?: string; click?: string; fill?: [string, string]; link?: string; menu?: boolean; phoneOnly?: boolean; desktopOnly?: boolean; folded?: boolean; soul?: string; region?: string; sending?: boolean; strip?: string; peek?: boolean; long?: boolean; all?: boolean; full?: boolean }[] = [
-  // The shell on a page that shows where the utility pages live (Work's tabs) and Waiting for you at the sidebar's foot.
+  // The shell on a page that shows where the utility pages live (Today's tabs) and Waiting for you at the sidebar's foot.
   { name: "shell", path: "/app/work/reminders", heading: "Reminders" },
-  { name: "home", path: "/app", heading: "Good evening." },
+  // Today, its own place in the chat-first navigation: the day at a glance, with Tasks, Reminders and Own work beside it.
+  { name: "home", path: "/app/today", heading: "Good evening." },
   // The desktop sidebar folded to its rail of icons; the page takes back the room.
   { name: "sidebar-folded", path: "/app/work/reminders", heading: "Reminders", folded: true, desktopOnly: true },
   // The gallery, captured as a full page: its Work list is a pane on a desktop and ten strips with See all on a phone.
@@ -35,19 +36,27 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "settings-media-limits", path: "/app/system", heading: "Settings", tab: "What Dom may do", region: "Media limits" },
   // Assistant mode's schedule: both times, and what became of each message's last day.
   { name: "settings-assistant", path: "/app/system", heading: "Settings", tab: "What Dom may do", region: "Assistant schedule" },
+  // Scheduled jobs limits: daily budget, per-run budget and active job cap, each with No limit.
+  { name: "settings-jobs", path: "/app/system", heading: "Settings", tab: "What Dom may do", region: "Job limits" },
   // "What other chats may know": the mode, covers, the hold, the note's sound and the pinned checks model.
   { name: "settings-activity-sharing", path: "/app/system", heading: "Settings", tab: "What Dom may do", region: "Activity sharing" },
   // Services (E81): each with its state, detail, fields (secrets only as set or not set) and Test.
   { name: "settings-services", path: "/app/system", heading: "Settings", tab: "Services" },
   // Spend (E86): today and the month against the caps, each area, 30 days by area and the cap editor.
   { name: "system-spend", path: "/app/system/spend", heading: "Spend" },
-  // The Library (R9): kept media as strips, one opened with its photo, task files and exports.
-  { name: "work-library", path: "/app/work/library", heading: "Library" },
-  { name: "work-library-detail", path: "/app/work/library", heading: "Library", strip: "Dom on a park bench" },
+  // Library → Media (R9): kept media as strips, one opened with its photo, task files and exports.
+  { name: "work-library", path: "/app/work/library", heading: "Media" },
+  { name: "work-library-detail", path: "/app/work/library", heading: "Media", strip: "Dom on a park bench" },
   // Search by meaning: the mode switch in the field set to Meaning, and what it found.
   { name: "search-meaning", path: "/app/search?q=train&mode=meaning", heading: "Search" },
-  { name: "chats", path: "/app/chats", heading: "Chats" },
-  { name: "chats-personality", path: "/app/chats", heading: "Chats", click: "Personality" },
+  // All chats: every chat with its last line, the vibe everywhere, chats Dom can't reach and sticker sets.
+  { name: "chats", path: "/app/chats", heading: "All chats" },
+  // A group in Talk: read along one line a message, a note composer, and its info beside it (in a sheet on a phone).
+  { name: "chat-group", path: "/app?chat=-4001", heading: "Weekend crew" },
+  { name: "chat-info", path: "/app?chat=-4001", heading: "Weekend crew", click: "Chat info", phoneOnly: true },
+  { name: "chat-personality", path: "/app?chat=-4001", heading: "Weekend crew", click: "Personality in Weekend crew", desktopOnly: true },
+  // The conversation's title open: every chat, newest first after your DM, with All chats below.
+  { name: "chat-switcher", path: "/app", heading: "Dom", click: "Switch chat: Your DM" },
   { name: "memory", path: "/app/memory", heading: "Memory" },
   // Review: what waits for the owner (memory edits, imports, facts Dom is unsure of) and the health of his notes.
   { name: "memory-review", path: "/app/memory/review", heading: "Memory" },
@@ -73,6 +82,7 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "work-task", path: "/app/work?task=2", heading: "Tasks" },
   { name: "work-own", path: "/app/work/own-work", heading: "Own work" },
   { name: "work-reminders", path: "/app/work/reminders", heading: "Reminders" },
+  { name: "work-jobs", path: "/app/work/jobs", heading: "Jobs" },
   { name: "work-briefs", path: "/app/work/briefs", heading: "Briefs" },
   // The shared workspace (W3): the folder Dom and his desktop share, browsed and previewed.
   { name: "work-files", path: "/app/work/files", heading: "Files" },
@@ -91,19 +101,16 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "system-turn-detail", path: "/app/system/turns", heading: "Turn log", strip: "Replied in 2 bubbles" },
   // One turn's full trace on its own page (the Turn log's link for any chat).
   { name: "system-turn-trace", path: "/app/system/turns/900", heading: "Turn 900" },
-  // Talk: the owner DM with a message typed on the dashboard, then the same conversation with Trace on and the
-  // turn's audit open (tests/web_preview.py seed_talk).
-  { name: "talk", path: "/app/talk", heading: "Dom" },
-  { name: "talk-trace", path: "/app/talk?trace=1&turn=900", heading: "Dom" },
+  // Talk, where the dashboard opens: the owner DM with a message typed on the dashboard, then the same conversation
+  // with Trace on and the turn's audit open (tests/web_preview.py seed_talk).
+  { name: "talk", path: "/app", heading: "Dom" },
+  { name: "talk-trace", path: "/app?trace=1&turn=900", heading: "Dom" },
   { name: "waiting", path: "/app/waiting", heading: "Waiting for you" },
   // A message Dom drafted that waits out its undo window, above the rest (the answer is added to the preview's).
   { name: "waiting-sending", path: "/app/waiting", heading: "Waiting for you", sending: true },
   // The phone's menu, open over a page: every destination with its tabs, and what waits for the owner.
   { name: "menu", path: "/app/work/briefs", heading: "Briefs", menu: true, phoneOnly: true },
-  // A chat's recent messages, and the soul request on its own screen.
-  { name: "chats-messages", path: "/app/chats", heading: "Chats", click: "Messages in Weekend crew" },
-  // Your DM's recent messages as Talk's bubbles: Dom's on the left with the (i) for his turn, yours on the right.
-  { name: "chats-dm", path: "/app/chats", heading: "Chats", click: "Messages in Your DM" },
+  // The soul request on its own screen.
   // The search page: grouped hits, with another chat's message shown as a preview only.
   { name: "search", path: "/app/search?q=plan", heading: "Search" },
   { name: "memory-soul", path: "/app/memory", heading: "Memory", click: "Talk to Dom about his soul and world" },
@@ -143,6 +150,12 @@ async function watch(page: Page) {
     });
   });
   return problems;
+}
+
+/** Open another chat from the conversation's title: the chat switcher, then that chat's row. */
+async function switchChat(page: Page, name: RegExp) {
+  await page.getByRole("button", { name: /^Switch chat/ }).click();
+  await page.getByRole("dialog", { name: "Chats" }).getByRole("link", { name }).click();
 }
 
 /** The gallery's long Work list (the whole list, not the phone's preview). */
@@ -234,9 +247,10 @@ for (const scheme of ["dark", "light"] as const) {
               ...common,
               id: "p000000000000002",
               title: "Send a morning market brief",
-              text: "Daily, starting 2026-12-01 09:00\nDom can't run this assistant task on a schedule yet.",
+              text: "Daily, starting 2026-12-01 09:00\nTurn on scheduled jobs in Settings to run this.",
               can_approve: false,
-              unavailable: "Dom can't run this assistant task on a schedule yet.",
+              unavailable: "Turn on scheduled jobs in Settings to run this.",
+              can_make_job: false,
             },
           ] } });
         });
@@ -247,8 +261,9 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(reminder.getByRole("button", { name: "Approve" })).toBeVisible();
         await expect(reminder.getByText("Daily, starting 2026-12-01 20:10")).toBeVisible();
         await expect(task.getByText("Daily, starting 2026-12-01 09:00")).toBeVisible();
-        await expect(task.getByText("Dom can't run this assistant task on a schedule yet.")).toBeVisible();
+        await expect(task.getByText("Turn on scheduled jobs in Settings to run this.")).toBeVisible();
         await expect(task.getByRole("button", { name: "Approve" })).toHaveCount(0);
+        await expect(task.getByRole("button", { name: "Make it a job" })).toHaveCount(0);
         await expect(task.getByRole("button", { name: "Dismiss" })).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
         await page.screenshot({ path: info.outputPath("imported-reminders-waiting.png"), fullPage: true });
@@ -267,9 +282,10 @@ for (const scheme of ["dark", "light"] as const) {
               ...common,
               id: "p000000000000002",
               title: "Send a morning market brief",
-              text: "Daily, starting 2026-12-01 09:00\nDom can't run this assistant task on a schedule yet.",
+              text: "Daily, starting 2026-12-01 09:00\nTurn on scheduled jobs in Settings to run this.",
               can_approve: false,
-              unavailable: "Dom can't run this assistant task on a schedule yet.",
+              unavailable: "Turn on scheduled jobs in Settings to run this.",
+              can_make_job: false,
             },
           ] } });
         });
@@ -279,11 +295,147 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(reminder.getByRole("button", { name: "Approve" })).toBeVisible();
         await expect(reminder.getByText("Daily, starting 2026-12-01 20:10")).toBeVisible();
         await expect(task.getByText("Daily, starting 2026-12-01 09:00")).toBeVisible();
-        await expect(task.getByText("Dom can't run this assistant task on a schedule yet.")).toBeVisible();
+        await expect(task.getByText("Turn on scheduled jobs in Settings to run this.")).toBeVisible();
         await expect(task.getByRole("button", { name: "Approve" })).toHaveCount(0);
+        await expect(task.getByRole("button", { name: "Make it a job" })).toHaveCount(0);
         await expect(task.getByRole("button", { name: "Dismiss" })).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
         await page.screenshot({ path: info.outputPath("imported-reminders-memory-review.png"), fullPage: true });
+        expect(problems).toEqual([]);
+      });
+
+      test("waiting: job card shows details, edit form with sleep glyph, preview, and Make it a job conversion", async ({ page }, info) => {
+        const problems = await watch(page);
+        let cards = [
+          {
+            type: "proposal",
+            id: "p000000000000010",
+            kind: "reminder",
+            label: "Reminder imported from ChatGPT",
+            title: "Send a morning market brief",
+            text: "Daily, starting 2026-12-01 09:00\nDom can't run this assistant task on a schedule yet.",
+            can_approve: false,
+            unavailable: "Dom can't run this assistant task on a schedule yet.",
+            can_make_job: true,
+          },
+          {
+            type: "proposal",
+            id: "p000000000000011",
+            kind: "job",
+            label: "From your DM",
+            title: "Morning tech brief",
+            instruction: "Send the top three tech headlines.",
+            queries: ["top tech news {today}"],
+            days: 31,
+            at: "02:30",
+            schedule: "Weekdays 02:30",
+            can_approve: true,
+            unavailable: "",
+            jobs_enabled: true,
+            in_sleep_hours: true,
+            estimated_cost: 0.03,
+            preview: { state: "preview", text: "1. Example story", cost: 0.03, detail: "" },
+          },
+        ];
+        await page.route(/\/api\/waiting(\?.*)?$/, async (route) => {
+          const response = await route.fetch();
+          const data = await response.json();
+          await route.fulfill({
+            response,
+            json: { ...data, count: cards.length, jobs_enabled: true, sleep_hours: { start: "23:59", end: "07:30" }, cards },
+          });
+        });
+        await page.route("**/api/waiting/reminder/to-job", async (route) => {
+          const response = await route.fetch();
+          cards = [
+            cards[1],
+            {
+              type: "proposal",
+              id: "p000000000000012",
+              kind: "job",
+              label: "Imported from ChatGPT",
+              title: "Market brief",
+              instruction: "Send market headlines.",
+              queries: ["market headlines {today}"],
+              days: 127,
+              at: "09:00",
+              schedule: "Daily 09:00",
+              can_approve: true,
+              unavailable: "",
+              jobs_enabled: true,
+              in_sleep_hours: false,
+              estimated_cost: null,
+              preview: null,
+            } as any,
+          ];
+          const base = await (await page.request.get("/api/waiting")).json();
+          await route.fulfill({
+            status: 200,
+            json: {
+              ...base,
+              ok: true,
+              message: "Created job card: Market brief",
+              job_id: "p000000000000012",
+              count: cards.length,
+              jobs_enabled: true,
+              sleep_hours: { start: "23:59", end: "07:30" },
+              cards,
+            },
+          });
+        });
+        await page.route("**/api/waiting/job/edit", async (route) => {
+          const payload = route.request().postDataJSON();
+          cards = cards.map((c) =>
+            c.id === payload.id
+              ? {
+                  ...c,
+                  title: payload.title,
+                  instruction: payload.instruction,
+                  queries: payload.queries,
+                  days: payload.days,
+                  at: payload.at,
+                  schedule: "Daily 09:00",
+                  preview: null,
+                  estimated_cost: null,
+                  in_sleep_hours: false,
+                }
+              : c,
+          );
+          const base = await (await page.request.get("/api/waiting")).json();
+          await route.fulfill({
+            status: 200,
+            json: {
+              ...base,
+              ok: true,
+              message: "Saved job draft.",
+              count: cards.length,
+              jobs_enabled: true,
+              sleep_hours: { start: "23:59", end: "07:30" },
+              cards,
+            },
+          });
+        });
+
+        await page.goto("/app/waiting");
+        const jobCard = page.getByRole("group", { name: /Morning tech brief/ });
+        await expect(jobCard.getByText("Weekdays 02:30")).toBeVisible();
+        await expect(jobCard.getByText("≈ $0.03 a run")).toBeVisible();
+        await expect(jobCard.getByRole("button", { name: "Runs during Dom's sleep hours" })).toBeVisible();
+        await expect(jobCard.getByText("top tech news {today}")).toBeVisible();
+        await expect(jobCard.getByText("Preview (not sent)")).toBeVisible();
+        await expect(jobCard.getByText("1. Example story")).toBeVisible();
+        await page.screenshot({ path: info.outputPath("waiting-job-card.png"), fullPage: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+
+        const remCard = page.getByRole("group", { name: /Send a morning market brief/ });
+        await remCard.getByRole("button", { name: "Make it a job" }).click();
+        const converted = page.getByRole("group", { name: /Market brief/ });
+        await expect(converted.getByLabel("Title")).toHaveValue("Market brief");
+        await expect(converted.getByRole("button", { name: "Mon" })).toHaveAttribute("aria-pressed", "true");
+        await page.screenshot({ path: info.outputPath("waiting-job-edit.png"), fullPage: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+        await converted.getByRole("button", { name: "Save changes" }).click();
+        await expect(converted.getByText("Daily 09:00")).toBeVisible();
         expect(problems).toEqual([]);
       });
 
@@ -573,6 +725,38 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("files: a project shows its commits and the checks Dom's own code ran, read-only", async ({ page }) => {
+    const problems = await watch(page);
+    const entry = (name: string, kind: "dir" | "file") => ({ name, kind, size: kind === "file" ? 120 : null, modified: "2026-11-22T17:30:00+00:00" });
+    const listing = (path: string, entries: unknown[], project: unknown = null) => ({
+      area: "projects", path, writable: false, entries, truncated: false, mount_problem: null, full: false, project,
+    });
+    await page.route("**/api/files/list?area=projects*", async (route) => {
+      const path = new URL(route.request().url()).searchParams.get("path") ?? "";
+      if (path === "") return route.fulfill({ json: listing("", [entry("own", "dir"), entry("owner", "dir")]) });
+      if (path === "owner") return route.fulfill({ json: listing("owner", [entry("tide-chart", "dir")]) });
+      return route.fulfill({ json: listing("owner/tide-chart", [entry("app.py", "file"), entry("dom-project.toml", "file")], {
+        build: "d2", checked_at: "2026-11-22T17:30:00+00:00",
+        checks: { built: true, tests: "fail", runs: "yes", outcome: "partial", required: "build_test_run" },
+        commits: [
+          { sha: "4f1c2a9e0b7d", subject: "Dom build #d2: chart the week's tides", at: "2026-11-22T17:30:00+00:00" },
+          { sha: "9a03be51c2f4", subject: "Start tide-chart", at: "2026-11-22T17:10:00+00:00" },
+        ],
+      }) });
+    });
+    await page.goto("/app/work/files");
+    await page.getByRole("button", { name: "Projects", exact: true }).click();
+    await expect(page.getByText("What Dom builds, one git repo each")).toBeVisible();
+    const entries = page.getByRole("list", { name: "Files and folders" });
+    await entries.getByRole("button", { name: "owner, folder" }).click();
+    await entries.getByRole("button", { name: "tide-chart, folder" }).click();
+    const history = page.getByRole("region", { name: "Recent commits" });
+    await expect(history.getByText("Start tide-chart")).toBeVisible();
+    await expect(history.getByText("Last build checked by Dom's code: built yes, tests fail, runs yes. Not done.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upload here" })).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+
   test("files: a workspace listing that lands after switching area is dropped, so Upload never shows for the wrong place", async ({ page }) => {
     const problems = await watch(page);
     let release: () => void = () => {};
@@ -637,7 +821,7 @@ test.describe("interactions under the CSP", () => {
       if (late) data.parts.push({ ...data.parts[0], kind: "after", label: "studio", events: [] });
       await route.fulfill({ response, json: data });
     });
-    await page.goto("/app/talk?trace=1&turn=900");
+    await page.goto("/app?trace=1&turn=900");
     await expect(page.getByRole("region", { name: "Delivery" })).toBeVisible();
     await expect(page.getByRole("region", { name: "After the turn" })).toHaveCount(0);
     await expect(page.getByRole("region", { name: "After the turn" })).toBeVisible({ timeout: 15_000 });
@@ -756,7 +940,7 @@ test.describe("interactions under the CSP", () => {
   test("library: an item's details say where it came from, the model, and what it cost", async ({ page }) => {
     const problems = await watch(page);
     await page.goto("/app/work/library");
-    await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Media" })).toBeVisible();
     const list = page.getByRole("group", { name: "Media Dom sent, newest first" });
     for (const [scene, expected] of [
       ["Dom on a park bench", ["Cloud backup · openrouter.ai", "bytedance-seed/seedream-5-5", "casual", "Cosy", "Once, after looking; the second try was sent · $0.043", "$0.086"]],
@@ -1150,7 +1334,7 @@ test.describe("interactions under the CSP", () => {
       const response = await route.fetch();
       await route.fulfill({ response, json: { ...await response.json(), provider_budget: line } });
     });
-    await page.goto("/app");
+    await page.goto("/app/today");
     await expect(page.getByText("Provider budget reached", { exact: true })).toBeVisible();
     await expect(page.getByText(line, { exact: true })).toBeVisible();
   });
@@ -1175,7 +1359,7 @@ test.describe("interactions under the CSP", () => {
     for (const [layout, viewport] of Object.entries(viewports)) {
       added = 0;
       await page.setViewportSize(viewport);
-      await page.goto("/app");
+      await page.goto("/app/today");
       const strip = page.getByRole("list", { name: /earlier vibe picks/ });
       await expect(strip.getByRole("listitem")).toHaveCount(5);
       await expect(strip.getByRole("listitem").first()).toContainText("sad");
@@ -1729,469 +1913,42 @@ test.describe("interactions under the CSP", () => {
 
   test("chats: send Dom to sleep and wake him, move a slider, reset it, all through confirmed writes", async ({ page }) => {
     const problems = await watch(page);
-    await page.goto("/app/chats");
-    await page.getByRole("button", { name: "Send Dom to sleep in Your DM" }).click();
+    // Each chat's settings are in its info, beside the conversation on a wide screen.
+    await page.goto("/app");
+    const info = page.getByRole("complementary", { name: "Chat info" });
+    await info.getByRole("button", { name: "Send Dom to sleep in Your DM" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Dom is asleep in Your DM" })).toBeVisible();
-    await page.getByRole("button", { name: "Wake Dom in Your DM" }).click();
+    await info.getByRole("button", { name: "Wake Dom in Your DM" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Dom is up in Your DM" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Send Dom to sleep in Your DM" })).toBeVisible();
+    await expect(info.getByRole("button", { name: "Send Dom to sleep in Your DM" })).toBeVisible();
 
     // A slider saves when it is released; the keyboard commits each step.
-    await page.getByRole("button", { name: "Personality" }).first().click();
-    const humor = page.getByRole("slider", { name: /Humor/ }).first();
+    await info.getByRole("button", { name: "Personality in Your DM" }).click();
+    const humor = info.getByRole("slider", { name: /Humor/ });
     await humor.focus();
     await page.keyboard.press("ArrowRight");
     await expect(page.getByRole("status").filter({ hasText: /Traits for .*humor/ })).toBeVisible();
-    await expect(page.getByText("(custom)")).toBeVisible();
-    await page.getByRole("list", { name: "Chats" }).getByRole("button", { name: "Reset to default" }).click();
+    await expect(info.getByText("(custom)")).toBeVisible();
+    await info.getByRole("button", { name: "Reset to default" }).click();
     const dialog = page.getByRole("alertdialog");
     await dialog.getByRole("button", { name: "Keep my changes" }).click();
-    await expect(page.getByText("(custom)")).toBeVisible();
-    await page.getByRole("list", { name: "Chats" }).getByRole("button", { name: "Reset to default" }).click();
+    await expect(info.getByText("(custom)")).toBeVisible();
+    await info.getByRole("button", { name: "Reset to default" }).click();
     await dialog.getByRole("button", { name: "Reset to default" }).click();
     await expect(page.getByRole("status").filter({ hasText: "reset to default" })).toBeVisible();
-    await expect(page.getByText("(custom)")).toBeHidden();
+    await expect(info.getByText("(custom)")).toBeHidden();
 
-    // The everywhere preset and a chat's own preset.
-    await page.getByRole("button", { name: "Smooth", exact: true }).first().click();
+    // A chat's own vibe, then back to the one everywhere.
+    await info.getByRole("button", { name: "Smooth", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: "Smooth" })).toBeVisible();
-    await page.getByRole("button", { name: "Same as everywhere" }).first().click();
+    await info.getByRole("button", { name: "Same as everywhere" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Preset for" })).toBeVisible();
 
-    // Leaving a group asks first.
-    await page.getByRole("button", { name: "Leave Weekend crew" }).click();
+    // Leaving a group asks first, from the group's own info.
+    await page.goto("/app?chat=-4001");
+    await info.getByRole("button", { name: "Leave Weekend crew" }).click();
     await dialog.getByRole("button", { name: "Stay" }).click();
     await expect(dialog).toBeHidden();
-    expect(problems).toEqual([]);
-  });
-
-  test("sidebar: folds to a rail and back by button and by [, remembers it, and ignores [ in a text field", async ({ page }) => {
-    const problems = await watch(page);
-    await page.goto("/app/work/reminders");
-    const fold = page.getByRole("button", { name: "Collapse sidebar" });
-    await expect(fold).toHaveAttribute("aria-expanded", "true");
-    const main = page.locator("#main");
-    const wide = (await main.boundingBox())!.x;
-    await fold.click();
-    const unfold = page.getByRole("button", { name: "Expand sidebar" });
-    await expect(unfold).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByRole("heading", { name: "Control surface" })).toHaveClass(/sr-only/); // hidden, still named for screen readers
-    const reminders = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Work", exact: true });
-    await expect(reminders).toHaveAttribute("aria-current", "location");
-    // The page takes the room back: wait for the columns to settle.
-    let folded = -1;
-    await expect
-      .poll(async () => {
-        const x = (await main.boundingBox())!.x;
-        const settled = x === folded && x < wide;
-        folded = x;
-        return settled;
-      })
-      .toBe(true);
-    // Keyboard focus on a rail icon shows its label as a tooltip.
-    await page.mouse.move(900, 600);
-    await reminders.focus();
-    await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: "Work" })).toBeVisible();
-    // A resting mouse opens the rail for a look, over the page: the page keeps its width and the labels show.
-    await reminders.hover();
-    await expect(page.locator("aside[data-peek]")).toBeVisible();
-    await expect(page.getByRole("navigation", { name: "Main" }).getByText("Control surface")).toBeVisible();
-    expect(Math.round((await main.boundingBox())!.x)).toBe(Math.round(folded));
-    // The logo spot is the fold button: on a peek it pins the sidebar open.
-    await page.getByRole("button", { name: "Expand sidebar" }).click();
-    await expect(page.getByRole("button", { name: "Collapse sidebar" })).toHaveAttribute("aria-expanded", "true");
-    await expect(page.locator("aside[data-peek]")).toHaveCount(0);
-    await expect.poll(async () => Math.round((await main.boundingBox())!.x)).toBe(Math.round(wide));
-    await page.mouse.move(900, 600);
-    await page.getByRole("button", { name: "Collapse sidebar" }).click();
-    await page.mouse.move(900, 600);
-    await expect(page.locator("aside[data-peek]")).toHaveCount(0);
-    await page.reload();
-    await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
-    // "[" folds and unfolds, except while a text field has the key.
-    await page.getByRole("heading", { level: 1 }).click();
-    await page.keyboard.press("[");
-    await expect(page.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
-    await page.getByRole("searchbox").first().fill("");
-    await page.getByRole("searchbox").first().press("[");
-    await expect(page.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
-    await expect(page.getByRole("searchbox").first()).toHaveValue("[");
-    // "[" on a focused sidebar link keeps focus on that destination in the other layout.
-    const nav = page.getByRole("navigation", { name: "Main" });
-    await nav.getByRole("link", { name: "Work", exact: true }).focus();
-    await page.keyboard.press("[");
-    await expect(nav.getByRole("link", { name: "Work", exact: true })).toBeFocused();
-    await page.keyboard.press("[");
-    await expect(nav.getByRole("link", { name: "Work", exact: true })).toBeFocused();
-    expect(problems).toEqual([]);
-  });
-
-  test("memory: a file previews as markdown, unsaved edits survive switching tabs, raw HTML stays text", async ({ page }) => {
-    const problems = await watch(page);
-    await page.goto("/app/memory?file=SOUL.md");
-    await page.getByRole("tab", { name: "Edit" }).click();
-    const editor = page.getByRole("textbox", { name: "SOUL.md" });
-    const original = await editor.inputValue();
-    await editor.fill(original + "\n<img src=x onerror=alert(1)> [bad](javascript:alert(1)) [good](https://example.org/a)\n");
-    await page.getByRole("tab", { name: "Preview" }).click();
-    const preview = page.getByRole("tabpanel");
-    await expect(preview.getByRole("heading", { name: "How he talks" })).toBeVisible();
-    await expect(preview.getByText("<img src=x onerror=alert(1)>")).toBeVisible();
-    await expect(preview.locator("img")).toHaveCount(0);
-    await expect(preview.getByRole("link", { name: "bad" })).toHaveCount(0);
-    await expect(preview.getByRole("link", { name: "good" })).toHaveAttribute("rel", "noopener noreferrer");
-    await expect(page.getByText("Showing your unsaved edits.")).toBeVisible();
-    await page.getByRole("tab", { name: "Edit" }).click();
-    await expect(page.getByRole("textbox", { name: "SOUL.md" })).toHaveValue(/javascript:alert/);
-    await page.getByRole("button", { name: "Discard", exact: true }).click();
-    // Dom's own files open as a rendered page.
-    await page.getByRole("button", { name: "HABITS.md" }).click();
-    await expect(page.getByRole("tab", { name: "Preview" })).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("tab", { name: "Source" })).toBeVisible();
-    expect(problems).toEqual([]);
-  });
-
-  test("memory: entity tags read as chips, and an open file stays in view beside a long list", async ({ page }) => {
-    const problems = await watch(page);
-    await page.goto("/app/memory?file=memory/people/4002.md");
-    const preview = page.getByRole("tabpanel");
-    await expect(preview.getByText("about: Alex", { exact: true })).toBeVisible();
-    await expect(preview.getByText("about: the coast", { exact: true })).toBeVisible();
-    await expect(preview).not.toContainText("{entities");
-    // The file API's `entities` map names them when it is sent.
-    await page.route("**/api/memory/file?*", async (route) => {
-      const json = await (await route.fetch()).json();
-      await route.fulfill({ json: { ...json, entities: { "person:4002": "Alex Example", "place:the-coast": "The coast" } } });
-    });
-    await page.reload();
-    await expect(page.getByRole("tabpanel").getByText("about: Alex Example", { exact: true })).toBeVisible();
-    await expect(page.getByRole("tabpanel").getByText("about: The coast", { exact: true })).toBeVisible();
-    await page.unroute("**/api/memory/file?*");
-    // Desktop: once the header has scrolled away, the list and the open file are each bound to the viewport and
-    // scroll on their own; before that the page scrolls first.
-    const list = page.getByRole("navigation", { name: "Memory files" });
-    expect(await list.evaluate((node) => getComputedStyle(node).overflowY)).toBe("hidden");
-    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
-    await expect.poll(() => list.evaluate((node) => getComputedStyle(node).overflowY)).toBe("auto");
-    const bound = await list.evaluate((node) => node.getBoundingClientRect().height);
-    expect(bound).toBeLessThanOrEqual(page.viewportSize()!.height);
-    // Phone: the list is a page of its own; a file opened from far down it comes into view at the top.
-    await page.setViewportSize(viewports.phone);
-    await page.goto("/app/memory");
-    const last = page.getByRole("navigation", { name: "Memory files" }).getByRole("button").last();
-    await last.scrollIntoViewIfNeeded();
-    expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
-    await last.click();
-    await expect(page.getByRole("button", { name: "Files", exact: true })).toBeInViewport();
-    expect(problems).toEqual([]);
-  });
-
-  test("memory: a person's preferred name is set from the open note, with a refusal shown beside the field", async ({ page }) => {
-    const problems = await watch(page);
-    await page.goto("/app/memory?file=memory/people/4002.md");
-    await page.getByRole("button", { name: "Preferred name", exact: true }).click();
-    const name = page.getByRole("textbox", { name: "Preferred name" });
-    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled(); // nothing changed yet
-    await name.fill("Lex");
-    // A refusal is shown where the owner typed it; the form stays open to try another.
-    await page.route("**/api/memory/preferred-name", (route) => route.fulfill({ status: 422, json: { detail: "A preferred name is 1 to 40 characters on one line, without { } or < >." } }));
-    await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByRole("alert").filter({ hasText: "1 to 40 characters" })).toBeVisible();
-    await expect(name).toHaveValue("Lex");
-    // The next try goes through; the profile's ID goes with it, never a path.
-    let body: unknown;
-    await page.unroute("**/api/memory/preferred-name");
-    await page.route("**/api/memory/preferred-name", async (route) => {
-      body = route.request().postDataJSON();
-      await route.fulfill({ json: { message: "Now called Lex.", name: "Lex" } });
-    });
-    await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Preferred name", exact: true })).toBeVisible();
-    expect(body).toEqual({ person: 4002, name: "Lex" });
-    expect(problems).toEqual([]);
-  });
-
-  test("memory: a preferred name can't be saved over an unsaved note draft", async ({ page }) => {
-    await page.goto("/app/memory?file=memory/people/4002.md");
-    await page.getByRole("button", { name: "Preferred name", exact: true }).click();
-    await page.getByRole("textbox", { name: "Preferred name" }).fill("Lex");
-    await page.getByRole("tab", { name: "Edit" }).click();
-    const editor = page.locator("textarea").first();
-    await editor.fill((await editor.inputValue()) + "- a line not saved yet\n");
-    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
-    await expect(page.getByText("Save or discard the note's changes first.")).toBeVisible();
-    await expect(editor).toHaveValue(/a line not saved yet/);
-  });
-
-  test("memory: the soul conversation files Dom's edit, which is rejected in place", async ({ page }) => {
-    const problems = await watch(page);
-    await page.goto("/app/memory");
-    await page.getByRole("button", { name: "Talk to Dom about his soul" }).click();
-    await expect(page.getByRole("complementary", { name: "SOUL.md" }).getByRole("heading", { name: "How he talks" })).toBeVisible();
-    // A failure shows on the message itself, with Retry; the retry then goes through to Dom.
-    await page.route("**/api/memory/soul", (route) => route.fulfill({ status: 422, json: { detail: "Couldn't get a reply from Dom. Try again." } }));
-    await page.getByRole("textbox", { name: "Message to Dom" }).fill("Would you mention board games?");
-    await page.getByRole("button", { name: "Send to Dom" }).click();
-    const log = page.getByRole("list", { name: "Conversation" });
-    await expect(log.getByRole("alert").filter({ hasText: "Couldn't get a reply from Dom. Try again." })).toBeVisible();
-    await page.unroute("**/api/memory/soul");
-    await log.getByRole("button", { name: "Retry" }).click();
-    await expect(log.getByText("Would you mention board games?")).toBeVisible();
-    await expect(log.getByText("Proposed change to SOUL.md")).toBeVisible();
-    // A few words added to a line: the line once, with them underlined.
-    await expect(log.getByRole("group", { name: "Proposed changes" }).locator("p")).toContainText("Dom likes quiet evenings");
-    await expect(log.getByRole("group", { name: "Proposed changes" }).locator("ins")).toContainText("and the odd board game");
-    await log.getByRole("button", { name: "Reject" }).click();
-    await expect(log.getByText("Rejected.")).toBeVisible();
-    await expect(page.getByRole("textbox", { name: "Message to Dom" })).toBeEnabled();
-    await page.getByRole("button", { name: "New conversation" }).click();
-    await expect(log.getByText("Would you mention board games?")).toHaveCount(0);
-    expect(problems).toEqual([]);
-  });
-
-  test("memory: edit and save a file, a dirty draft asks before leaving, a waiting edit can be approved", async ({ page }) => {
-    const problems = await watch(page);
-    await page.goto("/app/memory");
-    await page.getByRole("tab", { name: "Edit" }).click();
-    const editor = page.getByRole("textbox", { name: "MEMORY.md" });
-    await expect(editor).toHaveValue(/Travel notes/);
-    const original = await editor.inputValue();
-    await editor.fill(original + "- Prefers aisle seats.\n");
-    const save = page.getByRole("button", { name: "Save changes" });
-    await save.click();
-    await expect(page.getByRole("status").filter({ hasText: "Saved MEMORY.md." })).toBeVisible();
-    await page.reload();
-    await page.getByRole("tab", { name: "Edit" }).click();
-    await expect(page.getByRole("textbox", { name: "MEMORY.md" })).toHaveValue(/aisle seats/);
-
-    // Unsaved edits ask before another file opens.
-    await page.getByRole("textbox", { name: "MEMORY.md" }).fill("scratch");
-    await page.getByRole("button", { name: "river", exact: true }).click();
-    const dialog = page.getByRole("alertdialog");
-    await dialog.getByRole("button", { name: "Keep editing" }).click();
-    await expect(page.getByRole("textbox", { name: "MEMORY.md" })).toHaveValue("scratch");
-    await page.getByRole("button", { name: "river", exact: true }).click();
-    await dialog.getByRole("button", { name: "Discard changes" }).click();
-    await expect(page.getByRole("tabpanel")).toContainText("River prefers the early train.");
-
-    // Put MEMORY.md back as it was.
-    await page.getByRole("button", { name: "MEMORY.md", exact: true }).click();
-    await page.getByRole("tab", { name: "Edit" }).click();
-    await page.getByRole("textbox", { name: "MEMORY.md" }).fill(original);
-    await save.click();
-    await expect(page.getByRole("status").filter({ hasText: "Saved MEMORY.md." })).toBeVisible();
-
-    // The private files are listed apart.
-    await expect(page.getByRole("heading", { name: "Only in your DM" })).toBeVisible();
-    // Reject on an import, in Review, waits for its confirm dialog.
-    await page.getByRole("link", { name: /^Review/ }).click();
-    await expect(page.getByRole("heading", { name: "Waiting for you" })).toBeVisible();
-    await page.getByRole("button", { name: "Reject all" }).click();
-    await dialog.getByRole("button", { name: "Keep them" }).click();
-    await expect(dialog).toBeHidden();
-    expect(problems).toEqual([]);
-  });
-
-  test("memory: Notes holds the notes, the Review tab holds what waits for you and counts it, and a link to a card opens it there", async ({ page }) => {
-    const problems = await watch(page);
-    const index = await (await page.request.get("/api/memory")).json();
-    const needs =
-      index.imports.length + index.edits.length + index.organizing_disputed.length + (index.organizing_stuck ? 1 : 0) +
-      index.organizing_full.length + (index.doctor.needs_look?.length ?? 0);
-    expect(needs).toBeGreaterThan(1);
-    const review = page.getByRole("link", { name: `Review ${needs} need you` });
-
-    // The page opens on Notes: no review cards, no health card, and the Review tab says how many need you.
-    await page.goto("/app/memory");
-    await expect(page.getByRole("link", { name: "Notes" })).toHaveAttribute("aria-current", "page");
-    await expect(review).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Waiting for you" })).toHaveCount(0);
-    await expect(page.getByRole("region", { name: "Memory health" })).toHaveCount(0);
-    await expect(page.getByRole("navigation", { name: "Memory files" })).toBeVisible();
-
-    // Review holds them, and the badge is on the other Memory pages too.
-    await review.click();
-    await expect(page).toHaveURL(/\/app\/memory\/review$/);
-    await expect(page.getByRole("heading", { name: "Waiting for you" })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Memory health" })).toBeVisible();
-    await expect(page.getByRole("navigation", { name: "Memory files" })).toHaveCount(0);
-    await page.goto("/app/memory/world");
-    await expect(review).toBeVisible();
-
-    // A link to a review card from before the tab existed (?proposal= on the Memory address) lands on Review at that card.
-    const edit = index.edits[0];
-    await page.goto(`/app/memory?proposal=${edit.id}`);
-    await expect(page).toHaveURL(new RegExp(`/app/memory/review\\?proposal=${edit.id}$`));
-    await expect(page.locator(`#waiting-proposal-${edit.id}`)).toBeFocused();
-    // One already decided says so, quietly.
-    await page.goto("/app/memory/review?proposal=e000000000000000");
-    await expect(page.getByRole("status").filter({ hasText: "already decided" })).toBeVisible();
-    expect(problems).toEqual([]);
-  });
-
-  test("world: the sheet edits and saves, a place is added, a photo is set and removed", async ({ page }) => {
-    const problems = await watch(page);
-    await page.goto("/app/memory/world");
-    await expect(page.getByRole("heading", { name: "World", level: 1 })).toBeVisible();
-    await expect(page.getByText("Dom last changed it on 18 November 2026: He took up climbing")).toBeVisible();
-    await expect(page.getByRole("img", { name: "Reference photo of the harbour cafe" })).toBeVisible();
-
-    await page.getByRole("button", { name: "Edit sheet" }).click();
-    const editor = page.getByRole("textbox", { name: "Life sheet, as text" });
-    const original = await editor.inputValue();
-    // The counter leaves tags out, as the server's limit does: "- Tagged line" and a line break are 14 characters.
-    await editor.fill("- Tagged line {any} {chat -1001} {core owner 2026-11-20: why}\n");
-    await expect(page.getByText(/^14 of [\d,]+ characters, not counting tags\.$/)).toBeVisible();
-    await editor.fill(original + "- Plays chess online\n");
-    await page.getByRole("button", { name: "Save sheet" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Saved the sheet." })).toBeVisible();
-    await expect(page.getByText("Plays chess online")).toBeVisible();
-    await page.getByRole("button", { name: "Edit sheet" }).click();
-    await page.getByRole("textbox", { name: "Life sheet, as text" }).fill(original);
-    await page.getByRole("button", { name: "Save sheet" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Saved the sheet." })).toBeVisible();
-
-    // Adding a place is answered from a canned world, so the preview keeps its places for the other screens.
-    await page.route("**/api/world/place", async (route) => {
-      const world = await (await page.request.get("/api/world")).json();
-      world.places.push({ slug: "the-blue-door-gym", name: "the blue door gym", note: "Small climbing gym, open late", photo: false });
-      await route.fulfill({ json: world });
-    });
-    await page.getByLabel("Place name").fill("The Blue-Door Gym");
-    await page.getByLabel("One line about it").fill("Small climbing gym, open late");
-    await page.getByRole("button", { name: "Add place" }).click();
-    await expect(page.getByRole("heading", { name: "the blue door gym" })).toBeVisible();
-    await page.unroute("**/api/world/place");
-
-    // A photo goes onto a place that has none, then comes off again.
-    const photo = await page.request.get("/api/world/places/the-harbour-cafe/photo");
-    const picture = await photo.body();
-    await page.getByLabel("Add the photo of the bakery").setInputFiles({ name: "bakery.jpg", mimeType: "image/jpeg", buffer: picture });
-    await expect(page.getByRole("img", { name: "Reference photo of the bakery" })).toBeVisible();
-    await page.getByRole("button", { name: "Remove the photo of the bakery" }).click();
-    await expect(page.getByRole("img", { name: "Reference photo of the bakery" })).toBeHidden();
-    expect(problems).toEqual([]);
-  });
-
-  test("work: a handoff answers, destructive actions ask first, a skill retires and comes back", async ({ page }) => {
-    const problems = await watch(page);
-    const dialog = page.getByRole("alertdialog");
-    const ids = await seeded(page);
-
-    // The preview's handoff has no live worker behind it, so Dom says it already ended: a refusal, not a change.
-    await page.goto("/app/work");
-    await expect(page.getByText("Dom needs you to log in: Sign in to continue.")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Open live viewer" })).toHaveAttribute("href", "/desktop/vnc/index.html");
-    await page.getByRole("button", { name: "I'm done, resume Dom" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "The handoff has already ended." })).toBeVisible();
-    // One list holds both kinds; a finished task's row menu and its details' Delete both ask first.
-    const list = page.getByRole("group", { name: "Tasks, newest first" });
-    await list.getByRole("button", { name: `Actions for desktop task ${ids.desk}` }).click();
-    await page.getByRole("menuitem", { name: "Delete task" }).click();
-    await dialog.getByRole("button", { name: "Keep it" }).click();
-    await expect(dialog).toBeHidden();
-    await list.getByRole("button", { name: /^Look up opening hours for the library/ }).click();
-    const panel = page.getByRole("region", { name: "Look up opening hours for the library", exact: true });
-    await expect(panel.getByText("Result, as the web gave it (not checked)")).toBeVisible();
-    await panel.getByRole("button", { name: "Delete task" }).click();
-    await dialog.getByRole("button", { name: "Keep it" }).click();
-
-    // Dom's own work: a planned task cancels from its details, a finished one shows its screenshot.
-    await list.getByRole("button", { name: /^Read about slow-travel itineraries/ }).click();
-    await page.getByRole("region", { name: "Read about slow-travel itineraries" }).getByRole("button", { name: "Cancel task" }).click();
-    await dialog.getByRole("button", { name: "Keep it" }).click();
-    await list.getByRole("button", { name: `Actions for own work task ${ids.own}` }).click();
-    await page.getByRole("menuitem", { name: "Delete task" }).click();
-    await dialog.getByRole("button", { name: "Keep it" }).click();
-    await list.getByRole("button", { name: /^Check the weather page for Saturday/ }).click();
-    const shot = page.getByRole("img", { name: `Screenshot weather.png from task ${ids.own}` });
-    await expect(shot).toBeVisible();
-    await expect.poll(() => shot.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
-
-    await page.goto("/app/work/own-work");
-    await page.getByRole("button", { name: "Retire trip-notes" }).click();
-    await dialog.getByRole("button", { name: "Retire skill" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Retired skill trip-notes." })).toBeVisible();
-    await page.getByRole("button", { name: "Restore trip-notes" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Restored skill trip-notes." })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Retire trip-notes" })).toBeVisible();
-
-    await page.goto("/app/work/reminders");
-    await page.getByRole("button", { name: "Delete reminder Pack a charger" }).click();
-    await dialog.getByRole("button", { name: "Keep it" }).click();
-    await page.getByRole("button", { name: "Cancel reminder Pack a charger" }).click();
-    await dialog.getByRole("button", { name: "Keep it" }).click();
-    await expect(page.getByText("Pack a charger")).toBeVisible();
-    // Bulk: pick two, one confirm cancels both.
-    await page.getByRole("checkbox", { name: "Select reminder Water the plants" }).click();
-    await page.getByRole("checkbox", { name: "Select reminder Check train times for Saturday" }).click();
-    await expect(page.getByText("2 selected")).toBeVisible();
-    await page.getByRole("button", { name: "Cancel 2 reminders selected" }).click();
-    await expect(dialog.getByText("Cancel 2 reminders?")).toBeVisible();
-    await dialog.getByRole("button", { name: "Cancel reminders" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Cancelled 2 reminders." })).toBeVisible();
-    await expect(page.getByText("None selected")).toBeVisible();
-
-    await page.goto("/app/work/briefs");
-    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-    await page.getByRole("button", { name: "Copy Wake groups gently" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Brief copied." })).toBeVisible();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("Wake groups gently");
-    expect(problems).toEqual([]);
-  });
-
-  test("system: a plugin is reviewed before it is approved, panels load as text, waiting items are decided", async ({ page }) => {
-    const problems = await watch(page);
-    const dialog = page.getByRole("alertdialog");
-
-    // The approved plugin's panel loads by itself and shows only text.
-    await page.goto("/app/system/plugins");
-    await expect(page.getByText("Two day trips are planned.")).toBeVisible();
-    await expect(page.getByRole("cell", { name: "1 h 20 min" })).toBeVisible();
-    await page.getByRole("button", { name: "Refresh On the calendar" }).click();
-    await page.getByRole("button", { name: "Retire wall_calendar" }).click();
-    await dialog.getByRole("button", { name: "Keep it" }).click();
-    await expect(dialog).toBeHidden();
-
-    // The review shows the code and the notices; Approve appears only after "I've read this code".
-    await page.getByRole("link", { name: "Review code of trip_planner" }).click();
-    await expect(page.getByText("def plan(a, b):")).toBeVisible();
-    await expect(page.getByText(/can reach the internet/)).toBeVisible();
-    await page.getByText(/Test run passed/).click();
-    await expect(page.getByText(/Plugin said: .Planned 2 trips/)).toBeVisible();
-    await expect(page.getByRole("button", { name: "Approve" })).toBeHidden();
-    await page.getByRole("button", { name: "I've read this code" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Review recorded." })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Approve" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "I've read this code" })).toBeHidden();
-    await page.getByRole("button", { name: "Delete", exact: true }).click();
-    await dialog.getByRole("button", { name: "Keep it" }).click();
-    await expect(dialog).toBeHidden();
-
-    // Waiting for you: every kind has its card, a decision writes through, Reject all on an import asks first.
-    await page.goto("/app/waiting");
-    await expect(page.getByText("Book swap")).toBeVisible();
-    await expect(page.getByText("Leak score 0/3")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Review code" })).toHaveAttribute("href", /\/app\/system\/plugins\/trip_planner\//);
-    await page.getByRole("button", { name: "Ignore" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Ignored" })).toBeVisible();
-    await page.getByRole("button", { name: "Reject all" }).click();
-    await dialog.getByRole("button", { name: "Keep them" }).click();
-    await expect(dialog).toBeHidden();
-    // The oldest memory edit (later tests count on the soul edit still waiting).
-    await page.getByRole("group", { name: "memory/MEMORY.md" }).getByRole("button", { name: /^Reject #/ }).first().click();
-    await expect(page.getByRole("status").filter({ hasText: "Rejected" })).toBeVisible();
-    await page.getByText(/Settled \(/).click();
-    await page.getByRole("button", { name: /Delete settled proposal/ }).first().click();
-    await dialog.getByRole("button", { name: "Keep it" }).click();
-
-    // The turn log filters by chat with the app's own picker.
-    await page.goto("/app/system/turns");
-    await expect(page.getByRole("button", { name: /^Held back: leak check/ })).toBeVisible();
-    await page.getByRole("combobox", { name: "Chat" }).fill("Week");
-    await page.getByRole("option", { name: "Weekend crew" }).click();
-    await expect(page).toHaveURL(/\?chat=-4001$/);
-    await expect(page.getByRole("button", { name: /^Held back: leak check/ })).toBeHidden();
     expect(problems).toEqual([]);
   });
 
@@ -2211,17 +1968,16 @@ test.describe("interactions under the CSP", () => {
     await expect(twice.locator("dd").getByText("Search", { exact: true })).toHaveCount(2);
     await expect(twice.getByText("Prompt fingerprint").first()).toBeVisible();
 
-    // A chat's messages link to the turn log filtered to that chat, which reads the chat from the address.
-    await page.goto("/app/chats");
-    await page.getByRole("button", { name: "Messages in Weekend crew" }).click();
-    await expect(page.getByRole("button", { name: "About these messages" })).toBeVisible();
-    await page.getByRole("link", { name: "Turn log for this chat" }).click();
+    // A chat's info links to the turn log filtered to that chat, which reads the chat from the address.
+    await page.goto("/app?chat=-4001");
+    await expect(page.getByRole("button", { name: "About this chat" })).toBeVisible();
+    await page.getByRole("complementary", { name: "Chat info" }).getByRole("link", { name: "Turn log for this chat" }).click();
     await expect(page).toHaveURL(/\/app\/system\/turns\?chat=-4001$/);
     await expect(page.getByRole("combobox", { name: "Chat" })).toHaveValue("Weekend crew");
     await expect(page.getByRole("button", { name: /^Held back: leak check/ })).toBeHidden();
 
     // A group shows what it has used and has left of media, against the group limits.
-    await page.goto("/app/chats");
+    await page.goto("/app?chat=-4001");
     await page.getByRole("button", { name: "Media used and left in Weekend crew" }).click();
     const crewMedia = page.getByRole("region", { name: "Media used and left in Weekend crew" });
     await expect(crewMedia.getByRole("listitem").filter({ hasText: "Voice notes" })).toHaveText(/Voice notes\s*\d+ used this day · \d+ left/);
@@ -2292,7 +2048,7 @@ test.describe("interactions under the CSP", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Briefs" })).toBeVisible();
 
     // The pill shows the current tab, even when it sits past the pill's right edge.
-    const pill = page.getByRole("navigation", { name: "Work pages" }).getByRole("list");
+    const pill = page.getByRole("navigation", { name: "Library pages" }).getByRole("list");
     const current = pill.getByRole("link", { name: "Briefs" });
     const [pillBox, tabBox] = [await pill.boundingBox(), await current.boundingBox()];
     expect(tabBox!.x + tabBox!.width).toBeLessThanOrEqual(pillBox!.x + pillBox!.width + 1);
@@ -2526,7 +2282,8 @@ test.describe("interactions under the CSP", () => {
       const message = body.undo ? `Put the earlier messages back in ${chat.title}.` : `Started ${chat.title} fresh. Nothing was deleted.`;
       await route.fulfill({ json: { message, ...chats } });
     });
-    await page.goto("/app/chats");
+    await page.goto(`/app?chat=${chat.id}`);
+    await expect(page.getByRole("button", { name: `Fresh start in ${chat.title}` })).toBeVisible();
     await expect(page.getByRole("button", { name: `Undo the fresh start in ${chat.title}` })).toHaveCount(0);
     // Not now changes nothing.
     await page.getByRole("button", { name: `Fresh start in ${chat.title}` }).click();
@@ -2952,7 +2709,7 @@ test.describe("interactions under the CSP", () => {
       decided.push(body);
       await route.fulfill({ json: { ok: true, message: body.decision === "accept" ? "Dom's on it." : "Let go.", noticing: null, noticings: [], pending_count: 0, kinds: [], statuses: [] } });
     });
-    await page.goto("/app");
+    await page.goto("/app/today");
     const forYou = page.getByRole("region", { name: "For you" }).or(page.locator('[aria-labelledby="for-you-title"]'));
     const ids = (await (await page.request.get("/api/noticings")).json()).noticings.map((item: { id: number; title: string }) => item);
     const train = ids.find((item: { title: string }) => item.title.startsWith("Saturday"));
@@ -2976,7 +2733,7 @@ test.describe("interactions under the CSP", () => {
       writes.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
       await route.fulfill({ json: { ok: true, message: "Saved.", ...listing } });
     });
-    await page.goto("/app");
+    await page.goto("/app/today");
     const goals = page.locator('[aria-labelledby="goals-title"]');
     const walk = listing.goals.find((goal: { text: string }) => goal.text.startsWith("Walk"));
 
@@ -3143,10 +2900,10 @@ test.describe("interactions under the CSP", () => {
 
   test("links inside /app change the page without a reload, and the theme switch persists", async ({ page }) => {
     await page.goto("/app");
-    await page.getByRole("list", { name: "Control surface" }).getByRole("link", { name: "System" }).click();
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Settings" }).click();
     await expect(page).toHaveURL(/\/app\/system$/);
     await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-    await page.getByRole("navigation", { name: "System pages" }).getByRole("link", { name: "Usage" }).click();
+    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("link", { name: "Usage" }).click();
     await expect(page).toHaveURL(/\/app\/system\/usage$/);
     await expect(page.getByRole("heading", { level: 1, name: "Usage" })).toBeVisible();
     await page.getByRole("button", { name: "Switch to the light theme" }).click();
@@ -3206,7 +2963,7 @@ test.describe("interactions under the CSP", () => {
     const problems = await watch(page);
     const card = { site: "", google: false, created_at: "2026-11-22T20:00:00+00:00", can_allow_always: false, dashboard_only: false, action: "guest_desktop" };
     const perms = [
-      { ...card, id: 7101, action_label: "Guest asked for the desktop", detail: "Book club: compare two library apps", can_allow_session: true },
+      { ...card, id: 7101, action_label: "Guest asked for the desktop", detail: "Book club: compare two library apps", can_allow_session: true, session_hours: 5 },
       { ...card, id: 7102, action_label: "Owner-started guest run", detail: "Book club: find the venue's hours", can_allow_session: false },
     ];
     await page.route("**/api/waiting", async (route) => {
@@ -3225,15 +2982,18 @@ test.describe("interactions under the CSP", () => {
     await page.goto("/app/waiting");
     const guest = page.getByRole("group", { name: "Guest asked for the desktop" });
     const owner = page.getByRole("group", { name: "Owner-started guest run" });
-    await expect(guest.getByRole("button", { name: /^Allow .*screenshots$/ })).toBeVisible();
+    // A guest's own request gives a day pass, and the screenshot window is the configured one.
+    await expect(guest.getByRole("button", { name: "Allow for today" })).toBeVisible();
+    await expect(guest.getByRole("button", { name: "Today + 5h screenshots" })).toBeVisible();
     await expect(owner.getByRole("button", { name: "Allow once" })).toBeVisible();
-    await expect(owner.getByRole("button", { name: /^Allow .*screenshots$/ })).toHaveCount(0);
+    await expect(owner.getByRole("button", { name: /screenshots$/ })).toHaveCount(0);
     await expect(owner.getByRole("button", { name: "Allow always" })).toHaveCount(0);
 
     await page.goto("/app/system/access");
     const pending = page.getByText("Pending approvals (2)").locator("xpath=ancestor::*[@data-slot='card'][1]");
-    await expect(pending.getByRole("button", { name: /^Allow .*screenshots$/ })).toHaveCount(1);
-    await expect(pending.getByRole("button", { name: "Allow once" })).toHaveCount(2);
+    await expect(pending.getByRole("button", { name: "Today + 5h screenshots" })).toHaveCount(1);
+    await expect(pending.getByRole("button", { name: "Allow for today" })).toHaveCount(1);
+    await expect(pending.getByRole("button", { name: "Allow once" })).toHaveCount(1);
     await expect(pending.getByRole("button", { name: "Allow always" })).toHaveCount(0);
     expect(problems).toEqual([]);
   });
@@ -3455,13 +3215,82 @@ test.describe("interactions under the CSP", () => {
     const nav = page.getByRole("navigation", { name: "Main" });
     await expect(page.getByText("Quiet orbit")).toHaveCount(0);
     await expect(nav.getByRole("heading", { name: "Workspace" })).toHaveCount(0);
-    await expect(nav.getByRole("link", { name: /^Reminders/ })).toHaveCount(0); // Work's own tabs reach it
+    await expect(nav.getByRole("link", { name: /^Reminders/ })).toHaveCount(0); // Today's own tabs reach it
     const waitingLink = nav.getByRole("link", { name: /^Waiting for you/ });
     await expect(waitingLink).toHaveAccessibleName(/^Waiting for you \d+ waiting$/);
     await waitingLink.click();
     await expect(page).toHaveURL(/\/app\/waiting$/);
     await expect(waitingLink).toHaveAttribute("aria-current", "page");
-    await expect(nav.getByRole("link", { name: "Home", exact: true })).not.toHaveAttribute("aria-current", /.+/);
+    await expect(nav.getByRole("link", { name: "Chat", exact: true })).not.toHaveAttribute("aria-current", /.+/);
+    expect(problems).toEqual([]);
+  });
+
+  test("stage 1: the dashboard opens on Chat, Today keeps its own place, and the old Talk address forwards", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app");
+    const nav = page.getByRole("navigation", { name: "Main" });
+    // Four destinations, chat first, and Waiting for you at the foot.
+    await expect(nav.getByRole("listitem")).toHaveText(["Chat", "Today", "Library", "Settings"]);
+    await expect(nav.getByRole("link", { name: "Chat", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("textbox", { name: "Message to Dom" })).toBeVisible();
+    await expect(page).toHaveTitle("Dom");
+    // Chat's own tabs: Talk (every chat, one at a time) and All chats.
+    const chatTabs = page.getByRole("navigation", { name: "Chat pages" });
+    await expect(chatTabs.getByRole("link", { name: "Talk" })).toHaveAttribute("aria-current", "page");
+    await chatTabs.getByRole("link", { name: "All chats" }).click();
+    await expect(page).toHaveURL(/\/app\/chats$/);
+    await expect(page.getByRole("heading", { level: 1, name: "All chats" })).toBeFocused();
+    await expect(nav.getByRole("link", { name: "Chat", exact: true })).toHaveAttribute("aria-current", "location");
+    // Today, with what Dom is doing for you beside it.
+    await nav.getByRole("link", { name: "Today", exact: true }).click();
+    await expect(page).toHaveURL(/\/app\/today$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Good evening." })).toBeFocused();
+    await expect(page.getByRole("navigation", { name: "Today pages" }).getByRole("link")).toHaveText(["Today", "Tasks", "Reminders", "Jobs", "Own work"]);
+    await expect(page).toHaveTitle("Today · Dom");
+    // Library holds what Dom keeps, and Settings what other chats may know.
+    await page.goto("/app/work/briefs");
+    await expect(nav.getByRole("link", { name: "Library", exact: true })).toHaveAttribute("aria-current", "location");
+    await page.goto("/app/memory/activities");
+    await expect(nav.getByRole("link", { name: "Settings", exact: true })).toHaveAttribute("aria-current", "location");
+    // An old Talk link (a bookmark, Carried history from before) lands on the same conversation, query and all,
+    // without a second history entry.
+    await page.goto("/app/today");
+    await page.goto("/app/talk?trace=1&turn=900");
+    await expect(page).toHaveURL(/\/app\?trace=1&turn=900$/);
+    await expect(page.getByRole("switch", { name: "Trace" })).toBeChecked();
+    await page.goBack();
+    await expect(page).toHaveURL(/\/app\/today$/);
+    // An old Chats link that names a chat opens that chat in Talk, the same way.
+    await page.goto("/app/chats?chat=-4001&trace=1");
+    await expect(page).toHaveURL(/\/app\?chat=-4001&trace=1$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Weekend crew" })).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Note for Dom in Weekend crew" })).toBeEnabled();
+    await expect(page.getByRole("switch", { name: "Trace" })).toBeChecked();
+    await page.goBack();
+    await expect(page).toHaveURL(/\/app\/today$/);
+    expect(problems).toEqual([]);
+  });
+
+  test("stage 1 phone: the menu lists the four destinations with their pages, and Talk keeps the whole screen", async ({ page }) => {
+    await page.setViewportSize(viewports.phone);
+    const problems = await watch(page);
+    await page.goto("/app");
+    // The conversation has the room: Chat's tab strip is in the menu, not above the card.
+    await expect(page.getByRole("navigation", { name: "Chat pages" })).toBeHidden();
+    await page.getByRole("button", { name: /^Menu/ }).click();
+    const sheet = page.getByRole("dialog");
+    for (const [label, pages] of [
+      ["Chat", ["Talk", "All chats"]],
+      ["Today", ["Today", "Tasks", "Reminders", "Jobs", "Own work"]],
+      ["Library", ["Memory", "Review", "World", "Briefs", "Files", "Media"]],
+    ] as const) {
+      await expect(sheet.getByRole("link", { name: label, exact: true }).first()).toBeVisible();
+      for (const name of pages) await expect(sheet.getByRole("list", { name: `${label} pages` }).getByRole("link", { name: new RegExp(`^${name}`) })).toBeVisible();
+    }
+    await expect(sheet.getByRole("list", { name: "Chat pages" }).getByRole("link", { name: "Talk" })).toHaveAttribute("aria-current", "page");
+    await sheet.getByRole("list", { name: "Today pages" }).getByRole("link", { name: "Today", exact: true }).click();
+    await expect(sheet).toBeHidden();
+    await expect(page.getByRole("heading", { level: 1, name: "Good evening." })).toBeFocused();
     expect(problems).toEqual([]);
   });
 
@@ -3469,7 +3298,7 @@ test.describe("interactions under the CSP", () => {
     await page.setViewportSize(viewports.phone);
     const problems = await watch(page);
     await page.goto("/app/system");
-    const strip = () => page.getByRole("navigation", { name: "System pages" }).getByRole("list");
+    const strip = () => page.getByRole("navigation", { name: "Settings pages" }).getByRole("list");
     // Swipe the strip along, then tap a tab that is in view: the next page's strip starts where this one was.
     await strip().evaluate((list) => (list.scrollLeft = 120));
     const before = await strip().evaluate((list) => list.scrollLeft);
@@ -3478,11 +3307,11 @@ test.describe("interactions under the CSP", () => {
       const seen: number[] = [];
       (window as unknown as { seen: number[] }).seen = seen;
       new MutationObserver(() => {
-        const list = document.querySelector<HTMLElement>('nav[aria-label="System pages"] ul');
+        const list = document.querySelector<HTMLElement>('nav[aria-label="Settings pages"] ul');
         if (list) seen.push(list.scrollLeft);
       }).observe(document.body, { childList: true, subtree: true });
       const frame = () => {
-        const list = document.querySelector<HTMLElement>('nav[aria-label="System pages"] ul');
+        const list = document.querySelector<HTMLElement>('nav[aria-label="Settings pages"] ul');
         if (list) seen.push(list.scrollLeft);
         if (seen.length < 40) requestAnimationFrame(frame);
       };
@@ -3495,11 +3324,13 @@ test.describe("interactions under the CSP", () => {
     expect(new Set(seen.slice(-30))).toEqual(new Set([before]));
     expect(await strip().evaluate((list) => list.scrollLeft)).toBe(before);
     // A tab out of view on arrival is brought in at once, before the page shows.
-    await page.goto("/app/work");
-    await page.getByRole("navigation", { name: "Work pages" }).getByRole("list").evaluate((list) => (list.scrollLeft = 0));
+    await page.goto("/app/memory/world");
+    await page.getByRole("navigation", { name: "Library pages" }).getByRole("list").evaluate((list) => (list.scrollLeft = 0));
     await page.goto("/app/work/library");
-    const work = page.getByRole("navigation", { name: "Work pages" }).getByRole("list");
-    const [box, tab] = [await work.boundingBox(), await work.getByRole("link", { name: "Library" }).boundingBox()];
+    // Review's count arrives after the page (it widens its tab); the strip brings Media back into view as it does.
+    await page.waitForLoadState("networkidle");
+    const work = page.getByRole("navigation", { name: "Library pages" }).getByRole("list");
+    const [box, tab] = [await work.boundingBox(), await work.getByRole("link", { name: "Media" }).boundingBox()];
     expect(tab!.x + tab!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
     expect(problems).toEqual([]);
   });
@@ -3508,13 +3339,13 @@ test.describe("interactions under the CSP", () => {
     await page.setViewportSize(viewports.phone);
     const problems = await watch(page);
     await page.goto("/app/work/library");
-    const work = page.getByRole("navigation", { name: "Work pages" }).getByRole("list");
-    await expect(work.getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
+    const work = page.getByRole("navigation", { name: "Library pages" }).getByRole("list");
+    await expect(work.getByRole("link", { name: "Media" })).toHaveAttribute("aria-current", "page");
     // A classic scrollbar appearing once the page grows taller (desktop Linux, Windows) narrows the strip after the
     // tab was placed; the tab must be brought back into view.
     await page.setViewportSize({ width: viewports.phone.width - 30, height: viewports.phone.height });
     await page.waitForTimeout(200);
-    const [box, tab] = [await work.boundingBox(), await work.getByRole("link", { name: "Library" }).boundingBox()];
+    const [box, tab] = [await work.boundingBox(), await work.getByRole("link", { name: "Media" }).boundingBox()];
     expect(tab!.x + tab!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
     expect(tab!.x).toBeGreaterThanOrEqual(box!.x - 1);
     expect(problems).toEqual([]);
@@ -3542,11 +3373,10 @@ test.describe("interactions under the CSP", () => {
 
   test("w8b: Your DM shows Talk's bubbles, and the (i) on Dom's names his turn's model, tokens and cost", async ({ page }) => {
     const problems = await watch(page);
-    await page.goto("/app/chats");
-    await page.getByRole("button", { name: "Messages in Your DM" }).click();
-    const box = page.getByRole("region", { name: "Messages in Your DM, oldest first" });
+    await page.goto("/app");
+    const box = page.getByRole("log", { name: "Conversation with Dom" });
     await expect(box.getByText("Are we still on for board games on Friday?")).toBeVisible();
-    // The newest message is at the bottom, where the box starts.
+    // The newest message is at the bottom, where the conversation starts.
     await expect.poll(() => box.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(1);
     await expect(box.locator("[title='Sent from the dashboard']")).toHaveCount(1);
     const glyph = box.getByRole("button", { name: /^About the turn that sent this/ }).last();
@@ -3594,7 +3424,7 @@ test.describe("interactions under the CSP", () => {
   test("w8b phone: Talk fills the screen under its header, keeps Trace in reach and the composer at the bottom", async ({ page }) => {
     await page.setViewportSize(viewports.phone);
     const problems = await watch(page);
-    await page.goto("/app/talk");
+    await page.goto("/app");
     const composer = page.getByRole("textbox", { name: "Message to Dom" });
     await expect(composer).toBeVisible();
     const send = (await page.getByRole("button", { name: "Send", exact: true }).boundingBox())!;
@@ -3607,8 +3437,8 @@ test.describe("interactions under the CSP", () => {
     expect(bottom).toBeLessThanOrEqual(viewports.phone.height);
     expect(bottom).toBeGreaterThan(viewports.phone.height - 90);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewports.phone.width);
-    await page.getByRole("button", { name: "Dom right now" }).click();
-    await expect(page.getByRole("dialog", { name: "Dom right now" })).toBeVisible();
+    await page.getByRole("button", { name: "Chat info" }).click();
+    await expect(page.getByRole("dialog", { name: "Chat info" })).toBeVisible();
     expect(problems).toEqual([]);
   });
 
@@ -3625,12 +3455,13 @@ test.describe("interactions under the CSP", () => {
     });
     for (const viewport of [viewports.phone, viewports.desktop]) {
       await page.setViewportSize(viewport);
-      await page.goto("/app/talk");
-      let panel = page.getByRole("complementary", { name: "Dom right now" });
+      await page.goto("/app");
+      let panel = page.getByRole("complementary", { name: "Chat info" });
       if (viewport === viewports.phone) {
-        await page.getByRole("button", { name: "Dom right now" }).click();
-        panel = page.getByRole("dialog", { name: "Dom right now" });
+        await page.getByRole("button", { name: "Chat info" }).click();
+        panel = page.getByRole("dialog", { name: "Chat info" });
       }
+      await expect(panel.getByRole("heading", { name: "Dom right now" })).toBeVisible();
       await expect(panel.getByText("Asleep", { exact: true })).toHaveCount(2);
       await expect(panel.getByText("Idle", { exact: true })).toHaveCount(0);
       await expect(panel.getByText("Thinking or replying", { exact: true })).toHaveCount(0);
@@ -3639,26 +3470,37 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
-  test("talk: with another chat open, Dom's status says it is his DM's and the view's note is an (i)", async ({ page }) => {
+  test("talk: another chat opens from the conversation's title, with its own info and the view's note as an (i)", async ({ page }) => {
     const problems = await watch(page);
     for (const viewport of [viewports.phone, viewports.desktop]) {
       await page.setViewportSize(viewport);
-      await page.goto("/app/talk");
-      await page.getByRole("combobox", { name: "Chat" }).click();
-      await page.getByRole("option", { name: /Weekend crew/ }).click();
+      await page.goto("/app");
+      await switchChat(page, /^Weekend crew/);
+      await expect(page).toHaveURL(/\/app\?chat=-4001$/);
       await expect(page.getByRole("textbox", { name: "Note for Dom in Weekend crew" })).toBeEnabled();
-      const about = page.getByRole("button", { name: "About this chat on Talk" });
-      await expect(about).toBeVisible();
-      await expect(page.getByText("Notes you add here only Dom sees.")).toHaveCount(0);  // folded into the glyph
-      await about.focus();
-      await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: "Notes you add here only Dom sees." })).toBeVisible();
-      let panel = page.getByRole("complementary", { name: "Dom right now" });
-      if (viewport === viewports.phone) {
-        await page.getByRole("button", { name: "Dom right now" }).click();
-        panel = page.getByRole("dialog", { name: "Dom right now" });
+      await expect(page.getByRole("button", { name: /^Switch chat: Weekend crew/ })).toBeFocused();
+      const about = page.getByRole("button", { name: "About this chat" });
+      if (viewport === viewports.desktop) {
+        await about.focus();
+        await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: "A note you add only Dom sees" })).toBeVisible();
+      } else {
+        await expect(about).toBeHidden(); // the phone's bar keeps its room for the chat's name
       }
-      await expect(panel.getByRole("heading", { name: "Dom · in your DM" })).toBeVisible();
+      let panel = page.getByRole("complementary", { name: "Chat info" });
+      if (viewport === viewports.phone) {
+        await page.getByRole("button", { name: "Chat info" }).click();
+        panel = page.getByRole("dialog", { name: "Chat info" });
+      }
+      // The group's own info: Dom there, never his DM's state.
+      await expect(panel.getByRole("heading", { name: "Dom in Weekend crew" })).toBeVisible();
+      await expect(panel.getByRole("heading", { name: "Dom right now" })).toHaveCount(0);
+      await expect(panel.getByRole("button", { name: "Leave Weekend crew" })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      if (viewport === viewports.phone) await page.keyboard.press("Escape");
+      // Back returns to the chat before.
+      await page.goBack();
+      await expect(page).toHaveURL(/\/app$/);
+      await expect(page.getByRole("textbox", { name: "Message to Dom" })).toBeVisible();
     }
     expect(problems).toEqual([]);
   });
@@ -3668,7 +3510,7 @@ test.describe("interactions under the CSP", () => {
     // The phone at rest, then the height it has left with the keyboard up.
     for (const viewport of [viewports.phone, { width: viewports.phone.width, height: 480 }]) {
       await page.setViewportSize(viewport);
-      await page.goto("/app/talk");
+      await page.goto("/app");
       const composer = page.getByRole("textbox", { name: "Message to Dom" });
       await expect(composer).toBeVisible();
       await expect(page.getByRole("log", { name: "Conversation with Dom" }).getByRole("listitem").first()).toBeVisible();
@@ -3691,15 +3533,14 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
-  test("chats: Your DM keeps each message's hidden text inside its own list, so the page never stretches", async ({ page }) => {
+  test("talk: the conversation keeps each message's hidden text inside itself, so the page never stretches", async ({ page }) => {
     await page.setViewportSize(viewports.phone);
     const problems = await watch(page);
-    await page.goto("/app/chats");
-    await page.getByRole("button", { name: "Messages in Your DM" }).click();
-    const list = page.getByRole("region", { name: /^Messages in .*oldest first$/ });
-    await expect(list).toBeVisible();
-    // Screen-reader text is positioned absolutely: if the list is not its containing block it lands far down the page.
-    // Its containing block (offsetParent) must be the list or inside it, so the list clips and scrolls it.
+    await page.goto("/app");
+    const list = page.getByRole("log", { name: "Conversation with Dom" });
+    await expect(list.getByRole("listitem").first()).toBeVisible();
+    // Screen-reader text is positioned absolutely: if the log is not its containing block it lands far down the page.
+    // Its containing block (offsetParent) must be the log or inside it, so the log clips and scrolls it.
     const escaped = await list.evaluate((box) =>
       [...box.querySelectorAll<HTMLElement>(".sr-only")].filter((node) => !node.offsetParent || !box.contains(node.offsetParent)).length,
     );
@@ -3714,7 +3555,7 @@ test.describe("interactions under the CSP", () => {
       bodies.push(route.request().postDataJSON());
       await route.fulfill({ json: { msg_id: 1 } });
     });
-    await page.goto("/app/talk");
+    await page.goto("/app");
     await expect(page.getByRole("button", { name: "Attach a photo" })).toBeVisible();
     const attach = page.getByRole("button", { name: "Attach a file" });
     await attach.hover();
@@ -3765,7 +3606,7 @@ test.describe("interactions under the CSP", () => {
         },
       });
     });
-    await page.goto("/app/talk");
+    await page.goto("/app");
     const draft = page.getByRole("textbox", { name: "Message to Dom" });
     await draft.fill("/wake");
     await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -3950,12 +3791,12 @@ test.describe("interactions under the CSP", () => {
   test("v0.9.0 phone: Talk gives the conversation the screen: no page header above the card", async ({ page }) => {
     await page.setViewportSize(viewports.phone);
     const problems = await watch(page);
-    await page.goto("/app/talk");
+    await page.goto("/app");
     const card = page.locator("[data-talk-card]");
     await expect(card).toBeVisible();
     // Under the shell's one slim line, the card starts: the title lives in the card's own bar.
     expect((await card.boundingBox())!.y).toBeLessThanOrEqual(64);
-    await expect(card.getByRole("combobox", { name: "Chat" })).toBeVisible();
+    await expect(card.getByRole("button", { name: /^Switch chat: Your DM/ })).toBeVisible();
     expect(problems).toEqual([]);
   });
 
@@ -3966,10 +3807,8 @@ test.describe("interactions under the CSP", () => {
       notes.push(route.request().postDataJSON());
       await route.continue();
     });
-    await page.goto("/app/talk");
-    const picker = page.getByRole("combobox", { name: "Chat" });
-    await picker.click();
-    await page.getByRole("option", { name: /Weekend crew/ }).click();
+    await page.goto("/app");
+    await switchChat(page, /^Weekend crew/);
     await expect(page).toHaveURL(/chat=-?\d+/);
     const log = page.getByRole("log", { name: "Conversation in Weekend crew" });
     await expect(log).toBeVisible();
@@ -3985,14 +3824,13 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("switch", { name: "Trace" }).click();
     await expect(page).toHaveURL(/trace=1/);
     // Back to the DM: the composer returns.
-    await picker.click();
-    await page.getByRole("option", { name: "Your DM" }).click();
+    await switchChat(page, /^Your DM/);
     await expect(page.getByRole("textbox", { name: "Message to Dom" })).toBeVisible();
     await expect(page.getByRole("log", { name: "Conversation with Dom" })).toBeVisible();
     expect(problems).toEqual([]);
   });
 
-  test("v0.9.0: while another chat loads, the composer is off and nothing goes to the DM or the wrong chat", async ({ page }) => {
+  test("v0.9.0: while another chat loads, its composer is off, nothing goes to the wrong chat, and drafts wait", async ({ page }) => {
     const problems = await watch(page);
     const sends: unknown[] = [];
     const notes: Record<string, unknown>[] = [];
@@ -4004,7 +3842,7 @@ test.describe("interactions under the CSP", () => {
       notes.push(route.request().postDataJSON());
       await route.fulfill({ json: { message: "Noted.", id: 1 } });
     });
-    await page.goto("/app/talk");
+    await page.goto("/app");
     const draft = page.getByRole("textbox", { name: "Message to Dom" });
     await draft.fill("Only for my DM");
     // The group's history is slow: held until the test lets it through.
@@ -4014,22 +3852,18 @@ test.describe("interactions under the CSP", () => {
       await held;
       await route.continue();
     });
-    const picker = page.getByRole("combobox", { name: "Chat" });
-    await picker.click();
-    await page.getByRole("option", { name: /Weekend crew/ }).click();
+    await switchChat(page, /^Weekend crew/);
     await expect(page).toHaveURL(/chat=-?\d+/);
-    // The DM's composer can't send while the group loads: Enter in it, or the form submitted, sends nothing.
-    await expect(draft).toBeDisabled();
-    await draft.evaluate((node: HTMLTextAreaElement) => node.focus());
-    await page.keyboard.press("Enter");
-    await draft.evaluate((node: HTMLTextAreaElement) => node.form!.requestSubmit());
-    await page.waitForTimeout(300);
-    expect(sends).toEqual([]);
-    release();
+    // The DM's composer goes with the DM; the group's can't add a note until the group has loaded.
+    await expect(draft).toHaveCount(0);
     const note = page.getByRole("textbox", { name: "Note for Dom in Weekend crew" });
+    await expect(note).toBeDisabled();
+    await note.evaluate((node: HTMLTextAreaElement) => node.form!.requestSubmit());
+    await page.waitForTimeout(300);
+    expect(notes).toEqual([]);
+    release();
     await expect(note).toBeEnabled();
-    expect(sends).toEqual([]);
-    // Now switch back to the DM, slowly: the group's note composer can't add the note to either chat meanwhile.
+    // Now switch back to the DM, slowly: its composer can't send meanwhile, and it still holds the draft.
     await note.fill("For the group only");
     let releaseDm!: () => void;
     const heldDm = new Promise<void>((resolve) => (releaseDm = resolve));
@@ -4037,16 +3871,21 @@ test.describe("interactions under the CSP", () => {
       await heldDm;
       await route.continue();
     });
-    await picker.click();
-    await page.getByRole("option", { name: "Your DM" }).click();
-    await expect(note).toBeDisabled();
-    await note.evaluate((node: HTMLTextAreaElement) => node.form!.requestSubmit());
+    await switchChat(page, /^Your DM/);
+    await expect(note).toHaveCount(0);
+    await expect(draft).toBeDisabled();
+    await expect(draft).toHaveValue("Only for my DM");
+    await draft.evaluate((node: HTMLTextAreaElement) => node.form!.requestSubmit());
     await page.waitForTimeout(300);
-    expect(notes).toEqual([]);
+    expect(sends).toEqual([]);
     releaseDm();
     await expect(draft).toBeEnabled();
     await expect(draft).toHaveValue("Only for my DM");
+    // The group's note waited too.
+    await switchChat(page, /^Weekend crew/);
+    await expect(note).toHaveValue("For the group only");
     expect(sends).toEqual([]);
+    expect(notes).toEqual([]);
     expect(problems).toEqual([]);
   });
 
@@ -4146,7 +3985,7 @@ for (const scheme of ["dark", "light"] as const) {
           route.fulfill({ json: { ...doctor, needs_look: saved ? [] : [file] } }),
         );
         await page.goto("/app/memory/review");
-        const memoryNav = page.getByRole("navigation", { name: "Memory pages" });
+        const memoryNav = page.getByRole("navigation", { name: "Library pages" });
         const review = memoryNav.getByRole("link", { name: "Review 1 need you", exact: true });
         await expect(review).toBeVisible();
         const health = page.getByRole("region", { name: "Memory health" });
@@ -4269,6 +4108,108 @@ for (const scheme of ["dark", "light"] as const) {
         await expect(page.getByText("Dom will add it at his next downtime.")).toBeVisible();
         await expect(page.getByText("Dom thinks 2 are already in your notes.")).toBeVisible();
         expect(asked).toEqual([{ id: "a1", decision: "there" }, { id: "c3", decision: "add" }]);
+        expect(problems).toEqual([]);
+      });
+
+      test(`work-jobs: read held message, edit waits-for-tomorrow rule, pause, preview, delete confirm and gone deep link (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        const base = await (await page.request.get("/api/work/jobs", { headers: { "Sec-Fetch-Site": "same-origin" } })).json();
+        const enabledData = { ...base, enabled: true, setup: { jev: true, search: true } };
+        const posted: { path: string; body: unknown }[] = [];
+
+        await page.route("**/api/work/jobs", async (route) => {
+          if (route.request().method() === "GET") await route.fulfill({ json: enabledData });
+          else await route.fallback();
+        });
+        await page.route("**/api/work/jobs/pause", async (route) => {
+          const body = route.request().postDataJSON();
+          posted.push({ path: "pause", body });
+          const next = {
+            ...enabledData,
+            jobs: enabledData.jobs.map((j: { id: string }) => (j.id === body.id ? { ...j, status: "paused", paused_reason: "owner", next_run: null } : j)),
+          };
+          await route.fulfill({ json: { ok: true, message: "Paused “Morning tech brief”.", ...next } });
+        });
+        await page.route("**/api/work/jobs/preview", async (route) => {
+          const body = route.request().postDataJSON();
+          posted.push({ path: "preview", body });
+          await route.fulfill({
+            json: { ok: true, state: "preview", text: "Preview brief: three headlines.", cost: 0.02, detail: "", ...enabledData },
+          });
+        });
+        await page.route("**/api/work/jobs/delete", async (route) => {
+          const body = route.request().postDataJSON();
+          posted.push({ path: "delete", body });
+          const next = { ...enabledData, jobs: enabledData.jobs.filter((j: { id: string }) => j.id !== body.id) };
+          await route.fulfill({ json: { ok: true, message: "Deleted job “Morning tech brief”.", ...next } });
+        });
+
+        await page.goto("/app/work/jobs");
+        await expect(page.getByText("Morning tech brief")).toBeVisible();
+        await expect(page.getByText("Today's slot already ran — moved time starts Tomorrow 22:00.")).toBeVisible();
+
+        // Reading the held message expands the paused job and reveals the held text.
+        await page.getByRole("button", { name: "Read held message" }).click();
+        await expect(page.getByText("Tap the voucher link to claim a free ebook before tonight.")).toBeVisible();
+
+        // Edit on the already-run job shows the waits-for-tomorrow rule live when time is later today.
+        await page.getByRole("button", { name: "Edit SGD/USD check" }).click();
+        await expect(page.getByText("Today's slot already ran, so moving this to a later time today takes effect on the next scheduled day.")).toBeVisible();
+        await page.getByRole("button", { name: "Cancel" }).click();
+
+        // Preview shows output inline without delivering.
+        await page.getByRole("button", { name: "Preview Morning tech brief" }).click();
+        await expect(page.getByText("Preview brief: three headlines.")).toBeVisible();
+
+        // Pause updates row status.
+        await page.getByRole("button", { name: "Pause Morning tech brief" }).click();
+        await expect(page.getByText("Paused “Morning tech brief”.")).toBeVisible();
+
+        // Delete confirms first, then removes.
+        await page.getByRole("button", { name: "Delete Morning tech brief" }).click();
+        const dialog = page.getByRole("alertdialog");
+        await expect(dialog).toContainText("A copy is saved to the deletion archive.");
+        await dialog.getByRole("button", { name: "Delete job" }).click();
+        await expect(page.getByText("Deleted job “Morning tech brief”.")).toBeVisible();
+
+        expect(posted.map((item) => item.path)).toEqual(["preview", "pause", "delete"]);
+
+        // Deep link to a missing job shows GoneNote.
+        await page.route("**/api/work/jobs?id=*", async (route) => {
+          await route.fulfill({ json: { ...enabledData, linked: null } });
+        });
+        await page.goto("/app/work/jobs?id=j0000000000000ff");
+        await expect(page.getByText("That scheduled job is gone. It may have been deleted.")).toBeVisible();
+        expect(problems).toEqual([]);
+      });
+
+      test(`settings: scheduled jobs switch and No limit options save (${device} ${scheme})`, async ({ page }) => {
+        const problems = await watch(page);
+        const perms = await (await page.request.get("/api/permissions")).json();
+        let savedPayload: unknown = null;
+        await page.route("**/api/permissions/jobs", async (route) => {
+          savedPayload = route.request().postDataJSON();
+          await route.fulfill({
+            json: {
+              ...perms,
+              jobs_limits: { ...perms.jobs_limits, day_usd: "unlimited", run_usd: 0.1, active_limit: 10 },
+            },
+          });
+        });
+
+        await page.goto("/app/system?section=permissions");
+        const region = page.getByRole("region", { name: "Job limits" });
+        await expect(region).toContainText("No limit removes only the job limit; Dom's overall spend cap still applies.");
+        await expect(page.getByRole("switch", { name: "Scheduled jobs" })).toHaveAttribute("aria-checked", "false");
+        await expect(region.getByRole("textbox", { name: "Daily budget" })).toHaveValue("0.30");
+        await expect(region.getByRole("textbox", { name: "Per-run budget" })).toHaveValue("0.10");
+        await expect(region.getByRole("textbox", { name: "Active jobs" })).toHaveValue("10");
+
+        await region.getByRole("switch", { name: "No limit for daily job budget" }).click();
+        await expect(region.getByRole("textbox", { name: "Daily budget" })).toBeDisabled();
+        await region.getByRole("button", { name: "Save limits" }).click();
+        await expect(page.getByText("Scheduled job limits saved.")).toBeVisible();
+        expect(savedPayload).toMatchObject({ day_usd: "unlimited", run_usd: 0.1, active_limit: 10 });
         expect(problems).toEqual([]);
       });
     });

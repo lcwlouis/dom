@@ -19,6 +19,7 @@ uv run python scripts/config_reference.py > docs/reference/configuration.md
 | `window_budget_tokens` | `32000` | Prompt size at which a chat's window is trimmed. The window grows without sliding until the chat's prompt (system prefix, notes and messages, as the model reports it) reaches this, so the model host's prompt cache keeps hitting; then one trim drops the oldest messages down to `window_keep_tokens`. The default is about 3.5 times Dom's usual prompt (9k tokens), so a trim comes every few hundred messages, and far below the 262k context of the home model: a bigger budget keeps more history and trims less often, but every cache miss (after a trim or a note change) then recomputes a longer prompt, and long prompts answer worse. |
 | `window_keep_tokens` | `20000` | Prompt size a trim brings the window down to (about; messages are estimated at one token per three bytes). It must be below `window_budget_tokens`; the gap sets how many messages go in one trim. |
 | `window_size` | `500` | Safety bound on the messages in one chat's window, for chats of very short messages: past it a trim also happens, down to 60% of it. Not the normal trigger. |
+| `group_own_history` | `4` | How many of Dom's latest messages in a group's window stay in the prompt when the window trims or starts fresh; his older ones are left out so he copies himself less. Everyone else's messages stay, and his own newer ones pile up again until the next trim. Nothing is deleted: search and the memory pass still read them, and a reply to one of them quotes its start. DMs are not affected. Zero or less shows them all. |
 | `daily_spend_cap_usd` | `1.0` | Daily USD cap, the normal pace: once today's paid calls reach it, friends' and groups' chats and their background work pause until midnight in `timezone`. The owner's DM is exempt unless `cap_owner_dm` is on, and so is background work done for it (reflection, the memory pass, the look before a send, aged media), which obeys only the monthly cap and the area limits. Zero disables the cap. |
 | `monthly_spend_cap_usd` | `0.0` | Monthly USD ceiling for the calendar month in `timezone`, over every paid call: chat, media, search, desktop tasks, embeddings, summaries and studio cloud backups. Once reached, friends' and groups' chats and all background work, the owner's included, pause until the 1st; one-offs such as event days draw only on the month's unused budget and never pass it. The owner's own turns in the DM are exempt unless `cap_owner_dm` is on. Zero disables the cap. |
 | `cap_owner_dm` | `false` | Make the owner's DM obey both spend caps. Off (the default), the owner's own chat is never paused by a cap, though what it spends still counts toward them. A cap is checked before each paid call and the cost counts once it returns, so calls already in flight (one per lane, the owner DM's included, plus background work) can finish past it by their own cost. |
@@ -34,8 +35,8 @@ uv run python scripts/config_reference.py > docs/reference/configuration.md
 | `media_input_video` | `1` | Most videos Dom is shown as the real clip in one prompt, for chat models that accept video. Zero turns video input off. |
 | `media_input_max_mb` | `6` | Largest attachment, in MB, that is sent to the chat model itself; a bigger one is described by the media model instead. A clip the chat model can't take as video is cut into frame strips instead (a Telegram bot can download up to 20 MB), whatever its size. |
 | `leak_check` | `true` | Use Jev to screen eligible outbound text and network plugin calls for private information. |
-| `leak_scan` | Unset | How strictly the leak check holds messages back: `strict` (0.7), `standard` (1.2) or `relaxed` (2.0) as the minimum Jev score on a 0-3 scale, or `off`, which skips the Jev check (the local check for private text and credentials in public files and plugin inputs always stays on). Unset, the legacy `leak_threshold` applies. |
-| `leak_threshold` | `1.2` | Legacy: minimum Jev score on a 0-3 scale that holds back an outbound reply or online plugin call. Used only while `leak_scan` is unset; a value near a level is shown as that level, any other as custom. |
+| `leak_scan` | Unset | How strictly the leak check holds messages back: `strict` (0.7), `standard` (1.5) or `relaxed` (2.0) as the minimum Jev score on a 0-3 scale, or `off`, which skips the Jev check (the local check for private text and credentials in public files and plugin inputs always stays on). Unset, the legacy `leak_threshold` applies. |
+| `leak_threshold` | `1.5` | Legacy: minimum Jev score on a 0-3 scale that holds back an outbound reply or online plugin call. Used only while `leak_scan` is unset; a value near a level is shown as that level, any other as custom. |
 | `menu_card_minutes` | `45` | Minutes after which Telegram menu cards (`/status`, `/chats`, `/preset`, `/plugins`, `/proposals`, `/reminders`) delete themselves, checked once a minute and at startup. Telegram cannot delete a message older than 48 hours, so a card that old only loses its buttons. Zero keeps cards until closed. |
 
 ## Models
@@ -130,7 +131,8 @@ Init creates the tables below. Omitted triage, media and drafting tables use the
 | `desktop.network` | `"dom-desktop"` | Docker bridge name for local isolation. Every local container joins it. |
 | `desktop.subnet` | `"172.30.0.0/24"` | IPv4 CIDR of the desktop bridge. Choose a subnet separate from your LAN and other bridges. |
 | `desktop.port` | `18080` | Loopback host port for the default local container. Further containers take the next free ports. |
-| `desktop.max_steps` | `30` | Step budget (tool calls and model turns) of a desktop task the owner asked for. When a task is about to run out, the owner may extend it, up to three times this budget in all. Guest tasks follow this budget too while [desktop.guest] max_steps is unset. Dom's own tasks keep their planned budgets. |
+| `desktop.max_steps` | `50` | Step budget (tool calls and model turns) of a desktop task the owner asked for. A task that runs out of steps or time is extended once without asking, then the owner is asked, up to three times this budget and 150 steps in all. Guest tasks follow this budget too while [desktop.guest] max_steps is unset. Dom's own tasks keep their planned budgets. |
+| `desktop.max_minutes` | `20` | Working-time budget, in minutes, of a desktop task the owner asked for; waiting for the owner does not count. The task is wrapped up shortly before it ends, and each extension adds a matching share. |
 | `desktop.task_cost_cap_usd` | `0.5` | Per-desktop-task USD limit. Zero disables this limit. |
 | `desktop.lan_probes` | `[]` | LAN targets local mode must prove it cannot reach, as IPv4:port or <name>.local:port (resolved on every check). Required in local mode. |
 | `desktop.probe_image` | `"alpine:3.22"` | Pre-pulled image used for local isolation probes. |
@@ -139,6 +141,7 @@ Init creates the tables below. Omitted triage, media and drafting tables use the
 | `desktop.fallback_usd_per_1k_tokens` | `0.002` | USD per 1,000 tokens when a desktop call reports no cost. Used for the task limit only. |
 | `desktop.hosts` | `[]` | Desktop hosts, as [[desktop.hosts]] tables. Empty means one host built from desktop.mode and the keys above. |
 | `desktop.guest` | A table, below | Desktop tasks for groups and friends. |
+| `desktop.builds` | A table, below | Builds on Dom's projects, as a [desktop.builds] table. |
 
 ### Desktop hosts
 
@@ -157,19 +160,31 @@ Add one `[[desktop.hosts]]` table per host. A local host runs Docker containers 
 
 ### Desktop tasks for groups and friends
 
-A group or a friend may ask Dom for a web lookup that needs the desktop. Each one waits for your Allow once on a card in your DM (there is no Allow always, and Never in System → Access turns it off). Each one runs in a fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. See [Desktop](../guides/desktop.md#desktop-tasks-for-groups-and-friends).
+A group or a friend may ask Dom for a web lookup that needs the desktop. It waits for your Allow on a card in your DM, which also gives that chat a day pass: its further lookups run without a card until midnight in your timezone, unless you revoke it (there is no Allow always, and Never in Settings → Access turns it off). Each one runs in a fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. See [Desktop](../guides/desktop.md#desktop-tasks-for-groups-and-friends).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `desktop.guest.enabled` | `true` | Let Dom offer a desktop task to a group or a friend's DM. Each one still waits for your Allow once; there is no Allow always. Inert without a desktop host with room for another container. |
-| `desktop.guest.max_steps` | Unset | Step budget (tool calls and model turns) of one guest task. Unset: the same as desktop.max_steps. When a task is about to run out, you may extend it, up to three times this budget in all. |
-| `desktop.guest.max_minutes` | `5` | Working-time limit of one guest task, in minutes. |
+| `desktop.guest.enabled` | `true` | Let Dom offer a desktop task to a group or a friend's DM. The first one waits for your Allow, which also lets that chat run more read-only tasks until midnight in your timezone; there is no Allow always. Inert without a desktop host with room for another container. |
+| `desktop.guest.max_steps` | Unset | Step budget (tool calls and model turns) of one guest task. Unset: the same as desktop.max_steps. A task that runs out of steps is extended once without asking, then you are asked, up to three times this budget and 150 steps in all. |
+| `desktop.guest.max_minutes` | `10` | Working-time budget of one guest task, in minutes. Running out of it wraps the task up; no extension adds time. |
 | `desktop.guest.task_cost_cap_usd` | `0.25` | Per-guest-task USD limit, counting its model calls and the reply. Zero disables this limit. |
 | `desktop.guest.daily_cost_cap_usd` | `1.0` | USD a chat's guest tasks may cost in one day. Zero disables this limit. |
 | `desktop.guest.queue_minutes` | `10` | Minutes an approved guest task waits for the desktop (an owner task, or memory) before it gives up. |
 | `desktop.guest.allow_screenshots` | `false` | Allow approved guest desktop tasks to take and send browser screenshots to the asking chat. Even when off, you can grant screenshots for a timed session. |
 | `desktop.guest.session_hours` | `3.0` | Default hours a timed guest desktop session approval lasts (including screenshots). |
 | `desktop.guest.keep_artifacts_days` | `14` | Days Dom keeps the screenshots a guest task sent to its chat, for you to look at under Work, then Files, then Guest desktop. They are kept apart from the workspace. Zero keeps none. |
+
+### Builds
+
+A build is a desktop task on one project in `<home>/projects/`, which a local owner container sees at `/projects`. Dom's own code commits the work and runs the project's checks afterwards, and only those decide whether it is done. See [Desktop](../guides/desktop.md#builds-on-doms-projects).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `desktop.builds.enabled` | `true` | Let Dom start a build when you ask him to make or change a small program in your DM. It runs on a local desktop container, which sees only that one project at /projects and only during the build. It uses the owner task's steps and time, installs no packages, and ends with a receipt Dom's own code checked. Off: start_desktop_task refuses a project, and an approval card tapped later does not start one. |
+| `desktop.builds.test_seconds` | `100` | Seconds the project's test command may run, for the build's run_tests tool and for the check after it. |
+| `desktop.builds.serve_seconds` | `30` | Seconds the project's run command has to answer on its port, for the build's serve tool and for the run check after it. |
+| `desktop.builds.project_mb` | `200` | Megabytes one project may hold, dependency folders (node_modules, .venv) included. Measured after every step of a build; a build that passes it stops. |
+| `desktop.builds.total_mb` | `2000` | Megabytes all projects may hold together, dependency folders included. A build that passes it stops. Backups keep at most 2,000 MB of projects, newest files first, and never their dependency folders. |
 
 ## Studio
 
@@ -287,6 +302,17 @@ See [Studio](../guides/studio.md) for outfit setup and model licences.
 
 A plan is sent at most once a day each, and late only within three hours of its time. See [Assistant mode](../guides/reminders-and-assistant.md#assistant-mode).
 
+## Scheduled jobs
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `jobs.enabled` | `false` | Run owner-approved scheduled jobs in the owner's DM. |
+| `jobs.day_usd` | `0.3` | Daily USD cap for all jobs and previews. 0 blocks every run; "unlimited" removes this cap. |
+| `jobs.run_usd` | `0.1` | USD cap for one scheduled slot or preview. "unlimited" removes this cap. |
+| `jobs.active_limit` | `10` | Maximum active jobs. "unlimited" removes the count cap. |
+
+Each limit can be set to "unlimited" independently. Shared spend ceilings still apply.
+
 ## Meaning search
 
 | Key | Default | Meaning |
@@ -310,7 +336,7 @@ Set place, latitude and longitude all together or not at all. With a place, ever
 
 With a `country`, another line gives today's public holiday and the next one within 14 days, such as `Today is a public holiday in SG: Christmas Day. Next public holiday in SG: New Year's Day, Friday 2027-01-01 (in 7 days).` It comes from [Nager.Date](https://date.nager.at/) (no key), fetched in the background about once a day and cached, so no reply waits on it. Only the country code and the year leave the host (see [Privacy](../concepts/privacy.md)). Today's date is read in `timezone`. Holidays that apply to some regions only are left out. When the list can't be fetched, the line is left out once the cached list is a week old. The country works without a place.
 
-The same block carries Dom's life sheet (`memory/WORLD.md`: home, work, routine, regular spots), the routine slot for the current weekday and part of the day, what the notes a chat may read say about that slot's places, and a variety hint when Dom has just said a usual option in this chat. The sheet works without `[world]`; only the weather line needs the place. See [Memory formats](memory-files.md) for the format and who can change it, and the dashboard's Memory → World page to edit it.
+The same block carries Dom's life sheet (`memory/WORLD.md`: home, work, routine, regular spots), the routine slot for the current weekday and part of the day, what the notes a chat may read say about that slot's places, and a variety hint when Dom has just said a usual option in this chat. The sheet works without `[world]`; only the weather line needs the place. See [Memory formats](memory-files.md) for the format and who can change it, and the dashboard's Library → World page to edit it.
 
 With `news` on (the default), a place or a country, and a web search route, Dom does a little reading each evening, before Dom's sleep window, in the same window as the reflection: a few searches for the top news and the events in the next few days where the owner is, and one model call that picks and dates at most eight of the results. It runs in that window when the last news is over 12 hours old, and a missed evening is made up by the next background tick once the last news is over 26 hours old, never on a reply; a failed attempt is not repeated for 6 hours. The model writes no text that is kept: each line is a result's own title, cut to 120 characters, with its own website domain, kept only when the model's pick is that title (or a trim of it) and nothing in it reads as an instruction, role text, markup or a link. A headline that does is dropped, so a few harmless ones are lost with it. As a second layer, one call to the triage model (Jev) then reads the night's headlines as data and keeps only those it is confident do not try to steer an AI assistant or bot; an unsure answer drops a headline, and with Jev unavailable nothing is written that night. The lines replace `memory/NEWS.md` each night, and for the next 36 hours the turn note of every chat carries one or two of them inside a fenced element marked as untrusted web text; the owner's DM sees each with its day and source, every other chat only the headline. The note is public news: no chat text or private note goes into the searches or the call, and the reply path only reads the file. It needs the triage model and a provider that returns result lists (SearXNG, DeepSeek or Tavily); OpenRouter's web answers are prose with no titles to quote, so they are skipped. The searches count toward the search spending limit and the call is attributed as `news` (see [Spend limits](../guides/spend-limits.md)); background work obeys the monthly cap and the area limits. A failed night leaves the file as it was, and a note older than 36 hours is not shown. With no search route, nothing runs. Changes apply at the next start.
 
@@ -391,10 +417,11 @@ See the [video links guide](../guides/video-links.md) for what `watch_video` rea
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `self_work.enabled` | `true` | Let Dom plan up to three self-directed tasks during nightly reflection and run them in a local desktop container once a verified network guard blocks the LAN. Inert without a local desktop host. |
-| `self_work.delay_hours` | `3` | Hours after the plan is announced before a task may start. |
-| `self_work.max_minutes` | `20` | Largest working-time budget, in minutes, that one task may plan. |
-| `self_work.max_steps` | `25` | Largest step budget (tool calls and model turns) that one task may plan. |
+| `self_work.enabled` | `true` | Let Dom plan self-directed reading during nightly reflection and run it while he sleeps, in a local desktop container once a verified network guard blocks the LAN. Inert without a local desktop host; plans nothing without a decisions model ([models.triage]) to check the topics. |
+| `self_work.max_tasks` | `1` | Most self-directed tasks Dom may plan in one night. |
+| `self_work.delay_hours` | `3` | Hours after the plan is announced before a task may start. Tasks start only while Dom is asleep, so a delay that outlasts the night leaves them to expire. |
+| `self_work.max_minutes` | `30` | Largest working-time budget, in minutes, that one task may plan. |
+| `self_work.max_steps` | `40` | Largest step budget (tool calls and model turns) that one task may plan. |
 
 See [Self-directed work](../guides/desktop.md#self-directed-work) for the network guard it needs and what it may do.
 
@@ -434,6 +461,8 @@ Codex, Claude and Antigravity on your own subscriptions, through the Agent Clien
 | `acp.<name>.auth_env` | `[]` | Names of secret variables (from .env) the agent's own process receives, such as an API key for it. Not for a subscription login, which the agent keeps itself. Not allowed with `host`. |
 | `acp.<name>.timeout_seconds` | `120` | Hard limit for one call. At the limit Dom cancels the prompt and kills the agent's process. |
 
+There is no key for photos. An agent that says it takes images is sent up to four of your photos as real pictures; any other agent, and any photo over the limits, gets a description. See [Photos for an agent that can see](../guides/models-and-providers.md#photos-for-an-agent-that-can-see).
+
 See [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot) for setup, sign-in and the risks.
 
 ## T3 Code
@@ -445,6 +474,8 @@ See [Subscription agents](../guides/models-and-providers.md#subscription-agents-
 | `t3.base_url` | Derived | Loopback HTTP origin for T3 OAuth and MCP. Defaults to 127.0.0.1 at the configured port. |
 | `t3.version` | `"0.1.10"` | Exact version of the installed t3 npm package. |
 | `t3.node` | `"~/.local/node/bin/node"` | Path to the user-local Node.js executable. |
+| `t3.auto_update` | `true` | Update the T3 Code bridge by itself to a release at least 7 days old in the same 0.MINOR, and roll back if it fails. Anything bigger, or this off: Dom offers it in your DM. |
+| `t3.ignore_scripts` | `true` | Install T3 Code updates without running npm install scripts. The current releases have none. |
 
 See the [T3 Code bridge guide](../guides/t3-code.md) for service setup and CLI compatibility.
 
@@ -456,7 +487,7 @@ See the [T3 Code bridge guide](../guides/t3-code.md) for service setup and CLI c
 
 ## Activity sharing
 
-What chats you've turned on may know about what you're doing: one short sentence you approved, never your words (see [Activity sharing](../guides/activity-sharing.md)). System → Settings → What other chats may know edits these; `on` needs the leak guard.
+What chats you've turned on may know about what you're doing: one short sentence you approved, never your words (see [Activity sharing](../guides/activity-sharing.md)). Settings → What other chats may know edits these; `on` needs the leak guard.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

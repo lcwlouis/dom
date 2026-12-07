@@ -41,6 +41,13 @@ FINAL_REQUEST = (
     "Do not call tools. Answer now with ONLY the JSON object described in the instructions, "
     "and nothing else."
 )
+# A tool that refuses the same way this many times in one turn will not stop on its own, so the loop ends and the
+# model answers from what it has instead of burning every step.
+REPEATED_REFUSAL_LIMIT = 3
+REPEATED_REFUSAL = (
+    "That tool refused the same way three times, so no more tool calls this turn. Say plainly what could not be "
+    "done and why, in your own words; do not claim it was done."
+)
 # Names the chat model gives to media as if they were tools, with the final-answer field each means. Media goes out
 # only as a field of the final JSON, so a call to one of these names is answered with where it belongs.
 MEDIA_FIELDS = {
@@ -424,7 +431,7 @@ async def run_turn(
         return reply
 
     async def succeed(actions: Actions) -> Actions:
-        if required_reminder and not ledger.reminder_created():
+        if required_reminder and not (ledger.reminder_created() or ledger.job_proposed()):
             turn_log.step("Reminder not set")
             log.info("chat %s: reminder not set", ctx.chat_id)
         actions = await verify(actions, ledger, requested, ctx, keep_word and bool(offered or requested))
@@ -592,6 +599,8 @@ async def run_turn(
             return False
         name = required_tool[0]
         if name == "remind":
+            if required_reminder and ledger.job_proposed():
+                return False  # scheduled work went up as a job card: a reminder too would send its text word for word
             return not (ledger.reminder_created() if required_reminder else any(
                 item.facts.get("include_history") for item in ledger.match("remind", "list")
             ))
@@ -605,7 +614,8 @@ async def run_turn(
         then only answer in words, and claimed it done with nothing behind it. Like that recovery, this is a format
         correction: it leaves the turn's one put-back for the answer (an escalated retry on another model needs it)."""
         nonlocal malformed_put_back
-        if malformed_put_back or not offered or not (required_tool_missing() or unbacked()):
+        undone = tuple(item for item in unbacked() if not (item.kind == "reminder" and ledger.job_proposed()))
+        if malformed_put_back or not offered or not (required_tool_missing() or undone):
             return False
         malformed_put_back = True
         trace.append("malformed put back")
@@ -688,6 +698,8 @@ async def run_turn(
                 return True
         return put_back_untaken_nudge(actions, reply)
 
+    refusals: Counter[tuple[str, str]] = Counter()  # (tool, refusal text) -> times seen this turn
+    stuck = False
     for _ in range(max_steps):
         reply = await complete(messages, schemas)
         calls = reply.get("tool_calls")
@@ -705,6 +717,10 @@ async def run_turn(
                 result = await run_tool(call, offered, ctx)
                 record(call["function"], result)
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
+                if result.startswith("error:") and call["function"]["name"] in offered:
+                    key = (call["function"]["name"], result)
+                    refusals[key] += 1
+                    stuck = stuck or refusals[key] >= REPEATED_REFUSAL_LIMIT
             # After tool results the model tends to answer in prose, so say the format again here.
             format_note = TOOLS_DONE
             if ctx.tainted:
@@ -715,7 +731,16 @@ async def run_turn(
                 repair_state.media_nudge_withdrawn = True
                 turn_log.step("Media nudge withdrawn")
                 format_note += f" {NUDGE_WITHDRAWN}"
+            if stuck:
+                format_note += f" {REPEATED_REFUSAL}"
             messages.append({"role": "user", "content": format_note})
+            if stuck:
+                trace.append("repeated refusal")
+                turn_log.step("repeated refusal")
+                log.info("chat %s: the same tool refusal came back %d times; ending the tool loop", ctx.chat_id, REPEATED_REFUSAL_LIMIT)
+                settled = list(messages)
+                reply = None
+                break
             continue
         if not calls:
             await resolve()

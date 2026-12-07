@@ -4,14 +4,15 @@
   import TopBar from "$lib/components/shell/TopBar.svelte";
   import Toaster from "$lib/components/Toaster.svelte";
   import * as Tooltip from "$lib/components/ui/tooltip";
-  import { gallery, locate, search, secretEntry, waiting } from "$lib/nav";
-  import { interceptLinks, route } from "$lib/router.svelte";
+  import { forwarded, gallery, locate, search, secretEntry, waiting } from "$lib/nav";
+  import { interceptLinks, navigate, route } from "$lib/router.svelte";
   import { shell } from "$lib/shell.svelte";
   import { sidebar } from "$lib/sidebar.svelte";
   import { cn } from "$lib/utils";
   import Access from "./routes/Access.svelte";
   import Gallery from "./routes/Gallery.svelte";
   import Briefs from "./routes/Briefs.svelte";
+  import Chat from "./routes/Chat.svelte";
   import Chats from "./routes/Chats.svelte";
   import Desk from "./routes/Desk.svelte";
   import Files from "./routes/Files.svelte";
@@ -22,9 +23,9 @@
   import World from "./routes/World.svelte";
   import OwnWork from "./routes/OwnWork.svelte";
   import Reminders from "./routes/Reminders.svelte";
+  import Jobs from "./routes/Jobs.svelte";
   import Plugins from "./routes/Plugins.svelte";
   import PluginReview from "./routes/PluginReview.svelte";
-  import Talk from "./routes/Talk.svelte";
   import TracePage from "./routes/TracePage.svelte";
   import Turns from "./routes/Turns.svelte";
   import Usage from "./routes/Usage.svelte";
@@ -41,32 +42,44 @@
   const isSearch = $derived(route.path === search.href);
   const isSecret = $derived(route.path === secretEntry.href);
   const where = $derived(locate(route.path));
-  // Talk on a phone is a chat app's screen: the shell is exactly the visible height (Talk.svelte keeps
+  // Pages outside the four destinations (Waiting, Search, secret entry, the gallery) mark none of them as current.
+  const aside = $derived(isGallery || isWaiting || isSearch || isSecret);
+  const current = $derived(aside ? { ...where.destination, id: "" } : where.destination);
+  // Talk on a phone is a chat app's screen: the shell is exactly the visible height (chat/Conversation.svelte keeps
   // --visible-height and --visible-top on the visual viewport, which shrinks and pans while the keyboard is up), the
   // page never scrolls, and the conversation scrolls inside its card.
-  const fill = $derived(!isGallery && !isWaiting && !isSearch && !isSecret && where.destination.id === "talk");
+  const fill = $derived(!aside && where.tab?.id === "talk");
   // /app/system/plugins/{name}/{digest}: one plugin version's code review.
   const review = $derived(where.tab?.id === "plugins" ? route.path.slice(where.tab.href.length + 1).split("/") : []);
   // /app/system/turns/{id}: one turn's trace.
   const traced = $derived(where.tab?.id === "turns" ? Number(route.path.slice(where.tab.href.length + 1)) || null : null);
 
-  // The menu's waiting dot: fresh on every page change, and every minute while the tab is in view.
+  // An old address inside the app (/app/talk, or /app/chats naming a chat) forwards to where it lives now, keeping its
+  // query, so the link still opens the right chat.
+  $effect(() => {
+    const target = forwarded(route.path, route.search);
+    if (target) navigate(target, { replace: true });
+  });
+
+  // The menu's waiting dot, the status pill and the Orbit's pose: fresh on every page change, and every ten seconds
+  // while the tab is in view (the design's 5–10 s, so the pose follows Dom closely without loading him).
   $effect(() => {
     void route.path;
     shell.refresh();
-    // Memory's Review badge: the Notes and Review pages count it from the memory index they load; the others ask.
-    if (where.destination.id === "memory" && where.tab && where.tab.id !== "notes" && where.tab.id !== "review") void shell.refreshReview();
+    // Memory's Review badge, on Library's tab strip: the Memory and Review pages count it from the memory index they
+    // load; Library's other pages ask.
+    if (!aside && where.destination.id === "library" && where.tab && where.tab.id !== "notes" && where.tab.id !== "review") void shell.refreshReview();
   });
-  // Whether Memory → Carried history is in the navigation: asked once, then kept fresh by its own pages.
+  // Whether Settings → Carried history is in the navigation: asked once, then kept fresh by its own pages.
   onMount(() => void shell.refreshCarried());
   $effect(() => {
-    const timer = setInterval(() => document.visibilityState === "visible" && shell.refresh(), 60_000);
+    const timer = setInterval(() => document.visibilityState === "visible" && shell.refresh(), 10_000);
     return () => clearInterval(timer);
   });
 
   $effect(() => {
     const page = isGallery ? gallery.label : isWaiting ? waiting.label : isSearch ? search.label : isSecret ? secretEntry.label : (where.tab?.label ?? where.destination.label);
-    document.title = page === "Home" ? "Dom" : `${page} · Dom`;
+    document.title = where.tab?.id === "talk" && !aside ? "Dom" : `${page} · Dom`;
   });
 </script>
 
@@ -88,14 +101,14 @@
       sidebar.collapsed ? "lg:grid-cols-[4.25rem_minmax(0,1fr)]" : "lg:grid-cols-[15.5rem_minmax(0,1fr)]",
     )}
   >
-    <Sidebar path={route.path} current={isGallery ? { ...where.destination, id: "" } : where.destination} />
+    <Sidebar path={route.path} {current} />
     <div class={cn("min-w-0", fill && "max-lg:flex max-lg:min-h-0 max-lg:flex-1 max-lg:flex-col")}>
       <TopBar
         destination={where.destination}
         tab={where.tab}
         title={isGallery ? gallery.label : isWaiting ? waiting.label : isSearch ? search.label : isSecret ? secretEntry.label : undefined}
         path={route.path}
-        current={isGallery ? { ...where.destination, id: "" } : where.destination}
+        {current}
       />
       <main
         id="main"
@@ -113,19 +126,19 @@
           <Search />
         {:else if isSecret}
           <SecretEntry />
-        {:else if where.destination.id === "home"}
-          <Home />
-        {:else if where.destination.id === "talk"}
-          <Talk />
-        {:else if where.destination.id === "chats"}
-          <Chats destination={where.destination} />
+        {:else if where.tab?.id === "overview"}
+          <Home destination={where.destination} tab={where.tab} />
+        {:else if where.tab?.id === "talk"}
+          <Chat destination={where.destination} tab={where.tab} />
+        {:else if where.tab?.id === "chats"}
+          <Chats destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "activities"}
           <Activities destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "carried"}
           <Carried destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "world"}
           <World destination={where.destination} tab={where.tab} />
-        {:else if where.destination.id === "memory"}
+        {:else if where.tab?.id === "notes" || where.tab?.id === "review"}
           <Memory destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "settings"}
           <Settings destination={where.destination} tab={where.tab} />
@@ -137,6 +150,8 @@
           <OwnWork destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "reminders"}
           <Reminders destination={where.destination} tab={where.tab} />
+        {:else if where.tab?.id === "jobs"}
+          <Jobs destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "files"}
           <Files destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "briefs"}

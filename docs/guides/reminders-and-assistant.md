@@ -26,10 +26,20 @@ applies at once, with no restart. On, Dom keeps your day in view, in your DM onl
 Settings shows both times and, for each message, when it was last sent or why not. When assistant mode is off, the morning plan and evening wrap-up stop.
 Nothing from assistant mode reaches groups or friends' DMs. Booking is separate: see [Booking within your windows](../guides/google.md#booking-within-your-windows).
 
+## Reminders that read like instructions
+
+A reminder is sent word for word, so text that reads like an instruction for Dom, such as "every morning send me a
+brief of the news", is not sent. When it comes due Dom takes it out of the active reminders and asks you in
+**Waiting for you** and your DM: **Send as written** brings the same reminder back and keeps sending those words,
+**Make it a job** (with scheduled jobs on) opens a job card to review, and **Dismiss** drops it. This covers reminders
+saved before the check existed. An imported card that reads this way shows the same warning before you approve it, and
+Dom is refused if he tries to save such text himself. The check is a fixed rule with no model, so it can miss unusual
+wording or hold a note you meant literally.
+
 ## Skills, reminders and history cleanup
 
 Approved skills live under `<home>/skills/<name>/SKILL.md`. On the dashboard's
-Work → Own work page or with `/skills`, the owner can retire a skill (its files stay on
+Today → Own work page or with `/skills`, the owner can retire a skill (its files stay on
 disk, Dom stops listing or using it, and it stays retired across approved edits
 until explicitly restored) or delete it. To schedule a reminder, ask Dom in your DM, for example
 "remind me to stretch at 9pm". A task such as "to stretch" or timing such as "at 9pm" marks it

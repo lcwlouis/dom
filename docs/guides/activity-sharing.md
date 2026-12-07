@@ -12,10 +12,10 @@ approved. Dom selects that sentence from the approved list, and nothing you type
 
 ## Turning it on
 
-1. **System → Settings → What other chats may know.** Start in **Shadow**: Dom works everything out from your real
+1. **Settings → What other chats may know.** Start in **Shadow**: Dom works everything out from your real
    DMs and shows you, in a silent note, what each chat *would* hear. No chat hears anything. **On** is offered only
    while the leak guard is on, because Dom's replies that restate a line are screened by it.
-2. **Memory → Activities → Chats.** Nothing is on by default: turn on each group or friend's DM that may hear about
+2. **Settings → Activities → Chats.** Nothing is on by default: turn on each group or friend's DM that may hear about
    you. Turning one on shows its starting table (what it hears per family); change any row there.
 3. Keep shadow mode for a while, then switch to **On**. Going live is itself held behind a note with Undo.
 
@@ -37,7 +37,7 @@ waits 30 s (`hold_seconds`) after that message reaches you, so **Undo** reverses
 **Too much** makes those chats say less from now on, **Pause sharing** clears what every chat knows, and a reply to
 the note in words ("say less", "that's wrong", "they can know") is a correction. Dom choosing to share *less* is
 automatic; saying *more* always needs you. If the note can't reach you after three tries, the change is dropped and
-no chat hears it; **Try again** on Memory → Activities makes it again as a new change, behind a new note and its
+no chat hears it; **Try again** on Settings → Activities makes it again as a new change, behind a new note and its
 30 s, unless something newer has changed it meanwhile.
 
 ## Dom's replies under a status
@@ -54,7 +54,7 @@ Dom drafts that restates a line you took back there gets an approval card instea
 
 ## The Carried history
 
-**Memory → Carried history** keeps, for you alone, every status any chat heard: which chat heard which sentence, from
+**Settings → Carried history** keeps, for you alone, every status any chat heard: which chat heard which sentence, from
 when until when, and how it ended. In your DM Dom can look it up when you ask (the `carried_history` tool); no group,
 friend, guest task or subscription agent can read it. Delete per status, by age, or all.
 

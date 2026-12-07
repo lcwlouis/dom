@@ -1,9 +1,12 @@
 """Desktop tasks for groups and friends (E111): the owner's card, the isolated container, the limits, what goes back."""
 
 import asyncio
+import time
 import json
+import re
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -14,8 +17,8 @@ from dom.desktop import network
 from dom.desktop import worker as worker_module
 from dom.desktop.client import SandboxError
 from dom.desktop.fleet import DesktopFleet
-from dom.desktop.sandbox import DEFAULT, GUEST, LocalSandbox, Refused, desktop_profile_path
-from dom.desktop.worker import GUEST_PARTIAL, GUEST_SYSTEM_PROMPT, OwnRun, Run
+from dom.desktop.sandbox import BROWSER_POLICY_MOUNT, DEFAULT, GATEWAY_MOUNTS, GUEST, LocalSandbox, Refused, desktop_profile_path
+from dom.desktop.worker import ENDED_SHORT, GUEST_SYSTEM_PROMPT, OwnRun, Run
 from dom.llm import ChatClient
 from dom.tools import REQUEST_GUEST_DESKTOP, TurnCtx, enabled_tools
 from dom.usage import UsageRecorder
@@ -175,9 +178,10 @@ async def test_a_request_sends_the_owner_a_card_with_allow_once_and_reject_and_n
     [(_, owner, text, kwargs)] = app.bot.of("send", OWNER)
     assert owner == OWNER and not app.bot.of("send", GROUP)  # the asker hears nothing from the card
     assert f"Chat: Book club (group, {GROUP})" in text and "Asked by: someone in the chat" in text
-    assert BRIEF in text and "untrusted" in text and "Limits: 30 steps, 5 minutes" in text
+    assert BRIEF in text and "untrusted" in text and "Limits: 50 steps, 10 minutes" in text and "gets more once" in text
+    assert "day pass: more read-only tasks without a card until midnight" in text
     buttons = [button.text for row in kwargs["reply_markup"].inline_keyboard for button in row]
-    assert buttons == ["Allow once", "Allow 3h + screenshots", "Reject"]
+    assert buttons == ["Allow for today", "Today + 3h screenshots", "Reject"]
     assert "Allow always" not in buttons
     perms = app.desktop_permissions
     assert await perms.decide(pending["id"], "always", via="dashboard") == (False, "this one is always asked")
@@ -193,7 +197,7 @@ async def test_allow_once_runs_the_task_and_only_a_written_answer_reaches_the_ch
     await approve(app)
     await request(app)
     pending = await cards(app)
-    assert await app.desktop_permissions.decide(pending["id"], "once", via="dashboard") == (True, "✅ Allowed once")
+    assert await app.desktop_permissions.decide(pending["id"], "once", via="dashboard") == (True, "✅ Allowed for today")
 
     task = await guest_task(app)
     assert (task["guest_chat_id"], task["guest_chat_title"], task["container"]) == (GROUP, "Book club", GUEST)
@@ -339,7 +343,8 @@ async def test_the_worker_sees_only_the_fixed_prompt_and_the_brief(make_app):
     task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
     await finished(app, task_id)
     system, user = app.client.requests[0][0]
-    assert system == {"role": "system", "content": GUEST_SYSTEM_PROMPT}
+    assert system["role"] == "system"
+    assert system["content"].startswith(f"{GUEST_SYSTEM_PROMPT}\nBudget: step 0 of 50, 8 min left.")
     assert user == {"role": "user", "content": BRIEF}
     offered = {schema["function"]["name"] for schema in app.client.requests[0][1]}
     assert offered == {"browse", "read_page", "list_elements", "click", "fill", "press", "scroll", "finish"}
@@ -364,15 +369,21 @@ async def run_container(tmp_path, name):
 async def test_the_guest_container_has_no_profile_no_logins_and_no_mounts_of_the_owners(tmp_path):
     docker, guest = await run_container(tmp_path, GUEST)
     [args] = docker.started()
-    assert "-v" not in args and not any("/home/gem" in arg or "/workspace" in arg or str(tmp_path) in arg for arg in args)
+    # The only mounts are Dom's read-only API gateway files (issue #233) and browser policy (issue #237), none of them
+    # the owner's.
+    mounts = [args[i + 1] for i, arg in enumerate(args) if arg == "-v"]
+    assert mounts == [arg for arg in (*GATEWAY_MOUNTS, *BROWSER_POLICY_MOUNT) if arg != "-v"]
+    assert all(mount.endswith(":ro") for mount in mounts)
+    assert not any("/home/gem" in arg or "/workspace" in arg or str(tmp_path) in arg for arg in args)
     assert not desktop_profile_path(local_config(tmp_path), GUEST).exists()  # no profile directory, on disk or anywhere
     assert docker.probes()  # the firewall is still proven before every start
     assert "--security-opt" in args and "--pids-limit" in args and "--memory" in args and not guest.workspace_mounted
 
-    docker, _ = await run_container(tmp_path, DEFAULT)  # for contrast: the owner's container mounts both
+    docker, _ = await run_container(tmp_path, DEFAULT)  # for contrast: the owner's container mounts all three, too
     [args] = docker.started()
-    assert sum(arg == "-v" for arg in args) == 2
+    assert sum(arg == "-v" for arg in args) == 3 + (len(GATEWAY_MOUNTS) + len(BROWSER_POLICY_MOUNT)) // 2
     assert any(arg.endswith(":/home/gem/.config/browser") for arg in args) and any(arg.endswith(":/workspace") for arg in args)
+    assert any(arg.endswith(":/projects") for arg in args)
 
 
 async def test_a_guest_task_has_no_saved_logins_no_secrets_and_no_handoff_in_code(make_app):
@@ -672,15 +683,27 @@ async def test_the_pi_runs_one_desktop_at_a_time():
 # ---- the limits --------------------------------------------------------------------------------------------------------
 
 
+def reads(count):
+    """Page reads that differ from one another, so the loop guard stays out of a test about budgets."""
+    return [call("read_page", part=part) for part in range(1, count + 1)]
+
+
 async def test_the_guest_step_limit_is_enforced_and_a_partial_report_still_counts(make_app):
-    app = guest_app(make_app, *[call("read_page")] * 5, call("finish", result="Only found the front page."), SAY, max_steps=5)
+    app = guest_app(make_app, *reads(10), call("finish", result="Only found the front page."), SAY, max_steps=5)
     await approve(app)
     task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
     row = await finished(app, task_id)
-    assert (row["steps"], row["error"], row["result"]) == (5, GUEST_PARTIAL, "Only found the front page.")
-    assert await settled(app) == ["It opens at 9, closes at 6."]
+    # It extended itself once, nobody answered the card for a second time, and the report is never taken as done.
+    assert (row["steps"], row["outcome"], row["error"], row["result"]) == (
+        10, "partial", ENDED_SHORT["steps"], "Only found the front page.",
+    )
+    # Whatever Dom wrote, code adds the last line: the chat is never left thinking it finished.
+    assert await settled(app, count=2) == ["It opens at 9, closes at 6.", "I only got part of the way."]
+    assert "never claim you finished" in str(app.client.requests[-1][0])
+    notice = app.bot.of("send", OWNER)[-1][2]
+    assert notice.startswith("Partly done: guest task #") and "extended itself once without asking (+5 steps)" in notice
 
-    spent = guest_app(make_app, *[call("read_page")] * 5, SAY, max_steps=5)  # nothing from the wrap-up call: it fails
+    spent = guest_app(make_app, *reads(10), SAY, max_steps=5)  # nothing from the wrap-up call: it fails
     await approve(spent)
     row = await finished(spent, await spent.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam"), "failed")
     assert "step limit" in row["error"]
@@ -855,7 +878,7 @@ async def test_a_page_whose_address_cannot_be_read_is_closed_for_a_guest_task(ma
 
 
 async def test_session_approval_grants_timed_access_and_delivers_verified_screenshots(make_app):
-    """Tapping Allow 3h + screenshots grants a timed session for that chat: subsequent tasks auto-start (even when
+    """Tapping Today + 3h screenshots grants a day pass and a screenshot window for that chat: subsequent tasks auto-start (even when
     asked by the owner in the group), save_screenshot is enabled, and verified PNG screenshots are sent to the chat."""
     from types import SimpleNamespace
 
@@ -881,7 +904,7 @@ async def test_session_approval_grants_timed_access_and_delivers_verified_screen
     assert "Asked the owner" in await request(app, brief="screenshot the front page")
     pending = await cards(app)
     ok, label = await app.desktop_permissions.decide(pending["id"], "session", via="dashboard")
-    assert ok and "3h" in label
+    assert (ok, label) == (True, "✅ Allowed today (+ screenshots)")
 
     async with asyncio.timeout(5):
         while not await app.store.desktop_tasks(OWNER):
@@ -894,7 +917,7 @@ async def test_session_approval_grants_timed_access_and_delivers_verified_screen
     # During the active session, a second request (even from OWNER in the group!) auto-starts without a new card.
     assert await app.guest_desktop.session_grant(GROUP) is not None
     auto_reply = await request(app, sender=OWNER, brief="check opening hours")
-    assert "active session" in auto_reply
+    assert "day pass" in auto_reply
     assert await app.store.pending_desktop_permission_requests() == []
 
 
@@ -929,12 +952,12 @@ def test_the_guest_step_budget_follows_the_owners_unless_it_is_set():
 
 
 async def test_a_guest_task_runs_on_the_owners_step_budget_by_default(make_app):
-    app = guest_app(make_app, *[call("read_page")] * 6, call("finish", result="Found it."), SAY)
+    app = guest_app(make_app, *reads(12), call("finish", result="Found it."), SAY)
     app.config = app.config.model_copy(update={"desktop": app.config.desktop.model_copy(update={"max_steps": 6})})
     await approve(app)
     task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
     row = await finished(app, task_id)
-    assert (row["steps"], row["steps_budget"], row["error"]) == (6, 6, GUEST_PARTIAL)  # the owner's 6, not the old 15
+    assert (row["steps"], row["steps_budget"], row["error"]) == (12, 6, ENDED_SHORT["steps"])  # the owner's 6, extended once
 
 
 async def out_of_steps_card(app):
@@ -947,18 +970,16 @@ async def out_of_steps_card(app):
 async def test_a_guest_task_out_of_steps_asks_the_owner_and_keep_going_adds_steps(make_app):
     from test_desktop_budget import press
 
-    app = guest_app(
-        make_app, *[call("read_page")] * 6, call("finish", result="All found."), SAY, max_steps=5, handoff_seconds=30,
-    )
+    app = guest_app(make_app, *reads(11), call("finish", result="All found."), SAY, max_steps=5, handoff_seconds=30)
     await approve(app)
     task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
     card = await out_of_steps_card(app)
-    assert f"#{ref(app, 'd', task_id)}" in card[2] and "Book club" in card[2] and "5 steps" in card[2]
+    assert f"#{ref(app, 'd', task_id)}" in card[2] and "Book club" in card[2] and "10 steps" in card[2]
     keep, wrap = card[3]["reply_markup"].inline_keyboard[0]
     assert keep.text == "Keep going (+5 steps)" and wrap.text == "Wrap up now"
     await press(app, card, 0)
     row = await finished(app, task_id)
-    assert (row["result"], row["steps_budget"], row["extra_steps"], row["steps"]) == ("All found.", 5, 5, 7)
+    assert (row["result"], row["steps_budget"], row["extra_steps"], row["steps"]) == ("All found.", 5, 10, 12)
     assert row["error"] is None
     assert await settled(app) == ["It opens at 9, closes at 6."]
     assert any("Kept going (+5 steps)" in str(c) for c in app.bot.of("markup"))
@@ -967,14 +988,12 @@ async def test_a_guest_task_out_of_steps_asks_the_owner_and_keep_going_adds_step
 async def test_wrap_up_now_ends_a_guest_task_with_what_it_found(make_app):
     from test_desktop_budget import press
 
-    app = guest_app(
-        make_app, *[call("read_page")] * 5, call("finish", result="Only the front page."), SAY, max_steps=5, handoff_seconds=30,
-    )
+    app = guest_app(make_app, *reads(10), call("finish", result="Only the front page."), SAY, max_steps=5, handoff_seconds=30)
     await approve(app)
     task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
     await press(app, await out_of_steps_card(app), 1)
     row = await finished(app, task_id)
-    assert (row["error"], row["result"], row["extra_steps"]) == (GUEST_PARTIAL, "Only the front page.", 0)
+    assert (row["error"], row["result"], row["extra_steps"]) == (ENDED_SHORT["steps"], "Only the front page.", 5)
 
 
 # ---- the owner starts a guest task from his DM -----------------------------------------------------------------------
@@ -1124,3 +1143,229 @@ async def test_the_guest_run_tool_stops_at_the_chats_daily_spend_cap(make_app):
 
     capped.guest_desktop.spent_today = spent
     assert "budget for today is used" in await run_tool(capped)
+
+
+# ---- the day pass ------------------------------------------------------------------------------------------------------
+
+
+async def allow_one(app, decision="once"):
+    """A chat asks, the owner allows it, and the task runs to its end."""
+    assert "Asked the owner" in await request(app)
+    assert (await app.desktop_permissions.decide((await cards(app))["id"], decision, via="dashboard"))[0]
+    row = await guest_task(app)
+    await finished(app, row["id"])
+    await settled(app)
+    async with asyncio.timeout(2):
+        while app.desktop_worker.guest_lane().worker.busy():
+            await asyncio.sleep(0.001)
+    return row
+
+
+def passes(app):
+    return [c for c in app.bot.of("send", OWNER) if c[2].startswith("Day pass: ")]
+
+
+async def test_after_one_allow_a_chat_runs_read_only_tasks_without_a_card_until_midnight(make_app):
+    app = guest_app(make_app, call("finish", result="Open 9 to 6."), SAY, call("finish", result="Closed Mondays."), SAY)
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.presence.tz = ZoneInfo("Asia/Singapore")
+    app.dispatch.now = lambda: datetime(2026, 3, 4, 15, 30, tzinfo=timezone.utc)  # 23:30 for the owner
+    await approve(app)
+    first = await allow_one(app)
+
+    grant = await app.guest_desktop.session_grant(GROUP)
+    assert grant["until"] == datetime(2026, 3, 4, 16, 0, tzinfo=timezone.utc)  # his midnight, not UTC's
+    assert grant["screenshots"] is False and await app.guest_desktop.screenshots_allowed(GROUP) is False
+    [(_, _, text, kwargs)] = passes(app)
+    assert text.startswith("Day pass: Book club") and "read-only tasks need no card until midnight." in text
+    assert "Never logins, uploads, downloads or other forms." in text
+    [revoke] = [b for row in kwargs["reply_markup"].inline_keyboard for b in row]
+    assert (revoke.text, revoke.callback_data) == ("Revoke day pass", f"gpass:revoke:{GROUP}")
+    report = [c for c in app.bot.of("send", OWNER) if c[2].startswith("Done: guest task")][-1]
+    assert "Day pass: read-only tasks need no card until midnight." in report[2]
+    assert "gpass:revoke" in str(report[3]["reply_markup"])
+    # Kept in the store, so a restart keeps it.
+    assert await guest_desktop.GuestDesktop(app).session_grant(GROUP) == grant
+
+    assert not [c for c in app.bot.of("send", OWNER) if "started on a day pass" in c[2]]  # the first had its card
+    assert "day pass" in await request(app, brief="check the closing days")
+    [(_, _, started, kwargs)] = [c for c in app.bot.of("send", OWNER) if "started on a day pass" in c[2]]
+    assert started.startswith("Guest task started on a day pass: Book club") and "check the closing days" in started
+    assert kwargs["disable_notification"] is True  # silent: there is nothing to tap
+    [revoke] = [b for row in kwargs["reply_markup"].inline_keyboard for b in row if b.text == "Revoke day pass"]
+    assert revoke.callback_data == f"gpass:revoke:{GROUP}"
+    second = await app.desktop_worker.guest_lane().worker.app.store.desktop_tasks(OWNER)
+    newest = max(second, key=lambda row: row["id"])
+    assert newest["id"] != first["id"]
+    await finished(app, newest["id"])
+    assert await app.store.pending_desktop_permission_requests() == []
+    offered = {schema["function"]["name"] for schema in app.client.requests[2][1]}
+    assert offered == {"browse", "read_page", "list_elements", "click", "fill", "press", "scroll", "finish"}  # still read-only
+    history = await app.desktop_permissions.history(action="guest_desktop")
+    assert [(row["status"], row["decided_via"]) for row in history][0] == ("auto_allowed", "day_pass")
+
+    app.dispatch.now = lambda: datetime(2026, 3, 4, 16, 1, tzinfo=timezone.utc)
+    assert await app.guest_desktop.session_grant(GROUP) is None
+
+
+async def test_the_owner_revokes_a_day_pass_with_its_button_and_nobody_else_can(make_app):
+    from test_desktop_budget import tap
+
+    app = guest_app(make_app, call("finish", result="Open 9 to 6."), SAY)
+    await approve(app)
+    await allow_one(app)
+    await tap(app, f"gpass:revoke:{GROUP}", user=FRIEND)
+    assert await app.guest_desktop.session_grant(GROUP) is not None
+    await tap(app, f"gpass:revoke:{GROUP}")
+    assert await app.guest_desktop.session_grant(GROUP) is None
+    assert any("Day pass revoked" in str(c) for c in app.bot.of("markup"))
+    assert "Asked the owner" in await request(app, brief="check the closing days")  # a card again
+    await cards(app)
+
+
+@pytest.mark.parametrize("answer", ["reject", "owner run"])
+async def test_a_rejected_request_and_an_owner_run_give_no_day_pass(make_app, answer):
+    app = guest_app(make_app, call("finish", result="Opens at 9."), SAY)
+    await approve(app)
+    if answer == "reject":
+        await request(app)
+        await app.desktop_permissions.decide((await cards(app))["id"], "reject", via="dashboard")
+        await settled(app)
+    else:
+        await run_tool(app)
+        await app.desktop_permissions.decide((await cards(app))["id"], "once", via="dashboard")
+        await finished(app, (await guest_task(app))["id"])
+        await settled(app)
+    assert await app.guest_desktop.session_grant(GROUP) is None and passes(app) == []
+
+
+async def test_a_day_pass_never_shortens_what_the_chat_has(make_app):
+    app = guest_app(make_app)
+    app.dispatch.presence.tz = ZoneInfo("UTC")
+    app.dispatch.now = lambda: datetime(2026, 3, 4, 22, 0, tzinfo=timezone.utc)
+    guests = app.guest_desktop
+    long = await guests.grant_session(GROUP, hours=12)
+    assert await guests.grant_day_pass(GROUP) == long and (await guests.session_grant(GROUP))["screenshots"]
+    await guests.revoke_session(GROUP)
+    # Three hours of screenshots run past midnight, and so does the pass that carries them.
+    assert await guests.grant_day_pass(GROUP, screenshot_hours=3) == datetime(2026, 3, 5, 1, 0, tzinfo=timezone.utc)
+    app.dispatch.now = lambda: datetime(2026, 3, 4, 23, 0, tzinfo=timezone.utc)
+    await guests.grant_day_pass(GROUP)
+    assert (await guests.session_grant(GROUP))["screenshots_until"] == datetime(2026, 3, 5, 1, 0, tzinfo=timezone.utc)
+
+
+async def test_a_session_stored_by_an_earlier_version_still_reads(make_app):
+    app = guest_app(make_app)
+    app.dispatch.now = lambda: datetime(2026, 3, 4, 12, 0, tzinfo=timezone.utc)
+    for shots in (True, False):
+        await app.store.kv_set(
+            f"{guest_desktop.SESSION_KEY_PREFIX}{GROUP}",
+            json.dumps({"until": "2026-03-04T13:00:00+00:00", "screenshots": shots}),
+        )
+        assert (await app.guest_desktop.session_grant(GROUP))["screenshots"] is shots
+
+
+async def test_a_chat_is_told_in_code_when_a_task_got_only_part_of_the_way_or_stuck(make_app):
+    for outcome, line in (("partial", "I only got part of the way."), ("blocked", "I got stuck.")):
+        app = guest_app(make_app, call("finish", result="The front page.", outcome=outcome), SAY)
+        await approve(app)
+        task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
+        await finished(app, task_id)
+        assert await settled(app, count=2) == ["It opens at 9, closes at 6.", line]
+    done = guest_app(make_app, call("finish", result="Opens at 9."), SAY)
+    await approve(done)
+    await finished(done, await done.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam"))
+    assert await settled(done) == ["It opens at 9, closes at 6."]
+
+
+async def test_no_day_pass_is_given_when_the_allowed_task_could_not_be_queued(make_app):
+    app = guest_app(make_app, call("finish", result="Open 9 to 6."), SAY)
+    await approve(app)
+
+    async def busy(*args, **kwargs):
+        raise ValueError("I'm already on a task for someone else")
+
+    app.desktop_worker.enqueue_guest = busy
+    assert "Asked the owner" in await request(app)
+    assert (await app.desktop_permissions.decide((await cards(app))["id"], "once", via="dashboard"))[0]
+    assert await settled(app) == [guest_desktop.NO]
+    assert await app.guest_desktop.session_grant(GROUP) is None and passes(app) == []
+
+
+async def test_revoking_a_day_pass_cancels_the_tasks_still_waiting_to_start(make_app):
+    from test_desktop_budget import tap
+
+    app = guest_app(make_app, call("finish", result="Open 9 to 6."), SAY)
+    await approve(app)
+    await app.guest_desktop.grant_day_pass(GROUP)
+    fleet = app.desktop_worker
+    owner_lane = fleet.lane()
+    await owner_lane.sandbox.ensure_running()
+    owner_lane.worker._job = asyncio.ensure_future(asyncio.sleep(30))  # the owner's task holds the desktop
+    task_id = await fleet.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
+    other = await app.store.enqueue_desktop_task(OWNER, "another", "pi", guest=(FRIEND, "A friend", "Sam"))
+    assert (await finished(app, task_id, "queued"))["status"] == "queued"
+    await tap(app, f"gpass:revoke:{GROUP}")
+    assert (await finished(app, task_id, "cancelled"))["status"] == "cancelled"
+    assert await app.guest_desktop.session_grant(GROUP) is None
+    assert (await app.store.get_desktop_task(OWNER, other))["status"] == "queued"  # another chat's task is left alone
+    assert await settled(app) == [guest_desktop.NO]  # the chat is told kindly that it cannot be done now
+    assert "stopped 1 waiting task" in str(await app.store.get_recent_chat_window(str(OWNER), 40))
+    owner_lane.worker._job.cancel()
+
+
+async def test_turning_guest_tasks_off_ends_every_day_pass(make_app):
+    app = guest_app(make_app)
+    await app.guest_desktop.grant_day_pass(GROUP)
+    await app.guest_desktop.grant_day_pass(FRIEND, screenshot_hours=3)
+    await app.desktop_permissions.set_policy("guest_desktop", "ask")
+    assert await app.guest_desktop.session_grant(GROUP) is not None
+    await app.desktop_permissions.set_policy("guest_desktop", "never")
+    assert await app.guest_desktop.session_grant(GROUP) is None and await app.guest_desktop.session_grant(FRIEND) is None
+
+
+async def test_the_dashboard_card_tells_the_screenshot_window_the_owner_configured(make_app):
+    app = guest_app(make_app, call("finish", result="x"), SAY)
+    app.config = app.config.model_copy(update={"desktop": app.config.desktop.model_copy(update={
+        "guest": app.config.desktop.guest.model_copy(update={"session_hours": 5}),
+    })})
+    await approve(app)
+    await request(app)
+    await cards(app)
+    [card] = await app.desktop_permissions.pending_requests()
+    assert card["can_allow_session"] is True and card["session_hours"] == 5
+
+
+async def test_a_guest_task_that_runs_out_of_time_wraps_up_and_is_not_extended(make_app, monkeypatch):
+    async def stuck():
+        # The page read hangs; the event loop's clock jumps to just past the point where the work stops (the budget less
+        # the part kept for the wrap-up), so nothing here depends on how fast the machine is.
+        loop = asyncio.get_running_loop()
+        real = loop.time
+        monkeypatch.setattr(loop, "time", lambda: real() + 55)
+        await asyncio.Future()
+
+    app = guest_app(make_app, call("read_page"), call("finish", result="Got the front page."), SAY, max_minutes=1)
+    app.setup["markdown"] = stuck
+    await approve(app)
+    task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
+    # `finished` times out on the loop's clock, which this test moves: wait on the real one instead.
+    ends = time.monotonic() + 30
+    while (row := next(r for r in await app.store.desktop_tasks(OWNER) if r["id"] == task_id))["status"] != "done":
+        assert time.monotonic() < ends, row
+        await asyncio.sleep(0.001)
+    assert (row["outcome"], row["error"], row["result"]) == ("partial", ENDED_SHORT["time"], "Got the front page.")
+    assert row["auto_extra_steps"] == 0 and row["extra_steps"] == 0  # a time-out alone adds no steps
+    assert not [c for c in app.bot.of("send", OWNER) if "Keep going" in str(c[3].get("reply_markup"))]
+    assert await settled(app, count=2) == ["It opens at 9, closes at 6.", "I only got part of the way."]
+
+
+async def test_the_first_extension_of_a_guest_task_adds_steps_and_no_time(make_app):
+    app = guest_app(make_app, *reads(7), call("finish", result="Found it."), SAY, max_steps=5)
+    await approve(app)
+    task_id = await app.desktop_worker.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
+    row = await finished(app, task_id)
+    assert (row["outcome"], row["steps"], row["auto_extra_steps"]) == ("done", 8, 5)
+    after = [m["content"] for m in app.client.requests[7][0] if m["role"] == "tool"][-1]
+    # The working time is the guest's 10 minutes less the part kept for the wrap-up (about 8), not 20 minutes more.
+    assert re.search(r"step 7 of 10, [89] min left", after)

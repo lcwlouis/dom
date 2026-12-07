@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator, Set
 
 from pydantic import BaseModel
 
-from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
+from dom.config import AcpAgent, ActiveContextConfig, AssistantConfig, BuildsConfig, Config, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
@@ -61,7 +61,7 @@ def render() -> str:
         "Regenerate this file from the checkout after changing an option.",
         "```sh\nuv run python scripts/config_reference.py > docs/reference/configuration.md\n```",
         "## Top-level keys",
-        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "stt", "video_links", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"})),
+        table(fields(Config, exclude={"home", "desktop_mode", "models", "provider_setups", "desktop", "openers", "assistant", "jobs", "dispatch", "presence", "self_work", "stt", "video_links", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"})),
         "## Models",
         table((f"models.{key}", default, meaning) for key, (default, meaning) in MODEL_ROLES.items()),
         "Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud providers. "
@@ -132,12 +132,18 @@ def render() -> str:
         "Without any `[[desktop.hosts]]`, `desktop.mode` and the keys above describe a single host named `default`.",
         table(fields(DesktopHost, "desktop.hosts[].")),
         "### Desktop tasks for groups and friends",
-        "A group or a friend may ask Dom for a web lookup that needs the desktop. Each one waits for your Allow once on a "
-        "card in your DM (there is no Allow always, and Never in System → Access turns it off). Each one runs in a "
+        "A group or a friend may ask Dom for a web lookup that needs the desktop. It waits for your Allow on a card in "
+        "your DM, which also gives that chat a day pass: its further lookups run without a card until midnight in your "
+        "timezone, unless you revoke it (there is no Allow always, and Never in Settings → Access turns it off). Each one runs in a "
         "fresh guest container on the local host (or a dedicated remote guest host), with no saved logins and none of your files, that Dom removes when it ends. "
         "A remote host runs one only when it is marked `guest = true` (with `remote_isolation_confirmed = true`): a dedicated guest host never runs owner tasks and is reset before and after every task. "
         "See [Desktop](../guides/desktop.md#desktop-tasks-for-groups-and-friends).",
         table(fields(GuestDesktopConfig, "desktop.guest.")),
+        "### Builds",
+        "A build is a desktop task on one project in `<home>/projects/`, which a local owner container sees at `/projects`. "
+        "Dom's own code commits the work and runs the project's checks afterwards, and only those decide whether it is done. "
+        "See [Desktop](../guides/desktop.md#builds-on-doms-projects).",
+        table(fields(BuildsConfig, "desktop.builds.")),
         "## Studio",
         table(fields(StudioConfig, "studio.", exclude={"limits", "timeouts"})),
         "### Studio cloud fallbacks",
@@ -167,6 +173,9 @@ def render() -> str:
         "## Assistant mode",
         table(fields(AssistantConfig, "assistant.")),
         "A plan is sent at most once a day each, and late only within three hours of its time. See [Assistant mode](../guides/reminders-and-assistant.md#assistant-mode).",
+        "## Scheduled jobs",
+        table(fields(JobsConfig, "jobs.")),
+        'Each limit can be set to "unlimited" independently. Shared spend ceilings still apply.',
         "## Meaning search",
         table(fields(KnowledgeConfig, "knowledge.")),
         "Results are sorted strictly by score. Each meaning hit carries its score and a coarse label: `strong` (0.5 and up, "
@@ -191,7 +200,7 @@ def render() -> str:
         "for the current weekday and part of the day, what the notes a chat may read say about that slot's places, and a "
         "variety hint when Dom has just said a usual option in this chat. The sheet works without `[world]`; "
         "only the weather line needs the place. See [Memory formats](memory-files.md) for the format and who can change "
-        "it, and the dashboard's Memory → World page to edit it.",
+        "it, and the dashboard's Library → World page to edit it.",
         "With `news` on (the default), a place or a country, and a web search route, Dom does a little reading each evening, "
         "before Dom's sleep window, in the same window as the reflection: a few searches for the top news and the events in the next "
         "few days where the owner is, and one model call that picks and dates at most eight of the results. It runs in that "
@@ -298,6 +307,9 @@ def render() -> str:
         "Every agent is off until you switch it on, serves only escalation and drafting, and only in your DM. Only "
         "Claude can be switched on in v0.8.6: Codex and Antigravity are refused until Dom can turn their tools off.",
         table(fields(AcpAgent, "acp.<name>.")),
+        "There is no key for photos. An agent that says it takes images is sent up to four of your photos as real "
+        "pictures; any other agent, and any photo over the limits, gets a description. See [Photos for an agent that "
+        "can see](../guides/models-and-providers.md#photos-for-an-agent-that-can-see).",
         "See [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot) for setup, sign-in and the risks.",
         "## T3 Code",
         table(fields(T3Config, "t3.")),
@@ -306,7 +318,7 @@ def render() -> str:
         table(fields(UpdateConfig, "update.")),
         "## Activity sharing",
         "What chats you've turned on may know about what you're doing: one short sentence you approved, never your "
-        "words (see [Activity sharing](../guides/activity-sharing.md)). System → Settings → What other chats may know edits these; "
+        "words (see [Activity sharing](../guides/activity-sharing.md)). Settings → What other chats may know edits these; "
         "`on` needs the leak guard.",
         table(fields(ActiveContextConfig, "active_context.")),
         "See [Update and roll back](../guides/update-and-roll-back.md) for how `/update` and `dom deploy` switch releases.",

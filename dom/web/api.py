@@ -23,7 +23,7 @@ from dom.google_tools import next_calendar_events
 from dom.models import media_label
 from dom.presence import parse_habits
 from dom.web.home_presence import home_habits, preview as _preview, surfacing, upcoming_row, when as _when
-from dom.web.shared import _chats, _proposals, owner_app, presence_line
+from dom.web.shared import _chats, _proposals, owner_app, presence_line, presence_rows
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -32,7 +32,8 @@ router = APIRouter()
 log = logging.getLogger(__name__)
 GUARDED_GETS = {"/api/home", "/api/home/calendar"}
 APP_INDEX = Path(__file__).with_name("static") / "app" / "index.html"
-Activity = Literal["idle", "replying", "desktop", "asleep"]
+Activity = Literal["idle", "replying", "desktop", "job", "asleep"]
+Tone = Literal["live", "waiting", "idle", "rest"]
 
 
 def _greeting(now: datetime) -> str:
@@ -47,13 +48,60 @@ def _local(stamp: str, tz: ZoneInfo) -> datetime:
     return datetime.fromisoformat(stamp).astimezone(tz)
 
 
-def activity(*, replying: bool, desktop_task: bool, presence: str) -> Activity:
-    """What the Home orbit animates: a turn in flight wins, then a desktop task, then sleep."""
+def activity(*, replying: bool, desktop_task: bool, presence: str, job: bool = False) -> Activity:
+    """What the Orbit's pose shows, on Home and in the shell: a turn in flight wins, then a desktop task, then a
+    scheduled job, then sleep. Every input is live state (the dispatcher's turn slots, the active desktop tasks, the
+    job generating now, presence), never a timer, so a crash can't leave the pose claiming work."""
     if replying:
         return "replying"
     if desktop_task:
         return "desktop"
+    if job:
+        return "job"
     return "asleep" if presence == "asleep" else "idle"
+
+
+async def status(app: App, waiting: int) -> dict:
+    """Dom right now, for the status pill and the Orbit pose on every page (`/api/shell`), in Dom's words.
+
+    `activity` is the pose, `line` what the pill says, `tone` how it looks (live work, something waiting for the
+    owner, idle and awake, or resting: asleep or away), `href` where a tap goes. Work wins over waiting, and waiting
+    over presence; the pose adds its own amber dot for waiting, so neither hides the other. Presence is Dom's across
+    his chats, as on Home (`presence_rows`, `presence_line`)."""
+    tz = ZoneInfo(app.config.timezone)
+    now = app.dispatch.now().astimezone(tz)
+    habits = home_habits(app)
+    rows = await presence_rows(app, habits=habits if habits is not None else parse_habits(""))
+    state, _, _ = presence_line(rows, now)
+    desktop_tasks = await app.store.desktop_tasks(app.owner_id, active=True) if app.desktop_worker is not None else []
+    job = app.scheduled.current
+    pose = activity(replying=app.dispatch.turn_running(), desktop_task=bool(desktop_tasks), presence=state, job=job is not None)
+    line: str
+    tone: Tone
+    if pose == "replying":
+        chat = next((row for row in rows if app.dispatch.turn_running(row["id"])), None)
+        dm = chat is not None and chat["scope"] == "owner_dm"
+        line, tone = "typing…" if dm else f"replying in {chat['title']}" if chat else "replying…", "live"
+        href = f"/app?chat={chat['id']}" if chat is not None and not dm else "/app"  # the chat itself, in Chat
+    elif pose == "desktop":
+        task = desktop_tasks[0]
+        if task["status"] == "waiting_owner":
+            line, tone = "the desktop task needs you", "waiting"
+        else:
+            line, tone = f"on the desktop · {_preview(task['brief'], 60)}", "live"
+        href = "/app/work"
+    elif pose == "job":
+        line, tone, href = f"running a job · {_preview(job or '', 60)}", "live", "/app/work/jobs"
+    elif waiting:
+        line, tone, href = f"{waiting} thing{'s' * (waiting != 1)} need{'s' * (waiting == 1)} you", "waiting", "/app/waiting"
+    else:
+        # The same chat presence_line names: the first one online, else the soonest to wake or come back.
+        timed = [row for row in rows if row["state"] == state and row["until"]]
+        until = (timed[0] if state == "online" else min(timed, key=lambda row: row["until"]))["when"] if timed else ""
+        word = {"online": "online", "asleep": "asleep", "offline": "away"}[state]
+        line = f"{word} till {until}" if until else word
+        tone, href = ("idle" if state == "online" else "rest"), "/app/today"
+    return {"activity": pose, "presence": state, "line": line, "tone": tone, "href": href}
 
 
 def _waiting(proposals: dict, desktop_permissions: list[dict] = (), secret_requests: list[dict] = ()) -> dict:
@@ -98,6 +146,7 @@ async def home(app: App) -> dict:
     proposals = await _proposals(app)
     desktop = {"brief": desktop_tasks[0]["brief"], "status": desktop_tasks[0]["status"]} if desktop_tasks else None
     replying = app.dispatch.turn_running()
+    job = app.scheduled.current is not None
     estimated = await app.dispatch.usage.today_estimated(tz)
     items, memory_failed = await surfacing(
         app, start, now, chats["rows"], desktop, replying, reminders, active_goals, proposals["sending"], spent, estimated, habits,
@@ -107,14 +156,14 @@ async def home(app: App) -> dict:
         "presence": {"state": state, "title": title, "detail": detail},
         "dm_presence": {"state": dm_state, "title": dm_title, "detail": dm_detail},
         "provider_budget": await app.dispatch.provider_budget_status(),
-        "activity": activity(replying=replying, desktop_task=bool(desktop_tasks), presence=state),
+        "activity": activity(replying=replying, desktop_task=bool(desktop_tasks), presence=state, job=job),
         "surfacing": items,
         "memory_failed": memory_failed,
         "daily_cap_reached": 0 < app.config.daily_spend_cap_usd <= spent,
         # The DM's own, to sit beside dm_presence: a turn running in a group is not Dom replying to the owner. The desktop
-        # tasks are the owner's, so they count here too.
+        # tasks and scheduled jobs are the owner's, so they count here too.
         "dm_activity": activity(
-            replying=app.dispatch.turn_running(app.owner_id), desktop_task=bool(desktop_tasks), presence=dm_state,
+            replying=app.dispatch.turn_running(app.owner_id), desktop_task=bool(desktop_tasks), presence=dm_state, job=job,
         ),
         "vibe": {
             "mode": vibe.mode,
@@ -233,17 +282,21 @@ def running_version() -> str:
 
 @router.get("/api/shell")
 async def shell_api(request: Request) -> dict:
-    """What the navigation shows on every page: how many things wait for the owner's yes or no, and the version."""
+    """What the navigation shows on every page: how many things wait for the owner's yes or no, Dom's status for the
+    pill and the Orbit's pose (`status`; null before Dom is claimed), and the version. Owner-only, like every route."""
     app: App = request.app.state.dom
     waiting_count = 0
+    now = None
     if app.owner_id is not None:
         waiting_count = (
             (await _proposals(app))["count"]
             + len(await app.desktop_permissions.pending_requests())
             + len(await app.secret_requests.pending_list())
         )
+        now = await status(app, waiting_count)
     return {
         "waiting": waiting_count,
+        "status": now,
         "version": await asyncio.to_thread(running_version),
     }
 

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import httpx
 import pytest
 import pytest_asyncio
@@ -22,6 +24,49 @@ def lan_probes_answer(monkeypatch):
         return True
 
     monkeypatch.setattr(network, "host_answers", answers)
+
+
+@pytest.fixture(autouse=True)
+def desktop_owners_as_on_linux(monkeypatch):
+    """Tests run the workspace ownership check as Linux does (the host sees the container's uid), on any machine; the
+    tests of Docker Desktop's owner mapping set it back."""
+    monkeypatch.setattr("dom.desktop.sandbox.OWNERS_MAPPED", False)
+
+
+@pytest.fixture(autouse=True)
+def desktop_gateway_guarded(request, monkeypatch):
+    """The fake sandbox APIs in tests answer every request, key or not, so the start-time gateway check (issue #233)
+    would refuse them all. It passes unless a test is marked `real_gateway`, as the tests of the check itself are."""
+    if request.node.get_closest_marker("real_gateway"):
+        return
+    from dom.desktop.client import SandboxClient
+
+    async def guarded(self):
+        return None
+
+    monkeypatch.setattr(SandboxClient, "gateway_open", guarded)
+
+
+@pytest.fixture(autouse=True)
+def desktop_browser_guarded(request, monkeypatch):
+    """The fake sandbox APIs in tests cannot run a page, so the start-time browser check (issue #237) passes unless a
+    test is marked `real_browser_guard`, as the tests of the check itself are."""
+    if request.node.get_closest_marker("real_browser_guard"):
+        return
+    from dom.desktop.client import SandboxClient
+
+    async def guarded(self):
+        return None
+
+    monkeypatch.setattr(SandboxClient, "browser_open", guarded)
+
+
+@pytest.fixture(autouse=True)
+def no_real_whatsapp(monkeypatch):
+    """No test may find the reader's real folder: the fixed location points nowhere."""
+    from dom.whatsapp import paths
+
+    monkeypatch.setattr(paths, "user_home", lambda: Path("/nonexistent/dom-tests"))
 
 
 @pytest.fixture

@@ -174,7 +174,7 @@ async def test_an_entry_that_repeats_yesterday_is_asked_for_once_more(make_app, 
     put(app.home, "memory/JOURNAL.md", YESTERDAY)
     await reflection.run(app)
     assert len(app.script.requests) >= 2
-    assert "repeats yesterday's" in app.script.requests[1]["messages"][-1]["content"]
+    assert "repeats one from this week" in app.script.requests[1]["messages"][-1]["content"]
     assert "book club argued" in app.home.read("memory/JOURNAL.md") and "again" not in app.home.read("memory/JOURNAL.md")
 
 
@@ -254,7 +254,7 @@ async def test_the_journal_prompt_carries_the_day_and_no_private_fact(make_app):
     assert "<day>\nChats with activity: 1. Messages you read: 3.\nThe owner wrote in one of them.\n</day>" in request[1]["content"]
     assert "private words" not in request[1]["content"]
     assert "quiet day may be written as a quiet day" in request[0]["content"]
-    assert "don't repeat yesterday" in request[0]["content"]
+    assert "one real thing from today" in request[0]["content"]
 
 
 async def test_the_day_counts_only_the_messages_dom_read(make_app):

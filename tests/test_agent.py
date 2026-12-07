@@ -205,6 +205,34 @@ async def test_max_steps_exhausted_asks_for_the_final_answer_without_tools(env):
     assert script.requests[3]["messages"][-1]["role"] == "user"
 
 
+async def test_the_same_refusal_three_times_ends_the_tool_loop_early(env):
+    async def refuse(args, ctx):
+        return "error: goal_id does not match any goal. Leave it out."
+
+    t = Tool("remind", "x", {"type": "object", "properties": {}}, refuse, {"group"})
+    script = Script(
+        *[reply(tool_calls=[call("remind", {"goal_id": g})]) for g in ("auto", "none", "0")],
+        reply(content=json.dumps(FINAL)),
+    )
+    actions = await run_turn(make_client(script), [], [t], ctx_for(env))  # six steps were available
+    assert actions.bubbles[0].text == "hey" and len(script.requests) == 4
+    assert "tools" not in script.requests[3]
+    notes = [m["content"] for m in script.requests[3]["messages"] if m["role"] == "user"]
+    assert any("refused the same way three times" in note for note in notes)
+
+
+async def test_different_refusals_do_not_end_the_tool_loop(env):
+    texts = iter(["error: one", "error: two", "error: three", "error: four"])
+
+    async def refuse(args, ctx):
+        return next(texts)
+
+    t = Tool("remind", "x", {"type": "object", "properties": {}}, refuse, {"group"})
+    script = Script(*[reply(tool_calls=[call("remind", {})]) for _ in range(4)], reply(content=json.dumps(FINAL)))
+    await run_turn(make_client(script), [], [t], ctx_for(env))
+    assert len(script.requests) == 5 and "tools" in script.requests[3]
+
+
 async def test_max_steps_exhausted_and_no_final_answer_raises(env):
     script = Script(
         *[reply(tool_calls=[call("search", {"query": "x"})]) for _ in range(3)],

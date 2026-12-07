@@ -45,6 +45,13 @@ the user, PID and network namespace flags on `clone`. It keeps the default
 deny action, and Dom keeps Docker’s `no-new-privileges`, process and memory
 limits. [Profile provenance and rule changes](../../dom/desktop/README.md)
 
+A local container starts with `--cap-drop ALL` and gets back only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`,
+`SETGID`, `KILL` and `SYS_CHROOT`. The image's entrypoint runs as root to add its user, change file owners and start
+its services under that user; Chromium's own sandbox needs `SYS_CHROOT`. Without it the browser never answers on its
+debugging port. The container does not run as a non-root `--user` or with a read-only root filesystem, because the
+AIO Sandbox image does not start that way. As another user, the entrypoint stops on `mkdir: cannot create directory
+'/var/run/gem': Permission denied`. Read-only, it exits with code 10 on `groupadd: cannot lock /etc/group`.
+
 Dom disables Jupyter for local containers. `run_python` writes a temporary
 script and runs it with `python3` through the Bash API. Each call runs in a
 fresh interpreter and returns stdout, stderr and the exit code.
@@ -59,6 +66,84 @@ about 22–67 seconds for the API with Jupyter disabled and about 4–5 minutes 
 start with Jupyter enabled. An unconfined diagnostic run reached browser
 readiness in about 59 seconds and measured about 8 seconds for a page load and
 1.7 seconds for a screenshot. These timings vary by host and workload.
+
+## API key gateway
+
+Each local container gets a new random API key at start, and Dom passes it in an environment variable. The
+image's nginx gateway checks the key, but as shipped it let two kinds of request through without it: a `Host`
+header of the form `<port>-<anything>`, which it sent straight to that port inside the container (including its
+own trusted API server), and a `GET` whose address ended in `.json`, `.js`, `.png` or a similar suffix, query
+string included. Either one let any program on the Docker host, or another container on the desktop network, run
+commands in the desktop, where the browser's logins live.
+
+Dom mounts its own copies of the two nginx files, read-only, over the image's:
+[`dom/desktop/gateway/`](../../dom/desktop/gateway/). With them, every request except `GET /v1/ping` needs the
+key, and the `<port>-` host routing is gone. Dom never used it: the live viewer reaches the container's
+`/websockify` with the key, and a build's app is opened by the browser inside the container on `localhost`.
+This applies to every local container: the owner's, named ones, Dom's own work and guest containers. The
+build-check containers run Dom's helper instead of the image's entrypoint and have no gateway.
+
+After the API answers, and before anything uses the container, Dom sends three requests without the key: a plain
+one, one with `Host: 8081-…` and one ending in `.json`. Each must be refused with a `4xx`. Anything else, including
+a timeout, a redirect or a `5xx`, means Dom removes the container and reports that the API answered without the
+key. If a newer image no longer accepts the two files and the container stops during startup, Dom reports that
+instead. Either way the desktop does not start until the files match the image again.
+
+A remote sandbox with an API key gets the same three requests each time Dom connects, and Dom refuses to use one
+that answers any of them. Start the remote container with the same two mounts:
+
+```sh
+-v /path/to/dom/desktop/gateway/nginx-server-with-auth.conf:/opt/gem/nginx-server-with-auth.conf:ro
+-v /path/to/dom/desktop/gateway/nginx-server-port-proxy.conf.template:/opt/gem/nginx-server-port-proxy.conf.template:ro
+```
+
+## Browser loopback guard
+
+Inside the container, the image serves several things on loopback with no key: its trusted internal router on
+`127.0.0.1:8081` and its API server on `:8091` (both run shell commands, and their CORS accepts any origin), a
+websocket bridge on `:6080` to the VNC server on `:5900` (no password), and the browser's debugging port `:9222`. The
+gateway above only guards the published port. A web page open in the desktop's own browser could call these
+directly and get shell access, which undoes the rule that keeps Dom's self-directed tasks and guest tasks off shell
+and Python (issue #237).
+
+Dom adds two things to every local container:
+
+- A Chromium managed policy, mounted read-only at `/etc/chromium/policies/managed/zz-dom-loopback-guard.json`
+  ([`dom/desktop/browser-policy.json`](../../dom/desktop/browser-policy.json)). It blocks Local Network Access for
+  every site, so a web page cannot send a request to loopback or a private address, and Chromium does not ask
+  first. It also blocks navigation to ports 5900, 6080, 8081, 8091 and 9222 on any host name or address
+  (`localhost`, `[::1]`, `0.0.0.0`, the container's IP, a DNS name that resolves to loopback), because Local
+  Network Access does not cover top-level navigation. It blocks `file://` pages too: Chromium counts them as local,
+  so Local Network Access would let them reach the keyless ports, and Dom never opens one. It empties the allow lists, and its name sorts after the
+  image's own policy files, so where they set the same policy, Dom's wins.
+- Two Chromium switches, passed in `BROWSER_EXTRA_ARGS`. `--enable-features=LocalNetworkAccessChecksWebSockets`
+  puts websockets under the same check (Chromium 146 leaves them out, so any site could open the VNC bridge).
+  `--ip-address-space-overrides=127.0.0.1:8080=public` makes the API's own port count as a public site, so Dom
+  can test the guard without the internet. That port wants the key for everything except `GET /v1/ping`.
+
+After the browser answers, and before anything uses the container, Dom opens a tab on
+`http://127.0.0.1:8080/v1/ping`, a page Chromium treats as a public site. From that page it tries
+`fetch()` to 8081, 8091 and 9222 (as `127.0.0.1` and `localhost`) and a websocket to 6080. Then it tries to open
+each of the five ports as a page. Every attempt must fail. A request still waiting after 5 seconds counts as
+reached: without the policy, Chromium shows a permission prompt instead of refusing. Dom closes the tab
+afterwards. A check that could not run (a slow tab, say) is tried once more. If anything got through, or the
+check still could not run, Dom removes the container and names what the
+page reached. Without the policy or without the switches, the check fails.
+
+What the guard does not cover: a page served from inside the container itself, such as a build's app on
+`localhost:3000`, is on loopback too, so Local Network Access does not apply to it. Dom's own browse tool opens
+only public host names on ports 80 and 443, nothing in the container listens on those ports, and pages cannot
+navigate to the keyless ports. Build containers already give their tasks a shell.
+
+A remote sandbox should get the same policy file and switches:
+
+```sh
+-v /path/to/dom/desktop/browser-policy.json:/etc/chromium/policies/managed/zz-dom-loopback-guard.json:ro
+-e "BROWSER_EXTRA_ARGS=--enable-features=LocalNetworkAccessChecksWebSockets --ip-address-space-overrides=127.0.0.1:8080=public"
+```
+
+Dom does not run the browser check on a remote sandbox. The check opens a tab and switches to it, and a remote
+sandbox's browser may already be in use by a task when Dom connects.
 
 ## Reapply at boot
 
@@ -217,7 +302,7 @@ removes that directory and logs a warning if the removal does not exit with 0.
 ## The shared workspace
 
 `<home>/workspace` (created owner-only) is one folder that Dom's `files` tool, the owner's desktop and the
-dashboard's Files page (Work → Files) all use. A local desktop container mounts it read-write at `/workspace`, so
+dashboard's Files page (Library → Files) all use. A local desktop container mounts it read-write at `/workspace`, so
 a file Dom writes is a file the desktop sees, and a file the desktop saves there (a download, a result) is one Dom can
 read. The default container and every other local one get the mount; Dom's own self-directed `self-work`
 container and a remote desktop host never do. The browser profile stays outside the home, as before.
@@ -282,6 +367,203 @@ container and a remote desktop host never do. The browser profile stays outside 
   file is, and Dom's file tools for that chat's scope (the same topic, never wider than the chat). It does not run if a turn
   that ran meanwhile already found the file saved, or if Dom has gone offline (the event waits in the chat for Dom's next turn).
 
+## Builds on Dom's projects
+
+When the owner asks Dom to make or fix something, it can do the work as a **build**: a desktop task on one project,
+with its own tools and a receipt that Dom's code writes from checks it ran itself. Builds are for the owner only. They
+start only from the owner's DM, run only in a local container and never in Dom's own `self-work` container. Turn them
+off with `[desktop.builds] enabled = false`.
+
+**Projects.** `<home>/projects/` has `owner/` (things the owner asked for) and `own/` (kept for Dom's own projects,
+which this release does not build). Each project is a folder and a git repository, with a `dom-project.toml`:
+
+```toml
+name = "tide-chart"
+why = "A chart of this week's tides for the harbour"
+test = "python3 -m unittest"
+run = "python3 app.py"
+port = 4321
+```
+
+`name` is lowercase letters, digits and hyphens, up to 40. `why` is one line. `test` and `run` are shell commands
+run in the project folder, and `port` (3000–5899, except 4096, which the image uses) is where `run` must answer.
+
+**Which container sees what.** A local owner container mounts its own staging folder,
+`<home>/projects/.building/<container>/`, at `/projects`, and only when the workspace mount works for it too (same
+user check). The folder is empty except during a build: Dom moves the one project being built into it when the build
+starts and back when it ends, however it ends. Before moving it back, Dom removes the container, with everything the
+build left running in it; the browser profile and the workspace are folders on this computer, so they stay, and the
+next task starts a fresh container. A build can write to both (its browser's cookies and storage, files in the
+workspace), and what it writes there carries into every later container, so removal clears the container, not those. If the container can't be removed, Dom kills every process in it that still
+touches `/projects` (its working folder, an open or mapped file) before moving the project, from this computer with
+`docker exec` and the image's own `/usr/bin/python3 -I`, not through the container's shell. That is housekeeping,
+not a boundary: the checks never rely on it. At startup and before every owner task, Dom clears the folder. Only the project the container's latest
+build named goes back to `owner/`; anything else found there goes to `projects/.quarantine/` and is logged, never into
+`owner/`. A plain owner task sees an empty `/projects`. No other project, and nothing of `own/`, is ever in a
+container. Guest and `self-work` containers get no `/projects` at all. While a project is in a build it is missing from
+the Files page, and one build per project runs at a time.
+
+**Asking for one.** `start_desktop_task` takes `project` (the name), and for a new project `why`, `test_command`,
+`run_command` and `port`, plus `checks`: `build_test` (the default), `build_run` or `build_test_run`. A new project is
+made only when the task starts, never earlier. A build whose checks need a command the project doesn't have is refused
+before it starts. After outside content, the build waits on the usual Approve/Reject card, which shows the project, its
+checks and the test and run commands it will use.
+
+**The approved manifest.** Dom keeps the manifest each build used in its own database. The next build compares the
+project's `dom-project.toml` with it. If the file changed in between (a build edited it, say), the build is refused
+and the refusal names what changed. To build anyway, the owner states the commands again (`why`, `test_command`,
+`run_command`, `port`): Dom writes them to the file and that build uses them. Stating them on any build updates the
+manifest the same way. Changes to the project made before the build starts are committed as their own commit, so they
+never count as the build's work.
+
+**The tools.** Besides the usual desktop tools, a build gets:
+
+- `edit_file`: an exact replacement. `old_text` must match exactly once, in a file of at most 1 MB.
+- `search_files`: ripgrep over the project, capped at 100 lines. The results are fenced as untrusted data.
+- `git`: only `status`, `diff`, `log`, `add`, `commit`, `checkout`, `branch` and `restore`. `remote`, `push`, `fetch`,
+  `pull`, `clone`, `config`, `credential` and the rest are refused by name, as are options before the subcommand and
+  options that run programs (`--exec`, `--upload-pack`, `--ext-diff` and the like). Every git call runs with hooks,
+  credential helpers, fsmonitor, editors and every transport turned off (`protocol.allow=never`), and with every
+  filter and diff driver the repo's own config defines overridden empty. This list shapes what the engine is offered;
+  it is **not** a network boundary. The desktop's `run_shell` and `run_python` tools can run any git command; what
+  keeps a build off the internet is the cut below.
+- `run_tests`: the manifest's test command, in its own process group, killed after `[desktop.builds] test_seconds`
+  (default 100). It returns the exit code and the last 3,000 characters of output. The test and run commands get a
+  fresh, empty home (with its XDG folders) and no per-user config: no Python user site (`PYTHONNOUSERSITE`), npm's user
+  and global config each at its own missing file (npm refuses one file named for both), no pip config and no global
+  git config. This run is for the engine to see where it stands; the receipt never uses it.
+- `serve` and `stop_server`: start the run command with `HOST=127.0.0.1` and `PORT` set and wait up to
+  `serve_seconds` (default 30) for the port to answer. A redirect is the answer, never followed. A port that already
+  answers is refused, and a server listening on anything but loopback (`127.0.0.1`, `::1` or `::ffff:127.0.0.1`) is
+  stopped. The app's process id is kept by Dom, not in a file in the container. `stop_server` stops only a process that
+  still leads its own group in the folder it was started in. Like `run_tests`, this is the engine's own view.
+
+These tools run Dom's helper in the container as `/usr/bin/python3 -I`, with its code on stdin, so a `python3`
+planted earlier on the container user's `PATH`, a user site or a script file swapped in /tmp is not what runs. The
+shell that starts it is still the container user's own (the sandbox's shell reads `~/.bashrc`, and a function there
+can stand in for any command), so nothing it answers counts for the receipt.
+
+The tools add no package installs.
+
+**No internet during a build.** For the length of a build, the desktop container has no internet: no route out, no
+DNS, and no other container on the desktop network. It stays on that network, because Dom reaches the desktop's API
+through the port Docker publishes for it, and a container taken off its network, or moved to an internal one, loses
+that port. Instead (`dom/desktop/offline.py`):
+
+- Before the build starts, a short-lived helper container joins the desktop container's network namespace and cuts
+  it off. Every default route goes (IPv4 and IPv6). Docker's own DNS resolver, `127.0.0.11`, is routed to a blackhole,
+  because that resolver forwards from the host and would answer without a route. Routes only steer sockets that ask
+  the routing table, and a socket bound to a device (`SO_BINDTODEVICE`) skips them, so the packets themselves are
+  dropped too, with `tc` on each interface's way out: on loopback, everything to the resolver; on every other
+  interface, everything but ARP and plain IPv4 packets to the desktop network's gateway, which the published API's
+  replies go to. Plain means a 20-byte header: a packet with IP options, a source route among them, is dropped. Other containers on the desktop network get no answer.
+- The helper is the desktop container's own image, by the id Docker reports for that container, run with
+  `--pull=never`, so its `ip` and `tc` are the image's, untouched by anything that ran in the desktop. It joins the
+  container by id, so it can never act on a newer container of the same name. It runs as root with
+  `--cap-drop ALL` plus `NET_ADMIN` only, `no-new-privileges` and a read-only root, checks that every route change
+  and filter is in place before it exits, and is removed when done. The desktop container has no `NET_ADMIN`, so
+  nothing in it, root included, can change a route or a filter.
+- Dom then checks from inside the desktop container, with `docker exec` and `/usr/bin/python3 -I` rather than its
+  shell: no route through a gateway (IPv4 or IPv6), a public name that does not resolve, and no answer from the
+  resolver to a socket bound to loopback, over UDP or TCP. A cut that can't be made or proven means no build: the
+  task fails with the reason, and the container, which may be half cut, is removed.
+- When the build ends, however it ends, Dom checks again that the cut held, then removes the container. Nothing puts
+  its network back: whatever the build left running goes with it, and the next task starts a fresh container with
+  the usual network. A build whose container could reach out at the end, or whose end check could not run, is
+  partly done at best.
+- If the container can't be removed, it stays as it is, cut off, and Dom tells the owner in the DM and in his own event
+  log. No task runs in it. The next time a desktop task is asked for there, Dom tries the removal again: if Docker
+  can remove it now, the task starts in a fresh container; if not, the task is refused with that reason. A container
+  counts as gone only when Docker says there is no such container; a Docker error never does. At startup, Dom removes any container a
+  previous process left; if that fails while a build was running there, he reports it the same way.
+- Plain owner tasks, guest and `self-work` containers, and the check containers are never touched.
+
+What stays reachable during a build: the container's own loopback (the build's servers, and the browser looking at
+the app), and the desktop network's gateway, which is this computer's address on that bridge; the desktop firewall
+drops new connections to it, as it does for every desktop task. Anything that needs the internet, such as
+`pip install` or `npm install`, fails during a build.
+
+Tested on Docker Desktop (macOS) and on a Raspberry Pi (kernel 6.18, Docker 29), with throwaway containers: before
+the cut, a loopback-bound DNS query got answers over UDP and TCP and another container on the network answered; after
+it, neither did, the internet was unreachable and the API still answered.
+
+**The localhost exception.** The desktop browser never opens local addresses. During a build it may open
+`http://localhost:<port>/` (or `127.0.0.1`), on the manifest's port only, to look at the app. Every other local port
+stays closed, the sandbox's own API included, and a page that redirects there is sent back to a blank tab.
+
+**The receipt.** When the build ends, however it ends, Dom's code stops the server and commits whatever changed, in
+the container. Then the project leaves the container, and Dom checks it with containers of its own, started with the
+docker CLI on this computer. Nothing of the desktop container is used: no commit of it, no volume, no process.
+
+- Each check container comes from the sandbox image by its id (resolved once per build, `--pull=never`), so a build
+  cannot change it: what a build writes in its own container stays in that container's layer. It runs as the project
+  folder's owner (never root) with `--cap-drop ALL`, `no-new-privileges`, Docker's default seccomp profile, a read-only
+  root, an empty `/tmp`, no network but its own loopback, no healthcheck, and memory and process limits. Dom's helper
+  in it is `/usr/bin/python3 -I`, started under the image's `/usr/bin/timeout -s KILL`, so the container ends a little
+  after Dom's own time limit even if Dom is gone. Dom removes it when done, and at startup removes any check container
+  (label `dom.check=1`) a previous Dom process left. The commit's files pass through an unnamed file under
+  `<home>/projects/.checks/`, not `/tmp`.
+- **Reading the commit.** The first container gets the project read-only. It reads the commit HEAD names (Dom reads
+  HEAD from the project's files on this computer) and what changed since the build began from git's objects alone,
+  through an empty git folder of its own, so no repo config, hook, filter or attribute is read. Each object is checked
+  against its id, and links and submodules are left out. It hands back the commit's files as a tar. No project code
+  runs in it.
+- **Tests.** The second container gets only that tar. Dom's helper writes the files, says it is ready, and becomes
+  the test command, with a fresh home and no per-user config. The result is the container's exit code, which Docker
+  reports. Whatever the project prints or does inside cannot pass for Dom's answer.
+- **Runs.** The app runs from the tar in a third container with `HOST=127.0.0.1` and `PORT`. A fourth, the probe,
+  shares only its loopback, not its processes or files. It asks the port for `/` without following a redirect, and
+  takes the screenshot with a headless browser whose own sandbox stays on (the probe keeps `SYS_CHROOT` and Dom's
+  seccomp profile for it, as the desktop container has). Only a 2xx page counts: a redirect is never followed and
+  never passes. No project code runs in the probe.
+
+So a file the build left outside the commit (an ignored `conftest.py`, say) never reaches the checks, and the receipt
+counts such files. Nothing still running in the desktop container, and nothing it changed there (a planted
+`python3`, a replaced `npm`), can reach them either. The checks use the manifest copy taken when the build started, so
+a build that rewrites `dom-project.toml` cannot change how it is judged. The receipt has:
+
+- **Built**: a new commit, with its files and line counts.
+- **Tests**: pass or fail with the exit code, or timed out. Test files the build added, removed or changed are listed.
+  These come from fingerprints Dom took on the host when the build began, compared with the commit, so they don't
+  rest on what git in the container says.
+- **Runs**: the port answered with a page (2xx) in the check containers and the probe took a screenshot of it, which
+  is sent to the owner with the report.
+- **Looks right**: always "not checked by code".
+- **Internet**: cut for the build, as Dom checked it from inside the container before the build began; whether it was
+  still cut at the end; and whether the container was removed after it.
+- The test and run commands the checks used.
+
+A build that changed the repo's own git settings (`.git/config` or a file in `.git/info/`, where excludes and
+attributes live) is never done. Neither is one whose project's test files changed between the end of the last build
+and its own start. Dom fingerprints the test files on this computer once each build's project is back, and compares
+them when the next build arrives. A build that never recorded its end (a crash) counts as a change. A hand edit to the
+tests between builds therefore costs one build its "done"; the build after it is judged normally.
+Why a check could not finish is shown in fixed words; what git or the project printed stays in Dom's log.
+
+A build is **done** only when every check it asked for passed and the engine also said done. A check that failed
+makes it partly done (blocked if the engine said blocked), whatever the engine claimed. The report quotes the receipt
+in code's words. Neither the report nor a later reply in the chat may say "tests pass", "it runs" or "built" unless
+the receipt backs it; a reply that does is replaced. A claim is matched to the projects the reply names, or else to the
+latest build, never to another project's receipt. A denial, condition or doubt before the claim in its own clause
+("not all tests pass", "once the tests pass") means it isn't one. The output tail stored with the receipt has secrets
+redacted. Changed files with text that looks like a secret are flagged on the receipt.
+
+**What the checks trust.** Docker on this computer, the sandbox image as Docker holds it (by id), and the project's
+own git objects, each checked against its id. The commit to check is read on this computer from `.git/HEAD` and its
+branch; anything git could read differently (a link, a folder, a branch named twice in `packed-refs`) stops the checks
+instead of guessing. They do not trust the desktop container or anything its helper says.
+The probe's browser renders the build's own page with its sandbox on, in a container with nothing of the owner's and no
+network beyond the app's loopback.
+
+**Size.** A project may hold 200 MB and all projects 2,000 MB (`project_mb`, `total_mb`), dependency folders
+(`node_modules`, `.venv`, `__pycache__` and the like) included. Dom measures after every step of a build, and a build
+over either cap stops.
+
+**Files and backups.** The dashboard's Files page has a **Projects** root: read-only, `.git` hidden, links and
+hidden files not shown. A project shows its recent commits and the checks from its latest receipt. Dom's host process
+never runs git on a project, because a repository's own config can run programs (the checks run git in a container
+of their own, with no repo config). The commit list comes from the receipt. `dom backup` archives projects the way it does the workspace, without links and without dependency folders.
+
 ## Sandbox responses
 
 Dom asks the sandbox for `Accept-Encoding: identity` and refuses any response
@@ -303,7 +585,51 @@ task ceiling only; the daily cap counts reported cost. Set the price above what
 your model really costs, so the ceiling errs towards stopping. A call to a model
 endpoint on your own network (a private or loopback address, or a `.local`, `.lan`
 or `.home.arpa` name, such as a home-lab vLLM) costs nothing, so a task on a local
-model is bounded by its step budget (`max_steps`), not by the dollar ceiling.
+model is bounded by its step and time budgets, not by the dollar ceiling.
+
+## Budgets and how a task ends
+
+A desktop task has a step budget (a step is a tool call or a model turn) and a working-time budget:
+
+| Task | Steps | Working time |
+| --- | --- | --- |
+| Yours | `[desktop] max_steps` (50) | `[desktop] max_minutes` (20) |
+| A group's or friend's | `[desktop.guest] max_steps` (unset: yours) | `[desktop.guest] max_minutes` (10) |
+| Dom's own | as planned | as planned |
+
+Time spent waiting for you (a log-in handoff, a permission card, a budget card) is not working time. With each result the
+model is told what is left, such as `[step 12 of 50, 8 min left]`, so it can plan and finish in time.
+
+**Extensions.** The first time one of your tasks runs out of steps or time, it extends itself without asking: it gets
+its starting step budget again, with the matching working time. A guest task's first extension, when it runs out of
+steps, adds steps only: its working time stays the guest limit, and running out of time wraps it up, with no extension
+and no card (a card's extension adds steps only too). The owner events record it, and the final
+report says so. The next time, you get a card in your DM with **Keep going** and **Wrap up now**; no answer wraps up. A
+task never gets more than three times its starting budget, and never more than 150 steps in all, so a budget of 100 gets
+one extension of 50. Spend ceilings are not extended. Self-directed tasks are never extended.
+
+**Wrapping up.** A task that is out of steps with no extension left, close to the end of its working time (the last
+15% of its starting time is kept back, at most 3 minutes; a tool still running then is stopped), or at its cost ceiling,
+makes one last call, which may only report: what it found, how far it got and what is left. The task's own calls stop
+when it has spent 90% of `task_cost_cap_usd`, so the last call still fits under the ceiling. If even that call gives
+nothing, the task fails with the reason.
+
+**Repeating itself.** The same tool call with the same arguments and the same result three times in a row, and the model
+is told so. At six, the task is wrapped up as blocked, with no extension. For `click`, `press`, `scroll` and
+`save_screenshot`, whose replies only say that they ran, the screen afterwards must be unchanged too. A call that waits on
+purpose (the log-in handoff, or a shell or Python call that runs `sleep`) is never counted as a repeat.
+
+**Done, partly done, blocked.** A task finishes by saying which: done (everything the brief asked, checked), partial
+(some of it is left) or blocked (it could not do it). A task that was wrapped up is never done, whatever it says. Reports,
+`/tasks`, `/ownwork`, the Work page and what Dom remembers show **Partly done** or **Blocked**; under Dom's own report of
+such a task a plain line says it too. A skill is proposed only from a task that finished as done.
+
+**Long tasks.** The newest 10 tool results are sent to the model whole. Once 30 are whole, all but the newest 10 are cut to
+their first 600 characters, in one batch so that the prompt cache is rewritten rarely (a task of 50 steps does it once);
+an approved skill the task opened stays whole. Only the text of old results changes: the model's own replies, thinking
+included, go back as they were. A task whose step budget is over 50 (a larger `max_steps`, or an extension that takes it
+past 50) prunes old results instead of cutting them: past the newest 10, each becomes one line naming the tool it came
+from. It prunes before the budget goes past 50, not after.
 
 ## Dashboard handoff
 
@@ -329,17 +655,17 @@ a hint: check the live view before you enter anything.
 ## Desktop permissions and saved logins
 
 Desktop actions are governed by per-action policies (`Ask`, `Allow`, or `Never`)
-and per-site rules under **System → Access** (`/app/system/access`):
+and per-site rules under **Settings → Access** (`/app/system/access`):
 
 - **Visit unfamiliar sites** (default `Allow`): gates `browse`, and any page a click, key, form, redirect or late navigation reaches: each task remembers the sites it was cleared for, and a page tool that finds the browser on any other site gets the same check (`Ask` raises a card, `Never` and a rejection close the page). A permission card's wait does not count against the task's time.
 - **Fill saved logins** (default `Ask`): every new site asks before filling, with **Allow once**, **Allow always**, and **Reject** buttons in the owner DM and on Waiting for you.
 - **Download files from desktop** (default `Ask`): gates exporting non-screenshot files out of the sandbox.
 - **Upload files** (default `Ask`): gates uploading sandbox files to a web page (`Never` also discards staged `/desktop` inbox attachments).
-- **Background work** (default `Allow`): gates Dom's self-directed Own work tasks (`Ask` pauses before each task launches; `Never` turns planning and execution off).
+- **Background work** (default `Allow`): gates Dom's self-directed Own work tasks (`Ask` sends a silent card before each task launches; `Never` turns planning and execution off).
 
 Saved logins are encrypted at rest in SQLite with AES-256-GCM using `DOM_MASTER_KEY`
 in `DOM_HOME/.env` (mode `0600`, auto-generated on first write when no encrypted rows
-exist, rotatable from **System → Access** while Dom runs or via `dom rotate-key <home>`
+exist, rotatable from **Settings → Access** while Dom runs or via `dom rotate-key <home>`
 while Dom is stopped — the CLI refuses if `ready.json` points to a running Dom process; stop Dom, or delete
 a stale `ready.json` if Dom is not running).
 When approved, Dom re-reads the active tab's URL from the sandbox browser's tab list
@@ -378,11 +704,28 @@ never in your DM). The asker hears "let me check" in Dom's own words, and you ge
 
 - the chat, who asked, and their request (marked as untrusted text);
 - the limits: steps, minutes, and spend per task and per day for that chat;
-- **Allow once** and **Reject**. There is no Allow always, and `guest_desktop` under System → Access can only be
-  Ask or Never (Never turns the feature off). A card nobody answers expires after 15 minutes. On Reject or expiry the
-  asker hears a kind, vague no, with no reason and no mention of you.
+- **Allow for today**, **Today + 3h screenshots** and **Reject**. There is no Allow always, and `guest_desktop` under
+  Settings → Access can only be Ask or Never (Never turns the feature off). A card nobody answers expires after 15 minutes.
+  On Reject or expiry the asker hears a kind, vague no, with no reason and no mention of you.
 
-Only after Allow once does the task run, one at a time: a guest task waits behind an owner task, but a second guest request while one runs is declined (the asker hears the same kind no).
+Only after you allow it does the task run, one at a time: a guest task waits behind an owner task, but a second guest request while one runs is declined (the asker hears the same kind no).
+
+**Day pass.** Allowing a chat's request also gives that chat a day pass: until midnight in your timezone, its further
+requests run without a card. A pass adds nothing a guest task can do: every guest task is read-only, and logging in,
+uploading, downloading and forms other than a search box stay impossible (see below). The limits stay too: one task at a
+time, six requests a day for a chat, and the chat's spend ceilings. **Today + 3h screenshots** also lets its tasks send
+screenshots for `[desktop.guest] session_hours` (3), and a pass that would end sooner lasts that long. You get a short
+notice with a **Revoke day pass** button when a pass starts, and the notice at the end of each of the chat's tasks shows it
+with the same button while it runs. In your DM, Dom's `guest_desktop_access` tool can also check, revoke, or grant a pass
+of its own for a few hours. A pass is stored, so it survives a restart, and each task it starts is listed in the
+permission history under Settings → Access. Each guest task that starts on a pass, with no card, sends you one silent line
+in your DM: which chat, the brief, and a **Revoke day pass** button. The pass starts only once the allowed task has been queued. **Revoke day pass**
+also cancels that chat's task that is still waiting to start, and the chat hears the same kind no. Setting
+**Desktop task for a chat** to Never ends every pass. The buttons on the dashboard show the configured
+`session_hours`.
+
+When a guest task ends partly done or blocked, the chat is sent a fixed last line, "I only got part of the way." or
+"I got stuck.", so it is never told a task that fell short finished.
 
 **Where it runs.**
 
@@ -407,27 +750,27 @@ Only after Allow once does the task run, one at a time: a guest task waits behin
 **What the task can do.** It gets the same read-only browser as self-directed work: any public web page (no IP
 addresses, LAN names or ports other than 80 and 443), links as the only clicks, a search box as the only form, and
 scrolling keys, and reads pages as text (no screenshots or `look`). It has no shell, no files, no uploads, no handoff, no saved-login fill and no
-`request_secret`; each of those is refused in code. A site you set to Never under System → Access stays blocked, and that is checked after every
+`request_secret`; each of those is refused in code. A site you set to Never under Settings → Access stays blocked, and that is checked after every
 page action, so a link or a redirect to one ends in a refusal and a closed page, and the model never reads its text. Ask counts as Never
 for a guest task: it never raises a card.
 
-**Limits.** `[desktop.guest]`: `max_steps` (unset: the same as your desktop's `max_steps`, set it to give guest tasks their own), `max_minutes` (5), `task_cost_cap_usd` (0.25) and
+**Limits.** `[desktop.guest]`: `max_steps` (unset: the same as your desktop's `max_steps`, set it to give guest tasks their own), `max_minutes` (10), `task_cost_cap_usd` (0.25) and
 `daily_cost_cap_usd` (1.0, per chat), plus `queue_minutes` and `enabled`. Spend is recorded under kind `desktop` for the
 asking chat and counts toward `daily_spend_cap_usd`, `monthly_spend_cap_usd` and the `desktop` area limit; when any is
 reached the task stops, and what Dom says about it (the answer, or a kind failure) is held to the same limits: at a cap the chat gets a fixed line and no model call is made. A chat can have one request waiting at a time and six a day, and three cards can wait for you at
 once. The limits show on the Desktop hosts line of Settings.
 
 **What comes back.** Only a final answer that Dom writes from the task's result, as text, in the chat, and at most two PNG
-screenshots of a public page when the chat has them allowed (`allow_screenshots`, or a timed session with screenshots).
+screenshots of a public page when the chat has them allowed (`allow_screenshots`, or a screenshot window you gave it).
 Never another file, page text or the browser's history; web addresses are stripped from the answer, and it is checked against your
 private notes before it is sent. If it cannot be written the chat gets a plain "couldn't get you a good answer". **You** see the whole task on
-Work → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that uses its steps before it is done asks you first, as one of yours does: a card in your DM with **Keep going** (adds the starting budget again, up to three times it in all) and **Wrap up now**; no answer wraps up with what it found.
+Today → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that runs out of steps or time is extended as one of yours is (once by itself, then a card in your DM), and a task that only got part of the way tells the chat so ([Budgets and how a task ends](#budgets-and-how-a-task-ends)).
 
 **Starting one yourself.** In your DM, Dom's `guest_desktop_access` tool has a `run` action: Dom proposes a task for a named
 group or friend's chat from a brief Dom writes. The brief goes through the same checks as one a chat asked for, and then
 **you get a card** in your DM showing the chat (its title, group or friend's DM, and its id, so two chats with one title
-are told apart) and the exact brief, with **Allow once** and **Reject**. It offers no timed session, on Telegram or on
-the dashboard's Waiting and Access pages, and Dom refuses one if asked:
+are told apart) and the exact brief, with **Allow once** and **Reject**. It gives no day pass and offers no screenshot
+window, on Telegram or on the dashboard's Waiting and Access pages, and Dom refuses one if asked:
 the brief goes to a public web search, so a private detail must not ride along unseen. Only a brief you allow is queued,
 exactly as written on the card; a rejected or unanswered card queues nothing and the chat is told nothing. The same limits
 and one-at-a-time rule apply, and it always runs on the guest container, never on yours. Use it to retry a guest task from
@@ -461,32 +804,82 @@ notice and the owner event that mention it fence the chat's words as untrusted.
 
 ## Self-directed work
 
-With `[self_work] enabled = true` (the default) and a local desktop host, Dom may
-plan up to three small self-directed tasks during nightly reflection, in the hour
-before Dom sleeps: research a topic by reading up to four named public sites in the
-browser, keeping notes in files if Dom likes. Each task records its goal, why, the
-tools it will use, the sites it will open, and a time and step budget. Every task can read the pages it opens
-(`browse`, `read_page`, `list_elements`, `scroll`, `look` and `save_screenshot`), and gets at least 10 steps, or
-`max_steps` if that is lower. Its report may only say what the pages said, not facts from the model's memory.
+With `[self_work] enabled = true` (the default), a local desktop host and a decisions
+model (`[models.triage]` with its key), Dom may
+plan a small piece of reading during nightly reflection, in the hour before he
+sleeps: one task a night, or up to three with `max_tasks`. He reads public sites in
+the browser, finding pages with search, and keeps notes in files if he likes. Each
+task records its goal, why, the tools it will use, any sites it names in advance (at
+most four, or none), and a time and step budget. Every task can read the pages it
+opens (`browse`, `read_page`, `list_elements`, `scroll`, `look` and
+`save_screenshot`), and gets at least 25 steps and 15 minutes, or `max_steps` and
+`max_minutes` if those are lower (40 and 30 by default). Its report may only say
+what the pages said, not facts from the model's memory. Planning nothing is fine.
 Set `enabled = false` to turn it off; see
-[Configuration](../reference/configuration.md#self-directed-work) for the delay and budget limits.
+[Configuration](../reference/configuration.md#self-directed-work) for the limits.
 
-**You see the plan first.** Dom sends a short notice to your DM ("Tomorrow's own work: 3
-things", one bullet per task, and a Review on dashboard button when `[web].public_url`
-is set). The reasons, tools, sites and budgets are in the dashboard's task list (Work,
-then Tasks; and the home view, while anything is planned or running), each task with
-Cancel in its details; `/ownwork` lists and cancels them in Telegram too. A
-task starts no sooner than `delay_hours` after the announcement, and only while Dom
-is awake and idle: your DM is not asleep, no chat is online or mid-reply, and no
-desktop task is running. A task that has not started within a day expires, and the
-next night's plan replaces any leftovers. Results, with any screenshots, appear in
-the task list; your DM gets one short notice ("Done: <task>" or "Stopped: <task>", the first sentence of the result tagged as an unchecked web summary, and a link). Finished tasks (and their
-saved screenshots) can be deleted from the task list or with `/ownwork`
-after moving them into the deletion archive; planned or running tasks must be
-cancelled first. A task that runs out of steps
-gets one last call to report what it found; with a report it ends as done, marked
-partial, and keeps the screenshots it names. Self-directed tasks never message
-anyone else.
+**Where the topics come from.** The planner reads `SOUL.md`, the public notes
+(`memory/MEMORY.md` and `memory/WORLD.md`),
+the last two days of messages in approved groups (what the public reflection may
+read) and the last two days of your DM with him: what you and he wrote, not the
+event notes Dom keeps there (task results, for one). So an idea may come from your
+own life, but it has to leave as a general public topic and passes every check
+below. It never reads `private/` or a friend's DM. In place of earlier
+plans it gets a short list of the topics read in the last 14 days, one line each,
+and is told to pick something new or go deeper from another angle, never the same
+page again.
+
+**Search.** When web search is set up, each task also has a `search` tool. Dom's host
+runs the query through the same providers as his chat search (SearXNG on your
+network first, if configured, then the fallbacks); the sandbox itself never reaches
+them or your LAN. Results are fenced as untrusted content. A task may open the
+sites its own searches returned, besides the ones it named, with at most five
+searches, each counting as a step. Typing into the search box of a site it found is
+one of those five. A search engine in the results (Google, Bing, DuckDuckGo, a
+SearXNG instance, any `search.` address and the like) is left out, so searching
+always goes through your host. Without web search, a task must name its sites.
+
+**You see the plan first.** Dom sends a short notice to your DM ("Tonight's own
+work: 1 thing", one bullet per task, and a Review on dashboard button when
+`[web].public_url` is set). The reasons, tools, sites and budgets are in the
+dashboard's task list (Work, then Tasks; and the home view, while anything is
+planned or running), each task with Cancel in its details; `/ownwork` lists and
+cancels them in Telegram too.
+
+**It runs overnight.** A task starts no sooner than `delay_hours` after the
+announcement, and only while Dom is asleep with nothing else going on: your DM is
+asleep, you haven't written in any chat in the last ten minutes, no chat is online
+or mid-reply, and no desktop task is running. A task that has not started within a
+day expires, so keep `delay_hours` short enough to end during the night. The next
+night's plan replaces any leftovers; if a task announced during the day (one you
+said "Let's do it" to) is still waiting, Dom plans nothing new that night.
+
+**It makes way for you.** Once you write in any chat, Dom wakes or a chat comes
+online, a running task stops before its next model call and gets one last call to
+report what it has, so it doesn't compete with your morning chat for the model. It
+ends partly done. One stopped before its first step goes back to waiting
+for a quiet night.
+
+With **Background work** set to `Ask`, the approval card arrives without a sound at
+the time the task would have started and stays open until the task would expire. An
+allowed task still waits for night like any other. Your answer is kept through a
+restart, and the task then has a day from your Allow, so one you allow in the morning
+runs the following night.
+
+Results, with any screenshots, appear in the task list; your DM gets one short
+silent notice ("Done: <task>", "Partly done: <task>", "Blocked: <task>" or
+"Stopped: <task>", the first sentence of the result tagged as an unchecked web
+summary, and a link), waiting for you in the
+morning. Finished tasks (and their saved screenshots) can be deleted from the task
+list or with `/ownwork` after moving them into the deletion archive; planned or
+running tasks must be cancelled first. A task that runs out of steps or time, or
+repeats itself, gets one last call to report what it found; with a report it ends
+partly done (or blocked), and keeps the screenshots it names. Self-directed tasks never message anyone else.
+
+**His journal hears about it.** The next public journal request gets each task
+finished since the last one: its goal and the first two sentences of its result,
+marked as an unchecked web summary. They are checked like a search query first and
+left out if not cleared; see [The nightly journal](../reference/memory-files.md#the-nightly-journal).
 
 **What is enforced in code, not just asked for in the prompt:**
 
@@ -504,13 +897,39 @@ anyone else.
   as the same user, with the same files and screen as the browser, so they could
   drive it past every rule below. Plugins, the T3 bridge, skills, skill proposals and
   core-change briefs are not available either.
-- A task names at most four sites, shown in full in the DM and on the dashboard. They
-  are public hostnames: no IP addresses, LAN names or public suffixes shared by
+- A task names at most four sites in advance, shown on the dashboard. They are
+  public hostnames: no IP addresses, LAN names or public suffixes shared by
   unrelated owners (`co.uk`, `me.uk`, `eu.org`, `github.io`, `blogspot.*` and the like). The browser may open
-  only those sites and their subdomains, on ports 80 and 443, and only through URLs
-  that browsers and Dom read the same way (no `\`, `@`, `%` or whitespace in the
-  address part). A page that leaves the plan, by a click or a redirect, is closed; if
-  it cannot be closed, the task stops.
+  only those sites and their subdomains, plus the exact hosts (with or without
+  `www.`) of results its own searches returned, on ports 80 and 443, and only through
+  URLs that browsers and Dom read the same way (no `\`, `@`, `%` or whitespace in
+  the address part). A search result with an IP address, a LAN name or a
+  wildcard-DNS host is left out. A page that goes anywhere else, by a click or a
+  redirect, is closed; if it cannot be closed, the task stops.
+- Your site rules apply to what a search finds. Such a site is opened only if
+  **Visit unfamiliar sites** resolves to `Allow` for it (nobody can answer an `Ask`
+  overnight) and neither it nor a parent domain is set to `Never`.
+- Nothing private leaves as a topic. A plan's goal, reason and sites, and every
+  search query, text typed into a search box and query written into a web address (a
+  search result's own address aside), are refused if they hold a credential, an email
+  address, handle or long number, a line or term of your private notes, the name
+  or handle of anyone Dom knows, or five words in a row copied from the approved
+  groups or your DM (a query is held to the last two days, and to the two days its
+  plan read). With the Jev leak check on, Jev must also score them as revealing nothing
+  private, and no answer counts as a refusal. With it off, one-word terms from your
+  private notes are refused too. A refused plan is dropped, and the log says how many
+  were and why, without their words; a refused search costs the task a step.
+- Whole names and handles are always matched. A single word counts only when it comes
+  from a name that reads as a person's own (up to three words of letters, not
+  starting with "The") and isn't an ordinary English word, so a display name like
+  "The Space Cat" or a handle like `music_lover` doesn't rule out space or music.
+  These checks still err toward refusing.
+- No sensitive personal topics. Because an idea may come from a group chat or your DM and a task
+  doesn't record where it came from, the decisions model (`[models.triage]`) is asked
+  about every plan (one call for the whole plan) and every query: anything about
+  health or medicine, mental health, legal trouble, money or debt, sexuality or gender
+  identity, religion, or pregnancy and fertility is refused. No answer counts as a
+  refusal, so without a decisions model Dom plans no reading of his own.
 - The only form is a search. `fill` takes up to 120 characters through one simple
   selector (no lists, pseudo-classes or combinators) that reads as a search field and
   not a login field, and only on a page whose element list shows a search box.
@@ -561,8 +980,9 @@ sudo /path/to/dom desktop-setup /path/to/dom-home --yes
 dom doctor /path/to/dom-home
 ```
 
-The planning call sends the public soul, the last few public journal entries and
-the goals of earlier self-directed tasks to the chat model. Nothing from `private/`
+The planning call sends the public soul and notes, recent messages from approved
+groups and from your DM, and the topics of the last two weeks' tasks to the chat
+model. Nothing from `private/` files or a friend's DM
 is used, and the worker's brief holds only the plan.
 
 ### Studio on the desktop host

@@ -12,13 +12,15 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from dom.plugins.manifest import NETWORK_NOTICE
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
+from dom.presence import read_habits
 from dom.proposals import APPROVE_ALL_KINDS, APPROVE_ALL_MAX, MEMORY_FILES, desktop_task_detail, soul_edit_lines
 from dom.public_id import GONE
-from dom.reminders import import_proposal_detail
+from dom.reminders import reminder_proposal_view
+from dom.scheduled import in_sleep_hours, schedule_label
 from dom.telegram import owner
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, PublicRef, _proposals, decide_import_batch, linked_ref, owner_app, ref_key
@@ -27,11 +29,12 @@ router = APIRouter()
 PREFIX = "/api/waiting"
 JSON_POSTS = {
     f"{PREFIX}/decide", f"{PREFIX}/approve-all", f"{PREFIX}/chat", f"{PREFIX}/import", f"{PREFIX}/delete", f"{PREFIX}/cancel-send",
+    f"{PREFIX}/job/edit", f"{PREFIX}/job/preview", f"{PREFIX}/reminder/to-job",
 }
 ID = Field(gt=0, lt=2**63)  # a pending send's number (not a proposal's: proposals are named by public ids)
 KINDS = (
     "soul_edit", "skill", "plugin", "memory_fact", "memory_edit", "lan_address", "cross_chat", "chat_approval",
-    "activity_draft", "activity_level", "reminder", "desktop_task",
+    "activity_draft", "activity_level", "reminder", "desktop_task", "job",
 )
 
 
@@ -73,6 +76,23 @@ class Delete(Filtered):
     expected: str = Field(max_length=64)  # the settled proposal's created-at stamp
 
 
+class JobEdit(Filtered):
+    id: PublicRef
+    title: str = Field(max_length=120)
+    instruction: str = Field(max_length=2000)
+    queries: list[str] = Field(default_factory=list, max_length=2)
+    days: int = Field(ge=0, le=127)
+    at: str = Field(max_length=16)
+
+
+class JobPreview(Filtered):
+    id: PublicRef
+
+
+class ReminderToJob(Filtered):
+    id: PublicRef
+
+
 def _trial(result: dict | None) -> dict | None:
     if not result:
         return None
@@ -82,7 +102,7 @@ def _trial(result: dict | None) -> dict | None:
     }
 
 
-def _card(row: dict) -> dict:
+def _card(app, row: dict, *, sleep_start, sleep_end) -> dict:
     """One pending proposal: its label and title, and the part of its body that kind shows."""
     body, kind = row["body"], row["kind"]
     card = {"type": "proposal", "id": row["public_id"], "kind": kind, "label": row["label"], "title": row["title"]}
@@ -113,8 +133,34 @@ def _card(row: dict) -> dict:
         card |= {"text": f"The owner {body.get('predicate', '')}", "chat_id": body.get("chat_id"),
                  "entry_id": body.get("entry_id")}
     elif kind == "reminder":
-        card |= {"text": import_proposal_detail(body), "can_approve": not body["unavailable"],
-                 "unavailable": body["unavailable"]}
+        card |= reminder_proposal_view(body, jobs_enabled=app.config.jobs.enabled)
+    elif kind == "job":
+        days = int(body.get("days") or 0)
+        queries = list(body.get("queries") or [])
+        at = str(body.get("at") or "09:00")
+        setup_issue = app.scheduled.setup_issue(queries)
+        unavailable = ""
+        if not app.config.jobs.enabled:
+            unavailable = "Turn on scheduled jobs in Settings to run this."
+        elif days <= 0:
+            unavailable = "Pick at least one day before approving."
+        elif setup_issue:
+            unavailable = setup_issue
+        preview = body.get("preview")
+        cost = preview.get("cost") if isinstance(preview, dict) and preview.get("state") in ("preview", "nothing", "held") else None
+        card |= {
+            "instruction": str(body.get("instruction") or ""),
+            "queries": queries,
+            "days": days,
+            "at": at,
+            "schedule": schedule_label(days, at),
+            "can_approve": not unavailable,
+            "unavailable": unavailable,
+            "jobs_enabled": app.config.jobs.enabled,
+            "in_sleep_hours": in_sleep_hours(at, sleep_start, sleep_end),
+            "estimated_cost": cost,
+            "preview": preview if isinstance(preview, dict) else None,
+        }
     else:
         card["text"] = f"{body.get('file', '')}: {body.get('text', '')}"
         if kind == "memory_fact":
@@ -125,9 +171,11 @@ def _card(row: dict) -> dict:
 
 async def _view(app, kind: str = "", source: str = "", linked: int | None = None) -> dict:
     data = await _proposals(app, kind, source, linked)
+    habits = read_habits(app.home)
+    sleep_start, sleep_end = habits.sleep_start, habits.sleep_end
     cards = [
         {"type": "import", "id": card["id"], "service": card["service"], "facts": [{"id": fact["public_id"], "text": fact["body"]["text"]} for fact in card["facts"]]}
-        if "facts" in card else _card(card)
+        if "facts" in card else _card(app, card, sleep_start=sleep_start, sleep_end=sleep_end)
         for card in data["cards"]
     ]
     desktop_permissions = await app.desktop_permissions.pending_requests() if not kind and not source else []
@@ -137,6 +185,9 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
         "count": data["count"] + len(desktop_permissions) + len(secret_requests),
         "kind": kind, "source": source, "kinds": list(KINDS), "approve_all_kinds": list(APPROVE_ALL_KINDS),
         "approve_all_max": APPROVE_ALL_MAX,
+        "jobs_enabled": app.config.jobs.enabled,
+        "sleep_hours": {"start": sleep_start.strftime("%H:%M"), "end": sleep_end.strftime("%H:%M")},
+        "timezone": app.config.timezone,
         "sources": data["sources"],
         "chats": data["pending_chats"], "sending": data["sending"], "cards": cards,
         "desktop_permissions": desktop_permissions,
@@ -225,3 +276,68 @@ async def delete_settled(request: Request) -> dict:
     if not ok:
         raise HTTPException(404 if "not found" in message else 409, message)
     return {"ok": True, "message": message, **await _view(app, update.kind, update.source)}
+
+
+@router.post(PREFIX + "/job/edit")
+async def edit_job(request: Request) -> dict:
+    """Save edited fields on a pending job card, re-validating and clearing any stale preview."""
+    app = owner_app(request)
+    update = await _input(request, JobEdit, 16_384)
+    key = await ref_key(app, "p", update.id)
+    try:
+        await app.proposals.edit_job(key, {
+            "title": update.title,
+            "instruction": update.instruction,
+            "queries": update.queries,
+            "days": update.days,
+            "at": update.at,
+        })
+    except ValidationError as exc:
+        detail = "; ".join(err["msg"] for err in exc.errors()[:3])
+        raise HTTPException(422, detail) from None
+    except LookupError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"ok": True, "message": "Saved job draft.", **await _view(app, update.kind, update.source)}
+
+
+@router.post(PREFIX + "/job/preview")
+async def preview_job(request: Request) -> dict:
+    """Run a non-delivering preview of a pending job card and attach its result and cost."""
+    app = owner_app(request)
+    update = await _input(request, JobPreview)
+    key = await ref_key(app, "p", update.id)
+    try:
+        result = await app.proposals.preview_job(key)
+    except LookupError as exc:
+        raise HTTPException(409, str(exc)) from None
+    state = result["state"]
+    if state == "preview":
+        ok, message = True, "Preview ready."
+    elif state == "nothing":
+        ok, message = True, "Preview: nothing to send for today's results."
+    elif state == "held":
+        ok, message = False, f"Preview held: {result['detail']}"
+    else:
+        ok, message = False, result["detail"] or f"Preview {state}."
+    return {"ok": ok, "message": message, "preview": result, **await _view(app, update.kind, update.source)}
+
+
+@router.post(PREFIX + "/reminder/to-job")
+async def reminder_to_job(request: Request) -> dict:
+    """Convert a pending imported reminder card into a pending job card (the fact stays filed in notes)."""
+    app = owner_app(request)
+    update = await _input(request, ReminderToJob)
+    key = await ref_key(app, "p", update.id)
+    try:
+        job_id, title = await app.proposals.convert_reminder_to_job(key)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    kind = "" if update.kind == "reminder" else update.kind
+    return {
+        "ok": True,
+        "message": f"Created job card: {title}",
+        "job_id": job_id,
+        **await _view(app, kind, update.source),
+    }

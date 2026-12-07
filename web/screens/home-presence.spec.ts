@@ -68,7 +68,7 @@ for (const [device, viewport] of Object.entries(viewports)) {
           await page.clock.setFixedTime(now);
           await homeFixture(page, () => count === 1 ? [fixtures[2]] : fixtures.slice(0, count), count === 6 ? events : []);
           const calendar = page.waitForResponse("**/api/home/calendar");
-          await page.goto("/app");
+          await page.goto("/app/today");
           await calendar;
           await expect(page.getByRole("heading", { name: "Good evening." })).toBeVisible();
           await expect(page.locator("#goals-title")).toHaveText("Goals");
@@ -99,7 +99,7 @@ test("Presence rotates after 10 seconds of visible, unheld time and preserves se
   await page.clock.pauseAt(now);
   let items = fixtures;
   await homeFixture(page, () => items);
-  await page.goto("/app");
+  await page.goto("/app/today");
   await expect(selected(page)).toHaveAccessibleName("Right now");
   await expect(panel(page).locator("[aria-live]")).toHaveAttribute("aria-live", "off");
   await page.evaluate(() => {
@@ -156,7 +156,7 @@ test("reduced motion starts stopped, Calendar merges into Coming up and warnings
   await page.emulateMedia({ reducedMotion: "reduce" });
   await homeFixture(page, () => fixtures.filter((item) => item.id !== "spend"), events, true);
   const calendar = page.waitForResponse("**/api/home/calendar");
-  await page.goto("/app");
+  await page.goto("/app/today");
   await calendar;
   await expect(panel(page).getByRole("button", { name: "Play rotation" })).toBeVisible();
   await expect(panel(page).getByRole("tab", { name: "Spend" })).toHaveCount(0);
@@ -180,7 +180,7 @@ test.describe("touch Presence", () => {
   test.use({ viewport: viewports.phone, hasTouch: true, reducedMotion: "reduce" });
   test("tap pins a glyph tooltip and the phone pane swipes to the next tab", async ({ page }) => {
     await homeFixture(page, () => fixtures);
-    await page.goto("/app");
+    await page.goto("/app/today");
     const comingUp = panel(page).getByRole("tab", { name: "Coming up" });
     await comingUp.tap();
     const tooltip = page.locator("[data-slot=tooltip-content]");

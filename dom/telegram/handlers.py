@@ -17,8 +17,9 @@ import httpx
 from aiogram import Router
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import (
-    CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message,
+    CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyParameters,
 )
+from dom.notice import send_notice
 
 from dom.active_context.service import ActiveContext
 from dom.claim import try_claim
@@ -60,6 +61,7 @@ from dom.plugins import surfaces
 from dom.plugins.runner import PluginRunner
 from dom.gifs import GifSearch
 from dom.assistant import Assistant
+from dom.scheduled import ScheduledJobs
 from dom.goals import Goals
 from dom.noticings import Noticings
 from dom.studio.client import StudioClient
@@ -69,7 +71,7 @@ from dom.studio.policy import StudioQuota
 from dom.stickers import Stickers
 from dom.store import Store
 from dom.search import SearchClient, SearchRouter, routed_search_client
-from dom.guest_desktop import GuestDesktop
+from dom.guest_desktop import REVOKE_CALLBACK, GuestDesktop
 from dom.selfwork import SelfWork
 from dom.telegram import gate, owner
 from dom.telegram.convert import to_incoming
@@ -129,6 +131,7 @@ class App:
     guest_desktop: GuestDesktop = field(init=False)
     goals: Goals = field(init=False)
     assistant: Assistant = field(init=False)
+    scheduled: ScheduledJobs = field(init=False)
     noticings: Noticings = field(init=False)
     secrets: SecretStore = field(init=False)
     secret_requests: SecretRequests = field(init=False)
@@ -181,6 +184,7 @@ class App:
         self.guest_desktop = GuestDesktop(self)
         self.goals = Goals(self)
         self.assistant = Assistant(self)
+        self.scheduled = ScheduledJobs(self)
         self.noticings = Noticings(self)
         self.secrets = SecretStore(self.store, self.home.root)
         self.secret_requests = SecretRequests(self)
@@ -854,7 +858,7 @@ async def _toast(app: App, query: CallbackQuery, text: str | None = None) -> Non
 
 
 SETTLED = {"Expired": "Expired", "Approved": "✅ Approved", "Rejected": "❌ Rejected", "Cancelled": "Cancelled", "already handled": "Already handled"}
-_PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no):([a-z0-9]+)$")
+_PROPOSAL_BUTTON = re.compile(r"^prop:(?:yes|no|preview|job):([a-z0-9]+)$")
 _REMINDER_BUTTON = re.compile(r"^rem:cancel:([a-z0-9]+)$")
 
 
@@ -897,9 +901,13 @@ async def _settle_button(app: App, query: CallbackQuery, outcome: str) -> None:
     reminders = await _row_ids(app, "r", rows, _REMINDER_BUTTON)
     active = {row["id"] for row in await app.dispatch.reminders.active()} if reminders else set()
     keyboard = []
+    settled_proposals: set[str] = set()
     for row in rows:
         data = [button.callback_data or "" for button in row]
         if (raw := _row_id(row, _PROPOSAL_BUTTON)) is not None and statuses.get(proposals.get(raw), "pending") != "pending":
+            if raw in settled_proposals:
+                continue
+            settled_proposals.add(raw)
             text = _PROPOSAL_LABELS.get(statuses[proposals[raw]], "Handled")
             keyboard.append([InlineKeyboardButton(text=_numbered_outcome(row, _PROPOSAL_BUTTON, text), callback_data="noop")])
         elif (raw := _row_id(row, _REMINDER_BUTTON)) is not None and reminders.get(raw) not in active:
@@ -1203,6 +1211,57 @@ async def _confirm_delete_proposal(app: App, proposal_id: int, expected_stamp: s
     return None
 
 
+async def _send_job_preview(app: App, proposal_id: int, *, reply_to: int | None) -> None:
+    owner_id = app.owner_id
+    if owner_id is None:
+        return
+    row = await app.store.get_proposal(proposal_id)
+    if row is None or row["kind"] != "job" or row["status"] != "pending":
+        return
+    ref = row["public_id"]
+    try:
+        result = await app.proposals.preview_job(proposal_id)
+    except Exception as exc:
+        log.warning("job proposal preview %s failed (%s)", ref, type(exc).__name__)
+        result = {"state": "failed", "text": None, "cost": 0.0, "detail": "preview failed"}
+    state = result["state"]
+    cost = float(result.get("cost") or 0.0)
+    cost_note = f"≈ ${cost:.3f}" if 0 < cost < 0.01 else f"≈ ${cost:.2f}"
+    reply_kw = {"reply_parameters": ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)} if reply_to else {}
+    path = f"/app/waiting?proposal={ref}"
+    if state == "preview" and result.get("text"):
+        lines = [line for line in str(result["text"]).splitlines() if line.strip()] or [str(result["text"])]
+        await send_notice(
+            app, owner_id, f"Preview: {row['title']}", lines,
+            path=path, tag=f"Preview only · not sent · {cost_note}",
+            max_lines=30, line_limit=1500, disable_notification=True, **reply_kw,
+        )
+    elif state == "nothing":
+        await send_notice(
+            app, owner_id, f"Preview: nothing to send for {row['title']}",
+            ["The job returned no_response for today's results."],
+            path=path, tag=f"Preview only · {cost_note}", disable_notification=True, **reply_kw,
+        )
+    else:
+        await send_notice(
+            app, owner_id, f"Preview {state}: {row['title']}",
+            [str(result.get("detail") or f"Preview ended with {state}.")],
+            path=path, tag="Preview only", disable_notification=True, **reply_kw,
+        )
+
+
+async def _make_reminder_job(app: App, proposal_id: int) -> None:
+    """Turn a reminder card into a job card (one drafting call) and show the new card."""
+    try:
+        job_ref, _ = await app.proposals.convert_reminder_to_job(proposal_id)
+        row = await app.store.get_proposal(await app.store.resolve("p", job_ref))
+        await app.proposals.send(row, full=True)
+    except (LookupError, ValueError) as exc:
+        await send_notice(app, app.owner_id, "No job card was made", [str(exc)])
+    except Exception as exc:
+        log.warning("could not turn reminder proposal %s into a job (%s)", proposal_id, type(exc).__name__)
+
+
 async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
     action, _, payload = data.partition(":")
     if action == "all":
@@ -1224,6 +1283,29 @@ async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
         outcome = await app.proposals.decide(proposal_id, action == "yes")
         await _toast(app, query, outcome)
         await _settle_button(app, query, outcome)
+    elif action == "job" and not token:
+        row = await app.store.get_proposal(proposal_id)
+        if row is None or row["status"] != "pending" or row["kind"] != "reminder":
+            await _toast(app, query, "already handled")
+            await _settle_button(app, query, "already handled")
+            return
+        if not app.config.jobs.enabled:
+            await _toast(app, query, "Scheduled jobs are off.")
+            return
+        await _toast(app, query, "Making a job card…")
+        app.dispatch._spawn(_make_reminder_job(app, proposal_id))
+    elif action == "preview" and not token:
+        row = await app.store.get_proposal(proposal_id)
+        if row is None or row["status"] != "pending" or row["kind"] != "job":
+            await _toast(app, query, "already handled")
+            await _settle_button(app, query, "already handled")
+            return
+        if not app.config.jobs.enabled:
+            await _toast(app, query, "Scheduled jobs are off.")
+            return
+        await _toast(app, query, "Running preview…")
+        reply_to = query.message.message_id if query.message is not None else None
+        app.dispatch._spawn(_send_job_preview(app, proposal_id, reply_to=reply_to))
     elif action == "page" and not token:
         await _toast(app, query)
         await _clear_buttons(app, query)
@@ -1303,7 +1385,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
                 outcome = app.dispatch.escalation.choose(token, decision, owner_id, query.message.message_id)
                 await _toast(app, query, outcome)
         return
-    if action in {"t3send", "t3cancel", "t3reconnect"}:
+    if action in {"t3send", "t3cancel", "t3reconnect", "t3update", "t3skip"}:
         if (app.t3 is not None and not query.from_user.is_bot and query.message is not None
                 and query.message.chat.id == owner_id and query.message.chat.type == "private"):
             await _toast(app, query)
@@ -1321,6 +1403,20 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         if request_id is not None and decision in ("once", "always", "session", "reject") and token:
             ok, label = await app.desktop_permissions.decide(request_id, decision, via="telegram", token=token)
             await _toast(app, query, label if ok else "already handled")
+        return
+    if action == REVOKE_CALLBACK:  # Revoke day pass, on a notice in the owner DM
+        if (
+            query.from_user.is_bot or query.message is None
+            or query.message.chat.id != owner_id or query.message.chat.type != "private"
+        ):
+            return
+        decision, _, raw_id = raw_chat_id.partition(":")
+        number = _item_id(raw_id.removeprefix("-"))  # Telegram gives groups negative ids and private chats positive
+        chat_id = None if number is None else -number if raw_id.startswith("-") else number
+        if decision == "revoke" and chat_id is not None:
+            had = await app.guest_desktop.revoke_pass(chat_id)
+            await _toast(app, query, "Day pass revoked" if had else "It already ended")
+            await _settle_confirm(app, query, "Day pass revoked" if had else "Day pass ended")
         return
     if action == "sreq":
         if (

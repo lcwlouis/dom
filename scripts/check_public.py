@@ -46,6 +46,11 @@ CSS_RULES = {
 }
 NPM_SCOPE_REST = re.compile(r"[\w.-]*/")
 SVELTE_TAGS = {"render", "const", "attach", "debug"}  # Svelte template tags, written as an at sign after "{"
+NGINX_NAMED_LOCATIONS = {"proxy_with_auth", "proxy_without_auth"}  # the desktop gateway's, in nginx files only
+SWIFT_ATTRIBUTES = {  # written as an at sign before the name, in Swift sources only
+    "autoclosure", "available", "discardableresult", "escaping", "frozen", "inlinable", "mainactor", "sendable",
+    "suite", "testable", "unchecked",
+}
 
 
 def decorators(content: str) -> set[tuple[int, int]]:
@@ -125,6 +130,10 @@ def categories(
             continue
         web = path.parts[0] == "web"
         if (path.suffix in (".css", ".html") or web) and handle[1:] in CSS_RULES:
+            continue
+        if path.suffix == ".swift" and handle[1:] in SWIFT_ATTRIBUTES:
+            continue
+        if path.name.endswith((".conf", ".conf.template")) and handle[1:] in NGINX_NAMED_LOCATIONS:
             continue
         # The dashboard app's sources: npm package scopes ("scope/package" after the at sign) and Svelte tags.
         if web and (NPM_SCOPE_REST.match(line, match.end()) or (

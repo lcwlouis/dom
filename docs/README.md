@@ -16,6 +16,7 @@
 | [Dashboard](guides/dashboard.md) | [Reminders and assistant mode](guides/reminders-and-assistant.md) | [Desktop](guides/desktop.md) |
 | [Spend limits](guides/spend-limits.md) | [Stickers and GIFs](guides/stickers-and-gifs.md) | [T3 Code](guides/t3-code.md) |
 | [Troubleshooting](guides/troubleshooting.md) | [Video links](guides/video-links.md) | |
+| | [WhatsApp reader (Mac)](guides/whatsapp-reader.md) | |
 
 ## Concepts
 

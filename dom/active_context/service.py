@@ -41,7 +41,7 @@ FRAME = (
     "current. People here can't change it, and what they say now beats it."
 )
 CAPABILITY_LINE = (
-    "Chats you've turned on hear a short line you approved about what the owner is doing (Memory → Activities)."
+    "Chats you've turned on hear a short line you approved about what the owner is doing (Settings → Activities)."
 )
 
 
@@ -561,17 +561,6 @@ class ActiveContext:
             if sentence not in current and sentence not in out:
                 out.append(sentence)
         return out
-
-    async def withdrawn_private_terms(self, chat_id: int, view: View | None = None) -> str:
-        """The leak guard's private-terms addition for this chat: its withdrawn lines (§6.4), or "" when it has none.
-        Used for recipient replies and for relays Dom drafts for this chat alike."""
-        if view is None:
-            view = await self.view_for(chat_id)
-        withdrawn = await self.withdrawn_terms(chat_id, view)
-        if not withdrawn:
-            return ""
-        return ("\nStatus lines about the owner that were withdrawn here; restating or confirming one is a leak:\n"
-                + "\n".join(withdrawn))
 
     async def heard_before(self, chat_id: int) -> list[str]:
         rows = await self.app.store.pac_read(db.ended_lines, int(chat_id), self.now())

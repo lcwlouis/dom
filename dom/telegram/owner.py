@@ -29,7 +29,9 @@ from aiogram.types import (
 
 from dom import memory_export, memory_import, proposals, reflection, release, skills, traits
 from dom import window as chat_window
+from dom.reminders import needs_review
 from dom.studio.profile import unserved_note
+from dom.t3 import update as t3_update
 from dom._version import VERSION
 from dom.deletion import (
     STALE_MESSAGE,
@@ -40,6 +42,7 @@ from dom.deletion import (
     stamp_token,
 )
 from dom.desktop import files as desktop_files, guest_files
+from dom.desktop.receipts import STATUS_LABELS, shown_status
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE
 from dom.plugins import surfaces
 from dom.plugins.manifest import NETWORK_NOTICE, validate_name as validate_plugin_name
@@ -414,12 +417,18 @@ class _StaleSkill(Exception):
     pass
 
 
+def _task_status(row: dict) -> str:
+    """A task's state in a list: never "Done" for one that said it only got part of the way, or nowhere."""
+    status = shown_status(row)
+    return STATUS_LABELS.get(status, status.replace("_", " ").capitalize())
+
+
 async def show_tasks(app: App) -> None:
     if app.owner_id is None:
         return
     rows = await app.store.desktop_tasks(app.owner_id)
     lines = [
-        f"{number}. {_short(' '.join(row['brief'].split()), 120)}\n    {row['status'].replace('_', ' ').capitalize()}{_container_tag(row)}"
+        f"{number}. {_short(' '.join(row['brief'].split()), 120)}\n    {_task_status(row)}{_container_tag(row)}"
         for number, row in enumerate(rows, 1)
     ]
     buttons = [
@@ -479,7 +488,7 @@ async def show_own_work(app: App) -> None:
         lines, buttons = [], []
         for number, row in enumerate(rows[start:start + 10], start + 1):
             goal = _short(" ".join(row["goal"].split()), 120)
-            lines.append(f"{number}. {goal}\n    {row['status'].capitalize()}")
+            lines.append(f"{number}. {goal}\n    {_task_status(row)}")
             if row["status"] in ("planned", "running"):
                 buttons.append([InlineKeyboardButton(text=f"Cancel {number}", callback_data=f"own:cancel:{row['public_id']}")])
             else:
@@ -952,10 +961,13 @@ async def show_proposals(app: App, page: int = 1) -> None:
         text = " ".join(proposals.summary(row, number=number).split())
         preview = text.encode("utf-16-le")[:720].decode("utf-16-le", errors="ignore")
         controls = proposals.buttons(row["public_id"], number=number)
-        if preview != text or row["kind"] == "cross_chat":
+        # A job with no days picked, and a reminder that reads like an instruction, are decided from their own card.
+        body = json.loads(row["body_json"])
+        card_only = (row["kind"] == "job" and not body.get("days")) or (row["kind"] == "reminder" and needs_review(body))
+        if preview != text or row["kind"] == "cross_chat" or card_only:
             if preview != text:
                 preview += "…"
-            if row["kind"] in ("memory_edit", "cross_chat", "desktop_task"):  # review the exact draft, brief or full diff
+            if row["kind"] in ("memory_edit", "cross_chat", "desktop_task", "job") or card_only:  # review the exact draft, brief or full diff
                 controls = [button for button in controls if not button.callback_data.startswith("prop:yes:")]
             controls.append(InlineKeyboardButton(text=f"Details {number}", callback_data=f"prop:show:{row['public_id']}"))
         if row["kind"] == "plugin" and (review := proposals.review_button(app, json.loads(row["body_json"]))):
@@ -998,6 +1010,8 @@ async def approve_proposal_page(app: App, first: int, last: int) -> str:
         held += " Desktop tasks need their own approval."
     if any(row["kind"] == "plugin" for row in rows):
         held += " Plugins need their own review and approval."
+    if any(row["kind"] == "job" for row in rows):
+        held += " Scheduled jobs need their own approval."
     results = [await app.proposals.decide(row["id"], True) for row in bulk]
     approved = results.count("Approved")
     errors = [result for result in results if result not in ("Approved", "already handled")]
@@ -1234,6 +1248,9 @@ async def decide_update(app: App, decision: str, nonce: str) -> str:
         offer = json.loads(raw) if raw else None
         if not offer or not hmac.compare_digest(offer["nonce"], nonce):
             return "already handled"
+        if decision == "go" and t3_update.in_progress(app.home.root):  # the offer stays, for a retry
+            await _send(app, "The T3 Code bridge is being updated. Tap Update again in a few minutes.")
+            return "Not started"
         await app.store.kv_set(UPDATE_OFFER_KEY, "")
     if decision != "go":
         return "Not now"

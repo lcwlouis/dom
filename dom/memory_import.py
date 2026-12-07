@@ -322,7 +322,7 @@ def _parse_report(raw: str | None) -> dict[str, Any]:
         stored = {}
     stored = stored if isinstance(stored, dict) else {}
     report: dict[str, Any] = {name: stored.get(name) if type(stored.get(name)) is int else 0
-                              for name in ("filed", "known", "reminders")}
+                              for name in ("filed", "known", "reminders", "jobs")}
     for name in ("files", "left_out"):
         value = stored.get(name)
         report[name] = [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
@@ -412,6 +412,7 @@ class _Outcome:
     files: set[str] = field(default_factory=set)
     moved: dict[str, int] = field(default_factory=dict)  # lines moved to a note's archive to make room, by note
     reminders: int = 0
+    jobs: int = 0
     left_out_lines: list[str] = field(default_factory=list)
     # Each note the organizer wrote: its version before the organizer's first write and after its last, so the facts
     # waiting for room in it are not released by the organizer's own write (only an outside change releases them).
@@ -1048,6 +1049,7 @@ class MemoryImport:
             report["filed"] += len(outcome.placed)
             report["known"] += len(known)
             report["reminders"] += outcome.reminders
+            report["jobs"] += outcome.jobs
             report["files"] = sorted(set(report["files"]) | outcome.files)
             for rel, count in outcome.moved.items():
                 report["moved"][rel] = report["moved"].get(rel, 0) + count
@@ -1251,7 +1253,10 @@ class MemoryImport:
                 continue
             if result in ("cancelled", "invalid"):
                 continue
-            facts.out.reminders += result == "proposed"
+            if self.app.config.jobs.enabled and spec["assistant_task"] is True:
+                facts.out.jobs += result == "proposed"
+            else:
+                facts.out.reminders += result == "proposed"
             repeat_label = spec["repeat"] if spec["repeat"] in REPEATS else ""
             carrier = " ".join(part for part in (spec["text"], spec["when"], repeat_label) if part)
             for i in line.ids:
@@ -1457,8 +1462,8 @@ class MemoryImport:
             "retrying": waiting["retrying"],
         }
         rejudged = report.get("rejudged")
-        changed = (report["filed"] or report["known"] or report["reminders"] or report["left_out"] or rejudged
-                   or report["moved"])
+        changed = (report["filed"] or report["known"] or report["reminders"] or report["jobs"] or report["left_out"]
+                   or rejudged or report["moved"])
         if not changed and (
                 wait_state == report["waiting"] or not (waiting["full"] or waiting["stuck"] or waiting["disputed"])):
             return
@@ -1473,6 +1478,8 @@ class MemoryImport:
             parts.append(_moved_line(moved))
         if report["reminders"]:
             parts.append(f"Proposed {report['reminders']} reminder{_s(report['reminders'])} in Waiting for you.")
+        if report["jobs"]:
+            parts.append(f"Proposed {report['jobs']} scheduled job{_s(report['jobs'])} in Waiting for you.")
         if rejudged:
             said = []
             if count := rejudged["disputed"]:

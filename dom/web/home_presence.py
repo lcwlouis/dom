@@ -1,4 +1,4 @@
-"""Owner-only data for the six panes on Home's Presence card."""
+"""Owner-only data for the six panes on Today's Presence card."""
 
 from __future__ import annotations
 
@@ -92,14 +92,16 @@ async def right_now(app: App, now: datetime, chats: list[dict], desktop: dict | 
         return chips
 
     carried = await app.store.pac_read(read)
-    targets = ["your DM" if row["scope"] == "owner_dm" else row["title"]
-               for row in chats if app.dispatch.turn_running(row["id"])]
+    running = [row for row in chats if app.dispatch.turn_running(row["id"])]
+    targets = ["your DM" if row["scope"] == "owner_dm" else row["title"] for row in running]
     if replying:
         head = f"Replying in {targets[0]}" if targets else "Replying"
         if len(targets) > 1:
             head += f" and {len(targets) - 1} more"
         return {"id": "now", "head": head, "detail": preview(desktop["brief"]) if desktop else "", "chips": carried,
-                "link": {"label": "Chats", "href": "/app/chats"}}
+                "link": {"label": "Open the chat", "href": (
+                    f"/app?chat={running[0]['id']}" if running and running[0]["scope"] != "owner_dm" else "/app"
+                )}}
     if desktop:
         return {"id": "now", "head": "Working on a desktop task", "detail": preview(desktop["brief"]), "chips": carried,
                 "link": {"label": "Tasks", "href": "/app/work"}}

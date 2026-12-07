@@ -30,13 +30,13 @@ if TYPE_CHECKING:
     from dom.store import Store
 
 Kind = Literal["chat", "triage", "media", "memory", "search", "reflection", "guard", "desktop", "escalation",
-               "studio_voice", "studio_image", "studio_video", "embedding", "assistant", "news", "subscription"]
+               "studio_voice", "studio_image", "studio_video", "embedding", "assistant", "news", "subscription", "job"]
 log = logging.getLogger("dom.usage")
 
 # Which monthly area a kind of paid call is counted under. Everything counts toward the monthly cap whatever its area;
 # an unlisted kind counts as chat. Embeddings and summaries belong to memory.
 AREA_OF_KIND: dict[str, SpendArea] = {
-    "chat": "chat", "triage": "chat", "guard": "chat", "escalation": "chat", "assistant": "chat",
+    "chat": "chat", "triage": "chat", "guard": "chat", "escalation": "chat", "assistant": "chat", "job": "chat",
     "media": "media", "studio_voice": "media", "studio_image": "media", "studio_video": "media",
     "search": "search", "news": "search", "desktop": "desktop",
     "memory": "memory", "reflection": "memory", "embedding": "memory",
@@ -112,6 +112,18 @@ def local_hosts(config: Config) -> tuple[str, ...]:
 
 class ModelCallSkipped(Exception):
     """The chat lost approval or reached the spend cap before a model call."""
+
+
+TASK_COST_CAP = "task cost cap"
+COST_RESERVE = 0.1  # the share of a desktop task's cost cap kept back for its wrap-up call
+
+
+def task_cost_pause(spent: float, cap: float, *, final: bool = False) -> str | None:
+    """Why a desktop task's next model call is refused for its cost, or None. A task's own calls stop short of its cap
+    by COST_RESERVE, so the wrap-up call (`final`) that reports how far it got still fits under it."""
+    if cap and spent >= (cap if final else cap * (1 - COST_RESERVE)):
+        return f"{TASK_COST_CAP} of ${cap:.2f} reached"
+    return None
 
 
 @dataclass(frozen=True)
@@ -321,15 +333,17 @@ class UsageRecorder:
             if active_redactions():
                 model = redact_secrets(model)
                 host = redact_secrets(host)
+            from dom import turn_log  # imported here: turn_log imports this module
+
+            trace = turn_log.current()
+            job_run_id = trace.job_run_id if trace is not None and not trace.sealed and kind in ("job", "search") else None
             row = await self.store.record_usage(
                 self.now().astimezone(timezone.utc).isoformat(), kind, model, host, chat_id,
                 input_tokens or 0, output_tokens or 0,
-                _cost(data.get("cost")), int(fallback), estimated,
+                _cost(data.get("cost")), int(fallback), estimated, job_run_id=job_run_id,
             )
             if kind.startswith("studio_"):  # a media job in progress links the row, so its cost can be read back
                 provenance.note(kind, model, host, row)
-            from dom import turn_log  # imported here: turn_log imports this module
-
             turn_log.usage_recorded(row)
             return row
         except Exception:

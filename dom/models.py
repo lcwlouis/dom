@@ -69,6 +69,7 @@ class StoredMessage(BaseModel):
     pac_seen: int = 0  # 0 no status, 1 composed under a status line, 2 that line was withdrawn (PAC §6.5)
     pac_heard: tuple[int, ...] = ()  # insert only: the heard rows a recipient reply was composed under
     is_command: bool = False  # slash commands and their replies: shown in Talk/DM transcript, skipped by window/unread
+    prompt_hidden: bool = False  # set by dom.window, never stored: one of Dom's older group messages left out of the prompt
 
 
 class PersonIdentity(BaseModel):

@@ -15,7 +15,7 @@ them in its command menu and shows the numbered action buttons on command cards.
 | `/pending` | Resends pending chat approval prompts. |
 | `/wake [chat_id]`, `/sleep [chat_id]` | Changes presence in the owner DM or a specified approved chat. An unqualified `/wake` confirms the wake before catching up. |
 | `/preset` | Changes the persona preset for one chat, or for every chat with the "Everywhere" button, which can also be Auto so Dom picks a daily vibe ([presets](../guides/persona-and-presets.md)). A chat's own preset wins. |
-| `/fresh`, `/fresh undo` | Starts this chat's window from now: earlier messages leave Dom's prompt, but nothing is deleted and search still finds them. Dom is told the chat was started fresh. `/fresh undo` puts the window back as it was. The dashboard can do the same for any chat: Fresh start on the Chats page, with Undo after it. |
+| `/fresh`, `/fresh undo` | Starts this chat's window from now: earlier messages leave Dom's prompt, but nothing is deleted and search still finds them. Dom is told the chat was started fresh. `/fresh undo` puts the window back as it was. The dashboard can do the same for any chat: Fresh start in the chat's info on Talk, with Undo after it. |
 | `/proposals` | Shows pending changes with numbered review buttons. Use `/proposals settled` to list settled proposals and delete them. |
 | `/reminders` | Lists reminders in your configured time zone, with numbered Cancel and Delete buttons. Use `/reminders all` to include finished or cancelled ones. |
 | `/skills` | Lists, retires, restores and deletes skills (`/skills retire <name>`, `/skills restore <name>`, `/skills delete <name>`). |
@@ -30,6 +30,12 @@ them in its command menu and shows the numbered action buttons on command cards.
 | `/t3` | Shows T3 Code sign-in, linked machines and audit history ([T3 Code bridge](../guides/t3-code.md)). |
 | `/plugins` | Lists, disables (retires) and deletes plugins (`/plugins delete <name>`). |
 | `/update` | Shows the newest `vX.Y.Z` release with its changelog and deploys it on your confirmation (see [Deploy on a Raspberry Pi](../guides/update-and-roll-back.md#update-to-a-new-release)). |
+
+## No command needed
+
+In your DM, say what seems off ("why do you keep saying that?", "you've been weird in the climbing group") and Dom
+checks that chat's notes and recent messages, explains where it likely comes from and offers note edits for your
+approval. Needs `memory_self_edit`; see [Talk it through](../concepts/memory.md#talk-it-through).
 
 ## Menu cards
 
@@ -56,6 +62,7 @@ Run commands in the Dom app environment. Here `<home>` is the path to your home 
 | `dom rotate-key <home>` | Rotate the master key and re-encrypt stored secrets while Dom is stopped. |
 | `dom desktop-setup <home>` and `dom desktop-check <home> <lan_address>` | Preview, apply or check the [desktop network](../guides/desktop.md). |
 | `dom t3-connect <home>` and `dom t3-service <home>` | Sign in to [T3 Code](../guides/t3-code.md) or install its systemd user unit. Both preview by default. |
+| `dom t3-update <home> [--version X] [--yes]` | Update the T3 Code service: install beside, back up its state, switch, health-check, and roll back on failure (default version: the newest one at least 7 days old) ([Updates](../guides/t3-code.md#updates)). Previews by default. |
 | `dom rebuild-index <home>` | Rebuild the graph index from notes and messages. |
 | `dom memory requeue-import <home>` | Count approved imports still waiting to be filed. `--apply` backs up and requeues eligible facts. |
 | `dom import-v2 <old_workspace> <home> --owner-id <id>` | Import a V2 workspace. |

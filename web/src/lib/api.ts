@@ -1,6 +1,17 @@
 import type { Activity } from "$lib/components/Orbit.svelte";
 import { toast } from "$lib/toast.svelte";
 
+/** Dom right now, for the status pill and the Orbit's pose on every page (`status` in dom/web/api.py). `tone` is how
+ * the pill looks: live work, something waiting for the owner, awake and idle, or resting (asleep or away). */
+export type ShellStatus = {
+  activity: Activity;
+  presence: "online" | "asleep" | "offline";
+  line: string;
+  tone: "live" | "waiting" | "idle" | "rest";
+  href: string;
+};
+export type ShellData = { waiting: number; version: string; status: ShellStatus | null };
+
 export type Upcoming = {
   at: string; when: string; kind: "reminder" | "calendar" | "checkin" | "sending"; text: string;
 };
@@ -259,12 +270,21 @@ export type ReplyControls = {
   bot_depth_limit: BoundedNumber;
   bot_reply_interval_seconds: BoundedNumber;
 };
+export type JobSpendLimit = number | "unlimited";
+export type JobsLimits = {
+  day_usd: JobSpendLimit;
+  run_usd: JobSpendLimit;
+  active_limit: JobSpendLimit;
+  max_usd: number;
+  max_active: number;
+};
 export type Permissions = {
   revision: string;
   items: Permission[];
   desktop_steps: BoundedNumber;
   profile_photo_every_days: ProfileInterval;
   reply_controls: ReplyControls;
+  jobs_limits: JobsLimits;
 };
 
 /** GET/POST /api/studio/limits (dom/web/studio_settings.py): `[studio.limits]` and what is left in the owner's DM. */
@@ -337,7 +357,7 @@ export type MemoryEdit = { id: string; kind: "soul_edit" | "memory_edit"; label:
  * line edited, as runs of text kept ("="), dropped ("-") or written ("+"), in reading order. */
 export type DiffRow = string | { words: ["=" | "-" | "+", string][] };
 /** An imported routine proposed as a reminder (plain reminder to approve, or assistant work flagged as not schedulable yet). */
-export type MemoryReminder = { id: string; kind: "reminder"; label: string; title: string; text: string; can_approve: boolean; unavailable?: string };
+export type MemoryReminder = { id: string; kind: "reminder"; label: string; title: string; text: string; can_approve: boolean; unavailable?: string; held?: string; can_make_job?: boolean };
 /**
  * `organizing`: approved imported facts still waiting for Dom's downtime to organize them into the notes. Of those,
  * `organizing_full` wait for room in a full note (by note, until it changes) and `organizing_stuck` failed too often
@@ -502,8 +522,9 @@ export type ChatsData = {
 };
 
 /** GET /api/work/* and the Work writes (dom/web/api_work.py). Every write answers { ok, message, ...the tab's data }. */
-// steps_budget: the step budget the task started with (null on tasks from before v0.8.3); extra_steps: steps the owner added.
-export type StepBudget = { steps_budget: number | null; extra_steps: number };
+// steps_budget: the step budget the task started with (null on tasks from before v0.8.3); extra_steps: steps added since;
+// auto_extra_steps: those of them the task added by itself.
+export type StepBudget = { steps_budget: number | null; extra_steps: number; auto_extra_steps?: number };
 // guest_chat and guest_asker are set only on a task that a group or a friend asked for (after the owner's OK).
 export type GuestOrigin = { guest_chat?: string; guest_asker?: string };
 export type DeskTask = { id: string; status: string; steps: number; brief: string; error: string | null; created_at: string } & StepBudget & GuestOrigin;
@@ -584,6 +605,81 @@ export type Reminder = {
 };
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
 export type RemindersData = { linked?: string | null; reminders: Reminder[] };
+export type JobRunState =
+  | "generating"
+  | "deferred"
+  | "delivering"
+  | "sent"
+  | "nothing"
+  | "held"
+  | "failed"
+  | "blocked"
+  | "missed"
+  | "off"
+  | "preview";
+export type JobRun = {
+  id: number;
+  slot: string;
+  is_preview: boolean;
+  state: JobRunState;
+  detail: string;
+  output: string | null;
+  turn_id: number | null;
+  cost_usd: number;
+  started_at: string;
+  finished_at: string | null;
+  time: string;
+  retry_at: string | null;
+};
+export type ScheduledJob = {
+  id: string;
+  title: string;
+  instruction: string;
+  queries: string[];
+  days: number;
+  at: string;
+  status: "active" | "paused";
+  paused_reason: "" | "owner" | "failures" | "setup";
+  failures: number;
+  source: string;
+  /** Where the job's words came from when they were outside content: Dom read it, an imported task or a held reminder ("" if not). */
+  outside_content: "" | "read" | "imported" | "held";
+  created_at: string;
+  updated_at: string;
+  in_sleep: boolean;
+  next_run: string | null;
+  next_run_iso: string | null;
+  waits_for_tomorrow: boolean;
+  today_slot_done: boolean;
+  today_slot_state: string | null;
+  avg_cost: number | null;
+  last_run: JobRun | null;
+};
+export type JobsData = {
+  enabled: boolean;
+  timezone: string;
+  now_local_time: string;
+  now_weekday: number;
+  setup: { jev: boolean; search: boolean };
+  sleep: { start: string; end: string };
+  budget: {
+    day_usd: JobSpendLimit;
+    run_usd: JobSpendLimit;
+    active_limit: JobSpendLimit;
+    active_count: number;
+    spent_today: number;
+  };
+  jobs: ScheduledJob[];
+  linked?: string | null;
+};
+export type JobRunsData = { job_id: string; runs: JobRun[] };
+export type JobPreviewAnswer = JobsData & {
+  ok: boolean;
+  state: JobRunState | "busy";
+  text: string | null;
+  cost: number;
+  detail: string;
+};
 export type Brief = { filename: string; title: string; markdown: string; blocks: { kind: "heading" | "code" | "ul" | "ol" | "p"; lines: string[]; language: string }[] };
 export type BriefsData = { briefs: Brief[] };
 
@@ -610,6 +706,18 @@ export type WaitingCard =
       leak_score?: number | null;
       can_approve?: boolean;
       unavailable?: string;
+      held?: string;
+      can_make_job?: boolean;
+      /** Scheduled job proposal fields (`job`). */
+      instruction?: string;
+      queries?: string[];
+      days?: number;
+      at?: string;
+      schedule?: string;
+      jobs_enabled?: boolean;
+      in_sleep_hours?: boolean;
+      estimated_cost?: number | null;
+      preview?: { state: string; text: string | null; cost: number; detail: string; at?: string } | null;
       /** Activity sharing's cards (activity_draft, activity_level): the entry, its family and rev, the chat. */
       family?: string;
       entry_id?: number;
@@ -668,6 +776,7 @@ export type PendingPermission = {
   can_allow_always?: boolean;
   // A guest desktop request that may be allowed for a timed session; an owner-started run may not.
   can_allow_session?: boolean;
+  session_hours?: number; // how long the screenshot window of that button lasts
   dashboard_only?: boolean;
 };
 export type PermissionHistoryRow = {
@@ -737,6 +846,9 @@ export type WaitingData = {
   approve_all_kinds?: string[];
   /** The most ids one approve-all request takes (200): the page sends more as several, oldest first. */
   approve_all_max?: number;
+  jobs_enabled?: boolean;
+  sleep_hours?: { start: string; end: string };
+  timezone?: string;
   sources: string[];
   chats: { id: number; label: string; title: string; detail: string; first: string }[];
   sending: PendingSend[];
@@ -1117,7 +1229,23 @@ export type TalkMessage = {
   origin: string | null;
   edited: boolean;
   media: { kind: string; url: string | null; description: string | null } | null;
+  /** The owner's DM only, on Dom's messages: the turn that sent it (null when none was running). */
+  turn?: MessageTurn | null;
 };
+
+/** GET /api/chats/list: the chat switcher. The owner's DM first, then the most recent; each with its last line (one
+ *  line, privacy-filtered as the conversation shows it) and unread count. `more` counts what lives on All chats. */
+export type ChatListItem = {
+  id: number;
+  title: string;
+  scope: "owner_dm" | "friend_dm" | "group";
+  state: "online" | "asleep" | "offline";
+  until: string;
+  unread: number;
+  typing: boolean;
+  last: { who: string; text: string; at: string } | null;
+};
+export type ChatList = { chats: ChatListItem[]; more: { unreachable: number; hidden: number } };
 
 /** One stored trace part (a turn, the work after it, or background work), as listed beside the messages. */
 export type TraceSummary = { id: number; turn_id: number | null; kind: string; label: string; at: string; outcome: string; size: number };

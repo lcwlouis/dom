@@ -20,7 +20,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, NamedTuple, TypeVar
+from typing import Any, Callable, Collection, Iterable, Iterator, NamedTuple, TypeVar
 from xml.sax.saxutils import escape, quoteattr
 
 from dom.active_context import control
@@ -105,6 +105,10 @@ MIGRATIONS: list[tuple[int, str]] = [
     (52, "0051_reminder_delivery.sql"),
     (53, "0052_desktop_task_proposals.sql"),
     (54, "0053_video_links.sql"),
+    (55, "0054_desktop_outcome.sql"),
+    (56, "0055_scheduled_jobs.sql"),
+    (57, "0056_builds.sql"),
+    (58, "0057_mind.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -327,6 +331,10 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _iso(at: datetime) -> str:
+    return at.astimezone(timezone.utc).isoformat()
+
+
 def _is_blank(sql: str) -> bool:
     return all(not ln.strip() or ln.lstrip().startswith("--") for ln in sql.splitlines())
 
@@ -484,7 +492,11 @@ def render_chat_window(
     chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
     media_notes: dict[int, str] | None = None,
 ) -> RenderedWindow:
-    lines = _chat_window_lines(chat_id, messages, tz, owner_id=owner_id, media_notes=media_notes)
+    """The window as the prompt carries it: messages flagged `prompt_hidden` (dom.window) are left out, and a reply to
+    one of them quotes its start. `format_chat_window_xml` keeps them, for readers other than the chat model."""
+    hidden = {m.msg_id: m for m in messages if m.prompt_hidden and m.msg_id is not None}
+    shown = [m for m in messages if not m.prompt_hidden]
+    lines = _chat_window_lines(chat_id, shown, tz, owner_id=owner_id, media_notes=media_notes, hidden=hidden)
     cuts, end = [], -1
     for line in lines[:-1]:  # all but the closing tag
         end += len(line) + 1
@@ -501,12 +513,13 @@ def format_chat_window_xml(
 
 def _chat_window_lines(
     chat_id: str, messages: list[StoredMessage], tz: tzinfo | None = None, *, owner_id: int | None = None,
-    media_notes: dict[int, str] | None = None,
+    media_notes: dict[int, str] | None = None, hidden: dict[int, StoredMessage] | None = None,
 ) -> list[str]:
     """Render messages as ``<chat_window>`` XML, one line each. ``previous_seen_text`` is shown only when
     Dom actually saw the original before it was edited. With ``tz``, times are local. With ``owner_id``, the
     owner's own messages carry ``owner="true"``, so Dom knows him in a group without his private profile.
-    ``media_notes`` (msg id to text) fills the ``<media>`` tag of a message that has no description yet."""
+    ``media_notes`` (msg id to text) fills the ``<media>`` tag of a message that has no description yet. ``hidden``
+    (msg id to message) are Dom's messages left out of this rendering; a reply to one carries ``<replying_to>``."""
     attr = _xml_attr
     out = [f"<chat_window chat_id={attr(str(chat_id))}>"]
     for m in messages:
@@ -527,6 +540,8 @@ def _chat_window_lines(
         if m.is_edited:
             attrs.append('edited="true"')
         body = escape(m.text)
+        if hidden and (target := hidden.get(m.reply_to_msg_id)) is not None:
+            body = f'<replying_to by="you">{escape(_quote_start(target))}</replying_to>{body}'
         media = _read_media_json(m.media_json)
         kind = media.get("kind") or media.get("type")
         if isinstance(kind, str) and kind:
@@ -544,6 +559,19 @@ def _chat_window_lines(
         out.append(f"  <msg {' '.join(attrs)}>{body}</msg>")
     out.append("</chat_window>")
     return out
+
+
+QUOTE_CHARS = 80  # of one of Dom's hidden messages, quoted under a reply to it
+
+
+def _quote_start(message: StoredMessage) -> str:
+    """The start of a message on one line, led by its media kind if it carries any."""
+    media = _read_media_json(message.media_json)
+    kind = media.get("kind") or media.get("type")
+    text = " ".join(message.text.split())
+    if len(text) > QUOTE_CHARS:
+        text = text[:QUOTE_CHARS].rstrip() + "…"
+    return f"[{kind}] {text}".rstrip() if isinstance(kind, str) and kind else text
 
 
 def _normalize_handle(handle: str | None) -> str | None:
@@ -660,6 +688,8 @@ class UnreadText(NamedTuple):
     msg_id: int | None = None
 
 
+ACTIVE_BUILD = "('queued', 'running', 'waiting_owner')"  # a build in these holds its project
+
 class Store:
     @classmethod
     def read_only(cls, home: Path | str, owner_id: int | None) -> Store:
@@ -700,6 +730,13 @@ class Store:
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
+        # An older build (a rollback) knows nothing of `mind`, so it can forget a chat and leave that chat's items here:
+        # drop them before anything reads the list.
+        if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mind'").fetchone():
+            self._conn.execute(
+                "DELETE FROM mind WHERE NOT EXISTS "
+                "(SELECT 1 FROM chats c WHERE c.chat_id = CAST(mind.source_chat_id AS TEXT))"
+            )
         if owner_id is not None:
             self._conn.execute(
                 "UPDATE chats SET authorization_status = 'approved' "
@@ -949,6 +986,8 @@ class Store:
                 (now, old_id),
             )
             self._rekey_cross_chat(conn, int(old_id), int(new_id), effective_title)
+            conn.execute("UPDATE mind SET source_chat_id = ? WHERE source_chat_id = ?", (int(new_id), int(old_id)))
+            conn.execute("UPDATE mind SET target_chat_id = ? WHERE target_chat_id = ?", (int(new_id), int(old_id)))
             for table in ("video_fetches", "video_watched"):  # today's limit and what was watched follow the group
                 conn.execute(f"UPDATE OR REPLACE {table} SET chat_id = ? WHERE chat_id = ?", (new_id, old_id))
             # Seed the new supergroup history with one event line noting the upgrade.
@@ -1262,6 +1301,9 @@ class Store:
                     ids,
                 )
                 conn.execute(f"DELETE FROM pac_heard WHERE chat_id IN ({marks})", ids)
+                conn.execute(  # what Dom noted about the chat, or meant to carry into it, goes with it
+                    f"DELETE FROM mind WHERE source_chat_id IN ({marks}) OR target_chat_id IN ({marks})", (*ids, *ids),
+                )
                 conn.execute(f"DELETE FROM pac_views WHERE chat_id IN ({marks})", ids)
                 conn.execute(f"DELETE FROM pac_evidence WHERE chat_id IN ({marks})", ids)
                 conn.execute(f"DELETE FROM pac_card_state WHERE chat_id IN ({marks})", ids)
@@ -2591,17 +2633,22 @@ class Store:
         self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
         media_notes: dict[int, str] | None = None,
     ) -> str:
-        return self.render_chat_window(chat_id, messages, tz, media_notes).xml
+        """Every message given, the ones the prompt hides included."""
+        return format_chat_window_xml(str(chat_id), messages, tz, owner_id=self._window_owner(chat_id), media_notes=media_notes)
 
     def render_chat_window(
         self, chat_id: int | str, messages: list[StoredMessage], tz: tzinfo | None = None,
         media_notes: dict[int, str] | None = None,
     ) -> RenderedWindow:
-        owner = None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his
-        return render_chat_window(str(chat_id), messages, tz, owner_id=owner, media_notes=media_notes)
+        return render_chat_window(str(chat_id), messages, tz, owner_id=self._window_owner(chat_id), media_notes=media_notes)
 
-    async def reflection_messages(self, start: datetime, end: datetime, *, private: bool) -> str:
-        return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private)
+    def _window_owner(self, chat_id: int | str) -> int | None:
+        return None if self._is_owner_chat(chat_id) else self.owner_id  # in his DM every message is his
+
+    async def reflection_messages(self, start: datetime, end: datetime, *, private: bool, events: bool = True) -> str:
+        """The chat messages of the window, newest first and escaped, each in a `<message>` tag. `private` reads the
+        owner's DM, with its event notes unless `events` is False; otherwise the approved groups."""
+        return await self._run(self._reflection_messages, start.isoformat(), end.isoformat(), private, events)
 
     async def reflection_activity(self, start: datetime, end: datetime) -> tuple[int, int, bool]:
         """Counts for the public journal: how many approved groups had messages Dom read in the window, how many of those
@@ -2619,7 +2666,7 @@ class Store:
         ).fetchone()
         return chats, read, bool(spoke)
 
-    def _reflection_messages(self, start: str, end: str, private: bool) -> str:
+    def _reflection_messages(self, start: str, end: str, private: bool, events: bool = True) -> str:
         owner = str(self.owner_id)
         bounds = (  # a reply composed under a status never reaches reflection, in either scope (PAC §6.5)
             "m.is_deleted = 0 AND m.is_command = 0 AND m.pac_seen = 0 "
@@ -2632,7 +2679,7 @@ class Store:
                 (start, end, owner),
             ).fetchone() is None:
                 return ""
-            scope = "m.chat_id = ? AND m.role IN ('user', 'assistant', 'event')"
+            scope = f"m.chat_id = ? AND m.role IN {_roles(events)}"
         else:
             scope = (
                 "CAST(m.chat_id AS INTEGER) < 0 AND c.authorization_status = 'approved' "
@@ -3058,16 +3105,23 @@ class Store:
 
     async def enqueue_desktop_task(
         self, chat_id: int, brief: str, container: str = "default", *, guest: tuple[int, str, str] | None = None,
+        build: dict | None = None,
     ) -> int | None:
         """Queue a task on a container; None if that container already has an active task. `guest` is (chat id, chat
-        title, who asked) for a task that a group or a friend asked for: it is still the owner's row."""
+        title, who asked) for a task that a group or a friend asked for: it is still the owner's row. `build` is the
+        snapshot of a build (dom.projects.prepare)."""
         def enqueue() -> int | None:
-            if chat_id != self.owner_id:
+            if chat_id != self.owner_id or (guest and build):
                 return None
+            project = f"{build['kind']}/{build['name']}" if build else None
+            # One build per project at a time, whichever container: a second one is refused in the same statement.
             row = self._conn.execute(
                 "INSERT INTO desktop_tasks (chat_id, brief, status, created_at, container, guest_chat_id, guest_chat_title, guest_asker, "
-                "artifact_token) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id",
-                (chat_id, brief, _now(), container, *(guest or (None, None, None)), secrets.token_hex(8) if guest else None),
+                "artifact_token, project, build_json) SELECT ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ? "
+                "WHERE ? IS NULL OR NOT EXISTS (SELECT 1 FROM desktop_tasks WHERE project = ? "
+                f"AND status IN {ACTIVE_BUILD}) ON CONFLICT DO NOTHING RETURNING id",
+                (chat_id, brief, _now(), container, *(guest or (None, None, None)), secrets.token_hex(8) if guest else None,
+                 project, json.dumps(build, ensure_ascii=False) if build else None, project, project),
             ).fetchone()
             return row["id"] if row else None
 
@@ -3138,7 +3192,7 @@ class Store:
 
     async def update_desktop_task(
         self, task_id: int, chat_id: int, expected: tuple[str, ...], status: str, *,
-        steps: int | None = None, result: str | None = None, error: str | None = None,
+        steps: int | None = None, result: str | None = None, error: str | None = None, outcome: str | None = None,
         expected_steps: int | None = None, expected_ref: str | None = None,
     ) -> dict[str, Any] | None:
         def update() -> dict[str, Any] | None:
@@ -3148,22 +3202,73 @@ class Store:
             placeholders = ", ".join("?" for _ in expected)
             row = self._conn.execute(
                 "UPDATE desktop_tasks SET status = ?, steps = coalesce(?, steps), result = ?, error = ?, "
+                "outcome = coalesce(?, outcome), "
                 "started_at = CASE WHEN ? = 'running' THEN coalesce(started_at, ?) ELSE started_at END, "
                 "finished_at = CASE WHEN ? IN ('done', 'failed', 'cancelled') THEN ? ELSE finished_at END "
                 f"WHERE id = ? AND chat_id = ? AND status IN ({placeholders}) "
                 "AND (? IS NULL OR steps = ?) AND (? IS NULL OR public_id = ?) RETURNING *",
-                (status, steps, result, error, status, now, status, now, task_id, chat_id, *expected,
+                (status, steps, result, error, outcome, status, now, status, now, task_id, chat_id, *expected,
                  expected_steps, expected_steps, expected_ref, expected_ref),
             ).fetchone()
             return dict(row) if row else None
 
         return await self._run(update)
 
-    async def set_desktop_budget(self, task_id: int, steps_budget: int, extra_steps: int = 0) -> None:
-        """Record a running task's step budget: the one it started with and the steps the owner added since."""
+    async def set_desktop_receipt(self, task_id: int, receipt_json: str) -> None:
+        """Keep a running build's receipt: what Dom's own code checked once the engine stopped."""
         await self._run(lambda: self._conn.execute(
-            "UPDATE desktop_tasks SET steps_budget = ?, extra_steps = ? WHERE id = ? AND status IN ('running', 'waiting_owner')",
-            (steps_budget, extra_steps, task_id),
+            "UPDATE desktop_tasks SET receipt_json = ? WHERE id = ? AND project IS NOT NULL "
+            "AND status IN ('running', 'waiting_owner')",
+            (receipt_json, task_id),
+        ))
+
+    async def set_build_end(self, task_id: int, end_json: str) -> None:
+        """Keep what a build left: the fingerprints of its project's test files once it was moved out of the container."""
+        await self._run(lambda: self._conn.execute(
+            "UPDATE desktop_tasks SET build_end_json = ? WHERE id = ? AND project IS NOT NULL", (end_json, task_id),
+        ))
+
+    async def last_container_build(self, container: str) -> dict[str, Any] | None:
+        """The latest build row on a container: the one project its staging folder may hold after a crash."""
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute(
+                "SELECT * FROM desktop_tasks WHERE container = ? AND chat_id = ? AND project IS NOT NULL ORDER BY id DESC LIMIT 1",
+                (container, self.owner_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._run(select)
+
+    async def active_build(self, project: str) -> dict[str, Any] | None:
+        """The build on a project ("owner/<name>") that is queued, running or waiting for the owner, or None."""
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute(
+                f"SELECT * FROM desktop_tasks WHERE project = ? AND chat_id = ? AND status IN {ACTIVE_BUILD} LIMIT 1",
+                (project, self.owner_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+        return await self._run(select)
+
+    async def project_builds(self, project: str, limit: int = 5) -> list[dict[str, Any]]:
+        """The latest builds on a project ("owner/<name>"), newest first."""
+        def select() -> list[dict[str, Any]]:
+            return [dict(row) for row in self._conn.execute(
+                "SELECT * FROM desktop_tasks WHERE project = ? AND chat_id = ? ORDER BY id DESC LIMIT ?",
+                (project, self.owner_id, limit),
+            )]
+
+        return await self._run(select)
+
+    async def set_desktop_budget(
+        self, task_id: int, steps_budget: int, extra_steps: int = 0, auto_extra_steps: int | None = None,
+    ) -> None:
+        """Record a running task's step budget: the one it started with, the steps added since, and how many of those
+        the task added by itself."""
+        await self._run(lambda: self._conn.execute(
+            "UPDATE desktop_tasks SET steps_budget = ?, extra_steps = ?, auto_extra_steps = coalesce(?, auto_extra_steps) "
+            "WHERE id = ? AND status IN ('running', 'waiting_owner')",
+            (steps_budget, extra_steps, auto_extra_steps, task_id),
         ))
 
     # ---- self-directed tasks (W13) ----------------------------------------
@@ -3201,6 +3306,7 @@ class Store:
     async def update_self_task(
         self, task_id: int, expected: tuple[str, ...], status: str, *, steps: int | None = None,
         result: str | None = None, error: str | None = None, files: list[str] | None = None, expected_ref: str | None = None,
+        outcome: str | None = None,
     ) -> dict[str, Any] | None:
         """Move a task from one of `expected` to `status`; None if it was not in one of them."""
         def update() -> dict[str, Any] | None:
@@ -3208,22 +3314,39 @@ class Store:
             placeholders = ", ".join("?" for _ in expected)
             row = self._conn.execute(
                 "UPDATE self_tasks SET status = ?, steps = coalesce(?, steps), result = coalesce(?, result), "
-                "error = coalesce(?, error), files_json = coalesce(?, files_json), "
+                "error = coalesce(?, error), files_json = coalesce(?, files_json), outcome = coalesce(?, outcome), "
                 "started_at = CASE WHEN ? = 'running' THEN coalesce(started_at, ?) ELSE started_at END, "
                 "finished_at = CASE WHEN ? NOT IN ('planned', 'running') THEN ? ELSE finished_at END "
                 f"WHERE id = ? AND status IN ({placeholders}) AND (? IS NULL OR public_id = ?) RETURNING *",
-                (status, steps, result, error, None if files is None else json.dumps(files), status, now, status, now,
+                (status, steps, result, error, None if files is None else json.dumps(files), outcome, status, now, status, now,
                  task_id, *expected, expected_ref, expected_ref),
             ).fetchone()
             return dict(row) if row else None
 
         return await self._run(update)
 
-    async def expire_self_tasks(self, announced_before: datetime) -> None:
+    async def expire_self_tasks(self, announced_before: datetime, keep: Collection[str] = ()) -> None:
+        """Expire planned tasks announced before `announced_before`, except those whose public ids are in `keep`."""
+        placeholders = ", ".join("?" for _ in keep)
         await self._run(lambda: self._conn.execute(
-            "UPDATE self_tasks SET status = 'expired', finished_at = ? WHERE status = 'planned' AND announced_at < ?",
-            (_now(), announced_before.isoformat()),
+            "UPDATE self_tasks SET status = 'expired', finished_at = ? WHERE status = 'planned' AND announced_at < ? "
+            f"AND public_id NOT IN ({placeholders})",
+            (_now(), announced_before.isoformat(), *keep),
         ))
+
+    async def owner_last_wrote(self) -> str | None:
+        """When the owner last wrote in any chat, or None. Only the newest messages are looked at: enough to tell
+        whether they are talking now."""
+        def select() -> str | None:
+            row = self._conn.execute(
+                "SELECT created_at FROM (SELECT chat_id, sender_user_id, role, is_deleted, created_at FROM messages "
+                "ORDER BY id DESC LIMIT 500) WHERE role = 'user' AND is_deleted = 0 AND (sender_user_id = ? OR chat_id = ?) "
+                "ORDER BY julianday(created_at) DESC LIMIT 1",
+                (self.owner_id, str(self.owner_id)),
+            ).fetchone()
+            return row[0] if row else None
+
+        return await self._run(select)
 
     async def get_self_task(self, task_id: int) -> dict[str, Any] | None:
         def select() -> dict[str, Any] | None:
@@ -3494,6 +3617,22 @@ class Store:
                 if name := (preferred or display or (f"@{handle}" if handle else "")).strip():
                     names[str(user_id)] = name
             return names
+
+        return await self._run(select)
+
+    async def known_people(self) -> list[tuple[list[str], list[str]]]:
+        """Everyone Dom knows, each as the names they go by (preferred and display) and every handle they have used."""
+        def select() -> list[tuple[list[str], list[str]]]:
+            people = []
+            for preferred, display, current, known in self._conn.execute(
+                "SELECT preferred_name, display_name, current_handle, known_handles_json FROM people_identities",
+            ):
+                names, handles = (
+                    list(dict.fromkeys(label.strip() for label in labels if label and label.strip()))
+                    for labels in ((preferred, display), (current, *json.loads(known or "[]")))
+                )
+                people.append((names, handles))
+            return people
 
         return await self._run(select)
 
@@ -3897,6 +4036,40 @@ class Store:
 
         await self._run(prune)
 
+    # ---- what Dom has going on across his chats (dom.mind) -------------------
+
+    async def add_mind_item(
+        self, kind: str, source_chat_id: int, source_scope: str, gist: str, at: datetime, expires_at: datetime,
+        *, source_title: str = "", source_msg_id: int | None = None,
+    ) -> int:
+        def insert() -> int:
+            with self._tx() as conn:
+                return conn.execute(
+                    "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, gist, "
+                    "created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    (kind, source_chat_id, source_scope, source_title, source_msg_id, gist,
+                     _iso(at), _iso(at), _iso(expires_at)),
+                ).fetchone()[0]
+
+        return await self._run(insert)
+
+    async def live_mind_items(self, now: datetime) -> list[dict[str, Any]]:
+        """Unfinished, unexpired items, newest first, with only the newest `happening` line of each chat."""
+        def select() -> list[dict[str, Any]]:
+            rows = self._conn.execute(
+                "SELECT * FROM mind m WHERE state NOT IN ('done', 'dropped') AND expires_at > :now AND "
+                "(kind != 'happening' OR id = (SELECT MAX(id) FROM mind n WHERE n.kind = 'happening' "
+                "AND n.source_chat_id = m.source_chat_id AND n.state NOT IN ('done', 'dropped') "
+                "AND n.expires_at > :now)) ORDER BY id DESC",
+                {"now": _iso(now)},
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        return await self._run(select)
+
+    async def prune_mind(self, before: datetime) -> None:
+        await self._run(self._conn.execute, "DELETE FROM mind WHERE created_at < ?", (_iso(before),))
+
     async def create_proposal(
         self, kind: str, title: str, body: dict, source: str, at: str, *, since: str | None = None,
     ) -> int | None:
@@ -3976,7 +4149,10 @@ class Store:
             for row in self._conn.execute(
                 # A note edit closed without a decision answers why (`close_proposal`) rather than "expired".
                 "SELECT id, CASE WHEN status = 'expired' AND kind = 'memory_edit' AND json_valid(body_json) "
-                "THEN COALESCE(json_extract(body_json, '$.closed'), status) ELSE status END AS status "
+                "THEN COALESCE(json_extract(body_json, '$.closed'), status) "
+                # A reminder card turned into a job card was not turned down.
+                "WHEN status = 'rejected' AND kind = 'reminder' AND json_valid(body_json) "
+                "AND json_extract(body_json, '$.became_job') IS NOT NULL THEN 'became_job' ELSE status END AS status "
                 f"FROM proposals WHERE id IN ({marks})", ids,
             )
         })
@@ -4283,8 +4459,49 @@ class Store:
 
         return await self._run(insert)
 
-    async def approve_import_reminder(self, proposal_id: int, chat_id: int, due_at: str, at: str, limit: int,
-                                       matches: Callable[[sqlite3.Row], bool]) -> bool:
+    async def hold_reminder(self, chat_id: int, reminder: dict[str, Any], body: dict, source: str, at: str) -> int | None:
+        """Swap an active reminder for a pending review card. None if it changed or ended meanwhile."""
+        def hold() -> int | None:
+            with self._tx() as conn:
+                if conn.execute(
+                    "UPDATE reminders SET status = 'cancelled', cancelled_by_owner = 0 "
+                    "WHERE chat_id = ? AND id = ? AND status = 'active' AND text = ? AND due_at = ?",
+                    (str(chat_id), reminder["id"], reminder["text"], reminder["due_at"]),
+                ).rowcount != 1:
+                    return None
+                return conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('reminder', ?, ?, ?, ?)",
+                    (reminder["text"], json.dumps(body), source, at),
+                ).lastrowid
+
+        return await self._run(hold)
+
+    async def release_held_reminder(
+        self, proposal_id: int, chat_id: int, reminder_id: int, due_at: str, at: str, limit: int,
+        *, kv: tuple[str, Callable[[str | None], str]] | None,
+    ) -> bool:
+        """Approve a held reminder's card: the same reminder (id and goal link) is active again."""
+        def release(kind: str, body: dict) -> None:
+            if kind != "reminder" or body["unavailable"]:
+                raise ValueError("This reminder proposal can't be approved.")
+            count = self._conn.execute(
+                "SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active'", (str(chat_id),),
+            ).fetchone()[0]
+            if count >= limit:
+                raise ValueError(f"There are already {limit} active reminders.")
+            if self._conn.execute(
+                "UPDATE reminders SET status = 'active', due_at = ?, undeliverable = 0 "
+                "WHERE chat_id = ? AND id = ? AND status = 'cancelled' AND text = ?",
+                (due_at, str(chat_id), reminder_id, body["text"]),
+            ).rowcount != 1:
+                raise ValueError("That reminder is gone. Dismiss this card.")
+
+        return await self.decide_proposal(proposal_id, "approved", at, release, kv=kv)
+
+    async def approve_import_reminder(
+        self, proposal_id: int, chat_id: int, due_at: str, at: str, limit: int, matches: Callable[[sqlite3.Row], bool],
+        *, kv: tuple[str, Callable[[str | None], str]] | None = None,
+    ) -> bool:
         """Schedule and settle in the same transaction, even when two approvals arrive together."""
         def schedule(kind: str, body: dict) -> None:
             if kind != "reminder" or body["unavailable"]:
@@ -4298,7 +4515,7 @@ class Store:
                                      at, limit, body["source"]) is None:
                 raise ValueError(f"There are already {limit} active reminders.")
 
-        return await self.decide_proposal(proposal_id, "approved", at, schedule)
+        return await self.decide_proposal(proposal_id, "approved", at, schedule, kv=kv)
 
     async def active_reminders(self, chat_id: int) -> list[dict[str, Any]]:
         return await self._run(lambda: [
@@ -4435,6 +4652,517 @@ class Store:
 
         return await self._run(delete)
 
+    # ---- owner scheduled jobs ------------------------------------------------
+
+    @staticmethod
+    def _job_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        job = dict(row)
+        job["queries"] = json.loads(job.pop("queries_json"))
+        return job
+
+    @staticmethod
+    def _job_stamp(at: str, previous: str) -> str:
+        # A rapid pause/resume or edit must invalidate any in-flight snapshot even on the same clock tick.
+        return max(datetime.fromisoformat(at), datetime.fromisoformat(previous) + timedelta(microseconds=1)).isoformat()
+
+    @staticmethod
+    def _check_job_count(conn: sqlite3.Connection, limit: int | str) -> None:
+        if limit != "unlimited" and conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'active'").fetchone()[0] >= limit:
+            raise ValueError("Active job limit reached.")
+
+    @staticmethod
+    def _insert_job(
+        conn: sqlite3.Connection, fields: dict[str, Any], source: str, at: str, *,
+        proposal_id: int | None = None, from_approval: bool = False,
+    ) -> dict[str, Any]:
+        # Imported text is outside content: a job made from it exists only when the owner approves its card,
+        # and one card makes one job, so an old approved card cannot carry text the owner never saw.
+        if source.startswith("import:") and not (
+            from_approval and conn.execute(
+                "SELECT 1 FROM proposals WHERE id = ? AND kind = 'job' AND status = 'approved' "
+                "AND NOT EXISTS (SELECT 1 FROM jobs WHERE proposal_id = ?)", (proposal_id, proposal_id),
+            ).fetchone() is not None
+        ):
+            raise ValueError("An imported job needs the owner's approval on its card first.")
+        row_id = conn.execute(
+            "INSERT INTO jobs (title, instruction, queries_json, days, at, source, proposal_id, "
+            "active_since, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (fields["title"], fields["instruction"], json.dumps(fields["queries"]), fields["days"], fields["at"],
+             source, proposal_id, at, at, at),
+        ).lastrowid
+        return Store._job_row(conn.execute("SELECT * FROM jobs WHERE id = ?", (row_id,)).fetchone())
+
+    async def create_job(
+        self, fields: dict[str, Any], source: str, at: str, active_limit: int | str, *, proposal_id: int | None = None,
+    ) -> dict[str, Any]:
+        # Imported text is outside content: a job made from it is saved only by approving its card, never from here.
+        if source.startswith("import:"):
+            raise ValueError("An imported job is saved only by the owner approving its card.")
+
+        def insert() -> dict[str, Any]:
+            with self._tx() as conn:
+                self._check_job_count(conn, active_limit)
+                return self._insert_job(conn, fields, source, at, proposal_id=proposal_id)
+
+        return await self._run(insert)
+
+    async def approve_job_proposal(
+        self,
+        proposal_id: int,
+        at: str,
+        active_limit: int | str,
+        prepare: Callable[[dict[str, Any]], tuple[dict[str, Any], str]],
+    ) -> dict[str, Any] | None:
+        """Atomically approve a pending job proposal from its committed body, create the job, and log the event."""
+        def approve() -> tuple[dict[str, Any] | None, str]:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "UPDATE proposals SET status = 'approved', decided_at = ? WHERE id = ? AND status = 'pending' "
+                    "RETURNING kind, source, body_json",
+                    (at, proposal_id),
+                ).fetchone()
+                if row is None:
+                    return None, ""
+                if row["kind"] != "job":
+                    raise ValueError("This proposal is not a scheduled job.")
+                fields, label = prepare(json.loads(row["body_json"]))
+                self._check_job_count(conn, active_limit)
+                job = self._insert_job(conn, fields, row["source"], at, proposal_id=proposal_id, from_approval=True)
+                event = f"Approved job #{job['public_id']}: {fields['title']} ({label})"
+                if self.owner_id is not None:
+                    self._insert_owner_event(conn, event, at)
+                return job, event
+
+        job, event = await self._run(approve)
+        if event and self.owner_id is not None:
+            self._append_owner_event_transcript(event, at)
+        return job
+
+    async def create_job_proposal(
+        self, title: str, fields: dict[str, Any], source: str, at: str,
+    ) -> tuple[int, bool]:
+        """File a pending job proposal, returning the existing id and False if one with the same fields is pending."""
+        core = {k: fields.get(k) for k in ("title", "instruction", "queries", "days", "at")}
+
+        def insert() -> tuple[int, bool]:
+            with self._tx() as conn:
+                for row in conn.execute("SELECT id, body_json FROM proposals WHERE kind = 'job' AND status = 'pending' ORDER BY id"):
+                    existing = json.loads(row["body_json"])
+                    if {k: existing.get(k) for k in core} == core:
+                        return row["id"], False
+                row_id = conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('job', ?, ?, ?, ?)",
+                    (title, json.dumps(fields), source, at),
+                ).lastrowid
+                assert row_id is not None
+                return row_id, True
+
+        return await self._run(insert)
+
+    @staticmethod
+    def _import_job_exists(conn: sqlite3.Connection, keys: Iterable[str]) -> bool:
+        key_list = [key for key in dict.fromkeys(keys) if key]
+        if not key_list:
+            return False
+        placeholders = ",".join("?" for _ in key_list)
+        return conn.execute(
+            f"SELECT 1 FROM proposals WHERE kind = 'job' AND status = 'pending' AND json_extract(body_json, '$.key') IN ({placeholders}) "
+            "UNION ALL "
+            f"SELECT 1 FROM jobs j JOIN proposals p ON p.id = j.proposal_id WHERE j.status = 'active' AND p.kind = 'job' AND json_extract(p.body_json, '$.key') IN ({placeholders}) "
+            "LIMIT 1",
+            (*key_list, *key_list),
+        ).fetchone() is not None
+
+    async def has_pending_import_job(self, import_key: str | Iterable[str]) -> bool:
+        keys = [import_key] if isinstance(import_key, str) else list(import_key)
+        return await self._run(lambda: self._import_job_exists(self._conn, keys))
+
+    async def propose_import_job(
+        self, title: str, body: dict[str, Any], source: str, at: str, *, keys: Iterable[str] | None = None,
+    ) -> str:
+        check_keys = list(keys) if keys is not None else [body["key"]]
+
+        def insert() -> str:
+            with self._tx() as conn:
+                if self._import_job_exists(conn, check_keys):
+                    return "existing"
+                conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('job', ?, ?, ?, ?)",
+                    (title, json.dumps(body), source, at),
+                )
+                return "proposed"
+
+        return await self._run(insert)
+
+    async def update_job_proposal(self, proposal_id: int, title: str, body: dict[str, Any]) -> bool:
+        def update() -> bool:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT body_json FROM proposals WHERE id = ? AND kind = 'job' AND status = 'pending'",
+                    (proposal_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                existing = json.loads(row["body_json"])
+                merged = {k: existing[k] for k in ("source", "key", "outside_content") if k in existing}
+                merged.update(body)
+                merged.pop("preview", None)
+                cursor = conn.execute(
+                    "UPDATE proposals SET title = ?, body_json = ? WHERE id = ? AND kind = 'job' AND status = 'pending'",
+                    (title, json.dumps(merged), proposal_id),
+                )
+                return cursor.rowcount == 1
+
+        return await self._run(update)
+
+    async def save_job_proposal_preview(
+        self, proposal_id: int, preview: dict[str, Any], expected_fields: dict[str, Any],
+    ) -> bool:
+        def save() -> bool:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT body_json FROM proposals WHERE id = ? AND kind = 'job' AND status = 'pending'",
+                    (proposal_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                body = json.loads(row["body_json"])
+                if any(body.get(k) != expected_fields.get(k) for k in ("title", "instruction", "queries", "days", "at")):
+                    return False
+                body["preview"] = preview
+                cursor = conn.execute(
+                    "UPDATE proposals SET body_json = ? WHERE id = ? AND kind = 'job' AND status = 'pending'",
+                    (json.dumps(body), proposal_id),
+                )
+                return cursor.rowcount == 1
+
+        return await self._run(save)
+
+    async def convert_reminder_to_job(
+        self, proposal_id: int, job_title: str, job_body: dict[str, Any], source: str, at: str,
+    ) -> str | None:
+        """Atomically reject a pending reminder proposal as converted and open a pending job proposal."""
+        def convert() -> tuple[str | None, str]:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT public_id, body_json FROM proposals WHERE id = ? AND kind = 'reminder' AND status = 'pending'",
+                    (proposal_id,),
+                ).fetchone()
+                if row is None:
+                    return None, ""
+                new_id = conn.execute(
+                    "INSERT INTO proposals (kind, title, body_json, source, created_at) VALUES ('job', ?, ?, ?, ?)",
+                    (job_title, json.dumps(job_body), source, at),
+                ).lastrowid
+                job_ref = self._public_id_in(conn, "p", new_id)
+                rem_body = json.loads(row["body_json"])
+                rem_body["became_job"] = job_ref
+                conn.execute(
+                    "UPDATE proposals SET status = 'rejected', decided_at = ?, body_json = ? "
+                    "WHERE id = ? AND kind = 'reminder' AND status = 'pending'",
+                    (at, json.dumps(rem_body), proposal_id),
+                )
+                # No title: it is drafted from imported text the owner hasn't approved, and history is read by Dom.
+                event = f"Converted reminder #{row['public_id']} to job proposal #{job_ref}"
+                if self.owner_id is not None:
+                    self._insert_owner_event(conn, event, at)
+                return job_ref, event
+
+        job_ref, event = await self._run(convert)
+        if event and self.owner_id is not None:
+            self._append_owner_event_transcript(event, at)
+        return job_ref
+
+    async def get_job(self, key: int | str) -> dict[str, Any] | None:
+        column = "id" if isinstance(key, int) else "public_id"
+        return await self._run(lambda: self._job_row(
+            self._conn.execute(f"SELECT * FROM jobs WHERE {column} = ?", (key,)).fetchone(),
+        ))
+
+    async def list_jobs(self, *, active_only: bool = False) -> list[dict[str, Any]]:
+        where = " WHERE status = 'active'" if active_only else ""
+        return await self._run(lambda: [
+            self._job_row(row) for row in self._conn.execute(f"SELECT * FROM jobs{where} ORDER BY id")
+        ])
+
+    async def update_job(self, job_id: int, expected: str, fields: dict[str, Any], at: str) -> bool:
+        def update() -> bool:
+            with self._tx() as conn:
+                cursor = conn.execute(
+                    "UPDATE jobs SET title = ?, instruction = ?, queries_json = ?, days = ?, at = ?, "
+                    "active_since = ?, updated_at = ? WHERE id = ? AND updated_at = ?",
+                    (fields["title"], fields["instruction"], json.dumps(fields["queries"]), fields["days"], fields["at"],
+                     at, self._job_stamp(at, expected), job_id, expected),
+                )
+                if cursor.rowcount != 1:
+                    return False
+                conn.execute(
+                    "UPDATE job_runs SET state = 'off', detail = 'job edited', draft_json = NULL, "
+                    "retry_at = NULL, finished_at = ? WHERE job_id = ? AND state = 'deferred'",
+                    (at, job_id),
+                )
+                return True
+
+        return await self._run(update)
+
+    async def set_job_status(
+        self, job_id: int, expected: str, status: str, reason: str, at: str, *,
+        active_limit: int | str = "unlimited", event: str = "",
+    ) -> bool:
+        def update() -> bool:
+            with self._tx() as conn:
+                row = conn.execute("SELECT status FROM jobs WHERE id = ? AND updated_at = ?", (job_id, expected)).fetchone()
+                if row is None:
+                    return False
+                if status == "active" and row["status"] != "active":
+                    self._check_job_count(conn, active_limit)
+                cursor = conn.execute(
+                    "UPDATE jobs SET status = ?, paused_reason = ?, updated_at = ?, "
+                    "active_since = CASE WHEN status = 'paused' AND ? = 'active' THEN ? ELSE active_since END, "
+                    "failures = CASE WHEN status = 'paused' AND ? = 'active' THEN 0 ELSE failures END, "
+                    "notified_at = CASE WHEN status = 'paused' AND ? = 'active' THEN NULL ELSE notified_at END "
+                    "WHERE id = ? AND updated_at = ?",
+                    (status, reason, self._job_stamp(at, expected), status, at, status, status, job_id, expected),
+                )
+                changed = cursor.rowcount == 1
+                if changed and status == "paused":
+                    conn.execute(
+                        "UPDATE job_runs SET state = 'off', detail = ?, draft_json = NULL, retry_at = NULL, finished_at = ? "
+                        "WHERE job_id = ? AND state = 'deferred'",
+                        (f"paused ({reason})" if reason else "job paused", at, job_id),
+                    )
+                if changed and event:
+                    self._insert_owner_event(conn, event, at)
+            if changed and event:
+                self._append_owner_event_transcript(event, at)
+            return changed
+
+        return await self._run(update)
+
+    async def delete_job(self, job_id: int, expected: str, *, event: str = "", event_at: str = "") -> bool:
+        def delete() -> bool:
+            with self._tx() as conn:
+                if conn.execute("SELECT 1 FROM jobs WHERE id = ? AND updated_at = ?", (job_id, expected)).fetchone() is None:
+                    return False
+                if conn.execute("SELECT 1 FROM job_runs WHERE job_id = ? AND state = 'delivering'", (job_id,)).fetchone() is not None:
+                    raise RuntimeError("delivering")
+                # Preview limits are independent of whether their source job still exists.
+                conn.execute("UPDATE job_runs SET job_id = NULL WHERE job_id = ? AND slot LIKE 'preview:%'", (job_id,))
+                conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+                if event:
+                    self._insert_owner_event(conn, event, event_at)
+            if event:
+                self._append_owner_event_transcript(event, event_at)
+            return True
+
+        return await self._run(delete)
+
+    async def get_job_run(self, run_id: int) -> dict[str, Any] | None:
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute("SELECT * FROM job_runs WHERE id = ?", (run_id,)).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def job_runs(self, job_id: int, *, limit: int = 20) -> list[dict[str, Any]]:
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM job_runs WHERE job_id = ? ORDER BY id DESC LIMIT ?", (job_id, limit),
+        )])
+
+    async def job_run(self, job_id: int, slot: str) -> dict[str, Any] | None:
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute("SELECT * FROM job_runs WHERE job_id = ? AND slot = ?", (job_id, slot)).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def claim_job_run(self, job: dict, slot: str, at: str) -> dict[str, Any] | None:
+        """Claim a fresh slot or take a ready deferred claim. The claim counter fences old workers."""
+        def claim() -> dict[str, Any] | None:
+            with self._tx() as conn:
+                if conn.execute(
+                    "SELECT 1 FROM jobs WHERE id = ? AND updated_at = ? AND status = 'active'",
+                    (job["id"], job["updated_at"]),
+                ).fetchone() is None:
+                    return None
+                row = conn.execute(
+                    "INSERT INTO job_runs (job_id, slot, state, attempts, claim_seq, started_at) "
+                    "VALUES (?, ?, 'generating', 1, 1, ?) "
+                    "ON CONFLICT(job_id, slot) DO UPDATE SET state = 'generating', attempts = attempts + 1, "
+                    "claim_seq = claim_seq + 1, retry_at = NULL, "
+                    "started_at = CASE WHEN attempts = 0 THEN excluded.started_at ELSE started_at END "
+                    "WHERE state = 'deferred' AND (retry_at IS NULL OR retry_at <= ?) RETURNING *",
+                    (job["id"], slot, at, at),
+                ).fetchone()
+                if row is None:
+                    return None
+                claimed = dict(row)
+                if claimed.get("draft_json"):
+                    try:
+                        payload = json.loads(claimed["draft_json"])
+                        valid = isinstance(payload, dict) and payload.get("stamp") == job["updated_at"]
+                    except ValueError:
+                        valid = False
+                    if not valid:
+                        conn.execute("UPDATE job_runs SET draft_json = NULL WHERE id = ?", (claimed["id"],))
+                        claimed["draft_json"] = None
+                return claimed
+
+        return await self._run(claim)
+
+    async def defer_job_slot(self, job: dict, slot: str, at: str, reason: str) -> None:
+        await self._run(
+            self._conn.execute,
+            "INSERT INTO job_runs (job_id, slot, state, deferrals, started_at, detail) "
+            "SELECT id, ?, 'deferred', 1, ?, ? FROM jobs WHERE id = ? AND updated_at = ? AND status = 'active' "
+            "ON CONFLICT(job_id, slot) DO UPDATE SET detail = excluded.detail, deferrals = deferrals + 1 "
+            "WHERE job_runs.state = 'deferred' AND job_runs.retry_at IS NULL",
+            (slot, at, reason, job["id"], job["updated_at"]),
+        )
+
+    async def claim_job_preview(
+        self, job_id: int | None, now: datetime, day_start: str, day_end: str, limit: int,
+    ) -> dict[str, Any] | None:
+        def claim() -> dict[str, Any] | None:
+            with self._tx() as conn:
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM job_runs WHERE started_at >= ? AND started_at < ? AND slot LIKE 'preview:%'",
+                    (day_start, day_end),
+                ).fetchone()[0]
+                if count >= limit:
+                    return None
+                stamp = now.isoformat()
+                slot = f"preview:{stamp}"
+                while conn.execute(
+                    "SELECT 1 FROM job_runs WHERE job_id IS ? AND slot = ?", (job_id, slot),
+                ).fetchone():
+                    stamp = (datetime.fromisoformat(stamp) + timedelta(microseconds=1)).isoformat()
+                    slot = f"preview:{stamp}"
+                row = conn.execute(
+                    "INSERT INTO job_runs (job_id, slot, state, attempts, claim_seq, started_at) "
+                    "VALUES (?, ?, 'generating', 1, 1, ?) RETURNING *", (job_id, slot, now.isoformat()),
+                ).fetchone()
+                return dict(row)
+
+        return await self._run(claim)
+
+    async def begin_job_delivery(self, run: dict, job: dict, text: str) -> bool:
+        """Cross the irreversible send boundary only for the same claim and unchanged active job."""
+        cursor = await self._run(
+            self._conn.execute,
+            "UPDATE job_runs SET state = 'delivering', output = ?, draft_json = NULL "
+            "WHERE id = ? AND claim_seq = ? AND state = 'generating' "
+            "AND EXISTS (SELECT 1 FROM jobs WHERE id = job_runs.job_id AND updated_at = ? AND status = 'active')",
+            (text, run["id"], run["claim_seq"], job["updated_at"]),
+        )
+        return cursor.rowcount == 1
+
+    async def finish_job_run(
+        self, run: dict, state: str, at: str, *, detail: str = "", output: str | None = None,
+        turn_id: int | None = None, retry_at: str | None = None, job_stamp: str | None = None, event: str = "",
+        waiting: bool = False, draft: list[str] | None = None,
+    ) -> tuple[dict[str, Any] | None, bool, bool]:
+        """Settle only the claimed attempt. Return the saved run and whether to notify or announce an auto-pause."""
+        def finish() -> tuple[dict[str, Any] | None, bool, bool]:
+            notify = paused = False
+            draft_json = (
+                json.dumps({"stamp": job_stamp, "bubbles": draft})
+                if state == "deferred" and draft is not None and job_stamp is not None
+                else None
+            )
+            with self._tx() as conn:
+                if waiting and state == "deferred":
+                    row = conn.execute(
+                        "UPDATE job_runs SET state = 'deferred', detail = ?, output = NULL, "
+                        "draft_json = COALESCE(?, draft_json), attempts = MAX(0, attempts - 1), "
+                        "deferrals = deferrals + 1, turn_id = COALESCE(?, turn_id), retry_at = NULL, "
+                        "cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = job_runs.id), "
+                        "finished_at = NULL WHERE id = ? AND claim_seq = ? AND state = 'generating' RETURNING *",
+                        (detail, draft_json, turn_id, run["id"], run["claim_seq"]),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        "UPDATE job_runs SET state = ?, detail = ?, output = ?, "
+                        "draft_json = CASE WHEN ? = 'deferred' THEN COALESCE(?, draft_json) ELSE NULL END, "
+                        "turn_id = COALESCE(?, turn_id), retry_at = ?, "
+                        "cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = job_runs.id), "
+                        "finished_at = ? WHERE id = ? AND claim_seq = ? AND state IN ('generating', 'delivering') RETURNING *",
+                        (state, detail, output, state, draft_json, turn_id, retry_at,
+                         None if state == "deferred" else at, run["id"], run["claim_seq"]),
+                    ).fetchone()
+                if row is None:
+                    return None, False, False
+                job = conn.execute(
+                    "SELECT * FROM jobs WHERE id = ? AND updated_at = ? AND status = 'active'",
+                    (row["job_id"], job_stamp),
+                ).fetchone()
+                if job is not None and state in ("sent", "nothing"):
+                    conn.execute("UPDATE jobs SET failures = 0, notified_at = NULL WHERE id = ?", (job["id"],))
+                counts_as_failure = state in ("failed", "held") or (
+                    state == "blocked" and detail.startswith("job run budget reached")
+                )
+                if job is not None and counts_as_failure:
+                    failures = job["failures"] + 1
+                    notify, paused = job["notified_at"] is None, failures >= 3
+                    conn.execute(
+                        "UPDATE jobs SET failures = ?, notified_at = COALESCE(notified_at, ?), "
+                        "status = ?, paused_reason = ?, updated_at = ? WHERE id = ?",
+                        (failures, at, "paused" if paused else "active", "failures" if paused else "",
+                         self._job_stamp(at, job_stamp) if paused else job_stamp, job["id"]),
+                    )
+                events = [event] if event else []
+                if paused:
+                    events.append(f"Paused job #{job['public_id']} after 3 failed runs.")
+                for text in events:
+                    self._insert_owner_event(conn, text, at)
+            for text in events:
+                self._append_owner_event_transcript(text, at)
+            return dict(row), notify, paused
+
+        return await self._run(finish)
+
+    async def recover_job_runs(self, at: str) -> list[dict[str, Any]]:
+        """Recover interrupted generation and return ambiguous deliveries for permanent failure settlement."""
+        def recover() -> list[dict[str, Any]]:
+            with self._tx() as conn:
+                conn.execute(
+                    "UPDATE job_runs SET state = 'deferred', detail = 'interrupted before delivery', retry_at = NULL "
+                    "WHERE state = 'generating' AND slot NOT LIKE 'preview:%'",
+                )
+                conn.execute(
+                    "UPDATE job_runs SET state = 'failed', detail = 'preview interrupted', finished_at = ?, "
+                    "cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = job_runs.id) "
+                    "WHERE state = 'generating' AND slot LIKE 'preview:%'", (at,),
+                )
+                return [dict(row) for row in conn.execute("SELECT * FROM job_runs WHERE state = 'delivering' ORDER BY id")]
+
+        return await self._run(recover)
+
+    async def job_spend(self, start: str, end: str, *, run_id: int | None = None) -> tuple[float, float]:
+        """Job spend today and the whole slot's spend. The daily total already includes this slot's calls today,
+        and the calls that draft a job card (a job call with no run), which count against the same daily cap."""
+        def select() -> tuple[float, float]:
+            daily = self._conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE (job_run_id IS NOT NULL OR kind = 'job') AND at >= ? AND at < ?",
+                (start, end),
+            ).fetchone()[0]
+            run = self._conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE job_run_id = ?", (run_id,),
+            ).fetchone()[0] if run_id is not None else 0.0
+            return daily, run
+
+        return await self._run(select)
+
+    async def prune_job_runs(self, before: datetime) -> None:
+        await self._run(
+            self._conn.execute,
+            "DELETE FROM job_runs WHERE started_at < ? AND state NOT IN ('generating', 'delivering')",
+            (before.astimezone(timezone.utc).isoformat(),),
+        )
+
     # ---- usage ------------------------------------------------------------
 
     async def usage_by_day(self, bounds: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
@@ -4453,14 +5181,15 @@ class Store:
     async def record_usage(
         self, at: str, kind: str, model: str, host: str, chat_id: int | None,
         input_tokens: int, output_tokens: int, cost_usd: float, fallback: int, estimated: bool = False,
+        *, job_run_id: int | None = None,
     ) -> int:
         """Store one call. `estimated` says `cost_usd` is a guess (a model with no price), not a price from the table or
         a cost the provider reported."""
         cursor = await self._run(
             self._conn.execute,
             "INSERT INTO usage (at, kind, model, endpoint_host, chat_id, input_tokens, output_tokens, cost_usd, fallback, "
-            "cost_estimated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (at, kind, model, host, chat_id, input_tokens, output_tokens, cost_usd, fallback, int(estimated)),
+            "cost_estimated, job_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (at, kind, model, host, chat_id, input_tokens, output_tokens, cost_usd, fallback, int(estimated), job_run_id),
         )
         return cursor.lastrowid
 

@@ -126,6 +126,16 @@ async def test_spend_view_shows_today_the_month_each_area_and_a_30_day_series(da
     assert set(view["help"]) == {"daily_spend_cap_usd", "monthly_spend_cap_usd", "cap_owner_dm", "area_caps"}
 
 
+async def test_spend_counts_job_usage_under_chat_area(dashboard):
+    app, _, browser = dashboard
+    await app.dispatch.usage.record("job", "m", "h", {"cost": 0.04}, chat_id=OWNER)
+    async with browser() as client:
+        view = (await client.get("/api/spend")).json()
+    chat = next(item for item in view["areas"] if item["area"] == "chat")
+    assert chat["spent"] == pytest.approx(0.04)
+    assert "scheduled jobs" in chat["help"].lower()
+
+
 async def test_a_late_cost_shows_in_the_view_once_it_is_set(dashboard):
     app, _, browser = dashboard
     row = await app.dispatch.usage.record("studio_image", "m", "h", {"cost": 0})
@@ -222,18 +232,18 @@ async def test_leak_scan_view_maps_a_legacy_threshold(dashboard):
     app, path, browser = dashboard
     async with browser() as client:
         view = (await client.get("/api/leak-scan")).json()
-        assert (view["level"], view["cutoff"]) == ("standard", 1.2)
+        assert (view["level"], view["cutoff"]) == ("custom", 1.2)  # a hand-set 1.2 keeps applying
         assert [level["id"] for level in view["levels"]] == ["strict", "standard", "relaxed", "off"]
-        assert [level["cutoff"] for level in view["levels"]] == [0.7, 1.2, 2.0, None]
+        assert [level["cutoff"] for level in view["levels"]] == [0.7, 1.5, 2.0, None]
         assert "local check" in view["help"] and "always stays on" in view["help"]
         assert view["available"] is False  # no triage key in this fixture
-        for threshold, level in ((0.65, "strict"), (1.25, "standard"), (1.95, "relaxed"), (1.6, "custom"), (0.0, "custom")):
+        for threshold, level in ((0.65, "strict"), (1.55, "standard"), (1.95, "relaxed"), (1.75, "custom"), (0.0, "custom")):
             path.write_text(START.replace("leak_threshold = 1.2", f"leak_threshold = {threshold}"))
             view = (await client.get("/api/leak-scan")).json()
             assert (view["level"], view["cutoff"]) == (level, threshold)
 
 
-@pytest.mark.parametrize(("level", "cutoff"), [("strict", 0.7), ("standard", 1.2), ("relaxed", 2.0), ("off", None)])
+@pytest.mark.parametrize(("level", "cutoff"), [("strict", 0.7), ("standard", 1.5), ("relaxed", 2.0), ("off", None)])
 async def test_setting_the_leak_scan_applies_at_once_and_drops_the_legacy_threshold(dashboard, level, cutoff):
     app, path, browser = dashboard
     path.write_text(START.replace("leak_threshold = 1.2", "leak_threshold = 1.2\nleak_check = false"))

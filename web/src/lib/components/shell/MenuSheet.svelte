@@ -6,12 +6,15 @@
   import { buttonVariants } from "$lib/components/ui/button";
   import * as Sheet from "$lib/components/ui/sheet";
   import CountBadge from "$lib/components/kit/CountBadge.svelte";
-  import { destinations, search, visibleTabs, waiting, type Destination } from "$lib/nav";
+  import { destinations, locate, search, visibleTabs, waiting, type Destination } from "$lib/nav";
   import { shell } from "$lib/shell.svelte";
   import { cn } from "$lib/utils";
 
-  // Phone and tablet: every destination and its tabs, behind one button in the top row. Nothing stays on screen.
+  // Phone and tablet: the four destinations and their tabs, behind one button in the top row. Nothing stays on screen.
   let { path, current }: { path: string; current: Destination } = $props();
+
+  // The page the menu marks: the tab the address belongs to (Reminders, never Tasks, at /app/work/reminders).
+  const located = $derived(locate(path).tab);
 
   let open = $state(false);
   let navigated = false; // a tap on a link lands focus on the new page's heading, not back on the button
@@ -88,7 +91,7 @@
             {#if destination.tabs}
               <ul class="mt-0.5 mb-1 ml-[1.15rem] grid gap-0.5 border-l pl-3" aria-label={`${destination.label} pages`}>
                 {#each visibleTabs(destination) as tab (tab.id)}
-                  {@const on = path === tab.href || (tab.href !== destination.href && path.startsWith(tab.href + "/"))}
+                  {@const on = here && located?.id === tab.id}
                   <li>
                     <a href={tab.href} onclick={go} aria-current={on ? "page" : undefined} class={cn(link, "min-h-10 text-sm", on && active)}>
                       <tab.icon class={cn("size-4", on && "text-signal")} aria-hidden="true" />

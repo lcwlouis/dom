@@ -276,17 +276,18 @@ async def test_provider_timeout_does_not_hold_config_for_another_request(dashboa
         await unblock.wait()
         raise httpx.ReadTimeout("internal provider details", request=request)
 
-    monkeypatch.setattr(model_settings, "TEST_TIMEOUT", 1)
+    # The provider's own timeout is raised by the handler once the test releases it, so the page's limit is kept far off.
+    monkeypatch.setattr(model_settings, "TEST_TIMEOUT", 60)
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http, browser() as client:
         app.client = ChatClient(app.config.models["chat"], None, http)
         revision = (await client.get(API)).json()["revision"]
         test = {"revision": revision, "role": "chat", "index": 1}
         request = asyncio.create_task(client.post(API + "/test", headers=ORIGIN_HEADER, json=test))
-        await asyncio.wait_for(started.wait(), 0.5)
+        await asyncio.wait_for(started.wait(), 30)  # hang guards: what is checked is that the save finishes while the test waits
         try:
             result = await asyncio.wait_for(client.post(API, headers=ORIGIN_HEADER, json={
                 "revision": revision, "role": "chat", "primary": PRIMARY, "fallbacks": [],
-            }), timeout=0.5)
+            }), timeout=30)
             assert result.status_code == 200
             assert result.json()["roles"]["chat"]["fallbacks"] == []
             assert not request.done()
@@ -825,7 +826,7 @@ async def test_permission_save_writes_config_and_applies_without_restart(dashboa
     async with browser() as client:
         initial = (await client.get(PERMISSIONS)).json()
         assert {item["id"]: item["enabled"] for item in initial["items"]} == {
-            "memory_self_edit": False, "cross_chat_auto_send": True, "openers": False, "assistant": False, "openers_groups": False, "openers_friends": False,
+            "memory_self_edit": False, "cross_chat_auto_send": True, "openers": False, "assistant": False, "jobs": False, "openers_groups": False, "openers_friends": False,
             "ephemeral_replies": False, "bot_media": False, "workspace_share": False, "leak_check": True,
             "studio_voice": False, "studio_video": False, "studio_images": False, "studio_special": False,
             "studio_profile": False, "acp_codex": False, "acp_claude": False, "acp_antigravity": False,
@@ -945,7 +946,7 @@ async def test_desktop_steps_save_writes_config_and_applies_to_the_next_task(das
     app, path, browser = dashboard
     async with browser() as client:
         initial = (await client.get(PERMISSIONS)).json()
-        assert initial["desktop_steps"] == {"value": 30, "min": 10, "max": 100}
+        assert initial["desktop_steps"] == {"value": 50, "min": 10, "max": 100}
         result = await client.post(DESKTOP_STEPS, headers=ORIGIN_HEADER, json={"revision": initial["revision"], "max_steps": 45})
         assert result.status_code == 200, result.text
         assert result.json()["desktop_steps"]["value"] == 45
@@ -1023,6 +1024,74 @@ async def test_reply_controls_save_writes_config_and_applies_live(dashboard):
     assert disk == {"triage_confidence": 0.25, "bot_depth_limit": 2, "bot_reply_interval_seconds": 45}
     reloaded = load_config(path.parent).dispatch
     assert (reloaded.triage_confidence, reloaded.bot_depth_limit, reloaded.bot_reply_interval_seconds) == (0.25, 2, 45)
+
+
+JOBS_LIMITS = "/api/permissions/jobs"
+
+
+async def test_jobs_limits_need_owner_auth_same_origin_and_valid_values(dashboard):
+    app, path, browser = dashboard
+    async with browser(authorized=False) as client:
+        assert (await client.post(JOBS_LIMITS, json={}, headers=ORIGIN_HEADER)).status_code == 403
+    async with browser() as client:
+        revision = (await client.get(PERMISSIONS)).json()["revision"]
+        body = {"revision": revision, "day_usd": 0.5, "run_usd": 0.2, "active_limit": 15}
+        for headers in ({}, {"Origin": "https://other.example.test"}, {"Referer": ORIGIN}):
+            assert (await client.post(JOBS_LIMITS, headers=headers, json=body)).status_code == 403
+        for bad in (
+            {**body, "day_usd": -0.01},
+            {**body, "day_usd": "nope"},
+            {**body, "day_usd": True},
+            {**body, "run_usd": -1},
+            {**body, "active_limit": -1},
+            {**body, "active_limit": 1.5},
+            {**body, "active_limit": True},
+            {**body, "extra": 1},
+        ):
+            response = await client.post(JOBS_LIMITS, headers=ORIGIN_HEADER, json=bad)
+            assert response.status_code == 422, bad
+    assert path.read_text() == START
+
+
+async def test_jobs_switch_and_limits_save_including_unlimited_and_zero(dashboard):
+    app, path, browser = dashboard
+    async with browser() as client:
+        initial = (await client.get(PERMISSIONS)).json()
+        assert initial["jobs_limits"]["day_usd"] == 0.3
+        assert initial["jobs_limits"]["run_usd"] == 0.1
+        assert initial["jobs_limits"]["active_limit"] == 10
+
+        turned_on = await client.post(PERMISSIONS, headers=ORIGIN_HEADER, json={
+            "revision": initial["revision"], "id": "jobs", "enabled": True,
+        })
+        assert turned_on.status_code == 200, turned_on.text
+        assert app.config.jobs.enabled is True
+        rev = turned_on.json()["revision"]
+
+        unlimited = await client.post(JOBS_LIMITS, headers=ORIGIN_HEADER, json={
+            "revision": rev, "day_usd": "unlimited", "run_usd": "unlimited", "active_limit": "unlimited",
+        })
+        assert unlimited.status_code == 200, unlimited.text
+        assert unlimited.json()["jobs_limits"]["day_usd"] == "unlimited"
+        assert unlimited.json()["jobs_limits"]["run_usd"] == "unlimited"
+        assert unlimited.json()["jobs_limits"]["active_limit"] == "unlimited"
+        assert (app.config.jobs.day_usd, app.config.jobs.run_usd, app.config.jobs.active_limit) == (
+            "unlimited", "unlimited", "unlimited",
+        )
+
+        stale = await client.post(JOBS_LIMITS, headers=ORIGIN_HEADER, json={
+            "revision": rev, "day_usd": 0.2, "run_usd": 0.1, "active_limit": 5,
+        })
+        assert stale.status_code == 409
+
+        zeroed = await client.post(JOBS_LIMITS, headers=ORIGIN_HEADER, json={
+            "revision": unlimited.json()["revision"], "day_usd": 0, "run_usd": 0.25, "active_limit": 5,
+        })
+        assert zeroed.status_code == 200, zeroed.text
+        assert (app.config.jobs.day_usd, app.config.jobs.run_usd, app.config.jobs.active_limit) == (0.0, 0.25, 5)
+
+    saved = load_config(path.parent).jobs
+    assert saved.enabled is True and (saved.day_usd, saved.run_usd, saved.active_limit) == (0.0, 0.25, 5)
 
 
 STT_PATH = "/api/media/stt"

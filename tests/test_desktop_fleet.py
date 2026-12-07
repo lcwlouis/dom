@@ -21,10 +21,15 @@ class Docker:
     def __init__(self):
         self.calls = []
         self.running = set()
+        self.checks = set()  # build check containers (label dom.check=1), by id
 
     async def __call__(self, *args, **kwargs):
         self.calls.append(args)
         command = args[1]
+        if command == "ps" and "label=dom.check=1" in args:
+            return Process(0, "\n".join(sorted(self.checks)).encode())
+        if command == "rm" and "-f" in args:
+            self.checks -= set(args)
         if command == "image":
             return Process(0, b"")
         if command == "network":
@@ -536,10 +541,12 @@ async def test_recover_removes_every_leftover_container_of_a_previous_process(ma
             app, sandbox_factory=lambda host, name: LocalSandbox(app.config, run=docker, http=http, name=name, host=host),
         )
         app.desktop_worker = fleet
+        docker.checks = {"0123456789ab", "ba9876543210"}  # build check containers Dom was killed in the middle of
         await fleet.recover()
         assert docker.running == set()
         assert [c.name for c in fleet.containers()] == ["default"]  # the stray's lane is forgotten once it is gone
         assert ("docker", "stop", "dom-desktop-old") in docker.calls
+        assert docker.checks == set() and ("docker", "rm", "-f", "0123456789ab", "ba9876543210") in docker.calls
         await fleet.close()
 
 

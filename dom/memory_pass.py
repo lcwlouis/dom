@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from dom import notes, turn_log
+from dom import notes, turn_log, word_diff
 from dom.agent import malformed_shape, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.home import PrivateAccessError, limit_for
@@ -144,6 +144,33 @@ class _Applied:
     kind: str
     added: tuple[str, ...]
     removed: tuple[str, ...]
+    moved: tuple[str, ...] = ()  # the removed lines that only went to the note's archive, to make room
+
+
+NOTE_LINE = 160  # characters of one line of the note telling the owner what was saved
+
+
+def _told(what: str, file: str, line: str) -> str:
+    """One line of the note to the owner, as in "Saved in USER.md: likes tea"."""
+    return f"{what} {file}: {shorten(notes.fact_text(line), 120)}"
+
+
+def _edits(change: _Applied) -> dict[int, tuple[int, str]]:
+    """For a replace, each new line (by index) that is a small edit of an old one (`word_diff.word_runs`): that old
+    line's index, and the one line that shows both."""
+    if change.kind != "replace":
+        return {}
+    moved = {line.rstrip() for line in change.moved}
+    old = [index for index, line in enumerate(change.removed) if line.rstrip() not in moved]
+    prefix = f"Edited in {change.file}: "
+    found = {}
+    pairs = word_diff.edited_pairs(
+        [notes.fact_text(change.removed[index]) for index in old], [notes.fact_text(line) for line in change.added],
+    )
+    for before, after, runs in pairs:
+        if shown := word_diff.marked_within(runs, NOTE_LINE - len(prefix)):
+            found[after] = (old[before], prefix + shown)
+    return found
 
 
 # A request to forget: one of these verbs anywhere in what the owner says. A false match only lets that one pass act on
@@ -620,7 +647,7 @@ class MemoryPass:
             check.kept = result.kept
         if result.ok:
             if result.added or result.removed:
-                return _Applied(file, kind, result.added, result.removed), None
+                return _Applied(file, kind, result.added, result.removed, result.moved), None
             return None, None
         if result.over_limit:
             refused.append(_Refused(file, rel, result.error or ""))
@@ -630,28 +657,42 @@ class MemoryPass:
     async def _tell_owner(
         self, applied: list[_Applied], *, forget: bool, kept: list[tuple[str, str]] | None = None,
     ) -> None:
-        """A silent note in the owner's DM; it joins the DM's history as an event, not a message."""
+        """A silent note in the owner's DM; it joins the DM's history as an event, not a message. A line replaced by a
+        small edit of itself shows once, its changes marked as on a memory-edit card; the history keeps both lines."""
         app = self.app
-        details = []
+        details: list[tuple[str, list[str]]] = []  # each line of the note, and the lines the history keeps for it
+
+        def plain(*lines: str) -> None:
+            details.extend((line, [line]) for line in lines)
+
         for change in applied:
             if change.kind in ("pin", "unpin"):
                 verb = "Pinned" if change.kind == "pin" else "Unpinned"
-                details.extend(f"{verb} in {change.file}: {shorten(notes.fact_text(line), 120)}" for line in change.added)
+                plain(*(_told(f"{verb} in", change.file, line) for line in change.added))
                 continue
-            details.extend(f"Saved in {change.file}: {shorten(notes.fact_text(line), 120)}" for line in change.added)
+            saved = [_told("Saved in", change.file, line) for line in change.added]
             if forget and change.kind == "remove":
-                details.append(f"Removed {len(change.removed)} note(s) from {change.file} on request")
-            else:
-                details.extend(f"Removed from {change.file}: {shorten(notes.fact_text(line), 120)}" for line in change.removed)
-        details.extend(f"Kept in {file}: {shorten(notes.fact_text(line), 120)}" for file, line in kept or ())
+                plain(*saved, f"Removed {len(change.removed)} note(s) from {change.file} on request")
+                continue
+            removed = [_told("Removed from", change.file, line) for line in change.removed]
+            edits = _edits(change)
+            for index, line in enumerate(saved):
+                if index in edits:
+                    old, shown = edits[index]
+                    details.append((shown, [line, removed[old]]))
+                else:
+                    plain(line)
+            paired = {old for old, _ in edits.values()}
+            plain(*(line for index, line in enumerate(removed) if index not in paired))
+        plain(*(_told("Kept in", file, line) for file, line in kept or ()))
         for start in range(0, len(details), 12):
             batch = details[start:start + 12]
             try:
-                await app.store.record_owner_event("Dom noted: " + "\n".join(batch))
+                await app.store.record_owner_event("Dom noted: " + "\n".join(line for _, told in batch for line in told))
             except Exception:
                 log.exception("could not record what was noted")
             try:
-                await send_notice(app, app.owner_id, "📝 Noted:", batch, path="/app/memory",
-                                  disable_notification=True, max_lines=12, line_limit=160)
+                await send_notice(app, app.owner_id, "📝 Noted:", [shown for shown, _ in batch], path="/app/memory",
+                                  disable_notification=True, max_lines=12, line_limit=NOTE_LINE)
             except Exception:
                 log.exception("could not tell the owner what was noted")

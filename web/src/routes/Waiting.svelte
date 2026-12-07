@@ -1,6 +1,7 @@
 <script lang="ts">
   import Bell from "@lucide/svelte/icons/bell";
   import CalendarCheck from "@lucide/svelte/icons/calendar-check";
+  import CalendarClock from "@lucide/svelte/icons/calendar-clock";
   import CheckCheck from "@lucide/svelte/icons/check-check";
   import KeyRound from "@lucide/svelte/icons/key-round";
   import Lightbulb from "@lucide/svelte/icons/lightbulb";
@@ -31,6 +32,7 @@
   import ApproveResults from "$lib/components/waiting/ApproveResults.svelte";
   import EditGroup from "$lib/components/waiting/EditGroup.svelte";
   import ImportReview from "$lib/components/waiting/ImportReview.svelte";
+  import JobDetail from "$lib/components/waiting/JobDetail.svelte";
   import PendingSend from "$lib/components/waiting/PendingSend.svelte";
   import ReminderDetail from "$lib/components/waiting/ReminderDetail.svelte";
   import ReviewItem from "$lib/components/waiting/ReviewItem.svelte";
@@ -59,6 +61,7 @@
     activity_level: "Let a chat hear more",
     reminder: "Imported reminder",
     desktop_task: "Desktop task",
+    job: "Scheduled job",
   };
   const ICONS: Record<string, Component> = {
     soul_edit: Sparkles,
@@ -72,6 +75,7 @@
     activity_level: Lightbulb,
     reminder: Bell,
     desktop_task: Monitor,
+    job: CalendarClock,
   };
   const MEMORY_KINDS = new Set(["memory_edit", "memory_fact"]);
   // What other chats may know (PAC): each is a sentence chats would hear, so each gets its own answer and Approve all
@@ -97,6 +101,7 @@
   let confirmAll = $state(false);
   let results = $state<Outcome[] | null>(null);
   let pending = $state<Record<string, string>>({}); // what Approve all left pending, by id, with why
+  let editingJob = $state<string | null>(null);
 
   // A link may name one proposal (?proposal=<id>, from a Telegram notice): select its card in place, or its line
   // under Settled once decided. An import's card answers for each of its facts.
@@ -133,7 +138,28 @@
   const urgent = $derived((page.data?.desktop_permissions?.length ?? 0) + (page.data?.secret_requests?.length ?? 0));
 
   function decide(id: string, approve: boolean) {
+    if (editingJob === id) editingJob = null;
     page.write("/api/waiting/decide", { id, decision: approve ? "approve" : "reject", ...filter() });
+  }
+
+  async function saveJob(id: string, fields: { title: string; instruction: string; queries: string[]; days: number; at: string }) {
+    if (await page.write("/api/waiting/job/edit", { id, ...fields, ...filter() })) {
+      editingJob = null;
+    }
+  }
+
+  async function previewJob(id: string) {
+    await page.write("/api/waiting/job/preview", { id, ...filter() });
+  }
+
+  async function makeJob(id: string) {
+    const answer = await page.answer<{ job_id?: string }>("/api/waiting/reminder/to-job", { id, ...filter() });
+    if (!answer?.job_id) return;
+    if (kind === "reminder") kind = "";
+    linked = answer.job_id;
+    editingJob = answer.job_id;
+    shell.refresh();
+    reveal(`waiting-proposal-${answer.job_id}`);
   }
 
   /** Approve the named edits and facts, then name what became of each: approved ones leave the list. More than the
@@ -238,7 +264,24 @@
       {:else if card.kind === "activity_level"}
         <p class="text-muted-foreground">You told them yourself on 2 different days. Nothing loosens until you tap Allow; Not now keeps it away for 60 days.</p>
       {:else if card.kind === "reminder"}
-        <ReminderDetail text={card.text} canApprove={card.can_approve !== false} unavailable={card.unavailable} />
+        <ReminderDetail
+          text={card.text}
+          canApprove={card.can_approve !== false}
+          unavailable={card.unavailable}
+          held={card.held}
+          canMakeJob={Boolean(card.can_make_job)}
+          busy={page.busy}
+          onmakejob={() => makeJob(card.id)}
+        />
+      {:else if card.kind === "job"}
+        <JobDetail
+          {card}
+          editing={editingJob === card.id}
+          busy={page.busy}
+          sleepHours={page.data?.sleep_hours}
+          onsave={(fields) => saveJob(card.id, fields)}
+          oncancel={() => (editingJob = null)}
+        />
       {:else}
         <p class="break-words">{card.text}</p>
       {/if}
@@ -254,6 +297,16 @@
           <Button variant="outline" disabled={page.busy} onclick={() => decide(card.id, false)}>Not now</Button>
         {:else if card.kind === "reminder" && !card.can_approve}
           <Button variant="outline" disabled={page.busy} onclick={() => decide(card.id, false)}>Dismiss</Button>
+        {:else if card.kind === "reminder" && card.held}
+          <Button disabled={page.busy} onclick={() => decide(card.id, true)}>Send as written</Button>
+          <Button variant="destructive" disabled={page.busy} onclick={() => decide(card.id, false)}>Dismiss</Button>
+        {:else if card.kind === "job"}
+          {#if editingJob !== card.id}
+            <Button disabled={page.busy || !card.can_approve} onclick={() => decide(card.id, true)}>Approve</Button>
+            <Button variant="secondary" disabled={page.busy || !card.jobs_enabled} onclick={() => previewJob(card.id)}>Preview</Button>
+            <Button variant="outline" disabled={page.busy} onclick={() => (editingJob = card.id)}>Edit</Button>
+          {/if}
+          <Button variant="destructive" disabled={page.busy} onclick={() => decide(card.id, false)}>Reject</Button>
         {:else}
           {@render decideBar(card.id)}
         {/if}
@@ -262,7 +315,7 @@
   </li>
 {/snippet}
 
-<PageHeader kicker="Home" title="Waiting for you" subtitle="Everything Dom won't do until you say so." />
+<PageHeader kicker="For you" title="Waiting for you" subtitle="Everything Dom won't do until you say so." />
 
 {#if gone}<GoneNote text="That proposal is gone. It may have been deleted." ondismiss={() => (gone = false)} />{/if}
 
@@ -338,9 +391,9 @@
                     </ScrollRegion>
                   {/if}
                   {#snippet actions()}
-                    <Button disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "once")}>Allow once</Button>
+                    <Button disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "once")}>{perm.can_allow_session ? "Allow for today" : "Allow once"}</Button>
                     {#if perm.can_allow_session}
-                      <Button variant="secondary" disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "session")}>Allow 3h + screenshots</Button>
+                      <Button variant="secondary" disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "session")}>Today + {perm.session_hours ?? 3}h screenshots</Button>
                     {:else if perm.action !== "guest_desktop" && perm.can_allow_always !== false}
                       <Button variant="secondary" disabled={page.busy} onclick={() => decideDesktopPermission(perm.id, "always")}>Allow always</Button>
                     {/if}
@@ -450,7 +503,7 @@
         <section aria-labelledby="waiting-others" class="mb-8">
           {#snippet othersInfo()}
             <InfoGlyph label="Why these are decided one at a time">
-              Soul edits, skills, plugins, imported reminders, address changes and messages to other chats change how Dom works or act outside
+              Soul edits, skills, plugins, scheduled jobs, imported reminders, address changes and messages to other chats change how Dom works or act outside
               him, so each gets its own answer.
             </InfoGlyph>
           {/snippet}

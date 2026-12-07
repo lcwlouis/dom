@@ -128,7 +128,7 @@
                       What it hears about you
                       <InfoGlyph label="About the activity context">
                         The &lt;active_context&gt; block this chat's next turn gets: the lines you approved for it, at the end of
-                        the prompt with each turn, so it never moves the cached prefix. Read-only; change it under Memory → Activities.
+                        the prompt with each turn, so it never moves the cached prefix. Read-only; change it under Settings → Activities.
                       </InfoGlyph>
                     </h3>
                     <span class="font-mono text-meta text-muted-foreground tabular-nums">{count(chat.active_context.chars)} characters</span>

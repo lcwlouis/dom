@@ -49,7 +49,7 @@
   import { shell } from "$lib/shell.svelte";
   import { cn } from "$lib/utils";
 
-  // Memory → Activities (PAC §12): what the chats the owner turned on hear about them. Ten sections, top to bottom:
+  // Settings → Activities (PAC §12): what the chats the owner turned on hear about them. Ten sections, top to bottom:
   // what is live now, what waits for a yes, the chats, the approved list, the levels, what Dom noticed, the covers,
   // the retired entries, health and the history of changes. Every write answers with the whole page model.
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
@@ -256,7 +256,7 @@
                   "Clear the activity",
                   "activity",
                   undefined,
-                  pick.source_msg ? { href: `/app/talk?message=${pick.source_msg}`, text: `from your DM, ${pick.source_at}` } : undefined,
+                  pick.source_msg ? { href: `/app?message=${pick.source_msg}`, text: `from your DM, ${pick.source_at}` } : undefined,
                 )}
               {/if}
               {#each data.now.typed as line (line.position)}

@@ -54,7 +54,7 @@ Each turn lists every sticker emoji Dom can send (up to 40) and spells out six d
 words with the message he is answering, then others that change every ten minutes. He can send any sticker he has an
 emoji for, or one of the six by its number.
 
-The dashboard's **Chats → Sticker sets** card accepts the same short names and share links as `/stickers`. Select a tile
+The dashboard's **Chat → All chats → Sticker sets** card accepts the same short names and share links as `/stickers`. Select a tile
 to browse up to 120 stickers, with their emoji and Dom's descriptions. Descriptions appear as Dom writes them in the
 background under the configured spend cap. The detail view links to Telegram and lets you remove the set after confirming
 its name. Opening Chats fetches missing preview strips from Telegram in the background. Opening a set also fetches its

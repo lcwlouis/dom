@@ -6,20 +6,22 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
+import sys
 import time
 from collections.abc import Awaitable, Callable, Collection
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Literal
 
 import httpx
 
-from dom import workspace
+from dom import projects, workspace
 from dom.config import Config, DesktopHost
-from dom.desktop import network
-from dom.desktop.client import SandboxClient, SandboxError
+from dom.desktop import network, offline
+from dom.desktop.client import BROWSER_OPEN, GATEWAY_OPEN, SandboxClient, SandboxError
 
 Status = Literal["off", "stopped", "starting", "ready", "error"]
 log = logging.getLogger(__name__)
@@ -42,8 +44,34 @@ WORKSPACE_PROBE = (
     '[ -n "$gid" ] || gid="$uid"; echo "$uid"; '
     'setpriv --reuid="$uid" --regid="$gid" --clear-groups sh -c \'f=/workspace/.dom-probe-$$; : > "$f" && rm -f "$f"\''
 )
+# Docker Desktop (macOS) shares host folders through its VM with ownership mapped: whatever uid writes in the container,
+# the host sees Dom's user as the owner. So a passing write probe is enough there, whatever uid the container runs as.
+OWNERS_MAPPED = sys.platform == "darwin"
 CONTAINER_MEMORY_MB = 1600  # the --memory limit of a local container
+DESKTOP_USER = "gem"  # the image's own user, which its entrypoint makes and runs the browser and tools as
+# A local container starts with no capabilities but these. The image's entrypoint runs as root to make its user, own its
+# folders and start its services as that user (CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL), and Chromium's
+# sandbox needs SYS_CHROOT. Docker's other defaults (MKNOD, NET_RAW, NET_BIND_SERVICE, SETFCAP, SETPCAP, FSETID,
+# AUDIT_WRITE) are dropped. Checked against the image on 2026-12-06: without SYS_CHROOT the browser never starts.
+# A non-root --user or a --read-only root cannot be used: the entrypoint runs groupadd and useradd, writing /etc.
+CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL", "SYS_CHROOT")
+CAPABILITY_ARGS = ("--cap-drop", "ALL", *(arg for cap in CAPABILITIES for arg in ("--cap-add", cap)))
 SECCOMP_PROFILE = Path(__file__).resolve().with_name("seccomp-chromium.json")
+# Read-only stand-ins for two of the image's nginx files, so its API gateway asks for the key on every request
+# (issue #233; dom/desktop/gateway). The image's entrypoint fills them in at start. A container whose gateway still
+# answers without the key is removed before Dom uses it (SandboxClient.gateway_open).
+GATEWAY = Path(__file__).resolve().with_name("gateway")
+GATEWAY_FILES = ("nginx-server-with-auth.conf", "nginx-server-port-proxy.conf.template")
+GATEWAY_MOUNTS = tuple(arg for name in GATEWAY_FILES for arg in ("-v", f"{GATEWAY / name}:/opt/gem/{name}:ro"))
+# The desktop's own browser must not reach the image's keyless services on the container's loopback (issue #237;
+# client.KEYLESS_PORTS): a managed Chromium policy, mounted read-only and named to sort after the image's own policy
+# files, so it wins where they disagree, and two switches. LocalNetworkAccessChecksWebSockets puts websockets under
+# Local Network Access too (Chromium 146 leaves them out, and the VNC bridge on 6080 has no password). The address
+# override makes the API's own port count as public, so the start-time check (SandboxClient.browser_open) can load a
+# page there that stands in for any web site; that port wants the key anyway.
+BROWSER_POLICY = Path(__file__).resolve().with_name("browser-policy.json")
+BROWSER_POLICY_MOUNT = ("-v", f"{BROWSER_POLICY}:/etc/chromium/policies/managed/zz-dom-loopback-guard.json:ro")
+BROWSER_ARGS = "--enable-features=LocalNetworkAccessChecksWebSockets --ip-address-space-overrides=127.0.0.1:8080=public"
 LAN_REACHABLE = "LAN reachable from the sandbox; run dom desktop-setup"
 REMOTE_UNCONFIRMED = (
     "remote desktop not started: set [desktop] remote_isolation_confirmed = true once the remote host blocks access to your LAN"
@@ -85,6 +113,10 @@ def workspace_volume(config: Config, name: str = DEFAULT) -> tuple[str, ...]:
     except (OSError, workspace.WorkspaceError) as error:
         raise SandboxError(f"could not prepare the workspace folder ({error})") from None
     return ("-v", f"{folder.resolve()}:{workspace.MOUNT}")
+
+
+class NetworkUntouched(SandboxError):
+    """The cut (dom.desktop.offline) never started, so it changed nothing."""
 
 
 class Refused(SandboxError):
@@ -174,6 +206,7 @@ class RemoteSandbox:
     memory_mb = 0  # Dom does not start this sandbox, so it does not know its limit
     port = None
     workspace_mounted = False  # a remote host cannot see Dom's folders
+    projects_mounted = False
 
     def __init__(
         self, url: str, api_key: str | None, *, http: httpx.AsyncClient | None = None, isolation_confirmed: bool = False,
@@ -211,6 +244,9 @@ class RemoteSandbox:
             self._status = "starting"
             try:
                 await self._remote.health()
+                # A remote sandbox with a key must ask for it on every request, as a local one does (issue #233). One
+                # without a key is open by the owner's choice, and nothing here would make it less so.
+                what = await self._remote.gateway_open() if self._remote.has_key else None
             except SandboxError:
                 self.client = None
                 self._status = "error"
@@ -219,6 +255,11 @@ class RemoteSandbox:
             except asyncio.CancelledError:
                 self._status = "ready" if self.client else "stopped"
                 raise
+            if what is not None:
+                self.client = None
+                self._status = "error"
+                self.error = GATEWAY_OPEN.format(what=what)
+                raise SandboxError(self.error)
             if self.host is None:
                 return self._ready()
             # Admission and taking the slot happen together under the host's lock, as for a local start.
@@ -287,6 +328,11 @@ class LocalSandbox:
         """Whether the running container has the workspace at /workspace: only after a start that checked it."""
         return self._workspace_mounted
 
+    @property
+    def projects_mounted(self) -> bool:
+        """Whether the running container has the projects folder at /projects, where builds work."""
+        return self._projects_mounted
+
     def __init__(
         self, config: Config, run=asyncio.create_subprocess_exec, *, http=None, clock=time.monotonic,
         name: str = DEFAULT, host: Host | None = None,
@@ -308,7 +354,11 @@ class LocalSandbox:
         self._idle_task: asyncio.Task | None = None
         self._status: Status = "off" if config.desktop_mode == "off" else "stopped"
         self._workspace_mounted = False
+        self._projects_mounted = False
         self.error: str | None = None
+        # The last removal of this container failed (Docker could not stop it, remove it, or say it was gone): the
+        # container may still be there, as a build left it. Cleared once it is gone.
+        self.removal_failed = False
         self.client: SandboxClient | None = None
         # Told once, with a short message, when the LAN probe stops a start.
         self.alert: Callable[[str], Awaitable[None]] | None = None
@@ -353,27 +403,64 @@ class LocalSandbox:
             await asyncio.gather(call, return_exceptions=True)
             raise
 
+    async def _exited(self) -> bool:
+        """Whether the container exists and has stopped: its entrypoint gave up. Any doubt says no."""
+        try:
+            code, running = await self._docker("container", "inspect", "--format", "{{.State.Running}}", self.container)
+        except SandboxError:
+            return False
+        return code == 0 and running.strip() == b"false"
+
     async def _discard(self) -> bool:
         """Best effort: nothing else owns the container, so stop and remove it whatever state it is in.
-        Failures are logged; the result says whether the container is gone."""
+        Failures are logged; the result (also kept in `removal_failed`) says whether the container is gone."""
         try:
-            if (await self._docker("container", "inspect", "--format", "{{.State.Running}}", self.container))[0]:
-                return True  # no such container
             gone = True
-            for verb in ("stop", "rm"):
-                if (await self._docker(verb, self.container))[0]:
-                    log.warning("could not %s the desktop container", verb)
-                    gone = False
-            return gone
+            if await self._state() is not None:
+                for verb in ("stop", "rm"):
+                    if (await self._docker(verb, self.container))[0]:
+                        log.warning("could not %s the desktop container", verb)
+                        gone = False
         except SandboxError:
-            log.warning("could not discard the desktop container: Docker is unavailable")
-            return False
+            log.warning("could not discard the desktop container: Docker could not remove it or say it was gone")
+            gone = False
+        self.removal_failed = not gone
+        return gone
+
+    async def _state(self) -> bytes | None:
+        """Whether this container runs (`b"true"` or `b"false"`), or None only when Docker says it has no such
+        container. Raises SandboxError when Docker can't say: an inspect that failed for another reason (the daemon,
+        say) is never taken for a container that is gone."""
+        code, running = await self._docker("container", "inspect", "--format", "{{.State.Running}}", self.container)
+        if code == 0:
+            return running.strip()
+        code, names = await self._docker("ps", "-a", "--filter", f"name=^{self.container}$", "--format", "{{.Names}}")
+        if code or self.container in names.decode(errors="replace").split():
+            self.removal_failed = True
+            raise SandboxError("Docker could not say whether the desktop container is gone")
+        return None
 
     async def _remove_container(self, running: bool) -> None:
         if running and (await self._docker("stop", self.container))[0]:
+            self.removal_failed = True
             raise SandboxError("could not stop the desktop container")
         if (await self._docker("rm", self.container))[0]:
+            self.removal_failed = True
             raise SandboxError("could not remove the desktop container")
+        self.removal_failed = False
+
+    async def retry_removal(self) -> bool:
+        """Try once more to remove a container whose removal failed (dom.desktop.worker: after a build it must go
+        before any task runs). True when it is gone and this container can start again."""
+        async with self._lock:
+            if self._status != "error" or not self.removal_failed:
+                return self._status != "error"
+            try:
+                await self._stop()
+            except SandboxError as exc:
+                log.warning("the desktop container still could not be removed (%s)", exc)
+                return False
+            return True
 
     async def ensure_running(self) -> SandboxClient:
         async with self._lock:
@@ -414,6 +501,83 @@ class LocalSandbox:
 
     async def free_memory_mb(self) -> int | None:
         return self.host.free_memory() if self.host is not None else None
+
+    async def exec_helper(self, code: str) -> dict:
+        """Dom's helper code in this running container, started from this machine with `docker exec` as the desktop's
+        user: the system Python by its full path, isolated, with the code on stdin. No shell of the container, and so
+        no ~/.bashrc, PATH entry or user site the build could have changed, chooses what runs."""
+        try:
+            process = await self._run(
+                "docker", "exec", "-i", "-u", DESKTOP_USER, self.container, "/usr/bin/timeout", "-s", "KILL", "100s",
+                "/usr/bin/python3", "-I", "-",
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError:
+            raise SandboxError("Docker is unavailable") from None
+        try:
+            async with asyncio.timeout(120):
+                stdout, stderr = await process.communicate(code.encode())
+        except TimeoutError:
+            with suppress(ProcessLookupError):
+                process.kill()
+            raise SandboxError("the helper did not finish in time") from None
+        return {"exit_code": process.returncode, "stdout": stdout.decode("utf-8", errors="replace"),
+                "stderr": stderr.decode("utf-8", errors="replace")}
+
+    async def cut_internet(self) -> dict:
+        """Cut this container off for a build (dom.desktop.offline): its routes, its DNS and, with `tc`, every packet
+        out but ARP and replies to the network's gateway. Returns what the check inside it found once the cut was
+        made. Raises NetworkUntouched when the helper never ran, and SandboxError when the cut could not be made or
+        proven; then the caller removes the container, which may be half cut."""
+        settings = self.config.desktop
+        code, output = await self._docker("container", "inspect", "--format", "{{.Id}} {{.Image}}", self.container)
+        ids = output.decode(errors="replace").split()
+        if code or len(ids) != 2:
+            raise NetworkUntouched("could not find the desktop container")
+        code, output = await self._docker("network", "inspect", settings.network)
+        try:
+            if code:
+                raise ValueError
+            gateway = offline.gateway_ip(network.gateway(json.loads(output)[0], settings.subnet))
+            argv = offline.helper_argv(ids[0], ids[1], f"dom-offline-{secrets.token_hex(6)}", offline.CUT, gateway)
+        except (ValueError, LookupError, TypeError):
+            raise NetworkUntouched("could not read the desktop container's network or image") from None
+        name = argv[argv.index("--name") + 1]
+        call = asyncio.ensure_future(self._docker(*argv))
+        try:
+            async with asyncio.timeout(offline.SECONDS):
+                code, _ = await asyncio.shield(call)
+        except TimeoutError:
+            # It joins the container by id, so even a helper Docker starts late can only reach this container,
+            # which the caller removes.
+            with suppress(SandboxError):
+                await self._docker("rm", "-f", name)
+            await asyncio.gather(call, return_exceptions=True)
+            raise SandboxError("the network helper did not finish in time") from None
+        if code:
+            raise SandboxError("Dom could not cut the desktop's internet")
+        found = await self.check_network()
+        if not offline.is_cut(found):
+            raise SandboxError("the desktop could still reach out after the cut")
+        return found
+
+    async def check_network(self) -> dict:
+        """What the desktop container itself sees (dom.desktop.offline.CHECK), read with `docker exec` from this
+        machine."""
+        try:
+            return offline.read_check(await self.exec_helper(offline.CHECK))
+        except ValueError as error:
+            raise SandboxError(str(error)) from None
+
+    async def remove_check_containers(self) -> int:
+        """Remove every build check container (label dom.check=1) a previous Dom process left: one Dom killed mid-check
+        never removed its own. Returns how many."""
+        code, output = await self._docker("ps", "-aq", "--filter", "label=dom.check=1")
+        ids = [line for line in output.decode(errors="replace").split() if re.fullmatch(r"[0-9a-f]{12,64}", line)]
+        if code or not ids:
+            return 0
+        await self._docker("rm", "-f", *ids)
+        return len(ids)
 
     async def existing_names(self) -> list[str]:
         """Names of the desktop containers Docker has now, running or not, as Dom's container names."""
@@ -477,16 +641,16 @@ class LocalSandbox:
         if (await self._docker("image", "inspect", settings.image))[0]:
             raise SandboxError("image not present")
         await self._verify_firewall()
-        exists, running = await self._docker("container", "inspect", "--format", "{{.State.Running}}", self.container)
-        if exists == 0:
+        if (state := await self._state()) is not None:
             # A previous Dom process may have exited with its key still in memory.
-            await self._remove_container(running.strip() == b"true")
+            await self._remove_container(state == b"true")
         guest = self.name == GUEST
         if guest:
             # Nothing is mounted: no browser profile (so no logins, and nothing survives the container) and no
             # workspace, the shared folder included.
             mount = ()
             self._workspace_mounted = False
+            self._projects_mounted = False
             profile_mount: tuple[str, ...] = ()
         else:
             profile = desktop_profile_path(self.config, self.name)
@@ -496,6 +660,7 @@ class LocalSandbox:
             for lock in profile.glob("Singleton*"):
                 lock.unlink(missing_ok=True)
             mount = await self._workspace_mount()
+            mount += self._projects_mount()
             profile_mount = ("-v", f"{profile}:/home/gem/.config/browser")
         key = secrets.token_urlsafe(32)
         if self.host is not None:
@@ -505,24 +670,40 @@ class LocalSandbox:
             "-p", f"127.0.0.1:{self.port}:8080", "--shm-size", "1g",
             "--memory", f"{CONTAINER_MEMORY_MB}m", "--memory-swap", f"{CONTAINER_MEMORY_MB}m", "--pids-limit", "512",
             "--security-opt", "no-new-privileges", "--security-opt", f"seccomp={SECCOMP_PROFILE}", "--cpus", "3",
+            *CAPABILITY_ARGS,
             "-e", "SANDBOX_API_KEY", "-e", "DISABLE_CODE_SERVER=true",
             "-e", "DISABLE_NODEJS_REPL=true", "-e", "DISABLE_MCP_BROWSER=true", "-e", "DISABLE_JUPYTER=true",
-            *profile_mount, *mount, settings.image,
+            "-e", f"BROWSER_EXTRA_ARGS={BROWSER_ARGS}", *GATEWAY_MOUNTS, *BROWSER_POLICY_MOUNT, *profile_mount, *mount,
+            settings.image,
             env={"SANDBOX_API_KEY": key},  # keeps the key out of the process list
         )
         if code:
             raise SandboxError("could not start the desktop container")
         client = SandboxClient(f"http://127.0.0.1:{self.port}", key, self._http)
-        failure = "API not healthy"
+        failure: str | None = "API not healthy"
         try:
             async with asyncio.timeout(settings.start_timeout_seconds):
                 await self._wait_until_ready(client.health)
-                failure = "browser did not start"
-                await self._wait_until_ready(client.browser_tabs)
+                failure = "API gateway check did not finish"
+                if (what := await client.gateway_open()) is not None:
+                    failure = GATEWAY_OPEN.format(what=what)
+                else:
+                    failure = "browser did not start"
+                    await self._wait_until_ready(client.browser_tabs)
+                    failure = "browser loopback check did not finish"
+                    # Nothing uses the container yet, so the check's tab cannot get in a task's way.
+                    what = await client.browser_open()
+                    if what is not None and not what.startswith("a web page"):
+                        what = await client.browser_open()  # a slow tab, not a hole: one more try before a restart
+                    failure = None if what is None else BROWSER_OPEN.format(what=what)
         except TimeoutError:
+            if failure == "API not healthy" and await self._exited():
+                failure = ("the desktop container stopped while starting; if the sandbox image was updated, it may not "
+                           "accept Dom's API gateway files (docs/guides/desktop.md#api-key-gateway)")
+        if failure is not None:
             if not await self._discard():
                 failure += " (could not remove the desktop container)"
-            raise SandboxError(failure) from None
+            raise SandboxError(failure)
         self.client = client
 
     async def _workspace_mount(self) -> tuple[str, ...]:
@@ -542,7 +723,7 @@ class LocalSandbox:
         )
         words = output.split()
         owner = folder.stat().st_uid
-        if code == 0 and words and words[0] == str(owner).encode():
+        if code == 0 and words and (OWNERS_MAPPED or words[0] == str(owner).encode()):
             workspace.set_mount_problem(self.config.home, None)
             self._workspace_mounted = True
             return mount
@@ -558,6 +739,22 @@ class LocalSandbox:
         )
         workspace.set_mount_problem(self.config.home, problem)
         return ()
+
+    def _projects_mount(self) -> tuple[str, ...]:
+        """The `-v` arguments for this container's projects staging folder at /projects: empty, except for the one
+        project a build on this container moves in for its length (dom.projects.check_out). Only beside a workspace
+        that passed its write probe: both folders are the home's, so the same container user can use both or neither.
+        Never for Dom's own or a guest's container."""
+        self._projects_mounted = False
+        if not self._workspace_mounted or self.name in (SELF_WORK, GUEST):
+            return ()
+        try:
+            folder = projects.stage(self.config.home, self.name)
+        except (OSError, projects.ProjectError) as error:
+            log.warning("the desktop starts without the projects folder (%s)", error)
+            return ()
+        self._projects_mounted = True
+        return ("-v", f"{folder.resolve()}:{projects.MOUNT}")
 
     @staticmethod
     async def _wait_until_ready(check: Callable[[], Awaitable[object]]) -> None:
@@ -591,13 +788,15 @@ class LocalSandbox:
         if self._status == "off":
             return
         try:
-            exists, running = await self._docker("container", "inspect", "--format", "{{.State.Running}}", self.container)
-            if exists == 0:
-                await self._remove_container(running.strip() == b"true")
+            if (state := await self._state()) is not None:
+                await self._remove_container(state == b"true")
         except SandboxError as exc:
+            # Any failure here (Docker unavailable included) may leave the container behind.
+            self.removal_failed = True
             self._status = "error"
             self.error = str(exc)
             raise
+        self.removal_failed = False
         self.client = None
         self.error = None
         self._status = "stopped"

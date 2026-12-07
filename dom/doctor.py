@@ -35,7 +35,7 @@ from dom.jev import JevClient, JevUnavailable
 from dom.adapters import adapter_for
 from dom.llm import MissingProviderKey
 from dom.plugins.runner import PluginRunner
-from dom.search import SearchClient, search_provider_kind
+from dom.search import SearchClient, search_provider_available, search_provider_kind
 from dom.selfwork import GUARD_KEY
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
 from dom.store.store import ERA_SUSPECT, TARGET_VERSION
@@ -111,6 +111,36 @@ def _database(home: Path) -> Check:
         )
         return Check("fail", "state.db", "database", "home", f"Schema version {version}, expected {TARGET_VERSION}. {hint}")
     return Check("ok", "state.db", "database", "home", f"Schema version {version}.")
+
+
+def _scheduled_jobs(config: Config, home: Path) -> list[Check]:
+    """Diagnose scheduled jobs from configuration and SQLite without contacting a provider."""
+    path = home / "state.db"
+    if not path.is_file() or path.is_symlink():
+        return []
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2)) as db:
+            paused, needs_search = db.execute(
+                "SELECT COUNT(*) FILTER (WHERE paused_reason = 'setup'), "
+                "COUNT(*) FILTER (WHERE json_array_length(queries_json) > 0) FROM jobs",
+            ).fetchone()
+    except sqlite3.Error:
+        return []  # the regular database check reports unreadable or old databases
+
+    findings = []
+    if paused:
+        findings.append(Check("warn", "scheduled jobs", "jobs.paused", "jobs", f"{paused} jobs are paused for setup. Check search and Jev."))
+    if needs_search:
+        try:
+            usable = any(
+                search_provider_available(endpoint, config.secret(endpoint.api_key_env) if endpoint.api_key_env else None)
+                for endpoint in config.providers("search")
+            )
+        except (OSError, ValueError):
+            usable = False
+        if not usable:
+            findings.append(Check("warn", "scheduled jobs", "jobs.search", "jobs", f"{needs_search} jobs need a configured web search route."))
+    return findings
 
 
 def _backups(home: Path) -> Check:
@@ -609,6 +639,8 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
             checks.append(_video_links(config))
         if (oom_policy := _oom_policy()) is not None:
             checks.append(oom_policy)
+    if wanted("jobs") and config is not None and not misplaced_key:
+        checks.extend(_scheduled_jobs(config, home))
     if wanted("plugins"):
         runner = PluginRunner(home=home)
         if bwrap_available(runner):

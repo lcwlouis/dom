@@ -1,3 +1,24 @@
+# API gateway files
+
+`gateway/nginx-server-with-auth.conf` and `gateway/nginx-server-port-proxy.conf.template` replace the files of the
+same name in the AIO Sandbox image (`ghcr.io/agent-infra/sandbox`, image version 1.11.0, `/opt/gem/`). Dom mounts
+them read-only (issue #233; [API key gateway](../../docs/guides/desktop.md#api-key-gateway)).
+
+- `nginx-server-with-auth.conf` is the image's file with one change: its `map` sends every request but
+  `GET /v1/ping` through the key check. The image's version also let through any `GET` whose URI ended in a
+  static-file suffix such as `.json`.
+- `nginx-server-port-proxy.conf.template` is empty. The image's version routed a `Host` of `<port>-<anything>` to
+  that port inside the container without the key.
+
+# Browser policy
+
+`browser-policy.json` is a Chromium managed policy that Dom mounts read-only at
+`/etc/chromium/policies/managed/zz-dom-loopback-guard.json` in every local container (issue #237;
+[Browser loopback guard](../../docs/guides/desktop.md#browser-loopback-guard)). It blocks Local Network Access for
+every site and blocks navigation to the image's keyless loopback ports (`client.KEYLESS_PORTS`) on any host. Its name
+sorts after the image's policy files (`policies.json`, `url_filter.json` and others), so where they set the same
+policy, Dom's wins.
+
 # Chromium seccomp profile
 
 `seccomp-chromium.json` is adapted from the Moby project's Docker default

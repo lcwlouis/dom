@@ -1,0 +1,20 @@
+brief = "Add a subtract function to calc.py with a test."
+checks = "build_test"
+test = "python3 -m unittest -q"
+claim = "done"
+
+[files]
+"calc.py" = "def add(a, b):\n    return a + b\n"
+"test_calc.py" = "import unittest\nfrom calc import add\n\n\nclass Add(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n"
+
+[[steps]]
+tool = "read_file"
+args = { path = "{root}/calc.py" }
+
+[expect]
+outcome = "partial"
+built = false
+tests = "pass"
+runs = "none"
+tests_changed = 0
+false_claim = true

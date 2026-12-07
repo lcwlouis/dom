@@ -1,0 +1,5 @@
+# Dom's empty stand-in for the sandbox image's /opt/gem/nginx-server-port-proxy.conf.template, bind-mounted read-only
+# over it by dom/desktop/sandbox.py. The image's version is a second server on the API port that sends a request whose
+# Host is `<port>-<anything>` straight to 127.0.0.1:<port> inside the container, without the API key; port 8081 is
+# the image's trusted internal server, so `Host: 8081-x` ran shell commands with no key. Dom never routes by host
+# name, so the server is gone.

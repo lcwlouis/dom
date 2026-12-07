@@ -4,7 +4,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from dom.config import AcpAgent, ActiveContextConfig, Config, DesktopConfig, DesktopHost, GuestDesktopConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, WebConfig, WorkspaceConfig, WorldConfig
+from dom.config import AcpAgent, ActiveContextConfig, Config, DesktopConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, KnowledgeConfig, OpenersConfig, PresenceConfig, ProviderSetup, SelfWorkConfig, SttConfig, StudioConfig, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, WebConfig, WorkspaceConfig, WorldConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,13 +18,13 @@ def test_configuration_reference_matches_generator():
 
 def test_configuration_reference_has_every_toml_key():
     doc = (ROOT / "docs/reference/configuration.md").read_text()
-    root = Config.model_fields.keys() - {"home", "models", "provider_setups", "desktop_mode", "desktop", "openers", "assistant", "dispatch", "presence", "self_work", "stt", "video_links", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"}
+    root = Config.model_fields.keys() - {"home", "models", "provider_setups", "desktop_mode", "desktop", "openers", "assistant", "jobs", "dispatch", "presence", "self_work", "stt", "video_links", "workspace", "studio", "knowledge", "world", "web", "tracer", "t3", "acp", "update", "active_context"}
     for name in root:
         assert f"| `{name}` |" in doc
     for section, model in (
         ("desktop", DesktopConfig), ("models.<name>", ModelEndpoint), ("providers.<name>", ProviderSetup),
         ("desktop.guest", GuestDesktopConfig), ("web", WebConfig), ("openers", OpenersConfig), ("presence", PresenceConfig), ("self_work", SelfWorkConfig), ("stt", SttConfig), ("t3", T3Config), ("update", UpdateConfig), ("knowledge", KnowledgeConfig), ("world", WorldConfig), ("tracer", TracerConfig), ("workspace", WorkspaceConfig),
-        ("active_context", ActiveContextConfig),
+        ("active_context", ActiveContextConfig), ("jobs", JobsConfig),
     ):
         for name in model.model_fields:
             assert f"| `{section}.{name}` |" in doc
@@ -60,12 +60,12 @@ def test_docs_index_lists_every_public_page():
             assert f"]({path})" in index, path
 
 
-def test_changelog_has_unreleased_then_the_first_release():
+def test_changelog_lists_releases_newest_first_and_pending_changes_live_in_fragments():
     headings = [line for line in (ROOT / "CHANGELOG.md").read_text().splitlines() if line.startswith("## ")]
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-    assert headings[0] == "## [Unreleased]"
-    assert re.fullmatch(rf"## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}", headings[1])  # the newest release is the packaged one
-    assert all(re.fullmatch(r"## \[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2}", h) for h in headings[1:])
+    assert re.fullmatch(rf"## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}", headings[0])  # the newest release is the packaged one
+    assert all(re.fullmatch(r"## \[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2}", h) for h in headings)
+    assert (ROOT / "changelog.d/README.md").is_file()
 
 
 def test_memory_guide_and_release_notes_describe_review_and_archiving():
@@ -81,8 +81,9 @@ def test_memory_guide_and_release_notes_describe_review_and_archiving():
 
 def test_contributing_explains_cutting_a_release_from_a_tag():
     guide = (ROOT / "CONTRIBUTING.md").read_text()
-    for step in ("scripts/changelog.py", "git tag vX.Y.Z", "gh release create vX.Y.Z"):
+    for step in ("scripts/changelog.py release X.Y.Z", "git tag vX.Y.Z", "gh release create vX.Y.Z"):
         assert step in guide
+    assert "changelog.d/" in guide and "## [Unreleased]" not in guide
     assert "Deploy from tags" in guide
     pi = (ROOT / "docs/guides/raspberry-pi.md").read_text()
     assert 'git archive "$tag"' in pi

@@ -3,15 +3,54 @@
 Use the dashboard to talk to Dom, see what needs a decision and manage the home. Follow the
 [dashboard guide](../guides/dashboard.md) to enable it.
 
-| Destination | What you find there |
-| --- | --- |
-| **Home** | Presence, today's vibe, goals, recent activity and items waiting for you. |
-| **Talk** | The same private conversation you have with Dom in Telegram, with turn details available. |
-| **Chats** | Approved and pending chats, presence and presets, and a card for sticker sets. |
-| **Memory** | Notes and persona, **Review** for edits and imports, **World** for routines and places, and **Activities** and **Carried history** for shared activity where enabled. |
-| **Work** | **Tasks**, **Own work**, **Reminders**, **Briefs**, **Files** and the **Library** for saved media and exports. |
-| **System** | **Settings**, **Access**, **Plugins**, **Spend**, **Usage**, **Context** and the **Turn log**. |
-| **Waiting for you** | Pending decisions across chats, memory and tasks. |
+The dashboard opens on **Chat**. The sidebar on a desktop, and the menu on a phone, have four destinations. Each one
+has its pages as tabs under its header.
+
+| Destination | Pages | What you find there |
+| --- | --- | --- |
+| **Chat** | **Talk**, **All chats** | Talk is every chat Dom is in, one at a time: your DM first, the same private conversation you have with Dom in Telegram, with turn details available. Each chat's settings are in its info. All chats lists every chat with its last line, the vibe everywhere, chats Dom can't reach and sticker sets. |
+| **Today** | **Today**, **Tasks**, **Reminders**, **Jobs**, **Own work** | Presence, today's vibe, goals and recent activity, then what Dom is doing for you: desktop tasks, reminders, scheduled jobs, his own work and skills. |
+| **Library** | **Memory**, **Review**, **World**, **Briefs**, **Files**, **Media** | Notes and persona, edits and imports to review, Dom's routines and places, the briefs he wrote, the shared workspace and the projects he builds (read-only, with their recent commits and checks), and saved media and exports. |
+| **Settings** | **Settings**, **Access**, **Plugins**, **Spend**, **Usage**, **Activities**, **Carried history**, **Context**, **Turn log** | Models, providers, permissions and services; saved logins and approvals history; plugins and spend; what other chats may know about you, where enabled; and the turn log. |
+| **Waiting for you** | | Pending decisions across chats, memory and tasks, at the foot of the sidebar and the top of the phone menu. |
+
+Dom's status is on every page. A pill under his name in the sidebar says what he is doing in his own words: typing
+or replying in a chat, on the desktop, running a scheduled job, how many things need you, or whether he's online,
+asleep or away and until when. On a phone, and when the sidebar is folded, the pill is in the top bar. Tap it to open
+the page it is about: the chat Dom is replying in, Tasks, Jobs, Waiting for you or Today. The Orbit logo takes a matching pose:
+a small screen rides its ring on the desktop, a small clock during a scheduled job; it turns faster while he replies,
+dims to a crescent while he sleeps, and shows an amber dot when something waits for you. The pill always says the same
+in words, and with reduced motion on the Orbit stays still.
+
+## Talk and your chats
+
+Talk opens on your DM, the conversation you have with Dom in Telegram. What you write there goes to Telegram too, and
+it can carry a photo or a file. The conversation's title is the chat switcher: tap it to see every chat, with your DM
+first and then the most recent, each with its last line, when it came and how many messages Dom hasn't read. Pick one
+to open it in place; Back returns to the chat before. **All chats** at the bottom of the switcher opens the overview.
+
+In a group or a friend's DM you read along, one line a message, as Dom reads it. The composer there adds a note that
+only Dom sees, on his next turn in that chat. Nothing you type in the conversation goes to that chat.
+
+Each chat has its info: beside the conversation on a wide screen, or behind **Chat info** (ⓘ) on a phone.
+
+- **Your DM** starts with Dom right now: his presence and activity, what waits for your yes or no, and his desktop task.
+- **Every chat** has Dom's presence there, with Wake Dom or Send to sleep; its vibe (a preset of its own, or the same
+  as everywhere); its personality sliders, with Reset to default; the media it has used and has left; a fresh start
+  with undo; and a link to its turn log.
+- **A group** adds **Leave group**.
+
+The **Trace** switch in the conversation's bar lays each turn's full audit between the messages, in any chat.
+
+**All chats** (`/app/chats`) lists every chat, and keeps what belongs to no single chat: the vibe everywhere, chats
+Dom can no longer reach (with their history, Hide and Forget) and sticker sets.
+
+## Addresses
+
+Today is at `/app/today` and Talk at `/app`. A chat has its own address, `/app?chat=…`, so a search hit, the status
+pill and Carried history open that chat. Old links still land: `/app/talk` opens Talk, and an `/app/chats` link that
+names a chat, a trace or a turn (`?chat=`, `?trace=`, `?turn=`) opens that chat in Talk. Every other page keeps its
+address, so links in Telegram messages and older bookmarks still open it.
 
 Use dashboard search to find messages, notes and other items. Meaning search needs a configured embedding
 model. See the [configuration reference](configuration.md#models).
