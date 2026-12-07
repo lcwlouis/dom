@@ -591,6 +591,14 @@ beyond the models listed above.
   hours (Telegram's limit): it deletes Dom's message in that chat and hides it
   from his own history there; people may already have read it. In shadow Dom
   only logs that your message would have been taken as the answer.
+- **Your rules.** What you tell Dom about pings and passing things on ("stop
+  pinging me from the book club") is kept in `state.db` (table `mind_rules`):
+  the chat or person (Telegram IDs), never / ask me first / fine, and, when you
+  gave reasons, your words. A plain rule is enforced in code; your words are
+  given only to the Jev question that judges whether someone in that chat is
+  asking for you. Each chat's switch (**Things said here may be passed on**,
+  on the Between chats page) keeps that chat's asks out of the ping writer:
+  its pings go as the fixed line. Rules are listed and removed on that page.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,

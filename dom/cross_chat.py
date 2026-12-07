@@ -17,7 +17,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 from dom import asked_send, guard, pings
 from dom.active_context import db as pac_db
 from dom.actions import Actions, Bubble, VideoNote
-from dom.mind import CODE_ASK, ask_gist
+from dom.mind import CODE_ASK, ask_gist, describe_rule, lessons_for, switch_for
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
 from dom.style import scrub_dashes
 from dom.turn_ledger import HELD_RESULT
@@ -40,6 +40,8 @@ AUTO_SEND_MAX_LEAK = 0.5  # a Jev leak score under this is "nothing private": a 
 OWNER_BUSY_RETRY = timedelta(seconds=2)  # how soon the worker tries again to show a preview while the owner's turn runs
 UNDO_BUTTON = "undo:cancel:{}"  # callback data of the Cancel button on a pending send's preview
 UNSEND_BUTTON = "undo:unsend:{}"  # and of the Unsend button it becomes once the send went out
+DONT_BUTTON = "undo:dont:{}"  # Don't do that, on the preview or card of something Dom carries between chats
+DONT_CHOICES = (("chat", "This chat"), ("person", "This person"), ("like", "Things like this"), ("none", "Never mind"))
 PREVIEW_OUTCOMES = {"sent": "✅ Sent", "awaiting_approval": "Waiting for your OK", "dropped": "Not sent"}
 RELAY_USAGE = (
     "Say /relay <group> <text>, for example /relay Book club lunch is at 2. /relay is for groups only: Dom drafts "
@@ -152,12 +154,15 @@ class CrossChat:
             text += f" · {msg.message_url}"
         at = self.now()
         mode = self.app.config.between_chats.pings
-        ask, again = await self.dispatch.mind.ask_fields(
+        ask, again, rule = await self.dispatch.mind.ask_fields(
             msg.chat_id, scope, title, msg_id=msg.msg_id, said_by=msg.sender_id if named else None, gist=CODE_ASK, why=why,
             at=at, mode=mode,
         )
         if again and mode == "on":
             return  # Dom already told him: the chat's own note says so, and its turn can say it
+        if rule is not None:  # the owner said never to ping him about this: logged, not sent
+            await self._note_refused(msg.chat_id, at, ask, rule)
+            return
         if not deliver:
             if ask is not None:
                 await self.store.add_mind_ask(msg.chat_id, at, ask)
@@ -167,19 +172,27 @@ class CrossChat:
         ):
             self._wake.set()
 
+    async def _note_refused(self, source: int, at: datetime, ask: dict | None, rule: dict) -> None:
+        """Log an ask the owner's rule kept from him, so the Between chats page shows why nothing came."""
+        if ask is not None and (item := await self.store.add_mind_ask(source, at, ask)) is not None:
+            await self.store.drop_mind(item, at, f"rule #{rule['id']}")
+
     async def tell_owner(self, source: int, scope: str, text: object, reason: object) -> str:
         text, reason = validate_text(text, reason)
         at = self.now()
         mode = self.app.config.between_chats.pings
         newest = await self.store.newest_person_message(source)
         title = (await self.store.get_chat_auth_status(str(source)))["title"] or ""
-        ask, again = await self.dispatch.mind.ask_fields(
+        ask, again, rule = await self.dispatch.mind.ask_fields(
             source, scope, title, msg_id=newest["msg_id"] if newest else None,
             said_by=newest["sender_user_id"] if newest else None, gist=ask_gist(text), why="Dom told the owner",
             at=at, mode=mode,
         )
         if again and mode == "on":
             raise ValueError("You already told the owner about this person's ask and he hasn't answered yet.")
+        if rule is not None:
+            await self._note_refused(source, at, ask, rule)
+            raise ValueError("The owner asked not to be told about this. Don't tell him; say so if they ask.")
         if not await self.store.add_owner_delivery("owner_note", source, text, reason, at, ask=ask):
             raise ValueError("You've already let the owner know recently. Give him some time.")
         self._wake.set()
@@ -203,6 +216,50 @@ class CrossChat:
         matches = exact or [(chat, title) for chat, title in chats if key and key in title.casefold()] or chats
         choices = ", ".join(f"{title} ({chat})" for chat, title in matches) or "none"
         raise ValueError(f"Choose a single approved chat by ID. Available matches: {choices}.")
+
+    async def rule(self, args: dict) -> str:
+        """The owner-only `between_chats` tool: save, list or remove a rule about what Dom carries between chats
+        (§5.4). Answers in words for Dom's turn."""
+        action = args.get("action")
+        if action == "list":
+            rules = await self.store.mind_rules()
+            lines = [f"#{rule['id']}: {describe_rule(rule, await self._rule_names(rule))}" for rule in rules]
+            return "\n".join(lines) or "No rules: Dom pings the owner and passes answers back as usual."
+        if action == "remove":
+            number = str(args.get("id", "")).strip().removeprefix("#")
+            if not number.isdigit() or not await self.store.revoke_mind_rule(int(number), self.now()):
+                raise ValueError("There is no such rule in force. List them first.")
+            return f"Removed rule #{number}."
+        if action != "add":
+            raise ValueError("Say add, list or remove.")
+        effect = args.get("effect")
+        if effect not in ("never", "ask", "free"):
+            raise ValueError("Say never, ask or free.")
+        about = args.get("about") or "pings"
+        if about not in ("pings", "everything"):
+            raise ValueError("Say pings or everything.")
+        chat, person = args.get("chat"), args.get("person")
+        if chat and person:
+            raise ValueError("A rule is about one chat or one person, not both. Save two rules.")
+        fields: dict = {"scope": "all"}
+        if chat:
+            fields = {"scope": "chat", "chat_id": (await self.resolve_chat(chat))[0]}
+        elif person:
+            found = await self.store.find_people(str(person))
+            if len(found) != 1:
+                names = ", ".join(name for _, name in found) or "nobody"
+                raise ValueError(f"Name one person exactly as Dom knows them (found: {names}).")
+            fields = {"scope": "person", "person_id": found[0][0]}
+        description = " ".join(str(args.get("description") or "").split())[:300]
+        rule_id = await self.store.add_mind_rule(
+            self.now(), effect=effect, kind="ask" if about == "pings" else None, description=description, **fields,
+        )
+        [rule] = [rule for rule in await self.store.mind_rules() if rule["id"] == rule_id]
+        return f"Saved rule #{rule_id}: {describe_rule(rule, await self._rule_names(rule))}"
+
+    async def _rule_names(self, rule: dict) -> dict:
+        labels = await self.store.person_labels(rule["person_id"]) if rule["person_id"] is not None else []
+        return {"person": labels[0] if labels else "someone"}
 
     async def message_chat(
         self, source: int, chat: object, text: object, reason: object, *,
@@ -239,6 +296,13 @@ class CrossChat:
             # His ping told him of other chats' asks too, or Dom has no copy of the message it answers to check again
             # at the send: he sees exactly what goes, on a card.
             may_send = False
+        if mind_id is not None:  # the owner's answer to an ask: his rules about this chat come first
+            rules = await self.store.mind_rules()
+            flow = ("ask", source, (await self.store.mind_item(mind_id))["said_by"], target)
+            if (rule := switch_for(rules, "never", *flow)) is not None:
+                raise ValueError(f"The owner told you not to pass his answers on to {title} (rule #{rule['id']}).")
+            if switch_for(rules, "ask", *flow) or lessons_for(rules, *flow):
+                may_send = False  # he wants to see these first: a card
         undo_seconds = config.cross_chat_undo_seconds if may_send else None
         if await self._file(
             source, target, title, text, reason, scene=clean_scene, voice=voice, video_note=video_note,
@@ -330,6 +394,8 @@ class CrossChat:
             body["video_note"] = True
             if scene:
                 body["scene"] = scene
+        if mind_id is not None:
+            body["mind_id"] = mind_id  # its card offers Don't do that
         undo = undo_seconds if cleared else None
         if asked is not None and undo is not None:  # the record of why a turn that read outside content sent without a card
             body["asked_by_owner"] = {"name": asked.name, "probability": round(asked.probability, 3)}
@@ -535,7 +601,9 @@ class CrossChat:
     async def _deliver_pings(self, rows: list[dict]) -> None:
         """Send the waiting pings as one message in Dom's words, or as their fixed lines when those can't be written."""
         owner = self.app.owner_id
-        composed = await pings.compose(self.dispatch, rows)
+        # A chat whose things may not be passed on is never put in Dom's words: its ping is the fixed line.
+        sealed = [row["source_chat_id"] for row in rows if not await self.store.may_pass_on(row["source_chat_id"])]
+        composed = None if sealed else await pings.compose(self.dispatch, rows)
         fixed = "\n".join(row["text"] for row in rows)
         text = composed or fixed
         # Dom's words about several chats' asks are not kept as what he said: a later turn in the owner's DM, one that
@@ -581,6 +649,8 @@ class CrossChat:
 
     async def _shadow_voice(self, row: dict) -> None:
         """In shadow, write the ping Dom would have sent and keep it in the log only."""
+        if not await self.store.may_pass_on(row["source_chat_id"]):
+            return
         if (composed := await pings.compose(self.dispatch, [row])) is not None:
             await self.store.note_mind(row["mind_id"], self.now(), f'would have said: "{composed}"')
 
@@ -623,9 +693,10 @@ class CrossChat:
         seconds = round((datetime.fromisoformat(row["send_after"]) - datetime.fromisoformat(row["created_at"])).total_seconds())
         what = "a video note script" if body.get("video_note") else "a voice note script" if body.get("voice") else "this"
         text = f'Sending {what} to "{body["target_title"]}" in {seconds} s:\n\n{row["text"]}'
-        markup = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="Cancel", callback_data=UNDO_BUTTON.format(row["id"])),
-        ]])
+        buttons = [InlineKeyboardButton(text="Cancel", callback_data=UNDO_BUTTON.format(row["id"]))]
+        if row.get("mind_id") is not None:
+            buttons.append(InlineKeyboardButton(text="Don't do that", callback_data=DONT_BUTTON.format(row["id"])))
+        markup = InlineKeyboardMarkup(inline_keyboard=[buttons])
         message_id = None
         async with self.dispatch.chat_slot(self.app.owner_id):
             if self._stopping:
@@ -718,6 +789,63 @@ class CrossChat:
                 log.info("could not mark the preview of cross-chat message %s unsent", item_id)
         title = row["target_title"] or "the chat"
         return f'Unsent. It is gone from "{title}", though people may have read it.'
+
+    async def dont(self, item_id: int, message_id: int | None, choice: str | None = None) -> str:
+        """The owner's Don't do that on something Dom carries between chats (§5.4): stop this one (cancel the send, or
+        reject its card), then ask once what to stop. The answer saves a rule: this chat or this person get "ask me
+        first", things like this becomes a lesson. Answers in words."""
+        row = next((item for item in await self.store.cross_chat_items() if item["id"] == item_id), None)
+        if row is None or row["kind"] != "message" or row.get("mind_id") is None:
+            return "Already handled."
+        if choice is None:
+            if row["status"] == "queued" and row["send_after"] is not None:
+                await self.cancel_send(item_id)
+            elif row["status"] == "awaiting_approval" and row["proposal_id"] is not None:
+                await self.app.proposals.decide(row["proposal_id"], False)
+            keyboard = [[InlineKeyboardButton(text=label, callback_data=f"{DONT_BUTTON.format(item_id)}:{key}")
+                         for key, label in DONT_CHOICES[:2]],
+                        [InlineKeyboardButton(text=label, callback_data=f"{DONT_BUTTON.format(item_id)}:{key}")
+                         for key, label in DONT_CHOICES[2:]]]
+            await self._set_buttons(message_id, keyboard)
+            return "Stopped. What should I stop doing?" if row["status"] != "sent" else "What should I stop doing?"
+        item = await self.store.mind_item(row["mind_id"])
+        at = self.now()
+        if choice == "chat":
+            rule = await self.store.add_mind_rule(
+                at, scope="chat", chat_id=row["target_chat_id"], kind="ask", effect="ask", source="button",
+            )
+        elif choice == "person" and item is not None and item["said_by"] is not None:
+            rule = await self.store.add_mind_rule(
+                at, scope="person", person_id=item["said_by"], kind="ask", effect="ask", source="button",
+            )
+        elif choice == "like" and item is not None:
+            like = item["gist"] if item["gist"] != CODE_ASK else row["text"]
+            rule = await self.store.add_mind_rule(
+                at, scope="all", kind="ask", effect="ask", description=f"things like: {like}"[:300], source="button",
+            )
+        elif choice in ("none", "person", "like"):
+            rule = None
+        else:
+            return "Already handled."
+        label = "Nothing saved" if rule is None else f"I'll ask you first (rule #{rule})"
+        await self._set_buttons(message_id, [[InlineKeyboardButton(text=label, callback_data="noop")]])
+        if rule is None:
+            return "Nothing saved." if choice == "none" else "I don't know who that was, so nothing was saved."
+        return f"Got it: I'll ask you first next time (rule #{rule}). Remove it on the Between chats page."
+
+    async def _set_buttons(self, message_id: int | None, keyboard: list[list[InlineKeyboardButton]]) -> None:
+        if message_id is None:
+            return
+        try:
+            await executor.retry_telegram(
+                lambda: self.app.bot.edit_message_reply_markup(
+                    chat_id=self.app.owner_id, message_id=message_id,
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
+                ),
+                sleep=self.app.sleep,
+            )
+        except TelegramAPIError:
+            log.info("could not change the buttons of message %s", message_id)
 
     async def _send_card(self, item_id: int) -> None:
         async with self.dispatch.chat_slot(self.app.owner_id):

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom.mind import CODE_ASK
+from dom.mind import CODE_ASK, describe_rule
 from dom.store.store import UNSEND_WINDOW
 from dom.web.model_settings import _input
 from dom.web.shared import owner_app
@@ -17,12 +17,24 @@ from dom.web.shared import owner_app
 router = APIRouter()
 PREFIX = "/api/between-chats"
 GUARDED_GETS = {PREFIX}  # gists and names from other chats: same-site browsers only, like the chat list
-JSON_POSTS = {f"{PREFIX}/unsend"}
+JSON_POSTS = {f"{PREFIX}/unsend", f"{PREFIX}/rule/remove", f"{PREFIX}/pass-on"}
+ID = Field(gt=0, lt=2**63)
 
 
 class Unsend(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    id: int = Field(gt=0, lt=2**63)  # the delivery's number
+    id: int = ID  # the delivery's number
+
+
+class RemoveRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int = ID
+
+
+class PassOn(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    chat_id: int = Field(gt=-(2**63), lt=2**63)
+    on: bool
 
 _STATES = {
     "open": "Telling you",
@@ -65,6 +77,8 @@ async def _row(app, item: dict, tz: ZoneInfo, now: datetime) -> dict:
         "who": labels[0] if labels else "",
         "source": item["chat_title"] or item["source_title"],
         "source_scope": item["source_scope"],
+        "chat_id": item["source_chat_id"],
+        "pass_on": await app.store.may_pass_on(item["source_chat_id"]),
         "source_msg_id": item["source_msg_id"],
         "target": "Your DM" if item["kind"] == "ask" else "",
         "why": item["why"],
@@ -88,8 +102,16 @@ async def _row(app, item: dict, tz: ZoneInfo, now: datetime) -> dict:
 async def _view(app) -> dict:
     tz = ZoneInfo(app.config.timezone)
     now = app.dispatch.now()
+    rules = []
+    for rule in await app.store.mind_rules():
+        labels = await app.store.person_labels(rule["person_id"]) if rule["person_id"] is not None else []
+        rules.append({
+            "id": rule["id"], "text": describe_rule(rule, {"person": labels[0] if labels else "someone"}),
+            "source": rule["source"], "at": _local(rule["created_at"], tz),
+        })
     return {
         "pings": app.config.between_chats.pings,
+        "rules": rules,
         "items": [await _row(app, item, tz, now) for item in await app.store.mind_log()],
     }
 
@@ -106,3 +128,22 @@ async def unsend(request: Request) -> dict:
     update = await _input(request, Unsend)
     message = await app.dispatch.cross_chat.unsend(update.id)
     return {"ok": message.startswith("Unsent."), "message": message, **await _view(app)}
+
+
+@router.post(PREFIX + "/rule/remove")
+async def remove_rule(request: Request) -> dict:
+    app = owner_app(request)
+    update = await _input(request, RemoveRule)
+    removed = await app.store.revoke_mind_rule(update.id, app.dispatch.now())
+    return {"ok": removed, "message": "Removed." if removed else "Already removed.", **await _view(app)}
+
+
+@router.post(PREFIX + "/pass-on")
+async def set_pass_on(request: Request) -> dict:
+    """The chat's own switch: may what is said there be carried elsewhere in Dom's words."""
+    app = owner_app(request)
+    update = await _input(request, PassOn)
+    changed = await app.store.set_may_pass_on(update.chat_id, update.on)
+    message = ("Dom may pass things on from there." if update.on else "Dom won't put what's said there in his words.") \
+        if changed else "That chat is gone."
+    return {"ok": changed, "message": message, **await _view(app)}

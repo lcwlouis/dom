@@ -41,6 +41,46 @@ def may_hear(item: dict, chat_id: int, scope: Scope) -> bool:
     return item["kind"] == "ask" and item["source_chat_id"] == chat_id and item["source_scope"] == scope
 
 
+def rule_applies(
+    rule: dict, kind: str, source_chat_id: int | None, person_id: int | None = None, target_chat_id: int | None = None,
+) -> bool:
+    """Whether a rule (`mind_rules`) covers carrying an item of this kind from one chat (and person) to another."""
+    if rule["kind"] is not None and rule["kind"] != kind:
+        return False
+    if rule["scope"] == "all":
+        return True
+    if rule["scope"] == "chat":
+        return rule["chat_id"] in (source_chat_id, target_chat_id)
+    if rule["scope"] == "person":
+        return person_id is not None and rule["person_id"] == person_id
+    return rule["chat_id"] == source_chat_id and rule["target_chat_id"] == target_chat_id
+
+
+def switch_for(rules: list[dict], effect: str, *args) -> dict | None:
+    """The first switch (a rule without a description, enforced in code) with this effect that covers the flow."""
+    return next((rule for rule in rules if not rule["description"] and rule["effect"] == effect
+                 and rule_applies(rule, *args)), None)
+
+
+def lessons_for(rules: list[dict], *args) -> list[str]:
+    """What the owner taught Dom in words about this flow, for Jev's decision."""
+    return [rule["description"] for rule in rules if rule["description"] and rule_applies(rule, *args)]
+
+
+def describe_rule(rule: dict, names: dict) -> str:
+    """A rule in plain words, for the owner and Dom's turns."""
+    where = {
+        "all": "anywhere",
+        "chat": f'"{rule.get("chat_title") or rule["chat_id"]}"',
+        "person": names.get("person", "someone"),
+        "pair": f'"{rule.get("chat_title") or rule["chat_id"]}" to "{rule.get("target_title") or rule["target_chat_id"]}"',
+    }[rule["scope"]]
+    what = "pings and answers" if rule["kind"] == "ask" else "anything between chats"
+    effect = {"never": "never", "ask": "ask him first", "free": "fine without asking"}[rule["effect"]]
+    told = f': "{rule["description"]}"' if rule["description"] else ""
+    return f"{what}, {where}: {effect}{told}"
+
+
 def _age(now: datetime, at: str) -> str:
     minutes = max(0, int((now - datetime.fromisoformat(at)).total_seconds() // 60))
     return f"{minutes} min ago" if minutes < 60 else f"{minutes // 60} h ago"
@@ -70,24 +110,28 @@ class Mind:
     async def ask_fields(
         self, chat_id: int, scope: Scope, title: str, *, msg_id: int | None, said_by: int | None, gist: str, why: str,
         at: datetime, mode: Mode,
-    ) -> tuple[dict | None, bool]:
+    ) -> tuple[dict | None, bool, dict | None]:
         """The fields of a new `ask` item for `Store.add_owner_delivery` (None when no item is noted: pings are off, the
-        source is the owner's DM or the ask rests on no real message), and whether this person already has an open ask
-        here. Asking again notes only that on the open item: with pings on there is no second ping, and in shadow the
-        log says so while today's alert goes as before."""
+        source is the owner's DM or the ask rests on no real message), whether this person already has an open ask
+        here, and the owner's switch that says never to ping him about it. Asking again notes only that on the open
+        item: with pings on there is no second ping, and in shadow the log says so while today's alert goes as before.
+        A switch, too, only stops the ping with pings on; in shadow the log says it would have."""
         if mode == "off" or scope == "owner_dm" or msg_id is None:
-            return None, False
+            return None, False, None
         shadow = mode == "shadow"
         if (open_ask := await self.store.open_ask(chat_id, said_by, at, shadow=shadow)) is not None:
             await self.store.note_mind(
                 open_ask["id"], at, "asked again: would not have pinged again" if shadow else "asked again: no second ping",
             )
-            return None, True
+            return None, True, None
+        rule = switch_for(await self.store.mind_rules(), "never", "ask", chat_id, said_by)
+        if rule is not None:
+            why += f"; {'would not have pinged' if shadow else 'not pinged'}: the owner's rule #{rule['id']}"
         return {
             "source_scope": scope, "gist": " ".join(gist.split())[:160] or CODE_ASK, "expires_at": at + ASK_LIFETIME,
             "source_title": " ".join(title.split())[:80] or scope, "source_msg_id": msg_id, "said_by": said_by,
             "why": why, "shadow": shadow,
-        }, False
+        }, False, None if shadow else rule
 
     async def owner_spoke(self, chat_id: int, at: datetime) -> None:
         """The owner wrote in a group: whoever asked for him there can see him now, so their asks are closed."""

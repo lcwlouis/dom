@@ -30,8 +30,8 @@ message, and when someone replies to a hidden one, Dom sees how it began. DMs sh
 ## When someone asks for you
 
 When someone in a group mentions you by your handle or replies to one of your messages, Dom sends you a short alert in
-your DM, and in a group or a friend's DM he can send you a note in his own words. With `[between_chats] pings = "on"` in
-`config.toml`, Dom also remembers each ask for a day: asked again in the same chat, he says he already
+your DM, and in a group or a friend's DM he can send you a note in his own words. With **Pings** set to **On** in
+**Settings → What Dom may do → When someone asks for you**, Dom also remembers each ask for a day: asked again in the same chat, he says he already
 told you instead of pinging you twice, and the ask closes when you write in that group yourself. He also notices an
 ask that does not name you ("anyone know if he's coming?"), in a group or a friend's DM, and lets a reply to you that
 only chats with you go by. The ping reads like a text from a friend ("Sam's asking in Trivia Night if you're still
@@ -39,8 +39,16 @@ coming tonight"); asks within two minutes arrive as one message, asks that come 
 the time you gave, and an urgent one comes at once. To answer, reply to the ping (or just say the answer, if it is
 clear which ask it is for): Dom passes it back to that chat with the usual 30-second preview, and the ask closes. After it
 is sent the preview offers **Unsend** for 48 hours. The default,
-`shadow`, keeps today's alert and only logs what Dom would have done. **Today → Between chats** lists every ask, where
+**Shadow**, keeps today's alert and only logs what Dom would have done. **Today → Between chats** lists every ask, where
 it came from and what became of it.
+
+Tell Dom what you want in your DM: "stop pinging me from the book club", "never ping me about Sam", or "don't ping me
+about polls". A plain rule (a chat or a person, never or ask me first) is kept exactly; one with reasons ("polls are
+never for me") is something Dom weighs when he judges an ask. The preview of an answer Dom is passing on also has
+**Don't do that**: it stops that message and asks what to stop (this chat, this person, things like this, or never
+mind); the first two make Dom show you a card next time instead of sending. **Today → Between chats** lists your rules
+with **Remove**, and each chat has a switch, **Things said here may be passed on**: off, that chat's pings always come
+as the fixed line and are never put in Dom's words.
 
 ## Relays
 
