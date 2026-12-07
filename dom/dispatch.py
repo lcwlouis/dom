@@ -2437,6 +2437,9 @@ class Dispatcher:
                 f"{' '.join(lines)} Say it is built, the tests pass or it runs only where this receipt says so, never "
                 "from the task's own result. "
             )
+            if receipt is not None and isinstance(receipt.get("plugin"), dict):
+                checked += ("It was a plugin build: say you made the plugin only if the receipt says done, and never "
+                            "that it is live or on: it stays off until the owner reviews and approves its card. ")
         async with self._dispatch_slot(chat_id, wait_media=False):
             note = (
                 f"Your desktop task #{ref}{where} {status}. Result: {untrusted(result)} "
@@ -2541,12 +2544,23 @@ class Dispatcher:
         return reminders, tasks
 
     async def _recent_builds(self, chat_id: int) -> list[dict]:
-        """What Dom's code checked on the latest finished builds: what a reply may say about them (turn_ledger)."""
+        """What Dom's code checked on the latest finished builds: what a reply may say about them (turn_ledger). A
+        plugin build's plugin is live only while the owner's approval is of the hash its receipt checked."""
         rows = await self.app.store.desktop_tasks(chat_id, limit=15)
-        return [
-            {"id": row["public_id"], **projects.summary(receipt)}
-            for row in rows if row.get("project") and (receipt := projects.receipt_of(row)) is not None
+        found = [
+            (row, receipt) for row in rows if row.get("project") and (receipt := projects.receipt_of(row)) is not None
         ][:3]
+        approved = {}
+        if any(isinstance(receipt.get("plugin"), dict) for _, receipt in found):
+            approved = {item["name"]: item["approved_hash"] for item in await self.app.store.list_plugins()
+                        if item["status"] == "approved"}
+        builds = []
+        for row, receipt in found:
+            summary = {"id": row["public_id"], **projects.summary(receipt)}
+            if isinstance(plugin := receipt.get("plugin"), dict):
+                summary["live"] = plugin.get("hash") is not None and approved.get(plugin.get("name")) == plugin.get("hash")
+            builds.append(summary)
+        return builds
 
     @staticmethod
     def _active_work_note(reminders: list[dict], tasks: list[dict]) -> str:

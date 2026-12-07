@@ -17,6 +17,7 @@ import logging
 import re
 import tarfile
 import time
+from dataclasses import dataclass, field
 from importlib.resources import files
 from typing import IO
 
@@ -28,6 +29,8 @@ from dom.skills import _visible
 log = logging.getLogger(__name__)
 FOLDER = "plugin/"  # what ships: the plugin's own files in the project
 TEST_FILE = re.compile(r"tests/(?:[^/]+/)*test_[^/]*\.py")
+TESTS_KEPT = 50  # test files listed on the review page
+TESTS_SHOWN = 128 * 1024  # of their text, in all
 BUSY_TRIES = 20  # one plugin process at a time: a trial waits up to this many seconds for a call to end
 PROBLEM_LIMIT = 160
 
@@ -41,16 +44,22 @@ def lib() -> dict[str, str]:
     }
 
 
-def read_archive(archive: IO[bytes]) -> tuple[dict[str, bytes], int]:
-    """The commit's `plugin/` files, from the start of the checks' tar, and how many tests/test_*.py it has. Reads at
-    most the plugin limits' worth of plugin bytes: more files or bytes are refused, as validate_plugin would."""
+def read_archive(archive: IO[bytes]) -> tuple[dict[str, bytes], dict[str, str]]:
+    """The commit's `plugin/` files, from the start of the checks' tar, and its tests/test_*.py as text for the review
+    page (they are never shipped; past TESTS_SHOWN bytes in all, a file's text is left out). Reads at most the plugin
+    limits' worth of plugin bytes: more files or bytes are refused, as validate_plugin would."""
     plugin: dict[str, bytes] = {}
-    size = tests = 0
+    tests: dict[str, str] = {}
+    size = shown = 0
     archive.seek(0)
     with tarfile.open(fileobj=archive, mode="r|") as tar:
         for member in tar:
-            if TEST_FILE.fullmatch(member.name):
-                tests += 1
+            if TEST_FILE.fullmatch(member.name) and member.isfile() and len(tests) < TESTS_KEPT:
+                text = ""
+                if shown + member.size <= TESTS_SHOWN and (handle := tar.extractfile(member)) is not None:
+                    text = handle.read(member.size).decode("utf-8", errors="replace")
+                    shown += member.size
+                tests[member.name] = text
             if not member.name.startswith(FOLDER):
                 continue
             if not member.isfile() or len(plugin) >= MAX_FILES or size + member.size > MAX_BYTES:
@@ -86,24 +95,35 @@ def surfaces(plugin: Plugin) -> dict:
     }
 
 
-def check(runner: PluginRunner | None, archive: IO[bytes], name: str, *, sleep=time.sleep) -> tuple[dict, Plugin | None]:
-    """The plugin check on the commit's tar: the receipt's `plugin` facts, and the plugin when its bytes are valid.
-    Blocks: call it through a thread."""
+@dataclass
+class Checked:
+    """What the plugin check found: the receipt's `plugin` facts, the plugin when its bytes are valid, and the
+    project's tests as text (for the review page, never shipped)."""
+
+    found: dict
+    plugin: Plugin | None = None
+    tests: dict[str, str] = field(default_factory=dict)
+
+
+def check(runner: PluginRunner | None, archive: IO[bytes], name: str, *, sleep=time.sleep) -> Checked:
+    """The plugin check on the commit's tar. Blocks: call it through a thread."""
     found: dict = {"name": name, "error": None}
     try:
-        files_found, found["tests"] = read_archive(archive)
+        files_found, tests = read_archive(archive)
         plugin = validate_plugin(name, files_found)
     except (ValueError, tarfile.TarError, OSError, RecursionError) as error:
         found.update(error="invalid", problem=_problem(error))
-        return found, None
+        return Checked(found)
+    found["tests"] = len(tests)
+    checked = Checked(found, plugin, tests)
     found.update(hash=plugin.hash, files=len(plugin.files), bytes=sum(map(len, plugin.files.values())),
                  surfaces=surfaces(plugin))
     if not found["tests"]:
         found["error"] = "no_tests"
-        return found, plugin
+        return checked
     if runner is None:
         found["error"] = "unavailable"
-        return found, plugin
+        return checked
     found["runner"] = runner.kind
     for attempt in range(BUSY_TRIES):
         try:
@@ -114,13 +134,13 @@ def check(runner: PluginRunner | None, archive: IO[bytes], name: str, *, sleep=t
         except PluginsUnavailable as error:
             log.warning("the plugin check of %s could not run its trial (%s)", name, error)
             found["error"] = "unavailable"
-            return found, plugin
+            return checked
     else:
         found["error"] = "busy"
-        return found, plugin
+        return checked
     trial = found["trial"]
     if trial["error"] is not None:
         found["error"] = "trial"
     elif trial["label"] != "self-test":
         found["error"] = "no_self_test"
-    return found, plugin
+    return checked

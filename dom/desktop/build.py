@@ -129,6 +129,7 @@ class Build:
     offline: dict = field(default_factory=dict)
     test_seconds: int = TEST_SECONDS
     serve_seconds: int = SERVE_SECONDS
+    checked: built.Checked | None = None  # a plugin build's plugin check: its card is made from these bytes
 
     @classmethod
     def from_row(cls, row: dict, mount: str = projects.MOUNT) -> Build:
@@ -400,7 +401,8 @@ async def verify(
             receipt["tests"] = await checks.run_tests(runner, archive, build.manifest.test, build.test_seconds, user,
                                                       build.lib)
         if build.manifest.plugin:
-            receipt["plugin"], _ = await asyncio.to_thread(built.check, plugins, archive, build.manifest.plugin)
+            build.checked = await asyncio.to_thread(built.check, plugins, archive, build.manifest.plugin)
+            receipt["plugin"] = build.checked.found
         if build.manifest.run and build.manifest.port:
             run, shot = await checks.run_app(runner, archive, build.manifest.run, build.manifest.port,
                                              build.serve_seconds, user)

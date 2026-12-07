@@ -7,8 +7,9 @@ three kinds of surface:
 - **Slash commands** that people type in Telegram, such as `/weather Berlin`.
 - **Dashboard panels** that show data on the dashboard's Plugins page.
 
-Dom drafts plugins in the owner DM with `draft_plugin`, or the owner places one
-under `<home>/plugins/<name>/`. Staging runs an isolated trial. Live calls need
+Dom makes plugins with a build in the owner DM (`draft_plugin` starts one; see
+[Plugin builds](../guides/desktop.md)), or the owner places one under `<home>/plugins/<name>/`. A build's card comes
+with the trial its check ran; staging a placed plugin runs an isolated trial. Live calls need
 the owner to review the exact code on the dashboard and approve that version.
 Any change to the files, including the commands, panels, tools, network access or storage declared in
 `plugin.toml`, makes it a new version that needs a fresh review and approval.

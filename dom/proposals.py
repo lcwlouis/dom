@@ -27,7 +27,7 @@ from dom.memory_edit import (
     CHAT_SOURCE, CLOSED, DOCTOR_SOURCE, PENDING_LIMIT, NoteFull, NoteUnreadable, overtaken, same_lines,
     apply_proposal as apply_memory_edit, format_summary as memory_edit_summary, prepare_proposal as prepare_memory_edit,
 )
-from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, PLUGIN_FORMAT, Plugin, validate_name, validate_plugin
+from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, Plugin, validate_plugin
 from dom.plugins.trial import STORAGE_NOTICE, test_run_summary
 from dom import notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
@@ -55,10 +55,6 @@ SETTLED_LABELS = {
     "became_job": "Became a job card",
 }
 CLOSED_PREFIX = "Closed, not applied: "  # what an approval that can't succeed answers
-PLUGIN_DRAFT_FORMAT = (
-    "Put plugin.toml in manifest_toml and main.py in files. The description must match the JSON description. "
-    + PLUGIN_FORMAT
-)
 
 
 class Refused(ValueError):
@@ -281,8 +277,10 @@ def summary(row: dict, *, number: int | None = None) -> str:
         panels = [f"{panel['id']} ({panel['title']})" for panel in body.get("panels", [])]
         files = [f"{path} ({size} bytes)" for path, size in body["files"].items()]
         network = NETWORK_NOTICE if body["network"] else "Network off"
+        built = body.get("build")
+        made = [f"Built in #{built['task']} · tests pass · trial passed"] if isinstance(built, dict) else []
         return "\n".join([
-            heading, body["description"], STORAGE_NOTICE if body.get("storage") else "Storage off",
+            heading, body["description"], *made, STORAGE_NOTICE if body.get("storage") else "Storage off",
             test_run_summary(body["test_run"]) if body.get("test_run") else "Test run pending.",
             f"Tools: {', '.join(tools) or 'none'}",
             f"Commands: {', '.join(commands) or 'none'}", f"Panels: {', '.join(panels) or 'none'}", network,
@@ -386,18 +384,20 @@ class Proposals:
         replaced: list[dict] | None = None,
     ) -> int:
         """`draft=False` proposes a skill as written, without the drafting model's pass. A note edit of Dom's own
-        replaces whatever waits on the same lines; the rows it closed are added to `replaced`."""
-        from_brief = kind in ("plugin", "skill") and "brief" in body
+        replaces whatever waits on the same lines; the rows it closed are added to `replaced`. A plugin is never
+        drafted here: its body is the exact files a build checked (`build`, the plugin's hash on its receipt and what
+        the review page shows of it), or, from Dom's own code, files to stage as they are."""
+        from_brief = kind == "skill" and "brief" in body
+        if kind == "plugin" and "brief" in body:
+            raise ValueError("A plugin is made by a build now, never drafted in one reply.")
         if from_brief:
             name, brief = body.get("name"), body.get("brief")
-            if kind == "plugin":
-                validate_name(name)
             if not isinstance(name, str) or not isinstance(brief, str) or not brief.strip() or len(brief) > BODY_LIMIT:
                 raise ValueError(f"A draft needs a name and a brief of up to {BODY_LIMIT} characters.")
             check_local_private_text(self.app.config, self.app.home, [name, brief])
             body = await self._write_draft(kind, {"name": name, "brief": brief})
         if kind == "plugin":
-            body = await self._draft_plugin(body, authored=from_brief)
+            body = await self._draft_plugin(body)
             title = f"Plugin: {body['name']}"
         elif kind == "soul_edit":
             world = edits_world(body)
@@ -567,17 +567,12 @@ class Proposals:
                 raise ValueError("The drafting model's provider is out of budget or credits, so no job draft was written.") from None
             except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, RecursionError):
                 raise ValueError("The drafting model could not return a job draft.") from None
-        fields = (
-            "name, description, manifest_toml and files (a mapping from filenames to Python source)"
-            if kind == "plugin" else "name, description and body (a reusable procedure in Markdown)"
-        )
         instructions = (
             f"Write a {kind} for Dom's owner to review. Use the supplied brief and produce a complete "
-            f"JSON object with {fields}. Keep the name and requested behaviour. Use only public information. "
-            "Leave out personal data, private notes, chat history, memory and credentials. Return only the JSON object."
+            "JSON object with name, description and body (a reusable procedure in Markdown). Keep the name and "
+            "requested behaviour. Use only public information. Leave out personal data, private notes, chat history, "
+            "memory and credentials. Return only the JSON object."
         )
-        if kind == "plugin":
-            instructions += "\n" + PLUGIN_DRAFT_FORMAT
         try:
             reply = await client.complete([
                 {"role": "system", "content": instructions},
@@ -756,12 +751,18 @@ class Proposals:
         await self.settle_cards()
         return job_ref, drafted["title"]
 
-    async def _draft_plugin(self, body: dict, *, authored: bool) -> dict:
+    async def _draft_plugin(self, body: dict) -> dict:
+        """Stage the plugin's files and make its card's body. From a build, the files must be the very bytes its
+        plugin check passed (the receipt's hash), and that check's trial is this hash's test run."""
         plugin = self._plugin_from_draft(body)
-        if self.app.draft_client is not None and not authored:
-            seed = {key: body[key] for key in ("name", "description", "manifest_toml", "files")}
-            plugin = self._plugin_from_draft(await self._write_draft("plugin", seed))
-        return _plugin_body(plugin, await self.app.plugins.draft(plugin))
+        build = body.get("build")
+        if build is None:
+            return _plugin_body(plugin, await self.app.plugins.draft(plugin))
+        if not isinstance(build, dict) or build.get("hash") != plugin.hash or not isinstance(body.get("test_run"), dict):
+            raise ValueError("These plugin files are not the ones the build's checks passed.")
+        shown = {key: build.get(key) for key in ("task", "project", "commit", "lines")}
+        result = await self.app.plugins.draft(plugin, tested=body["test_run"], build={**shown, "tests": build.get("tests") or {}})
+        return {**_plugin_body(plugin, result), "build": shown}
 
     async def review_plugin_again(self, name: str, digest: str) -> int:
         """File a rejected or retired plugin version back in Waiting for you. The registry makes it pending and

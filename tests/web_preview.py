@@ -39,7 +39,7 @@ from dom.home import Home  # noqa: E402
 from dom.workspace import ensure_workspace  # noqa: E402
 from dom.llm import ChatClient  # noqa: E402
 from dom.models import StoredMessage  # noqa: E402
-from dom.plugins.tools import DRAFT_PLUGIN_TOOL  # noqa: E402
+from dom.plugins.manifest import validate_plugin  # noqa: E402
 from dom.presence import Presence, read_habits  # noqa: E402
 from dom import public_id  # noqa: E402
 from dom.selfwork import task_files  # noqa: E402
@@ -47,7 +47,6 @@ from dom import skills  # noqa: E402
 from dom.skills import Skill, write_skill  # noqa: E402
 from dom.store import Store  # noqa: E402
 from dom.telegram import handlers, owner  # noqa: E402
-from dom.tools import TurnCtx  # noqa: E402
 from dom.web import api as web_api  # noqa: E402
 from dom.web.app import create_app  # noqa: E402
 from dom.web.auth import Auth  # noqa: E402
@@ -655,20 +654,28 @@ async def seed_system(app: handlers.App) -> None:
     runner.trial = lambda *_: {"output": "Planned 2 trips.", "self_test": True}
     runner.self_test = lambda: True
     runner.run_request = lambda folder, request, manifest, *, approved_hash: PANEL
-    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, store, OWNER, app=app)
     for name, description, manifest, source in (
         ("wall_calendar", "Show what is on the wall calendar", CALENDAR, "def events():\n    return ['Dentist on Tuesday']\n"),
         ("trip_planner", "Plan a day trip from two stations", PLUGIN, "def plan(a, b):\n    return f'{a} to {b}'\n"),
     ):
-        await DRAFT_PLUGIN_TOOL.handler({"name": name, "description": description, "files": {"main.py": source}, "manifest_toml": manifest}, ctx)
+        body = {"name": name, "description": description, "files": {"main.py": source}, "manifest_toml": manifest}
+        if name == "trip_planner":  # made by a build: its card shows the build, its receipt and the tests it passed
+            digest = validate_plugin(name, {"plugin.toml": manifest.encode(), "main.py": source.encode()}).hash
+            body |= {"test_run": {"label": "self-test", "elapsed_ms": 40, "output": "Planned 2 trips.", "error": None}, "build": {
+                "task": "d12", "project": "plugin-trip-planner", "commit": "4f2a9c1e0b7d", "hash": digest,
+                "lines": ["Built: plugin-trip-planner at 4f2a9c1e0b7d.", "Tests: passed.",
+                          f"Plugin trip_planner: valid, trial passed (self-test, 40 ms, in the container runner), hash {digest[:12]}…."],
+                "tests": {"tests/test_plan.py": "import domtest\n\n\ndef test_plan():\n    assert domtest.call('tool', 'plan', {'a': 'Central', 'b': 'Harbor'})\n"},
+            }}
+        await app.proposals.create("plugin", "", body, "build" if "build" in body else "chat", notify=False)
     calendar = next(row for row in await store.list_plugins() if row["name"] == "wall_calendar")
     await app.plugins.mark_reviewed("wall_calendar", calendar["hash"])
     await app.plugins.decide("wall_calendar", calendar["hash"], "approve")
     # A plugin the owner turned down: it shows as Rejected, with Review again.
-    await DRAFT_PLUGIN_TOOL.handler({
+    await app.proposals.create("plugin", "", {
         "name": "tide_times", "description": "Show today's tide times", "files": {"main.py": "def tides():\n    return []\n"},
         "manifest_toml": TIDES,
-    }, ctx)
+    }, "chat", notify=False)
     tides = next(row for row in await store.list_plugins() if row["name"] == "tide_times")
     await app.plugins.decide("tide_times", tides["hash"], "reject")
 
