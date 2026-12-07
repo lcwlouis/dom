@@ -1062,3 +1062,25 @@ async def test_a_docker_error_is_never_taken_for_a_container_that_is_gone(tmp_pa
         await sandbox.stop()
     assert sandbox.status() == "error" and sandbox.removal_failed and docker.exists
     assert not await sandbox._discard()  # nor does the shutdown path call it gone
+
+
+async def test_a_stop_that_cannot_run_docker_marks_the_removal_failed(tmp_path):
+    async def no_docker(*args, **kwargs):
+        raise OSError("docker: not found")
+
+    sandbox = LocalSandbox(local_config(tmp_path), run=no_docker)
+    sandbox._status = "ready"
+    with pytest.raises(SandboxError, match="Docker is unavailable"):
+        await sandbox.stop()
+    assert sandbox.status() == "error" and sandbox.removal_failed  # so a later task retries it
+
+
+async def test_discard_keeps_the_removal_flag_in_step_with_the_container(tmp_path):
+    docker = Daemon()
+    docker.rm_fails = True
+    sandbox = LocalSandbox(local_config(tmp_path), run=docker)
+    assert not await sandbox._discard()
+    assert sandbox.removal_failed and docker.exists  # a cancelled or timed-out start left it behind
+    docker.rm_fails = False
+    assert await sandbox._discard()
+    assert not sandbox.removal_failed and not docker.exists  # never stale once it is gone

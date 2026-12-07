@@ -378,19 +378,19 @@ class LocalSandbox:
 
     async def _discard(self) -> bool:
         """Best effort: nothing else owns the container, so stop and remove it whatever state it is in.
-        Failures are logged; the result says whether the container is gone."""
+        Failures are logged; the result (also kept in `removal_failed`) says whether the container is gone."""
         try:
-            if await self._state() is None:
-                return True  # no such container
             gone = True
-            for verb in ("stop", "rm"):
-                if (await self._docker(verb, self.container))[0]:
-                    log.warning("could not %s the desktop container", verb)
-                    gone = False
-            return gone
+            if await self._state() is not None:
+                for verb in ("stop", "rm"):
+                    if (await self._docker(verb, self.container))[0]:
+                        log.warning("could not %s the desktop container", verb)
+                        gone = False
         except SandboxError:
             log.warning("could not discard the desktop container: Docker could not remove it or say it was gone")
-            return False
+            gone = False
+        self.removal_failed = not gone
+        return gone
 
     async def _state(self) -> bytes | None:
         """Whether this container runs (`b"true"` or `b"false"`), or None only when Docker says it has no such
@@ -741,6 +741,8 @@ class LocalSandbox:
             if (state := await self._state()) is not None:
                 await self._remove_container(state == b"true")
         except SandboxError as exc:
+            # Any failure here (Docker unavailable included) may leave the container behind.
+            self.removal_failed = True
             self._status = "error"
             self.error = str(exc)
             raise
