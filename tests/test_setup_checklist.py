@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 import dom.onboarding.status as setup_status
+import dom.onboarding.web as steps_web
 from dom.config import Config, _read_dotenv, load_config, set_dotenv_many
 from dom.telegram import handlers
 from dom.google import STATE_KEY
@@ -33,6 +34,7 @@ def dashboard_home(tmp_path, monkeypatch):
     init_home(tmp_path)
     migrate_database(tmp_path / "state.db")
     setup_status.forget()
+    steps_web.PROBES.clear()
     return tmp_path
 
 
@@ -48,6 +50,7 @@ def dashboard(make_app, tmp_path, monkeypatch):
     app.config = load_config(home)
     web = create_app(app, Auth(Config(home=home, web={"dev_token_env": "DOM_TEST_TOKEN"})))
     setup_status.forget()
+    steps_web.PROBES.clear()
 
     def browser():
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url=ORIGIN, headers={"Authorization": f"Bearer {TOKEN}"})
@@ -254,3 +257,61 @@ async def test_setup_card_is_owner_only_redacts_and_closes_itself(make_app, tmp_
         stored = [row[0] for row in db.execute("SELECT text FROM messages WHERE is_command = 1")]
     assert "/setup" in stored and not any("GOCSPX" in text or OR_KEY in text for text in stored)
     assert "Never paste keys here" in app.bot.of("send", OWNER)[-1][2]
+
+
+# --- the wizard's live probes are limited like the checklist's Check button ------------------------------------------
+
+
+KEY_A, KEY_B = "sk-or-v1-" + "a" * 40, "sk-or-v1-" + "b" * 40
+
+
+def probes_of(calls):
+    return [url for method, url in calls if url.endswith("/key")]
+
+
+async def test_a_wizard_probe_is_not_repeated_within_the_interval(dashboard, monkeypatch):
+    app, home, browser = dashboard
+    calls: list = []
+    mock_httpx(monkeypatch, standard_handler(calls=calls))
+    body = {"step": "openrouter.key", "values": {"key": KEY_A}}
+    async with browser() as client:
+        first = await client.post("/api/onboarding/test", json=body, headers=JSON)
+        again = await client.post("/api/onboarding/test", json=body, headers=JSON)
+        saved = await client.post("/api/onboarding/apply", json=body, headers=JSON)
+    assert first.status_code == again.status_code == saved.status_code == 200
+    assert first.json() == again.json() and saved.json()["ok"] is True
+    assert len(probes_of(calls)) == 1  # one paid check for the test, the repeat, and the save of the same values
+    assert _read_dotenv(home / ".env")["OPENROUTER_API_KEY"] == KEY_A
+
+
+async def test_changed_values_are_never_saved_on_an_earlier_answer_and_wait_for_the_interval(dashboard, monkeypatch):
+    app, home, browser = dashboard
+    calls: list = []
+    mock_httpx(monkeypatch, standard_handler(calls=calls))
+    tested = {"step": "openrouter.key", "values": {"key": KEY_A}}
+    changed = {"step": "openrouter.key", "values": {"key": KEY_B}}
+    async with browser() as client:
+        assert (await client.post("/api/onboarding/test", json=tested, headers=JSON)).status_code == 200
+        refused = await client.post("/api/onboarding/apply", json=changed, headers=JSON)
+        assert refused.status_code == 429 and int(refused.headers["Retry-After"]) > 0
+        assert "again" in refused.json()["detail"].lower() and KEY_B not in refused.text
+        assert (await client.post("/api/onboarding/test", json=changed, headers=JSON)).status_code == 429
+    assert len(probes_of(calls)) == 1  # the changed key was not even tried
+    assert _read_dotenv(home / ".env")["OPENROUTER_API_KEY"] == OR_KEY  # and not saved untested
+
+
+async def test_a_probe_may_run_again_after_the_interval_and_other_steps_are_not_held_up(dashboard, monkeypatch):
+    app, home, browser = dashboard
+    clock = [1000.0]
+    monkeypatch.setattr(steps_web.PROBES, "_clock", lambda: clock[0])
+    calls: list = []
+    mock_httpx(monkeypatch, standard_handler(calls=calls))
+    async with browser() as client:
+        assert (await client.post("/api/onboarding/test", json={"step": "openrouter.key", "values": {"key": KEY_A}}, headers=JSON)).status_code == 200
+        other = await client.post("/api/onboarding/test", json={"step": "models.triage", "values": {}}, headers=JSON)
+        assert other.status_code == 200  # another step of the same module has its own interval
+        clock[0] += setup_status.ONLINE_INTERVAL + 1
+        later = await client.post("/api/onboarding/apply", json={"step": "openrouter.key", "values": {"key": KEY_B}}, headers=JSON)
+    assert later.status_code == 200 and later.json()["ok"] is True
+    assert len(probes_of(calls)) == 2
+    assert _read_dotenv(home / ".env")["OPENROUTER_API_KEY"] == KEY_B

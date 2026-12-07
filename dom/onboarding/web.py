@@ -7,6 +7,10 @@ no payload here ever carries a stored or typed secret back.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import math
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -15,6 +19,7 @@ from dom import doctor
 from dom.config import load_config
 from dom.onboarding.engine import Context, Field, SetupError, Step, TestResult, Values, safe_text
 from dom.onboarding.modules import FIRST_RUN_STEPS, REGISTRY
+from dom.onboarding.status import ONLINE_INTERVAL
 
 # Steps whose save is live at once (a note file, the habits file, an archive): no restart needed after them.
 TAKES_EFFECT_AT_ONCE = frozenset({"soul", "basics.sleep", "backups"})
@@ -60,6 +65,51 @@ def steps_json(ctx: Context, module: str | None) -> dict:
     return {"module": module, "steps": [step_json(ctx, step) for step in steps]}
 
 
+class ProbeLimited(SetupError):
+    def __init__(self, wait: int):
+        super().__init__(f"This was checked a moment ago. Try again in {wait} seconds.")
+        self.wait = wait
+
+
+class ProbeLimit:
+    """The dashboard's wizard checks the live services at most once per step in ONLINE_INTERVAL seconds, like the
+    checklist's Check button, so a signed-in caller can't keep firing paid provider calls. The answer is remembered for
+    the exact values it checked: asking again with them (a test, then the save) costs nothing, and different values wait.
+    A saved result is never reused for what the save changed. Only values' hashes are kept, never the values."""
+
+    def __init__(self, interval: float = ONLINE_INTERVAL, clock: Callable[[], float] = time.monotonic):
+        self._interval, self._clock = interval, clock
+        self._last: dict[tuple[str, str], tuple[float, str, TestResult | None]] = {}
+        self._lock = asyncio.Lock()  # a burst of requests waits for the first one's answer
+
+    def clear(self) -> None:
+        self._last.clear()
+
+    async def test(self, ctx: Context, step: Step, values: Values, *, offline: bool) -> TestResult:
+        if offline or getattr(step, "probe", None) is None:
+            return await step.test(ctx, values, offline=offline)
+        key = (str(ctx.home), step.id)
+        inputs = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+        async with self._lock:
+            now = self._clock()
+            if (hit := self._last.get(key)) and now - hit[0] < self._interval:
+                if hit[1] == inputs and hit[2] is not None:
+                    return hit[2]
+                raise ProbeLimited(math.ceil(self._interval - (now - hit[0])))
+            result = await step.test(ctx, values, offline=offline)
+            self._last[key] = (self._clock(), inputs, result)
+            return result
+
+    def saved(self, ctx: Context, step: Step) -> None:
+        """A save changed what the step would say: its answer isn't reused, and the interval keeps running."""
+        key = (str(ctx.home), step.id)
+        if hit := self._last.get(key):
+            self._last[key] = (hit[0], hit[1], None)
+
+
+PROBES = ProbeLimit()
+
+
 def _step(step_id: object) -> Step:
     step = STEPS.get(step_id) if isinstance(step_id, str) else None
     if step is None:
@@ -89,17 +139,21 @@ def test_json(result: TestResult) -> dict:
     }
 
 
-async def run_test(ctx: Context, step_id: object, values: object, *, offline: bool = False) -> dict:
-    return test_json(await _step(step_id).test(ctx, _values(values), offline=offline))
+async def run_test(
+    ctx: Context, step_id: object, values: object, *, offline: bool = False, limit: ProbeLimit | None = None,
+) -> dict:
+    step, values = _step(step_id), _values(values)
+    return test_json(await (limit.test(ctx, step, values, offline=offline) if limit else step.test(ctx, values, offline=offline)))
 
 
 async def run_apply(
     ctx: Context, step_id: object, values: object, *, confirmed: bool, offline: bool = False, threaded: bool = False,
+    limit: ProbeLimit | None = None,
 ) -> dict:
     """Test, then save. A failed test saves nothing. A step that needs a confirmation (a different Telegram bot) is
     saved only when the request says the owner confirmed it."""
     step, values = _step(step_id), _values(values)
-    result = await step.test(ctx, values, offline=offline)
+    result = await (limit.test(ctx, step, values, offline=offline) if limit else step.test(ctx, values, offline=offline))
     payload = {"ok": False, "changed": False, "detail": "", "test": test_json(result)}
     if result.status == "fail":
         return payload | {"detail": result.detail}
@@ -112,6 +166,8 @@ async def run_apply(
         changes = await asyncio.to_thread(step.apply, ctx, values) if threaded else step.apply(ctx, values)
     except SetupError as exc:
         return payload | {"detail": safe_text(str(exc), ctx.config)}
+    if limit and changes.changed:
+        limit.saved(ctx, step)
     return payload | {"ok": True, "changed": changes.changed, "detail": changes.detail}
 
 
