@@ -29,7 +29,7 @@ async def test_dashboard_uses_configured_socket(tmp_path, monkeypatch, bind, por
     path.write_text(config_text)
     monkeypatch.setenv("DOM_TEST_TOKEN", TOKEN)
     config = load_config(tmp_path)
-    dom = SimpleNamespace(config=config, owner_id=None)
+    dom = SimpleNamespace(config=config, owner_id=None, store=object())
     calls = []
     listener = object()
 
@@ -54,7 +54,7 @@ async def test_blank_bind_refused_before_opening_a_socket(tmp_path, monkeypatch)
     ))
     monkeypatch.setenv("DOM_TEST_TOKEN", TOKEN)
     config = load_config(tmp_path)
-    dom = SimpleNamespace(config=config, owner_id=None)
+    dom = SimpleNamespace(config=config, owner_id=None, store=object())
     monkeypatch.setattr(
         uvicorn.Config, "bind_socket", lambda _: pytest.fail("a blank bind would expose all interfaces"),
     )
@@ -76,7 +76,7 @@ def dashboard(tmp_path, monkeypatch):
     ))
     monkeypatch.setenv("DOM_TEST_TOKEN", TOKEN)
     config = load_config(tmp_path)
-    return SimpleNamespace(config=config, owner_id=None), Auth(config)
+    return SimpleNamespace(config=config, owner_id=None, store=object()), Auth(config)
 
 
 async def test_server_and_date_headers_are_off(dashboard, monkeypatch):

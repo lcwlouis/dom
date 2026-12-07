@@ -92,6 +92,7 @@ class Context:
     surface: Surface = "cli"
     first_run: bool = False
     confirmed: frozenset[str] = frozenset()
+    own_port: int = 0  # the port the setup server listens on: free again at handover, and the dashboard's default
     http: httpx.AsyncClient | None = field(default=None, repr=False)
 
     @property

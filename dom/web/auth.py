@@ -17,6 +17,7 @@ import jwt
 from starlette.requests import HTTPConnection
 
 from dom.config import Config
+from dom.web.login import COOKIE, Sessions
 
 log = logging.getLogger("dom.web")
 
@@ -28,7 +29,7 @@ FETCH_TIMEOUT = 5  # total seconds for one refresh
 DEV_TOKEN_MIN_LENGTH = 32
 CLOCK_LEEWAY = 60  # seconds of clock skew tolerated on exp, nbf and iat
 _TEAM = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.IGNORECASE | re.ASCII)
-Identity = Literal["access", "local"]
+Identity = Literal["access", "local", "session"]  # "session": the one-time-link cookie, a browser and so held to same-origin
 
 
 def _is_loopback(host: str) -> bool:
@@ -64,6 +65,10 @@ class Auth:
                 raise ValueError("Dashboard auth: web.bind must be a loopback address when only a dev token is set.")
         if not (self.issuer or self.dev_token):
             raise ValueError("Dashboard auth needs access_team and access_aud, or a populated dev_token_env.")
+        # A login cookie is accepted only where nothing else vouches for the owner: a token-only dashboard that is
+        # reachable from this machine alone. Behind Access, or on a network address, it is never read.
+        self.cookie_ok = self.token_only and _is_loopback(web.bind)
+        self.sessions: Sessions | None = None
         self._fetch_jwks = fetch_jwks or self._fetch
         self._keys: dict[str, jwt.PyJWK] = {}
         self._expires_at = 0.0  # the key set is fresh until then
@@ -120,6 +125,9 @@ class Auth:
             self.dev_token, token.encode("latin-1"),
         ):
             return "local"
+        session = request.cookies.get(COOKIE)
+        if self.cookie_ok and self.sessions is not None and session and len(session) <= 128 and await self.sessions.valid(session):
+            return "session"
         assertion = request.headers.get("Cf-Access-Jwt-Assertion")
         if not (self.issuer and assertion):
             return None

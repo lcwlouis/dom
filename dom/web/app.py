@@ -28,6 +28,7 @@ from dom.web.api_media import GUARDED_PREFIX as MEDIA_GET_PREFIX, JSON_POSTS as 
 from dom.web.api_world import GUARDED_PREFIX as WORLD_GET_PREFIX, JSON_POSTS as WORLD_POSTS, router as world_router
 from dom.web.api_memory import GUARDED_GETS as MEMORY_GETS, JSON_POSTS as MEMORY_POSTS, router as memory_router
 from dom.web.api_activities import JSON_POSTS as ACTIVITY_POSTS, router as activities_router
+from dom.web.api_onboarding import GUARDED_GETS as ONBOARDING_GETS, router as onboarding_router
 from dom.web.api_noticings import JSON_POSTS as NOTICINGS_POSTS, router as noticings_router
 from dom.web.api_search import GUARDED_GETS as SEARCH_GETS, router as search_router
 from dom.web.api_system import JSON_POSTS as SYSTEM_POSTS, router as system_router
@@ -40,6 +41,8 @@ from dom.web.api_jobs import (
     GUARDED_GETS as JOBS_GETS, GUARDED_PREFIX as JOBS_GET_PREFIX, JSON_POSTS as JOBS_POSTS, router as jobs_router,
 )
 from dom.web.auth import Auth, fetch_site_ok, request_origin, same_origin
+from dom.web.login import StoreSessions
+from dom.web.login_page import LOGIN_POSTS, PUBLIC_GETS, PUBLIC_POSTS, login_router
 from dom.web.desktop import VIEWER_JSON_POSTS, VNC_PATH, VNC_SOCKET, router as desktop_router
 from dom.web.google_picker import PICKER_HEADERS, router as picker_router
 from dom.web.model_settings import JSON_POSTS, is_json, router as model_settings_router
@@ -75,13 +78,28 @@ VNC_HEADERS = {
 }
 
 
-def create_app(dom: App, auth: Auth) -> FastAPI:
+def loopback_hosts(port: int) -> frozenset[str]:
+    """The Host headers a page served from this machine has. Anything else is a DNS-rebinding attempt."""
+    return frozenset({f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"})
+
+
+def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, login_home: Path | None = None) -> FastAPI:
+    """`hosts` limits the Host header (a dashboard on loopback). `login_home` turns on the one-time sign-in link,
+    which needs a token-only loopback dashboard."""
     web = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+    login = login_home is not None and auth.cookie_ok
 
     @web.middleware("http")
     async def protect(request: Request, call_next):
+        if hosts is not None and request.headers.get("Host", "").lower() not in hosts:
+            return PlainTextResponse("Bad host", status_code=400, headers=SECURITY_HEADERS)
         identity = await auth.authenticate(request)
-        if identity is None and not (auth.token_only and request.method == "GET" and request.url.path == CALLBACK_PATH):
+        if identity is None and login and (
+            request.method in ("GET", "HEAD") and request.url.path in PUBLIC_GETS
+            or request.method == "POST" and request.url.path in PUBLIC_POSTS
+        ):
+            response = await call_next(request)  # the sign-in page and its one POST: the code is what proves it
+        elif identity is None and not (auth.token_only and request.method == "GET" and request.url.path == CALLBACK_PATH):
             response = PlainTextResponse("Forbidden", status_code=403)
         elif identity is None:
             # A token-only dashboard has no Access cookie to carry on Google's redirect, so on this one GET path it
@@ -90,7 +108,7 @@ def create_app(dom: App, auth: Auth) -> FastAPI:
             # dom/web/api_google.py). With Access configured the callback needs an Access identity like any request.
             response = await call_next(request)
         elif (
-            request.url.path in HOME_GETS | MEMORY_GETS | SEARCH_GETS | TALK_GETS | JOBS_GETS | CHAT_GETS
+            request.url.path in HOME_GETS | MEMORY_GETS | SEARCH_GETS | ONBOARDING_GETS | TALK_GETS | JOBS_GETS | CHAT_GETS
             or request.url.path == STICKER_PREVIEWS
             or request.url.path.startswith((
                 MEDIA_GET_PREFIX, TRACE_GET_PREFIX, WORLD_GET_PREFIX, FILES_GET_PREFIX, GUEST_FILES_GET_PREFIX, JOBS_GET_PREFIX,
@@ -104,6 +122,7 @@ def create_app(dom: App, auth: Auth) -> FastAPI:
                 JSON_POSTS | PROVIDER_POSTS | STUDIO_POSTS | SPEND_POSTS | SERVICES_POSTS | VIEWER_JSON_POSTS | CHAT_POSTS
                 | MEMORY_POSTS | ACTIVITY_POSTS | WORK_POSTS | JOBS_POSTS | WAITING_POSTS | SYSTEM_POSTS | GOALS_POSTS | NOTICINGS_POSTS | MEDIA_POSTS
                 | WORLD_POSTS | TALK_POSTS | ACCESS_POSTS | GOOGLE_POSTS | ASSISTANT_POSTS | FILES_POSTS | GUEST_FILES_POSTS
+                | (LOGIN_POSTS if login else set())
             )
             and is_json(request) and "Origin" in request.headers
             and same_origin(request, identity)
@@ -134,7 +153,10 @@ def create_app(dom: App, auth: Auth) -> FastAPI:
 
     web.state.dom = dom
     web.state.auth = auth
+    if login:
+        web.include_router(login_router(login_home, lambda: auth.sessions, "/app"))
     web.include_router(redirects_router)
+    web.include_router(onboarding_router)
     web.include_router(api_router)
     web.include_router(access_router)
     web.include_router(google_router)
@@ -189,15 +211,22 @@ def _report_exit(server: DashboardServer, task: asyncio.Task) -> None:
 
 
 @asynccontextmanager
-async def serving(dom: App, auth: Auth | None):
+async def serving(dom: App, auth: Auth | None, *, carried_session: str | None = None):
+    """Run the dashboard. `carried_session` is the hash of a setup-mode session that stays signed in after handover."""
     if auth is None:
         yield
         return
     settings = dom.config.web
     if not settings.bind.strip():
         raise ValueError("web.bind must name a listening address.")
+    if auth.cookie_ok:
+        auth.sessions = StoreSessions(dom.store, auth.dev_token)
+        if carried_session:
+            await auth.sessions.adopt(carried_session)
     server = DashboardServer(uvicorn.Config(
-        create_app(dom, auth), host=settings.bind, port=settings.port,
+        create_app(
+            dom, auth, hosts=loopback_hosts(settings.port) if auth.token_only else None, login_home=dom.config.home,
+        ), host=settings.bind, port=settings.port,
         proxy_headers=False, access_log=False, timeout_graceful_shutdown=10,
         server_header=False, date_header=False,
     ))

@@ -27,9 +27,14 @@ def on_listener(url: str, bind: str, port: int) -> bool:
     return host == bind or _is_loopback(host) and (_is_loopback(bind) or bind in ("0.0.0.0", "::"))
 
 
-def _default_port(web: WebConfig) -> int:
+def default_port(web: WebConfig) -> int:
+    """The dashboard port offered to a home that never set one: not the studio's 8080."""
     untouched = not web.enabled and not web.public_url and web.port == WebConfig.model_fields["port"].default
     return DEFAULT_PORT if untouched else web.port
+
+
+def _default_port(ctx: Context) -> int:
+    return ctx.own_port or default_port(ctx.config.web)
 
 
 def _state(ctx: Context) -> StepState:
@@ -50,7 +55,7 @@ def _fields(ctx: Context, values: Values) -> list[Field]:
     fields = [Field("mode", "Dashboard", "choice", default, choices)]
     mode = values.get("mode", default)
     if mode in ("local", "access"):
-        fields.append(Field("port", "Dashboard port", "number", str(_default_port(web))))
+        fields.append(Field("port", "Dashboard port", "number", str(_default_port(ctx))))
     if mode == "access":
         fields.extend([
             Field("team", "Cloudflare Access team", default=web.access_team, required=True),
@@ -93,7 +98,9 @@ def _validate(ctx: Context, values: Values) -> None:
     studio = ctx.config.studio
     if web and studio.enabled and studio.base_url and on_listener(studio.base_url, web.bind, web.port):
         raise SetupError(f"Port {web.port} is the media studio's address. Choose another dashboard port.")
-    if web and not (ctx.running and ctx.config.web.enabled and (web.bind, web.port) == (ctx.config.web.bind, ctx.config.web.port)):
+    if web and web.port != ctx.own_port and not (
+        ctx.running and ctx.config.web.enabled and (web.bind, web.port) == (ctx.config.web.bind, ctx.config.web.port)
+    ):
         try:
             with socket.create_server(
                 (web.bind, web.port), family=socket.AF_INET6 if ":" in web.bind else socket.AF_INET,

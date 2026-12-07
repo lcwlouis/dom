@@ -8,7 +8,9 @@ import json
 import logging
 import os
 import sqlite3
+import socket
 import subprocess
+import sys
 import tarfile
 from datetime import datetime, timezone
 from functools import partial
@@ -22,7 +24,9 @@ from dom.backup import backup, restore
 from dom.claim import write_claim_code
 from dom.config import Config, load_config
 from dom.onboarding import terminal as onboarding_terminal
+from dom.onboarding.engine import SetupError
 from dom.onboarding.modules import CLI_MODULES
+from dom.onboarding.steps.credentials import prepare_home
 from dom.desktop import network as desktop_network
 from dom.embedding import routed_embedding_client
 from dom.home import Home, init_home
@@ -48,7 +52,9 @@ from dom.packs import seed_local_pack
 from dom.traits import seed_starter_presets
 from dom.usage import UsageRecorder
 from dom.web.app import serving
+from dom.web import setup_mode
 from dom.web.auth import Auth
+from dom.web.login import mint_code
 
 SHUTDOWN_DRAIN_SECONDS = 10
 # `dom run`'s exit code after the dashboard's Restart (EX_TEMPFAIL). Non-zero, so systemd's Restart=on-failure and
@@ -265,8 +271,9 @@ def cmd_import(old_workspace: Path, home: Path, owner_id: int) -> int:
     return 0
 
 
-async def run(home: Path) -> bool:
-    """Run Dom until it stops; True when the owner asked for a restart from the dashboard."""
+async def run(home: Path, *, carried_session: str | None = None) -> bool:
+    """Run Dom until it stops; True when the owner asked for a restart from the dashboard. `carried_session` is a
+    setup-mode login that stays signed in on the dashboard."""
     config = load_config(home)
     try:
         auth = Auth(config) if config.web.enabled else None
@@ -344,7 +351,7 @@ async def run(home: Path) -> bool:
                     "No owner yet: send /claim <code> to @%s (the code is in %s).", me.username, home / ".claim"
                 )
             # aiogram stops on SIGINT/SIGTERM; it waits a bounded time for running handlers.
-            async with serving(app, auth):
+            async with serving(app, auth, carried_session=carried_session):
                 try:
                     await app.media_files.reconcile()  # before anything new is saved
                 except Exception:
@@ -414,6 +421,58 @@ async def _run_logged(home: Path) -> bool:
     return await run(home)
 
 
+async def start(home: Path, *, web: bool = False, lan: str | None = None) -> bool:
+    """`dom run`: in setup mode first when the home is brand new (or `dom setup --web` asks), then Dom itself in the
+    same process. True when Dom should be restarted."""
+    carried = None
+    if web or setup_mode.needs_setup(home):
+        handover = await setup_mode.run(
+            home, running_pid=_running_bot_pid, tty=sys.stdin.isatty(), lan=lan,
+        )
+        if handover is None:
+            return False
+        carried = handover.carried_session
+    return await run(home, carried_session=carried)
+
+
+def cmd_setup_web(home: Path, lan: str | None) -> int:
+    """`dom setup <home> --web`: set up in the browser, then run Dom here."""
+    home = home.resolve()
+    _log_to_stderr()
+    try:
+        prepare_home(home)
+        return RESTART_EXIT if asyncio.run(start(home, web=True, lan=lan)) else 0
+    except SetupError as exc:
+        print(f"Setup stopped: {exc}")
+        return 1
+    except KeyboardInterrupt:
+        print("\nSetup interrupted. Run dom setup --web again to continue.")
+        return 130
+
+
+def cmd_dashboard_link(home: Path) -> int:
+    """A fresh one-time sign-in link for the dashboard on this machine (setup mode or a token-only dashboard)."""
+    try:
+        config = load_config(home)
+    except (OSError, ValueError) as exc:
+        print(f"dashboard-link failed: {exc}")
+        return 1
+    if config.web.enabled and (config.web.access_team or not config.web.dev_token_env):
+        print("This dashboard is protected by Cloudflare Access: sign in through its address instead.")
+        return 1
+    if not config.web.enabled and not setup_mode.needs_setup(home):
+        print(f"The dashboard is off. Turn it on with: dom setup {home} dashboard")
+        return 1
+    port = setup_mode.setup_port(home) if not config.web.enabled else config.web.port
+    print(f"http://127.0.0.1:{port}/app/login#c={mint_code(home)}")
+    print("This link works once and expires in 10 minutes. Open it in a browser on this machine.")
+    if os.environ.get("SSH_CONNECTION"):
+        host = socket.gethostname()
+        user = os.environ.get("USER", "<user>")
+        print(f"From your own computer, forward the port first:  ssh -L {port}:127.0.0.1:{port} {user}@{host or '<this-machine>'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dom")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -427,8 +486,15 @@ def main(argv: list[str] | None = None) -> int:
     setup_wizard.add_argument("module", nargs="?", choices=CLI_MODULES, help="configure one module only")
     setup_wizard.add_argument("--offline", action="store_true", help="skip live probes and save values untested")
     setup_wizard.add_argument("--new-claim-code", action="store_true", help="replace the claim code while unclaimed")
+    setup_wizard.add_argument("--web", action="store_true", help="set up in your browser (setup mode), then start Dom here")
+    setup_wizard.add_argument(
+        "--lan", dest="network_address", nargs="?", const="auto", metavar="ADDRESS",
+        help="with --web: serve setup over HTTPS on one private or Tailscale address of this machine, for 30 minutes",
+    )
     setup_wizard.add_argument("--studio", choices=setup.STUDIO_PATHS, help="skip the studio path question: local, cloud or apis")
     setup_wizard.add_argument("--studio-url", default="", help="the studio's address, for local or cloud")
+    link_cmd = sub.add_parser("dashboard-link", help="print a one-time sign-in link for the dashboard on this machine")
+    link_cmd.add_argument("home", type=Path)
     imp = sub.add_parser("import-v2", help="import a V2 workspace into a home folder")
     imp.add_argument("old_workspace", type=Path)
     imp.add_argument("home", type=Path)
@@ -525,6 +591,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.command} failed: {exc}")
             return 1
         return 0
+    if args.command == "dashboard-link":
+        return cmd_dashboard_link(args.home)
+    if args.command == "setup" and args.web:
+        if args.module or args.offline or args.studio or args.studio_url or args.new_claim_code:
+            print("--web sets up in the browser. Leave out the module, --offline, --studio and --new-claim-code.")
+            return 1
+        return cmd_setup_web(args.home, args.network_address)
+    if args.command == "setup" and args.network_address is not None:
+        print("--lan goes with --web.")
+        return 1
     if args.command == "setup":
         module = args.module
         if args.studio or args.studio_url:
@@ -625,4 +701,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     _log_to_stderr()
-    return RESTART_EXIT if asyncio.run(run(args.home)) else 0
+    try:
+        return RESTART_EXIT if asyncio.run(start(args.home)) else 0
+    except SetupError as exc:
+        print(f"Setup mode could not start: {exc}")
+        return 1
