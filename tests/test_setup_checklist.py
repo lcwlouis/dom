@@ -1,4 +1,4 @@
-"""System → Setup's API, the wizard's steps inside the running dashboard, and /setup in the owner's DM (onboarding PR 3)."""
+"""Settings → Setup's API, the wizard's steps inside the running dashboard, and /setup in the owner's DM (onboarding PR 3)."""
 
 from __future__ import annotations
 

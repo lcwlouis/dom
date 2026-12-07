@@ -16,7 +16,7 @@
   import { navigate } from "$lib/router.svelte";
   import type { Destination, Tab } from "$lib/nav";
 
-  // System → Setup: what is set up and what isn't, one row per part of Dom, each with Set up / Change (the wizard for
+  // Settings → Setup: what is set up and what isn't, one row per part of Dom, each with Set up / Change (the wizard for
   // that part, /app/setup/<module>), a Check that asks the live services, and the command to run on the host where a
   // browser can't change it. `module` is set on the wizard's own page.
   let { destination, tab, module = undefined }: { destination: Destination; tab: Tab; module?: string } = $props();

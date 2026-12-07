@@ -417,7 +417,7 @@ async def _handle_claim(app: App, msg: IncomingMessage, code: str) -> None:
         await app.store.set_owner(msg.sender_id)
         await app.store.resolve_person(msg.sender_id, msg.sender_handle, msg.sender_name)
         app.config = load_config(app.config.home)
-        await _send(app, msg.chat_id, "Done: you are my owner now. Other chats will ask you before I talk in them. Next: /setup, or System → Setup in the dashboard.")
+        await _send(app, msg.chat_id, "Done: you are my owner now. Other chats will ask you before I talk in them. Next: /setup, or Settings → Setup in the dashboard.")
         await owner.refresh_menu(app)
     elif msg.chat_type == "private":
         await _send(app, msg.chat_id, "That code did not work.")
