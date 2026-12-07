@@ -25,6 +25,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from dom import model_lists
+from dom.secrets import reserved_env_vars
 from dom.config import (
     MEDIA_ADDRESS_RULE,
     MEDIA_BASE_URLS,
@@ -491,7 +492,7 @@ def _env_keys_view(app: App) -> dict:
     home = app.config.home
     dotenv_keys = set(_read_dotenv(home / ".env"))
     referenced = set(app.config.secret_names())
-    names = sorted((dotenv_keys | referenced) - PROTECTED_ENV_KEYS)
+    names = sorted((dotenv_keys | referenced) - PROTECTED_ENV_KEYS - reserved_env_vars(app.config))
     return {
         "keys": [
             {"name": name, "set": bool(app.config.secret(name)), "in_dotenv": name in dotenv_keys}
@@ -511,6 +512,8 @@ async def save_env_key(request: Request) -> dict:
     """Write-only .env key update: adds, replaces or clears one non-protected key and refreshes live clients."""
     app = owner_app(request)
     update = await _input(request, EnvKeyUpdate)
+    if update.name in reserved_env_vars(app.config):  # the dashboard's own token and the desktop's keys, by their configured names
+        raise HTTPException(422, f"{update.name} is a protected system credential and cannot be changed from the dashboard.")
 
     async def run() -> dict:
         async with _CONFIG_WRITE:

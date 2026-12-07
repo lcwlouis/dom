@@ -1420,3 +1420,66 @@ export type CarriedData = {
   mode: PacMode;
   tz: string;
 };
+
+/** The setup wizard's steps (dom/onboarding/web.py). A secret field is write-only: nothing here carries its value. */
+export type WizardField = {
+  name: string;
+  label: string;
+  kind: "text" | "secret" | "choice" | "bool" | "number" | "time_range";
+  default: string | null;
+  choices: { value: string; label: string }[];
+  help: string;
+  required: boolean;
+  /** The saved value can't be shown, so leaving this empty keeps it. */
+  keeps_current: boolean;
+};
+export type WizardStep = {
+  id: string;
+  module: string;
+  title: string;
+  tier: "required" | "recommended" | "optional";
+  /** False where the step can't run here (the bot token): `command` is what to run on the machine Dom runs on. */
+  available: boolean;
+  command: string;
+  configured: boolean;
+  detail: string;
+  secrets_set: string[];
+  fields: WizardField[];
+  notices: { id: string; text: string }[];
+};
+export type WizardTest = {
+  status: "ok" | "warn" | "fail";
+  detail: string;
+  checked: boolean;
+  confirmation: string;
+  bot: string;
+  notices: { id: string; text: string }[];
+};
+export type WizardApply = {
+  ok: boolean;
+  changed: boolean;
+  detail: string;
+  needs_confirmation?: boolean;
+  test: WizardTest;
+  /** Dashboard only: the change is saved and takes effect at the next start. */
+  restart_needed?: boolean;
+};
+/** Where the owner stands once Dom has started (or is about to): the bot's name and the line to send it. */
+export type ClaimState = { bot: string; claimed: boolean; claim_line: string; phase?: "setup" | "start" };
+
+/** GET /api/setup: the checklist, one row per part of Dom (dom/onboarding/status.py). */
+export type SetupRow = {
+  id: string;
+  title: string;
+  tier: "required" | "recommended" | "optional";
+  status: "done" | "attention" | "not_set_up" | "unavailable";
+  detail: string;
+  /** The wizard's address, or "" where the browser can't set this up: run `command` on the host instead. */
+  set_up: string;
+  command: string;
+  card_href: string;
+  docs: string;
+  can_test: boolean;
+};
+export type SetupData = { rows: SetupRow[]; required_failing: number };
+export type SetupCheck = { status: "ok" | "warn" | "fail"; name: string; id: string; detail: string };

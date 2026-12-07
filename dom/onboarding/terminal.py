@@ -22,7 +22,7 @@ import httpx
 from dom import doctor, service
 from dom.config import _read_dotenv, load_config
 from dom.onboarding.engine import Context, Field, Notice, SetupError, Step, Values, safe_text, validate_secret
-from dom.onboarding.modules import FIRST_RUN_STEPS, REGISTRY
+from dom.onboarding.modules import FIRST_RUN_STEPS, REGISTRY, module_status
 from dom.onboarding.notices import TAILSCALE, ZDR_NOTICE
 from dom.onboarding.steps.credentials import BOT_CHANGE, TOKEN, prepare_home, require_bot_change_confirmation
 from dom.onboarding.steps.integrations import BACKUPS, cron_line, google_redirect
@@ -215,17 +215,10 @@ class Terminal:
     def summary(self, ctx: Context) -> str:
         modules = {m.id for m in REGISTRY.values() if not m.platforms or ctx.platform in m.platforms}
         checks = doctor.collect(ctx.home, modules=modules)
+        labels = {"unavailable": "Unavailable here", "attention": "Needs attention", "done": "Set up", "not_set_up": "Not set up"}
         for module in REGISTRY.values():
-            if not module.available(ctx.config):
-                continue
-            if module.platforms and ctx.platform not in module.platforms:
-                status = "Unavailable here"
-            else:
-                ready = module.configured(ctx)
-                attention = any(check.module == module.id and (check.status == "fail" or (ready and check.status == "warn"))
-                                for check in checks)
-                status = "Needs attention" if attention else "Set up" if ready else "Not set up"
-            self.say(f"  {module.title}: {status}")
+            if (status := module_status(module, ctx, checks)) != "hidden":
+                self.say(f"  {module.title}: {labels[status]}")
         if not self.tty:
             return ""
         choices = ", ".join(module.id for module in REGISTRY.values() if module.steps)

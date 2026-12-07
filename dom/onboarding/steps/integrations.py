@@ -53,6 +53,10 @@ def _google_fields(ctx: Context, _values: Values) -> list[Field]:
 
 
 def _google_keys(ctx: Context, values: Values) -> dict[str, str]:
+    # The dashboard may write the client only while Google is disconnected, so a browser session can't swap the OAuth
+    # client under a live connection. Disconnecting first is the explicit way to change it.
+    if ctx.surface == "web" and google_state(ctx)[1].get("status") == "connected":
+        raise SetupError("Disconnect Google first (Settings → Services → Google), then change the client.")
     google_redirect(ctx)
     keys = {item.secret_env: values[item.name] for item in _google_fields(ctx, values) if values.get(item.name)}
     for item in _google_fields(ctx, values):
@@ -69,7 +73,7 @@ def _save_google(ctx: Context, values: Values) -> Changes:
 
 GOOGLE = SetupStep(
     "google.client", "google", "Google OAuth client", _google_fields, _google_current, _save_google,
-    _google_keys, tier="optional", surfaces=CLI,
+    _google_keys, tier="optional", surfaces=CLI | {"web"},
 )
 
 

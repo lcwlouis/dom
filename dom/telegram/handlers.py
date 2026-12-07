@@ -417,7 +417,7 @@ async def _handle_claim(app: App, msg: IncomingMessage, code: str) -> None:
         await app.store.set_owner(msg.sender_id)
         await app.store.resolve_person(msg.sender_id, msg.sender_handle, msg.sender_name)
         app.config = load_config(app.config.home)
-        await _send(app, msg.chat_id, "Done: you are my owner now. Other chats will ask you before I talk in them.")
+        await _send(app, msg.chat_id, "Done: you are my owner now. Other chats will ask you before I talk in them. Next: /setup, or System → Setup in the dashboard.")
         await owner.refresh_menu(app)
     elif msg.chat_type == "private":
         await _send(app, msg.chat_id, "That code did not work.")
@@ -501,7 +501,7 @@ async def _relay(
 
 
 _SILENT_NON_OWNER_COMMANDS = frozenset({
-    "/plugins", "/studio", "/skills", "/assistant", "/ownwork",
+    "/plugins", "/studio", "/skills", "/assistant", "/ownwork", "/setup",
     "/t3", "/tasks", "/relay", "/export", "/import",
 })
 _OWNER_ONLY_COMMANDS = _SILENT_NON_OWNER_COMMANDS | frozenset({
@@ -564,6 +564,9 @@ async def _execute_core_owner_command(
         else:
             await owner.show_plugins(app)
             await owner.record_event(app, f"{who} ran /plugins")
+        return
+    if command == "/setup":
+        await owner.show_setup(app, msg.text.split()[1:])
         return
     if command == "/studio":
         from dom.studio.profile import status_text

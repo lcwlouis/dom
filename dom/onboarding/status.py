@@ -1,0 +1,89 @@
+"""The setup checklist: one row per module, derived from the config, `.env`, the store and doctor, never stored."""
+
+from __future__ import annotations
+
+import time
+
+from dom import doctor
+from dom.onboarding.engine import Context, safe_text
+from dom.onboarding.modules import REGISTRY, Module, module_status
+
+TTL = 60  # seconds an offline answer is reused
+PLUGIN_TTL = 3600  # the bubblewrap self-test is slow
+ONLINE_INTERVAL = 30  # seconds between online checks of one module
+DOCS = "docs/guides/troubleshooting.md"
+
+_cache: dict[str, tuple[float, object]] = {}
+
+
+def _cached(key: str, ttl: float, make):
+    now = time.monotonic()
+    if (hit := _cache.get(key)) and now - hit[0] < ttl:
+        return hit[1]
+    value = make()
+    _cache[key] = (now, value)
+    return value
+
+
+def forget() -> None:
+    """Drop what was remembered, so the next list is read fresh (after a setup step saved something)."""
+    _cache.clear()
+
+
+def _checks(ctx: Context) -> list[doctor.Check]:
+    modules = {m.id for m in REGISTRY.values() if (not m.platforms or ctx.platform in m.platforms) and m.id != "plugins"}
+    checks = _cached(f"checks:{ctx.home}", TTL, lambda: doctor.collect(ctx.home, modules=modules))
+    if "plugins" in {m.id for m in REGISTRY.values() if not m.platforms or ctx.platform in m.platforms}:
+        checks = [*checks, *_cached(f"plugins:{ctx.home}", PLUGIN_TTL, lambda: doctor.collect(ctx.home, modules={"plugins"}))]
+    return checks
+
+
+def _detail(module: Module, ctx: Context, checks: list[doctor.Check]) -> str:
+    mine = [check for check in checks if check.module == module.id]
+    worst = next((check for check in mine if check.status == "fail"), None) or next(
+        (check for check in mine if check.status == "warn"), None,
+    )
+    if worst is not None:
+        return worst.detail
+    lines = [step.current(ctx).detail for step in module.steps if step.current(ctx).detail]
+    return " ".join(lines) or next((check.detail for check in mine), "")
+
+
+def row(module: Module, ctx: Context, checks: list[doctor.Check]) -> dict:
+    status = module_status(module, ctx, checks)
+    browser = any(ctx.surface in step.surfaces for step in module.steps)
+    return {
+        "id": module.id, "title": module.title, "tier": module.tier, "status": status,
+        "detail": safe_text(_detail(module, ctx, checks), ctx.config),
+        # Where a step can't run in the browser (the bot token), the row says what to run on the host instead.
+        "set_up": f"/app/setup/{module.id}" if browser else "",
+        "command": "" if browser else module.command,
+        "card_href": module.card_href,
+        "docs": f"{DOCS}#{module.doc_anchor}" if module.doc_anchor and status == "attention" else "",
+        "can_test": bool(module.check_ids),
+    }
+
+
+def rows(ctx: Context) -> dict:
+    """Offline status for every module this release has, in the order the checklist shows them."""
+    checks = _checks(ctx)
+    items = [row(module, ctx, checks) for module in REGISTRY.values() if module_status(module, ctx, checks) != "hidden"]
+    return {"rows": items, "required_failing": sum(item["tier"] == "required" and item["status"] == "attention" for item in items)}
+
+
+def online(ctx: Context, module_id: str) -> list[dict]:
+    """A module's online checks, at most one run per module every ONLINE_INTERVAL seconds."""
+    module = REGISTRY.get(module_id)
+    if module is None or not module.available(ctx.config) or (module.platforms and ctx.platform not in module.platforms):
+        raise KeyError(module_id)
+    key = f"online:{ctx.home}:{module_id}"
+    now = time.monotonic()
+    if (hit := _cache.get(key)) and now - hit[0] < ONLINE_INTERVAL:
+        return hit[1]
+    checks = [
+        {"status": check.status, "name": check.name, "id": check.id, "detail": safe_text(check.detail, ctx.config)}
+        for check in doctor.collect(ctx.home, online=True, modules={module_id})
+    ]
+    _cache[key] = (now, checks)
+    return checks
+

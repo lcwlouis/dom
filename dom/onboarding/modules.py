@@ -55,6 +55,20 @@ class Module:
         return False
 
 
+def module_status(module: Module, ctx: Context, checks: list[doctor.Check]) -> str:
+    """`done`, `attention` (a failing check, or a warning on a module that is set up), `not_set_up`, `unavailable`
+    (not on this platform) or `hidden` (the feature isn't in this release)."""
+    if not module.available(ctx.config):
+        return "hidden"
+    if module.platforms and ctx.platform not in module.platforms:
+        return "unavailable"
+    ready = module.configured(ctx)
+    attention = any(
+        check.module == module.id and (check.status == "fail" or (ready and check.status == "warn")) for check in checks
+    )
+    return "attention" if attention else "done" if ready else "not_set_up"
+
+
 REGISTRY = {
     item.id: item for item in (
         Module("telegram", "Telegram", "required", (TELEGRAM,), ("telegram.token", "telegram.privacy", "telegram.menu"), doc_anchor="telegram.token"),
