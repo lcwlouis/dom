@@ -639,6 +639,7 @@ class LocalSandbox:
         try:
             async with asyncio.timeout(settings.start_timeout_seconds):
                 await self._wait_until_ready(client.health)
+                failure = "API gateway check did not finish"
                 if (what := await client.gateway_open()) is not None:
                     failure = GATEWAY_OPEN.format(what=what)
                 else:

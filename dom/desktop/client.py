@@ -181,12 +181,15 @@ class SandboxClient:
         """None when the API refuses every GATEWAY_PROBES request (a 4xx); otherwise what got through, or what could
         not be checked. Fails closed: an error, a redirect or a 5xx counts as open."""
         for what, headers, path in GATEWAY_PROBES:
-            try:
-                response = await self.http.get(
-                    f"{self.base_url}/v1/{path}", headers=headers, timeout=15, follow_redirects=False,
-                )
-            except httpx.HTTPError:
-                return what
+            for attempt in range(2):  # one retry, so a single network hiccup doesn't cost a container restart
+                try:
+                    response = await self.http.get(
+                        f"{self.base_url}/v1/{path}", headers=headers, timeout=15, follow_redirects=False,
+                    )
+                    break
+                except httpx.HTTPError:
+                    if attempt:
+                        return what
             if not 400 <= response.status_code < 500:
                 return what
         return None
