@@ -409,7 +409,7 @@ async def test_a_built_plugins_trial_matches_the_one_its_card_would_run(tmp_path
     """The receipt's plugin check (plugins-as-builds spec §2) trials the commit's plugin/ bytes: the same hash and the
     same result as registry.draft gets for those bytes, in the same sandbox."""
     main = "from _dom import run, self_test, tool\n\n@tool\ndef length(**kw):\n    return 'x'\n\n" \
-           "@self_test\ndef check():\n    return 'measured ' + length()\n\nrun()\n"
+           "\x40self_test\ndef check():\n    return 'measured ' + length()\n\nrun()\n"
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w") as out:
         for path, text in {"plugin/plugin.toml": MANIFEST, "plugin/main.py": main, "tests/test_length.py": "x = 1\n"}.items():

@@ -31,7 +31,7 @@ def roll(sides=6):
     return str(min(sides, 4))
 
 
-@self_test
+\x40self_test
 def check():
     return "ok"
 
@@ -252,12 +252,12 @@ def roll(sides=6):
     return str(double(sides))
 
 
-@command
+\x40command
 def dice(text, scope):
     return f"{text}|{scope}"
 
 
-@panel
+\x40panel
 def summary():
     return {"title": "Dice"}
 
@@ -269,7 +269,7 @@ def count():
     return str(total)
 
 
-@self_test
+\x40self_test
 def check():
     return "fine"
 
@@ -301,7 +301,7 @@ class Plugin(unittest.TestCase):
 def test_domtest_says_when_there_is_no_self_test(tmp_path):
     project = tmp_path / "plugin-dice"
     (project / "plugin").mkdir(parents=True)
-    (project / "plugin" / "main.py").write_text(MAIN.replace("@self_test\ndef check():\n    return \"ok\"\n", ""))
+    (project / "plugin" / "main.py").write_text(MAIN.replace("\x40self_test\ndef check():\n    return \"ok\"\n", ""))
     done = run_tests(project, """import unittest
 
 import domtest
