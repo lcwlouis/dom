@@ -169,7 +169,10 @@
     {#if target.scope === "group"}
       <section aria-labelledby="info-send" class="grid gap-2 border-t pt-4">
         <h2 id="info-send" class={heading}>Send as Dom</h2>
-        <SendAsDom chatId={target.id} title={target.title} {relay} />
+        <!-- Keyed so a draft never carries over to another group. -->
+        {#key target.id}
+          <SendAsDom chatId={target.id} title={target.title} {relay} />
+        {/key}
       </section>
       <div class="border-t pt-4">
         <Button variant="destructive" size="sm" disabled={busy} aria-label={`Leave ${target.title}`} onclick={() => (leaving = true)}>Leave group</Button>
