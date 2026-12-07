@@ -56,6 +56,7 @@ STEPS, FIELDS, TEST, APPLY, STATE, START = (
     f"/api/onboarding/{name}" for name in ("steps", "fields", "test", "apply", "state", "start")
 )
 PAGE = "/app/onboarding"
+STARTING = "Dom is starting. Nothing more can be changed here."
 GETS = {STEPS, STATE}
 POSTS = {FIELDS, TEST, APPLY, START} | LOGIN_POSTS
 
@@ -127,7 +128,7 @@ def create_setup_app(
         elif not signed_in:
             response = PlainTextResponse("Sign in with the link from dom dashboard-link.", status_code=401)
         elif request.method == "POST" and path in {FIELDS, TEST, APPLY} and controller.handover is not None:
-            response = JSONResponse({"detail": "Dom is starting. Nothing more can be changed here."}, status_code=409)
+            response = JSONResponse({"detail": STARTING}, status_code=409)
         elif request.method == "POST" and not (is_json(request) and "Origin" in request.headers and same_origin(request, "session")):
             response = PlainTextResponse("Forbidden", status_code=403)
         elif request.method == "GET" and path in GETS and not fetch_site_ok(request, "session"):
@@ -172,12 +173,16 @@ def create_setup_app(
     async def test(request: Request) -> dict:
         data = await body(request)
         async with controller.busy:
+            if controller.handover is not None:  # Start committed while this waited for the lock
+                return JSONResponse({"detail": STARTING}, status_code=409)
             return await steps_web.run_test(ctx(), data.get("step"), data.get("values", {}), offline=data.get("offline") is True)
 
     @web.post(APPLY)
     async def apply(request: Request) -> dict:
         data = await body(request)
         async with controller.busy:
+            if controller.handover is not None:  # Start committed while this waited for the lock
+                return JSONResponse({"detail": STARTING}, status_code=409)
             result = await steps_web.run_apply(
                 ctx(), data.get("step"), data.get("values", {}), confirmed=data.get("confirmed") is True,
                 offline=data.get("offline") is True,
