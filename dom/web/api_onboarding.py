@@ -125,7 +125,7 @@ async def jobs_draft(request: Request) -> dict:
     if spec is None:
         raise HTTPException(404, "Unknown job template.")
     if not _ctx(request).config.jobs.enabled:  # the file, so a switch just saved counts before the restart
-        raise HTTPException(409, "Turn on scheduled jobs first (System → Setup → Scheduled jobs).")
+        raise HTTPException(409, "Turn on scheduled jobs first (Settings → Setup → Scheduled jobs).")
     try:
         proposal_id = await dom.proposals.create("job", spec.title, spec.model_dump(), "setup", notify=False)
     except ValueError as error:
