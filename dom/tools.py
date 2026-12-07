@@ -287,7 +287,7 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
             return "error: reminder not found; use list to find its id"
         if action == "update":
             if isinstance(new_text := args.get("text"), str) and new_text != row["text"] and await ctx.reminders.holds(new_text):
-                return INSTRUCTION_TEXT_REFUSED
+                return _instruction_refused(ctx)
             result = await ctx.reminders.update(reminder_id, args, expected_created_at=row["created_at"])
         elif await ctx.reminders.cancel(reminder_id, row["created_at"]):
             result = ctx.reminders.describe({**row, "status": "cancelled"})
@@ -298,10 +298,10 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     goal_id = None
     if goal_ref is not None:
         if ctx.app is None or (goal_id := await ctx.app.store.resolve("g", goal_ref)) is None or await ctx.app.goals.get(goal_id) is None:
-            return f"error: Goal #{goal_ref} not found."
+            return UNKNOWN_GOAL
     text, repeat = args.get("text"), args.get("repeat", "")
     if isinstance(text, str) and await ctx.reminders.holds(text):
-        return INSTRUCTION_TEXT_REFUSED
+        return _instruction_refused(ctx)
     try:
         reminder_id, due = await ctx.reminders.schedule(args.get("when"), text, args.get("importance", "normal"), repeat)
     except PastReminderTime:
@@ -321,11 +321,26 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     return json.dumps(result)
 
 
+UNKNOWN_GOAL = (
+    "error: goal_id does not match any of the owner's goals, so nothing was saved. goal_id is optional and is only "
+    "ever an id the goals tool listed. Call remind again with goal_id left out entirely, and do not guess another id."
+)
 INSTRUCTION_TEXT_REFUSED = (
     "error: this text reads like an instruction for you, and a reminder is sent word for word, so nothing was saved. "
     "Write it as a note to the owner. For scheduled work that looks something up or composes something, use propose_job "
     "if it is offered; otherwise say you can't schedule that."
 )
+INSTRUCTION_TEXT_JOBS_OFF = (
+    "error: this text reads like an instruction for you, and a reminder is sent word for word, so nothing was saved. "
+    "Scheduled jobs are turned off, so Dom can't look something up or compose it on a schedule. Tell the owner that "
+    "plainly. If a plain note would still help (for example \"Check the top tech headline\"), offer to set that as a "
+    "reminder, and call remind again only after he agrees."
+)
+
+
+def _instruction_refused(ctx: TurnCtx) -> str:
+    jobs = getattr(getattr(getattr(ctx.app, "config", None), "jobs", None), "enabled", True)
+    return INSTRUCTION_TEXT_REFUSED if jobs else INSTRUCTION_TEXT_JOBS_OFF
 
 
 NO_NAGGING = (
@@ -350,7 +365,9 @@ REMIND_TOOL = Tool(
         "Give an ISO-8601 date and time in the configured timezone or "
         "with an offset. For a clear clock time given without a date, use its next occurrence in the owner's time zone. "
         "The result gives the scheduled local time, reminder text and repeat setting. "
-        "Pass goal_id to link the reminder to one of the owner's goals."
+        "goal_id is optional and almost always left out: pass it only to link the reminder to a goal whose id the "
+        "goals tool listed this turn, and never make one up. If propose_job is not offered, scheduled jobs are turned "
+        "off: say so plainly rather than retrying, and offer a plain reminder only if one fits."
     ),
     schema={
         "type": "object",
@@ -363,7 +380,7 @@ REMIND_TOOL = Tool(
             "importance": {"type": "string", "enum": ["critical", "normal", "casual"], "default": "normal"},
             "repeat": {"type": "string", "enum": ["", "daily", "weekdays", "weekly"], "default": ""},
             "repeat_phrase": {"type": "string", "description": "Quote the owner's exact words specifying the recurring cadence in their language."},
-            "goal_id": {"type": "string", "description": "A goal's id, as the goals tool lists it"},
+            "goal_id": {"type": "string", "description": "Optional. Omit it. Only an existing goal's id exactly as the goals tool listed it; never invent one, and never pass a placeholder such as auto, none or 0."},
         },
         "required": ["action"],
     },

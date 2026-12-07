@@ -326,7 +326,7 @@ def test_links_to_a_screened_domain_are_allowed(text):
     (json.dumps({"bubbles": [{"text": "a" * 1501}]}), "no", "too long"),
     (json.dumps({"bubbles": [{"text": "a"}] * 4}), "no", "too long"),
     (BRIEF, "yes", "flagged"),
-    (BRIEF, "uncertain", "screen unavailable"),
+    (BRIEF, "uncertain", "screen could not decide"),
 ])
 async def test_vet_holds_output_without_sending_or_retrying(make_app, content, decision, detail):
     app = await ready(make_app, content)
@@ -363,6 +363,45 @@ async def test_change_during_compose_drops_result(make_app, monkeypatch, change)
     monkeypatch.setattr(app.dispatch, "_compose_turn", changed)
     await tick(app)
     assert (await latest(app, job))["state"] == "off" and not app.bot.of("send")
+
+
+@pytest.mark.parametrize("note", [
+    "Nothing to send today.", "Nothing to report this morning.", "No news today, so nothing to share.",
+    "Nothing new on that front.",
+])
+async def test_a_note_saying_there_is_nothing_to_send_is_recorded_as_nothing_not_held(make_app, note):
+    app = await ready(make_app, json.dumps({"bubbles": [{"text": note}]}))
+    app.jev.answer = lambda *_: verdict(confidence=0.4)  # the screen would have been undecided
+    job = await create(app)
+    await tick(app)
+    run = await latest(app, job)
+    assert run["state"] == "nothing" and not run["detail"] and not run["output"]
+    assert not sends(app) and not await owner_events(app, "did not run")
+    assert (await app.store.get_job(job["id"]))["failures"] == 0
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Nothing to send today.", True), ("no news today", True), ("Top headline: Apple ships a new chip", False),
+    ("Nothing to send today, but see https://source.test/story", False),
+    ("Nothing beats a quiet morning. Apple shipped a chip and Nvidia fell 3%, and " + "more " * 60, False),
+])
+def test_says_nothing_to_send_only_for_a_short_note_with_no_content(text, expected):
+    from dom.scheduled import says_nothing_to_send
+    assert says_nothing_to_send(text) is expected
+
+
+async def test_an_unavailable_screen_is_told_apart_from_an_undecided_one(make_app, caplog):
+    caplog.set_level("INFO")
+    app = await ready(make_app, BRIEF)
+
+    def down(state, key):
+        raise JevUnavailable
+
+    app.jev.answer = down
+    job = await create(app)
+    await tick(app)
+    assert (await latest(app, job))["detail"] == "output screen unavailable"
+    assert "output screen unavailable" in caplog.text
 
 
 async def test_no_response_is_success_and_clears_failure_streak(make_app):
