@@ -313,11 +313,12 @@ run in the project folder, and `port` (3000–5899, except 4096, which the image
 **Which container sees what.** A local owner container mounts its own staging folder,
 `<home>/projects/.building/<container>/`, at `/projects`, and only when the workspace mount works for it too (same
 user check). The folder is empty except during a build: Dom moves the one project being built into it when the build
-starts and back when it ends, however it ends. Before moving it back, Dom kills every process in the container that
-still touches `/projects` (its working folder, an open or mapped file). If it cannot be sure none is left, it stops
-the container. Dom runs that from this computer with `docker exec` and the image's own `/usr/bin/python3 -I`, not
-through the container's shell, so a rigged `~/.bashrc` or `PATH` can't answer for it. It is still housekeeping, so
-leftovers don't watch the next build, not a boundary: the checks never rely on it. At startup and before every owner task, Dom clears the folder. Only the project the container's latest
+starts and back when it ends, however it ends. Before moving it back, Dom removes the container, with everything the
+build left running in it; the browser profile and the workspace are folders on this computer, so they stay, and the
+next task starts a fresh container. If the container can't be removed, Dom kills every process in it that still
+touches `/projects` (its working folder, an open or mapped file) before moving the project, from this computer with
+`docker exec` and the image's own `/usr/bin/python3 -I`, not through the container's shell. That is housekeeping,
+not a boundary: the checks never rely on it. At startup and before every owner task, Dom clears the folder. Only the project the container's latest
 build named goes back to `owner/`; anything else found there goes to `projects/.quarantine/` and is logged, never into
 `owner/`. A plain owner task sees an empty `/projects`. No other project, and nothing of `own/`, is ever in a
 container. Guest and `self-work` containers get no `/projects` at all. While a project is in a build it is missing from
@@ -345,8 +346,8 @@ never count as the build's work.
   options that run programs (`--exec`, `--upload-pack`, `--ext-diff` and the like). Every git call runs with hooks,
   credential helpers, fsmonitor, editors and every transport turned off (`protocol.allow=never`), and with every
   filter and diff driver the repo's own config defines overridden empty. This list shapes what the engine is offered;
-  it is **not** a network boundary. The desktop's `run_shell` and `run_python` tools still have the desktop's network,
-  and they can run any git command.
+  it is **not** a network boundary. The desktop's `run_shell` and `run_python` tools can run any git command; what
+  keeps a build off the internet is the cut below.
 - `run_tests`: the manifest's test command, in its own process group, killed after `[desktop.builds] test_seconds`
   (default 100). It returns the exit code and the last 3,000 characters of output. The test and run commands get a
   fresh, empty home (with its XDG folders) and no per-user config: no Python user site (`PYTHONNOUSERSITE`), npm's user
@@ -363,7 +364,47 @@ planted earlier on the container user's `PATH`, a user site or a script file swa
 shell that starts it is still the container user's own (the sandbox's shell reads `~/.bashrc`, and a function there
 can stand in for any command), so nothing it answers counts for the receipt.
 
-The tools add no package installs and no network: the container's network rules are unchanged.
+The tools add no package installs.
+
+**No internet during a build.** For the length of a build, the desktop container has no internet: no route out, no
+DNS, and no other container on the desktop network. It stays on that network, because Dom reaches the desktop's API
+through the port Docker publishes for it, and a container taken off its network, or moved to an internal one, loses
+that port. Instead (`dom/desktop/offline.py`):
+
+- Before the build starts, a short-lived helper container joins the desktop container's network namespace and cuts
+  it off. Every default route goes (IPv4 and IPv6). Docker's own DNS resolver, `127.0.0.11`, is routed to a blackhole,
+  because that resolver forwards from the host and would answer without a route. Routes only steer sockets that ask
+  the routing table, and a socket bound to a device (`SO_BINDTODEVICE`) skips them, so the packets themselves are
+  dropped too, with `tc` on each interface's way out: on loopback, everything to the resolver; on every other
+  interface, everything but ARP and packets to the desktop network's gateway, which the published API's replies go
+  to. Other containers on the desktop network get no answer.
+- The helper is the desktop container's own image, by the id Docker reports for that container, run with
+  `--pull=never`, so its `ip` and `tc` are the image's, untouched by anything that ran in the desktop. It joins the
+  container by id, so it can never act on a newer container of the same name. It runs as root with
+  `--cap-drop ALL` plus `NET_ADMIN` only, `no-new-privileges` and a read-only root, checks that every route change
+  and filter is in place before it exits, and is removed when done. The desktop container has no `NET_ADMIN`, so
+  nothing in it, root included, can change a route or a filter.
+- Dom then checks from inside the desktop container, with `docker exec` and `/usr/bin/python3 -I` rather than its
+  shell: no route through a gateway (IPv4 or IPv6), a public name that does not resolve, and no answer from the
+  resolver to a socket bound to loopback, over UDP or TCP. A cut that can't be made or proven means no build: the
+  task fails with the reason, and the container, which may be half cut, is removed.
+- When the build ends, however it ends, Dom checks again that the cut held, then removes the container. Nothing puts
+  its network back: whatever the build left running goes with it, and the next task starts a fresh container with
+  the usual network. A build whose container could reach out at the end, or whose end check could not run, is
+  partly done at best.
+- If the container can't be removed, it stays as it is, cut off, and Dom tells the owner in the DM and in his own event
+  log. No task runs in it: the next one starts only once Dom can remove it. At startup, Dom removes any container a
+  previous process left; if that fails while a build was running there, he reports it the same way.
+- Plain owner tasks, guest and `self-work` containers, and the check containers are never touched.
+
+What stays reachable during a build: the container's own loopback (the build's servers, and the browser looking at
+the app), and the desktop network's gateway, which is this computer's address on that bridge; the desktop firewall
+drops new connections to it, as it does for every desktop task. Anything that needs the internet, such as
+`pip install` or `npm install`, fails during a build.
+
+Tested on Docker Desktop (macOS) and on a Raspberry Pi (kernel 6.18, Docker 29), with throwaway containers: before
+the cut, a loopback-bound DNS query got answers over UDP and TCP and another container on the network answered; after
+it, neither did, the internet was unreachable and the API still answered.
 
 **The localhost exception.** The desktop browser never opens local addresses. During a build it may open
 `http://localhost:<port>/` (or `127.0.0.1`), on the manifest's port only, to look at the app. Every other local port
@@ -407,6 +448,8 @@ a build that rewrites `dom-project.toml` cannot change how it is judged. The rec
 - **Runs**: the port answered with a page (2xx) in the check containers and the probe took a screenshot of it, which
   is sent to the owner with the report.
 - **Looks right**: always "not checked by code".
+- **Internet**: cut for the build, as Dom checked it from inside the container before the build began; whether it was
+  still cut at the end; and whether the container was removed after it.
 - The test and run commands the checks used.
 
 A build that changed the repo's own git settings (`.git/config` or a file in `.git/info/`, where excludes and

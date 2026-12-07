@@ -882,9 +882,11 @@ never under the workspace.
 container: Dom moves it into that owner container's staging folder (seen at `/projects`) for the build and back after. A
 plain task sees an empty folder, and a guest or `self-work` container sees none. Dom's checks after a build read the
 project read-only in throwaway containers of their own, with no network, and remove them; nothing leaves the computer.
-The dashboard shows projects read-only. A build gets no more network than any desktop task. Its git tool refuses remotes, but that is not a boundary: the
-desktop's shell and Python tools have the desktop's network, so a build's files are as reachable from the internet as
-anything else on the desktop.
+The dashboard shows projects read-only. During a build the desktop container has no internet: before the build starts, Dom
+cuts its routes and DNS and drops its packets to anything but the desktop network's gateway, so other containers on
+that network are out of reach too, and checks the cut from inside the container. After the build Dom removes the
+container, with anything the build left running; the next task starts a fresh one. Its git tool also refuses
+remotes, but that list is not the boundary; the cut is.
 
 ## Home network and T3 Code
 

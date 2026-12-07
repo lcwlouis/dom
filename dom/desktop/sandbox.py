@@ -19,7 +19,7 @@ import httpx
 
 from dom import projects, workspace
 from dom.config import Config, DesktopHost
-from dom.desktop import network
+from dom.desktop import network, offline
 from dom.desktop.client import SandboxClient, SandboxError
 
 Status = Literal["off", "stopped", "starting", "ready", "error"]
@@ -94,6 +94,10 @@ def workspace_volume(config: Config, name: str = DEFAULT) -> tuple[str, ...]:
     except (OSError, workspace.WorkspaceError) as error:
         raise SandboxError(f"could not prepare the workspace folder ({error})") from None
     return ("-v", f"{folder.resolve()}:{workspace.MOUNT}")
+
+
+class NetworkUntouched(SandboxError):
+    """The cut (dom.desktop.offline) never started, so it changed nothing."""
 
 
 class Refused(SandboxError):
@@ -452,6 +456,51 @@ class LocalSandbox:
             raise SandboxError("the helper did not finish in time") from None
         return {"exit_code": process.returncode, "stdout": stdout.decode("utf-8", errors="replace"),
                 "stderr": stderr.decode("utf-8", errors="replace")}
+
+    async def cut_internet(self) -> dict:
+        """Cut this container off for a build (dom.desktop.offline): its routes, its DNS and, with `tc`, every packet
+        out but ARP and replies to the network's gateway. Returns what the check inside it found once the cut was
+        made. Raises NetworkUntouched when the helper never ran, and SandboxError when the cut could not be made or
+        proven; then the caller removes the container, which may be half cut."""
+        settings = self.config.desktop
+        code, output = await self._docker("container", "inspect", "--format", "{{.Id}} {{.Image}}", self.container)
+        ids = output.decode(errors="replace").split()
+        if code or len(ids) != 2:
+            raise NetworkUntouched("could not find the desktop container")
+        code, output = await self._docker("network", "inspect", settings.network)
+        try:
+            if code:
+                raise ValueError
+            gateway = offline.gateway_ip(network.gateway(json.loads(output)[0], settings.subnet))
+            argv = offline.helper_argv(ids[0], ids[1], f"dom-offline-{secrets.token_hex(6)}", offline.CUT, gateway)
+        except (ValueError, LookupError, TypeError):
+            raise NetworkUntouched("could not read the desktop container's network or image") from None
+        name = argv[argv.index("--name") + 1]
+        call = asyncio.ensure_future(self._docker(*argv))
+        try:
+            async with asyncio.timeout(offline.SECONDS):
+                code, _ = await asyncio.shield(call)
+        except TimeoutError:
+            # It joins the container by id, so even a helper Docker starts late can only reach this container,
+            # which the caller removes.
+            with suppress(SandboxError):
+                await self._docker("rm", "-f", name)
+            await asyncio.gather(call, return_exceptions=True)
+            raise SandboxError("the network helper did not finish in time") from None
+        if code:
+            raise SandboxError("Dom could not cut the desktop's internet")
+        found = await self.check_network()
+        if not offline.is_cut(found):
+            raise SandboxError("the desktop could still reach out after the cut")
+        return found
+
+    async def check_network(self) -> dict:
+        """What the desktop container itself sees (dom.desktop.offline.CHECK), read with `docker exec` from this
+        machine."""
+        try:
+            return offline.read_check(await self.exec_helper(offline.CHECK))
+        except ValueError as error:
+            raise SandboxError(str(error)) from None
 
     async def remove_check_containers(self) -> int:
         """Remove every build check container (label dom.check=1) a previous Dom process left: one Dom killed mid-check

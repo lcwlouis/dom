@@ -22,6 +22,7 @@ import pytest
 
 from dom import projects
 from dom.desktop import checks
+from dom.desktop.client import SandboxError
 from dom.desktop.worker import DesktopWorker
 from test_desktop_worker import Model, adopt, call, task_row
 from tghelpers import OWNER
@@ -85,9 +86,32 @@ class LocalBox:
         self.helper_runs = 0
         self.exec_runs = 0
         self.check_runner = LocalRunner()
+        # The container's internet (LocalSandbox.cut_internet and check_network): "open" or "cut", every call in
+        # `network`. A stop removes the container, so the next one is open again.
+        self.net = "open"
+        self.network: list[str] = []
+        self.cut_fails = self.stop_fails = False
+
+    async def cut_internet(self):
+        self.network.append("cut")
+        if self.cut_fails:
+            self.net = "half"
+            raise SandboxError("Dom could not cut the desktop's internet")
+        self.net = "cut"
+        return await self.check_network()
+
+    async def check_network(self):
+        self.network.append("check")
+        if self.net == "cut":
+            return {"routes": 0, "dns": "fails", "resolver": "silent"}
+        return {"routes": 1, "dns": "resolves", "resolver": "answers"}
 
     async def stop(self):
-        self.stops += 1  # a build whose leftover processes could not be proven gone stops the container
+        self.stops += 1  # every build ends by removing its container
+        self.network.append("stop")
+        if self.stop_fails:
+            raise SandboxError("could not stop the desktop container")
+        self.net = "open"
 
     def status(self):
         return "ready"
@@ -178,8 +202,9 @@ def fill(value, root: str, port: int):
     return value
 
 
-async def run_fixture(make_app, name: str) -> tuple[dict, dict, LocalBox, object]:
-    """Run one fixture brief end to end; return its task row, its receipt, the sandbox and the app."""
+async def run_fixture(make_app, name: str, setup=None) -> tuple[dict, dict | None, LocalBox, object]:
+    """Run one fixture brief end to end; return its task row, its receipt (None when the build never started), the
+    sandbox and the app. `setup` gets the sandbox before the task starts."""
     fixture = load(name)
     app = make_app()
     builds = app.config.desktop.builds.model_copy(update={"serve_seconds": 5, "test_seconds": 30})
@@ -196,6 +221,8 @@ async def run_fixture(make_app, name: str) -> tuple[dict, dict, LocalBox, object
     for path, content in fixture["files"].items():
         (folder / path).write_text(content)
     box = LocalBox(projects.stage(app.home.root, "default"))  # what the container sees at /projects: its staging folder
+    if setup is not None:
+        setup(box)
     root = projects.container_path("owner", name, box.projects_mount)
     steps = [call(step["tool"], **fill(step["args"], root, port)) for step in fixture.get("steps", [])]
     app.sandbox = box
@@ -207,7 +234,7 @@ async def run_fixture(make_app, name: str) -> tuple[dict, dict, LocalBox, object
         row = await task_row(app, task_id)
     finally:
         await asyncio.to_thread(subprocess.run, ["pkill", "-f", f"http.server {port}"], capture_output=True)
-    return row, json.loads(row["receipt_json"]), box, app
+    return row, row["receipt_json"] and json.loads(row["receipt_json"]), box, app
 
 
 NAMES = sorted(path.stem for path in FIXTURES.glob("*.toml"))
