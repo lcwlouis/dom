@@ -23,7 +23,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pydantic import ValidationError
 
-from dom import guard, intent, news, notice, preferred_name, projects, salvage, turn_log, workspace
+from dom import asked_send, guard, intent, news, notice, preferred_name, projects, salvage, turn_log, workspace
 from dom.secrets import redact_secrets
 from dom import window as chat_window
 from dom.actions import MAX_BUBBLES, SEEN, Actions, Bubble, SendFile, asks_for_media
@@ -68,7 +68,9 @@ from dom.skills import skill_view, skills_list
 from dom.telegram import executor, gate
 from dom.tools import Taint, Tool, TurnCtx, enabled_tools
 from dom.traits import ASSISTANT, for_chat, keep_task_mode, switch_blocker, task_mode
-from dom.triage import Triage, chat_state, persona_card, triage_offline, triage_online, triage_stay, triage_urgency
+from dom.triage import (
+    Triage, chat_state, persona_card, triage_for_owner, triage_offline, triage_online, triage_stay, triage_urgency,
+)
 from dom.usage import ModelCallSkipped, Usage, check_model_allowed, local_hosts, model_request, request_kind, task_cost_pause
 
 if TYPE_CHECKING:
@@ -149,6 +151,10 @@ class Arrival:
     reaction: asyncio.Task | None = None
     typing: executor.TypingIndicator | None = None
     feedback: bool = True
+    owner_call: Triage | None = None  # Jev's verdict on whether this arrival is someone trying to reach the owner
+
+    def note_owner_call(self, verdict: Triage) -> None:
+        self.owner_call = verdict
 
     def stop_typing(self) -> None:
         if self.typing is not None:
@@ -327,6 +333,49 @@ class Dispatcher:
         self._debounces[chat_id] = self._spawn(self._after_debounce(chat_id, received, first + DEBOUNCE_CAP))
 
     async def _triage_arrival(self, arrival: Arrival) -> None:
+        try:
+            await self._triage_arrival_body(arrival)
+        finally:
+            task = asyncio.current_task()
+            if task is None or not task.cancelling():
+                try:
+                    await self.cross_chat.noticed(arrival.msg, arrival.owner_call)
+                except Exception:
+                    log.exception("could not settle whether chat %s asked for the owner", arrival.msg.chat_id)
+
+    async def _owner_names(self, msg: IncomingMessage, scope: Scope) -> str | None:
+        """The owner's names for the `for_owner` question, or None when it is not asked here: in his own DM, about
+        a bot's or his own message, or with pings off."""
+        owner = self.app.owner_id
+        if (
+            owner is None or scope == "owner_dm" or msg.is_bot or msg.sender_id == owner
+            or self.app.config.between_chats.pings == "off"
+        ):
+            return None
+        labels = await self.app.store.person_labels(owner)
+        return ", ".join(labels) or "the owner"
+
+    async def _asleep_owner_check(self, arrival: Arrival, scope: Scope, owner: str) -> None:
+        """While Dom is asleep in a chat no triage runs, so one small Jev call asks `for_owner` alone, and only about a
+        message that calls on the owner or names him. That filter only saves calls; Jev decides."""
+        msg = arrival.msg
+        store = self.app.store
+        labels = await store.person_labels(self.app.owner_id)
+        if not msg.mentions_owner and asked_send.named_in([msg.text], labels, []) is None:
+            return
+        count, newest = await store.get_unread(msg.chat_id, thread_id=msg.thread_id, filter_thread=True)
+        if newest is None or newest.msg_id != msg.msg_id:
+            return
+        rows = await store.get_window_from(
+            msg.chat_id, None, TRIAGE_WINDOW * 2, through_id=newest.id, thread_id=msg.thread_id, filter_thread=True,
+        )
+        with turn_log.track(arrival.trace), model_request("triage", msg.chat_id, partial(self.model_allowed, msg.chat_id)):
+            await check_model_allowed()
+            verdict = await triage_for_owner(self.jev, persona_card(self.app.home), self._triage_xml(msg.chat_id, rows), owner)
+            turn_log.event("triage", mode="for_owner", state="asleep", scope=scope, verdict=verdict)
+        arrival.note_owner_call(verdict)
+
+    async def _triage_arrival_body(self, arrival: Arrival) -> None:
         msg = arrival.msg
         chat_id = msg.chat_id
         store = self.app.store
@@ -334,7 +383,10 @@ class Dispatcher:
         try:
             state, _ = self.presence.peek(await store.get_presence(chat_id), habits)
             scope = store.scope_for(chat_id, msg.chat_type)
+            owner = await self._owner_names(msg, scope)
             if (state == "asleep" and scope != "owner_dm") or (state == "offline" and scope == "friend_dm"):
+                if owner is not None and self.jev is not None:
+                    await self._asleep_owner_check(arrival, scope, owner)
                 return
             if state == "online" and await store.is_catch_up_pending(chat_id, msg.thread_id):
                 return  # a flood-limited catch-up is waiting to retry as a catch-up, not a plain online turn
@@ -366,15 +418,17 @@ class Dispatcher:
                 if state == "online":
                     arrival.verdict = await triage_online(
                         self.jev, card, xml, owner_dm=scope == "owner_dm", skills=skills,
-                        min_confidence=self.app.config.dispatch.triage_confidence,
+                        min_confidence=self.app.config.dispatch.triage_confidence, owner=owner,
                     )
                     self._log_triage(arrival.verdict)
                 elif scope == "owner_dm":
                     arrival.urgency = await triage_urgency(self.jev, card, xml)
                     turn_log.event("triage", mode="away", state=state, urgency=arrival.urgency)
                 else:
-                    arrival.verdict = await triage_offline(self.jev, card, xml)
+                    arrival.verdict = await triage_offline(self.jev, card, xml, owner=owner)
                     turn_log.event("triage", mode="offline", state=state, verdict=arrival.verdict)
+                if owner is not None and arrival.verdict is not None:
+                    arrival.note_owner_call(arrival.verdict)
         except (JevUnavailable, ModelCallSkipped):
             return
         except Exception:

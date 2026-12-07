@@ -3739,7 +3739,7 @@ class Store:
         at = now.isoformat()
         if self.owner_id is None or not self._is_chat_approved(str(source)) or source == self.owner_id:
             return None
-        if kind == "alert" and (source >= 0 or conn.execute(
+        if kind == "alert" and source < 0 and (conn.execute(
             "SELECT 1 FROM messages WHERE chat_id = ? AND sender_user_id = ? AND role = 'user' "
             "AND is_bot = 0 AND julianday(created_at) > julianday(?) LIMIT 1",
             (str(source), self.owner_id, interval),
@@ -4131,6 +4131,31 @@ class Store:
             return dict(row) if row is not None else None
 
         return await self._run(select)
+
+    async def add_mind_ask(self, source_chat_id: int, at: datetime, ask: dict[str, Any]) -> int | None:
+        """Note an ask with no delivery (one only shadow knows of). None when this message already has one."""
+        def insert() -> int | None:
+            with self._tx() as conn:
+                if conn.execute(
+                    "SELECT 1 FROM mind WHERE kind = 'ask' AND source_chat_id = ? AND source_msg_id = ?",
+                    (source_chat_id, ask["source_msg_id"]),
+                ).fetchone():
+                    return None
+                return self._insert_mind_item(conn, "ask", source_chat_id, at, **ask)
+
+        return await self._run(insert)
+
+    async def note_ask_for_message(self, source_chat_id: int, msg_id: int, at: datetime, why: str) -> bool:
+        """Add one step to the `why` of the ask that rests on this message, if there is one."""
+        def note() -> bool:
+            with self._tx() as conn:
+                return conn.execute(
+                    "UPDATE mind SET why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600), "
+                    "updated_at = ? WHERE kind = 'ask' AND source_chat_id = ? AND source_msg_id = ?",
+                    (why, why, _iso(at), source_chat_id, msg_id),
+                ).rowcount > 0
+
+        return await self._run(note)
 
     async def note_mind(self, item_id: int, at: datetime, why: str) -> None:
         """Add one step to an item's `why`, for the log."""

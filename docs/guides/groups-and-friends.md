@@ -32,7 +32,9 @@ message, and when someone replies to a hidden one, Dom sees how it began. DMs sh
 When someone in a group mentions you by your handle or replies to one of your messages, Dom sends you a short alert in
 your DM, and in a group or a friend's DM he can send you a note in his own words. With `[between_chats] pings = "on"` in
 `config.toml`, Dom also remembers each ask for a day: asked again in the same chat, he says he already
-told you instead of pinging you twice, and the ask closes when you write in that group yourself. The default,
+told you instead of pinging you twice, and the ask closes when you write in that group yourself. He also notices an
+ask that does not name you ("anyone know if he's coming?"), in a group or a friend's DM, and lets a reply to you that
+only chats with you go by. The default,
 `shadow`, keeps today's alert and only logs what Dom would have done. **Today → Between chats** lists every ask, where
 it came from and what became of it.
 

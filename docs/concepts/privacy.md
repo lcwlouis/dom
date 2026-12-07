@@ -555,6 +555,14 @@ beyond the models listed above.
   ask closes when you write in that group yourself. In `shadow` (the default)
   the ask is only logged, with "would have", and no chat sees it. The **Between
   chats** page under Today lists them. Rows are kept 30 days.
+- **Noticing an ask without a mention.** With pings on or in shadow, the Jev
+  call that already judges each new message in a group or a friend's DM also
+  gets your names and handle and answers one more question: is someone trying
+  to reach you? Only a confident yes (0.8) pings you, and talking about you is
+  not asking for you. A bare reply to one of your messages pings you unless Jev
+  is sure nobody is asking. While Dom is asleep in a chat, one small Jev call
+  asks only that, and only for a message that names you. Without Jev (no key,
+  an outage or the spend cap) the old rules apply: a mention or a reply alerts.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,
