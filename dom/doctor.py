@@ -24,7 +24,7 @@ import httpx
 from pydantic import BaseModel
 
 from dom.backup import ARCHIVE_NAME
-from dom.config import Config, DesktopConfig, ProviderEndpoint, validate_config
+from dom.config import Config, DesktopConfig, ProviderEndpoint, WebConfig, validate_config
 from dom import service, video_links, workspace
 from dom.desktop.sandbox import desktop_profile_path, valid_remote_url
 from dom.embedding import EmbeddingProvider
@@ -62,9 +62,15 @@ def _plugin_runner(runner: PluginRunner) -> list[Check]:
                       "locked-down Docker container from a pinned image.")
     else:
         found = Check("ok", "plugin runner", "Bubblewrap.")
-    if runner.self_test():
-        return [found, Check("ok", "plugin sandbox", f"Isolation self-test passed ({runner.kind}).")]
-    return [found, Check("warn", "plugin sandbox", f"Isolation self-test failed ({runner.kind}): {runner.last_failure}")]
+    if not runner.self_test():
+        return [found, Check("warn", "plugin sandbox", f"Isolation self-test failed ({runner.kind}): {runner.last_failure}")]
+    checks = [found, Check("ok", "plugin sandbox", f"Isolation self-test passed ({runner.kind}).")]
+    if isinstance(runner, ContainerRunner):  # Bubblewrap's self-test already covers the network
+        if reason := runner.network_ready():
+            checks.append(Check("warn", "network plugins", f"Off: {reason}. Offline plugins still work."))
+        else:
+            checks.append(Check("ok", "network plugins", "The plugin network reaches the internet but not the LAN."))
+    return checks
 
 
 def _soul(home: Home) -> Check:
@@ -584,7 +590,10 @@ def run(home: Path, *, online: bool = False) -> int:
         checks.append(_video_links(config))
     if (oom_policy := _oom_policy()) is not None:
         checks.append(oom_policy)
-    checks.extend(_plugin_runner(choose_runner(home, None, config.desktop if config is not None else DesktopConfig())))
+    checks.extend(_plugin_runner(choose_runner(
+        home, None, config.desktop if config is not None else DesktopConfig(),
+        config.web.port if config is not None else WebConfig().port,
+    )))
     if online and config is not None and not misplaced_key:
         try:
             checks.extend(asyncio.run(_online(config)))

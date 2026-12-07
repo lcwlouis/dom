@@ -89,8 +89,8 @@ boot, follow [Run Dom on a Raspberry Pi](docs/guides/raspberry-pi.md).
    ```
 
    On a first run, `doctor` warns that there is no owner, database or backup yet; that's expected. Plugins need
-   Bubblewrap on Linux, or Docker and the local desktop's network elsewhere, so on macOS without the desktop set up
-   the plugin checks warn too.
+   Bubblewrap on Linux, or Docker elsewhere, so on macOS without Docker the plugin checks warn too. Network plugins
+   on a Mac also need the plugin network's firewall in Docker's VM.
 
 5. **Claim it.** Open a private chat with your bot and send `/claim <code>`. Then send `/wake` and say hi.
 

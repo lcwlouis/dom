@@ -295,7 +295,6 @@ class PluginRunner:
     """Plugins in Bubblewrap with a seccomp filter, on a Linux host that has it (the Pi)."""
 
     kind = "Bubblewrap"
-    PROBE_MAIN = _PROBE_MAIN
 
     def __init__(self, bwrap: str = "/usr/bin/bwrap", *, home: Path, store: Store | None = None):
         self.bwrap = Path(bwrap)
@@ -397,26 +396,26 @@ class PluginRunner:
 
     def _probe_once(self, network: bool) -> str:
         with TemporaryDirectory(prefix="dom-plugin-probe-") as directory:
-            root = Path(directory)
-            sentinel = root / "private"
-            sentinel.write_text("test")
-            folder = root / "probe"
-            folder.mkdir()
-            (folder / "plugin.toml").write_text(
-                'name = "probe"\ndescription = "Isolation probe"\nversion = "1"\n'
-                f"network = {str(network).lower()}\n"
-                '[[tools]]\nname = "probe"\ndescription = "Check isolation"\nparameters = {type = "object"}\n'
-            )
-            (folder / "main.py").write_text(self.PROBE_MAIN)
-            payload = json.dumps({
-                "tool": "probe",
-                "args": {"path": str(sentinel), "home": str(self.home), "network": network, **self._probe_args(network)},
-            })
-            return self._execute(read_plugin(folder), (payload + "\n").encode(), network)
+            plugin, payload = self._probe_plugin(Path(directory), network, _PROBE_MAIN)
+            return self._execute(plugin, payload, network)
 
-    def _probe_args(self, network: bool) -> dict:
-        """More arguments for the probe tool, beyond the host paths it must not see and whether it is online."""
-        return {}
+    def _probe_plugin(self, root: Path, network: bool, main: str, **args: object) -> tuple[Plugin, bytes]:
+        """The probe as a plugin in `root`, and its request: the probe tool gets a sentinel file's path and Dom's home,
+        which it must not see, whether it is online, and `args`."""
+        sentinel = root / "private"
+        sentinel.write_text("test")
+        folder = root / "probe"
+        folder.mkdir()
+        (folder / "plugin.toml").write_text(
+            'name = "probe"\ndescription = "Isolation probe"\nversion = "1"\n'
+            f"network = {str(network).lower()}\n"
+            '[[tools]]\nname = "probe"\ndescription = "Check isolation"\nparameters = {type = "object"}\n'
+        )
+        (folder / "main.py").write_text(main)
+        payload = json.dumps({
+            "tool": "probe", "args": {"path": str(sentinel), "home": str(self.home), "network": network, **args},
+        })
+        return read_plugin(folder), (payload + "\n").encode()
 
     def run(self, plugin_dir: Path, tool: str, args: dict, manifest: Manifest, *, approved_hash: str) -> str:
         return self.run_request(plugin_dir, {"tool": tool, "args": args}, manifest, approved_hash=approved_hash)

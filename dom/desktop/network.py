@@ -8,6 +8,7 @@ import json
 import shlex
 import socket
 import subprocess
+import sys
 from collections.abc import Callable
 
 from dom.config import Config, mdns_name
@@ -17,12 +18,16 @@ LAN_RANGES = (
     "0.0.0.0/8", "192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/3",
 )
 CHAIN = "DOM-DESKTOP"
+PLUGIN_CHAIN = "DOM-PLUGINS"  # the plugin bridge's own chain: its RETURN for same-bridge traffic must not cover the desktop
+ICC = "com.docker.network.bridge.enable_icc"
 ESTABLISHED = ("-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED")
 LOCAL = ("-m", "addrtype", "--dst-type", "LOCAL")
 
 
 def rules(subnet: str) -> list[tuple[str, ...]]:
-    """The DOM-DESKTOP chain. DOCKER-USER and INPUT both jump to it for the desktop subnet.
+    """A bridge's chain (DOM-DESKTOP, or DOM-PLUGINS for the plugin bridge). DOCKER-USER and INPUT both jump to it for
+    that bridge's subnet. Same-bridge traffic returns to Docker's own forwarding, which on the plugin bridge (inter-container
+    traffic off) drops it.
 
     Traffic addressed to the Docker host never passes through DOCKER-USER, so LOCAL destinations are
     only seen from INPUT; everything else is forwarded traffic.
@@ -36,19 +41,65 @@ def rules(subnet: str) -> list[tuple[str, ...]]:
     ]
 
 
-def jump(subnet: str) -> tuple[str, ...]:
-    return ("-s", str(ipaddress.IPv4Network(subnet)), "-j", CHAIN)
+def jump(subnet: str, chain: str = CHAIN) -> tuple[str, ...]:
+    return ("-s", str(ipaddress.IPv4Network(subnet)), "-j", chain)
 
 
-def verify_network(details: dict, subnet: str) -> None:
-    """The desktop network must be an IPv4-only bridge with exactly the configured subnet."""
+def verify_network(details: dict, subnet: str, *, isolated: bool = False) -> None:
+    """The desktop network must be an IPv4-only bridge with exactly the configured subnet. The plugin network
+    (`isolated`) must also keep its containers apart: Docker's inter-container traffic off."""
     try:
         subnets = {item["Subnet"] for item in details["IPAM"]["Config"]}
         valid = details["Driver"] == "bridge" and not details["EnableIPv6"] and subnets == {subnet}
-    except (KeyError, TypeError):
+        if isolated:
+            valid = valid and (details.get("Options") or {}).get(ICC) == "false"
+    except (KeyError, TypeError, AttributeError):
         valid = False
     if not valid:
-        raise ValueError(f"the desktop network must be an IPv4-only bridge with subnet {subnet}")
+        what = "the plugin network" if isolated else "the desktop network"
+        extra = f", with {ICC}=false" if isolated else ""
+        raise ValueError(f"{what} must be an IPv4-only bridge with subnet {subnet}{extra}")
+
+
+def in_vm() -> bool:
+    """Whether Docker's containers run in a VM Dom cannot run iptables in: Docker Desktop on a Mac."""
+    return sys.platform != "linux"
+
+
+def bridges(config: Config) -> list[tuple[str, str, str, bool]]:
+    """Dom's two bridges as (name, subnet, chain, isolated): the desktop's, and the plugins' (container runner)."""
+    settings = config.desktop
+    desktop = str(ipaddress.IPv4Network(settings.subnet))
+    plugins = str(ipaddress.IPv4Network(settings.plugin_subnet))
+    if ipaddress.IPv4Network(desktop).overlaps(ipaddress.IPv4Network(plugins)):
+        raise ValueError("[desktop] plugin_subnet must not overlap [desktop] subnet")
+    return [(settings.network, desktop, CHAIN, False), (settings.plugin_network, plugins, PLUGIN_CHAIN, True)]
+
+
+def create_bridges(config: Config, run=subprocess.run) -> None:
+    """Create each bridge that is missing, and check the ones that exist (docker only: no firewall)."""
+    for name, subnet, _, isolated in bridges(config):
+        inspect = run(["docker", "network", "inspect", name], capture_output=True, text=True)
+        if inspect.returncode:
+            options = ["-o", f"{ICC}=false"] if isolated else []
+            run(["docker", "network", "create", "--driver", "bridge", "--ipv6=false", *options,
+                 "--subnet", subnet, name], check=True)
+        else:
+            verify_network(json.loads(inspect.stdout)[0], subnet, isolated=isolated)
+
+
+def firewall_script(config: Config) -> str:
+    """The same chains and jumps as `setup`, as an idempotent shell script, for a Docker host Dom cannot run iptables on
+    itself: Docker Desktop's Linux VM on a Mac (docs/guides/desktop.md#docker-desktop-on-a-mac)."""
+    lines = ["#!/bin/sh", "set -e"]
+    for _, subnet, chain, _ in bridges(config):
+        lines += [f"iptables -w -N {chain} 2>/dev/null || true", f"iptables -w -F {chain}"]
+        lines += [shlex.join(["iptables", "-w", "-A", chain, *rule]) for rule in rules(subnet)]
+        for parent in ("DOCKER-USER", "INPUT"):
+            entry = jump(subnet, chain)
+            lines.append(f"{shlex.join(['iptables', '-w', '-C', parent, *entry])} 2>/dev/null || "
+                         f"{shlex.join(['iptables', '-w', '-I', parent, '1', *entry])}")
+    return "\n".join([*lines, 'echo "dom firewall applied"', ""])
 
 
 def gateway(details: dict, subnet: str) -> str:
@@ -70,38 +121,34 @@ def _change(run, *args: str) -> None:
     print(shlex.join(command))
 
 
-def _ensure_first(run, parent: str, entry: tuple[str, ...]) -> None:
-    """Rule 1 of `parent` is the jump, exactly once. A moved jump is inserted anew before the old one is deleted."""
+def _ensure_first(run, parent: str, wanted: list[tuple[str, ...]]) -> None:
+    """The first rules of `parent` are the jumps, in order, each exactly once. Moved jumps are inserted anew before the
+    old ones are deleted, so a jump is never missing."""
     listing = _query(run, "-S", parent)
     if listing.returncode:
         raise subprocess.CalledProcessError(listing.returncode, listing.args)
     entries = [tuple(shlex.split(line)[2:]) for line in listing.stdout.splitlines() if line.startswith(f"-A {parent} ")]
-    if entries[:1] == [entry] and entry not in entries[1:]:
+    if entries[:len(wanted)] == wanted and not any(entry in wanted for entry in entries[len(wanted):]):
         return
-    stale = [number for number, existing in enumerate(entries, 1) if existing == entry]
-    _change(run, "-I", parent, "1", *entry)
+    stale = [number for number, existing in enumerate(entries, 1) if existing in wanted]
+    for position, entry in enumerate(wanted, 1):
+        _change(run, "-I", parent, str(position), *entry)
     for number in reversed(stale):
-        _change(run, "-D", parent, str(number + 1))
+        _change(run, "-D", parent, str(number + len(wanted)))
 
 
 def setup(config: Config, run=subprocess.run) -> None:
-    settings = config.desktop
-    network = settings.network
-    subnet = str(ipaddress.IPv4Network(settings.subnet))
-    inspect = run(["docker", "network", "inspect", network], capture_output=True, text=True)
-    if inspect.returncode:
-        run(["docker", "network", "create", "--driver", "bridge", "--ipv6=false",
-             "--subnet", subnet, network], check=True)
-    else:
-        verify_network(json.loads(inspect.stdout)[0], subnet)
-
-    if _query(run, "-S", CHAIN).returncode:
-        _change(run, "-N", CHAIN)
-    for position, args in enumerate(rules(subnet), 1):
-        if _query(run, "-C", CHAIN, *args).returncode:
-            _change(run, "-I", CHAIN, str(position), *args)
+    """Both bridges, each with its chain, and the jumps to them first in DOCKER-USER and INPUT (a Linux Docker host)."""
+    create_bridges(config, run)
+    found = bridges(config)
+    for _, subnet, chain, _ in found:
+        if _query(run, "-S", chain).returncode:
+            _change(run, "-N", chain)
+        for position, args in enumerate(rules(subnet), 1):
+            if _query(run, "-C", chain, *args).returncode:
+                _change(run, "-I", chain, str(position), *args)
     for parent in ("DOCKER-USER", "INPUT"):
-        _ensure_first(run, parent, jump(subnet))
+        _ensure_first(run, parent, [jump(subnet, chain) for _, subnet, chain, _ in found])
 
 
 # Arguments: SECONDS CONTROL TARGET... Exit status 0: every target timed out and the control connected.

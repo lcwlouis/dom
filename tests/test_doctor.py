@@ -30,7 +30,7 @@ def home(tmp_path, monkeypatch):
     (backups / f"dom-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.tar.gz").touch()
     monkeypatch.setattr(doctor.shutil, "disk_usage", lambda path: SimpleNamespace(free=3_000_000_000))
     monkeypatch.setattr(doctor.PluginRunner, "self_test", lambda self: True)
-    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings: bubblewrap(home))
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings, port: bubblewrap(home))
     return root
 
 
@@ -159,13 +159,13 @@ def test_local_desktop_and_optional_plugin_warnings(home, monkeypatch, capsys):
     change_config(home, 'mode = "off"', 'mode = "local"')
     change_config(home, "lan_probes = []", 'lan_probes = ["192.0.2.1:443"]')
     monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
-    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings: bubblewrap(home, present=False))
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings, port: bubblewrap(home, present=False))
     assert main(["doctor", str(home)]) == 1
     out = capsys.readouterr().out
     assert "fail desktop:" in out and "Docker" in out
     assert "warn plugin runner:" in out and "warn plugin sandbox:" in out
     monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/" + name)
-    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings: bubblewrap(home))
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings, port: bubblewrap(home))
     monkeypatch.setattr(doctor.PluginRunner, "self_test", lambda self: False)
     assert main(["doctor", str(home)]) == 0
     out = capsys.readouterr().out
@@ -173,16 +173,24 @@ def test_local_desktop_and_optional_plugin_warnings(home, monkeypatch, capsys):
 
 
 def test_doctor_names_the_container_runner_where_there_is_no_bubblewrap(home, monkeypatch, capsys):
-    def container(home, store, settings):
-        runner = doctor.ContainerRunner(home=home, store=store, settings=settings, docker="/usr/bin/docker")
+    network = [None]
+
+    def container(home, store, settings, port):
+        runner = doctor.ContainerRunner(home=home, store=store, settings=settings, web_port=port, docker="/usr/bin/docker")
         runner.unavailable = lambda: None
         runner.self_test = lambda: True
+        runner.network_ready = lambda: network[0]
         return runner
 
     monkeypatch.setattr(doctor, "choose_runner", container)
     assert main(["doctor", str(home)]) == 0
     out = capsys.readouterr().out
     assert "ok plugin runner: Containers:" in out and "ok plugin sandbox: Isolation self-test passed (container)." in out
+    assert "ok network plugins:" in out
+    network[0] = "the plugin network 'dom-plugins' is missing"
+    assert main(["doctor", str(home)]) == 0
+    assert "warn network plugins: Off: the plugin network 'dom-plugins' is missing. Offline plugins still work." in \
+        capsys.readouterr().out
 
 
 def test_remote_desktop_configuration_needs_isolation_confirmation(home, capsys):

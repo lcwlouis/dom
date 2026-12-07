@@ -493,15 +493,28 @@ def main(argv: list[str] | None = None) -> int:
         try:
             config = load_config(args.home)
             if args.command == "desktop-setup":
+                settings = config.desktop
+                in_vm = desktop_network.in_vm()  # Docker Desktop: iptables in its VM, not here
+                script = config.home / "desktop-firewall.sh"
+                then = (f"write the {desktop_network.CHAIN} and {desktop_network.PLUGIN_CHAIN} firewall rules for "
+                        f"Docker Desktop's VM to {script}") if in_vm else (
+                        f"install the {desktop_network.CHAIN} and {desktop_network.PLUGIN_CHAIN} firewall rules in "
+                        "DOCKER-USER and INPUT")
                 print(
-                    f"Ensure the Docker bridge {config.desktop.network!r} uses {config.desktop.subnet} "
-                    f"and install {desktop_network.CHAIN} firewall rules in DOCKER-USER and INPUT.",
+                    f"Ensure the Docker bridges {settings.network!r} ({settings.subnet}) and {settings.plugin_network!r} "
+                    f"({settings.plugin_subnet}, inter-container traffic off), and {then}.",
                     flush=True,
                 )
                 if not args.yes:
                     print("Dry run. Add --yes to apply the network and firewall changes.")
                     return 0
-                desktop_network.setup(config)
+                if in_vm:
+                    desktop_network.create_bridges(config)
+                    script.write_text(desktop_network.firewall_script(config))
+                    print(f"Wrote {script}. Apply it inside Docker's VM, on every VM start: "
+                          "docs/guides/desktop.md#docker-desktop-on-a-mac")
+                else:
+                    desktop_network.setup(config)
             else:
                 desktop_network.check(config, args.lan_address, args.lan_port, args.public_address)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:

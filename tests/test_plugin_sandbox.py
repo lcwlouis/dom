@@ -1,7 +1,7 @@
 """Real-sandbox checks, against both runners: Bubblewrap (Linux with /usr/bin/bwrap, as on the Pi) and the container
 runner (Docker, as on a Mac). The container runner's tests also need DOM_TEST_LAN_PROBES: comma-separated LAN ip:port
-targets that answer from this host and must time out from the desktop network (the `dom-desktop` bridge with Dom's
-firewall), as in [desktop] lan_probes. CI's plugin-sandbox job sets both up."""
+targets that answer from this host and must time out from the plugin network (the `dom-plugins` bridge with Dom's
+DOM-PLUGINS firewall chain), as in [desktop] lan_probes. CI's plugin-sandbox job sets both up."""
 
 import ast
 import json
@@ -19,7 +19,7 @@ from dom.config import DesktopConfig
 from dom.plugins import container_runner
 from dom.plugins.container_runner import ContainerRunner
 from dom.plugins.manifest import read_plugin
-from dom.plugins.runner import PluginError, PluginRunner
+from dom.plugins.runner import PluginError, PluginRunner, PluginsUnavailable
 from dom.store import Store
 from test_plugins import MANIFEST, write_plugin
 
@@ -101,7 +101,6 @@ def closed_port():
         return probe.getsockname()[1]
 
 
-@BUBBLEWRAP_ONLY
 def test_network_plugin_can_connect_but_not_listen(tmp_path, kind):
     result = run_plugin(tmp_path, kind, f"""
 out = {{}}
@@ -118,7 +117,6 @@ return json.dumps(out)
     assert json.loads(result) == {"connect": "ECONNREFUSED", "bind": "EPERM"}
 
 
-@BUBBLEWRAP_ONLY
 @pytest.mark.parametrize("family", ["AF_UNIX", "AF_NETLINK"])
 def test_network_plugin_cannot_open_other_socket_families(tmp_path, kind, family):
     result = run_plugin(tmp_path, kind, f"""
@@ -131,7 +129,6 @@ return "opened"
     assert result == "EPERM"
 
 
-@BUBBLEWRAP_ONLY
 def test_offline_plugin_has_no_sockets_at_all(tmp_path, kind):
     result = run_plugin(tmp_path, kind, """
 try:
@@ -222,7 +219,6 @@ return json.dumps({"CapEff": status["CapEff"].strip(), "cgroup": cgroup})
     assert json.loads(result) == {"CapEff": "0000000000000000", "cgroup": "0::/"}
 
 
-@BUBBLEWRAP_ONLY
 def test_hardened_syscalls_fail_with_eperm(tmp_path, kind):
     result = run_plugin(tmp_path, kind, """
 import ctypes
@@ -242,10 +238,31 @@ return json.dumps(out)
     assert json.loads(result) == {name: "EPERM" for name in ("ptrace", "unshare", "mount", "setns", "fork")}
 
 
+def test_no_thread_or_child_process_starts(tmp_path, kind):
+    result = run_plugin(tmp_path, kind, """
+import subprocess, threading
+out = {}
+try:
+    threading.Thread(target=print).start()
+    out["thread"] = "started"
+except RuntimeError:
+    out["thread"] = "refused"
+try:
+    subprocess.run(["/bin/sh", "-c", "true"])
+    out["process"] = "started"
+except OSError as error:
+    out["process"] = errno.errorcode[error.errno]
+return json.dumps(out)
+""")
+    assert json.loads(result) == {"thread": "refused", "process": "EPERM"}
+
+
 def test_real_sandbox_passes_its_own_probes(tmp_path, kind):
     instance = make_runner(kind, tmp_path)
     assert instance._probe() == ""
     assert instance.self_test() and instance.last_failure is None
+    if kind == "container":  # Bubblewrap's self-test covers the network; the container runner proves it on its own
+        assert instance.network_ready() is None
 
 
 @BUBBLEWRAP_ONLY
@@ -391,13 +408,9 @@ return json.dumps(out)
 
 @CONTAINER_ONLY
 def test_an_offline_container_has_no_way_out(tmp_path, kind):
-    result = run_plugin(tmp_path, kind, f"""
-out = {{"routes": open("/proc/net/route").read().splitlines()[1:]}}
-for target in ("1.1.1.1:443", {LAN_PROBES[0]!r}):
-    host, _, port = target.rpartition(":")
-    with socket.socket() as client:
-        client.settimeout(3)
-        out[target] = errno.errorcode.get(client.connect_ex((host, int(port))), "connected")
+    # No socket at all (test_offline_plugin_has_no_sockets_at_all), and underneath that no route either.
+    result = run_plugin(tmp_path, kind, """
+out = {"routes": open("/proc/net/route").read().splitlines()[1:]}
 try:
     socket.getaddrinfo("example.com", 443)
     out["dns"] = "resolved"
@@ -405,9 +418,7 @@ except OSError:
     out["dns"] = "failed"
 return json.dumps(out)
 """)
-    found = json.loads(result)
-    assert found.pop("routes") == [] and found.pop("dns") == "failed"
-    assert set(found.values()) == {"ENETUNREACH"}
+    assert json.loads(result) == {"routes": [], "dns": "failed"}
 
 
 @CONTAINER_ONLY
@@ -429,25 +440,10 @@ return json.dumps(out)
 
 
 @CONTAINER_ONLY
-def test_container_limits_hold(tmp_path, kind):
-    result = run_plugin(tmp_path, kind, """
-import threading
-out = {}
-started = []
-try:
-    for _ in range(64):
-        thread = threading.Thread(target=threading.Event().wait, args=(5,), daemon=True)
-        thread.start()
-        started.append(thread)
-except RuntimeError:
-    pass
-out["threads"] = len(started)
-return json.dumps(out)
-""")
-    assert json.loads(result)["threads"] < 32  # --pids-limit 32 counts threads too
+def test_container_memory_limit_holds(tmp_path, kind):
     manifest = MANIFEST.replace('version = "1"', 'version = "1"\nmemory_mb = 32')
     with pytest.raises(PluginError, match="Plugin process failed"):
-        run_plugin(tmp_path / "memory", kind, 'return str(len(bytearray(200 * 1024 * 1024)))', manifest=manifest)
+        run_plugin(tmp_path, kind, 'return str(len(bytearray(200 * 1024 * 1024)))', manifest=manifest)
 
 
 @CONTAINER_ONLY
@@ -459,32 +455,54 @@ def test_a_container_that_runs_too_long_is_killed_and_removed(tmp_path, kind):
 
 
 @CONTAINER_ONLY
-def test_endless_stderr_costs_the_host_nothing(tmp_path, kind):
+def test_endless_stderr_costs_the_host_nothing(tmp_path, kind, caplog):
+    # Bubblewrap bounds stderr with RLIMIT_FSIZE on a host file; here a reader drains the pipe and keeps 500 bytes.
     result = run_plugin(tmp_path, kind, """
 for _ in range(3000):
     os.write(2, b"x" * 1024)
 return "wrote"
 """)
     assert result == "wrote"
+    with pytest.raises(PluginError):
+        run_plugin(tmp_path / "again", kind, 'for _ in range(3000):\n    os.write(2, b"y" * 1024)\nraise SystemExit(3)')
+    logged = [record.getMessage() for record in caplog.records if "failed:" in record.getMessage()]
+    assert logged and all(message.count("y") <= container_runner.STDERR_KEPT for message in logged)
 
 
 @CONTAINER_ONLY
-def test_hardened_syscalls_fail_in_the_container(tmp_path, kind):
-    result = run_plugin(tmp_path, kind, """
-import ctypes
-libc = ctypes.CDLL(None, use_errno=True)
-out = {}
-for name, call in {
-    "unshare": lambda: libc.unshare(0x00020000),  # CLONE_NEWNS
-    "mount": lambda: libc.mount(b"none", b"/tmp", b"tmpfs", 0, None),
-    "setns": lambda: libc.setns(-1, 0),
-}.items():
-    ctypes.set_errno(0)
-    out[name] = errno.errorcode.get(ctypes.get_errno()) if call() == -1 else "succeeded"
+def test_a_network_plugin_cannot_reach_another_container(tmp_path, kind):
+    """The plugin bridge has inter-container traffic off, and DOM-PLUGINS drops the desktop's bridge: a plugin reaches
+    neither another plugin nor a desktop container, even one listening."""
+    siblings = []
+    try:
+        for network in ("dom-plugins", "dom-desktop"):
+            if subprocess.run(["docker", "network", "inspect", network], capture_output=True, timeout=30).returncode:
+                continue
+            started = subprocess.run(
+                ["docker", "run", "-d", "--rm", "--network", network, "--pull=never", container_runner.IMAGE,
+                 "python3", "-m", "http.server", "8080"], capture_output=True, text=True, timeout=60, check=True)
+            siblings.append(started.stdout.strip())
+        addresses = [subprocess.run(
+            ["docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", sibling],
+            capture_output=True, text=True, timeout=30, check=True).stdout.strip() + ":8080" for sibling in siblings]
+        assert addresses
+        result = run_plugin(tmp_path, kind, f"""
+out = {{}}
+for target in {addresses!r}:
+    host, _, port = target.rpartition(":")
+    try:
+        socket.create_connection((host, int(port)), timeout=3).close()
+        out[target] = "open"
+    except socket.timeout:
+        out[target] = "timeout"
+    except OSError as error:
+        out[target] = errno.errorcode.get(error.errno, "error")
 return json.dumps(out)
-""")
-    found = json.loads(result)
-    assert found["unshare"] == "EPERM" and found["mount"] == "EPERM" and found["setns"] in ("EPERM", "EBADF")
+""", manifest=NETWORK)
+        assert set(json.loads(result).values()) <= {"timeout", "EHOSTUNREACH"}, result
+    finally:
+        for sibling in siblings:
+            subprocess.run(["docker", "rm", "-f", sibling], capture_output=True, timeout=30)
 
 
 @CONTAINER_ONLY
@@ -522,7 +540,17 @@ def test_the_container_probe_fails_closed(tmp_path, kind, monkeypatch):
     reason = loose._probe()
     assert reason.startswith("offline probe:") and "runs as uid 0" in reason and "root filesystem is writable" in reason
     monkeypatch.setattr(ContainerRunner, "argv", argv)
-    # A LAN target that answers from nowhere proves nothing: no plugins at all.
+    monkeypatch.setattr(container_runner, "seccomp_profile", lambda network: '{"defaultAction": "SCMP_ACT_ALLOW"}')
+    reason = loose._probe()
+    assert "fork allowed" in reason and "unix sockets allowed" in reason and "internet sockets allowed" in reason
+    monkeypatch.undo()
+    # A LAN target that answers from nowhere proves nothing: offline plugins run, network plugins do not.
     silent = ContainerRunner(home=tmp_path / "other", settings=DesktopConfig(lan_probes=["192.0.2.1:9"]))
-    assert not silent.self_test() and "lan_probes" in silent.last_failure
+    assert silent.self_test() and "lan_probes" in silent.network_ready()
+    lost = ContainerRunner(home=tmp_path / "lost", settings=DesktopConfig(lan_probes=LAN_PROBES, plugin_network="nowhere"))
+    assert "desktop-setup" in lost.network_ready()
+    folder = write_plugin(tmp_path / "lost", NETWORK)
+    plugin = read_plugin(folder)
+    with pytest.raises(PluginsUnavailable, match="Network plugins are unavailable"):
+        lost.run(folder, "length", {"text": "hi"}, plugin.manifest, approved_hash=plugin.hash)
     assert leftover_containers() == []
