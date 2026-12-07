@@ -28,6 +28,7 @@ from dom import window as chat_window
 from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
+from dom.mind import Mind
 from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, malformed_shape, parse_actions, run_turn, tool_invocation
 from dom.desktop.receipts import (
@@ -220,6 +221,7 @@ class Dispatcher:
     ):
         self.app, self.presence, self.jev = app, presence, jev
         self.attention = Attention(fast_lane=app.config.dispatch.fast_lane)
+        self.mind = Mind(app.store)
         self.cross_chat = CrossChat(self)
         self.sleep, self.now = sleep, now
         self.usage = Usage(app.store, now)
@@ -796,6 +798,7 @@ class Dispatcher:
         before = self.now() - timedelta(days=30)
         await self.app.store.prune_turn_history(before)
         await self.app.store.prune_cross_chat(before)
+        await self.mind.prune(self.now())
         await self.app.store.prune_job_runs(self.now() - timedelta(days=60))
 
     async def _prune_traces(self) -> None:
@@ -2038,7 +2041,12 @@ class Dispatcher:
                                 ]
                                 fact = filter_fact(actions.elsewhere, recent)
                         finally:
-                            self.attention.finish_conversation(chat_id, scope, self.now(), title=title, fact=fact)
+                            self.attention.finish_conversation(chat_id, self.now())
+                            if fact:
+                                try:
+                                    await self.mind.add_happening(chat_id, scope, title, fact, self.now(), msg_id=newest.msg_id)
+                                except Exception:
+                                    log.exception("could not note what happened in chat %s", chat_id)
             finally:
                 if started is None:
                     attempt.trace.add_timing("queue_wait", round((monotonic() - queued_at) * 1000))
@@ -2857,6 +2865,8 @@ class Dispatcher:
                 note += f"\n{FACT_INSTRUCTION}"
             if elsewhere := self.attention.elsewhere(chat_id, scope, self.now()):
                 note += f"\n{elsewhere}"
+            if across := await self.mind.block_for(chat_id, scope, self.now()):
+                note += f"\n{across}"
         attachments, media_notes = [], {}
         if not scheduled_job:
             try:

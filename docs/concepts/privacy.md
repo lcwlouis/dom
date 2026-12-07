@@ -611,7 +611,9 @@ beyond the models listed above.
   its leak score, as for a reply. See [Activity sharing](../guides/activity-sharing.md).
 - **"Elsewhere" notes.** After a conversation in a group or friend DM, Dom can
   keep a one-line, facts-only note of it. These notes go into the owner DM's
-  prompt only, and so to the chat model when the owner DM is answered. Other chats learn only that Dom "was just in another conversation",
+  prompt only, and so to the chat model when the owner DM is answered. They are
+  stored in `state.db` (table `mind`), shown for 12 hours (the newest one per
+  chat, at most 8), kept 30 days, and deleted with the chat when you forget it. Other chats learn only that Dom "was just in another conversation",
   never where or what. Nothing from the owner DM or private notes becomes such
   a note.
 - **Goals and noticings.** Personal goals and nightly noticings (including Own
