@@ -658,6 +658,8 @@ class LocalSandbox:
                     failure = "browser loopback check did not finish"
                     # Nothing uses the container yet, so the check's tab cannot get in a task's way.
                     what = await client.browser_open()
+                    if what is not None and not what.startswith("a web page"):
+                        what = await client.browser_open()  # a slow tab, not a hole: one more try before a restart
                     failure = None if what is None else BROWSER_OPEN.format(what=what)
         except TimeoutError:
             if failure == "API not healthy" and await self._exited():

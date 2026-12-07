@@ -1,6 +1,15 @@
 {
-  "LocalNetworkAccessBlockedForUrls": ["*"],
+  "LocalNetworkAccessBlockedForUrls": [
+    "*"
+  ],
   "LocalNetworkAccessAllowedForUrls": [],
-  "URLBlocklist": ["*:5900", "*:6080", "*:8081", "*:8091", "*:9222"],
+  "URLBlocklist": [
+    "*:5900",
+    "*:6080",
+    "*:8081",
+    "*:8091",
+    "*:9222",
+    "file://*"
+  ],
   "URLAllowlist": []
 }

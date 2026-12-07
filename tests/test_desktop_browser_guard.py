@@ -36,7 +36,8 @@ def test_the_policy_blocks_local_network_access_and_the_keyless_ports_on_any_hos
     assert policy == {
         "LocalNetworkAccessBlockedForUrls": ["*"],
         "LocalNetworkAccessAllowedForUrls": [],  # the image fills this from an environment variable
-        "URLBlocklist": [f"*:{port}" for port in KEYLESS_PORTS],
+        # file:// pages are local to Chromium, so Local Network Access does not stop them; Dom never opens one.
+        "URLBlocklist": [*(f"*:{port}" for port in KEYLESS_PORTS), "file://*"],
         "URLAllowlist": [],  # the image's url_filter.json is writable by the desktop's user
     }
 
@@ -137,7 +138,7 @@ async def test_an_unreachable_api_fails_closed():
     assert (await browser_open(reply)).startswith("it could not run")
 
 
-@pytest.mark.parametrize("what", [None, "ws://127.0.0.1:6080/"])
+@pytest.mark.parametrize("what", [None, "a web page reached ws://127.0.0.1:6080/"])
 async def test_a_container_whose_browser_reaches_a_keyless_port_is_removed_before_use(tmp_path, monkeypatch, what):
     checked = []
 
@@ -168,6 +169,35 @@ async def test_a_container_whose_browser_reaches_a_keyless_port_is_removed_befor
             assert seen == ["/v1/sandbox", "/v1/browser/tabs"]  # the check runs once the browser answers
             [args] = docker.started()
             assert f"BROWSER_EXTRA_ARGS={BROWSER_ARGS}" in args and BROWSER_POLICY_MOUNT[1] in args
+        finally:
+            await sandbox.close()
+
+
+@pytest.mark.parametrize(("answers", "ready"), [
+    (["it could not run (no tab)", None], True),  # one slow tab costs no restart
+    (["it could not run (no tab)", "it could not run (no tab)"], False),
+    (["a web page reached ws://127.0.0.1:6080/"], False),  # a hole is never retried
+])
+async def test_a_check_that_could_not_run_is_tried_once_more_but_a_hole_is_not(tmp_path, monkeypatch, answers, ready):
+    left = list(answers)
+
+    async def open_to(self):
+        return left.pop(0)
+
+    monkeypatch.setattr(SandboxClient, "browser_open", open_to)
+
+    def reply(request):
+        return httpx.Response(200, json={"success": True, "data": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+        sandbox = LocalSandbox(local_config(tmp_path), run=FakeDocker(), http=http)
+        try:
+            if ready:
+                await sandbox.ensure_running()
+            else:
+                with pytest.raises(SandboxError, match="loopback|reach|could not run"):
+                    await sandbox.ensure_running()
+            assert not left and (sandbox.status() == "ready") is ready
         finally:
             await sandbox.close()
 

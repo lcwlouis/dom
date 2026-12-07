@@ -113,7 +113,8 @@ Dom adds two things to every local container:
   every site, so a web page cannot send a request to loopback or a private address, and Chromium does not ask
   first. It also blocks navigation to ports 5900, 6080, 8081, 8091 and 9222 on any host name or address
   (`localhost`, `[::1]`, `0.0.0.0`, the container's IP, a DNS name that resolves to loopback), because Local
-  Network Access does not cover top-level navigation. It empties the allow lists, and its name sorts after the
+  Network Access does not cover top-level navigation. It blocks `file://` pages too: Chromium counts them as local,
+  so Local Network Access would let them reach the keyless ports, and Dom never opens one. It empties the allow lists, and its name sorts after the
   image's own policy files, so where they set the same policy, Dom's wins.
 - Two Chromium switches, passed in `BROWSER_EXTRA_ARGS`. `--enable-features=LocalNetworkAccessChecksWebSockets`
   puts websockets under the same check (Chromium 146 leaves them out, so any site could open the VNC bridge).
@@ -125,7 +126,8 @@ After the browser answers, and before anything uses the container, Dom opens a t
 `fetch()` to 8081, 8091 and 9222 (as `127.0.0.1` and `localhost`) and a websocket to 6080. Then it tries to open
 each of the five ports as a page. Every attempt must fail. A request still waiting after 5 seconds counts as
 reached: without the policy, Chromium shows a permission prompt instead of refusing. Dom closes the tab
-afterwards. If anything got through, or the check could not run, Dom removes the container and names what the
+afterwards. A check that could not run (a slow tab, say) is tried once more. If anything got through, or the
+check still could not run, Dom removes the container and names what the
 page reached. Without the policy or without the switches, the check fails.
 
 What the guard does not cover: a page served from inside the container itself, such as a build's app on
