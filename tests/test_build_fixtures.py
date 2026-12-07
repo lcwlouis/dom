@@ -76,6 +76,8 @@ class LocalBox:
 
     projects_mounted = True
     workspace_mounted = False
+    name = "default"
+    memory_mb = 0  # what the host's admission reads before a container that is not running starts
 
     def __init__(self, mount: Path):
         self.projects_mount = str(mount)
@@ -91,6 +93,9 @@ class LocalBox:
         self.net = "open"
         self.network: list[str] = []
         self.cut_fails = self.stop_fails = False
+        self.state = "ready"
+        self.removal_failed = False  # as LocalSandbox: a stop that failed leaves the container in "error"
+        self.retries = 0
 
     async def cut_internet(self):
         self.network.append("cut")
@@ -110,13 +115,25 @@ class LocalBox:
         self.stops += 1  # every build ends by removing its container
         self.network.append("stop")
         if self.stop_fails:
+            self.state, self.removal_failed = "error", True
             raise SandboxError("could not stop the desktop container")
-        self.net = "open"
+        self.state, self.net = "stopped", "open"
+
+    async def free_memory_mb(self):
+        return 100_000
+
+    async def retry_removal(self):
+        self.retries += 1
+        if self.stop_fails:
+            return False
+        self.state, self.removal_failed, self.net = "stopped", False, "open"
+        return True
 
     def status(self):
-        return "ready"
+        return self.state
 
     async def ensure_running(self):
+        self.state = "ready"
         return self
 
     def in_use(self):

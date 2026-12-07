@@ -393,7 +393,8 @@ run in the project folder, and `port` (3000–5899, except 4096, which the image
 user check). The folder is empty except during a build: Dom moves the one project being built into it when the build
 starts and back when it ends, however it ends. Before moving it back, Dom removes the container, with everything the
 build left running in it; the browser profile and the workspace are folders on this computer, so they stay, and the
-next task starts a fresh container. If the container can't be removed, Dom kills every process in it that still
+next task starts a fresh container. A build can write to both (its browser's cookies and storage, files in the
+workspace), and what it writes there carries into every later container, so removal clears the container, not those. If the container can't be removed, Dom kills every process in it that still
 touches `/projects` (its working folder, an open or mapped file) before moving the project, from this computer with
 `docker exec` and the image's own `/usr/bin/python3 -I`, not through the container's shell. That is housekeeping,
 not a boundary: the checks never rely on it. At startup and before every owner task, Dom clears the folder. Only the project the container's latest
@@ -454,8 +455,8 @@ that port. Instead (`dom/desktop/offline.py`):
   because that resolver forwards from the host and would answer without a route. Routes only steer sockets that ask
   the routing table, and a socket bound to a device (`SO_BINDTODEVICE`) skips them, so the packets themselves are
   dropped too, with `tc` on each interface's way out: on loopback, everything to the resolver; on every other
-  interface, everything but ARP and packets to the desktop network's gateway, which the published API's replies go
-  to. Other containers on the desktop network get no answer.
+  interface, everything but ARP and plain IPv4 packets to the desktop network's gateway, which the published API's
+  replies go to. Plain means a 20-byte header: a packet with IP options, a source route among them, is dropped. Other containers on the desktop network get no answer.
 - The helper is the desktop container's own image, by the id Docker reports for that container, run with
   `--pull=never`, so its `ip` and `tc` are the image's, untouched by anything that ran in the desktop. It joins the
   container by id, so it can never act on a newer container of the same name. It runs as root with
@@ -471,7 +472,9 @@ that port. Instead (`dom/desktop/offline.py`):
   the usual network. A build whose container could reach out at the end, or whose end check could not run, is
   partly done at best.
 - If the container can't be removed, it stays as it is, cut off, and Dom tells the owner in the DM and in his own event
-  log. No task runs in it: the next one starts only once Dom can remove it. At startup, Dom removes any container a
+  log. No task runs in it. The next time a desktop task is asked for there, Dom tries the removal again: if Docker
+  can remove it now, the task starts in a fresh container; if not, the task is refused with that reason. A container
+  counts as gone only when Docker says there is no such container; a Docker error never does. At startup, Dom removes any container a
   previous process left; if that fails while a build was running there, he reports it the same way.
 - Plain owner tasks, guest and `self-work` containers, and the check containers are never touched.
 

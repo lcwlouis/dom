@@ -113,6 +113,8 @@ async def test_local_start_exact_arguments_and_idle_stop(tmp_path, monkeypatch, 
             ("docker", "image", "inspect", "alpine:3.22"),
             probe_call(config, ["192.0.2.1:443", "192.0.2.2:22", f"{GATEWAY}:8080", f"{GATEWAY}:22"]),
             ("docker", "container", "inspect", "--format", "{{.State.Running}}", "dom-desktop"),
+            # an inspect that failed proves nothing by itself: Docker must also list no container of that name
+            ("docker", "ps", "-a", "--filter", "name=^dom-desktop$", "--format", "{{.Names}}"),
             ("docker", "run", "--rm", "--pull=never", "--network", "none", "--memory", "64m", "--pids-limit", "32",
              "--security-opt", "no-new-privileges", "--entrypoint", "sh", "-v", f"{tmp_path}/home/workspace:/workspace",
              config.desktop.image, "-c", WORKSPACE_PROBE),
@@ -689,7 +691,7 @@ async def test_discard_is_quiet_when_there_is_no_container(tmp_path, caplog):
     sandbox._status = "error"
     await sandbox.close()
     assert "could not" not in caplog.text
-    assert [call[1] for call in docker.calls] == ["container"]
+    assert [call[1] for call in docker.calls] == ["container", "ps"]  # gone: not inspectable, and not listed
 
 
 async def test_cancelling_a_task_stops_and_removes_the_running_container(make_app, tmp_path):
@@ -1001,3 +1003,91 @@ async def test_a_start_the_host_refuses_raises_refused(tmp_path):
         await sandbox.ensure_running()
     assert sandbox.status() == "stopped"
     await sandbox.close()
+
+
+class Daemon:
+    """The docker CLI for one existing container, where removal or the daemon itself may fail."""
+
+    def __init__(self):
+        self.calls = []
+        self.exists = self.running = True
+        self.rm_fails = self.down = False
+
+    async def __call__(self, *args, **kwargs):
+        self.calls.append(args[1])
+        verb = args[1]
+        if self.down:  # the daemon answers nothing, "no such container" included
+            return Process(1, b"")
+        if verb == "container":
+            return Process(0, b"true" if self.running else b"false") if self.exists else Process(1, b"")
+        if verb == "ps":
+            return Process(0, b"dom-desktop\n" if self.exists else b"")
+        if verb == "stop":
+            self.running = False
+        if verb == "rm":
+            if self.rm_fails:
+                return Process(1, b"")
+            self.exists = False
+        return Process(0, b"")
+
+
+async def test_a_failed_removal_is_retried_and_clears_once_docker_can_remove_it(tmp_path):
+    docker = Daemon()
+    docker.rm_fails = True
+    sandbox = LocalSandbox(local_config(tmp_path), run=docker)
+    sandbox._status = "ready"
+    with pytest.raises(SandboxError, match="could not remove"):
+        await sandbox.stop()
+    assert sandbox.status() == "error" and sandbox.removal_failed and docker.exists
+    assert not await sandbox.retry_removal()  # Docker still can't
+    assert sandbox.status() == "error" and sandbox.removal_failed
+    docker.rm_fails = False
+    docker.calls.clear()
+    assert await sandbox.retry_removal()
+    assert docker.calls == ["container", "rm"] and not docker.exists  # a healthy Docker is asked again
+    assert sandbox.status() == "stopped" and not sandbox.removal_failed
+
+
+@pytest.mark.parametrize("how", ["daemon down", "listed but not inspectable"])
+async def test_a_docker_error_is_never_taken_for_a_container_that_is_gone(tmp_path, how):
+    docker = Daemon()
+    sandbox = LocalSandbox(local_config(tmp_path), run=docker)
+    sandbox._status = "ready"
+    if how == "daemon down":
+        docker.down = True
+    else:
+        real = docker.__call__
+
+        async def inspect_fails(*args, **kwargs):
+            if args[1] == "container":
+                docker.calls.append("container")
+                return Process(1, b"")
+            return await real(*args, **kwargs)
+
+        sandbox._run = inspect_fails
+    with pytest.raises(SandboxError, match="could not say whether the desktop container is gone"):
+        await sandbox.stop()
+    assert sandbox.status() == "error" and sandbox.removal_failed and docker.exists
+    assert not await sandbox._discard()  # nor does the shutdown path call it gone
+
+
+async def test_a_stop_that_cannot_run_docker_marks_the_removal_failed(tmp_path):
+    async def no_docker(*args, **kwargs):
+        raise OSError("docker: not found")
+
+    sandbox = LocalSandbox(local_config(tmp_path), run=no_docker)
+    sandbox._status = "ready"
+    with pytest.raises(SandboxError, match="Docker is unavailable"):
+        await sandbox.stop()
+    assert sandbox.status() == "error" and sandbox.removal_failed  # so a later task retries it
+
+
+async def test_discard_keeps_the_removal_flag_in_step_with_the_container(tmp_path):
+    docker = Daemon()
+    docker.rm_fails = True
+    sandbox = LocalSandbox(local_config(tmp_path), run=docker)
+    assert not await sandbox._discard()
+    assert sandbox.removal_failed and docker.exists  # a cancelled or timed-out start left it behind
+    docker.rm_fails = False
+    assert await sandbox._discard()
+    assert not sandbox.removal_failed and not docker.exists  # never stale once it is gone
