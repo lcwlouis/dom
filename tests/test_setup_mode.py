@@ -97,6 +97,40 @@ def test_a_code_works_once_expires_and_locks_after_misses(home):
     assert new != code and redeem_code(home, new) is True
 
 
+def test_a_replaced_code_stays_dead_when_another_process_mints_during_a_failed_redemption(home, monkeypatch):
+    """`dom dashboard-link` mints in its own process. A wrong code that read the old state must not write it back over
+    the new link, which would make the replaced link work again."""
+    import subprocess
+    import sys
+
+    from dom.web import login
+
+    old = mint_code(home)
+    file, minted = home / LOGIN_FILE, {}
+    real_digest = login.digest
+
+    def digest_while_another_process_mints(value):
+        if "proc" not in minted:  # the wrong code is being checked: the old state has been read, nothing written yet
+            before = file.read_text()
+            minted["proc"] = subprocess.Popen(
+                [sys.executable, "-c", "import sys; from pathlib import Path; from dom.web.login import mint_code; print(mint_code(Path(sys.argv[1])))", str(home)],
+                stdout=subprocess.PIPE, text=True,
+            )
+            for _ in range(60):  # the other process gets up to 3 s: it finishes at once unless it is held up
+                time.sleep(0.05)
+                if file.read_text() != before:
+                    break
+        return real_digest(value)
+
+    monkeypatch.setattr(login, "digest", digest_while_another_process_mints)
+    assert redeem_code(home, "wrong") is False
+    monkeypatch.setattr(login, "digest", real_digest)
+    new = minted["proc"].communicate(timeout=30)[0].strip()
+    assert new and new != old
+    assert redeem_code(home, old) is False  # the replaced link stays dead
+    assert redeem_code(home, new) is True  # and the new one was not overwritten
+
+
 def test_a_code_must_be_a_short_string_and_a_new_link_replaces_the_old(home):
     first = mint_code(home)
     for bad in (None, 123, ["x"], {"a": 1}, "x" * 5000):
@@ -223,6 +257,26 @@ async def test_saving_a_token_over_the_api_never_echoes_it(home, monkeypatch, ca
     assert stat.S_IMODE((home / ".env").stat().st_mode) == 0o600
     for text in (response.text, steps, state, "\n".join(record.getMessage() for record in caplog.records)):
         assert BOT_TOKEN not in text and BOT_TOKEN.split(":")[1] not in text
+
+
+async def test_a_save_queued_behind_start_is_refused_once_start_has_committed(home, monkeypatch):
+    mock_httpx(monkeypatch, standard_handler())
+    app, _, controller = make_setup(home)
+    async with client_for(app) as client:
+        await sign_in(client, home)
+        await controller.busy.acquire()  # Start is checking the required steps
+        queued = {
+            route: asyncio.create_task(client.post(
+                f"/api/onboarding/{route}", json={"step": "telegram.token", "values": {"token": BOT_TOKEN}}, headers=JSON_HEADERS,
+            ))
+            for route in ("apply", "test")
+        }
+        await asyncio.sleep(0.3)  # both passed the handover check and wait for the lock
+        controller.handover = setup_mode.Handover("off", None)  # Start committed
+        controller.busy.release()
+        results = {route: await task for route, task in queued.items()}
+    assert {route: response.status_code for route, response in results.items()} == {"apply": 409, "test": 409}
+    assert "TELEGRAM_BOT_TOKEN" not in _read_dotenv(home / ".env")
 
 
 async def test_a_failed_probe_or_a_wrong_shape_saves_nothing(home, monkeypatch):

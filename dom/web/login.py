@@ -7,18 +7,20 @@ once, expires, and locks out after a few wrong tries. A session is a random id w
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import json
 import os
 import secrets
 import tempfile
-import threading
 import time
 from pathlib import Path
 from typing import Protocol
 
 LOGIN_FILE = ".dashboard-login"
+LOCK_FILE = ".dashboard-login.lock"
 COOKIE = "dom_session"  # the cookie's name starts with this; cookie_name adds the port
 CODE_TTL = 600  # seconds a link works
 MAX_MISSES = 5  # wrong codes before login stays locked until a new link is made
@@ -27,7 +29,18 @@ SESSION_TTL = 14 * 86400  # sliding: a session in use is renewed
 RENEW_AFTER = 3600  # a session is renewed at most this often
 SESSION_KEY = "dashboard_session:"  # kv key prefix; the rest is the session id's hash
 
-_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def _locked(home: Path):
+    """One lock for every process and thread that touches the login file: `dom dashboard-link` mints in its own process
+    while the running server redeems, and a redemption must not write back state a new link has replaced."""
+    descriptor = os.open(home / LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)  # closing releases the lock
 
 
 def cookie_name(request) -> str:
@@ -54,7 +67,7 @@ def _write(path: Path, data: dict) -> None:
 def mint_code(home: Path, *, now: float | None = None) -> str:
     """Replace any earlier link with a new code and return it. Only its hash is kept."""
     code = secrets.token_urlsafe(32)
-    with _lock:
+    with _locked(home):
         _write(home / LOGIN_FILE, {"hash": digest(code), "expires": (time.time() if now is None else now) + CODE_TTL, "misses": 0})
     return code
 
@@ -63,7 +76,7 @@ def redeem_code(home: Path, code: object, *, now: float | None = None) -> bool:
     """True once for the live code. A wrong code counts as a miss; after MAX_MISSES nothing works until a new link."""
     path = home / LOGIN_FILE
     now = time.time() if now is None else now
-    with _lock:
+    with _locked(home):
         try:
             state = json.loads(path.read_text())
             expected, expires, misses = state["hash"], float(state["expires"]), int(state["misses"])
