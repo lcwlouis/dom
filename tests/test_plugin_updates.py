@@ -122,6 +122,44 @@ async def test_a_retired_plugin_is_not_brought_back_by_rejecting_a_new_version(m
     assert (row["hash"], row["status"]) == (new, "disabled") and await app.plugins.approved() == []
 
 
+async def test_a_retired_plugin_is_not_brought_back_by_an_old_update_staged_again(make_app):
+    app, box, old = await approved_dice(make_app)
+    receipt = await update(app, box)
+    new = receipt["plugin"]["hash"]
+    folder = app.home.root / "plugins" / NAME
+    update_files = {path.name: path.read_bytes() for path in folder.iterdir()}
+    assert await app.plugins.decide(NAME, new, "reject") == "Rejected"  # the approved version is back
+    assert await app.plugins.decide(NAME, old, "disable") == "Disabled"  # then the owner retires it
+    for path, content in update_files.items():  # the update's very bytes placed again by hand
+        (folder / path).write_bytes(content)
+    await app.plugins.scan()
+    row, = await app.store.list_plugins()
+    assert (row["hash"], row["status"]) == (new, "pending")
+    assert await app.plugins.update_of(NAME, new) is None
+    assert await app.plugins.decide(NAME, new, "reject") == "Rejected"
+    row, = await app.store.list_plugins()
+    assert (row["hash"], row["status"]) == (new, "disabled") and await app.plugins.approved() == []
+
+
+async def test_a_failed_write_back_leaves_the_update_waiting_and_reject_can_try_again(make_app, monkeypatch):
+    app, box, old = await approved_dice(make_app)
+    receipt = await update(app, box)
+    new = receipt["plugin"]["hash"]
+    write = app.plugins._write
+    def fail(plugin):
+        raise OSError("disk full")
+    monkeypatch.setattr(app.plugins, "_write", fail)
+    assert (await app.plugins.decide(NAME, new, "reject")).startswith("Could not bring back the approved version.")
+    row, = await app.store.list_plugins()
+    assert (row["hash"], row["status"], row["approved_hash"]) == (new, "pending", old)
+    assert read_plugin(app.home.root / "plugins" / NAME).hash == new and await app.plugins.approved() == []
+    assert (await app.plugins.update_of(NAME, new))["hash"] == old
+    monkeypatch.setattr(app.plugins, "_write", write)
+    assert await app.plugins.decide(NAME, new, "reject") == "Rejected"
+    assert [plugin.hash for plugin in await app.plugins.approved()] == [old]
+    assert await app.plugins.update_of(NAME, new) is None
+
+
 async def test_a_start_card_says_when_the_plugin_folder_and_the_project_differ(make_app):
     app, box, old = await approved_dice(make_app)
     spec = projects.build_spec({"plugin": NAME})

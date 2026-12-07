@@ -3495,7 +3495,7 @@ class Store:
     async def restore_plugin(self, name: str, rejected: str, approved: str, manifest_json: str, test_run_json: str | None) -> bool:
         """Reject a pending update and put the approved version it replaced back, in one transaction: the row is that
         version's again, approved, with its manifest and test run. Only while the row is still that pending update of
-        that approved hash; the caller has already written the approved bytes back to plugins/<name>/."""
+        that approved hash; the caller writes the approved bytes back to plugins/<name>/ after this."""
         def restore() -> bool:
             with self._tx() as conn:
                 changed = conn.execute(
