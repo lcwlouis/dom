@@ -25,7 +25,7 @@ import httpx
 
 from dom.actions import SendFile
 from dom.agent import _well_formed
-from dom.desktop import build as building, checks, guest_files, network, offline, tools
+from dom.desktop import build as building, checks, guest_files, network, offline, samples, tools
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
@@ -1075,6 +1075,8 @@ class DesktopWorker:
         build.test_seconds, build.serve_seconds = settings.test_seconds, settings.serve_seconds
         build.container, build.home = self.container, self.app.home.root
         await self._recover_staging()
+        if build.samples:  # the only internet such a build sees: through the browser, before the cut (spec §4)
+            build.fetched = await samples.fetch(client, build.home, build.kind, build.name, build.samples)
         await self._cut_internet(build)
         try:
             return await self._move_in(client, row, build)

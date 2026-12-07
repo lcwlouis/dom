@@ -35,12 +35,12 @@ def _sample(plugin: Plugin) -> tuple[str, dict]:
     return f"tool {tool.name}", {"tool": tool.name, "args": {}}
 
 
-def test_run(runner: PluginRunner, plugin: Plugin) -> dict:
+def test_run(runner: PluginRunner, plugin: Plugin, *, network: bool = False) -> dict:
     fallback, sample = _sample(plugin)
     label = f"self-test or {fallback}"
     started = monotonic()
     try:
-        trial = runner.trial(plugin, sample)
+        trial = runner.trial(plugin, sample, network=True) if network else runner.trial(plugin, sample)
         if (not isinstance(trial, dict) or set(trial) != {"output", "self_test"}
                 or type(trial["self_test"]) is not bool):
             raise ValueError("Invalid plugin test result.")

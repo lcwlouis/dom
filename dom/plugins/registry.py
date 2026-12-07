@@ -30,6 +30,10 @@ PLUGIN_HASH = re.compile(r"[0-9a-f]{64}")
 DRAFT_PREFIX = ".draft-"  # staging folders made by _write; never plugins
 
 
+LIVE_TRIES = 3  # live checks per version (owner decision 2)
+LIVE_FIRST = "Try it live first: a network plugin is approved only after its live check passes."
+
+
 def update_key(name: str) -> str:
     """The one kv record of the update waiting on a plugin: which staged hash it is (`for`) and the approved version
     it replaced. Replaced or removed by every draft and every decision, so it never outlives that update."""
@@ -240,6 +244,49 @@ class PluginRegistry:
         )
         return "Rejected"
 
+    async def live(self, name: str, digest: str) -> dict | None:
+        """This version's live checks: how many ran, the last result and whether it passed; None before the first."""
+        raw = await self.store.kv_get(f"plugin-live:{name}:{digest}")
+        try:
+            found = json.loads(raw) if raw else None
+        except ValueError:
+            return None
+        return found if isinstance(found, dict) and isinstance(found.get("tries"), int) else None
+
+    async def live_check(self, name: str, digest: str) -> dict:
+        """The owner's Try it live (spec §4, decision 2): a reviewed, pending network plugin's self-test, run once with
+        the network on, at most LIVE_TRIES times per hash. The self-test takes no arguments, so nothing of Dom's goes
+        out with it. Raises ValueError with what the owner should do instead."""
+        key = f"plugin-live:{name}:{digest}"
+        async with self.lock:
+            plugin = (await self._scan()).get(name)
+            if plugin is None or plugin.hash != digest:
+                raise ValueError("Plugin changed. Open the dashboard to review the current version.")
+            if not plugin.manifest.network:
+                raise ValueError("Only a network plugin has a live check.")
+            row = next((row for row in await self.store.list_plugins() if row["name"] == name), None)
+            if row is None or row["hash"] != digest or row["status"] != "pending":
+                raise ValueError("Only a version waiting for your review can be tried live.")
+            if not await self.store.kv_get(f"plugin-reviewed:{name}:{digest}"):
+                raise ValueError("Read the code first: a plugin goes online only after your review.")
+            before = await self.live(name, digest) or {"tries": 0}
+            if before["tries"] >= LIVE_TRIES:
+                raise ValueError(f"This version was tried live {LIVE_TRIES} times already. Ask Dom to fix it instead.")
+            await self.store.kv_set(key, json.dumps({**before, "tries": before["tries"] + 1}))  # counted even if it hangs
+        try:
+            async with self._trial_lock:
+                result = await asyncio.to_thread(test_run, self.runner, plugin, network=True)
+        except (PluginBusy, PluginsUnavailable) as error:
+            await self.store.kv_set(key, json.dumps(before))  # it never ran: the try is not used up
+            raise ValueError(str(error) or "Plugins are busy. Try again in a moment.") from None
+        found = {"tries": before["tries"] + 1, "result": result,
+                 "passed": result["error"] is None and result["label"] == "self-test"}
+        await self.store.kv_set(key, json.dumps(found))
+        await self.store.record_owner_event(
+            f"Tried plugin {name} ({digest[:12]}) live: {'passed' if found['passed'] else 'failed'}"
+        )
+        return found
+
     async def build_info(self, name: str, digest: str) -> dict | None:
         """The build that made this version (its task, project, commit, receipt lines and its tests, which are not
         shipped), or None for a plugin that was not built."""
@@ -359,6 +406,7 @@ class PluginRegistry:
                 "surfaces_changed": surfaces_changed, "test_run": json.loads(row["test_run_json"] or "null"),
                 "build": await self.build_info(name, digest),
                 "replaces": (await self.update_of(name, digest) or {}).get("hash") if row["status"] == "pending" else None,
+                "live": await self.live(name, digest) if plugin.manifest.network else None,
             }
 
     async def mark_reviewed(self, name: str, digest: str) -> None:
@@ -386,6 +434,8 @@ class PluginRegistry:
             if decision == "approve":
                 if not await self.store.kv_get(f"plugin-reviewed:{name}:{digest}"):
                     return "Open the dashboard to review this plugin before approving."
+                if found[name].manifest.network and not (await self.live(name, digest) or {}).get("passed"):
+                    return LIVE_FIRST
                 snapshot = {path: content.decode("utf-8") for path, content in found[name].files.items()}
             if decision == "reject" and (restored := await self._restore(name, digest)) is not None:
                 return restored
