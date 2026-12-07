@@ -1,6 +1,7 @@
 # Dom makes plugins: plugins as builds, and pitches from real gaps
 
-Status: draft for the owner, 2026-12-07. Docs only, nothing built yet. Section 7 (plugin pages) was added the same day.
+Status: draft for the owner, 2026-12-07. Docs only, nothing built yet. Section 7 (plugin pages) was
+added the same day. All 6 owner decisions were made on 7 Dec (§9).
 
 > Owner decision, 7 Dec: do both, A first. **A.** "Make me a plugin that…" goes through the build pipeline and ends
 > as the plugin card the owner approves. **B.** In nightly reflection Dom notices a capability gap that keeps coming
@@ -19,17 +20,37 @@ This spec joins the two and changes neither safety model.
   and approves that exact hash (`PluginRegistry._decide`). The card's review link comes first, as it does today.
 - **The plugin format.** `plugin.toml` and `main.py`, at most 10 files and 64 KB (`dom/plugins/manifest.py`). The
   `_dom` helper, scopes, storage, and the owner-DM-only rule for network plugins stay as they are.
-- **The runner.** Plugins run in Bubblewrap with seccomp (`dom/plugins/runner.py`). Arguments sent to a network
-  plugin go through the leak check (`plugins/tools.py`).
+- **The runner.** Plugins run in Bubblewrap with seccomp (`dom/plugins/runner.py`) wherever Bubblewrap exists, as
+  on the Pi. Arguments sent to a network plugin go through the leak check (`plugins/tools.py`).
 - **Builds.** The build container has no internet and is removed after each build. The checks run on the commit
   alone. The receipt reports only what Dom's code checked (`dom/projects.py`, `dom/desktop/build.py`).
 
 **Where unreviewed code may run.** Plugin code may run before approval in three places only. The first is the
 build container, cut off from the internet. The second is the throwaway check containers, which have no network.
 The third is the plugin sandbox trial, which runs offline with disposable empty storage. Unreviewed code never runs
-as a tool, command, panel or page. It never runs with network access or with the plugin's real storage. That holds until
-the owner has reviewed and approved its hash. The one network run before approval, the live check in §4, needs the
-owner to have reviewed that hash first.
+as a tool, command, panel or page. It never runs with network access or with the plugin's real storage. That
+holds until the owner has reviewed and approved its hash. The one network run before approval, the live check in
+§4, needs the owner to have reviewed that hash first.
+
+**A container runner for hosts without Bubblewrap (decision 4).** Live tests run only on Dominic Dev, and Dev runs on
+macOS, which has no Bubblewrap. So `dom/plugins/container_runner.py` gets the same interface as `PluginRunner`:
+`self_test`, `trial`, `run_request`, `active` and `is_running`. It speaks the same one-line protocol over stdin and
+stdout, keeps the one-process lock, and parses and limits output in the same way. Dom picks it only when Bubblewrap is
+missing, and `dom doctor` names the runner in use. Each call works like this:
+- It starts a fresh `docker run --rm` from a pinned image, by digest: Python with nothing added.
+- The approved bytes are copied to a temporary folder, after the hash is checked again, and mounted read-only at
+  `/plugin`. Dom's `_dom` is mounted beside them. Nothing else from the home is mounted.
+- The container runs with `--read-only`, a non-root user (`65534`), `--cap-drop ALL`, `no-new-privileges`, Docker's
+  default seccomp profile, `--pids-limit 32`, `--memory` set to the manifest's `memory_mb`, one CPU and a small
+  `/tmp` tmpfs. A wall-clock limit is set to the manifest's `timeout_seconds` plus a start margin. Then the container
+  is killed and removed.
+- It has `--network none`, unless the plugin is a network plugin. Then it joins the desktop's network, which already
+  has the internet without the LAN. Storage goes in and out through the protocol, as it does today.
+- `self_test` runs the existing probe through it. The probe must fail to read a file in the home, and when offline
+  it must fail to reach the network. If the probe fails, plugins are unavailable, as they are today.
+
+The same runner runs the receipt's trial (§2) and the page check (§7) where there is no Bubblewrap. So there is one
+container path, not two.
 
 ## 2. A. A plugin project
 
@@ -65,11 +86,9 @@ projects/owner/plugin-bus-times/      project name: "plugin-" + the plugin name 
 
 1. Read `plugin/` from the archive the checks already use, then run `validate_plugin(name, files)` on the host. This
    step only parses. The receipt records `plugin_hash` and the declared surfaces, including `network` and `storage`.
-2. Run the plugin sandbox trial, `trial.test_run`, with the same request it sends today. On a host with Bubblewrap
-   it runs in the real runner. Without Bubblewrap, as on macOS Dev, it runs in a throwaway check container with no
-   network, through a small runner with the same `trial()` method. The receipt names which one ran. On a Bubblewrap
-   host the result is stored as that hash's test run (`store.set_plugin_test_run`), so the card shows it and it
-   never runs twice.
+2. Run the plugin sandbox trial, `trial.test_run`, with the same request it sends today. It runs in Bubblewrap, or
+   in the container runner (§1) where there is no Bubblewrap, and the receipt names which one ran. The result is
+   stored as that hash's test run (`store.set_plugin_test_run`), so the card shows it and it never runs twice.
 
 `projects.outcome` stays the only place that decides. A build is `done` only when all three checks pass and none of
 the existing rigging signs are present: test files changed between builds, changed git settings, or the cut not
@@ -205,8 +224,11 @@ in a browser. A page changes that, so it gets its own origin, its own listener a
   on updates, and approved per version, and a stale page can't outlive its approval. `_surfaces` gains `page`, so a
   change to the page's scopes shows as a surface change.
 - **Scope rule.** A page may use only the plugin's own tools whose scopes include the viewer's scope. It adds no new
-  backend. A network or storage plugin's page stays owner-only, because the manifest rule already holds those
-  plugins to `owner_dm`, until decision 6 says otherwise.
+  backend. A network plugin's page stays owner-only. Under decision 6, an offline storage plugin may offer its page
+  and tools to `friend_dm` and `group`. Its storage is then split by chat, 64 KB per chat, and a call only ever gets
+  the storage of the chat it came from.
+- **Media surfaces.** `send = true` and `uploads = true` under `[page]` turn on the two media features below. Both are
+  surfaces, so the review page shows them.
 
 **Isolation: three layers, all Dom's code except the innermost.**
 
@@ -255,9 +277,8 @@ which plugins or chats exist.
 
 **What the page may know about the viewer:** the scope, whether the viewer is the owner, and a viewer id. The viewer
 id is `HMAC(plugin, chat, user)`: stable within one chat, so a poll counts one vote per person, but different in
-every other chat and plugin. The page gets no name, username, photo or language unless decision 6 adds the first
-name. It gets no chat title, no history and nothing from memory. The plugin itself still sees only the arguments it
-is given.
+every other chat and plugin. The page gets no name, username, photo or language (decision 6). It gets no chat
+title, no history and nothing from memory. The plugin itself still sees only the arguments it is given.
 
 **Rate limits**, in code, per share:
 - 30 calls a minute per viewer;
@@ -265,6 +286,30 @@ is given.
 - 20 new sessions a minute per share;
 - at most 5 live shares per chat.
 Going over a limit returns 429 and is logged on the plugin's activity, the way command cooldowns are.
+
+**Images and files.** The page itself has no network, so both media features go through the shell into Dom's code.
+The target is always the share's own chat. No request names another chat, and no request can.
+- **The page sends into the chat** (`send = true`). The page hands the shell an image or file it made, such as a
+  poll-result chart drawn on a canvas, with a caption of up to 200 characters. Dom's code then does the following:
+  - It checks the type by content, never by extension: PNG or JPEG up to 2 MB, PDF or CSV up to 2 MB.
+  - It re-encodes images.
+  - It runs `check_local_private_text`, and `guard.chat_leak_score` for that chat, on the caption and on any text in
+    the file, extracted with `pypdf` for a PDF.
+  - It sends the result through Dom's normal send path, marked "from the Poll page". The viewer is not named.
+  - Limits: 3 sends per viewer every 10 minutes and 10 per chat an hour. A held send tells the viewer it wasn't
+    posted, and tells the owner through the usual held notice.
+- **Viewers upload** (`uploads = true`). The shell, not the plugin frame, shows the file picker. Dom's code then:
+  - checks the type by content: JPEG, PNG or WebP up to 5 MB each, PDF up to 5 MB;
+  - re-encodes images with Pillow, which strips EXIF and other metadata, and caps them at 4096 px;
+  - checks that a PDF parses with `pypdf`;
+  - stores the file in `<home>/plugin-uploads/<plugin>/<chat>/`, at most 10 MB per chat. The oldest files expire
+    after 30 days, and the files are deleted when the plugin is deleted.
+  The page gets back an upload id and can show images through the shell as `data:` URLs. The shell offers a PDF as a
+  download, with `Content-Disposition: attachment` and a `sandbox` CSP. Uploads are visible only to that plugin's
+  page in that chat. They are never in Dom's memory, the knowledge index, chat search or backups, never given to the
+  chat model, never passed to the plugin's code, and never seen by another chat. The uploader can delete their own
+  files, and the owner can wipe a plugin's uploads on its System page. Limit: 5 uploads per viewer an hour.
+- **Out of scope:** the page reading media already sent in the chat.
 
 **Testing the page in the build pipeline.** A plugin with a page gets one more check, `page`, which runs inside the
 existing `plugin` receipt check. A check container serves the real shell and page from the commit, offline. Its
@@ -285,47 +330,43 @@ No page and no share works before you approve that hash.
 ## 8. Build plan
 
 Each PR adds a `changelog.d/` fragment, passes CI including the `plugin-sandbox` job, and gets a check on Dominic Dev.
-Dev runs on macOS, which has no Bubblewrap. So Dev checks everything up to the card, and the live plugin call is
-covered by CI and decision 4.
+PR 1 brings the container runner early, so every later PR can be checked end to end on Dev. The real Dom gets no
+plugin smoke test (decision 4).
 
 | PR | Scope | Tests | Dominic Dev check |
 |---|---|---|---|
 | **0. Manifest lock** | `edit_file` and `write_file` refuse the manifest in a build; the reworded `BUILD_NOTE`; the restore at `close`; the `manifest_restored` receipt line. | The build fixture `rewrites-the-test-command` now ends with the manifest restored and the next build allowed; a test that the refusal names the path; a test that a commit still changing the file keeps today's rule. | Ask for a small web app that must bind 127.0.0.1. The receipt has no `manifest_changed`, and a second build starts. |
-| **1. Plugin projects and receipt check** | The `plugin` manifest key and the fixed test command; `build_plugin`; `_dom` and `domtest` in the check container; the `plugin` check (validate, then the trial in Bubblewrap or a check container); receipt lines. No card yet. | Project and manifest unit tests; build fixtures for a passing plugin, a broken `plugin.toml`, a failing self-test, a missing `tests/` folder and a shipped `_dom`. In `test_plugin_sandbox.py`, the trial on a built plugin's bytes gives the same hash and result as `registry.draft`. | Start a plugin build for an offline "dice roller". The receipt shows tests pass and the trial passed, run in the check container. |
-| **2. Receipt to card** | `done` leads to `proposals.create(source="build")` from the commit bytes; `draft_plugin` starts a build or holds a start card; the review page's build line, link and "not shipped" tests; turn ledger wording; the old one-reply path removed (decision 1). | A `done` build makes a card with the receipt's hash; a `partial` one makes none; bytes changed on disk make "Plugin changed"; Approve still needs the review; a tainted turn holds. | "Make me a plugin that rolls dice." Open the card, review, approve. The approved plugin then fails to run on macOS with the expected sandbox warning. |
-| **3. Updates** | An update build on an existing plugin project; the card note "off while this waits"; Reject restores the approved snapshot with a hash check. | Update, approve, and the new hash goes live; update, reject, and the old hash is live again; a tampered snapshot is not restored. | Ask for a change to the dice roller. The diff shows on the review page. Reject it, and the old version is listed as approved again. |
-| **4. Network plugins** | `sample_urls` fetched through the desktop browser before the cut; `fixtures/`; the offline receipt line; **Try it live** after review; Approve waits for a passing live check (decision 2); **Ask Dom to fix**. | Samples are capped, only public HTTPS, LAN refused, and the cut still holds after; the live check is refused before review and after 3 tries; Approve is blocked until the live check passes. | Ask for a public weather plugin with one sample URL. Tests use the fixture. The live check is refused on macOS with a clear reason. |
-| **5. Pitches, in shadow** | The `plugin` noticing kind; the `plugin_gap` output; refused-tool counts; the Jev question; evidence checks; shadow rows only ("would have pitched"). | Jev fails closed; evidence must cover two or more days; group and friend-DM rows are never read; `declined_before` and `already_have` stop a pitch. | Ask Dev for bus times twice, on two days. After the night, the shadow row is there and no message was sent. |
-| **6. Pitches, live** | The card with Build it, Not now and Not that; pacing; the Settings switch; "stop pitching plugins" in words with the intent check. | 1 a week, 1 open, the opener cap, nothing while away; Not that is passed to Jev; the switch is enforced in code. | Repeat PR 5's setup. One pitch arrives, Build it starts a build, and Not that on a second pitch stops a similar one. |
+| **1. Container plugin runner** | `container_runner.py` as in §1; runner choice and `dom doctor` line; the probe through it; the CI `plugin-sandbox` job runs the same sandbox tests against both runners. | Read-only, non-root, `--network none` when offline, LAN unreachable when online, limits enforced, container removed after a call and after a timeout; a hash change between the check and the copy is refused; the probe fails closed. | Copy a small offline plugin into Dev's `plugins/`, review it, approve it and call it in the DM. `docker ps -a` shows no leftover container. |
+| **2. Plugin projects and receipt check** | The `plugin` manifest key and the fixed test command; `build_plugin`; `_dom` and `domtest` in the check container; the `plugin` check (validate, then the trial in Bubblewrap or the container runner); receipt lines. No card yet. | Project and manifest unit tests; build fixtures for a passing plugin, a broken `plugin.toml`, a failing self-test, a missing `tests/` folder and a shipped `_dom`. In `test_plugin_sandbox.py`, the trial on a built plugin's bytes gives the same hash and result as `registry.draft`. | Start a plugin build for an offline "dice roller". The receipt shows tests pass and the trial passed, run in the container runner. |
+| **3. Receipt to card** | `done` leads to `proposals.create(source="build")` from the commit bytes; `draft_plugin` starts a build or holds a start card; the review page's build line, link and "not shipped" tests; turn ledger wording; the old one-reply path removed (decision 1). | A `done` build makes a card with the receipt's hash; a `partial` one makes none; bytes changed on disk make "Plugin changed"; Approve still needs the review; a tainted turn holds. | "Make me a plugin that rolls dice." Open the card, review, approve, then call it in the DM through the container runner. |
+| **4. Updates** | An update build on an existing plugin project; the card note "off while this waits"; Reject restores the approved snapshot with a hash check. | Update, approve, and the new hash goes live; update, reject, and the old hash is live again; a tampered snapshot is not restored. | Ask for a change to the dice roller. The diff shows on the review page. Reject it, and the old version is listed as approved again. |
+| **5. Network plugins** | `sample_urls` fetched through the desktop browser before the cut; `fixtures/`; the offline receipt line; **Try it live** after review; Approve waits for a passing live check (decision 2); **Ask Dom to fix**. | Samples are capped, only public HTTPS, LAN refused, and the cut still holds after; the live check is refused before review and after 3 tries; Approve is blocked until the live check passes. | Ask for a public weather plugin with one sample URL. Tests use the fixture. After review, Try it live passes through the container runner, and an attempt to reach a LAN address fails. |
+| **6. Pitches, in shadow** | The `plugin` noticing kind; the `plugin_gap` output; refused-tool counts; the Jev question; evidence checks; shadow rows only ("would have pitched"). | Jev fails closed; evidence must cover two or more days; group and friend-DM rows are never read; `declined_before` and `already_have` stop a pitch. | Ask Dev for bus times twice, on two days. After the night, the shadow row is there and no message was sent. |
+| **7. Pitches, live** | The card with Build it, Not now and Not that; pacing; the Settings switch; "stop pitching plugins" in words with the intent check. | 1 a week, 1 open, the opener cap, nothing while away; Not that is passed to Jev; the switch is enforced in code. | Repeat PR 6's setup. One pitch arrives, Build it starts a build, and Not that on a second pitch stops a similar one. |
+| **8. Page format and the page check** | `[page]` in the manifest; page files in the hash; the raised cap; `page` in `_surfaces`; the `page` check (an offline shell in a check container, screenshots at two widths, pinned axe-core); review page documents, screenshots and the scope line. Nothing is served yet. | Manifest limits, and a `.js` file with invisible characters is refused; a page fixture that fails axe, one that tries `fetch` (a CSP violation) and one that passes; the hash changes when only the page changes. | Build a "split the bill" plugin with a page. The card shows both screenshots and axe passing. |
+| **9. Apps origin, for the owner** | The separate listener and shell; the frame with `srcdoc`; the `postMessage` relay; `/api/call` running the tool path; owner tickets from the dashboard; a `web_app` button in the owner DM; the `[plugins.pages]` config, off by default. | The listener has no dashboard routes and sets no cookies; the CSP headers are exact; a ticket is single-use and expires; calls outside the page's tools or scopes are refused; leak and private-text checks run; the dashboard still answers 403 to any request without auth. | On Dev's loopback apps port, open the page from the dashboard and from the DM button. It renders, and its calls work. |
+| **10. Sharing with friends** | `plugin_shares`; direct-link posts in that chat only; `initData` validation, membership checks and the `chat_instance` pin; viewer ids; rate limits; Stop sharing; revoking shares on disable or delete; the page's `send` into its own chat with the checks and limits; the public hostname setup in the guide. | A bad HMAC, a stale `auth_date`, a non-member and a forwarded link all get a bare 403; viewer ids differ across chats; every limit returns 429; nothing reads another chat's data (a property test over the API); a share stops working when its plugin is disabled; a send has no target field, a caption with a private note is held, a PNG named `.pdf` is refused, and send limits apply. | In the Dev group, a second account opens the page. A third account that isn't a member is refused. A link forwarded to another chat does nothing. The page posts a chart into the group, and nowhere else. |
+| **11. Shared state and uploads** | Per-chat storage for offline group and friend pages (decision 6); viewer uploads, with content type checks, re-encoding, quotas, expiry and deletion. | One chat's partition is never readable from another; the 64 KB cap applies per partition; deleting the plugin deletes its partitions and uploads; EXIF is gone after re-encoding; a 10 MB chat quota is enforced; a file past 30 days is gone; uploads never appear in memory, search, backups or another chat. | Run a two-person poll in the Dev group. Each account counts once, and another chat's copy of the poll starts empty. A photo uploaded with GPS data shows on the page without its EXIF data. |
 
-| **7. Page format and the page check** | `[page]` in the manifest; page files in the hash; the raised cap; `page` in `_surfaces`; the `page` check (an offline shell in a check container, screenshots at two widths, pinned axe-core); review page documents, screenshots and the scope line. Nothing is served yet. | Manifest limits, and a `.js` file with invisible characters is refused; a page fixture that fails axe, one that tries `fetch` (a CSP violation) and one that passes; the hash changes when only the page changes. | Build a "split the bill" plugin with a page. The card shows both screenshots and axe passing. |
-| **8. Apps origin, for the owner** | The separate listener and shell; the frame with `srcdoc`; the `postMessage` relay; `/api/call` running the tool path; owner tickets from the dashboard; a `web_app` button in the owner DM; the `[plugins.pages]` config, off by default. | The listener has no dashboard routes and sets no cookies; the CSP headers are exact; a ticket is single-use and expires; calls outside the page's tools or scopes are refused; leak and private-text checks run; the dashboard still answers 403 to any request without auth. | On Dev's loopback apps port, open the page from the dashboard and from the DM button. It renders, and on macOS its calls say plugins are unavailable here. |
-| **9. Sharing with friends** | `plugin_shares`; direct-link posts in that chat only; `initData` validation, membership checks and the `chat_instance` pin; viewer ids; rate limits; Stop sharing; revoking shares on disable or delete; the public hostname setup in the guide. | A bad HMAC, a stale `auth_date`, a non-member and a forwarded link all get a bare 403; viewer ids differ across chats; every limit returns 429; nothing reads another chat's data (a property test over the API); a share stops working when its plugin is disabled. | In the Dev group, a second account opens the page. A third account that isn't a member is refused. A link forwarded to another chat does nothing. |
-| **10. Shared state** (only if decision 6 allows it) | Per-chat storage partitions for offline group and friend pages; the first name, if allowed. | One chat's partition is never readable from another; the 64 KB cap applies per partition; deleting the plugin deletes its partitions. | Run a two-person poll in the Dev group. Each account counts once, and another chat's copy of the poll starts empty. |
+PRs 0 and 1 can be worked on at the same time. PR 2 needs PR 1. PR 3 needs PR 2. PRs 4 and 5 need PR 3. PRs 6 and 7
+can start after PR 3. Pages (PRs 8 to 11) start after A and B, in order. PR 10 also needs the owner's Cloudflare and
+BotFather setup.
 
-PRs 0 and 1 can be worked on at the same time. PR 2 needs PR 1. PRs 3 and 4 need PR 2. PRs 5 and 6 can start after
-PR 2. Pages (PRs 7 to 10) start after A and B, in order. PR 9 also needs the owner's Cloudflare and BotFather setup.
+## 9. Owner decisions (all decided 7 Dec)
 
-## 9. Owner decisions
-
-1. **Retire the one-reply plugin draft?** *Recommendation:* yes. Plugins are made only through builds, and when
-   builds are off Dom says he can't make one. Keeping two paths means two levels of trust behind the same card.
-2. **Must a network plugin pass a live check before Approve?** *Recommendation:* yes. It is one owner-tapped run of
-   the reviewed self-test, at most 3 per version. Offline tests alone can't show that the real API still matches the
-   saved samples.
-3. **Pitch pace and evidence.** *Recommendation:* at most 1 pitch a week, and "Not that" silences a similar gap for 6
-   months. Evidence comes from the owner DM only: what you asked for, and the names of tools that refused. It never
-   comes from groups or friends' DMs.
-4. **How to check a live plugin call, given Dev on macOS can't run plugins.** *Recommendation:* after `/update`, run
-   a smoke check on the real Dom with a throwaway offline plugin. You approve it, call it once, and delete it. This
-   follows the existing rule of a smoke check on the real Dom after an update, instead of setting up a Linux Dev
-   host.
-5. **May plugin pages have a public hostname?** Friends can't pass Cloudflare Access, so the apps hostname would
-   have no Access app. Dom's own checks would guard it instead: shares, `initData`, membership, rate limits and a bare
-   403. *Recommendation:* yes. Use a separate hostname, never a path on the dashboard's hostname, so plugin code never
-   shares the dashboard's origin or cookies. Keep it off until you switch it on, and keep owner-only use working
-   without it.
-6. **What may a shared page keep and know?** *Recommendation:* let an offline group or friend page keep 64 KB of
-   storage per chat, which a poll or a bill split needs. No chat could ever read another chat's storage. Show
-   viewers only by the per-chat viewer id, with no names, at first. Add first names later if polls feel faceless.
-   Network plugins stay owner-only, as they are today.
+1. **Retire the one-reply plugin draft.** Decided: yes, as recommended. Plugins are made only through builds, and
+   when builds are off Dom says he can't make one.
+2. **A network plugin must pass a live check before Approve.** Decided: yes, as recommended. It is one owner-tapped
+   run of the reviewed self-test, at most 3 per version.
+3. **Pitch pace and evidence.** Decided as recommended: at most 1 pitch a week, and "Not that" silences a similar gap
+   for 6 months. Evidence comes from the owner DM only: what the owner asked for, and the names of tools that refused.
+4. **Live plugin checks.** Decided, changed from the recommendation: there is no smoke test on the real Dom. Live
+   tests stay on Dominic Dev. A container runner for hosts without Bubblewrap (§1, PR 1) lets Dev run plugins, and
+   the plugin smoke check runs there.
+5. **A public hostname for plugin pages.** Decided: yes, as recommended. It is a separate hostname with no Access
+   app, never a path on the dashboard's hostname, and off until the owner turns it on. Owner-only use works without
+   it.
+6. **What a shared page may keep and know.** Decided as recommended: offline group and friend pages get 64 KB of
+   storage per chat. Viewers are known only by the per-chat viewer id, with no names. Network plugins stay
+   owner-only. On media, the owner chose two of three options: the page may send into its own chat, and viewers may
+   upload (§7). Reading media already sent in the chat was not chosen.
