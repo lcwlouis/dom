@@ -1,0 +1,1 @@
+- **An empty SearXNG answer now moves on to your next search provider.** When SearXNG came back with nothing and reported no engine trouble, Dom told you there were no results and stopped there. He now tries the next provider you set up, and if there is none he says the search failed.
