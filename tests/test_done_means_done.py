@@ -864,7 +864,7 @@ async def test_a_forget_request_covers_only_what_it_names(make_app):
 
 @pytest.mark.parametrize(("said", "drops"), [
     ("remove that note", ("- Gym locker is 214",)),
-    ("forget that", ("- Gym locker is 214", "- Employed at Acme")),  # only points: which lines can't be told in code
+    ("forget that", ("- Gym locker is 214",)),  # only points: which line can't be told in code, so one line
     ("Dom, forget my job", ("- Employed at Acme",)),  # no note uses the word: the model's one choice stands
     ("forget my job and my commute", ("- Employed at Acme", "- Desk is by the window")),  # a line for each word
     ("ugh my alarm went off. also forget what I said about my desk", ("- Desk is by the window",)),
@@ -899,10 +899,7 @@ async def test_what_the_owner_asks_to_forget_is_always_removed(make_app, said, d
     "don't remember that",
 ])
 async def test_a_request_to_forget_counts_wherever_it_sits(make_app, said):
-    app = make_app(contents=(ops(
-        {"op": "remove", "file": "NOTES.md", "old": "- Sister is called Ana"},
-        {"op": "remove", "file": "NOTES.md", "old": "- Dentist is on Tuesdays"},
-    ),))
+    app = make_app(contents=(ops({"op": "remove", "file": "NOTES.md", "old": "- Dentist is on Tuesdays"}),))
     doctor_on(app)
     home = app.home.scoped(allow_private=True)
     home._write_regular("private/NOTES.md", f"- Sister is called Ana\n- Dentist is on Tuesdays\n{STANDING}\n")
@@ -913,9 +910,10 @@ async def test_a_request_to_forget_counts_wherever_it_sits(make_app, said):
     ))
     await put(app, OWNER, 2, said, sender=OWNER, authored=True)
     await MemoryPass(app).run(OWNER)
-    assert home.read("private/NOTES.md").splitlines() == [STANDING]
+    # It only points, so it vouches for the one line the model chose (the one Dom had just asked about).
+    assert home.read("private/NOTES.md").splitlines() == ["- Sister is called Ana", STANDING]
     removed = "Removed 1 note(s) from NOTES.md on request"
-    assert [call[2] for call in app.bot.of("send", OWNER)] == [f"📝 Noted:\n{removed}\n{removed}"]
+    assert [call[2] for call in app.bot.of("send", OWNER)] == [f"📝 Noted:\n{removed}"]
 
 
 async def test_a_refused_removal_is_told_to_the_owner(make_app):

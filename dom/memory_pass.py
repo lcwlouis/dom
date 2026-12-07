@@ -266,7 +266,7 @@ class _RemovalCheck:
         # A request covers the lines that use its words. Which lines it means can't be told in code when it only points
         # ("forget that"), when the reply removes only one line, or when no note uses its words (other words for the
         # same thing: "forget my job"): then the model's choice stands, so what the owner asked for is never refused.
-        # Each thing named that no note mentions vouches for one line, never for more.
+        # Each such request, or thing named that no note mentions, vouches for one line, never for more.
         unnamed = sum(not any(notes.shared_words(words, request) for words in held) for request in self.requests)
         named = [request for request in self.requests if request]
         uncovered = sum(
@@ -274,9 +274,7 @@ class _RemovalCheck:
                     for request in named)
             for old in removed
         )
-        self.any_line = bool(self.requests) and (
-            len(removed) == 1 or not all(self.requests) or 0 < uncovered <= unnamed
-        )
+        self.any_line = bool(self.requests) and (len(removed) == 1 or 0 < uncovered <= unnamed)
         self.today = today
         self.kept: tuple[str, ...] = ()  # the lines of the last remove it refused
 

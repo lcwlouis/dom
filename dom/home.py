@@ -234,8 +234,14 @@ class Home:
             for rel, change in self._stage.items():
                 # Only the note's own lines that left it are archived: a line an earlier write of the stage added and a
                 # later one replaced never reached the note (and the crash record would refuse it).
-                held, kept = Counter(line.rstrip() for line in change.before.split("\n")), set(change.text.split("\n"))
-                former = [(line, why) for line, why in change.former if held[line.rstrip()] and line not in kept]
+                # Each such line as many times as it left: held before, less what the final text still holds.
+                gone = (Counter(line.rstrip() for line in change.before.split("\n"))
+                        - Counter(line.rstrip() for line in change.text.split("\n")))
+                former = []
+                for line, why in change.former:
+                    if gone[line.rstrip()]:
+                        gone[line.rstrip()] -= 1
+                        former.append((line, why))
                 self._write_note(rel, change.before, change.text, former, change.today)
             for rel, line, day in self._stage_marks:
                 self.dates.mark(rel, line, day)

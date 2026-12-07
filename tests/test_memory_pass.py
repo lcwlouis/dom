@@ -1223,3 +1223,36 @@ async def test_a_question_in_a_tidy_up_is_not_asked(make_app, tmp_path, monkeypa
     await put(app, OWNER, 1, "can you build me a unit converter", sender=OWNER, authored=True)
     await MemoryPass(app).run(OWNER)
     assert asked == []
+
+
+async def test_a_request_that_only_points_vouches_for_one_line(make_app, tmp_path):
+    before = "- Has a blue bike\n- Desk is by the window\n- Likes tea"
+    files(tmp_path, "private/NOTES.md", before)
+    app = make_app(contents=(ops(*({"file": "NOTES.md", "op": "remove", "old": line} for line in before.split("\n"))),))
+    await put(app, OWNER, 1, "forget that. forget my bike", sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert files(tmp_path, "private/NOTES.md") == "- Desk is by the window\n- Likes tea"
+
+
+def test_a_crash_mid_commit_of_a_staged_change_is_recovered(tmp_path):
+    files(tmp_path, "private/NOTES.md", "- Likes tea\n- Walks daily")
+    home = Home(tmp_path, allow_private=True)
+    staged = home.staged()
+    for old, new in (("tea", "coffee"), ("coffee", "tea"), ("tea", "water")):
+        assert staged.memory_write("private/NOTES.md", "replace", new, old, source="1").ok
+    real = Home._write_regular
+
+    def crash(self, rel, content):
+        if rel == "private/NOTES.md":
+            raise OSError("power cut")
+        real(self, rel, content)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Home, "_write_regular", crash)
+        with pytest.raises(OSError):
+            staged.commit_staged()
+    assert Home(tmp_path, allow_private=True).settle_changes() == 1
+    assert files(tmp_path, "private/NOTES.md") == "- Likes water\n- Walks daily"
+    former = files(tmp_path, "private/NOTES.former.md")
+    assert former.count("Likes tea") == 1 and "coffee" not in former
+    assert not list((tmp_path / "private").glob("*.pending.json")) and not list((tmp_path / "private").glob("*unsettled*"))
