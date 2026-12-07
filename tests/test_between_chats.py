@@ -1,11 +1,13 @@
 """Between chats, stage 1: pings to the owner that Dom remembers (cross-chat initiative §5.1, PR 1a onwards)."""
 
+import json
 import sqlite3
 from datetime import timedelta
 
 import pytest
 from aiogram.types import MessageEntity, User
 
+from dom import pings
 from dom.config import BetweenChatsConfig, Config
 from dom.mind import CODE_ASK, Mind
 from dom.presence import parse_habits
@@ -17,7 +19,7 @@ from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg, turn_requests
 HANDLE = "@captain"
 
 
-def pings(app, mode):
+def set_pings(app, mode):
     app.config = app.config.model_copy(update={"between_chats": BetweenChatsConfig(pings=mode)})
 
 
@@ -29,11 +31,18 @@ async def mention(app, msg_id, *, sender=FRIEND, chat=GROUP, text=None):
     ]).model_copy(update={"date": app.dispatch.now()})
     await handle_message(app, message)
     await drain_dispatch(app.dispatch)
+    await flush(app)
+
+
+async def flush(app):
+    """Let waiting pings go: they gather for two minutes after the first."""
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=pings.GATHER.total_seconds())
     await process_ready(app)
 
 
 async def setup(app, mode="on"):
-    pings(app, mode)
+    set_pings(app, mode)
     await app.store.resolve_person(OWNER, HANDLE, "Captain")
     await approve_chat(app, GROUP, "The Group")
     await approve_chat(app, FRIEND)
@@ -58,7 +67,7 @@ async def test_an_ask_shows_only_in_its_own_chat_and_the_owner_dm(make_app):
     assert (item["state"], item["source_msg_id"], item["said_by"], item["gist"]) == ("waiting", 5, FRIEND, CODE_ASK)
     now = app.dispatch.now()
     group = await app.dispatch.mind.block_for(GROUP, "group", now)
-    assert "- 0 min ago: Fran asked for the owner. You told him; no answer yet." in group
+    assert "- 2 min ago: Fran asked for the owner. You told him; no answer yet." in group
     assert "The Group" not in group  # a chat's own block never names chats
     assert await app.dispatch.mind.block_for(GROUP - 1, "group", now) == ""
     assert await app.dispatch.mind.block_for(FRIEND, "friend_dm", now) == ""
@@ -300,7 +309,7 @@ async def say(app, text, *, msg_id, chat=GROUP, sender=FRIEND, reply_to=None):
     ).model_copy(update={"date": app.dispatch.now()})
     await handle_message(app, message)
     await drain_dispatch(app.dispatch)
-    await process_ready(app)
+    await flush(app)
 
 
 def owner_message(app, msg_id=2):
@@ -443,3 +452,119 @@ async def test_pings_off_never_ask_jev(make_app):
     jev = await with_jev(app, Jev("asking", 0.99))
     await say(app, "anyone know if he's coming tonight?", msg_id=5)
     assert all("for_owner" not in questions for _, questions in jev.calls) and items(app) == []
+
+
+# ---- 1c: Dom's voice ----------------------------------------------------------------------------------------------
+
+VOICE = "Fran, Gil and Hal are all after you: Fran's asking if you're coming tonight, the others want you too."
+
+
+async def test_three_asks_in_a_minute_arrive_as_one_message_in_doms_words(make_app):
+    app = make_app(contents=[VOICE])
+    await setup(app)
+    for offset, (chat, sender) in enumerate(((GROUP, FRIEND), (GROUP - 1, FRIEND + 1), (GROUP - 2, FRIEND + 2))):
+        await approve_chat(app, chat, f"Room {offset}")
+        message = tg(chat_id=chat, sender=sender, msg_id=5, text=f"{HANDLE} are you coming tonight?", chat_type="supergroup",
+                     entities=[MessageEntity(type="mention", offset=0, length=len(HANDLE))])
+        await handle_message(app, message.model_copy(update={"date": app.dispatch.now()}))
+        await process_ready(app)
+        app.dispatch.now.advance(seconds=20)
+    assert app.bot.of("send", OWNER) == []  # still gathering
+    app.dispatch.now.advance(seconds=pings.GATHER.total_seconds())
+    await process_ready(app)
+    [sent] = app.bot.of("send", OWNER)
+    assert sent[2] == VOICE
+    rows = await app.store.cross_chat_items()
+    assert {(row["status"], row["text"]) for row in rows} == {("sent", VOICE)}
+    assert len({row["sent_msg_id"] for row in rows}) == 1 and all(item["state"] == "waiting" for item in items(app))
+    window = await app.store.get_recent_chat_window(OWNER, 5)
+    assert [(m.role, m.text) for m in window] == [("assistant", VOICE)]  # an ordinary message from Dom, no extra notes
+    [request] = app.script.requests
+    assert "tools" not in request or not request["tools"]  # the ping's writer can send nothing anywhere
+    data = request["messages"][-1]["content"]
+    assert data.startswith("<asks>") and data.count("<ask ") == 3 and "are you coming tonight?" in data
+
+
+async def test_the_ping_writer_sees_only_the_asking_chat(make_app):
+    app = make_app(contents=[VOICE, VOICE])  # the owner's DM turn and the ping, in either order
+    await setup(app)
+    from aiogram.types import User
+
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER, msg_id=1, text="owner secret plan").model_copy(update={
+        "date": app.dispatch.now(), "from_user": User(id=OWNER, is_bot=False, first_name="Captain", username="captain"),
+    }))
+    await handle_message(app, tg(chat_id=GROUP - 1, sender=FRIEND, msg_id=1, text="other group secret").model_copy(
+        update={"date": app.dispatch.now()},
+    ))
+    await mention(app, 5)
+    [request] = [r for r in app.script.requests if r["messages"][-1]["content"].startswith("<asks>")]
+    assert "secret" not in json.dumps(request) and "are you coming tonight?" in json.dumps(request)
+    assert app.bot.of("send", OWNER)[-1][2] == VOICE
+
+
+async def test_a_ping_that_cannot_be_written_goes_as_the_fixed_line(make_app, monkeypatch):
+    app = make_app(contents=["<b>see https://example.com</b>"])  # not one plain text: refused
+    await setup(app)
+    await mention(app, 5)
+    [sent] = app.bot.of("send", OWNER)
+    assert sent[2].startswith('👋 Fran is asking for you in "The Group"')
+    [event] = await app.store.get_recent_chat_window(OWNER, 5)
+    assert event.role == "event" and event.text == sent[2]
+
+    async def capped(*_):
+        return False
+
+    monkeypatch.setattr(app.dispatch, "model_allowed", capped)  # the spend cap: no call at all
+    app.dispatch.now.advance(hours=2)
+    await mention(app, 6, sender=FRIEND + 1)
+    assert len(app.script.requests) == 1 and app.bot.of("send", OWNER)[-1][2].startswith("👋 Fran is asking")
+
+
+async def test_an_urgent_ask_goes_at_once_and_takes_the_waiting_ones_along(make_app):
+    app = make_app(contents=[VOICE])
+    await setup(app)
+    await approve_chat(app, GROUP - 1, "Book Club")
+    await with_jev(app, Jev("asking", 0.9), online=(GROUP, GROUP - 1))
+    await handle_message(app, tg(chat_id=GROUP - 1, msg_id=4, text="is he around later?", chat_type="supergroup").model_copy(
+        update={"date": app.dispatch.now()},
+    ))
+    await drain_dispatch(app.dispatch)
+    await process_ready(app)
+    assert app.bot.of("send", OWNER) == []
+    app.dispatch.jev.for_owner = "urgent"
+    await handle_message(app, tg(msg_id=5, sender=FRIEND + 1, text="call him, the car broke down", chat_type="supergroup")
+                         .model_copy(update={"date": app.dispatch.now()}))
+    await drain_dispatch(app.dispatch)
+    await process_ready(app)  # no time passes: urgent goes now
+    [sent] = app.bot.of("send", OWNER)
+    assert sent[2] == VOICE and 'urgent="true"' in app.script.requests[0]["messages"][-1]["content"]
+    assert {row["status"] for row in await app.store.cross_chat_items()} == {"sent"}
+
+
+async def test_while_the_owner_is_away_pings_wait_for_one_digest(make_app):
+    from dom.active_context import db as pac_db
+
+    app = make_app(contents=[VOICE])
+    await setup(app)
+    back = app.dispatch.now() + timedelta(hours=3)
+    with app.store._tx() as conn:
+        pac_db.write_slot(conn, app.dispatch.now(), "availability", "everywhere", {"state": "away", "t": None}, back,
+                          seq=1, action="availability")
+    await mention(app, 5)
+    app.dispatch.now.advance(hours=1)
+    await mention(app, 6, sender=FRIEND + 1)
+    assert app.bot.of("send", OWNER) == []
+    app.dispatch.now.at = back
+    await process_ready(app)
+    [sent] = app.bot.of("send", OWNER)
+    assert sent[2] == VOICE and len(await app.store.cross_chat_items()) == 2
+
+
+async def test_shadow_writes_the_ping_it_would_have_sent_and_sends_todays_line(make_app):
+    app = make_app(contents=[VOICE])
+    await setup(app, "shadow")
+    await mention(app, 5)
+    [sent] = app.bot.of("send", OWNER)
+    assert sent[2].startswith('👋 Fran is asking for you in "The Group"')
+    [item] = items(app)
+    assert item["why"] == f'mentioned the owner; would have said: "{VOICE}"'

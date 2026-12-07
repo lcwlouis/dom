@@ -3961,7 +3961,8 @@ class Store:
             order = "ORDER BY c.created_at, c.id" if work else "ORDER BY c.created_at DESC, c.id DESC LIMIT 20"
             return [dict(row) for row in self._conn.execute(
                 "SELECT c.*, p.status AS approval_status, p.created_at AS card_created_at, p.body_json AS proposal_body_json, "
-                "(SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
+                "(SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title, "
+                "(SELECT shadow FROM mind WHERE id = c.mind_id) AS mind_shadow "
                 f"FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id {predicate} {order}",
             )]
 
@@ -3986,7 +3987,10 @@ class Store:
     async def change_cross_chat(
         self, item_id: int, before: str, after: str, at: str, *, target: int | None = None,
         day_start: str | None = None, reason: str | None = None, sent_msg_id: int | None = None,
+        text: str | None = None, quiet: bool = False,
     ) -> bool:
+        """Move one delivery from `before` to `after`. `text` replaces what it says (a ping sent in Dom's own words);
+        `quiet` adds no note to the owner's DM (it is there already, as Dom's own message)."""
         def change() -> bool:
             event = None
             with self._tx() as conn:
@@ -4036,6 +4040,10 @@ class Store:
                     "status_history = json_insert(status_history, '$[#]', json_object('status', ?, 'at', ?)) WHERE id = ?",
                     (status, at, why, sent_msg_id, status, at, status, at, status, status, at, item_id),
                 )
+                if text is not None:
+                    conn.execute("UPDATE cross_chat SET text = ? WHERE id = ?", (text, item_id))
+                if quiet:
+                    event = None
                 if event and self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
                 if row["mind_id"] is not None and status in ("sent", "dropped"):
@@ -4120,6 +4128,25 @@ class Store:
 
         return await self._run(select)
 
+    async def mind_item(self, item_id: int) -> dict[str, Any] | None:
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute("SELECT * FROM mind WHERE id = ?", (item_id,)).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def asking_messages(self, chat_id: int, msg_id: int, limit: int = 3) -> list[dict[str, Any]]:
+        """What people wrote in this chat up to and including one message, oldest first, for the ping's writer."""
+        def select() -> list[dict[str, Any]]:
+            rows = self._conn.execute(
+                "SELECT msg_id, sender_user_id, sender_name, text FROM messages WHERE chat_id = ? AND role = 'user' "
+                "AND is_bot = 0 AND is_deleted = 0 AND msg_id > 0 AND msg_id <= ? ORDER BY msg_id DESC LIMIT ?",
+                (str(chat_id), msg_id, limit),
+            ).fetchall()
+            return [dict(row) for row in reversed(rows)]
+
+        return await self._run(select)
+
     async def open_ask(self, source_chat_id: int, said_by: int | None, now: datetime, *, shadow: bool) -> dict[str, Any] | None:
         """The newest unfinished, unexpired ask from this chat and person (any person when None), real or shadow."""
         def select() -> dict[str, Any] | None:
@@ -4145,15 +4172,24 @@ class Store:
 
         return await self._run(insert)
 
-    async def note_ask_for_message(self, source_chat_id: int, msg_id: int, at: datetime, why: str) -> bool:
-        """Add one step to the `why` of the ask that rests on this message, if there is one."""
+    async def note_ask_for_message(
+        self, source_chat_id: int, msg_id: int, at: datetime, why: str, *, level: str = "",
+    ) -> bool:
+        """Add one step to the `why` of the ask that rests on this message, if there is one. `level` (Jev's `asking` or
+        `urgent`) is given to its ping while that still waits to go."""
         def note() -> bool:
             with self._tx() as conn:
-                return conn.execute(
+                row = conn.execute(
                     "UPDATE mind SET why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600), "
-                    "updated_at = ? WHERE kind = 'ask' AND source_chat_id = ? AND source_msg_id = ?",
+                    "updated_at = ? WHERE kind = 'ask' AND source_chat_id = ? AND source_msg_id = ? RETURNING id",
                     (why, why, _iso(at), source_chat_id, msg_id),
-                ).rowcount > 0
+                ).fetchone()
+                if row is not None and level:
+                    conn.execute(
+                        "UPDATE cross_chat SET reason = ? WHERE mind_id = ? AND kind = 'alert' AND status = 'queued'",
+                        (level, row[0]),
+                    )
+                return row is not None
 
         return await self._run(note)
 
