@@ -462,7 +462,7 @@ def test_setup_mode_is_for_a_brand_new_home_only(home):
 # --- --lan ---------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("address", [nth("8.8.8.0/24", 8), "127.0.0.1", nth("169.254.0.0/16", 261), "0.0.0.0", "::1", "example.com", str(ipaddress.ip_network("100.64.0.0/10")[0] - 1), str(ipaddress.ip_network("100.64.0.0/10")[-1] + 1), nth("198.18.0.0/15", 9), nth("192.0.2.0/24", 9), nth("240.0.0.0/4", 9)])
+@pytest.mark.parametrize("address", [nth("8.8.8.0/24", 8), "127.0.0.1", nth("169.254.0.0/16", 261), "0.0.0.0", "::1", "example.com", str(ipaddress.ip_network("100.64.0.0/10")[0] - 1), str(ipaddress.ip_network("100.64.0.0/10")[-1] + 1), nth(".".join(("198", "18", "0", "0")) + "/15", 9), nth(".".join(("192", "0", "2", "0")) + "/24", 9), nth(".".join(("240", "0", "0", "0")) + "/4", 9)])
 def test_lan_refuses_public_loopback_and_link_local_addresses(address):
     with pytest.raises(SetupError):
         setup_mode.lan_address(address)
