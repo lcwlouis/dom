@@ -21,7 +21,7 @@ PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 GIT = [
     "git", "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "credential.helper=",
     "-c", "core.fsmonitor=false", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "user.name=Dom",
-    "-c", "user.email=dom@projects.invalid", "-c", "core.pager=cat", "-c", "diff.external=", "-c", "safe.directory=*",
+    "-c", "user.email=dom@example.invalid", "-c", "core.pager=cat", "-c", "diff.external=", "-c", "safe.directory=*",
 ]
 TAIL = 3000
 SEARCH_LINES = 100
@@ -142,7 +142,8 @@ def _listeners(port):
 
 
 # 127.0.0.0/8 as /proc/net/tcp writes it (little-endian, so the 127 comes last), and ::1 as /proc/net/tcp6 does.
-_LOOPBACK = re.compile(r"^(?:[0-9A-F]{6}7F|0{24}01000000)$", re.IGNORECASE)
+# /proc/net/tcp addresses in hex, little-endian per word: 127.x.x.x ends in 7F; ::1 is 24 zeros, then 01 and six zeros.
+_LOOPBACK = re.compile(r"^(?:[0-9A-F]{6}7F|0{24}010{6})$", re.IGNORECASE)
 
 
 def stop(req):

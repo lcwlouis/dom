@@ -166,7 +166,7 @@ def test_coding_tools_are_offered_only_to_builds():
 @pytest.mark.parametrize(("url", "port"), [
     ("http://localhost:4000/", 4000), ("http://127.0.0.1:4000/x", 4000), ("http://[::1]:5000/", 5000),
     ("http://0.0.0.0:4000/", 4000), ("http://app.localhost:4000/", 4000), ("http://localhost/", 80),
-    ("https://example.com/", None), ("http://192.168.1.2:4000/", None), ("about:blank", None),
+    ("https://example.com/", None), ("http://198.51.100.2:4000/", None), ("about:blank", None),
 ])
 def test_what_counts_as_the_containers_own_localhost(url, port):
     assert loopback_port(url) == port
