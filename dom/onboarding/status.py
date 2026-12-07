@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 
 from dom import doctor
@@ -14,6 +15,7 @@ ONLINE_INTERVAL = 30  # seconds between online checks of one module
 DOCS = "docs/guides/troubleshooting.md"
 
 _cache: dict[str, tuple[float, object]] = {}
+_online_lock = threading.Lock()
 
 
 def _cached(key: str, ttl: float, make):
@@ -26,8 +28,10 @@ def _cached(key: str, ttl: float, make):
 
 
 def forget() -> None:
-    """Drop what was remembered, so the next list is read fresh (after a setup step saved something)."""
-    _cache.clear()
+    """Drop what was remembered, so the next list is read fresh (after a setup step saved something). Online answers
+    stay: a save never makes the live services answer sooner than their interval."""
+    for key in [key for key in _cache if not key.startswith("online:")]:
+        _cache.pop(key, None)
 
 
 def _checks(ctx: Context) -> list[doctor.Check]:
@@ -77,13 +81,14 @@ def online(ctx: Context, module_id: str) -> list[dict]:
     if module is None or not module.available(ctx.config) or (module.platforms and ctx.platform not in module.platforms):
         raise KeyError(module_id)
     key = f"online:{ctx.home}:{module_id}"
-    now = time.monotonic()
-    if (hit := _cache.get(key)) and now - hit[0] < ONLINE_INTERVAL:
-        return hit[1]
-    checks = [
-        {"status": check.status, "name": check.name, "id": check.id, "detail": safe_text(check.detail, ctx.config)}
-        for check in doctor.collect(ctx.home, online=True, modules={module_id})
-    ]
-    _cache[key] = (now, checks)
-    return checks
+    with _online_lock:  # one run per module at a time; a second caller waits and gets the first one's answer
+        now = time.monotonic()
+        if (hit := _cache.get(key)) and now - hit[0] < ONLINE_INTERVAL:
+            return hit[1]
+        checks = [
+            {"status": check.status, "name": check.name, "id": check.id, "detail": safe_text(check.detail, ctx.config)}
+            for check in doctor.collect(ctx.home, online=True, modules={module_id})
+        ]
+        _cache[key] = (time.monotonic(), checks)  # a failed answer counts too: asking again is not free
+        return checks
 

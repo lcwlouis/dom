@@ -6,6 +6,8 @@ The terminal and the dashboard run the first two steps. The drafts are proposals
 
 from __future__ import annotations
 
+import httpx
+
 from dom import doctor
 from dom.config import JobsConfig
 from dom.onboarding.engine import (
@@ -13,6 +15,7 @@ from dom.onboarding.engine import (
 )
 from dom.onboarding.steps.models import _probe as probe_model, _state as model_state
 from dom.scheduled import JobSpec, schedule_label
+from dom.web.model_settings import MAX_JOB_SPEND_USD
 
 SLEEP_NOTICE = Notice("jobs.sleep", "Dom waits until he's awake for a job scheduled in his sleep hours.")
 
@@ -59,18 +62,16 @@ async def _prereq_probe(ctx: Context, _values: Values) -> TestResult:
     for label, role in (("Jev", "triage"), ("Web search", "search")):
         if role not in ctx.config.models:
             lines.append(f"{label}: not set up.")
-            worst = "fail"
+            worst = "warn"
             continue
         try:
             result = await probe_model(ctx, role, {})
-        except SetupError as exc:
-            lines.append(f"{label}: {exc}")
-            worst = "fail"
+        except (SetupError, ValueError, OSError, httpx.HTTPError) as exc:
+            lines.append(f"{label}: {exc if isinstance(exc, SetupError) else 'the check failed. Check its URL, model and key.'}")
+            worst = "warn"  # jobs pause until this is fixed; the switch can still be set
             continue
         lines.append(f"{label}: {result.detail or result.status}")
-        if result.status == "fail":
-            worst = "fail"
-        elif result.status == "warn" and worst == "ok":
+        if result.status != "ok":
             worst = "warn"
     return TestResult(worst, " ".join(lines))  # type: ignore[arg-type]
 
@@ -80,9 +81,14 @@ def _limit(text: str, label: str) -> float | str:
     if text == "unlimited":
         return "unlimited"
     try:
-        return round(float(text), 4)
+        amount = round(float(text), 4)
+        if not text.isascii() or "_" in text or (float(text) > 0 and amount == 0):
+            raise ValueError
     except ValueError:
         raise SetupError(f"Enter an amount in USD for {label}, or unlimited.") from None
+    if amount > MAX_JOB_SPEND_USD:
+        raise SetupError(f"Enter {label} as at most ${MAX_JOB_SPEND_USD:,.0f}, or unlimited.")
+    return amount
 
 
 def _switch_fields(ctx: Context, _values: Values) -> list[Field]:
@@ -98,6 +104,8 @@ def _switch_fields(ctx: Context, _values: Values) -> list[Field]:
 
 
 def _checked(ctx: Context, values: Values) -> JobsConfig:
+    if values.get("enabled") not in ("yes", "no"):
+        raise SetupError("Choose On or Off for scheduled jobs.")
     try:
         return JobsConfig(
             enabled=values["enabled"] == "yes", day_usd=_limit(values["day_usd"], "the daily budget"),

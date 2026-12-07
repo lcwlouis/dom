@@ -1210,11 +1210,9 @@ async def show_setup(app: App, args: list[str]) -> None:
     like a key or token is refused, not echoed."""
     from dom.notice import dashboard_url
     from dom.onboarding import status as setup_status, web as steps_web
-    from dom.onboarding.engine import safe_text
 
-    typed = " ".join(args)
-    if typed and safe_text(typed, app.config) != typed:
-        await _send(app, "Never paste keys here. Add them with System → Setup in the dashboard, or on the machine Dom runs on: dom setup <home>.")
+    if args:  # /setup takes nothing: whatever follows might be a key, so it is refused unread and never echoed
+        await _send(app, "Never paste keys here. Add them with Settings → Setup in the dashboard, or on the machine Dom runs on: dom setup <home>.")
         return
     ctx = steps_web.context(app.config.home, "web", lambda _home: os.getpid())
     data = await asyncio.to_thread(setup_status.rows, ctx)

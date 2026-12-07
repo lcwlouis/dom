@@ -6,6 +6,7 @@ no payload here ever carries a stored or typed secret back.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -15,6 +16,8 @@ from dom.config import load_config
 from dom.onboarding.engine import Context, Field, SetupError, Step, TestResult, Values, safe_text
 from dom.onboarding.modules import FIRST_RUN_STEPS, REGISTRY
 
+# Steps whose save is live at once (a note file, the habits file, an archive): no restart needed after them.
+TAKES_EFFECT_AT_ONCE = frozenset({"soul", "basics.sleep", "backups"})
 STEPS: dict[str, Step] = {step.id: step for module in REGISTRY.values() for step in module.steps}
 
 
@@ -72,7 +75,10 @@ def _values(values: object) -> Values:
 
 def fields_json(ctx: Context, step_id: object, values: object) -> dict:
     """A step's fields for the answers so far, which can change what is asked (the chat provider's own fields)."""
-    return {"fields": [field_json(item) for item in _step(step_id).fields(ctx, _values(values))]}
+    step = _step(step_id)
+    if ctx.surface not in step.surfaces:
+        return {"fields": []}
+    return {"fields": [field_json(item) for item in step.fields(ctx, _values(values))]}
 
 
 def test_json(result: TestResult) -> dict:
@@ -87,7 +93,9 @@ async def run_test(ctx: Context, step_id: object, values: object, *, offline: bo
     return test_json(await _step(step_id).test(ctx, _values(values), offline=offline))
 
 
-async def run_apply(ctx: Context, step_id: object, values: object, *, confirmed: bool, offline: bool = False) -> dict:
+async def run_apply(
+    ctx: Context, step_id: object, values: object, *, confirmed: bool, offline: bool = False, threaded: bool = False,
+) -> dict:
     """Test, then save. A failed test saves nothing. A step that needs a confirmation (a different Telegram bot) is
     saved only when the request says the owner confirmed it."""
     step, values = _step(step_id), _values(values)
@@ -100,7 +108,8 @@ async def run_apply(ctx: Context, step_id: object, values: object, *, confirmed:
     if confirmed:
         ctx = replace(ctx, confirmed=ctx.confirmed | {step.id})
     try:
-        changes = step.apply(ctx, values)
+        # A step that writes a file or a database copy must not stall the loop that serves the bot and the dashboard.
+        changes = await asyncio.to_thread(step.apply, ctx, values) if threaded else step.apply(ctx, values)
     except SetupError as exc:
         return payload | {"detail": safe_text(str(exc), ctx.config)}
     return payload | {"ok": True, "changed": changes.changed, "detail": changes.detail}

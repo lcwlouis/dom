@@ -44,7 +44,7 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "settings-services", path: "/app/system", heading: "Settings", tab: "Services" },
   // Spend (E86): today and the month against the caps, each area, 30 days by area and the cap editor.
   { name: "system-spend", path: "/app/system/spend", heading: "Spend" },
-  // System → Setup: what is set up and what isn't, by tier, with each part's Set up / Change, and one part's wizard.
+  // Settings → Setup: what is set up and what isn't, by tier, with each part's Set up / Change, and one part's wizard.
   { name: "system-setup", path: "/app/system/setup", heading: "Setup" },
   { name: "setup-wizard", path: "/app/setup/search", heading: "Set up" },
   // Scheduled jobs' module: what they need, the switch and budgets, and three starting points for a first job.

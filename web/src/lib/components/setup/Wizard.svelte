@@ -14,13 +14,14 @@
   import { toast } from "$lib/toast.svelte";
 
   // The setup wizard, one step at a time (dom/onboarding): the same steps `dom setup` walks in the terminal. With no
-  // `module` it walks the first-run steps; with one, that module's steps (System → Setup → Set up). A secret is
+  // `module` it walks the first-run steps; with one, that module's steps (Settings → Setup → Set up). A secret is
   // typed into a hidden box, sent once and never shown again: the server's answers don't carry it.
   let {
     module = undefined,
     onfinish,
+    onsaved,
     finishLabel = "Done",
-  }: { module?: string; onfinish?: () => void; finishLabel?: string } = $props();
+  }: { module?: string; onfinish?: () => void; onsaved?: () => void; finishLabel?: string } = $props();
 
   let steps = $state<WizardStep[] | null>(null);
   let failed = $state("");
@@ -63,7 +64,14 @@
   }
 
   /** What is sent: every field that has an answer. An empty secret means "keep what is saved". */
-  const answers = $derived(Object.fromEntries(Object.entries(values).filter(([name, value]) => value !== "" || fields.find((item) => item.name === name)?.kind !== "secret")));
+  const answers = $derived(
+    Object.fromEntries(
+      Object.entries(values).filter(([name, value]) => {
+        const item = fields.find((candidate) => candidate.name === name);
+        return value !== "" || !(item?.kind === "secret" || item?.keeps_current);
+      }),
+    ),
+  );
 
   /** A choice can change what else is asked (the chat provider's own fields), so ask the server again. */
   async function refresh() {
@@ -107,6 +115,7 @@
       if (result.ok) {
         saved[step.id] = result;
         restart ||= result.restart_needed === true;
+        onsaved?.();
         for (const item of fields) if (item.kind === "secret") values[item.name] = "";
         if (result.restart_needed) toast.show("ok", "Saved. It takes effect when Dom restarts.");
       } else if (!result.needs_confirmation) {

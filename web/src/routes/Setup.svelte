@@ -16,7 +16,7 @@
   import { navigate } from "$lib/router.svelte";
   import type { Destination, Tab } from "$lib/nav";
 
-  // System → Setup: what is set up and what isn't, one row per part of Dom, each with Set up / Change (the wizard for
+  // Settings → Setup: what is set up and what isn't, one row per part of Dom, each with Set up / Change (the wizard for
   // that part, /app/setup/<module>), a Check that asks the live services, and the command to run on the host where a
   // browser can't change it. `module` is set on the wizard's own page.
   let { destination, tab, module = undefined }: { destination: Destination; tab: Tab; module?: string } = $props();
@@ -25,6 +25,7 @@
   let claim = $state<ClaimState | null>(null);
   let failed = $state("");
   let checking = $state<string>("");
+  let saves = $state(0); // bumped when a step saves, so what depends on it (the job starters) is read again
   let checks = $state<Record<string, SetupCheck[]>>({});
 
   async function load() {
@@ -73,8 +74,8 @@
 <PageTabs {destination} {tab} />
 
 {#if module}
-  <Wizard {module} onfinish={() => navigate("/app/system/setup")} finishLabel="Back to Setup" />
-  {#if module === "jobs"}<JobStarters />{/if}
+  <Wizard {module} onfinish={() => navigate("/app/system/setup")} onsaved={() => saves++} finishLabel="Back to Setup" />
+  {#if module === "jobs"}{#key saves}<JobStarters />{/key}{/if}
   <p class="mt-4"><a href="/app/system/setup" class="text-sm underline">Back to the checklist</a></p>
 {:else if failed}
   <StatusNote tone="error" title="Couldn't load the checklist" detail={failed} />

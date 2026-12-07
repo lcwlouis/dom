@@ -71,11 +71,11 @@ def test_the_prerequisite_test_fails_without_jev_or_search_and_asks_the_services
 
     edit_config(home, lambda document: document["models"].__delitem__("search"))
     failed = asyncio.run(run())
-    assert failed.status == "fail" and "Web search: not set up" in failed.detail and "Jev:" in failed.detail
+    assert failed.status == "warn" and "Web search: not set up" in failed.detail and "Jev:" in failed.detail
 
     set_dotenv_many(home, {"OPENROUTER_API_KEY": None}, private=True)
     keyless = asyncio.run(run())
-    assert keyless.status == "fail" and OR_KEY not in keyless.detail
+    assert keyless.status == "warn" and OR_KEY not in keyless.detail  # jobs pause; the switch can still be set
 
 
 def test_the_switch_writes_the_jobs_table_once_and_a_repeat_changes_no_bytes(home):
@@ -95,13 +95,24 @@ def test_the_switch_writes_the_jobs_table_once_and_a_repeat_changes_no_bytes(hom
     assert load_config(home).jobs.enabled is False
 
 
-@pytest.mark.parametrize("day,run", [("abc", "0.1"), ("-1", "0.1"), ("0.3", "nan"), ("0.3", ""), ("1e999", "0.1")])
+@pytest.mark.parametrize("day,run", [
+    ("abc", "0.1"), ("-1", "0.1"), ("0.3", "nan"), ("0.3", ""), ("1e999", "0.1"), ("1e300", "0.1"), ("0.3", "1e-9"),
+    ("1_000", "0.1"), ("٣", "0.1"), ("100001", "0.1"),
+])
 def test_budgets_must_be_amounts_or_unlimited_and_a_bad_answer_saves_nothing(home, day, run):
     before = (home / "config.toml").read_bytes()
     values = {"enabled": "yes", "day_usd": day, "run_usd": run}
     assert asyncio.run(SWITCH.test(ctx_for(home), values)).status == "fail"
     with pytest.raises(SetupError):
         SWITCH.apply(ctx_for(home), values)
+    assert (home / "config.toml").read_bytes() == before
+
+
+def test_the_switch_needs_an_explicit_on_or_off(home):
+    before = (home / "config.toml").read_bytes()
+    for enabled in ("", "maybe"):
+        with pytest.raises(SetupError):
+            SWITCH.apply(ctx_for(home), {"enabled": enabled, "day_usd": "0.3", "run_usd": "0.1"})
     assert (home / "config.toml").read_bytes() == before
 
 
@@ -160,7 +171,7 @@ async def test_a_template_files_a_pending_card_never_a_job(dashboard):
         refused = await client.post("/api/setup/jobs/draft", json={"template": "headlines"}, headers=JSON)
         assert refused.status_code == 409 and "Turn on scheduled jobs" in refused.json()["detail"]
         edit_config(home, lambda document: document.__setitem__("jobs", {"enabled": True}))
-        app.config = load_config(home)
+        assert (await client.get("/api/setup/jobs", headers=FETCH)).json()["enabled"] is True  # the file, before any restart
         made = await client.post("/api/setup/jobs/draft", json={"template": "headlines"}, headers=JSON)
         assert made.status_code == 200, made.text
         again = await client.post("/api/setup/jobs/draft", json={"template": "headlines"}, headers=JSON)
@@ -174,7 +185,6 @@ async def test_a_template_files_a_pending_card_never_a_job(dashboard):
 async def test_the_draft_route_checks_its_input_and_its_origin(dashboard):
     app, home, browser = dashboard
     edit_config(home, lambda document: document.__setitem__("jobs", {"enabled": True}))
-    app.config = load_config(home)
     async with browser() as client:
         for template in ("nope", 5, None):
             assert (await client.post("/api/setup/jobs/draft", json={"template": template}, headers=JSON)).status_code == 404
