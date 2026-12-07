@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from dom import context_view
 from dom.plugins import surfaces
 from dom.plugins.manifest import NETWORK_NOTICE, validate_name
+from dom.plugins.registry import update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
 from dom.telegram import owner
 from dom.web.model_settings import _input
@@ -120,6 +121,7 @@ async def _review(app, name: str, digest: str) -> dict:
         ],
         "notices": {"network": NETWORK_NOTICE, "storage": STORAGE_NOTICE},
         "build": _build(review["build"]),
+        "update_note": update_note(review["replaces"]) if review["replaces"] else None,
     }
 
 

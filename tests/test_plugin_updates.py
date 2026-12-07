@@ -1,0 +1,136 @@
+"""Plugin updates (plugins-as-builds spec §5): an update is another build on the plugin's project, its card says the
+approved version is off while it waits, and Reject brings that version back only if its saved copy has its hash."""
+
+import asyncio
+import json
+
+from dom import projects, proposals
+from dom.plugins.manifest import read_plugin
+from dom.plugins.tools import DRAFT_PLUGIN_TOOL
+from dom.tools import TurnCtx
+from dom.web import api_system
+from test_build_fixtures import INVALID, run_fixture
+from test_desktop_worker import Model, call, task_row
+from test_owner_events import events
+from tghelpers import OWNER
+
+NAME = "dice_passes"
+PROJECT = "plugin-dice-passes"
+LAST_ROLL = (
+    "import random\nfrom _dom import run, self_test, tool\n\n\n\x40tool\ndef roll(sides=6):\n    return str(random.randint(1, sides))\n\n\n"
+    "\x40tool\ndef last():\n    return 'last roll'\n\n\n\x40self_test\ndef check():\n    for _ in range(50):\n"
+    "        if not 1 <= int(roll(sides=6)) <= 6:\n            raise ValueError(\"out of range\")\n    return \"rolled 50 dice\"\n\n\nrun()\n"
+)
+LAST_TOML = (
+    "name = \"dice_passes\"\ndescription = \"Roll dice\"\nversion = \"2\"\n[[tools]]\nname = \"roll\"\n"
+    "description = \"Roll one die\"\nparameters = {type = \"object\", properties = {sides = {type = \"integer\"}}}\n"
+    "[[tools]]\nname = \"last\"\ndescription = \"The last roll\"\nparameters = {type = \"object\"}\n"
+)
+
+
+async def approved_dice(make_app):
+    """The dice plugin built, reviewed and approved: the version an update replaces."""
+    row, receipt, box, app = await run_fixture(make_app, "plugin-dice-passes")
+    digest = receipt["plugin"]["hash"]
+    await app.plugins.mark_reviewed(NAME, digest)
+    assert await app.plugins.decide(NAME, digest, "approve") == "Approved"
+    return app, box, digest
+
+
+async def update(app, box) -> dict:
+    """Ask for a change to the plugin: a second build on its project, no commands stated. Returns its receipt."""
+    root = projects.container_path("owner", PROJECT, box.projects_mount)
+    app.client = Model(
+        call("write_file", path=f"{root}/plugin/main.py", content=LAST_ROLL),
+        call("write_file", path=f"{root}/plugin/plugin.toml", content=LAST_TOML),
+        call("run_tests"), call("finish", result="Added last.", outcome="done"), INVALID,
+    )
+    spec = projects.build_spec({"plugin": NAME})
+    assert spec["create"] is None and spec["checks"] == "build_plugin"
+    task_id = await app.desktop_worker.enqueue(OWNER, "Make dice_passes also show the last roll.", build=spec)
+    worker = app.desktop_worker.lanes[app.desktop_worker.default].worker
+    await asyncio.wait_for(asyncio.shield(worker._job), 120)
+    row = await task_row(app, task_id)
+    receipt = json.loads(row["receipt_json"])
+    assert row["outcome"] == "done", receipt
+    return receipt
+
+
+async def test_an_update_waits_with_the_old_version_off_and_approve_makes_the_new_one_live(make_app):
+    app, box, old = await approved_dice(make_app)
+    receipt = await update(app, box)
+    new = receipt["plugin"]["hash"]
+    assert new != old and "id" in receipt["card"]
+    card, = await app.proposals.pending()
+    body = json.loads(card["body_json"])
+    assert body["hash"] == new and body["replaces"] == old
+    assert f"Updates approved version {old[:12]}, which is off while this waits." in proposals.summary(card)
+    assert await app.plugins.approved() == []  # the approved version is off while the update waits
+    review = await app.plugins.review(NAME, new)
+    assert review["replaces"] == old and review["surfaces_changed"] is True
+    shown = await api_system._review(app, NAME, new)  # what the dashboard's review page gets
+    assert shown["update_note"].startswith(f"Updates approved version {old[:12]}")
+    assert any(line.startswith("+") and "def last" in line for doc in review["documents"] for line in doc["changes"])
+    await app.plugins.mark_reviewed(NAME, new)
+    assert await app.plugins.decide(NAME, new, "approve") == "Approved"
+    assert [plugin.hash for plugin in await app.plugins.approved()] == [new]
+
+
+async def test_rejecting_an_update_brings_the_approved_version_back(make_app):
+    app, box, old = await approved_dice(make_app)
+    before, = await app.store.list_plugins()
+    receipt = await update(app, box)
+    new = receipt["plugin"]["hash"]
+    assert await app.plugins.decide(NAME, new, "reject") == "Rejected"
+    row, = await app.store.list_plugins()
+    assert (row["hash"], row["status"], row["approved_hash"]) == (old, "approved", old)
+    assert row["test_run_json"] == before["test_run_json"]  # its own trial, never run again
+    assert read_plugin(app.home.root / "plugins" / NAME).hash == old
+    assert [plugin.hash for plugin in await app.plugins.approved()] == [old]
+    assert await app.proposals.pending() == []
+    listing = {item["hash"]: item for item in await app.plugins.listing()}
+    assert listing[old]["status"] == "approved" and listing[old]["available"] is True
+    assert "the approved version" in str(await events(app))
+    # The project still holds the rejected version: the next build's start card says the folders differ.
+    drift = projects.plugin_drift(app.home.root, projects.build_spec({"plugin": NAME}))
+    assert drift.startswith(f"plugins/{NAME}/ is not what this project's plugin/ holds")
+
+
+async def test_a_tampered_snapshot_is_not_restored(make_app):
+    app, box, old = await approved_dice(make_app)
+    snapshot = json.loads(await app.store.kv_get(f"plugin-files:{NAME}"))
+    snapshot["main.py"] += "# changed in the database\n"
+    await app.store.kv_set(f"plugin-files:{NAME}", json.dumps(snapshot))
+    receipt = await update(app, box)
+    new = receipt["plugin"]["hash"]
+    assert await app.plugins.decide(NAME, new, "reject") == "Rejected"
+    row, = await app.store.list_plugins()
+    assert (row["hash"], row["status"]) == (new, "disabled")  # rejected as any version is; nothing else came back
+    assert read_plugin(app.home.root / "plugins" / NAME).hash == new
+    assert await app.plugins.approved() == []
+    assert "does not match the approved hash" in str(await events(app))
+
+
+async def test_a_retired_plugin_is_not_brought_back_by_rejecting_a_new_version(make_app):
+    app, box, old = await approved_dice(make_app)
+    assert await app.plugins.decide(NAME, old, "disable") == "Disabled"
+    receipt = await update(app, box)
+    new = receipt["plugin"]["hash"]
+    assert "replaces" not in json.loads((await app.proposals.pending())[0]["body_json"])
+    assert await app.plugins.decide(NAME, new, "reject") == "Rejected"
+    row, = await app.store.list_plugins()
+    assert (row["hash"], row["status"]) == (new, "disabled") and await app.plugins.approved() == []
+
+
+async def test_a_start_card_says_when_the_plugin_folder_and_the_project_differ(make_app):
+    app, box, old = await approved_dice(make_app)
+    spec = projects.build_spec({"plugin": NAME})
+    assert projects.plugin_drift(app.home.root, spec) is None  # approved from the project's own bytes
+    main = app.home.root / "plugins" / NAME / "main.py"
+    main.write_text(main.read_text() + "# a hand edit\n")
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, desktop=app.desktop_worker, app=app)
+    ctx.mark_untrusted()
+    assert "Waiting for the owner's OK" in await DRAFT_PLUGIN_TOOL.handler({"name": NAME, "brief": "Add a last roll."}, ctx)
+    card = next(row for row in await app.proposals.pending() if row["kind"] == "desktop_task")
+    assert json.loads(card["body_json"])["drift"].startswith(f"plugins/{NAME}/ is not what this project's plugin/ holds")
+    assert "This build starts from the project." in proposals.summary(card)

@@ -883,6 +883,7 @@ export type PluginReview = {
   notices: { network: string; storage: string };
   /** The build that made this version (dom/web/api_system.py _build), or null for a plugin that was not built. */
   build: PluginBuild | null;
+  update_note: string | null; // set for an update: the approved version it replaces is off while it waits
 };
 export type PluginBuild = {
   task: string;

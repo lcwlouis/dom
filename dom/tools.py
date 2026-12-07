@@ -710,6 +710,9 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
         return "error: Not started and not queued: builds are turned off ([desktop.builds] enabled = false). Tell the owner."
     if ctx.tainted:  # outside content may have asked for this task: it waits for the owner's Approve
         return await _hold_desktop_task(args, ctx, build)
+    drift = None  # read before the build starts changing the project
+    if build is not None and ctx.app is not None:
+        drift = await asyncio.to_thread(projects.plugin_drift, ctx.app.home.root, build)
     try:
         task_id = await ctx.desktop.enqueue(ctx.chat_id, args.get("brief"), args.get("container"), build=build)
     except ValueError as exc:  # nothing waits for a slot, so say so: the model once told the owner it was "on the waiting list"
@@ -717,6 +720,8 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     started = {"id": await ctx.store.public_id("d", task_id), "status": "pending"}
     if build is not None:
         started["project"] = projects.rel(build["kind"], build["name"])
+        if drift:
+            started["note"] = drift
     return json.dumps(started)
 
 

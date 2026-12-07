@@ -248,9 +248,11 @@ def validate_plugin(name: str, files: dict[str, bytes]) -> Plugin:
     return Plugin(manifest, files, digest.hexdigest())
 
 
-def read_plugin(folder: Path) -> Plugin:
-    """Open only regular, non-linked files and bound reads before hashing or parsing."""
-    validate_name(folder.name)
+def read_plugin(folder: Path, name: str | None = None) -> Plugin:
+    """Open only regular, non-linked files and bound reads before hashing or parsing. The plugin is named after its
+    folder unless `name` is given (a plugin project keeps it in plugin/)."""
+    name = folder.name if name is None else name
+    validate_name(name)
     files: dict[str, bytes] = {}
     remaining = MAX_BYTES
     entries = 0
@@ -292,4 +294,4 @@ def read_plugin(folder: Path) -> Plugin:
         walk(fd)
     finally:
         os.close(fd)
-    return validate_plugin(folder.name, files)
+    return validate_plugin(name, files)

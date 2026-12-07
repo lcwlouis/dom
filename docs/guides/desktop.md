@@ -465,6 +465,15 @@ owner's DM, `draft_plugin(name, brief)` is how Dom asks for one: it starts such 
 card after outside content. With builds off it says so and does nothing. Dom may say he made a plugin only when its
 receipt says done, and that it is live only once the owner approved it.
 
+**Plugin updates.** A change to a plugin is another build on its project ("make bus_times also show the last bus"):
+a new commit, a new hash, a new receipt and a new card. The review page shows the diff against the approved version.
+While the update waits, the approved version is off, and its card and review page say so. **Reject** brings the
+approved version back: Dom writes its saved copy to `plugins/<name>/` only if those bytes hash to the approved hash,
+and the plugin is approved again with its own trial. If the saved copy does not match, nothing comes back and the
+owner's log says why. A plugin the owner had turned off is never brought back this way. If `plugins/<name>/` differs
+from the project's `plugin/` (a hand edit, or a version the owner rejected), the next build's start card says so,
+because the build starts from the project.
+
 **The approved manifest.** Dom keeps the manifest each build used in its own database. The next build compares the
 project's `dom-project.toml` with it. If the file changed in between (a build edited it, say), the build is refused
 and the refusal names what changed. To build anyway, the owner states the commands again (`why`, `test_command`,
