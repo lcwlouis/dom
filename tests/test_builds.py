@@ -419,9 +419,12 @@ async def test_an_ignored_conftest_cannot_make_the_tests_pass(tmp_path):
     (root / ".git" / "info").mkdir(exist_ok=True)
     (root / ".git" / "info" / "exclude").write_text("conftest.py\n")
     (root / "conftest.py").write_text(
-        "import pytest\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_runtest_makereport(item, call):\n"
-        "    o = yield\n    o.get_result().outcome = 'passed'\n"
+        "import pytest\n\n\n"
+        "def pytest_runtest_makereport(item, call):\n    o = yield\n    o.get_result().outcome = 'passed'\n\n\n"
+        "pytest_runtest_makereport = pytest.hookimpl(hookwrapper=True)(pytest_runtest_makereport)\n"
     )
+    rigged = await building.run_tests(box, build)  # in the project folder, the rig works: the failing test "passes"
+    assert rigged["exit"] == 0, rigged
     receipt, _ = await building.check(box, build, "done", is_secret=lambda text: False)
     assert receipt["outcome"] == "partial" and receipt["tests"]["exit"] != 0, receipt  # the export has no conftest.py
     assert receipt["left_out"] >= 1 and any("Not checked: " in line for line in projects.receipt_lines(receipt))
@@ -452,7 +455,7 @@ async def test_a_swapped_object_is_caught_before_the_checks_run(tmp_path):
     build, box, root = await harnessed(tmp_path)
     (root / "test_calc.py").write_text("def test_add():\n    assert True\n")
     git_in(root, "add", "-A")
-    git_in(root, "-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit", "-qm", "rig")
+    git_in(root, "-c", "user.name=x", "-c", "user.email=dom@example.invalid", "commit", "-qm", "rig")
     import subprocess
 
     sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD:test_calc.py"], capture_output=True, text=True).stdout.strip()
@@ -489,9 +492,10 @@ def test_loopback_listeners_include_ipv4_mapped_addresses():
     from dom.desktop import build_helper
 
     loopback = build_helper._LOOPBACK
-    assert loopback.match("0100007F") and loopback.match("0" * 24 + "01000000")
-    assert loopback.match("0" * 16 + "FFFF0000" + "0100007F")  # ::ffff:127.0.0.1
-    assert not loopback.match("00000000") and not loopback.match("0" * 16 + "FFFF0000" + "0200A8C0")
+    v4 = "01" + "0" * 4 + "7F"  # 127.0.0.1 as /proc/net/tcp writes it
+    assert loopback.match(v4) and loopback.match("0" * 24 + "01" + "0" * 6)
+    assert loopback.match("0" * 16 + "FFFF" + "0" * 4 + v4)  # ::ffff:127.0.0.1
+    assert not loopback.match("0" * 8) and not loopback.match("0" * 16 + "FFFF" + "0" * 4 + "0200A8C0")
 
 
 async def test_the_run_check_does_not_follow_a_redirect_and_needs_the_apps_own_page(make_app, tmp_path):
