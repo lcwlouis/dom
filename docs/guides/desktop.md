@@ -440,6 +440,21 @@ made only when the task starts, never earlier. A build whose checks need a comma
 before it starts. After outside content, the build waits on the usual Approve/Reject card, which shows the project, its
 checks and the test and run commands it will use.
 
+**Plugin builds.** A build may make a plugin: `start_desktop_task` with `plugin` (the plugin's name) and, the first
+time, `why`. Its project is `projects/owner/plugin-<name>` (with `_` as `-`), and its `dom-project.toml` has one more
+key, `plugin`. Its commands are fixed by Dom, so the owner never states them: the tests are
+`python3 -m unittest discover -s tests`, and nothing runs on a port. The layout is `plugin/plugin.toml` and
+`plugin/main.py` (plus at most 8 more `.py` files: exactly what ships, under the usual plugin rules) and
+`tests/test_*.py`, which are never shipped. The tests get Dom's `_dom` and a small `domtest` on their path, outside
+the project: `domtest.call(kind, name, args)` runs `plugin/main.py` with one request line, the way the plugin sandbox
+does, so tests use the real protocol and never import `main.py`. The checks are `build_plugin`: built, tests, and a
+`plugin` check that runs after the tests on the commit's files. It reads `plugin/` out of the commit, validates it on
+this computer with the plugin rules (only parsing), needs at least one `tests/test_*.py` and a `self_test`, and runs
+the plugin's trial in the plugin sandbox: Bubblewrap, or the container runner where there is none. The trial is
+offline, with empty, disposable storage. The receipt records the plugin's hash, what it offers (tools, commands,
+panels, network, storage) and which runner ran the trial, in Dom's words only: what the plugin printed is never a
+receipt line.
+
 **The approved manifest.** Dom keeps the manifest each build used in its own database. The next build compares the
 project's `dom-project.toml` with it. If the file changed in between (a build edited it, say), the build is refused
 and the refusal names what changed. To build anyway, the owner states the commands again (`why`, `test_command`,

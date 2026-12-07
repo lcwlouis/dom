@@ -4,6 +4,7 @@ targets that answer from this host and must time out from the plugin network (th
 DOM-PLUGINS firewall chain), as in [desktop] lan_probes. CI's plugin-sandbox job sets both up."""
 
 import ast
+import io
 import json
 import os
 import shutil
@@ -11,15 +12,18 @@ import socket
 import struct
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 
 import pytest
 
 from dom.config import DesktopConfig
-from dom.plugins import container_runner
+from dom.home import Home
+from dom.plugins import built, container_runner
 from dom.plugins.container_runner import ContainerRunner
 from dom.plugins.manifest import read_plugin
+from dom.plugins.registry import PluginRegistry
 from dom.plugins.runner import PluginError, PluginRunner, PluginsUnavailable
 from dom.store import Store
 from test_plugins import MANIFEST, write_plugin
@@ -397,6 +401,31 @@ async def test_storage_round_trip_is_per_plugin_and_trials_discard_writes(tmp_pa
         await store.drop_plugin_storage("convert")
         assert call(first) == "1"
         assert call(second) == "2"
+    finally:
+        store.close()
+
+
+async def test_a_built_plugins_trial_matches_the_one_its_card_would_run(tmp_path, kind):
+    """The receipt's plugin check (plugins-as-builds spec §2) trials the commit's plugin/ bytes: the same hash and the
+    same result as registry.draft gets for those bytes, in the same sandbox."""
+    main = "from _dom import run, self_test, tool\n\n@tool\ndef length(**kw):\n    return 'x'\n\n" \
+           "@self_test\ndef check():\n    return 'measured ' + length()\n\nrun()\n"
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as out:
+        for path, text in {"plugin/plugin.toml": MANIFEST, "plugin/main.py": main, "tests/test_length.py": "x = 1\n"}.items():
+            info = tarfile.TarInfo(path)
+            info.size = len(text.encode())
+            out.addfile(info, io.BytesIO(text.encode()))
+    store = Store(tmp_path, owner_id=None)
+    try:
+        runner = make_runner(kind, tmp_path, store)
+        found, plugin = built.check(runner, archive, "convert")
+        assert found["error"] is None and found["runner"] == runner.kind, found
+        drafted = await PluginRegistry(Home(tmp_path), store, runner=runner).draft(plugin)
+        assert (await store.list_plugins())[0]["hash"] == found["hash"] == plugin.hash
+        same = ("label", "output", "error")
+        assert {key: found["trial"][key] for key in same} == {key: drafted[key] for key in same} == {
+            "label": "self-test", "output": "measured x", "error": None}
     finally:
         store.close()
 

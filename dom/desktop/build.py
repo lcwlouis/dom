@@ -30,6 +30,8 @@ from dom.actions import SendFile
 from dom.desktop import checks
 from dom.desktop.client import SandboxClient, SandboxError
 from dom.desktop.tools import CODING
+from dom.plugins import built
+from dom.plugins.manifest import PLUGIN_FORMAT
 
 log = logging.getLogger(__name__)
 HELPER = (Path(__file__).with_name("build_helper.py")).read_text()
@@ -55,6 +57,17 @@ BUILD_NOTE = (
     "those decide whether the build is done, so say honestly what you did and what is still broken."
 )
 
+PLUGIN_NOTE = (
+    "\nThis build makes the plugin {plugin}, for the owner to review and approve. The layout: plugin/plugin.toml (its "
+    "name must be {plugin}) and plugin/main.py, plus at most 8 more .py files in plugin/: exactly the files that "
+    "ship, at most 10 files and 64 KB, and no _dom of their own. tests/test_*.py: standard-library unittest tests, "
+    "never shipped; run them with run_tests. A test never imports main.py: it does `import domtest` and calls "
+    "domtest.call(kind, name, args), with kind tool, command, panel or self_test, which runs plugin/main.py with one "
+    "request the way Dom's sandbox does and returns the result or raises domtest.PluginError (call_storage(kind, name, "
+    "args, storage=...) for a storage plugin returns the result and what it saved). Dom's own checks then load "
+    "plugin/ with the plugin rules and run its self_test in the plugin sandbox, offline; a built plugin must have a "
+    "self_test. " + PLUGIN_FORMAT
+)
 
 LOCAL_REFUSAL = (
     "Blocked: during a build the browser may open only this project's own app, http://localhost:{port}/, on this "
@@ -147,11 +160,17 @@ class Build:
 
     def note(self) -> str:
         manifest = self.manifest
-        return BUILD_NOTE.format(
+        note = BUILD_NOTE.format(
             path=self.root, name=self.name, test=manifest.test or "(none)", run=manifest.run or "(none)",
             port=manifest.port or "(none)", port_text=manifest.port or "<port>",
             checks=projects.CHECK_WORDS[self.checks],
         )
+        return note + PLUGIN_NOTE.format(plugin=manifest.plugin) if manifest.plugin else note
+
+    @property
+    def lib(self) -> dict[str, str] | None:
+        """Dom's files a plugin project's tests import (`_dom`, `domtest`); None for any other project."""
+        return built.lib() if self.manifest.plugin else None
 
 
 async def helper(client: SandboxClient, request: dict, *, via=None) -> dict:
@@ -229,6 +248,7 @@ async def run_tests(client: SandboxClient, build: Build) -> dict:
         return {"error": "no test command"}
     answer = await helper(client, {
         "action": "test", "root": build.root, "command": command, "seconds": min(build.test_seconds, TEST_SECONDS),
+        **({"lib": build.lib} if build.lib else {}),
     })
     if answer.get("error"):
         log.warning("build %s tests could not run (%s)", build.ref, str(answer["error"])[:300])
@@ -330,11 +350,12 @@ async def close(client: SandboxClient, build: Build) -> str | None:
 
 
 async def verify(
-    runner, build: Build, engine: str | None, *, is_secret, closed: str | None = None,
+    runner, build: Build, engine: str | None, *, is_secret, closed: str | None = None, plugins=None,
 ) -> tuple[dict, tuple[SendFile, ...]]:
     """Dom's own checks, once the project is back on this machine: they make the receipt. `runner` starts the check
     containers (checks.Docker); `engine` is the outcome the engine claimed (None when it gave none); `closed` is why the
-    commit in the container failed, if it did.
+    commit in the container failed, if it did; `plugins` is the plugin runner a plugin build's trial runs in
+    (Bubblewrap, or the container runner where there is none).
 
     The checks run on the commit alone, in containers Dom starts: a file the build left outside the commit (ignored,
     or put there by a filter) cannot reach them, and nothing the desktop container holds can change them. What failed
@@ -376,7 +397,10 @@ async def verify(
         after = answer.get("tests") if isinstance(answer.get("tests"), dict) else {}
         receipt["tests_changed"] = projects.tests_changed(build.tests_before, after)[:50]
         if build.manifest.test:
-            receipt["tests"] = await checks.run_tests(runner, archive, build.manifest.test, build.test_seconds, user)
+            receipt["tests"] = await checks.run_tests(runner, archive, build.manifest.test, build.test_seconds, user,
+                                                      build.lib)
+        if build.manifest.plugin:
+            receipt["plugin"], _ = await asyncio.to_thread(built.check, plugins, archive, build.manifest.plugin)
         if build.manifest.run and build.manifest.port:
             run, shot = await checks.run_app(runner, archive, build.manifest.run, build.manifest.port,
                                              build.serve_seconds, user)

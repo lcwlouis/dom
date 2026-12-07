@@ -11,8 +11,10 @@ Each action runs in its own container:
   its own (no repo config, hook, filter or attribute is read), checks each object against its id, and prints one JSON
   line followed by a tar of the commit's files. No project code runs.
 - `test` and `serve` get only that tar, on stdin. They write the files to /tmp, print one "ready" line, and then
-  become the project's command. From then on nothing this file prints is read: Dom takes the test result from the
-  container's exit code, which Docker reports, and the project's output only as the tail it shows.
+  become the project's command. A plugin project's `test` also gets `lib` (Dom's `_dom` and `domtest`), written
+  read-only beside the project and put on the tests' PYTHONPATH. From then on nothing this file prints is read: Dom
+  takes the test result from the container's exit code, which Docker reports, and the project's output only as the
+  tail it shows.
 - `probe` runs in a container that shares only the app container's loopback (its own processes, files and /proc).
   It asks the app's port for / without following a redirect (only a 2xx page counts) and takes a screenshot with a
   headless browser, its own sandbox on. No project code runs in it, so its JSON line is Dom's.
@@ -279,6 +281,21 @@ def unpack(stream, root):
                 shutil.copyfileobj(tar.extractfile(member), handle)
 
 
+def write_lib(lib, folder):
+    """Dom's files for a plugin project's tests (`_dom` and `domtest`), outside the project, left read-only."""
+    for relative, text in sorted(lib.items()):
+        parts = safe_parts(relative)
+        if parts is None:
+            raise Failed("checks")
+        os.makedirs(os.path.join(folder, *parts[:-1]), 0o755, exist_ok=True)
+        with open(os.path.join(folder, *parts), "x", encoding="utf-8") as handle:
+            handle.write(text)
+    for path, folders, names in os.walk(folder, topdown=False):
+        for name in names:
+            os.chmod(os.path.join(path, name), 0o444)
+        os.chmod(path, 0o555)
+
+
 def start_command(req):
     """Write the commit's files, say so on the first line, then become the project's command (`test`: its output
     follows on stdout and its exit code is the container's, which Docker reports to Dom; `serve`: the app, with
@@ -289,7 +306,10 @@ def start_command(req):
     unpack(sys.stdin.buffer, root)
     serving = req["action"] == "serve"
     command = req["run"] if serving else req["test"]
-    extra = {"HOST": "127.0.0.1", "PORT": str(req["port"])} if serving else None
+    extra = {"HOST": "127.0.0.1", "PORT": str(req["port"])} if serving else {}
+    if req.get("lib"):
+        write_lib(req["lib"], os.path.join(work, "lib"))
+        extra["PYTHONPATH"] = os.path.join(work, "lib")
     env = command_env(make_home(os.path.join(work, req["action"])), extra)
     sys.stdout.write(json.dumps({"ready": True}) + "\n")
     sys.stdout.flush()
