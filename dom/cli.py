@@ -427,7 +427,7 @@ async def start(home: Path, *, web: bool = False, lan: str | None = None) -> boo
     carried = None
     if web or setup_mode.needs_setup(home):
         handover = await setup_mode.run(
-            home, running_pid=_running_bot_pid, tty=sys.stdin.isatty(), lan=lan,
+            home, running_pid=_running_bot_pid, tty=sys.stdin.isatty() and sys.stdout.isatty(), lan=lan,
         )
         if handover is None:
             return False
@@ -457,16 +457,20 @@ def cmd_dashboard_link(home: Path) -> int:
     except (OSError, ValueError) as exc:
         print(f"dashboard-link failed: {exc}")
         return 1
-    if config.web.enabled and (config.web.access_team or not config.web.dev_token_env):
+    if origin := setup_mode.listening(home):  # setup mode is running: its own address, whatever the config says
+        port = int(origin.rpartition(":")[2])
+    elif config.web.enabled and (config.web.access_team or not config.web.dev_token_env):
         print("This dashboard is protected by Cloudflare Access: sign in through its address instead.")
         return 1
-    if not config.web.enabled and not setup_mode.needs_setup(home):
+    elif not config.web.enabled and not setup_mode.needs_setup(home):
         print(f"The dashboard is off. Turn it on with: dom setup {home} dashboard")
         return 1
-    port = setup_mode.setup_port(home) if not config.web.enabled else config.web.port
-    print(f"http://127.0.0.1:{port}/app/login#c={mint_code(home)}")
+    else:
+        port = setup_mode.setup_port(home) if not config.web.enabled else config.web.port
+        origin = f"http://127.0.0.1:{port}"
+    print(f"{origin}/app/login#c={mint_code(home)}")
     print("This link works once and expires in 10 minutes. Open it in a browser on this machine.")
-    if os.environ.get("SSH_CONNECTION"):
+    if os.environ.get("SSH_CONNECTION") and origin.startswith("http://127.0.0.1"):
         host = socket.gethostname()
         user = os.environ.get("USER", "<user>")
         print(f"From your own computer, forward the port first:  ssh -L {port}:127.0.0.1:{port} {user}@{host or '<this-machine>'}")

@@ -17,7 +17,7 @@ import jwt
 from starlette.requests import HTTPConnection
 
 from dom.config import Config
-from dom.web.login import COOKIE, Sessions
+from dom.web.login import Sessions, cookie_name
 
 log = logging.getLogger("dom.web")
 
@@ -125,7 +125,7 @@ class Auth:
             self.dev_token, token.encode("latin-1"),
         ):
             return "local"
-        session = request.cookies.get(COOKIE)
+        session = request.cookies.get(cookie_name(request))
         if self.cookie_ok and self.sessions is not None and session and len(session) <= 128 and await self.sessions.valid(session):
             return "session"
         assertion = request.headers.get("Cf-Access-Jwt-Assertion")
