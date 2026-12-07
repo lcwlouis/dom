@@ -235,8 +235,10 @@ class CrossChat:
         ):
             asked = await asked_send.owner_asked(self.dispatch, source, target, owner_texts)
         may_send = undo and config.cross_chat_auto_send and (not held or asked is not None)
-        if mind_id is not None and await self.store.ping_shared(mind_id):
-            may_send = False  # his ping told him of other chats' asks too: he sees exactly what goes, on a card
+        if mind_id is not None and (await self.store.ping_shared(mind_id) or await self._source_digest(mind_id) is None):
+            # His ping told him of other chats' asks too, or Dom has no copy of the message it answers to check again
+            # at the send: he sees exactly what goes, on a card.
+            may_send = False
         undo_seconds = config.cross_chat_undo_seconds if may_send else None
         if await self._file(
             source, target, title, text, reason, scene=clean_scene, voice=voice, video_note=video_note,
@@ -773,8 +775,15 @@ class CrossChat:
                         async def on_media_sent(msg_id: int) -> None:
                             sent.append(msg_id)
 
-                        async def still_wanted() -> bool:
-                            return not self.expired(row) and await self.store.is_chat_approved(target)
+                        refused: list[str] = []
+
+                        async def still_wanted() -> bool:  # asked at every check up to the send, retries included
+                            try:
+                                await authorize_message()
+                            except DeliveryRefused as error:
+                                refused.append(str(error))
+                                return False
+                            return True
 
                         if body.get("video_note"):
                             actions = Actions(
@@ -787,6 +796,8 @@ class CrossChat:
                             self.app, target, scope, None, None,
                             actions, on_media_sent, still_wanted=still_wanted,
                         )
+                        if not sent and refused:
+                            raise DeliveryRefused(refused[-1])
                     else:
                         sent = await executor.perform(
                             self.app.bot, self.store, target, None, Actions(bubbles=[Bubble(text=row["text"])]),

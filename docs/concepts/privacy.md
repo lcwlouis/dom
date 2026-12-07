@@ -583,9 +583,11 @@ beyond the models listed above.
   and the ping Dom sent you; when one message told you of several asks, each
   ask is shown with its own gist, never the whole message, a reply to it is
   taken as the answer to one of them only when Jev says which, and that answer
-  goes on a card. When it is about to go out, a passed-on answer is dropped if
-  the ask has closed (you answered there yourself) or expired, or the message
-  it answers was deleted or changed. After a send the preview offers **Unsend** for 48
+  goes on a card. When it is about to go out (for a voice or video note, again
+  right before it is sent), a passed-on answer is dropped if the ask has closed
+  (you answered there yourself) or expired, or the message it answers was
+  deleted or changed; an answer to a message Dom has no copy of always waits
+  for your card. After a send the preview offers **Unsend** for 48
   hours (Telegram's limit): it deletes Dom's message in that chat and hides it
   from his own history there; people may already have read it. In shadow Dom
   only logs that your message would have been taken as the answer.

@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import types
 from datetime import timedelta
 
 import pytest
@@ -864,6 +865,7 @@ async def test_a_reply_to_a_ping_about_two_chats_answers_one_and_each_ask_keeps_
     assert "borrow" not in answering and "rent" not in answering  # the other chat's ask stays out of this one
     [(state, questions)] = [call for call in jev.calls if "answers" in call[1]]
     assert MIXED not in state and set(questions["answers"]["criteria"]) == {"none", str(group_ask), str(friend_ask)}
+    assert "for rent" not in note and "borrow" not in note  # the turn that may answer the group never reads the friend's ask
 
     jev.choice = "none"  # Jev can't tell which ask the reply answers: none
     assert "<answering_ask>" not in await owner_says(app, "sure", msg_id=41, reply_to=sent_msg_id)
@@ -875,6 +877,9 @@ async def test_an_answer_to_a_ping_shared_with_another_chat_waits_for_a_card(mak
     await mixed_ping(app, jev)
     card = await draft(app, chat=str(GROUP), text="he says yes, around 8", ask=ask_id(app, GROUP))
     assert card == "Waiting for the owner's OK on a card; it goes out once approved."
+    await process_ready(app)
+    [shown] = [call for call in app.bot.of("send", OWNER) if "he says yes" in call[2]]
+    assert "for rent" not in shown[2] and "borrow" not in shown[2]
 
 
 @pytest.mark.parametrize("change", ["owner_spoke", "deleted", "edited"])
@@ -896,3 +901,57 @@ async def test_a_queued_answer_is_dropped_when_its_ask_changes_before_it_goes(ma
     assert app.bot.of("send", GROUP) == []
     [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
     assert answer["status"] == "dropped"
+
+
+async def test_an_answer_to_a_message_dom_has_no_copy_of_waits_for_a_card(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    await app.store.record_message_delete(str(GROUP), [5])  # gone before the answer is drafted: nothing to check it by
+    card = await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP))
+    assert card == "Waiting for the owner's OK on a card; it goes out once approved."
+
+
+async def test_a_voice_answer_is_checked_again_right_before_it_is_sent(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    app.config = app.config.model_copy(update={
+        "studio": app.config.studio.model_copy(update={"enabled": True, "voice": True, "base_url": "http://127.0.0.1:8080"}),
+    })
+    sent_voices = []
+
+    class FakeStudio:
+        ready = True
+
+        async def probe_early(self):
+            pass
+
+        def model_for(self, worker):
+            return "fake-tts"
+
+        async def voice(self, text):  # while it is being made, the owner answers in the group himself
+            await app.dispatch.mind.owner_spoke(GROUP, app.dispatch.now())
+            return b"OggS-fake-voice-bytes"
+
+    async def fake_send_voice(chat_id, voice, **kwargs):
+        sent_voices.append(chat_id)
+        return types.SimpleNamespace(message_id=777)
+
+    async def fake_chat_action(chat_id, action, **kwargs):
+        return True
+
+    app.studio, app.bot.send_voice, app.bot.send_chat_action = FakeStudio(), fake_send_voice, fake_chat_action
+    await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP), voice=True)
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    [pending] = await app.proposals.pending() or [None]
+    if pending is not None:  # a voice answer may need its card: approve it
+        await app.proposals.decide(pending["id"], True)
+        await process_ready(app)
+    assert sent_voices == []
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    assert (answer["status"], answer["drop_reason"]) == ("dropped", "the ask was closed")
