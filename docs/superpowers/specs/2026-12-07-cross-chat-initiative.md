@@ -388,6 +388,8 @@ was asked. Stages 2 and 3 can each stop after any PR.
 
 ## 11. Owner decisions
 
+**Decided 2026-12-07: the owner approved all six as recommended.**
+
 1. **Pings in Dom's own words, saying what is wanted?** Recommended: yes, with today's fixed line as the fallback. A friend says "Sam's asking if you're coming", not "Sam is asking for you". It changes today's rule that an alert never carries content, and costs one small model call per ping.
 2. **Follow-ups on by default in every approved chat, or only where you turn them on?** Recommended: on everywhere once shadow looks right, with a switch per chat. A follow-up rests on something the person said, and one a day per chat with no double-texting keeps it quiet; opt-in per chat would leave most chats without it.
 3. **In a friend's DM, may Dom draw on what happened in groups that friend is in?** Recommended: yes, `plain` lines only. They were there, so nothing new reaches them, and it is the part that most makes Dom feel like one person. The check is only as good as "they were a member and had spoken".
