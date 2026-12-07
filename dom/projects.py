@@ -139,6 +139,8 @@ def check_plugin(plugin: object) -> str:
         validate_name(plugin)
     except ValueError:
         raise ProjectError("plugin must be 2 to 32 lowercase letters, digits and underscores, starting with a letter") from None
+    if not NAME.fullmatch(plugin_project(plugin)):  # its project's name: no trailing _, which would end in a hyphen
+        raise ProjectError("plugin must not end with an underscore")
     return plugin
 
 

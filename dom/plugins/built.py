@@ -64,8 +64,17 @@ def read_archive(archive: IO[bytes]) -> tuple[dict[str, bytes], int]:
     return plugin, tests
 
 
+QUOTED = re.compile(r"""(["'`]).*?(?:\1|$)""")
+DETAIL = re.compile(r":\s.*")
+LONG_WORD = re.compile(r"\S{33,}")
+
+
 def _problem(error: Exception) -> str:
+    """Why plugin/ was refused, for a receipt line. The plugin rules' words stay; what the engine wrote does not: quoted
+    text and anything after a colon (the names of unknown keys, the place of a TOML error) are cut, and so is any word
+    longer than a plugin name. So no instruction or link written into plugin.toml becomes Dom's words."""
     text = " ".join("".join(char if _visible(char) else " " for char in str(error)).split())
+    text = LONG_WORD.sub("…", DETAIL.sub("", QUOTED.sub("…", text))).strip()
     return text[:PROBLEM_LIMIT] or "it was refused"
 
 
