@@ -546,6 +546,15 @@ beyond the models listed above.
 - **Notes to the owner.** In a group or a friend's DM, Dom can send the owner a
   note in the owner DM. Notes are rate-limited and never come from the owner's
   own messages.
+- **Asks Dom remembers.** With `[between_chats] pings` on, each alert or note is
+  also kept for 24 hours as an *ask* in `state.db` (table `mind`): who asked
+  (a Telegram user ID, never a name), in which chat, the message it rests on,
+  and, for a note, its first line in Dom's words. The chat where it was asked
+  sees only its own asks, so Dom can say he already told you instead of pinging
+  you twice; your DM sees every chat's asks. No other chat sees any of it. An
+  ask closes when you write in that group yourself. In `shadow` (the default)
+  the ask is only logged, with "would have", and no chat sees it. The **Between
+  chats** page under Today lists them. Rows are kept 30 days.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,

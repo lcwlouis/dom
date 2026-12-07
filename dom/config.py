@@ -1209,6 +1209,19 @@ class ActiveContextConfig(BaseModel):
         return value
 
 
+class BetweenChatsConfig(BaseModel):
+    """What Dom does across his chats on his own (docs/superpowers/specs/2026-12-07-cross-chat-initiative.md)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    pings: Literal["off", "shadow", "on"] = Field(
+        "shadow", description="When someone in a group or a friend's DM asks for you, Dom tells you in your DM and, in "
+        "that chat, knows he did, so a second ask gets \"I told him\" instead of a second ping. off: only today's short "
+        "alert when you are mentioned by your handle or replied to. shadow: the same alert, and Dom only logs what he "
+        "would have done on the Between chats page. on: Dom does it.",
+    )
+
+
 class Config(BaseModel):
     model_config = ConfigDict(frozen=True, populate_by_name=True)
 
@@ -1270,6 +1283,7 @@ class Config(BaseModel):
     acp: AcpConfig = Field(default_factory=AcpConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
     active_context: ActiveContextConfig = Field(default_factory=ActiveContextConfig)
+    between_chats: BetweenChatsConfig = Field(default_factory=BetweenChatsConfig)
     lifecycle_notices: bool = Field(True, description="Send a short system notice to the owner's DM when Dom shuts down (`restarting`, `updating to vX.Y.Z` or `stopped`), and at start only after an unexpected stop (a crash, a kill, a power cut) or a version change. Code writes it, not the model, and Dom notes it in the DM's history. It never goes to a group.")
     ephemeral_replies: bool = Field(False, description="Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group. In other groups the private reply goes to the owner's DM with a note explaining why.")
     cross_chat_auto_send: bool = Field(True, description="Let a message for another chat go out without an approval card. Two paths qualify, and nothing else does. One: a message Dom drafts for an approved group or friend's DM while answering you in your DM (at your request or at Dom's suggestion) is shown in your DM first as \"Sending to <chat> in N s\" with a Cancel button, and goes out by itself when the time is up unless you cancel (`cross_chat_undo_seconds`). Two: your own /relay <chat> <text> in your DM sends your typed text, verbatim, to the approved group whose title matches exactly, at once. Either way the private-text check and a Jev leak score under 0.5 must pass: a draft that fails the score or has none (Jev down) gets the usual approval card instead, and /relay refuses. A draft Dom starts in your DM outside a reply to you (a noticing follow-up, an opener or a plan), or in a reply that read outside content such as web pages, mail or files, gets a card, and groups and friends' DMs can't draft one. The one exception: in a reply that read outside content, a draft may still go out after the undo window when your own message in that turn named that chat and what to send. Off, every message waits for your Approve or Reject.")

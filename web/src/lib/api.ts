@@ -605,6 +605,26 @@ export type Reminder = {
 };
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
 export type RemindersData = { linked?: string | null; reminders: Reminder[] };
+/** One row of the Between chats log: something Dom noticed or did between his chats. `shadow`: only logged, never done. */
+export type BetweenItem = {
+  id: number;
+  kind: "ask" | "follow_up" | "news";
+  what: string;
+  who: string;
+  source: string;
+  source_scope: "group" | "friend_dm";
+  source_msg_id: number | null;
+  target: string;
+  why: string;
+  state: "open" | "acting" | "waiting" | "done" | "dropped" | "expired";
+  state_label: string;
+  drop_reason: string | null;
+  shadow: boolean;
+  at: string;
+  updated_at: string;
+  deliveries: { kind: string; status: string; drop_reason: string | null; at: string }[];
+};
+export type BetweenChatsData = { pings: "off" | "shadow" | "on"; items: BetweenItem[] };
 export type JobRunState =
   | "generating"
   | "deferred"

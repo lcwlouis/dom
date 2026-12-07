@@ -27,6 +27,15 @@ messages stay. When the chat's window is trimmed, only his last 4 remain
 or until three times that many of his messages are in view again. Starting the chat fresh or undoing it chooses again. Nothing is deleted: search and the memory pass still read every
 message, and when someone replies to a hidden one, Dom sees how it began. DMs show his messages as before.
 
+## When someone asks for you
+
+When someone in a group mentions you by your handle or replies to one of your messages, Dom sends you a short alert in
+your DM, and in a group or a friend's DM he can send you a note in his own words. With `[between_chats] pings = "on"` in
+`config.toml`, Dom also remembers each ask for a day: asked again in the same chat, he says he already
+told you instead of pinging you twice, and the ask closes when you write in that group yourself. The default,
+`shadow`, keeps today's alert and only logs what Dom would have done. **Today → Between chats** lists every ask, where
+it came from and what became of it.
+
 ## Relays
 
 Send `/relay <chat> <text>` in your DM using the approved group's exact title. With `cross_chat_auto_send` on and

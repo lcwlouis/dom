@@ -1,0 +1,237 @@
+"""Between chats, stage 1: pings to the owner that Dom remembers (cross-chat initiative §5.1, PR 1a onwards)."""
+
+import sqlite3
+
+import pytest
+from aiogram.types import MessageEntity
+
+from dom.config import BetweenChatsConfig, Config
+from dom.mind import CODE_ASK, Mind
+from dom.presence import parse_habits
+from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, migrate_database
+from dom.telegram.handlers import handle_message
+from test_cross_chat import approve_chat, call_tool, process_ready
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg, turn_requests
+
+HANDLE = "@captain"
+
+
+def pings(app, mode):
+    app.config = app.config.model_copy(update={"between_chats": BetweenChatsConfig(pings=mode)})
+
+
+async def mention(app, msg_id, *, sender=FRIEND, chat=GROUP, text=None):
+    """Someone in the group names the owner by his handle."""
+    text = text or f"{HANDLE} are you coming tonight?"
+    message = tg(chat_id=chat, sender=sender, msg_id=msg_id, text=text, chat_type="supergroup", entities=[
+        MessageEntity(type="mention", offset=text.index(HANDLE), length=len(HANDLE)),
+    ]).model_copy(update={"date": app.dispatch.now()})
+    await handle_message(app, message)
+    await drain_dispatch(app.dispatch)
+    await process_ready(app)
+
+
+async def setup(app, mode="on"):
+    pings(app, mode)
+    await app.store.resolve_person(OWNER, HANDLE, "Captain")
+    await approve_chat(app, GROUP, "The Group")
+    await approve_chat(app, FRIEND)
+
+
+def items(app):
+    return [dict(row) for row in app.store._conn.execute("SELECT * FROM mind WHERE kind = 'ask' ORDER BY id")]
+
+
+def test_pings_start_in_shadow():
+    assert Config(home="/tmp/x").between_chats.pings == "shadow"
+
+
+async def test_an_ask_shows_only_in_its_own_chat_and_the_owner_dm(make_app):
+    app = make_app()
+    await setup(app)
+    await approve_chat(app, GROUP - 1, "Book Club")
+    await mention(app, 5)
+    [alert] = await app.store.cross_chat_items()
+    [item] = items(app)
+    assert alert["status"] == "sent" and alert["mind_id"] == item["id"]
+    assert (item["state"], item["source_msg_id"], item["said_by"], item["gist"]) == ("waiting", 5, FRIEND, CODE_ASK)
+    now = app.dispatch.now()
+    group = await app.dispatch.mind.block_for(GROUP, "group", now)
+    assert "- 0 min ago: Fran asked for the owner. You told him; no answer yet." in group
+    assert "The Group" not in group  # a chat's own block never names chats
+    assert await app.dispatch.mind.block_for(GROUP - 1, "group", now) == ""
+    assert await app.dispatch.mind.block_for(FRIEND, "friend_dm", now) == ""
+    owner = await app.dispatch.mind.block_for(OWNER, "owner_dm", now)
+    assert f'in "The Group" (group, #{item["id"]}): Fran asked for the owner. You told the owner; no answer yet.' in owner
+
+
+async def test_a_second_ask_makes_no_second_ping_and_the_turn_knows(make_app):
+    app = make_app(contents=['{"bubbles":["told him already, no reply yet"]}'])
+    await setup(app)
+    await mention(app, 5)
+    app.dispatch.now.advance(hours=2)  # past every alert limit: only the open ask stops a second ping
+    await app.dispatch.presence.go_online(GROUP, parse_habits(""))
+    await mention(app, 6, text=f"{HANDLE} hello?? coming or not")
+    assert len(await app.store.cross_chat_items()) == 1
+    assert len(app.bot.of("send", OWNER)) == 1
+    [item] = items(app)
+    assert item["why"] == "mentioned the owner; asked again: no second ping"
+    [turn] = turn_requests(app)
+    note = turn["messages"][-1]["content"]
+    assert note.endswith(
+        "say you already told him; don't ask him twice.\n"
+        "- 2 h ago: Fran asked for the owner. You told him; no answer yet.\n</across_chats>"
+    )
+    # Another person's ask is their own: it pings, within the usual limits.
+    await mention(app, 7, sender=FRIEND + 1)
+    assert len(items(app)) == 2 and len(app.bot.of("send", OWNER)) == 2
+
+
+async def test_shadow_keeps_todays_alert_and_only_logs(make_app):
+    app = make_app()
+    await setup(app, "shadow")
+    await mention(app, 5)
+    app.dispatch.now.advance(hours=2)
+    await mention(app, 6)
+    assert len(app.bot.of("send", OWNER)) == 2  # today's alert, as before
+    [item] = items(app)  # one shadow item: the second ask only adds to its why
+    assert item["shadow"] == 1 and item["why"] == "mentioned the owner; asked again: would not have pinged again"
+    now = app.dispatch.now()
+    for chat, scope in ((GROUP, "group"), (OWNER, "owner_dm")):
+        assert await app.dispatch.mind.block_for(chat, scope, now) == ""
+
+
+async def test_pings_off_note_nothing(make_app):
+    app = make_app()
+    await setup(app, "off")
+    await mention(app, 5)
+    assert len(app.bot.of("send", OWNER)) == 1 and items(app) == []
+
+
+async def test_tell_owner_notes_an_ask_and_refuses_a_second_while_it_is_open(make_app):
+    app = make_app()
+    await setup(app)
+    await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, msg_id=3, text="can you ask him about sunday").model_copy(
+        update={"date": app.dispatch.now()},
+    ))
+    await drain_dispatch(app.dispatch)
+    sent = await call_tool(
+        app, "friend_dm", FRIEND, "tell_owner", text="Fran wants to know if Sunday lunch is still on.", reason="She asked",
+    )
+    assert sent == "Sent to the owner."
+    await process_ready(app)
+    [item] = items(app)
+    assert (item["source_msg_id"], item["said_by"], item["source_scope"], item["state"]) == (3, FRIEND, "friend_dm", "waiting")
+    assert item["gist"] == "Fran wants to know if Sunday lunch is still on."
+    app.dispatch.now.advance(minutes=30)
+    again = await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="Fran asks again about Sunday.", reason="Again")
+    assert again.startswith("error:") and "already told the owner" in again
+    block = await app.dispatch.mind.block_for(FRIEND, "friend_dm", app.dispatch.now())
+    assert "- 30 min ago: Fran wanted the owner. You told him: Fran wants to know if Sunday lunch is still on; no answer yet." in block
+
+
+async def test_the_owner_writing_in_the_group_closes_its_asks(make_app):
+    app = make_app()
+    await setup(app)
+    await mention(app, 5)
+    await handle_message(app, tg(chat_id=GROUP, sender=OWNER, msg_id=6, text="yes I'm coming").model_copy(
+        update={"date": app.dispatch.now()},
+    ))
+    [item] = items(app)
+    assert item["state"] == "done" and item["why"].endswith("the owner wrote in the chat himself")
+    assert await app.dispatch.mind.block_for(GROUP, "group", app.dispatch.now()) == ""
+
+
+async def test_an_undelivered_ping_drops_its_ask(make_app):
+    app = make_app()
+    await setup(app)
+
+    async def refuse(*args, **kwargs):
+        from aiogram.exceptions import TelegramForbiddenError
+        from aiogram.methods import SendMessage
+
+        raise TelegramForbiddenError(method=SendMessage(chat_id=OWNER, text="x"), message="Forbidden: bot was blocked")
+
+    app.bot.send_message = refuse
+    await mention(app, 5)
+    [item] = items(app)
+    assert item["state"] == "dropped" and item["drop_reason"] == "chat gone"
+    assert await app.dispatch.mind.block_for(GROUP, "group", app.dispatch.now()) == ""
+
+
+async def test_a_ping_the_limits_refuse_is_logged_dropped(make_app):
+    app = make_app()
+    await setup(app)
+    await mention(app, 5)
+    await mention(app, 6, sender=FRIEND + 1)  # the group's 15-minute limit
+    first, second = items(app)
+    assert first["state"] == "waiting" and (second["state"], second["drop_reason"]) == ("dropped", "limit")
+    await mention(app, 6, sender=FRIEND + 1)  # the same update again notes nothing new
+    assert len(items(app)) == 2
+
+
+async def test_an_ask_without_a_source_message_is_not_noted(tmp_path):
+    from dom.store import Store
+    from tghelpers import Clock
+
+    store = Store(tmp_path, owner_id=OWNER)
+    try:
+        fields, again = await Mind(store).ask_fields(
+            GROUP, "group", "G", msg_id=None, said_by=FRIEND, gist=CODE_ASK, why="w", at=Clock()(), mode="on",
+        )
+        assert (fields, again) == (None, False)
+        fields, _ = await Mind(store).ask_fields(
+            OWNER, "owner_dm", "", msg_id=1, said_by=OWNER, gist=CODE_ASK, why="w", at=Clock()(), mode="on",
+        )
+        assert fields is None
+    finally:
+        store.close()
+
+
+async def test_the_log_lists_asks_with_their_outcome(make_app, browser):
+    app = make_app()
+    await setup(app)
+    await mention(app, 5)
+    async with browser(app) as client:
+        answer = (await client.get("/api/between-chats")).json()
+    assert answer["pings"] == "on"
+    [row] = answer["items"]
+    assert (row["what"], row["source"], row["target"], row["state_label"], row["shadow"]) == (
+        "Asked for you", "The Group", "Your DM", "Told you, no answer yet", False,
+    )
+    assert row["why"] == "mentioned the owner" and row["deliveries"][0]["status"] == "sent"
+
+
+def test_migration_from_58_links_deliveries_to_items(tmp_path):
+    db = tmp_path / "state.db"
+    with sqlite3.connect(db) as conn:
+        for version, migration in MIGRATIONS:
+            if version <= 58:
+                conn.executescript((MIGRATIONS_DIR / migration).read_text())
+        conn.execute(
+            "INSERT INTO mind (kind, source_chat_id, source_scope, gist, created_at, updated_at, expires_at) "
+            "VALUES ('happening', ?, 'group', 'g', 't', 't', 't')", (GROUP,),
+        )
+    assert migrate_database(db) >= 59
+    with sqlite3.connect(db) as conn:
+        conn.execute("PRAGMA foreign_keys=ON")
+        assert conn.execute("SELECT shadow FROM mind").fetchall() == [(0,)]
+        row = "('alert', ?, ?, 'hi', 'r', 'sent', 't', 't', 1)"
+        sql = f"INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, status, created_at, updated_at, mind_id) VALUES {row}"
+        conn.execute(sql, (GROUP, OWNER))
+        with pytest.raises(sqlite3.IntegrityError):  # one item reaches one chat once
+            conn.execute(sql, (GROUP, OWNER))
+        conn.execute("DELETE FROM mind")
+        assert conn.execute("SELECT mind_id FROM cross_chat").fetchall() == [(None,)]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+async def test_asks_expire_after_a_day(make_app):
+    app = make_app()
+    await setup(app)
+    await mention(app, 5)
+    app.dispatch.now.advance(hours=24, seconds=1)
+    assert await app.dispatch.mind.block_for(GROUP, "group", app.dispatch.now()) == ""
+    app.dispatch.now.advance(minutes=1)
+    await mention(app, 6)  # a new day, a new ask
+    assert len(items(app)) == 2 and len(app.bot.of("send", OWNER)) == 2

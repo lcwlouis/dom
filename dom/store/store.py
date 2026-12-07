@@ -109,6 +109,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (56, "0055_scheduled_jobs.sql"),
     (57, "0056_builds.sql"),
     (58, "0057_mind.sql"),
+    (59, "0058_mind_asks.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -3702,41 +3703,66 @@ class Store:
 
     async def add_owner_delivery(
         self, kind: str, source: int, text: str, reason: str, now: datetime,
-        *, sender: int | None = None, msg_id: int | None = None,
+        *, sender: int | None = None, msg_id: int | None = None, ask: dict[str, Any] | None = None,
     ) -> bool:
+        """File an alert or a note for the owner's DM, within its limits. With `ask` (the fields of an `ask` item, as
+        `dom.mind` gives them), the same transaction notes the item and links the delivery to it; a delivery the limits
+        refuse still notes it, dropped, for the log."""
         def insert() -> bool:
-            hour = (now - timedelta(hours=1)).isoformat()
-            interval = (now - timedelta(minutes=15 if kind == "alert" else 10)).isoformat()
-            at = now.isoformat()
             with self._tx() as conn:
-                if self.owner_id is None or not self._is_chat_approved(str(source)) or source == self.owner_id:
-                    return False
-                if kind == "alert" and (source >= 0 or conn.execute(
-                    "SELECT 1 FROM messages WHERE chat_id = ? AND sender_user_id = ? AND role = 'user' "
-                    "AND is_bot = 0 AND julianday(created_at) > julianday(?) LIMIT 1",
-                    (str(source), self.owner_id, interval),
-                ).fetchone()):
-                    return False
-                recent = conn.execute(
-                    "SELECT kind, source_chat_id, sender_user_id, created_at FROM cross_chat "
-                    "WHERE kind IN ('alert', 'owner_note') AND created_at > ?", (hour,),
-                ).fetchall()
-                if len(recent) >= 6 or any(
-                    row["source_chat_id"] == source and row["kind"] == kind
-                    and (row["created_at"] > interval or (kind == "alert" and row["sender_user_id"] == sender))
-                    for row in recent
-                ):
-                    return False
-                return conn.execute(
-                    "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, sender_user_id, "
-                    "source_message, status, created_at, queued_at, updated_at, status_history) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, json_array(json_object('status', 'queued', 'at', ?))) "
-                    "ON CONFLICT DO NOTHING",
-                    (kind, source, self.owner_id, text, reason, sender,
-                     f"{source}:{msg_id}" if msg_id is not None else None, at, at, at, at),
-                ).rowcount == 1
+                if ask is not None and ask.get("source_msg_id") is not None and conn.execute(
+                    "SELECT 1 FROM mind WHERE kind = 'ask' AND source_chat_id = ? AND source_msg_id = ?",
+                    (source, ask["source_msg_id"]),
+                ).fetchone():
+                    return False  # the same message again (a repeated update): it was noted once
+                filed = self._owner_delivery(conn, kind, source, text, reason, now, sender, msg_id)
+                if ask is not None:
+                    item = self._insert_mind_item(conn, "ask", source, now, **ask)
+                    if filed is None:
+                        conn.execute(
+                            "UPDATE mind SET state = 'dropped', drop_reason = 'limit' WHERE id = ?", (item,),
+                        )
+                    else:
+                        conn.execute("UPDATE cross_chat SET mind_id = ? WHERE id = ?", (item, filed))
+                return filed is not None
 
         return await self._run(insert)
+
+    def _owner_delivery(
+        self, conn: sqlite3.Connection, kind: str, source: int, text: str, reason: str, now: datetime,
+        sender: int | None, msg_id: int | None,
+    ) -> int | None:
+        """The new delivery's id, or None when its limits refuse it."""
+        hour = (now - timedelta(hours=1)).isoformat()
+        interval = (now - timedelta(minutes=15 if kind == "alert" else 10)).isoformat()
+        at = now.isoformat()
+        if self.owner_id is None or not self._is_chat_approved(str(source)) or source == self.owner_id:
+            return None
+        if kind == "alert" and (source >= 0 or conn.execute(
+            "SELECT 1 FROM messages WHERE chat_id = ? AND sender_user_id = ? AND role = 'user' "
+            "AND is_bot = 0 AND julianday(created_at) > julianday(?) LIMIT 1",
+            (str(source), self.owner_id, interval),
+        ).fetchone()):
+            return None
+        recent = conn.execute(
+            "SELECT kind, source_chat_id, sender_user_id, created_at FROM cross_chat "
+            "WHERE kind IN ('alert', 'owner_note') AND created_at > ?", (hour,),
+        ).fetchall()
+        if len(recent) >= 6 or any(
+            row["source_chat_id"] == source and row["kind"] == kind
+            and (row["created_at"] > interval or (kind == "alert" and row["sender_user_id"] == sender))
+            for row in recent
+        ):
+            return None
+        row = conn.execute(
+            "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, sender_user_id, "
+            "source_message, status, created_at, queued_at, updated_at, status_history) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, json_array(json_object('status', 'queued', 'at', ?))) "
+            "ON CONFLICT DO NOTHING RETURNING id",
+            (kind, source, self.owner_id, text, reason, sender,
+             f"{source}:{msg_id}" if msg_id is not None else None, at, at, at, at),
+        ).fetchone()
+        return row[0] if row is not None else None
 
     def _cross_chat_send_count(self, day_start: str) -> int:
         return self._conn.execute(
@@ -4011,11 +4037,28 @@ class Store:
                 )
                 if event and self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
+                if row["mind_id"] is not None and status in ("sent", "dropped"):
+                    self._follow_delivery(conn, row["mind_id"], row["kind"], status, why, at)
             if event:
                 self._append_owner_event_transcript(event, at)
             return status == after
 
         return await self._run(change)
+
+    @staticmethod
+    def _follow_delivery(conn: sqlite3.Connection, item_id: int, kind: str, status: str, why: str | None, at: str) -> None:
+        """An item follows the delivery that carries it: a ping that reached the owner waits for his answer; one that
+        did not is dropped with the delivery's reason."""
+        if status == "sent":
+            state = "waiting" if kind in ("alert", "owner_note") else "done"
+            conn.execute(
+                "UPDATE mind SET state = ?, updated_at = ? WHERE id = ? AND state IN ('open', 'acting')", (state, at, item_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE mind SET state = 'dropped', drop_reason = ?, updated_at = ? WHERE id = ? "
+                "AND state IN ('open', 'acting')", (why or "not sent", at, item_id),
+            )
 
     async def prune_cross_chat(self, before: datetime) -> None:
         """Drop old finished messages to other chats. An undo send's proposal has no other record of how it ended, so
@@ -4044,14 +4087,87 @@ class Store:
     ) -> int:
         def insert() -> int:
             with self._tx() as conn:
-                return conn.execute(
-                    "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, gist, "
-                    "created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-                    (kind, source_chat_id, source_scope, source_title, source_msg_id, gist,
-                     _iso(at), _iso(at), _iso(expires_at)),
-                ).fetchone()[0]
+                return self._insert_mind_item(
+                    conn, kind, source_chat_id, at, source_scope=source_scope, gist=gist, expires_at=expires_at,
+                    source_title=source_title, source_msg_id=source_msg_id,
+                )
 
         return await self._run(insert)
+
+    @staticmethod
+    def _insert_mind_item(
+        conn: sqlite3.Connection, kind: str, source_chat_id: int, at: datetime, *, source_scope: str, gist: str,
+        expires_at: datetime, source_title: str = "", source_msg_id: int | None = None, said_by: int | None = None,
+        why: str = "", shadow: bool = False,
+    ) -> int:
+        return conn.execute(
+            "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, why, "
+            "shadow, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (kind, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, why, int(shadow),
+             _iso(at), _iso(at), _iso(expires_at)),
+        ).fetchone()[0]
+
+    async def newest_person_message(self, chat_id: int) -> dict[str, Any] | None:
+        """The newest stored message a person (not a bot, not the owner) wrote in this chat: its id and sender."""
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute(
+                "SELECT msg_id, sender_user_id FROM messages WHERE chat_id = ? AND role = 'user' AND is_bot = 0 "
+                "AND is_deleted = 0 AND msg_id > 0 AND (? IS NULL OR sender_user_id != ?) ORDER BY id DESC LIMIT 1",
+                (str(chat_id), self.owner_id, self.owner_id),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def open_ask(self, source_chat_id: int, said_by: int | None, now: datetime, *, shadow: bool) -> dict[str, Any] | None:
+        """The newest unfinished, unexpired ask from this chat and person (any person when None), real or shadow."""
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute(
+                "SELECT * FROM mind WHERE kind = 'ask' AND source_chat_id = ? AND (? IS NULL OR said_by = ?) "
+                "AND shadow = ? AND state IN ('open', 'acting', 'waiting') AND expires_at > ? ORDER BY id DESC LIMIT 1",
+                (source_chat_id, said_by, said_by, int(shadow), _iso(now)),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def note_mind(self, item_id: int, at: datetime, why: str) -> None:
+        """Add one step to an item's `why`, for the log."""
+        await self._run(
+            self._conn.execute,
+            "UPDATE mind SET why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600), updated_at = ? "
+            "WHERE id = ?", (why, why, _iso(at), item_id),
+        )
+
+    async def close_asks(self, source_chat_id: int, at: datetime, why: str) -> list[int]:
+        """Close every unfinished ask from this chat (the owner answered there himself). Returns their ids."""
+        def close() -> list[int]:
+            with self._tx() as conn:
+                return [row[0] for row in conn.execute(
+                    "UPDATE mind SET state = 'done', updated_at = ?, "
+                    "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
+                    "WHERE kind = 'ask' AND source_chat_id = ? AND state IN ('open', 'acting', 'waiting') "
+                    "AND expires_at > ? RETURNING id",
+                    (_iso(at), why, why, source_chat_id, _iso(at)),
+                ).fetchall()]
+
+        return await self._run(close)
+
+    async def mind_log(self, limit: int = 100) -> list[dict[str, Any]]:
+        """The newest items other than `happening` lines, for the Between chats log, each with its deliveries."""
+        def select() -> list[dict[str, Any]]:
+            rows = [dict(row) for row in self._conn.execute(
+                "SELECT m.*, (SELECT title FROM chats WHERE chat_id = CAST(m.source_chat_id AS TEXT)) AS chat_title "
+                "FROM mind m WHERE kind != 'happening' ORDER BY id DESC LIMIT ?", (limit,),
+            )]
+            for row in rows:
+                row["deliveries"] = [dict(delivery) for delivery in self._conn.execute(
+                    "SELECT id, kind, target_chat_id, status, drop_reason, created_at, updated_at, text FROM cross_chat "
+                    "WHERE mind_id = ? ORDER BY id", (row["id"],),
+                )]
+            return rows
+
+        return await self._run(select)
 
     async def live_mind_items(self, now: datetime) -> list[dict[str, Any]]:
         """Unfinished, unexpired items, newest first, with only the newest `happening` line of each chat."""

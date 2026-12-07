@@ -497,6 +497,14 @@ What chats you've turned on may know about what you're doing: one short sentence
 | `active_context.notify` | `"silent"` | Whether the note in your DM makes a sound. |
 | `active_context.jev_model` | `"typesafe/jev-1.14-20261014"` | The dated Jev build every activity-sharing check uses, with no fallbacks. Never the floating -latest alias. |
 
+## Between chats
+
+What Dom does across his chats on his own. Each part starts in `shadow`: Dom logs what he would have done on Today → Between chats and changes nothing else. See [Groups and friends](../guides/groups-and-friends.md#when-someone-asks-for-you).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `between_chats.pings` | `"shadow"` | When someone in a group or a friend's DM asks for you, Dom tells you in your DM and, in that chat, knows he did, so a second ask gets "I told him" instead of a second ping. off: only today's short alert when you are mentioned by your handle or replied to. shadow: the same alert, and Dom only logs what he would have done on the Between chats page. on: Dom does it. |
+
 See [Update and roll back](../guides/update-and-roll-back.md) for how `/update` and `dom deploy` switch releases.
 
 See the [quick start](../getting-started/quick-start.md) for examples and [Privacy](../concepts/privacy.md) for how Dom uses the configured services.
