@@ -1003,7 +1003,6 @@ def test_a_staged_change_is_dropped_when_the_note_changed_under_it(tmp_path):
 @pytest.mark.parametrize("said", [
     "delete the 3pm water reminder",
     "the 3pm water reminder, delete it",
-    "cancel my 3pm reminder. actually just delete it",
     "把三点的提醒删掉",
 ])
 async def test_deleting_a_reminder_does_not_unlock_note_removals(make_app, tmp_path, said):
@@ -1030,11 +1029,55 @@ async def test_a_request_naming_no_note_does_not_unlock_several_removals(make_ap
 
 def test_add_strips_any_bullet_shape(tmp_path):
     home = Home(tmp_path, allow_private=True)
-    for text in ("• Likes tea", "1. Walks daily", "2) Reads at night", "- - Cooks on Sundays", "·Swims"):
+    for text in ("• Likes tea", "1. Walks daily\n2) Reads at night", "- - Cooks on Sundays", "·Swims"):
         assert home.memory_write("private/NOTES.md", "add", text, source="1").ok
     assert files(tmp_path, "private/NOTES.md").splitlines() == [
         "- Likes tea", "- Walks daily", "- Reads at night", "- Cooks on Sundays", "- Swims",
     ]
+
+
+def test_a_number_that_is_part_of_the_fact_stays(tmp_path):
+    """A lone "1." may be a list mark or the fact's own words ("10. Dez", "1. FC Köln"): only a numbered list loses it."""
+    home = Home(tmp_path, allow_private=True)
+    for text in ("10. Dez: dinner with Anna", "1. FC Köln season ticket"):
+        assert home.memory_write("private/NOTES.md", "add", text, source="1").ok
+    assert home.memory_write("private/NOTES.md", "replace", "Ben", "Anna", source="1").ok
+    assert files(tmp_path, "private/NOTES.md").splitlines() == [
+        "- 10. Dez: dinner with Ben", "- 1. FC Köln season ticket",
+    ]
+
+
+def test_a_whole_file_rewrite_keeps_the_owners_own_lines_as_they_were(tmp_path):
+    """The import organizer replaces all of USER.md at once: prose and numbered lines the owner wrote stay as they are."""
+    current = "# Owner\nName: Sam\nMorning routine:\n1. Coffee\n2. Run\n- Likes tea\n- Likes tea"
+    files(tmp_path, "private/USER.md", current)
+    home = Home(tmp_path, allow_private=True)
+    assert home.memory_write("private/USER.md", "replace", current + "\n- Has a cat", current, owner_side=True).ok
+    assert files(tmp_path, "private/USER.md") == current + "\n- Has a cat"
+    assert files(tmp_path, "private/USER.former.md") is None
+
+
+def test_staged_pins_count_toward_the_cap(tmp_path):
+    from datetime import date
+
+    files(tmp_path, "private/NOTES.md", "- a\n- b")
+    staged = Home(tmp_path, allow_private=True).staged()
+    assert staged.pin_line("private/NOTES.md", "- a", "why", 1, date(2026, 12, 7), "1").ok
+    assert not staged.pin_line("private/NOTES.md", "- b", "why", 1, date(2026, 12, 7), "1").ok
+
+
+async def test_a_harmless_refusal_does_not_drop_the_tidy_up(make_app, tmp_path):
+    """A remove whose line is already gone loses nothing, so the merge and the fact it made room for are written."""
+    files(tmp_path, "private/NOTES.md", "\n".join(["- " + "p" * 2140, "- Walks after lunch", "- Walks daily"]))
+    app = make_app(contents=(
+        ops(add("NOTES.md", "Wants a unit converter " + "z" * 60)),
+        ops({"file": "NOTES.md", "op": "remove", "old": "- Walks after lunch"},
+            {"file": "NOTES.md", "op": "remove", "old": "- Walks at night"},  # not in the note: refused
+            add("NOTES.md", "Wants a unit converter")),
+    ))
+    await put(app, OWNER, 1, "can you build me a unit converter", sender=OWNER, authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert files(tmp_path, "private/NOTES.md").splitlines()[1:] == ["- Walks daily", "- Wants a unit converter"]
 
 
 def test_replace_keeps_the_bullet(tmp_path):

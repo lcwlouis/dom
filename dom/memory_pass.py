@@ -225,8 +225,8 @@ def _said(message: StoredMessage) -> list[str]:
 
 def _forget_requests(messages: list[StoredMessage], owner_id: int) -> list[frozenset[str]]:
     """One entry for each request to forget in the owner's own messages: the words naming what it is about, none when
-    it only points ("forget that"). A request about a reminder is no request to forget a note: its own sentence names
-    one, or, when it only points ("delete it"), the message up to it does."""
+    it only points ("forget that"). A request whose own sentence names a reminder, an alarm or a timer ("the water
+    reminder, delete it") is about that, not a note, and is left out."""
     found = []
     for message in _own_messages(messages, owner_id):
         names = notes.topic_words(message.sender_name)
@@ -239,9 +239,7 @@ def _forget_requests(messages: list[StoredMessage], owner_id: int) -> list[froze
                 sentence = re.sub(_CHINESE_FORGET, " ", text[match.start():end])  # or its characters pair with the next
                 words = notes.topic_words(sentence) - _REQUEST_WORDS - names
                 words = notes.shared_words(words, words)  # Chinese or Japanese grammar names nothing
-                start = 0 if not words else max(
-                    (found_end.end() for found_end in _SENTENCE_END.finditer(text, 0, match.start())), default=0,
-                )
+                start = max((found.end() for found in _SENTENCE_END.finditer(text, 0, match.start())), default=0)
                 if not _LIVE_STATE.search(text[start:end]):
                     found.append(words)
     return found
@@ -265,8 +263,9 @@ class _RemovalCheck:
         # A request covers the lines that use its words. Which lines it means can't be told in code when it only points
         # ("forget that"), when the reply removes only one line, or when no note uses its words (other words for the
         # same thing: "forget my job"): then the model's choice stands, so what the owner asked for is never refused.
-        # Words no note uses vouch for one line each, never for several lines no request names.
-        unnamed = sum(not any(notes.shared_words(words, request) for words in held) for request in self.requests)
+        # Each word no note uses vouches for one line, never for more lines than such words.
+        unnamed = sum(len(request) for request in self.requests
+                      if not any(notes.shared_words(words, request) for words in held))
         named = [request for request in self.requests if request]
         uncovered = sum(
             not any(notes.shared_words(notes.topic_words(line), request) for line in lines if old in line
@@ -541,8 +540,8 @@ class MemoryPass:
         status: frozenset[str] | None, messages: list[StoredMessage], held: bool = False, *, consolidation: bool = False,
     ) -> tuple[list[_Applied], list[_Refused], list[tuple[str, str]], bool]:
         """Apply each op; returns the written changes, the ones refused for size, each (note name, line) the removal
-        check kept, and whether no op was refused. With `held`, a dated plan is never replaced or removed: a question
-        op asks the owner instead."""
+        check kept, and whether no add or replace was refused. With `held`, a dated plan is never replaced or removed:
+        a question op asks the owner instead."""
         applied, refused, kept = [], [], []
         whole = True
         forget = scope == "owner_dm" and _asks_forget(messages, chat_id) and not consolidation
@@ -583,7 +582,8 @@ class MemoryPass:
             )
             if receipt is not None:
                 applied.append(receipt)
-            if problem is not None:
+            # A refused add or replace leaves a merge half done; a refused remove, pin or unpin only keeps a line as it was.
+            if problem is not None and not (isinstance(op, dict) and op.get("op") in ("remove", "pin", "unpin")):
                 whole = False
             if problem:
                 log.warning("memory op skipped in chat %s: %s", chat_id, problem)

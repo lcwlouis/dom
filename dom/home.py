@@ -66,8 +66,11 @@ _NOTE_FILES = (
 )
 _MEMORY_WRITE_LOCK = Lock()
 _JOURNAL_HEADING = re.compile(r"^## \d{4}-\d{2}-\d{2}[ \t\r]*$", re.MULTILINE)
-# Every bullet shape a model may start a line with: dashes and stars, the dot kinds and numbered lists ("1." or "1)").
-_BULLET_PREFIX = re.compile(r"^(?:[-*+]\s+|[•·◦▪‣●]\s*|\d{1,3}[.)]\s+)+")
+# Every bullet mark a model may start a line with: dashes, stars and the dot kinds.
+_BULLET_PREFIX = re.compile(r"^(?:[-*+]\s+|[•·◦▪‣●]\s*)+")
+# A numbered list's mark ("1." or "1)"). A lone one may be the fact's own words ("10. Dez", "1. FC Köln"), so only an
+# add whose every line is numbered loses it.
+_NUMBERED = re.compile(r"^\d{1,3}[.)]\s+")
 
 
 
@@ -182,9 +185,9 @@ def _bullet(line: str) -> str:
     return f"{line[:len(line) - len(body)]}- {_BULLET_PREFIX.sub('', body)}"
 
 
-def _unique_lines(lines: list[str], fresh: range, taken: Iterable[str]) -> list[str]:
+def _unique_lines(lines: list[str], fresh: Iterable[int], taken: Iterable[str]) -> list[str]:
     """`lines` without each fresh bullet (by index) that repeats a line in `taken` or an earlier fresh one."""
-    seen = {line.rstrip() for line in taken}
+    seen, fresh = {line.rstrip() for line in taken}, set(fresh)
     out = []
     for index, line in enumerate(lines):
         if index in fresh and notes.is_bullet(line):
@@ -335,7 +338,11 @@ class Home:
         former: list[tuple[str, str]] = []
 
         if op == "add":
-            line = self._shaped(rel, "\n".join(_bullet(part.strip()) for part in text.splitlines()), source, entities)
+            parts = [part.strip() for part in text.splitlines()]
+            listed = [part for part in parts if part]
+            if len(listed) > 1 and all(_NUMBERED.match(_BULLET_PREFIX.sub("", part)) for part in listed):
+                parts = [_NUMBERED.sub("", _BULLET_PREFIX.sub("", part)) for part in parts]
+            line = self._shaped(rel, "\n".join(_bullet(part) for part in parts), source, entities)
             if not text.strip() or any(notes.blank_body(part) for part in line.splitlines()):
                 return WriteResult(False, current, "add needs `text`")
             fresh = line.split("\n")
@@ -369,16 +376,21 @@ class Home:
                 before, after = current[line_start:start], current[end:len(current) if line_end == -1 else line_end]
                 if source is not None:  # the new line's tag comes from `text` alone, never from what the old line carried
                     before, after = notes.strip_meta(before), notes.strip_meta(after)
-                # A bullet stays a bullet, whatever shape (or none) the replacement came in; a heading stays a heading.
-                bullets = any(notes.is_bullet(line) for line in touched)
+                # A bullet stays a bullet, whatever shape (or none) the replacement came in. Only a line the write
+                # changes is reshaped: a line it keeps as it was (a whole-file rewrite keeps most) stays as written,
+                # and a line loses its bullet-less shape only when every line it replaces was a bullet.
+                kept = {line.rstrip() for line in touched}
+                bullets = any(line.strip() for line in touched) and all(
+                    notes.is_bullet(line) for line in touched if line.strip() and not line.lstrip().startswith("#"))
                 replaced = [
-                    self._shaped(rel, _bullet(line) if (bullets or notes.is_bullet(line)) and line.strip()
-                                 and not line.lstrip().startswith("#") else line, source, entities)
+                    self._shaped(rel, line if line.rstrip() in kept or not line.strip() or line.lstrip().startswith("#")
+                                 or not (bullets or notes.is_bullet(line)) else _bullet(line), source, entities)
                     for line in (before + text + after).split("\n")
                 ]
                 if any(line.strip() and notes.blank_body(line) for line in replaced):
                     return WriteResult(False, current, "replace needs `text`")
-                replaced = _unique_lines(replaced, range(len(replaced)), lines[:first] + lines[last + 1:])
+                fresh = range(len(replaced)) if not kept else [i for i, line in enumerate(replaced) if line.rstrip() not in kept]
+                replaced = _unique_lines(replaced, fresh, lines[:first] + lines[last + 1:])
                 lines[first:last + 1] = replaced
                 former = [(line, "replaced") for line in _missing_lines("\n".join(touched), replaced)]
             else:
@@ -674,10 +686,20 @@ class Home:
                 return WriteResult(False, current, "that line belongs to another chat's notes")
             if line.core is not None:
                 return WriteResult(False, current, "that line is already a core memory")
-            if len(self.scoped(True).core_memories()) >= cap:
+            if self._core_count() >= cap:
                 return WriteResult(False, current, f"core memories are full ({cap}); unpin one of your own first")
             lines[index] = notes.format_line(notes.Line(line.body, line.source, notes.Core("dom", today.isoformat(), why), line.entities))
             return self._save_memory_text(rel, current, "\n".join(lines), limit_for(rel))
+
+    def _core_count(self) -> int:
+        """How many core memories there are, counting a staged Home's held changes."""
+        if not self._stage:
+            return len(self.scoped(True).core_memories())
+        return len([
+            raw for rel in self.scoped(True).note_rels()
+            for raw in (self._stage[rel].text if rel in self._stage else self.read(rel)).split("\n")
+            if notes.parse_line(raw).core is not None
+        ])
 
     def unpin_line(self, rel: str, old: str, source: str | None = None) -> WriteResult:
         """Dom lets go of one of his own core memories. The owner's pins are not his to remove."""

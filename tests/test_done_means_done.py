@@ -163,14 +163,13 @@ async def test_memory_notice_reports_applied_changes_and_keeps_yesterday_note(ma
     home.dates.replace({seen_key(rel, "Saved blue pen preference"): "2026-01-01"})
     await put(app, OWNER, 1, "I like tea", sender=OWNER)
     await MemoryPass(app).run(OWNER)
-    # The tidy-up had a refused op (the recent line), so none of it was written: it is one change.
-    assert home.read(rel).splitlines() == ["- Saved blue pen preference", "- Old unused reminder wording", "- likes tea"]
-    assert "Old unused reminder wording" not in home.read("private/NOTES.former.md")
+    # The refused removal (a recent line) only keeps that line: the rest of the tidy-up is written.
+    assert home.read(rel).splitlines() == ["- Saved blue pen preference", "- likes tea"]
+    assert "Old unused reminder wording" in home.read("private/NOTES.former.md")
     receipt = [row for row in await app.store.get_recent_chat_window(OWNER) if row.role == "event"][-1]
     assert "Saved in NOTES.md: likes tea" in receipt.text
-    assert all(item not in receipt.text for item in (
-        "nagging", "Made-up", "oversize", "Invented", "blue pen", "Removed from",
-    ))
+    assert "Removed from NOTES.md: Old unused reminder wording" in receipt.text
+    assert all(item not in receipt.text for item in ("nagging", "Made-up", "oversize", "Invented", "blue pen"))
 
 
 async def test_memory_pass_logs_unreadable_consolidation_without_reporting_it(make_app, caplog):
@@ -867,6 +866,8 @@ async def test_a_forget_request_covers_only_what_it_names(make_app):
     ("remove that note", ("- Gym locker is 214",)),
     ("forget that", ("- Gym locker is 214", "- Employed at Acme")),  # only points: which lines can't be told in code
     ("Dom, forget my job", ("- Employed at Acme",)),  # no note uses the word: the model's one choice stands
+    ("forget my job and my commute", ("- Employed at Acme", "- Desk is by the window")),  # a line for each word
+    ("ugh my alarm went off. also forget what I said about my desk", ("- Desk is by the window",)),
     ("can you forget my locker?", ("- Gym locker is 214",)),
     ("Could you please forget where I work?", ("- Walks to work",)),
     ("i want you to forget the gym", ("- Gym locker is 214",)),
@@ -947,3 +948,9 @@ async def test_talk_of_forgetting_is_no_request_to_forget(make_app, said):
 
 def test_a_fact_dom_states_counts_once_it_is_confirmed():
     assert "a fact Dom states about someone counts once that person confirms it." in SYSTEM_PROMPT
+
+
+async def test_a_reminder_named_in_an_earlier_sentence_leaves_forget_that_alone(make_app):
+    left = await _first_reply(make_app, ("- Sister is pregnant", STANDING),
+                              "ugh my alarm didn't go off. also forget what I said earlier", ("- Sister is pregnant",))
+    assert left == [STANDING]

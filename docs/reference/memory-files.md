@@ -43,19 +43,22 @@ On its first reply the memory pass may remove a line of your `private/` notes on
 - your new messages, typed or spoken, or a line it writes in the same pass, share two words with the line, or one that
   is not an everyday word
 - you asked it to forget or remove something, and the line uses a word of that request. When the request only points
-  ("forget that"), or the reply removes only one line, the model's choice of line stands. A request whose words no
-  note uses ("forget my job") vouches for one line, never for several: each other line must pass on its own. A request
-  about a reminder, an alarm or a timer ("delete the 3pm reminder", or "delete it" after naming one) is about that
-  reminder, not your notes, and lets no line go
+  ("forget that"), or the reply removes only one line, the model's choice of line stands. Words of a request that no
+  note uses ("forget my job") vouch for one line each, never for more: each other line must pass on its own. A request
+  whose own sentence names a reminder, an alarm or a timer ("delete the 3pm reminder", "the water reminder, delete
+  it") is about that, not your notes, and lets no line go
 - the line has expired
 - another line in those two files already holds all its words
 
 Anything else stays. Room is made only in the tidy-up that follows a write refused for size, which leaves recent lines
-alone. The tidy-up is one change: if any of its edits is refused (a recent line, a dated plan, a nag, a line still too
-long), none of them is written, so the removals that went with a merge never happen without the merge.
+alone. The tidy-up is one change: if any line it adds or rewrites is refused (a recent or dated line, a nag, a line
+still too long), none of its edits is written, so the removals that went with a merge never happen without the merge.
+A refused removal only keeps its line, and the rest of the tidy-up goes ahead.
 
-Every write keeps a note's lines as bullets: a line added or replaced as `• x`, `1. x` or with no bullet is written
-`- x`, and a line already in the note word for word is not written a second time. The word check reads Chinese and Japanese as pairs of characters, and it cannot match a line written in one
+Every write keeps a note's lines as bullets: a line added as `• x` or with no bullet, or a bullet replaced by text
+without one, is written `- x`, and a numbered list added at once (`1. x`, `2. y`) loses its numbers. A single line
+starting with a number keeps it, since it may be the fact's own words ("10. Dez"). A line already in the note word for
+word is not written a second time. A rewrite of a whole note leaves the lines it keeps exactly as they were. The word check reads Chinese and Japanese as pairs of characters, and it cannot match a line written in one
 language with a message in another.
 
 The pass reads your notes and the new messages, never Dom's journal. It is told that what Dom says about his own life in
