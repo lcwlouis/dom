@@ -11,7 +11,7 @@ Online probes can incur usage.
 | Owner | Start Dom and send `/claim <code>` in the bot DM. The code is in `.claim` before you claim it. |
 | Database | Start Dom once to create `state.db`. |
 | Backups | Run `dom backup <home>` after the database exists. [Back up and restore](back-up-and-restore.md). |
-| Plugin sandbox | To run plugins, install Bubblewrap on Linux with unprivileged user namespace support. This warning is expected on macOS. [Plugin tutorial](../plugins/README.md). |
+| Plugin runner / sandbox | To run plugins, install Bubblewrap on Linux with unprivileged user namespace support. Without Bubblewrap (macOS), Dom runs each plugin call in a Docker container instead: it needs Docker, the desktop network from `dom desktop-setup`, and a `[desktop] lan_probes` target that answers. [Plugin tutorial](../plugins/README.md). |
 
 ## Dom stays silent
 

@@ -30,8 +30,14 @@ def home(tmp_path, monkeypatch):
     (backups / f"dom-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.tar.gz").touch()
     monkeypatch.setattr(doctor.shutil, "disk_usage", lambda path: SimpleNamespace(free=3_000_000_000))
     monkeypatch.setattr(doctor.PluginRunner, "self_test", lambda self: True)
-    monkeypatch.setattr(doctor, "bwrap_available", lambda runner: True)
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings: bubblewrap(home))
     return root
+
+
+def bubblewrap(home, *, present=True):
+    runner = doctor.PluginRunner(home=home)
+    runner.unavailable = lambda: None if present else "Plugins need Linux and bubblewrap at /usr/bin/bwrap."
+    return runner
 
 
 def change_config(home, old, new):
@@ -47,7 +53,7 @@ def test_offline_healthy_and_never_requests_http(home, monkeypatch, capsys):
     assert main(["doctor", str(home)]) == 0
     out = capsys.readouterr().out
     for label in ("config", "secrets", "owner", "timezone", "SOUL.md", "memory", "state.db",
-                  "backups", "disk", "web", "desktop", "bwrap", "plugin sandbox"):
+                  "backups", "disk", "web", "desktop", "plugin runner", "plugin sandbox"):
         assert f"ok {label}:" in out
     assert "warn config:" not in out
     assert BOT_TOKEN not in out and MODEL_KEY not in out
@@ -153,17 +159,30 @@ def test_local_desktop_and_optional_plugin_warnings(home, monkeypatch, capsys):
     change_config(home, 'mode = "off"', 'mode = "local"')
     change_config(home, "lan_probes = []", 'lan_probes = ["192.0.2.1:443"]')
     monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
-    monkeypatch.setattr(doctor, "bwrap_available", lambda runner: False)
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings: bubblewrap(home, present=False))
     assert main(["doctor", str(home)]) == 1
     out = capsys.readouterr().out
     assert "fail desktop:" in out and "Docker" in out
-    assert "warn bwrap:" in out and "warn plugin sandbox:" in out
+    assert "warn plugin runner:" in out and "warn plugin sandbox:" in out
     monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/" + name)
-    monkeypatch.setattr(doctor, "bwrap_available", lambda runner: True)
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings: bubblewrap(home))
     monkeypatch.setattr(doctor.PluginRunner, "self_test", lambda self: False)
     assert main(["doctor", str(home)]) == 0
     out = capsys.readouterr().out
-    assert "ok desktop:" in out and "warn plugin sandbox:" in out
+    assert "ok desktop:" in out and "ok plugin runner: Bubblewrap." in out and "warn plugin sandbox:" in out
+
+
+def test_doctor_names_the_container_runner_where_there_is_no_bubblewrap(home, monkeypatch, capsys):
+    def container(home, store, settings):
+        runner = doctor.ContainerRunner(home=home, store=store, settings=settings, docker="/usr/bin/docker")
+        runner.unavailable = lambda: None
+        runner.self_test = lambda: True
+        return runner
+
+    monkeypatch.setattr(doctor, "choose_runner", container)
+    assert main(["doctor", str(home)]) == 0
+    out = capsys.readouterr().out
+    assert "ok plugin runner: Containers:" in out and "ok plugin sandbox: Isolation self-test passed (container)." in out
 
 
 def test_remote_desktop_configuration_needs_isolation_confirmation(home, capsys):

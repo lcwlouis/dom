@@ -135,6 +135,14 @@ Tools, commands and panels run the same way:
 - In a Bubblewrap sandbox with an empty environment, no access to Dom's home,
   a read-only `/plugin`, an 8 MB `/tmp`, no new processes and restricted system
   calls. Network access only if the manifest asks for it and the owner approved.
+- Where there is no Bubblewrap (a Mac), each call runs instead in a fresh Docker
+  container from a pinned Python image: read-only, as user 65534, no
+  capabilities, no new privileges, Docker's default seccomp profile, 32
+  processes, the manifest's memory, one CPU and the same 8 MB `/tmp`. Only the
+  approved files (hashed again after they are copied) and Dom's `_dom` helper
+  are mounted, read-only. An offline plugin gets no network at all; a network
+  plugin joins the desktop's network, which reaches the internet but not your
+  LAN. The container is removed after every call, and after a timeout.
 - Live calls run the exact approved bytes. Dom re-reads and re-hashes the files
   before every live call. Trials run the exact staged bytes.
 - One plugin process at a time. A call while another plugin runs gets "busy"

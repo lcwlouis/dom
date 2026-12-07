@@ -49,18 +49,31 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - name: Test plugin sandbox
+      - name: Set up the container runner (the pinned image, the desktop network, its firewall and a LAN target)
+        run: |
+          image=$(uv run python -c 'from dom.plugins.container_runner import IMAGE; print(IMAGE)')
+          docker pull --quiet "$image"
+          sudo .venv/bin/python -c 'from types import SimpleNamespace as N; from dom.desktop import network; network.setup(N(desktop=N(network="dom-desktop", subnet="172.30.0.0/24")))'
+          # This machine's own address stands in for a LAN service: it answers from here, and the firewall must drop
+          # it from the desktop network.
+          host=$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')
+          nohup python3 -m http.server 8765 --bind "$host" >/dev/null 2>&1 &
+          echo "DOM_TEST_LAN_PROBES=$host:8765" >> "$GITHUB_ENV"
+      - name: Test plugin sandbox (Bubblewrap and the container runner)
         run: |
           uv run pytest -q -rs tests/test_plugin_sandbox.py --junitxml="$RUNNER_TEMP/sandbox-results.xml"
           uv run python - "$RUNNER_TEMP/sandbox-results.xml" <<'PYTHON'
           import sys
           import xml.etree.ElementTree as ET
 
-          cases = ET.parse(sys.argv[1]).iter("testcase")
+          cases = list(ET.parse(sys.argv[1]).iter("testcase"))
           nonpassing = ("skipped", "failure", "error")
-          if not any(all(case.find(tag) is None for tag in nonpassing) for case in cases):
-              sys.exit("No plugin sandbox test passed.")
+          for runner in ("bubblewrap", "container"):
+              ran = [case for case in cases if f"[{runner}" in case.get("name", "")]
+              if not ran or any(case.find(tag) is not None for case in ran for tag in nonpassing):
+                  sys.exit(f"Not every {runner} plugin sandbox test passed.")
           PYTHON
+          test -z "$(docker ps -aq --filter label=dom.plugin=1)" || { echo "a plugin container was left behind"; exit 1; }
 
   studio:
     runs-on: ubuntu-latest

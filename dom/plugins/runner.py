@@ -292,6 +292,11 @@ def _seccomp(network: bool, machine: str | None = None) -> bytes:
 
 
 class PluginRunner:
+    """Plugins in Bubblewrap with a seccomp filter, on a Linux host that has it (the Pi)."""
+
+    kind = "Bubblewrap"
+    PROBE_MAIN = _PROBE_MAIN
+
     def __init__(self, bwrap: str = "/usr/bin/bwrap", *, home: Path, store: Store | None = None):
         self.bwrap = Path(bwrap)
         self.home = home.resolve()
@@ -354,11 +359,21 @@ class PluginRunner:
             "--", str(executable), "-I", "-S", "-c", _BOOTSTRAP,
         ]
 
-    def self_test(self) -> bool:
+    def unavailable(self) -> str | None:
+        """Why this runner cannot work on this host at all, before any probe; None when it may."""
         if sys.platform != "linux" or not self.bwrap.is_file():
-            self.last_failure = f"Plugins need Linux and bubblewrap at {self.bwrap}."
+            return f"Plugins need Linux and bubblewrap at {self.bwrap}."
+        return None
+
+    def _probe_key(self) -> tuple:
+        """What a cached self-test result holds for: a change to any of it probes again."""
+        return (self.bwrap, self.home, sys.executable, sys.base_prefix)
+
+    def self_test(self) -> bool:
+        if reason := self.unavailable():
+            self.last_failure = reason
             return False
-        key = (self.bwrap, self.home, sys.executable, sys.base_prefix)
+        key = self._probe_key()
         with _PROBE_LOCK:
             cached = _PROBES.get(key)
             if cached is None or (not cached[0] and monotonic() - cached[2] >= FAILURE_RETRY_SECONDS):
@@ -392,11 +407,16 @@ class PluginRunner:
                 f"network = {str(network).lower()}\n"
                 '[[tools]]\nname = "probe"\ndescription = "Check isolation"\nparameters = {type = "object"}\n'
             )
-            (folder / "main.py").write_text(_PROBE_MAIN)
+            (folder / "main.py").write_text(self.PROBE_MAIN)
             payload = json.dumps({
-                "tool": "probe", "args": {"path": str(sentinel), "home": str(self.home), "network": network},
+                "tool": "probe",
+                "args": {"path": str(sentinel), "home": str(self.home), "network": network, **self._probe_args(network)},
             })
             return self._execute(read_plugin(folder), (payload + "\n").encode(), network)
+
+    def _probe_args(self, network: bool) -> dict:
+        """More arguments for the probe tool, beyond the host paths it must not see and whether it is online."""
+        return {}
 
     def run(self, plugin_dir: Path, tool: str, args: dict, manifest: Manifest, *, approved_hash: str) -> str:
         return self.run_request(plugin_dir, {"tool": tool, "args": args}, manifest, approved_hash=approved_hash)
