@@ -1,3 +1,15 @@
+# API gateway files
+
+`gateway/nginx-server-with-auth.conf` and `gateway/nginx-server-port-proxy.conf.template` replace the files of the
+same name in the AIO Sandbox image (`ghcr.io/agent-infra/sandbox`, image version 1.11.0, `/opt/gem/`). Dom mounts
+them read-only (issue #233; [API key gateway](../../docs/guides/desktop.md#api-key-gateway)).
+
+- `nginx-server-with-auth.conf` is the image's file with one change: its `map` sends every request but
+  `GET /v1/ping` through the key check. The image's version also let through any `GET` whose URI ended in a
+  static-file suffix such as `.json`.
+- `nginx-server-port-proxy.conf.template` is empty. The image's version routed a `Host` of `<port>-<anything>` to
+  that port inside the container without the key.
+
 # Chromium seccomp profile
 
 `seccomp-chromium.json` is adapted from the Moby project's Docker default

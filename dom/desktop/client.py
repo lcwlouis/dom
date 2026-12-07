@@ -152,11 +152,44 @@ def url_host(url: object) -> str | None:
     return host if host and _HOST.fullmatch(host) else None
 
 
+# Requests the sandbox's API gateway must refuse without the key (issue #233), each as (what it tries, extra headers,
+# path under /v1/). The image routed a Host of `<port>-<anything>` to that port inside the container with no key
+# (8081 is its trusted internal server), and let a GET whose URI ended in .json, .js, .png and the like skip the key.
+# All three read /v1/sandbox, which changes nothing.
+GATEWAY_PROBES: tuple[tuple[str, dict[str, str], str], ...] = (
+    ("a plain request", {}, "sandbox"),
+    ("a <port>- host name", {"Host": "8081-dom-gateway-check"}, "sandbox"),
+    ("a file-extension suffix", {}, "sandbox?dom-gateway-check=.json"),
+)
+GATEWAY_OPEN = (
+    "the desktop's API answered {what} without the key, so anything that reaches its port could run commands there; "
+    "the sandbox image may have changed how it checks the key (docs/guides/desktop.md#api-key-gateway)"
+)
+
+
 class SandboxClient:
     def __init__(self, base_url: str, api_key: str | None, http: httpx.AsyncClient):
         self.base_url = base_url.rstrip("/")
         self._api_key = api_key
         self.http = http
+
+    @property
+    def has_key(self) -> bool:
+        return bool(self._api_key)
+
+    async def gateway_open(self) -> str | None:
+        """None when the API refuses every GATEWAY_PROBES request (a 4xx); otherwise what got through, or what could
+        not be checked. Fails closed: an error, a redirect or a 5xx counts as open."""
+        for what, headers, path in GATEWAY_PROBES:
+            try:
+                response = await self.http.get(
+                    f"{self.base_url}/v1/{path}", headers=headers, timeout=15, follow_redirects=False,
+                )
+            except httpx.HTTPError:
+                return what
+            if not 400 <= response.status_code < 500:
+                return what
+        return None
 
     def auth_headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}

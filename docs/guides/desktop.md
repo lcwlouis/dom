@@ -67,6 +67,36 @@ start with Jupyter enabled. An unconfined diagnostic run reached browser
 readiness in about 59 seconds and measured about 8 seconds for a page load and
 1.7 seconds for a screenshot. These timings vary by host and workload.
 
+## API key gateway
+
+Each local container gets a new random API key at start, and Dom passes it in an environment variable. The
+image's nginx gateway checks the key, but as shipped it let two kinds of request through without it: a `Host`
+header of the form `<port>-<anything>`, which it sent straight to that port inside the container (including its
+own trusted API server), and a `GET` whose address ended in `.json`, `.js`, `.png` or a similar suffix, query
+string included. Either one let any program on the Docker host, or another container on the desktop network, run
+commands in the desktop, where the browser's logins live.
+
+Dom mounts its own copies of the two nginx files, read-only, over the image's:
+[`dom/desktop/gateway/`](../../dom/desktop/gateway/). With them, every request except `GET /v1/ping` needs the
+key, and the `<port>-` host routing is gone. Dom never used it: the live viewer reaches the container's
+`/websockify` with the key, and a build's app is opened by the browser inside the container on `localhost`.
+This applies to every local container: the owner's, named ones, Dom's own work and guest containers. The
+build-check containers run Dom's helper instead of the image's entrypoint and have no gateway.
+
+After the API answers, and before anything uses the container, Dom sends three requests without the key: a plain
+one, one with `Host: 8081-…` and one ending in `.json`. Each must be refused with a `4xx`. Anything else, including
+a timeout, a redirect or a `5xx`, means Dom removes the container and reports that the API answered without the
+key. If a newer image no longer accepts the two files and the container stops during startup, Dom reports that
+instead. Either way the desktop does not start until the files match the image again.
+
+A remote sandbox with an API key gets the same three requests each time Dom connects, and Dom refuses to use one
+that answers any of them. Start the remote container with the same two mounts:
+
+```sh
+-v /path/to/dom/desktop/gateway/nginx-server-with-auth.conf:/opt/gem/nginx-server-with-auth.conf:ro
+-v /path/to/dom/desktop/gateway/nginx-server-port-proxy.conf.template:/opt/gem/nginx-server-port-proxy.conf.template:ro
+```
+
 ## Reapply at boot
 
 On a systemd host, put a unit like this in

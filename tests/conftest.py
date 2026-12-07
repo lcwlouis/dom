@@ -27,6 +27,20 @@ def lan_probes_answer(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def desktop_gateway_guarded(request, monkeypatch):
+    """The fake sandbox APIs in tests answer every request, key or not, so the start-time gateway check (issue #233)
+    would refuse them all. It passes unless a test is marked `real_gateway`, as the tests of the check itself are."""
+    if request.node.get_closest_marker("real_gateway"):
+        return
+    from dom.desktop.client import SandboxClient
+
+    async def guarded(self):
+        return None
+
+    monkeypatch.setattr(SandboxClient, "gateway_open", guarded)
+
+
+@pytest.fixture(autouse=True)
 def no_real_whatsapp(monkeypatch):
     """No test may find the reader's real folder: the fixed location points nowhere."""
     from dom.whatsapp import paths

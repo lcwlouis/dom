@@ -20,7 +20,7 @@ import httpx
 from dom import projects, workspace
 from dom.config import Config, DesktopHost
 from dom.desktop import network, offline
-from dom.desktop.client import SandboxClient, SandboxError
+from dom.desktop.client import GATEWAY_OPEN, SandboxClient, SandboxError
 
 Status = Literal["off", "stopped", "starting", "ready", "error"]
 log = logging.getLogger(__name__)
@@ -53,6 +53,12 @@ DESKTOP_USER = "gem"  # the image's own user, which its entrypoint makes and run
 CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL", "SYS_CHROOT")
 CAPABILITY_ARGS = ("--cap-drop", "ALL", *(arg for cap in CAPABILITIES for arg in ("--cap-add", cap)))
 SECCOMP_PROFILE = Path(__file__).resolve().with_name("seccomp-chromium.json")
+# Read-only stand-ins for two of the image's nginx files, so its API gateway asks for the key on every request
+# (issue #233; dom/desktop/gateway). The image's entrypoint fills them in at start. A container whose gateway still
+# answers without the key is removed before Dom uses it (SandboxClient.gateway_open).
+GATEWAY = Path(__file__).resolve().with_name("gateway")
+GATEWAY_FILES = ("nginx-server-with-auth.conf", "nginx-server-port-proxy.conf.template")
+GATEWAY_MOUNTS = tuple(arg for name in GATEWAY_FILES for arg in ("-v", f"{GATEWAY / name}:/opt/gem/{name}:ro"))
 LAN_REACHABLE = "LAN reachable from the sandbox; run dom desktop-setup"
 REMOTE_UNCONFIRMED = (
     "remote desktop not started: set [desktop] remote_isolation_confirmed = true once the remote host blocks access to your LAN"
@@ -225,6 +231,9 @@ class RemoteSandbox:
             self._status = "starting"
             try:
                 await self._remote.health()
+                # A remote sandbox with a key must ask for it on every request, as a local one does (issue #233). One
+                # without a key is open by the owner's choice, and nothing here would make it less so.
+                what = await self._remote.gateway_open() if self._remote.has_key else None
             except SandboxError:
                 self.client = None
                 self._status = "error"
@@ -233,6 +242,11 @@ class RemoteSandbox:
             except asyncio.CancelledError:
                 self._status = "ready" if self.client else "stopped"
                 raise
+            if what is not None:
+                self.client = None
+                self._status = "error"
+                self.error = GATEWAY_OPEN.format(what=what)
+                raise SandboxError(self.error)
             if self.host is None:
                 return self._ready()
             # Admission and taking the slot happen together under the host's lock, as for a local start.
@@ -372,6 +386,14 @@ class LocalSandbox:
         except asyncio.CancelledError:
             await asyncio.gather(call, return_exceptions=True)
             raise
+
+    async def _exited(self) -> bool:
+        """Whether the container exists and has stopped: its entrypoint gave up. Any doubt says no."""
+        try:
+            code, running = await self._docker("container", "inspect", "--format", "{{.State.Running}}", self.container)
+        except SandboxError:
+            return False
+        return code == 0 and running.strip() == b"false"
 
     async def _discard(self) -> bool:
         """Best effort: nothing else owns the container, so stop and remove it whatever state it is in.
@@ -607,22 +629,30 @@ class LocalSandbox:
             *CAPABILITY_ARGS,
             "-e", "SANDBOX_API_KEY", "-e", "DISABLE_CODE_SERVER=true",
             "-e", "DISABLE_NODEJS_REPL=true", "-e", "DISABLE_MCP_BROWSER=true", "-e", "DISABLE_JUPYTER=true",
-            *profile_mount, *mount, settings.image,
+            *GATEWAY_MOUNTS, *profile_mount, *mount, settings.image,
             env={"SANDBOX_API_KEY": key},  # keeps the key out of the process list
         )
         if code:
             raise SandboxError("could not start the desktop container")
         client = SandboxClient(f"http://127.0.0.1:{self.port}", key, self._http)
-        failure = "API not healthy"
+        failure: str | None = "API not healthy"
         try:
             async with asyncio.timeout(settings.start_timeout_seconds):
                 await self._wait_until_ready(client.health)
-                failure = "browser did not start"
-                await self._wait_until_ready(client.browser_tabs)
+                if (what := await client.gateway_open()) is not None:
+                    failure = GATEWAY_OPEN.format(what=what)
+                else:
+                    failure = "browser did not start"
+                    await self._wait_until_ready(client.browser_tabs)
+                    failure = None
         except TimeoutError:
+            if failure == "API not healthy" and await self._exited():
+                failure = ("the desktop container stopped while starting; if the sandbox image was updated, it may not "
+                           "accept Dom's API gateway files (docs/guides/desktop.md#api-key-gateway)")
+        if failure is not None:
             if not await self._discard():
                 failure += " (could not remove the desktop container)"
-            raise SandboxError(failure) from None
+            raise SandboxError(failure)
         self.client = client
 
     async def _workspace_mount(self) -> tuple[str, ...]:
