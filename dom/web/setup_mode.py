@@ -127,7 +127,7 @@ def create_setup_app(
         elif not signed_in:
             response = PlainTextResponse("Sign in with the link from dom dashboard-link.", status_code=401)
         elif request.method == "POST" and path in {FIELDS, TEST, APPLY} and controller.handover is not None:
-            response = JSONResponse({"error": "Dom is starting. Nothing more can be changed here."}, status_code=409)
+            response = JSONResponse({"detail": "Dom is starting. Nothing more can be changed here."}, status_code=409)
         elif request.method == "POST" and not (is_json(request) and "Origin" in request.headers and same_origin(request, "session")):
             response = PlainTextResponse("Forbidden", status_code=403)
         elif request.method == "GET" and path in GETS and not fetch_site_ok(request, "session"):
@@ -157,7 +157,7 @@ def create_setup_app(
 
     @web.exception_handler(SetupError)
     async def refused(request: Request, error: SetupError):
-        return JSONResponse({"error": str(error)}, status_code=400)
+        return JSONResponse({"detail": str(error)}, status_code=400)
 
     @web.get(STEPS)
     async def steps(module: str | None = None) -> dict:
@@ -196,7 +196,7 @@ def create_setup_app(
             now = ctx()
             problems = await asyncio.to_thread(steps_web.required_failures, home, now)
             if problems:
-                return JSONResponse({"error": "Dom isn't ready to start.", "problems": problems}, status_code=409)
+                return JSONResponse({"detail": "Dom isn't ready to start. " + " ".join(problems), "problems": problems}, status_code=409)
             if controller.handover is None:
                 handover = steps_web.handover_state(now)
                 carried = sessions.carried(request.cookies.get(cookie_name(request), "")) if handover == "local" else None
