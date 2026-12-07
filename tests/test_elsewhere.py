@@ -112,6 +112,8 @@ async def test_the_owner_dm_writes_nothing_and_a_restart_keeps_the_lines(tmp_pat
     clock.advance(minutes=5)
     await mind.add_happening(GROUP, "group", 'Test <room> "A"', "Newest fact.", clock())
     await mind.add_happening(FRIEND, "friend_dm", "Fran", "Talked plans.", clock())
+    for chat in (GROUP, FRIEND):  # known chats: a start drops items of chats the store no longer knows
+        store._ensure_chat(store._conn, str(chat))
     store.close()
 
     store = Store(tmp_path, owner_id=OWNER)  # a restart: nothing but the database carries over
@@ -246,3 +248,20 @@ async def test_non_owner_note_and_tool_results_keep_machinery_out(make_app, scop
     assert not re.search(r"\b(loop|queue|visit|card|timing)\b", "\n".join([note, *results]), re.IGNORECASE)
     assert "secret" not in note and "across_chats" not in note
     assert results[0] == "Sent to the owner." and results[1].startswith("error:")
+
+
+async def test_items_of_a_chat_an_older_build_forgot_are_dropped_at_start(tmp_path):
+    """A rollback to a build without `mind` forgets a chat but not its items; the next start drops them."""
+    store = Store(tmp_path, owner_id=OWNER)
+    store._ensure_chat(store._conn, str(GROUP))
+    clock = Clock()
+    mind = Mind(store)
+    await mind.add_happening(GROUP, "group", "Kept", "still known", clock())
+    await mind.add_happening(GROUP - 1, "group", "Gone", "forgotten by the old build", clock())
+    store._conn.close()
+    reopened = Store(tmp_path, owner_id=OWNER)
+    try:
+        gists = [row[0] for row in reopened._conn.execute("SELECT gist FROM mind")]
+        assert gists == ["still known"]
+    finally:
+        reopened._conn.close()

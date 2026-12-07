@@ -730,6 +730,11 @@ class Store:
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
+        # An older build (a rollback) knows nothing of `mind`, so it can forget a chat and leave that chat's items here:
+        # drop them before anything reads the list.
+        self._conn.execute(
+            "DELETE FROM mind WHERE NOT EXISTS (SELECT 1 FROM chats c WHERE c.chat_id = CAST(mind.source_chat_id AS TEXT))"
+        )
         if owner_id is not None:
             self._conn.execute(
                 "UPDATE chats SET authorization_status = 'approved' "
