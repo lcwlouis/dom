@@ -25,6 +25,7 @@
   let claim = $state<ClaimState | null>(null);
   let failed = $state("");
   let checking = $state<string>("");
+  let saves = $state(0); // bumped when a step saves, so what depends on it (the job starters) is read again
   let checks = $state<Record<string, SetupCheck[]>>({});
 
   async function load() {
@@ -73,8 +74,8 @@
 <PageTabs {destination} {tab} />
 
 {#if module}
-  <Wizard {module} onfinish={() => navigate("/app/system/setup")} finishLabel="Back to Setup" />
-  {#if module === "jobs"}<JobStarters />{/if}
+  <Wizard {module} onfinish={() => navigate("/app/system/setup")} onsaved={() => saves++} finishLabel="Back to Setup" />
+  {#if module === "jobs"}{#key saves}<JobStarters />{/key}{/if}
   <p class="mt-4"><a href="/app/system/setup" class="text-sm underline">Back to the checklist</a></p>
 {:else if failed}
   <StatusNote tone="error" title="Couldn't load the checklist" detail={failed} />

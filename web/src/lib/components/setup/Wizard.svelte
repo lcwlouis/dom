@@ -19,8 +19,9 @@
   let {
     module = undefined,
     onfinish,
+    onsaved,
     finishLabel = "Done",
-  }: { module?: string; onfinish?: () => void; finishLabel?: string } = $props();
+  }: { module?: string; onfinish?: () => void; onsaved?: () => void; finishLabel?: string } = $props();
 
   let steps = $state<WizardStep[] | null>(null);
   let failed = $state("");
@@ -107,6 +108,7 @@
       if (result.ok) {
         saved[step.id] = result;
         restart ||= result.restart_needed === true;
+        onsaved?.();
         for (const item of fields) if (item.kind === "secret") values[item.name] = "";
         if (result.restart_needed) toast.show("ok", "Saved. It takes effect when Dom restarts.");
       } else if (!result.needs_confirmation) {

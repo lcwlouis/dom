@@ -112,7 +112,7 @@ async def apply(request: Request) -> dict:
 @router.get(JOBS)
 async def jobs_start(request: Request) -> dict:
     """The starting points offered after Scheduled jobs is set up, and whether jobs are on."""
-    return {"enabled": request.app.state.dom.config.jobs.enabled, "templates": template_rows()}
+    return {"enabled": _ctx(request).config.jobs.enabled, "templates": template_rows()}
 
 
 @router.post(JOBS_DRAFT)
@@ -124,7 +124,7 @@ async def jobs_draft(request: Request) -> dict:
     spec = TEMPLATES.get(template) if isinstance(template, str) else None
     if spec is None:
         raise HTTPException(404, "Unknown job template.")
-    if not dom.config.jobs.enabled:
+    if not _ctx(request).config.jobs.enabled:  # the file, so a switch just saved counts before the restart
         raise HTTPException(409, "Turn on scheduled jobs first (System → Setup → Scheduled jobs).")
     try:
         proposal_id = await dom.proposals.create("job", spec.title, spec.model_dump(), "setup", notify=False)

@@ -751,7 +751,7 @@ def test_step_fields_and_state_never_expose_secrets(tmp_path, monkeypatch):
 
 
 def test_registry_modules_and_cli_modules_are_consistent():
-    assert set(CLI_MODULES) == {"telegram", "models", "basics", "persona", "spend", "dashboard", "backups", "search", "google", "studio"}
+    assert set(CLI_MODULES) == {"telegram", "models", "basics", "persona", "spend", "dashboard", "backups", "search", "google", "studio", "jobs"}
     for module in REGISTRY.values():
         assert module.id
         if module.steps:
