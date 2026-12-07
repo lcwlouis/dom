@@ -3307,7 +3307,11 @@ test.describe("interactions under the CSP", () => {
     await page.goto("/app/system");
     const strip = () => page.getByRole("navigation", { name: "Settings pages" }).getByRole("list");
     // Swipe the strip along, then tap a tab that is in view: the next page's strip starts where this one was.
-    await strip().evaluate((list) => (list.scrollLeft = 120));
+    // Far enough along that Spend is fully in view, wherever the tabs before it leave it.
+    await strip().evaluate((list) => {
+      const tab = [...list.querySelectorAll("a")].find((link) => link.textContent?.trim().startsWith("Spend"))!;
+      list.scrollLeft += Math.max(tab.getBoundingClientRect().right - list.getBoundingClientRect().right + 24, 40);
+    });
     const before = await strip().evaluate((list) => list.scrollLeft);
     // Record every scroll position the new strip shows from its first frame, to catch a jump or a slide.
     await page.evaluate(() => {
