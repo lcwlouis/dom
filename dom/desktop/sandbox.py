@@ -19,7 +19,7 @@ import httpx
 
 from dom import projects, workspace
 from dom.config import Config, DesktopHost
-from dom.desktop import network
+from dom.desktop import network, offline
 from dom.desktop.client import SandboxClient, SandboxError
 
 Status = Literal["off", "stopped", "starting", "ready", "error"]
@@ -94,6 +94,10 @@ def workspace_volume(config: Config, name: str = DEFAULT) -> tuple[str, ...]:
     except (OSError, workspace.WorkspaceError) as error:
         raise SandboxError(f"could not prepare the workspace folder ({error})") from None
     return ("-v", f"{folder.resolve()}:{workspace.MOUNT}")
+
+
+class NetworkUntouched(SandboxError):
+    """The route helper (dom.desktop.offline) could not start at all, so it changed nothing."""
 
 
 class Refused(SandboxError):
@@ -452,6 +456,56 @@ class LocalSandbox:
             raise SandboxError("the helper did not finish in time") from None
         return {"exit_code": process.returncode, "stdout": stdout.decode("utf-8", errors="replace"),
                 "stderr": stderr.decode("utf-8", errors="replace")}
+
+    async def _route_helper(self, script: str, *args: str) -> int:
+        """One run of the route helper (dom.desktop.offline) in this container's network namespace; its exit code.
+        Removed by name if it outlives its time."""
+        if (await self._docker("image", "inspect", offline.IMAGE))[0]:
+            raise NetworkUntouched(f"the network helper's image is not here: docker pull {offline.IMAGE}")
+        name = f"dom-offline-{secrets.token_hex(6)}"
+        try:
+            async with asyncio.timeout(offline.SECONDS):
+                code, _ = await self._docker(*offline.helper_argv(self.container, name, script, *args))
+        except TimeoutError:
+            with suppress(SandboxError):
+                await self._docker("rm", "-f", name)
+            raise SandboxError("the network helper did not finish in time") from None
+        return code
+
+    async def check_network(self) -> dict:
+        """What the desktop container itself sees: routes through a gateway, and whether a public name resolves
+        (dom.desktop.offline.CHECK), read with `docker exec` from this machine."""
+        try:
+            return offline.read_check(await self.exec_helper(offline.CHECK))
+        except ValueError as error:
+            raise SandboxError(str(error)) from None
+
+    async def cut_internet(self) -> dict:
+        """Take this container's way out for a build: its default routes and its DNS. Returns what the check inside it
+        found once the cut was made; raises SandboxError when the cut could not be made or proven, after which the
+        caller restores (a cut can fail halfway)."""
+        if await self._route_helper(offline.CUT):
+            raise SandboxError("Dom could not cut the desktop's internet")
+        found = await self.check_network()
+        if not offline.is_cut(found):
+            raise SandboxError("the desktop could still reach the internet after the cut")
+        return found
+
+    async def restore_internet(self) -> None:
+        """Put this container's way out back: the default route through the desktop network's gateway, and DNS. Safe
+        on a container that was never cut. Raises SandboxError unless the check inside it then finds a route out."""
+        settings = self.config.desktop
+        code, output = await self._docker("network", "inspect", settings.network)
+        try:
+            if code:
+                raise ValueError
+            address = offline.gateway_ip(network.gateway(json.loads(output)[0], settings.subnet))
+        except (ValueError, LookupError, TypeError):
+            raise SandboxError("could not read the desktop network's gateway") from None
+        if await self._route_helper(offline.RESTORE, address):
+            raise SandboxError("Dom could not restore the desktop's internet")
+        if not offline.is_open(await self.check_network()):
+            raise SandboxError("the desktop still had no route out after the restore")
 
     async def remove_check_containers(self) -> int:
         """Remove every build check container (label dom.check=1) a previous Dom process left: one Dom killed mid-check

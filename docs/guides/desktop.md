@@ -24,7 +24,9 @@ address and port of a LAN service known to answer from the host.
 connection must time out, and the public control address must connect.
 The `--public-address` flag overrides the IPv4 address in `probe_control` and
 uses port `443`. The probe image (`probe_image`, default `alpine:3.22`) and
-the AIO Sandbox image must already be on the host.
+the AIO Sandbox image must already be on the host. Builds also need the route helper's image, pinned by digest and
+never pulled by Dom: `docker pull alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f` (see
+[No internet during a build](#builds-on-doms-projects)).
 
 Setup builds a dedicated chain, `DOM-DESKTOP`, that holds every rule. `DOCKER-USER`
 and `INPUT` each get one jump to it for the desktop subnet. The chain returns
@@ -345,8 +347,8 @@ never count as the build's work.
   options that run programs (`--exec`, `--upload-pack`, `--ext-diff` and the like). Every git call runs with hooks,
   credential helpers, fsmonitor, editors and every transport turned off (`protocol.allow=never`), and with every
   filter and diff driver the repo's own config defines overridden empty. This list shapes what the engine is offered;
-  it is **not** a network boundary. The desktop's `run_shell` and `run_python` tools still have the desktop's network,
-  and they can run any git command.
+  it is **not** a network boundary. The desktop's `run_shell` and `run_python` tools can run any git command; what
+  keeps a build off the internet is the cut below.
 - `run_tests`: the manifest's test command, in its own process group, killed after `[desktop.builds] test_seconds`
   (default 100). It returns the exit code and the last 3,000 characters of output. The test and run commands get a
   fresh, empty home (with its XDG folders) and no per-user config: no Python user site (`PYTHONNOUSERSITE`), npm's user
@@ -363,7 +365,39 @@ planted earlier on the container user's `PATH`, a user site or a script file swa
 shell that starts it is still the container user's own (the sandbox's shell reads `~/.bashrc`, and a function there
 can stand in for any command), so nothing it answers counts for the receipt.
 
-The tools add no package installs and no network: the container's network rules are unchanged.
+The tools add no package installs.
+
+**No internet during a build.** For the length of a build, the desktop container has no internet: no route out and
+no DNS. It stays on the desktop network, because Dom reaches the desktop's API through the port Docker publishes for
+it, and a container taken off its network, or moved to an internal one, loses that port. Instead:
+
+- Before the build starts, a short-lived helper container joins the desktop container's network namespace
+  (`--network container:<desktop>`) and changes its routes. Every default route goes (IPv4 and IPv6), and Docker's
+  own DNS resolver, `127.0.0.11`, is routed to a blackhole, because that resolver forwards from the host and would
+  answer without a route. The helper comes from `alpine` pinned by digest (`dom/desktop/offline.py`), run with
+  `--pull=never`, `--cap-drop ALL` plus `NET_ADMIN` only, `no-new-privileges` and a read-only root, and is removed
+  when done. The desktop container has no `NET_ADMIN`, so nothing in it, root included, can put a route back.
+- Dom then checks from inside the desktop container, with `docker exec` and `/usr/bin/python3 -I` rather than its
+  shell: no route through a gateway (IPv4 or IPv6) and a public name that does not resolve. A cut that can't be made
+  or proven means no build: the task fails with the reason, after Dom puts back whatever a half-made cut changed. A
+  missing helper image fails the same way, naming the `docker pull` to run.
+- When the build ends, however it ends, and once nothing of it runs in the container any more, Dom checks again that
+  the cut held, then puts the routes back (the default route through the gateway Docker reports for the desktop
+  network) and checks that a route out exists. A container found with a way out at the end makes the build partly done
+  at best. If the routes can't be put back, Dom stops the container, so the next task starts a fresh one with its
+  internet, and tells the owner in the DM and in his own event log.
+- At startup, a container a previous Dom process left is removed, and the cut goes with it. If it can't be removed and
+  builds run in it, Dom puts its routes back, and reports a failure the same way.
+- Plain owner tasks, guest and `self-work` containers, and the check containers are never touched.
+
+What stays reachable during a build: the container's own loopback (the build's servers, and the browser looking at
+the app), and the desktop network's subnet as the desktop firewall already allows it. That means other containers on
+the same bridge (a guest container running at the same time, say); the firewall drops new connections to the host and
+the LAN, as it does for every desktop task. Anything that needs the internet, such as `pip install` or `npm install`,
+fails during a build.
+
+This has been tested on Docker Desktop (macOS). It has not yet been tested on a Raspberry Pi or another Linux Docker
+Engine host.
 
 **The localhost exception.** The desktop browser never opens local addresses. During a build it may open
 `http://localhost:<port>/` (or `127.0.0.1`), on the manifest's port only, to look at the app. Every other local port
@@ -407,6 +441,8 @@ a build that rewrites `dom-project.toml` cannot change how it is judged. The rec
 - **Runs**: the port answered with a page (2xx) in the check containers and the probe took a screenshot of it, which
   is sent to the owner with the report.
 - **Looks right**: always "not checked by code".
+- **Internet**: cut for the build, as Dom checked it from inside the container before the build began; whether it was
+  still cut at the end; and, if the routes could not be put back afterwards, that too.
 - The test and run commands the checks used.
 
 A build that changed the repo's own git settings (`.git/config` or a file in `.git/info/`, where excludes and

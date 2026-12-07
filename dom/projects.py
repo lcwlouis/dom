@@ -918,12 +918,19 @@ def passed(receipt: dict) -> dict[str, bool]:
     return {"built": receipt.get("built") is True, "tests": tests_pass(receipt), "runs": runs(receipt)}
 
 
+def offline_held(receipt: dict) -> bool:
+    """False only when Dom's check found the build container with a way out at the build's end (dom.desktop.offline).
+    A receipt from before builds were cut has no record and counts as held."""
+    found = receipt.get("offline")
+    return not isinstance(found, dict) or found.get("held") is not False
+
+
 def outcome(receipt: dict, engine: str | None) -> str:
     """The build's outcome from its checks: done only when every required check passed and the engine itself said done.
     A failed check is partial, or blocked when the engine said it was blocked; the engine's own claim never lifts it."""
     checks = CHECKS.get(receipt.get("checks"), ("built", "tests", "runs"))
     seen = passed(receipt)
-    rigged = receipt.get("git_settings_changed") or receipt.get("tests_changed_between")
+    rigged = receipt.get("git_settings_changed") or receipt.get("tests_changed_between") or not offline_held(receipt)
     if all(seen[check] for check in checks) and engine == "done" and not rigged:
         return "done"
     return "blocked" if engine == "blocked" else "partial"
@@ -986,6 +993,7 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
             )
     if receipt.get("git_settings_changed"):
         lines.append("The build changed the repo's own git settings (.git/config or .git/info), so it is not done.")
+    lines.extend(offline_lines(receipt.get("offline")))
     if left := receipt.get("left_out"):
         lines.append(f"Not checked: {left} file(s) the build left outside the commit (the checks ran on the commit alone).")
     run = receipt.get("runs")
@@ -1000,6 +1008,24 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
         lines.append(f"Checks incomplete: {CHECK_ERRORS.get(receipt['error'], CHECK_ERRORS['checks'])}")
     lines.extend(command_lines(receipt.get("manifest")))
     lines.append("Looks right: not checked by code.")
+    return lines
+
+
+def offline_lines(found: object) -> list[str]:
+    """The build container's internet, as Dom's code checked it (dom.desktop.offline)."""
+    if not isinstance(found, dict) or not found.get("cut"):
+        return []
+    lines = ["Internet: cut for the build. Checked from inside the desktop before it began: no route out, and names "
+             "did not resolve."]
+    if found.get("held") is False:
+        lines.append("At the end the desktop had a way out again, so this build is not done.")
+    elif found.get("restored") == "stopped":
+        lines.append("The desktop was stopped at the end, which took the cut with it; it was not checked again.")
+    elif found.get("held") is None:
+        lines.append("Whether it was still cut at the end could not be checked.")
+    if found.get("restored") is False:
+        lines.append("Its internet could not be put back afterwards; Dom told you, and the next task starts on a fresh "
+                     "desktop.")
     return lines
 
 
