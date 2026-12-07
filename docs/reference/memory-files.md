@@ -43,8 +43,9 @@ On its first reply the memory pass may remove a line of your `private/` notes on
 - your new messages, typed or spoken, or a line it writes in the same pass, share two words with the line, or one that
   is not an everyday word
 - you asked it to forget or remove something, and the line uses a word of that request. When the request only points
-  ("forget that"), or the reply removes only one line, the model's choice of line stands. Words of a request that no
-  note uses ("forget my job") vouch for one line each, never for more: each other line must pass on its own. A request
+  ("forget that"), or the reply removes only one line, the model's choice of line stands. Each thing a request names
+  that no note mentions ("forget my job", "my locker and my job" naming two) vouches for one line, never for more:
+  each other line must pass on its own. A remove spanning several lines counts each one. A request
   whose own sentence names a reminder, an alarm or a timer ("delete the 3pm reminder", "the water reminder, delete
   it") is about that, not your notes, and lets no line go
 - the line has expired
