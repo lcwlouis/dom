@@ -20,7 +20,7 @@
 
   // Chat, where the dashboard opens (/app): Talk and Chats in one place, conversation first (Stage 1, S4). The chat on
   // screen fills the page; its title is the switcher that opens every other chat, newest first after your DM, and All
-  // chats for the rest. Its info (presence, vibe, personality, media, fresh start, and in a group Send as Dom and Leave)
+  // chats for the rest. Its info (presence, vibe, personality, media, fresh start, and in a group Leave)
   // sits beside it on a wide screen and slides in on a phone. The address says which chat (`?chat=`, none for your
   // DM), whether Trace is on (`?trace=1`) and which turn a link opened (`?turn=`), so old /app/talk and /app/chats
   // links, a search hit and the status pill all land on the right chat. Switching chats here keeps the history: Back
@@ -147,13 +147,13 @@
 </script>
 
 {#snippet info()}
-  <ChatInfo chat={infoChat} data={chats} {home} relay={list?.relay ?? false} onchange={(fresh) => ((chats = fresh), loadList())} />
+  <ChatInfo chat={infoChat} data={chats} {home} onchange={(fresh) => ((chats = fresh), loadList())} />
 {/snippet}
 
 {#snippet bar()}
   <ChatSwitcher {list} current={chatId ?? dm?.id ?? 0} {title} {sub} onopen={loadList} onswitch={switchTo} />
   {#if chatId !== null}
-    <InfoGlyph label="About this chat" class="max-sm:hidden">One line a message, the way Dom reads it here. A note you add only Dom sees; Send as Dom is in the chat's info.</InfoGlyph>
+    <InfoGlyph label="About this chat" class="max-sm:hidden">One line a message, the way Dom reads it here. A note you add only Dom sees.</InfoGlyph>
   {/if}
   <span class="ml-auto flex shrink-0 items-center gap-1.5">
     <Switch id="talk-trace" checked={tracing} onCheckedChange={setTracing} disabled={!traced} />

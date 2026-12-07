@@ -1,5 +1,5 @@
-"""Chats merged into Talk (Stage 1, S4): the chat switcher's list with each chat's last line, Send as Dom from a
-group's info, the turn behind each of Dom's messages in the DM's conversation, and links that open a chat in Talk."""
+"""Chats merged into Talk (Stage 1, S4): the chat switcher's list with each chat's last line, the turn behind each
+of Dom's messages in the DM's conversation, and links that open a chat in Talk."""
 
 from __future__ import annotations
 
@@ -8,8 +8,7 @@ import pytest
 from dom import global_search
 from dom.models import VISIBILITY_OWNER_PRIVATE, StoredMessage
 from dom.web.api_search import _href
-from test_cross_chat_auto_send import client, use_jev  # noqa: F401  (client is a fixture)
-from test_tracer import JSON, SAME_SITE
+from test_tracer import SAME_SITE
 from tghelpers import OWNER
 
 GROUP = -5001
@@ -55,7 +54,6 @@ async def test_the_list_puts_your_dm_first_with_each_chats_last_line(chats, brow
     friend = next(chat for chat in others if chat["id"] == FRIEND)
     assert friend["last"] is None and friend["title"] == "DM with Sam"
     assert data["more"] == {"unreachable": 0, "hidden": 0}
-    assert data["relay"] is True  # the "Send messages to other chats without a card" switch's default
 
 
 async def test_another_chats_last_line_is_one_line_and_never_a_private_row(chats, browser):
@@ -115,49 +113,6 @@ async def test_your_dms_messages_carry_the_turn_that_sent_them(chats, browser):
     assert "turn" not in mine  # the owner's own message
     assert dom["turn"]["model"] == "example/chat-model" and dom["turn"]["input_tokens"] == 100
     assert all("turn" not in message for message in group["messages"])  # only your DM says how a turn ran
-
-
-async def test_send_as_dom_queues_the_owners_words_for_a_group(chats, browser, client):  # noqa: F811
-    app = chats
-    use_jev(app, client, 0.1)
-    async with browser(app) as web:
-        response = await web.post("/api/talk/relay", json={"chat_id": GROUP, "text": "lunch at 2", "confirm": True}, headers=JSON)
-    assert response.status_code == 200, response.text
-    assert response.json()["message"].startswith("Queued for Weekend crew.")
-    [item] = await app.store.cross_chat_items()
-    assert int(item["target_chat_id"]) == GROUP and item["text"] == "lunch at 2"
-
-
-@pytest.mark.parametrize(("body", "status"), [
-    ({"chat_id": GROUP, "text": "lunch at 2"}, 422),  # no confirm step
-    ({"chat_id": GROUP, "text": "lunch at 2", "confirm": False}, 422),
-    ({"chat_id": FRIEND, "text": "hi", "confirm": True}, 409),  # a friend's DM: Dom drafts those
-    ({"chat_id": OWNER, "text": "hi", "confirm": True}, 409),
-    ({"chat_id": -9999, "text": "hi", "confirm": True}, 409),  # not an approved group
-    ({"chat_id": GROUP, "text": "   ", "confirm": True}, 409),
-])
-async def test_send_as_dom_refuses_anything_but_a_confirmed_message_to_an_approved_group(chats, browser, body, status):
-    async with browser(chats) as client:
-        response = await client.post("/api/talk/relay", json=body, headers=JSON)
-    assert response.status_code == status
-    assert await chats.store.cross_chat_items() == []
-
-
-async def test_send_as_dom_waits_for_the_switch_and_a_clean_leak_check(chats, browser, client):  # noqa: F811
-    app = chats
-    app.config = app.config.model_copy(update={"cross_chat_auto_send": False})
-    body = {"chat_id": GROUP, "text": "lunch at 2", "confirm": True}
-    async with browser(app) as web:
-        off = await web.post("/api/talk/relay", json=body, headers=JSON)
-        assert off.status_code == 409 and "Send messages to other chats without a card" in off.json()["detail"]
-        app.config = app.config.model_copy(update={"cross_chat_auto_send": True})
-        use_jev(app, client, 0.9)
-        raised = await web.post("/api/talk/relay", json=body, headers=JSON)
-        assert raised.status_code == 409 and "leak check" in raised.json()["detail"]
-        # Owner-only and same-origin, like every dashboard write.
-        assert (await web.post("/api/talk/relay", json=body, headers={**JSON, "Authorization": ""})).status_code == 403
-        assert (await web.post("/api/talk/relay", json=body, headers={"Content-Type": "application/json"})).status_code == 403
-    assert await app.store.cross_chat_items() == []
 
 
 def test_a_chat_search_hit_opens_that_chat_in_talk():

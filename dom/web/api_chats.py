@@ -160,8 +160,7 @@ async def list_chats(request: Request) -> dict:
     """The chat switcher: every approved chat with its presence, unread count and last line, the owner's DM first and
     then the most recent. A last line is what the conversation itself shows for that chat: the owner's DM and any other
     chat as one line (`_line`), with who wrote it; a private-scope message never reaches another chat's line (the
-    store hides it). `more` counts the chats Dom can't reach, and the hidden ones, which live on All chats. `relay` says
-    whether Send as Dom is on (the "Send messages to other chats without a card" switch)."""
+    store hides it). `more` counts the chats Dom can't reach, and the hidden ones, which live on All chats."""
     app = owner_app(request)
     rows = await presence_rows(app)
     if not any(row["id"] == app.owner_id for row in rows):
@@ -192,7 +191,6 @@ async def list_chats(request: Request) -> dict:
     return {
         "chats": owner_dm + others,
         "more": {"unreachable": sum(not row["hidden"] for row in gone), "hidden": sum(bool(row["hidden"]) for row in gone)},
-        "relay": bool(app.config.cross_chat_auto_send),
     }
 
 

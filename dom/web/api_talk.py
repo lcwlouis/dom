@@ -4,8 +4,7 @@
 whether Dom is composing. `chat` opens another approved chat (one line per message,
 with who wrote it, and the chat's event notes); the first page lists the chats to pick from. `POST /api/talk/note`
 adds the owner's note to another chat's context: an event in that chat's history, which Dom reads on his next turn
-there and nobody in the chat sees. `POST /api/talk/relay` is Send as Dom, the owner's `/relay` from a group's chat info:
-his own words to that group, verbatim, under the same switch and checks. `POST /api/talk/send` sends one message through dom.talk: text, with a photo or a file as
+there and nobody in the chat sees. `POST /api/talk/send` sends one message through dom.talk: text, with a photo or a file as
 base64, the body bounded to what the largest file needs. The trace reads (`/api/traces/...`)
 serve what dom.tracer stored for any chat: the dashboard is the owner's, and E102 makes traces full everywhere. Every
 read here is same-site only (GUARDED_GETS, GUARDED_PREFIX), and the POST sits in JSON_POSTS.
@@ -21,12 +20,11 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom import cross_chat, talk, turn_log
+from dom import talk, turn_log
 from dom.models import GENERATED_MEDIA
 from dom.tracer import redact_text
 from dom.web.api import _line
@@ -41,7 +39,7 @@ log = logging.getLogger("dom.web")
 
 GUARDED_GETS = {"/api/talk"}
 GUARDED_PREFIX = "/api/traces/"  # reads under it are same-site only: they hold full prompts and replies
-JSON_POSTS = {"/api/talk/send", "/api/talk/note", "/api/talk/relay"}
+JSON_POSTS = {"/api/talk/send", "/api/talk/note"}
 FIRST_PAGE = 40
 MAX_SEND = talk.MAX_FILE_BYTES * 4 // 3 + 32 * 1024  # the largest file as base64, with the caption and JSON around it
 MAX_NOTE = 500
@@ -61,14 +59,6 @@ class Note(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     chat_id: int
     text: str = Field(max_length=MAX_NOTE)
-
-
-class Relay(BaseModel):
-    """Send as Dom: the owner's own words to a group, verbatim. `confirm` is the page's confirm step, made explicit."""
-    model_config = ConfigDict(extra="forbid", strict=True)
-    chat_id: int
-    text: str = Field(max_length=cross_chat.MAX_TEXT + 100)
-    confirm: Literal[True]
 
 
 def _media(row) -> dict | None:
@@ -280,23 +270,6 @@ async def add_note(request: Request) -> dict:
     except Exception:
         log.exception("could not record the owner's note event")
     return {"message": f"Dom will see that note on his next turn in {shown['title']}.", "id": row_id}
-
-
-@router.post("/api/talk/relay")
-async def relay(request: Request) -> dict:
-    """Send as Dom, from a group's chat info: the owner's typed text to that group as Dom's own message, the way his
-    `/relay` sends it (dom.cross_chat): only with the switch on, only to an approved group, and only when the
-    private-text and leak checks clear it. Queued, not sent: the history says Sent once it has gone out."""
-    app = owner_app(request)
-    body = await _input(request, Relay)
-    try:
-        title = await app.dispatch.cross_chat.relay_to(app.owner_id, body.chat_id, body.text)
-    except ValueError as error:
-        raise HTTPException(409, f"Not sent: {error}") from None
-    except Exception as exc:
-        log.warning("could not queue the owner's Send as Dom (%s)", type(exc).__name__, exc_info=True)
-        raise HTTPException(502, "Couldn't queue that message. Try again in a moment.") from None
-    return {"message": f"Queued for {title}. It goes out as Dom's own message in a moment."}
 
 
 def _traces(request: Request):

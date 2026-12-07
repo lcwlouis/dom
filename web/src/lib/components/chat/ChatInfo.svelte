@@ -6,20 +6,18 @@
   import { Slider } from "$lib/components/ui/slider";
   import { toast } from "$lib/toast.svelte";
   import DomNow from "./DomNow.svelte";
-  import SendAsDom from "./SendAsDom.svelte";
 
   // The chat's info, Telegram's "chat info" pattern: what the Chats page's card buttons did, for the chat on screen.
   // Dom's presence there with Wake or Sleep, its vibe (preset) and personality sliders, the media it has used and has
-  // left, a fresh start (with undo) and its turn log. In a group, Send as Dom and Leave. In your DM it starts with Dom
+  // left, a fresh start (with undo) and its turn log. In a group, Leave. In your DM it starts with Dom
   // right now. Each write runs the same dom.telegram.owner function the Telegram buttons use and answers with the
   // fresh chats (`onchange`).
   let {
     chat,
     data,
     home,
-    relay,
     onchange,
-  }: { chat: Chat | undefined; data: ChatsData | null; home: HomeData | null; relay: boolean; onchange: (fresh: ChatsData) => void } = $props();
+  }: { chat: Chat | undefined; data: ChatsData | null; home: HomeData | null; onchange: (fresh: ChatsData) => void } = $props();
 
   type Written = ChatsData & { message: string };
   let busy = $state(false);
@@ -167,13 +165,6 @@
     </section>
 
     {#if target.scope === "group"}
-      <section aria-labelledby="info-send" class="grid gap-2 border-t pt-4">
-        <h2 id="info-send" class={heading}>Send as Dom</h2>
-        <!-- Keyed so a draft never carries over to another group. -->
-        {#key target.id}
-          <SendAsDom chatId={target.id} title={target.title} {relay} />
-        {/key}
-      </section>
       <div class="border-t pt-4">
         <Button variant="destructive" size="sm" disabled={busy} aria-label={`Leave ${target.title}`} onclick={() => (leaving = true)}>Leave group</Button>
       </div>

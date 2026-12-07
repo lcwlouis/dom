@@ -200,12 +200,8 @@ in `src/lib/components/chat/`:
   All chats. All chats shows the same rows.
 - **`ChatInfo`**: the old Chats card buttons for the chat on screen (presence with Wake or Sleep, vibe, personality
   sliders, media, fresh start with undo, turn log, Leave), each write through the same `/api/chats/*` routes. Your DM's
-  info starts with `DomNow`; a group's adds `SendAsDom`. It sits in an aside on a wide screen and in a `Sheet` behind
+  info starts with `DomNow`; It sits in an aside on a wide screen and in a `Sheet` behind
   **Chat info** on a phone, mounted in one place at a time so its ids stay unique.
-- **`SendAsDom`**: the owner's words to a group as Dom's own message (`POST /api/talk/relay`, `relay_to` in
-  `dom/cross_chat.py`: the dashboard's `/relay`, by chat id). Never the composer. It needs the auto-send switch
-  (`relay` in the list), an explicit confirm dialog, and `confirm: true` in the body; the private-text and leak checks
-  still decide.
 - **`routes/Chats.svelte`** (`/app/chats`) is All chats: the list, the vibe everywhere, `UnreachableChats` and
   `StickerSets`, until the agent panel (S2) and Settings → Personality (S6) take the last two.
 

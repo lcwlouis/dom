@@ -3494,7 +3494,7 @@ test.describe("interactions under the CSP", () => {
       // The group's own info: Dom there, never his DM's state.
       await expect(panel.getByRole("heading", { name: "Dom in Weekend crew" })).toBeVisible();
       await expect(panel.getByRole("heading", { name: "Dom right now" })).toHaveCount(0);
-      await expect(panel.getByRole("heading", { name: "Send as Dom" })).toBeVisible();
+      await expect(panel.getByRole("button", { name: "Leave Weekend crew" })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
       if (viewport === viewports.phone) await page.keyboard.press("Escape");
       // Back returns to the chat before.

@@ -38,10 +38,7 @@ Each chat has its info: beside the conversation on a wide screen, or behind **Ch
 - **Every chat** has Dom's presence there, with Wake Dom or Send to sleep; its vibe (a preset of its own, or the same
   as everywhere); its personality sliders, with Reset to default; the media it has used and has left; a fresh start
   with undo; and a link to its turn log.
-- **A group** adds **Send as Dom** and **Leave group**. Send as Dom sends your own words to the group as Dom's
-  message, word for word, the way `/relay` does in Telegram. It needs the "Send messages to other chats without a
-  card" switch in Settings → What Dom may do, asks you once more before it sends, and goes out only after the
-  private-text and leak checks clear it.
+- **A group** adds **Leave group**.
 
 The **Trace** switch in the conversation's bar lays each turn's full audit between the messages, in any chat.
 

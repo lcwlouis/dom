@@ -1245,7 +1245,7 @@ export type ChatListItem = {
   typing: boolean;
   last: { who: string; text: string; at: string } | null;
 };
-export type ChatList = { chats: ChatListItem[]; more: { unreachable: number; hidden: number }; relay: boolean };
+export type ChatList = { chats: ChatListItem[]; more: { unreachable: number; hidden: number } };
 
 /** One stored trace part (a turn, the work after it, or background work), as listed beside the messages. */
 export type TraceSummary = { id: number; turn_id: number | null; kind: string; label: string; at: string; outcome: string; size: number };

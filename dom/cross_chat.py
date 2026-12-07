@@ -253,22 +253,6 @@ class CrossChat:
             return f"Not sent: {error}"
         return f'Queued for "{title}". The history says Sent once it has gone out.'
 
-    async def relay_to(self, source: int, target: int, text: str) -> str:
-        """The dashboard's Send as Dom: `/relay` for one approved group chosen by its id rather than its title. The
-        owner's typed text goes out verbatim, without a card, under the same switch and the same private-text and leak
-        checks. Returns the group's title; raises ValueError with the reason when it is not sent."""
-        if not self.app.config.cross_chat_auto_send:
-            raise ValueError(f'Turn on "{RELAY_SETTING}" in Settings → What Dom may do first.')
-        title = next((
-            row["title"] or row["peer_name"] or "the group"
-            for row in await self.store.list_approved_chats() if int(row["chat_id"]) < 0 and int(row["chat_id"]) == target
-        ), None)
-        if title is None:
-            raise ValueError("Send as Dom is for approved groups only: Dom drafts messages to a friend.")
-        text, reason = validate_text(text, "The owner's own Send as Dom on the dashboard")
-        await self._file(source, target, title, text, reason, relay=True)
-        return title
-
     async def approved(self, item_id: int) -> None:
         await self.store.change_cross_chat(item_id, "awaiting_approval", "queued", self.now().isoformat())
         self._wake.set()

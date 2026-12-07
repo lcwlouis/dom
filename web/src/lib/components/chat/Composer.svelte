@@ -18,8 +18,7 @@
 
   // The conversation's composer. In your DM it is your own message to Dom, the same as typing it in Telegram (with a
   // photo or a file, POST /api/talk/send). In any other chat nothing goes to the chat from here: it adds a note to that
-  // chat's context, which Dom reads on his next turn there and nobody in the chat sees (POST /api/talk/note). Sending
-  // as Dom is a separate, deliberate step in the chat's info (SendAsDom.svelte), never this box.
+  // chat's context, which Dom reads on his next turn there and nobody in the chat sees (POST /api/talk/note).
   let {
     full,
     chatId,
