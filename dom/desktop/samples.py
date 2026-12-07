@@ -3,7 +3,8 @@
 A build has no internet, so a plugin that reads the web is tested offline against samples. The build spec may name up
 to three public https:// URLs (dom.projects.check_sample_url). Before the build's internet is cut, Dom's own isolated
 Python in the build's container (SandboxClient.fetch_url) GETs each once: never the desktop's browser, so no login or
-cookie goes with it, and no redirect is followed. The response as it came, capped at 256 KB, is saved to the project's
+cookie goes with it, and no redirect is followed. That process resolves the name itself and connects only to an
+address it checked public; the lookup here is an early refusal, never the one that counts. The response as it came, capped at 256 KB, is saved to the project's
 fixtures/ under a header that marks it as web text. The engine fetches nothing, and neither does this computer; the
 container cannot reach the LAN. A URL the owner's site rules do not allow, one that carries private notes, and one
 whose name points at no public address are not fetched. A failure is noted on the receipt and never stops the build.

@@ -82,8 +82,10 @@ A network plugin also needs a **live check** before it can be approved. After
 the owner reads its code, **Try it live** on its review page runs its self-test
 once with the network on, with the same limits and network guard as a live call.
 Only the self-test runs: a plugin without one has nothing to try live and cannot
-be approved. Each version gets at most 3 tries. Approve waits until one passes,
-and **Review again** clears the result and the count. If a check
+be approved. Each version gets at most 3 tries, and they stay used whatever
+happens to its review. Approve waits for a pass from the review that stands now:
+**Review again** clears the result, and a check still running from an earlier
+review stores nothing. If a check
 fails, **Ask Dom to fix** starts an update build, with what the check said passed
 along as data. A network plugin's self-test must also pass offline, because its
 build and its first trial have no internet.

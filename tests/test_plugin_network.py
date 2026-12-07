@@ -116,15 +116,42 @@ async def test_a_sample_is_saved_as_the_response_came_by_its_charset(make_app):
     assert saved.partition("\n")[2] == body  # no Markdown escapes, no fence: what urlopen gives the plugin live
 
 
-def test_the_container_fetch_sends_no_cookie_and_follows_no_redirect():
-    """SandboxClient.fetch_url's helper, run as the container runs it, against a server that records each request."""
-    import asyncio
-    import subprocess
-    import sys
+class Container:
+    """Runs fetch_url's helper as the container does (an isolated Python, code on stdin), after a `prelude` that stands
+    in for the container's DNS, its sockets and TLS: name lookups answer `addresses`, every connection goes to a local
+    plain-HTTP server, and TLS is skipped. What the helper connected to and the name it sent as SNI land in `seen`."""
+
+    def __init__(self, port, addresses):
+        self.seen = []
+        self.prelude = f"""
+import socket, ssl, sys
+def _lookup(host, port, *args, **kwargs):
+    sys.stderr.write("lookup " + str(host) + "\\n")
+    return [(socket.AF_INET6 if ":" in a else socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in {addresses!r}]
+def _connect(address, *args, **kwargs):
+    sys.stderr.write("connect " + address[0] + " " + str(address[1]) + "\\n")
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)  # not create_connection: it would look the name up
+    sock.connect(("127.0.0.1", {port}))
+    return sock
+def _wrap(self, sock, *args, server_hostname=None, **kwargs):
+    sys.stderr.write("sni " + str(server_hostname) + "\\n")
+    return sock
+socket.getaddrinfo, socket.create_connection, ssl.SSLContext.wrap_socket = _lookup, _connect, _wrap
+"""
+
+    async def run_helper(self, code):
+        import subprocess
+        import sys
+
+        done = subprocess.run([sys.executable, "-I", "-"], input=self.prelude + code, capture_output=True, text=True,
+                              timeout=60)
+        self.seen += [line for line in done.stderr.splitlines() if line.split(" ")[0] in ("lookup", "connect", "sni")]
+        return {"exit_code": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
+
+
+def local_server():
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    from dom.desktop.client import SandboxClient
 
     seen = []
 
@@ -146,22 +173,44 @@ def test_the_container_fetch_sends_no_cookie_and_follows_no_redirect():
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, seen
 
-    class Box:
-        async def run_helper(self, code):
-            done = subprocess.run([sys.executable, "-I", "-"], input=code, capture_output=True, text=True, timeout=60)
-            return {"exit_code": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
 
-    base = f"http://127.0.0.1:{server.server_port}"
+PUBLIC_IP = "93.184." + "215.14"
+
+
+async def test_the_container_fetch_connects_to_the_address_it_checked_and_sends_no_cookie():
+    from dom.desktop.client import SandboxClient
+
+    server, seen = local_server()
+    box = Container(server.server_port, [PUBLIC_IP])
     try:
-        found = asyncio.run(SandboxClient.fetch_url(Box(), base + "/now", 20))
-        moved = asyncio.run(SandboxClient.fetch_url(Box(), base + "/moved", 20))
+        found = await SandboxClient.fetch_url(box, "https://api.example.org/now?city=1", 20)
+        moved = await SandboxClient.fetch_url(box, "https://api.example.org/moved", 20)
     finally:
         server.shutdown()
     assert found["status"] == 200 and found["body"] == (b'{"ok": 1}' * 10)[:21]  # limit + 1: enough to say it was cut
     assert moved == {"error": "redirected", "status": 302}
-    assert [path for path, _ in seen] == ["/now", "/moved"]  # the redirect's target was never asked for
+    assert [path for path, _ in seen] == ["/now?city=1", "/moved"]  # the redirect's target was never asked for
+    assert all(headers.get("Host") == "api.example.org" for _, headers in seen)
     assert not any("Cookie" in headers or "Authorization" in headers for _, headers in seen)
+    # One lookup in the fetching process, then the connection goes to the very address it checked, with the name as SNI.
+    assert box.seen[:3] == ["lookup api.example.org", f"connect {PUBLIC_IP} 443", "sni api.example.org"]
+
+
+@pytest.mark.parametrize("addresses", [["127.0.0.1"], [PUBLIC_IP, "172.17." + "0.3"], [HOME_LAN], ["::1"]])
+async def test_a_name_that_rebinds_to_a_private_address_in_the_container_is_not_fetched(addresses):
+    """The host's lookup said public; the container's own lookup, the one that counts, says otherwise."""
+    from dom.desktop.client import SandboxClient
+
+    server, seen = local_server()
+    box = Container(server.server_port, addresses)
+    try:
+        found = await SandboxClient.fetch_url(box, "https://api.example.org/now", 20)
+    finally:
+        server.shutdown()
+    assert found == {"error": "private"}
+    assert seen == [] and not any(line.startswith("connect") for line in box.seen)
 
 
 async def test_a_sample_url_carrying_private_notes_or_refused_by_a_site_rule_is_not_fetched(make_app):
@@ -173,6 +222,10 @@ async def test_a_sample_url_carrying_private_notes_or_refused_by_a_site_rule_is_
     encoded = "https://api.example.org/q?text=" + note.replace(" ", "+")
     assert await worker._sample_refusal(encoded) == "notes"
     assert await worker._sample_refusal("https://api.example.org/q?text=" + note.replace(" ", "%20")) == "notes"
+    (app.home.root / "private" / "NOTES.md").write_text("- Watches costs.\n")  # a short note counts in a URL too
+    assert await worker._sample_refusal("https://api.example.org/q?text=Watches%20costs.") == "notes"
+    assert await worker._sample_refusal("https://api.example.org/q?text=watches%2520costs") == "notes"  # encoded twice
+    assert await worker._sample_refusal("https://api.example.org/q?watches=1&costs=2") is None
     assert await worker._sample_refusal("https://api.example.org/now") is None
     await app.desktop_permissions.set_site_rule("api.example.org", "visit_site", "never")
     assert await worker._sample_refusal("https://api.example.org/now") == "refused"
@@ -339,16 +392,49 @@ async def test_the_live_check_runs_the_self_test_only(make_app, monkeypatch):
     assert found["passed"] is False and "no self-test" in found["result"]["error"]
 
 
-async def test_review_again_clears_the_live_result_and_its_tries(make_app, monkeypatch):
+async def test_review_again_clears_the_live_pass_but_never_the_tries(make_app, monkeypatch):
     app = make_app()
-    row, live = await staged(app, monkeypatch, {"output": "ok", "self_test": True})
+    failing = {"output": 5, "self_test": True}
+    row, live = await staged(app, monkeypatch, {"output": "ok", "self_test": True}, failing, failing, failing)
     await app.plugins.mark_reviewed("convert", row["hash"])
     assert (await app.plugins.live_check("convert", row["hash"]))["passed"] is True
     assert await app.plugins.decide("convert", row["hash"], "reject") == "Rejected"
     await app.plugins.review_again("convert", row["hash"])
-    assert await app.plugins.live("convert", row["hash"]) is None
+    assert await app.plugins.live("convert", row["hash"]) == {"tries": 1}
     await app.plugins.mark_reviewed("convert", row["hash"])
     assert await app.plugins.decide("convert", row["hash"], "approve") == LIVE_FIRST  # the old pass does not count
+    for _ in range(LIVE_TRIES - 1):
+        await app.plugins.live_check("convert", row["hash"])
+    for _ in range(2):  # rejecting and reviewing again never buys more runs online for the same bytes
+        assert await app.plugins.decide("convert", row["hash"], "reject") == "Rejected"
+        await app.plugins.review_again("convert", row["hash"])
+        await app.plugins.mark_reviewed("convert", row["hash"])
+        with pytest.raises(ValueError, match="tried live 3 times"):
+            await app.plugins.live_check("convert", row["hash"])
+    assert live.calls.count(True) == LIVE_TRIES
+
+
+async def test_a_check_from_an_earlier_review_never_passes_a_later_one(make_app, monkeypatch):
+    import asyncio
+
+    app = make_app()
+    row, live = await staged(app, monkeypatch)
+    await app.plugins.mark_reviewed("convert", row["hash"])
+    loop = asyncio.get_running_loop()
+
+    def reviewed_again_meanwhile(plugin, sample, *, network=False):  # the owner rejects, reopens and reads it again
+        async def again():
+            assert await app.plugins.decide("convert", row["hash"], "reject") == "Rejected"
+            await app.plugins.review_again("convert", row["hash"])
+            await app.plugins.mark_reviewed("convert", row["hash"])
+        asyncio.run_coroutine_threadsafe(again(), loop).result()
+        return {"output": "ok", "self_test": True}
+
+    monkeypatch.setattr(app.plugin_runner, "trial", reviewed_again_meanwhile)
+    with pytest.raises(ValueError, match="Plugin changed"):
+        await app.plugins.live_check("convert", row["hash"])
+    assert (await app.plugins.live("convert", row["hash"])).get("passed") is not True
+    assert await app.plugins.decide("convert", row["hash"], "approve") == LIVE_FIRST
 
 
 async def test_a_busy_check_keeps_a_result_another_check_stored(make_app, monkeypatch):
@@ -422,3 +508,17 @@ class Plugin(unittest.TestCase):
         self.assertEqual(domtest.call("tool", "now", web={"https://api.example.org/now": '{"temperature_2m": 21}'}), "21")
 """)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+async def test_a_short_private_note_in_a_sample_url_stops_the_build_before_it_starts(make_app):
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL
+    from dom.tools import TurnCtx
+
+    app = make_app()
+    worker = await worker_for(app, INVALID)
+    app.home.scoped(allow_private=True)._write_regular("private/NOTES.md", "- Watches costs.\n")
+    turn = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, desktop=app.desktop_worker, app=app)
+    args = {"name": "weather", "brief": "Show the weather.", "sample_urls": ["https://api.example.org/q?about=watches+COSTS"]}
+    refused = await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    assert refused.startswith("error: Not started:") and "private" in refused
+    assert worker.busy() is False and await app.proposals.pending() == []

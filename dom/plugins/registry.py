@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 import shutil
 import sqlite3
 import tomllib
@@ -256,7 +257,11 @@ class PluginRegistry:
     async def live_check(self, name: str, digest: str) -> dict:
         """The owner's Try it live (spec §4, decision 2): a reviewed, pending network plugin's self-test, run once with
         the network on, at most LIVE_TRIES times per hash. The self-test takes no arguments, so nothing of Dom's goes
-        out with it. Raises ValueError with what the owner should do instead."""
+        out with it. Raises ValueError with what the owner should do instead.
+
+        The tries count per hash and never reset (Review again clears only the result). A result belongs to the review
+        it followed: it is stored only while that very review stands (`plugin-reviewed` holds a new token each time),
+        and Approve takes a pass only from the review that stands now."""
         key = f"plugin-live:{name}:{digest}"
         async with self.lock:
             plugin = (await self._scan()).get(name)
@@ -267,7 +272,8 @@ class PluginRegistry:
             row = next((row for row in await self.store.list_plugins() if row["name"] == name), None)
             if row is None or row["hash"] != digest or row["status"] != "pending":
                 raise ValueError("Only a version waiting for your review can be tried live.")
-            if not await self.store.kv_get(f"plugin-reviewed:{name}:{digest}"):
+            review = await self.store.kv_get(f"plugin-reviewed:{name}:{digest}")
+            if not review:
                 raise ValueError("Read the code first: a plugin goes online only after your review.")
             before = await self.live(name, digest) or {"tries": 0}
             if before["tries"] >= LIVE_TRIES:
@@ -285,9 +291,10 @@ class PluginRegistry:
         async with self.lock:  # only onto the version it ran on, still waiting: never after a delete, a decision or a new review
             row = next((row for row in await self.store.list_plugins() if row["name"] == name), None)
             now = await self.live(name, digest)
-            if row is None or row["hash"] != digest or row["status"] != "pending" or now is None:
+            current = await self.store.kv_get(f"plugin-reviewed:{name}:{digest}")
+            if row is None or row["hash"] != digest or row["status"] != "pending" or now is None or current != review:
                 raise ValueError("Plugin changed while it was tried live. Open the dashboard to review the current version.")
-            found = {"tries": now["tries"], "result": result,
+            found = {"tries": now["tries"], "result": result, "review": review,
                      "passed": result["error"] is None and result["label"] == "self-test"}
             await self.store.kv_set(key, json.dumps(found))
         await self.store.record_owner_event(
@@ -421,7 +428,7 @@ class PluginRegistry:
         key = f"plugin-reviewed:{name}:{digest}"
         async with self.lock:
             if await self.store.kv_get(key) is None:
-                await self.store.kv_set(key, "yes")
+                await self.store.kv_set(key, secrets.token_hex(16))  # a new token per review: a live check names its own
                 await self.store.record_owner_event(f"Reviewed plugin {name} ({digest[:12]}) code on the dashboard")
 
     async def decide(self, name: str, digest: str, decision: str) -> str:
@@ -440,9 +447,11 @@ class PluginRegistry:
                 return "Plugin changed. Open the dashboard to review the current version."
             snapshot = None
             if decision == "approve":
-                if not await self.store.kv_get(f"plugin-reviewed:{name}:{digest}"):
+                review = await self.store.kv_get(f"plugin-reviewed:{name}:{digest}")
+                if not review:
                     return "Open the dashboard to review this plugin before approving."
-                if found[name].manifest.network and not (await self.live(name, digest) or {}).get("passed"):
+                live = await self.live(name, digest) or {}
+                if found[name].manifest.network and not (live.get("passed") is True and live.get("review") == review):
                     return LIVE_FIRST
                 snapshot = {path: content.decode("utf-8") for path, content in found[name].files.items()}
             if decision == "reject" and (restored := await self._restore(name, digest)) is not None:

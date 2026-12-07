@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from dom.desktop.tools import untrusted
 from dom import guard, projects
-from dom.guard import check_local_private_text
+from dom.guard import check_local_private_text, check_url_private_text
 from dom.models import Scope
 from dom.plugins.manifest import Plugin, ToolManifest
 from dom.plugins.runner import MAX_OUTPUT, PluginError
@@ -44,7 +44,8 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         if why is not None and not isinstance(why, str):
             raise ValueError("why must be text")
         urls = projects.check_samples(args.get("sample_urls"))
-        check_local_private_text(app.config, app.home, [name, brief, why or "", *projects.sample_texts(urls)])
+        check_local_private_text(app.config, app.home, [name, brief, why or ""])
+        check_url_private_text(app.config, app.home, urls)
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
     except (ValueError, projects.ProjectError) as error:
         return f"error: Not started: {error}."

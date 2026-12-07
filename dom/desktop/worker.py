@@ -1089,8 +1089,7 @@ class DesktopWorker:
         """Why a build may not fetch this sample URL, or None: private notes in it (even spelled into its query), or
         a site rule other than Allow. Nobody is asked mid-build, so Ask counts as no."""
         try:
-            await asyncio.to_thread(
-                guard.check_local_private_text, self.app.config, self.app.home, projects.sample_texts([url]))
+            await asyncio.to_thread(guard.check_url_private_text, self.app.config, self.app.home, [url])
         except ValueError:
             return "notes"
         host = url_host(url) or ""

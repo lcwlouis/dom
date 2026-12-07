@@ -3485,9 +3485,14 @@ class Store:
                 row = conn.execute("SELECT status FROM plugins WHERE name = ? AND hash = ?", (name, digest)).fetchone()
                 if row is None or row["status"] != "disabled" or not self._set_plugin_status(name, digest, "pending"):
                     return False
-                conn.execute(  # a live check counts for the review it followed: review again, try it live again
-                    "DELETE FROM kv WHERE key IN (?, ?, ?)",
-                    (f"plugin-reviewed:{name}:{digest}", f"plugin-ended:{name}:{digest}", f"plugin-live:{name}:{digest}"),
+                conn.execute(
+                    "DELETE FROM kv WHERE key IN (?, ?)", (f"plugin-reviewed:{name}:{digest}", f"plugin-ended:{name}:{digest}"),
+                )
+                # A live check counts for the review it followed, so its result goes; its tries are the hash's and stay.
+                conn.execute(
+                    "UPDATE kv SET value = json_object('tries', COALESCE(json_extract(value, '$.tries'), 0)) "
+                    "WHERE key = ? AND json_valid(value)",
+                    (f"plugin-live:{name}:{digest}",),
                 )
                 return True
 

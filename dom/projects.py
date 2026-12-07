@@ -36,7 +36,7 @@ import time
 import tomllib
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
-from urllib.parse import unquote_plus, urlsplit
+from urllib.parse import urlsplit
 
 from dom.plugins.manifest import read_plugin, validate_name
 from dom.workspace import Tree, WorkspaceError
@@ -188,12 +188,6 @@ def check_samples(urls: object) -> list[str]:
     if not isinstance(urls, list) or len(urls) > SAMPLES:
         raise ProjectError(f"sample_urls is a list of at most {SAMPLES} URLs")
     return list(dict.fromkeys(check_sample_url(url) for url in urls))
-
-
-def sample_texts(urls: list[str]) -> list[str]:
-    """Sample URLs as the private-text check reads them: as written and decoded (%20 and + as spaces), so a note
-    spelled into a query string is caught as plainly as one in a brief."""
-    return [text for url in urls for text in (url, unquote_plus(url))]
 
 
 def sample_header(url: str, day: str) -> str:
