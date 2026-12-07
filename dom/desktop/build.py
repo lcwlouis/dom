@@ -112,7 +112,7 @@ class Build:
     served: tuple[int, str] | None = None  # the app serve started: its process id and the folder it runs in
     returned: bool = False  # the project is back in the projects folder, out of the container
     # The container's internet for the build (dom.desktop.offline): what the check inside it found once cut, whether
-    # it was still cut at the end ("held"), and whether it came back afterwards ("restored").
+    # it was still cut at the end ("held"), and whether the container was removed afterwards ("removed").
     offline: dict = field(default_factory=dict)
     test_seconds: int = TEST_SECONDS
     serve_seconds: int = SERVE_SECONDS

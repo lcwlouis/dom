@@ -14,6 +14,7 @@ from dom import projects
 from dom.actions import Actions, Bubble
 from dom.desktop import build as building, tools
 from dom.desktop.build import BuildError, git_args, loopback_port
+from dom.desktop.client import SandboxError
 from dom.desktop.worker import KEEP_RESULTS, PRUNE_STEPS, TRIM_BATCH, _Results
 from dom.tools import TurnCtx, core_tools
 from dom.turn_ledger import TurnLedger, verify
@@ -784,13 +785,15 @@ def test_reap_finds_every_process_that_touches_the_projects_folder(tmp_path):
     assert build_helper.reap({"mount": "/projects", "proc": str(tmp_path / "none")})["verified"] is False
 
 
-async def test_a_container_whose_leftovers_cannot_be_proven_gone_is_stopped(make_app, tmp_path):
+async def test_every_build_ends_by_removing_its_container_and_reaps_one_that_stays(make_app, tmp_path):
     app = make_app()
     worker = await worker_for(app, INVALID)
-    stopped = []
+    stopped, reaped = [], []
 
     async def stop():
         stopped.append(True)
+        if len(stopped) > 1:
+            raise SandboxError("could not stop the desktop container")
 
     worker.sandbox.stop = stop
 
@@ -799,19 +802,28 @@ async def test_a_container_whose_leftovers_cannot_be_proven_gone_is_stopped(make
             raise AssertionError("the reap goes through docker exec, not the container's shell")
 
     async def unsure(code):
+        reaped.append(code)
         return {"stdout": '\n{"verified": false, "killed": [], "left": []}\n'}
 
     worker.sandbox.exec_helper = unsure
 
-    projects.prepare(app.home.root, projects.build_spec({"project": "tides", "why": "Charts", "test_command": "true"}))
-    projects.check_out(app.home.root, "default", "owner", "tides")
-    snapshot = {"kind": "owner", "name": "tides", "checks": "build_test", "manifest": {}, "created": False}
-    task_id = await app.store.enqueue_desktop_task(OWNER, "One", "default", build=snapshot)
-    build = building.Build("owner", "tides", "build_test", projects.Manifest("tides", "y", "true"), "d1",
-                           container="default", home=app.home.root)
-    await worker._return_build(Unsure(), task_id, build)
-    assert stopped and json.loads((await task_row(app, task_id))["build_end_json"])["tests"] == {}
-    assert (app.home.root / "projects" / "owner" / "tides").is_dir()  # back, and recorded only once it was
+    async def build_once(name):
+        projects.prepare(app.home.root, projects.build_spec({"project": name, "why": "Charts", "test_command": "true"}))
+        projects.check_out(app.home.root, "default", "owner", name)
+        snapshot = {"kind": "owner", "name": name, "checks": "build_test", "manifest": {}, "created": False}
+        task_id = await app.store.enqueue_desktop_task(OWNER, "One", "default", build=snapshot)
+        build = building.Build("owner", name, "build_test", projects.Manifest(name, "y", "true"), "d1",
+                               container="default", home=app.home.root)
+        await worker._return_build(Unsure(), task_id, build)
+        assert json.loads((await task_row(app, task_id))["build_end_json"])["tests"] == {}
+        assert (app.home.root / "projects" / "owner" / name).is_dir()  # back, and recorded only once it was
+        await app.store.update_desktop_task(task_id, OWNER, ("queued",), "done")  # one queued task at a time
+
+    await build_once("tides")
+    assert stopped == [True] and not reaped  # removed: nothing of the build is left to reap
+    await build_once("charts")
+    assert len(stopped) == 2 and len(reaped) == 1  # not removed: what still touches /projects is killed first
+    assert "could not remove the default desktop container" in str(app.bot.calls)
 
 
 # ---- re-check fixes: the staging folder ---------------------------------------------------------------------------------

@@ -163,7 +163,7 @@ The owner's idea is the centre of this: the work lives on Dom's desktop, he runs
 | How often | Shares the existing **one task a night**: a night is reading, building, or nothing | Within the daily subscription caps |
 | Projects | `projects/own/` only | `projects/owner/`, or a copy of something from the workspace |
 | Engine | A, local model | A by default; B when the owner asks or Dom proposes it on the start card |
-| Internet | None. Research happens on reading nights and is carried into the project as notes. | None during a build, engine A included (owner decision, 2026-12-07): the build container's routes and DNS are cut for its length. Engine B only its vendor's endpoints, through the proxy |
+| Internet | None. Research happens on reading nights and is carried into the project as notes. | None during a build, engine A included (owner decision, 2026-12-07): the build container is cut off for its length and removed after. Engine B only its vendor's endpoints, through the proxy |
 | Packages | None at first: Python and Node with what is on the image | The same, until question 3 is answered |
 
 Guests and groups never start builds. A friend asking "can you make me X" gets the normal "I'll ask" path to the owner.
@@ -177,8 +177,9 @@ Guests and groups never start builds. A friend asking "can you make me X" gets t
   subscription credentials on the host side. Project files are scanned with the existing secret patterns before a
   receipt, archive or Library piece is made, and a hit blocks the archive.
 - **Egress, by container:**
-  - desktop (owner tasks): internet without LAN, as today; during a build, no internet at all (default routes and
-    Docker's DNS cut for the build's length, checked from inside the container, restored after);
+  - desktop (owner tasks): internet without LAN, as today; during a build, no internet and no other container (routes,
+    Docker's DNS and every packet but those to the gateway cut for the build's length, checked from inside the
+    container; the container is removed after the build);
   - self-work, reading nights: as today;
   - self-work, build nights: no network at all;
   - coder: only the proxy's one port. Codex and Claude Code (engine B, phase 5) will reach only their vendor's

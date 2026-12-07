@@ -86,31 +86,32 @@ class LocalBox:
         self.helper_runs = 0
         self.exec_runs = 0
         self.check_runner = LocalRunner()
-        # The container's internet (LocalSandbox.cut_internet and the rest): "open" or "cut", every change in `network`.
+        # The container's internet (LocalSandbox.cut_internet and check_network): "open" or "cut", every call in
+        # `network`. A stop removes the container, so the next one is open again.
         self.net = "open"
         self.network: list[str] = []
-        self.cut_fails = self.restore_fails = False
+        self.cut_fails = self.stop_fails = False
 
     async def cut_internet(self):
         self.network.append("cut")
         if self.cut_fails:
+            self.net = "half"
             raise SandboxError("Dom could not cut the desktop's internet")
         self.net = "cut"
         return await self.check_network()
 
-    async def restore_internet(self):
-        self.network.append("restore")
-        if self.restore_fails:
-            raise SandboxError("Dom could not restore the desktop's internet")
-        self.net = "open"
-
     async def check_network(self):
         self.network.append("check")
-        return {"routes": 0, "dns": "fails"} if self.net == "cut" else {"routes": 1, "dns": "resolves"}
+        if self.net == "cut":
+            return {"routes": 0, "dns": "fails", "resolver": "silent"}
+        return {"routes": 1, "dns": "resolves", "resolver": "answers"}
 
     async def stop(self):
-        self.stops += 1  # a build whose leftover processes could not be proven gone stops the container
-        self.net = "open"  # the next container starts with its routes
+        self.stops += 1  # every build ends by removing its container
+        self.network.append("stop")
+        if self.stop_fails:
+            raise SandboxError("could not stop the desktop container")
+        self.net = "open"
 
     def status(self):
         return "ready"

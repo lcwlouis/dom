@@ -555,20 +555,6 @@ class DesktopWorker:
                 keep = None
         projects.recover(home, self.container, keep)
 
-    async def _recover_internet(self) -> None:
-        """At startup, when a container the previous process left could not be stopped: a build may have cut its
-        internet, so put it back. Only a container builds run in (one with a projects staging folder); a failure is
-        reported. Never raises."""
-        restore = getattr(self.sandbox, "restore_internet", None)
-        staging = projects.projects_dir(self.app.home.root) / projects.BUILDING / self.container
-        if restore is None or not staging.is_dir():
-            return
-        try:
-            await restore()
-        except (SandboxError, OSError, ValueError, TimeoutError) as exc:
-            log.warning("could not restore the internet of a stray desktop container (%s)", exc)
-            await self._report_restore_failure("After a build the last Dom process left")
-
     def _launch(self, task_id: int, chat_id: int, *, guest: bool = False) -> None:
         # Do not inherit the caller's chat request or turn-log context.
         run = self._run_guest_task if guest else self._run
@@ -578,19 +564,22 @@ class DesktopWorker:
         """Stop a container a previous process left, then restart this container's queued tasks and fail the
         ones that were in flight. `rows` are its active tasks; DesktopFleet passes them after it has dropped
         the staged documents no queued task owns (this worker only knows its own tasks)."""
+        stray = False
         if (stop := getattr(self.sandbox, "stop", None)) is not None:
             try:
                 await stop()  # a container left by a previous process has no owner and no known API key
             except SandboxError as exc:
                 log.warning("could not stop a stray desktop container (%s)", exc)
-                await self._recover_internet()
+                stray = True
             else:
-                self.screen_reset()  # a build's cut of the container's internet went with it
+                self.screen_reset()  # a build's cut of the container went with it
         await self._recover_staging()  # a build the previous process never finished gives its project back
         chat_id = self.app.owner_id
         if rows is None:
             rows = await self.app.store.desktop_tasks(chat_id, active=True, container=self.container) if chat_id is not None else []
             drop_stale(self.app.home.root, {row["id"] for row in rows if row["status"] == "queued"})
+        if stray and any(row["status"] != "queued" and row.get("build_json") for row in rows):
+            await self._report_not_removed("After a build that was running when Dom last stopped")
         if chat_id is None:
             return
         had_handoff = False
@@ -1059,7 +1048,8 @@ class DesktopWorker:
 
     async def _open_build(self, client: SandboxClient, row: dict) -> building.Build | None:
         """The build a task is, ready to work on, or None for a plain task. A build needs the projects folder in this
-        container: a remote desktop, or one started without the folder, cannot run it."""
+        container: a remote desktop, or one started without the folder, cannot run it. Its container is cut off from
+        the internet first (dom.desktop.offline), and removed if the build then fails to start."""
         if not row.get("build_json"):
             return None
         if not getattr(self.sandbox, "projects_mounted", False):
@@ -1073,27 +1063,26 @@ class DesktopWorker:
         try:
             return await self._move_in(client, row, build)
         except BaseException:
-            await asyncio.shield(self._restore_internet(build))
+            await asyncio.shield(self._remove_after_build(build))
             raise
 
     async def _cut_internet(self, build: building.Build) -> None:
-        """No internet in the container for the build, proven from inside it, or no build (dom.desktop.offline). A cut
-        that fails halfway is put back before the error."""
+        """No internet in the container for the build, proven from inside it, or no build. A cut that failed may be
+        half made, so that container is removed before the error."""
         cut = getattr(self.sandbox, "cut_internet", None)
         if cut is None:
             raise SandboxError("builds need a local desktop whose internet Dom can cut")
-        build.offline = {"cut": True}  # from here a restore runs, whatever happens
         try:
             found = await cut()
-        except NetworkUntouched as error:  # the helper never ran: there is nothing to put back
-            build.offline = {}
+        except NetworkUntouched as error:  # the helper never ran: nothing changed
             raise SandboxError(f"the build could not start without internet: {error}") from None
         except BaseException as error:
-            await asyncio.shield(self._restore_internet(build))
+            build.offline = {"cut": False}
+            await asyncio.shield(self._remove_after_build(build))
             if isinstance(error, SandboxError):
                 raise SandboxError(f"the build could not start without internet: {error}") from None
             raise
-        build.offline.update(routes=found["routes"], dns=found["dns"])
+        build.offline = {"cut": True, **found}
 
     async def _move_in(self, client: SandboxClient, row: dict, build: building.Build) -> building.Build:
         previous = [item for item in await self.app.store.project_builds(build.project, limit=20) if item["id"] != row["id"]]
@@ -1122,93 +1111,78 @@ class DesktopWorker:
         return build
 
     async def _return_build(self, client: SandboxClient, task_id: int, build: building.Build) -> None:
-        """Move the project out of the container, once. First kill whatever there still touches /projects (a server
-        or shell the build left), stopping the whole container when the helper does not confirm it. On a local desktop
-        the helper starts from this machine with `docker exec`, not through the container's shell. It is still
-        housekeeping, so leftovers don't watch the next build, not a boundary: a process of the same user could get in
-        its way, and nothing the checks or the receipt rely on is read in the container. Then, with the project back here, record the test fingerprints the next build
-        compares; a project that could not come back records nothing, which the next build reads as unknown."""
+        """End a build in the container, once: check from inside it that its internet was still cut, then remove the
+        container, so nothing the build left running there outlives it (the next task starts a fresh one, with its
+        usual network), and only then move the project out. When the container can't be removed it stays cut, the
+        owner and Dom are told, and Dom kills what still touches /projects before moving the project (best effort:
+        the reap is housekeeping, not a boundary, and nothing the checks rely on is read in the container). Then,
+        with the project back here, record the test fingerprints the next build compares; a project that could not
+        come back records nothing, which the next build reads as unknown."""
         if build.returned:
             return
         build.returned = True
-        stopped = False
+        removed = False
         try:
-            try:
-                answer = await building.helper(client, {"action": "reap", "mount": build.mount},
-                                               via=getattr(self.sandbox, "exec_helper", None))
-                clean = answer.get("verified") is True and not answer.get("left")
-            except (SandboxError, OSError, ValueError, TimeoutError):
-                clean = False
-            if not clean and (stop := getattr(self.sandbox, "stop", None)) is not None:
-                log.warning("build %s: processes left in /projects could not all be stopped; stopping the desktop", build.ref)
+            if build.offline.get("cut"):
                 try:
-                    await stop()
-                except SandboxError as exc:
-                    log.warning("could not stop the desktop after a build (%s)", exc)
-                else:
-                    stopped = True
-                    self.screen_reset()
+                    build.offline["held"] = offline.is_cut(await self.sandbox.check_network())
+                except (SandboxError, OSError, ValueError, TimeoutError) as exc:
+                    log.warning("build %s: the cut could not be checked at the end (%s)", build.ref, exc)
+                    build.offline["held"] = None
+            removed = await asyncio.shield(self._remove_after_build(build))
         finally:
             try:
-                projects.check_in(build.home, self.container, build.kind, build.name)
+                if not removed:
+                    await self._reap(client, build)
             finally:
-                # Only once nothing of the build runs in the container any more: its internet comes back.
-                await asyncio.shield(self._end_offline(build, stopped))
+                projects.check_in(build.home, self.container, build.kind, build.name)
         if projects.staged_in(build.home, build.kind, build.name) is not None:
             return
         end = await asyncio.to_thread(projects.fingerprint, build.home, build.home_parts)
         await self.app.store.set_build_end(task_id, json.dumps({"tests": end}))
 
-    async def _end_offline(self, build: building.Build, stopped: bool) -> None:
-        """At a build's end: check from inside the container that its internet was still cut, then put it back. A
-        container that was stopped took its cut with it (a new one starts with its routes). Never raises."""
-        if not build.offline.get("cut") or "restored" in build.offline:
-            return
-        if stopped:
-            build.offline["restored"] = "stopped"
-            return
+    async def _reap(self, client: SandboxClient, build: building.Build) -> None:
+        """Kill whatever in a container that could not be removed still touches /projects, with `docker exec` from
+        this machine on a local desktop. Never raises."""
         try:
-            build.offline["held"] = offline.is_cut(await self.sandbox.check_network())
+            await building.helper(client, {"action": "reap", "mount": build.mount},
+                                  via=getattr(self.sandbox, "exec_helper", None))
         except (SandboxError, OSError, ValueError, TimeoutError) as exc:
-            log.warning("build %s: the cut could not be checked at the end (%s)", build.ref, exc)
-            build.offline["held"] = None
-        await self._restore_internet(build)
+            log.warning("build %s: processes left in /projects could not be stopped (%s)", build.ref, exc)
 
-    async def _restore_internet(self, build: building.Build) -> None:
-        """Give the container its internet back after a build, for the plain tasks that follow. When that fails, stop
-        it (a container Dom starts next has its routes) and tell the owner and Dom. Never raises."""
-        if "restored" in build.offline:
-            return
+    async def _remove_after_build(self, build: building.Build) -> bool:
+        """Remove the container a build ran in (or was cut for), so its cut and anything the build left running go
+        with it. On failure it stays as it is (cut off) and the owner and Dom are told; no task runs in it, because
+        the next start removes it first. Never raises."""
+        if "removed" in build.offline:
+            return build.offline["removed"]
+        stop = getattr(self.sandbox, "stop", None)
         try:
-            await self.sandbox.restore_internet()
-        except (SandboxError, OSError, ValueError, TimeoutError) as exc:
-            log.warning("build %s: the desktop's internet could not be restored (%s)", build.ref, exc)
-            build.offline["restored"] = False
-            await self._report_restore_failure(f"After build {build.ref}")
-        else:
-            build.offline["restored"] = True
+            if stop is None:
+                raise SandboxError("this desktop cannot be removed")
+            await stop()
+        except (SandboxError, OSError) as exc:
+            log.warning("build %s: the desktop container could not be removed (%s)", build.ref, exc)
+            if build.offline.get("cut"):
+                build.offline["removed"] = False
+            await self._report_not_removed(f"After build {build.ref}")
+            return False
+        self.screen_reset()
+        if build.offline.get("cut"):
+            build.offline["removed"] = True
+        return True
 
-    async def _report_restore_failure(self, after: str) -> None:
-        stopped = False
-        if (stop := getattr(self.sandbox, "stop", None)) is not None:
-            try:
-                await stop()
-            except SandboxError as exc:
-                log.warning("could not stop the desktop after its internet was not restored (%s)", exc)
-            else:
-                stopped = True
-                self.screen_reset()
-        what = ("Dom stopped it, so the next task starts a fresh one with internet" if stopped else
-                "Dom could not stop it either; it is removed before the next task starts")
-        text = f"{after}, the {self.container} desktop's internet could not be put back. {what}."
+    async def _report_not_removed(self, when: str) -> None:
+        text = (f"{when}, Dom could not remove the {self.container} desktop container. It stays cut off from the "
+                "internet, and no task runs in it: the next one starts only once Dom can remove it.")
         try:
             await self.app.store.record_owner_event(text)
         except Exception as exc:
-            log.warning("could not record the restore failure (%s)", type(exc).__name__)
+            log.warning("could not record a desktop that was not removed (%s)", type(exc).__name__)
         try:
             await self._alert_owner(text)
         except Exception as exc:
-            log.warning("could not tell the owner about the restore failure (%s)", type(exc).__name__)
+            log.warning("could not tell the owner about a desktop that was not removed (%s)", type(exc).__name__)
 
     async def _close_build(self, client: SandboxClient, run: Run, progress: Progress) -> tuple[SendFile, ...]:
         """Dom's own checks once the engine stopped: commit what it left in the container, move the project back here,

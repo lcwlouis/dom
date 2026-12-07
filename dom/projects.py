@@ -919,10 +919,10 @@ def passed(receipt: dict) -> dict[str, bool]:
 
 
 def offline_held(receipt: dict) -> bool:
-    """False only when Dom's check found the build container with a way out at the build's end (dom.desktop.offline).
-    A receipt from before builds were cut has no record and counts as held."""
+    """Whether Dom's check found the build container still cut off at the build's end (dom.desktop.offline). A check
+    that could not run counts as not held. A receipt from before builds were cut has no record and counts as held."""
     found = receipt.get("offline")
-    return not isinstance(found, dict) or found.get("held") is not False
+    return not isinstance(found, dict) or found.get("held") is True
 
 
 def outcome(receipt: dict, engine: str | None) -> str:
@@ -1015,17 +1015,17 @@ def offline_lines(found: object) -> list[str]:
     """The build container's internet, as Dom's code checked it (dom.desktop.offline)."""
     if not isinstance(found, dict) or not found.get("cut"):
         return []
-    lines = ["Internet: cut for the build. Checked from inside the desktop before it began: no route out, and names "
-             "did not resolve."]
+    lines = ["Internet: cut for the build. Checked from inside the desktop before it began: no route out, names did "
+             "not resolve, and Docker's resolver did not answer."]
     if found.get("held") is False:
-        lines.append("At the end the desktop had a way out again, so this build is not done.")
-    elif found.get("restored") == "stopped":
-        lines.append("The desktop was stopped at the end, which took the cut with it; it was not checked again.")
-    elif found.get("held") is None:
-        lines.append("Whether it was still cut at the end could not be checked.")
-    if found.get("restored") is False:
-        lines.append("Its internet could not be put back afterwards; Dom told you, and the next task starts on a fresh "
-                     "desktop.")
+        lines.append("At the end the desktop could reach out again, so this build is not done.")
+    elif found.get("held") is not True:
+        lines.append("Whether it was still cut at the end could not be checked, so this build is not done.")
+    if found.get("removed") is True:
+        lines.append("The desktop container was removed after the build, with anything still running in it.")
+    elif found.get("removed") is False:
+        lines.append("The desktop container could not be removed after the build. It stays cut off, Dom told you, and "
+                     "no task runs in it until it is removed.")
     return lines
 
 
