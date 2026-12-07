@@ -44,3 +44,26 @@ test("the checklist groups the parts by how much they matter and never shows a k
   await expect(page.getByText("Telegram", { exact: true }).first()).toBeVisible();
   expect(await page.content()).not.toMatch(/sk-or-v1-[A-Za-z0-9]{16}/);
 });
+
+test("setup mode's page walks the steps, then Start shows the claim line", async ({ page }) => {
+  // A required step with nothing saved has no Next: it is saved first (the server's answer canned).
+  await page.route("**/api/onboarding/apply", async (route) => {
+    await route.fulfill({ json: { ok: true, changed: true, detail: "", test: { status: "ok", detail: "", checked: true, confirmation: "", bot: "", notices: [] } } });
+  });
+  await page.route("**/api/onboarding/start", async (route) => {
+    await route.fulfill({ status: 202, json: { handover: "local", bot: "dombot", claimed: false, claim_line: "/claim abcdEFGH1234" } });
+  });
+  await page.goto("/app/onboarding");
+  await expect(page.getByRole("heading", { level: 1, name: "Set up Dom" })).toBeVisible();
+  // No menu around it: setup mode has nothing else to show.
+  await expect(page.getByRole("navigation", { name: /main|primary/i })).toHaveCount(0);
+  for (let step = 0; step < 12 && !(await page.getByRole("button", { name: "Start Dom" }).isVisible()); step++) {
+    const advance = page.getByRole("button", { name: /^(Next|Skip for now|Review and start)$/ });
+    if (!(await advance.count())) await page.getByRole("button", { name: "Save", exact: true }).click();
+    await advance.first().click();
+  }
+  await page.getByRole("button", { name: "Start Dom" }).click();
+  await expect(page.getByText("Dom is starting")).toBeVisible();
+  await expect(page.getByText("/claim abcdEFGH1234")).toBeVisible();
+  await expect(page.getByText("@dombot")).toBeVisible();
+});

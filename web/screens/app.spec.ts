@@ -47,6 +47,8 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   // System → Setup: what is set up and what isn't, by tier, with each part's Set up / Change, and one part's wizard.
   { name: "system-setup", path: "/app/system/setup", heading: "Setup" },
   { name: "setup-wizard", path: "/app/setup/search", heading: "Set up" },
+  // Setup mode's page for a home nobody has set up: the wizard alone, with no menu around it.
+  { name: "onboarding", path: "/app/onboarding", heading: "Set up Dom" },
   // Library → Media (R9): kept media as strips, one opened with its photo, task files and exports.
   { name: "work-library", path: "/app/work/library", heading: "Media" },
   { name: "work-library-detail", path: "/app/work/library", heading: "Media", strip: "Dom on a park bench" },
