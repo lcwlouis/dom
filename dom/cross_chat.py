@@ -93,6 +93,7 @@ class CrossChat:
         self._stopping = False
         self._sending = False
         self._next_due: datetime | None = None  # the soonest pending send's time, so the worker wakes for it
+        self._held: dict[tuple[int, int], dict] = {}  # (chat, message) `alert` left to `noticed`, with the rule it held for
 
     def now(self) -> datetime:
         return self.dispatch.now().astimezone(timezone.utc)
@@ -103,7 +104,8 @@ class CrossChat:
 
     async def alert(self, msg: IncomingMessage) -> None:
         """Today's alert for a group message that names the owner or replies to him. With pings on and Jev at hand, a
-        bare reply waits for Jev's `for_owner` answer (`noticed`), since replying to him is not always asking for him."""
+        bare reply waits for Jev's `for_owner` answer (`noticed`), since replying to him is not always asking for him,
+        and so does a mention his never-words may cover, held for the rule as it is now."""
         if not msg.mentions_owner or msg.is_bot or msg.chat_type == "private" or msg.sender_id == self.app.owner_id:
             return  # the owner naming himself is no call for his attention
         why = "replied to the owner" if msg.replies_to_owner else "mentioned the owner"
@@ -113,6 +115,8 @@ class CrossChat:
                 await self._ping(msg, "group", f"{why}; Jev could not weigh the owner's words", held=held)
                 return
             if (held is not None or msg.replies_to_owner) and self.dispatch.judging(msg):
+                if held is not None:
+                    self._held[(msg.chat_id, msg.msg_id)] = held
                 return  # `noticed` decides, with Jev's answer
         await self._ping(msg, "group", why)
 
@@ -131,16 +135,22 @@ class CrossChat:
             if verdict is not None and verdict.for_owner is not None and verdict.for_owner_confidence is not None
             else "Jev gave no answer"
         )
-        held = await self._held_by_words(msg) if mode == "on" and msg.mentions_owner else None
-        # only an arrival calls this, so `alert` left these here: a bare reply, or a ping the owner's words may cover
-        deferred = mode == "on" and (msg.replies_to_owner or held is not None)
-        if held is not None:  # only a confident "someone is asking" pings past his words; nothing else does
-            why = "replied to the owner" if msg.replies_to_owner else "mentioned the owner"
+        # Only an arrival calls this, so `alert` left these here: a bare reply, or a ping held for the owner's words. The
+        # hold is decided by the rule as it was then; one he has removed since leaves an ordinary mention or reply.
+        captured = held = self._held.pop((msg.chat_id, msg.msg_id), None)
+        why = "replied to the owner" if msg.replies_to_owner else "mentioned the owner"
+        if held is not None and call not in ("asking", "urgent") and all(
+            rule["id"] != held["id"] for rule in await self.store.mind_rules()
+        ):
+            held = None  # the owner removed that rule meanwhile: an ordinary mention or reply, below
+            why += f" (the owner's rule #{captured['id']} was removed)"
+        if held is not None:  # only a confident "someone is asking" pings past his words
             if call in ("asking", "urgent"):
                 await self._ping(msg, scope, f"{why}; {judged}", level=call)
             else:
                 await self._ping(msg, scope, f"{why}; {judged}", held=held)
             return
+        deferred = mode == "on" and (msg.replies_to_owner or captured is not None)
         if msg.mentions_owner and not deferred:  # pinged on arrival: Jev's answer only goes in the log
             if verdict is not None:
                 verdict_note = judged + (": would not have pinged" if msg.replies_to_owner and call == "no" else "")
@@ -150,8 +160,8 @@ class CrossChat:
                 if call == "urgent":
                     self._wake.set()
             return
-        if deferred and call != "no":
-            await self._ping(msg, scope, f"replied to the owner; {judged}", level=call or "")
+        if deferred and (call != "no" or not msg.replies_to_owner):  # a mention pings whatever Jev says, as on arrival
+            await self._ping(msg, scope, f"{why}; {judged}", level=call or "")
         elif call in ("asking", "urgent"):
             # Jev judged the group's newest messages, not one sender: the ping names nobody it cannot be sure of.
             await self._ping(msg, scope, judged, level=call, deliver=mode == "on", named=scope != "group")

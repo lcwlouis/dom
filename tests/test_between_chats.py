@@ -1364,3 +1364,24 @@ async def test_never_words_weigh_on_doms_own_note_too(make_app):
     ))
     app.dispatch.now.advance(hours=2)
     assert (await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="One more meme.", reason="Fun")).startswith("error:")
+
+
+@pytest.mark.parametrize("reply", [False, True])
+async def test_a_held_mention_whose_rule_goes_while_jev_decides_still_pings(make_app, reply):
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="never", description="don't ping me about memes")
+
+    class RemovingJev(Jev):
+        async def decide(self, state, questions):
+            await app.store.revoke_mind_rule(1, app.dispatch.now())  # the owner removes it while Jev weighs it
+            return await super().decide(state, questions)
+
+    await with_jev(app, RemovingJev("asking", 0.6))  # unsure: no say either way
+    if reply:
+        await say(app, "and what about you?", msg_id=5, reply_to=owner_message(app))
+    else:
+        await mention(app, 5)
+    assert len(app.bot.of("send", OWNER)) == 1  # a mention or reply with no rule over it pings, as it always did
+    [item] = items(app)
+    assert item["state"] == "waiting"
