@@ -62,9 +62,21 @@ def switch_for(rules: list[dict], effect: str, *args) -> dict | None:
                  and rule_applies(rule, *args)), None)
 
 
-def lessons_for(rules: list[dict], *args) -> list[str]:
-    """What the owner taught Dom in words about this flow, for Jev's decision."""
-    return [rule["description"] for rule in rules if rule["description"] and rule_applies(rule, *args)]
+def ping_lessons(rules: list[dict], source_chat_id: int, person_id: int | None) -> list[str]:
+    """What the owner said in words about not being pinged from this chat or by this person, for Jev's question
+    whether someone is asking for him. Only rules about pings that say never: Jev reads them as "answer no", which
+    words saying "fine" or "ask me first" never mean."""
+    return [rule["description"] for rule in rules if rule["description"] and rule["kind"] == "ask"
+            and rule["effect"] == "never" and rule_applies(rule, "ask", source_chat_id, person_id)]
+
+
+def asks_first(rules: list[dict], *args) -> dict | None:
+    """The rule that makes the owner's answer wait for his Approve: one that says ask him first, or one that says never
+    in his words about this chat or person (code cannot tell whether his words cover this answer, so it asks). Words
+    that say never about pings anywhere ("don't ping me about memes") leave answers alone."""
+    return next((rule for rule in rules if rule_applies(rule, *args) and (
+        rule["effect"] == "ask" or rule["effect"] == "never" and rule["description"] and rule["scope"] != "all"
+    )), None)
 
 
 def describe_rule(rule: dict, names: dict) -> str:

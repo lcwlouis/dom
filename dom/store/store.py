@@ -3966,17 +3966,25 @@ class Store:
 
         return await self._run(select)
 
-    async def cross_chat_items(self, *, work: bool = False) -> list[dict[str, Any]]:
+    async def cross_chat_item(self, item_id: int) -> dict[str, Any] | None:
+        """One row of the queue, as `cross_chat_items` gives it, however old."""
+        rows = await self.cross_chat_items(item_id=item_id)
+        return rows[0] if rows else None
+
+    async def cross_chat_items(self, *, work: bool = False, item_id: int | None = None) -> list[dict[str, Any]]:
         def select() -> list[dict[str, Any]]:
             predicate = "WHERE c.status IN ('awaiting_approval', 'queued', 'sending')" if work else ""
             order = "ORDER BY c.created_at, c.id" if work else "ORDER BY c.created_at DESC, c.id DESC LIMIT 20"
+            params: tuple = ()
+            if item_id is not None:
+                predicate, order, params = "WHERE c.id = ?", "", (item_id,)
             return [dict(row) for row in self._conn.execute(
                 "SELECT c.*, p.status AS approval_status, p.created_at AS card_created_at, p.body_json AS proposal_body_json, "
                 "(SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title, "
                 "(SELECT shadow FROM mind WHERE id = c.mind_id) AS mind_shadow, "
                 "(SELECT state FROM mind WHERE id = c.mind_id) AS mind_state, "
                 "(SELECT expires_at FROM mind WHERE id = c.mind_id) AS mind_expires_at "
-                f"FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id {predicate} {order}",
+                f"FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id {predicate} {order}", params,
             )]
 
         return await self._run(select)
@@ -4393,14 +4401,23 @@ class Store:
         self, at: datetime, *, scope: str, effect: str, kind: str | None = None, chat_id: int | None = None,
         person_id: int | None = None, target_chat_id: int | None = None, description: str = "", source: str = "words",
     ) -> int:
-        """Save what the owner told Dom about carrying things between chats (dom.mind). Returns the rule's id."""
+        """Save what the owner told Dom about carrying things between chats (dom.mind). Returns the rule's id; the same
+        rule already in force (a second tap, the owner saying it twice) is not saved again and its id is returned."""
+        description = " ".join(description.split())[:300]
+
         def insert() -> int:
             with self._tx() as conn:
+                same = conn.execute(
+                    "SELECT id FROM mind_rules WHERE revoked_at IS NULL AND kind IS ? AND scope = ? AND chat_id IS ? "
+                    "AND person_id IS ? AND target_chat_id IS ? AND effect = ? AND description = ?",
+                    (kind, scope, chat_id, person_id, target_chat_id, effect, description),
+                ).fetchone()
+                if same is not None:
+                    return same[0]
                 return conn.execute(
                     "INSERT INTO mind_rules (kind, scope, chat_id, person_id, target_chat_id, effect, description, source, "
                     "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-                    (kind, scope, chat_id, person_id, target_chat_id, effect, " ".join(description.split())[:300],
-                     source, _iso(at)),
+                    (kind, scope, chat_id, person_id, target_chat_id, effect, description, source, _iso(at)),
                 ).fetchone()[0]
 
         return await self._run(insert)

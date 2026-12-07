@@ -17,7 +17,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 from dom import asked_send, guard, pings
 from dom.active_context import db as pac_db
 from dom.actions import Actions, Bubble, VideoNote
-from dom.mind import CODE_ASK, ask_gist, describe_rule, lessons_for, switch_for
+from dom.mind import CODE_ASK, ask_gist, asks_first, describe_rule, switch_for
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
 from dom.style import scrub_dashes
 from dom.turn_ledger import HELD_RESULT
@@ -301,7 +301,7 @@ class CrossChat:
             flow = ("ask", source, (await self.store.mind_item(mind_id))["said_by"], target)
             if (rule := switch_for(rules, "never", *flow)) is not None:
                 raise ValueError(f"The owner told you not to pass his answers on to {title} (rule #{rule['id']}).")
-            if switch_for(rules, "ask", *flow) or lessons_for(rules, *flow):
+            if asks_first(rules, *flow):
                 may_send = False  # he wants to see these first: a card
         undo_seconds = config.cross_chat_undo_seconds if may_send else None
         if await self._file(
@@ -792,22 +792,27 @@ class CrossChat:
 
     async def dont(self, item_id: int, message_id: int | None, choice: str | None = None) -> str:
         """The owner's Don't do that on something Dom carries between chats (§5.4): stop this one (cancel the send, or
-        reject its card), then ask once what to stop. The answer saves a rule: this chat or this person get "ask me
-        first", things like this becomes a lesson. Answers in words."""
-        row = next((item for item in await self.store.cross_chat_items() if item["id"] == item_id), None)
+        reject its card), then ask once what to stop. The answer saves a rule: this chat, this person and things like
+        this each make the next answer wait for his Approve (the last keeps the gist as his reasons). Answers in words,
+        truthfully: a message that went out anyway says so."""
+        row = await self.store.cross_chat_item(item_id)
         if row is None or row["kind"] != "message" or row.get("mind_id") is None:
             return "Already handled."
         if choice is None:
-            if row["status"] == "queued" and row["send_after"] is not None:
+            was = row["status"]
+            if was == "queued" and row["send_after"] is not None:
                 await self.cancel_send(item_id)
-            elif row["status"] == "awaiting_approval" and row["proposal_id"] is not None:
+            elif was == "awaiting_approval" and row["proposal_id"] is not None:
                 await self.app.proposals.decide(row["proposal_id"], False)
+            now = (await self.store.cross_chat_item(item_id))["status"]
             keyboard = [[InlineKeyboardButton(text=label, callback_data=f"{DONT_BUTTON.format(item_id)}:{key}")
                          for key, label in DONT_CHOICES[:2]],
                         [InlineKeyboardButton(text=label, callback_data=f"{DONT_BUTTON.format(item_id)}:{key}")
                          for key, label in DONT_CHOICES[2:]]]
             await self._set_buttons(message_id, keyboard)
-            return "Stopped. What should I stop doing?" if row["status"] != "sent" else "What should I stop doing?"
+            if now == "dropped":
+                return "Stopped. What should I stop doing?" if was != "dropped" else "What should I stop doing?"
+            return "Too late to stop this one: it has gone out or is going now. What should I stop doing?"
         item = await self.store.mind_item(row["mind_id"])
         at = self.now()
         if choice == "chat":
@@ -819,7 +824,8 @@ class CrossChat:
                 at, scope="person", person_id=item["said_by"], kind="ask", effect="ask", source="button",
             )
         elif choice == "like" and item is not None:
-            like = item["gist"] if item["gist"] != CODE_ASK else row["text"]
+            # the ask's gist, never the answer: that holds the owner's own words
+            like = item["gist"] if item["gist"] != CODE_ASK else f'what was asked in "{item["source_title"]}"'
             rule = await self.store.add_mind_rule(
                 at, scope="all", kind="ask", effect="ask", description=f"things like: {like}"[:300], source="button",
             )

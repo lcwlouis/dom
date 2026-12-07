@@ -43,10 +43,11 @@ is sent the preview offers **Unsend** for 48 hours. The default,
 it came from and what became of it.
 
 Tell Dom what you want in your DM: "stop pinging me from the book club", "never ping me about Sam", or "don't ping me
-about polls". A plain rule (a chat or a person, never or ask me first) is kept exactly; one with reasons ("polls are
-never for me") is something Dom weighs when he judges an ask. The preview of an answer Dom is passing on also has
-**Don't do that**: it stops that message and asks what to stop (this chat, this person, things like this, or never
-mind); the first two make Dom show you a card next time instead of sending. **Today → Between chats** lists your rules
+about polls". A plain rule (a chat or a person, never or ask me first) is kept exactly. One with reasons ("polls are
+never for me") is weighed when Jev judges whether someone is asking for you, and before passing an answer on to that
+chat Dom shows you a card. The preview of an answer Dom is passing on also has **Don't do that**: it stops that message
+(or says it is too late) and asks what to stop. **This chat** and **This person** make their next answers wait for your
+card; **Things like this** makes every answer wait for it, until you remove the rule; **Never mind** saves nothing. **Today → Between chats** lists your rules
 with **Remove**, and each chat has a switch, **Things said here may be passed on**: off, that chat's pings always come
 as the fixed line and are never put in Dom's words.
 

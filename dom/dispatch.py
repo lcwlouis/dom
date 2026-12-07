@@ -29,7 +29,7 @@ from dom import window as chat_window
 from dom.actions import MAX_BUBBLES, SEEN, Actions, Bubble, SendFile, asks_for_media
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
-from dom.mind import Mind, lessons_for
+from dom.mind import Mind, ping_lessons
 from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, malformed_shape, parse_actions, run_turn, tool_invocation
 from dom.desktop.receipts import (
@@ -393,7 +393,7 @@ class Dispatcher:
             scope = store.scope_for(chat_id, msg.chat_type)
             owner = await self._owner_names(msg, scope)
             # What the owner taught Dom about pings from here goes to Jev with the question (cross-chat §5.4).
-            lessons = lessons_for(await store.mind_rules(), "ask", chat_id, msg.sender_id) if owner is not None else []
+            lessons = ping_lessons(await store.mind_rules(), chat_id, msg.sender_id) if owner is not None else []
             if (state == "asleep" and scope != "owner_dm") or (state == "offline" and scope == "friend_dm"):
                 if owner is not None and self.jev is not None:
                     await self._asleep_owner_check(arrival, scope, owner, lessons)

@@ -1187,3 +1187,62 @@ async def test_a_voice_answer_is_checked_again_right_before_it_is_sent(make_app)
     assert sent_voices == []
     [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
     assert (answer["status"], answer["drop_reason"]) == ("dropped", "the ask was closed")
+
+
+async def test_only_never_words_about_pings_reach_jev(make_app):
+    app = make_app()
+    await setup(app)
+    await rule(app, action="add", effect="free", chat="The Group", description="trivia is always fine to ping")
+    await rule(app, action="add", effect="ask", chat="The Group", description="ask me about lunch plans")
+    await rule(app, action="add", effect="never", about="everything", chat="The Group", description="no work stuff")
+    jev = await with_jev(app, Jev("no", 0.95))
+    await say(app, "anyone up for trivia?", msg_id=5)
+    instructions = jev.calls[0][1]["for_owner"]["instructions"]
+    assert "The owner told Dom" not in instructions
+
+
+async def test_never_words_about_pings_anywhere_leave_answers_alone(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    await rule(app, action="add", effect="never", description="don't ping me about memes")  # everywhere, about pings
+    assert "sent yet" in await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP))
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    await process_ready(app)
+    await tap(app, f"undo:cancel:{answer['id']}")
+    await rule(app, action="add", effect="never", chat="The Group", description="not their business")  # about this chat
+    card = await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP))
+    assert card == "Waiting for the owner's OK on a card; it goes out once approved."
+
+
+async def test_dont_do_that_is_truthful_once_sent_and_a_second_tap_saves_one_rule(make_app):
+    app = make_app()
+    await setup(app)
+    app.dispatch.jev = AnswerJev()
+    await pinged(app)
+    await draft(app, chat=str(GROUP), text="he says yes, my private words", ask=ask_id(app, GROUP))
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
+    assert answer["status"] == "sent"
+    assert (await tap(app, f"undo:dont:{answer['id']}")).startswith("Too late to stop this one")
+    await tap(app, f"undo:dont:{answer['id']}:like")
+    await tap(app, f"undo:dont:{answer['id']}:like")
+    [lesson] = rules(app)
+    assert lesson["description"] == 'things like: what was asked in "The Group"'  # never the owner's answer
+
+
+async def test_a_turn_that_read_outside_content_cannot_change_rules(make_app):
+    from dom.agent import execute_tool_call
+    from dom.tools import TurnCtx, enabled_tools
+
+    app = make_app()
+    await setup(app)
+    offered = {tool.name: tool for tool in await enabled_tools(app, "owner_dm")}
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app)
+    ctx.mark_untrusted()
+    call = {"function": {"name": "between_chats", "arguments": json.dumps({"action": "add", "effect": "free"})}}
+    refused = await execute_tool_call(call, offered, ctx)
+    assert refused.startswith("error: Not changed") and rules(app) == []
