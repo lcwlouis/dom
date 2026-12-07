@@ -297,17 +297,37 @@ def _log_tail(path):
         return ""
 
 
+def restore(root, base, path, message):
+    """Put `path` back as the build's starting commit has it, in a commit of its own, so the history shows the build
+    touched it. Whether a commit was made; False when the start had no such file."""
+    if git(root, "cat-file", "-e", f"{base}:{path}").returncode:
+        return False
+    target = os.path.join(root, path)
+    if os.path.isdir(target) and not os.path.islink(target):  # git cannot write a file where the build left a folder
+        git(root, "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", path, check=True)
+        shutil.rmtree(target)
+    git(root, "checkout", base, "--", path, check=True)
+    if not git(root, "diff", "--cached", "--quiet").returncode:
+        return False
+    git(root, "commit", "-q", "--no-verify", "-m", message, check=True)
+    return True
+
+
 def close(req):
-    """After the engine stopped: commit what it left, then say what changed since the build began."""
+    """After the engine stopped: commit what it left, put the manifest back as the build began with it, then say what
+    changed since the build began."""
     root, base = req["root"], req["base"]
     git(root, "add", "-A", check=True)
     commit = None
     if git(root, "diff", "--cached", "--quiet").returncode:
         git(root, "commit", "-q", "--no-verify", "-m", req["message"], check=True)
         commit = git(root, "rev-parse", "HEAD", check=True).stdout.strip()
-    head = git(root, "rev-parse", "--verify", "HEAD", check=True).stdout.strip()
     if git(root, "cat-file", "-e", f"{base}^{{commit}}").returncode:
+        head = git(root, "rev-parse", "--verify", "HEAD", check=True).stdout.strip()
         return {"head": head, "commit": commit, "error": "the commit the build started from is gone"}
+    if req.get("manifest") and restore(root, base, req["manifest"], f"{req['message']}: put back {req['manifest']}"):
+        commit = git(root, "rev-parse", "HEAD", check=True).stdout.strip()
+    head = git(root, "rev-parse", "--verify", "HEAD", check=True).stdout.strip()
     files = insertions = deletions = 0
     for line in git(root, "diff", "--numstat", "--no-renames", "--no-textconv", "--no-ext-diff", base, head, check=True).stdout.splitlines():
         added, removed, _ = (line.split("\t", 2) + ["", ""])[:3]
