@@ -39,6 +39,8 @@ async def _body(request: Request) -> dict:
 
 
 def _refused(error: SetupError) -> HTTPException:
+    if isinstance(error, steps_web.ProbeLimited):
+        return HTTPException(429, str(error), headers={"Retry-After": str(error.wait)})
     return HTTPException(400, str(error))
 
 
@@ -85,7 +87,9 @@ async def fields(request: Request) -> dict:
 async def test(request: Request) -> dict:
     data = await _body(request)
     try:
-        return await steps_web.run_test(_ctx(request), data.get("step"), data.get("values", {}), offline=data.get("offline") is True)
+        return await steps_web.run_test(
+            _ctx(request), data.get("step"), data.get("values", {}), offline=data.get("offline") is True, limit=steps_web.PROBES,
+        )
     except SetupError as error:
         raise _refused(error) from None
 
@@ -99,7 +103,7 @@ async def apply(request: Request) -> dict:
         async with _CONFIG_WRITE:
             result = await steps_web.run_apply(
                 _ctx(request), data.get("step"), data.get("values", {}), confirmed=data.get("confirmed") is True,
-                offline=data.get("offline") is True, threaded=True,
+                offline=data.get("offline") is True, threaded=True, limit=steps_web.PROBES,
             )
     except SetupError as error:
         raise _refused(error) from None
