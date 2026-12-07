@@ -21,11 +21,12 @@ from zoneinfo import ZoneInfo
 import httpx
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from pydantic import ValidationError
 
 from dom import guard, intent, news, notice, preferred_name, projects, salvage, turn_log, workspace
 from dom.secrets import redact_secrets
 from dom import window as chat_window
-from dom.actions import SEEN, Actions, Bubble, SendFile, asks_for_media
+from dom.actions import MAX_BUBBLES, SEEN, Actions, Bubble, SendFile, asks_for_media
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.mind import Mind
@@ -2488,15 +2489,26 @@ class Dispatcher:
             if actions is not None and not actions.no_response and actions.bubbles:
                 try:
                     # The bounded worker receipt is already in history and on Talk.
-                    bubbles = [Bubble(text=redact_secrets(b.text, app.config)) for b in actions.bubbles]
-                    if footer := report_footer(row, ref):
-                        bubbles.append(Bubble(text=footer))
-                    sent = await executor.perform(
-                        app.bot, app.store, chat_id, None, Actions(bubbles=bubbles),
-                        sleep=app.sleep, link_previews=False, record=False,
-                    )
+                    bubbles = [
+                        Bubble(text=text) for b in actions.bubbles
+                        if (text := redact_secrets(b.text, app.config)).strip()
+                    ]
+                    if bubbles and (footer := report_footer(row, ref)):
+                        # The footer is a bubble of its own, so Dom's words fold into one fewer: Actions refuses extras.
+                        bubbles = [*Actions(bubbles=bubbles).capped(MAX_BUBBLES - 1).bubbles, Bubble(text=footer)]
+                    sent = None
+                    if bubbles:  # with none of Dom's words left, the plain report goes out instead
+                        sent = await executor.perform(
+                            app.bot, app.store, chat_id, None, Actions(bubbles=bubbles),
+                            sleep=app.sleep, link_previews=False, record=False,
+                        )
                 except Exception as exc:
-                    log.warning("could not send desktop task %s report (%s)", task_id, type(exc).__name__)
+                    why = type(exc).__name__
+                    if isinstance(exc, ValidationError):  # where and what kind only: the input may quote private text
+                        why += ": " + ", ".join(
+                            f"{'.'.join(map(str, error['loc']))}:{error['type']}" for error in exc.errors()[:4]
+                        )
+                    log.warning("could not send desktop task %s report (%s)", task_id, why)
                 else:
                     delivered = bool(sent)  # nothing sent (a flood limit, media that was dropped) is not a report
             if delivered:
