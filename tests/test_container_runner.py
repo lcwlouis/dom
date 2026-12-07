@@ -34,7 +34,7 @@ def test_each_call_is_a_fresh_locked_down_container_from_the_pinned_image(tmp_pa
     mounts = [argv[index + 1] for index, word in enumerate(argv) if word == "--mount"]
     assert mounts == [f"type=bind,source={folder},target=/plugin,readonly", f"type=bind,source={lib},target=/dom,readonly"]
     assert "-v" not in argv and "--privileged" not in argv  # nothing else from this machine
-    assert IMAGE.startswith("python:") and "@sha256:" in IMAGE and argv[argv.index(IMAGE) - 1] == "/usr/bin/timeout"
+    assert IMAGE.startswith("python:") and "\x40sha256:" in IMAGE and argv[argv.index(IMAGE) - 1] == "/usr/bin/timeout"
     # The container kills itself a little after Dom stops waiting (the manifest's 10 seconds, plus the start margin).
     assert argv[argv.index(IMAGE) + 1:argv.index(IMAGE) + 4] == ["-s", "KILL", "20s"]
     assert argv[argv.index(IMAGE) + 4:argv.index(IMAGE) + 6] == ["/usr/bin/env", "-i"]  # no environment but PATH
