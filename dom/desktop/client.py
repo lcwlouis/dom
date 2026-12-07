@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import secrets
@@ -166,6 +167,43 @@ GATEWAY_OPEN = (
     "the sandbox image may have changed how it checks the key (docs/guides/desktop.md#api-key-gateway)"
 )
 
+# What the image serves on the container's loopback with no key (issue #237): its trusted internal router (8081), its
+# API server (8091), the VNC server and its websocket bridge, neither with a password (5900, 6080), and the browser's
+# debugging port (9222). A web page in the desktop's own browser must reach none of them. Dom's browser policy
+# (sandbox.BROWSER_POLICY) blocks navigation to these ports on any host, and Local Network Access blocks every request
+# and websocket from a public web page to loopback.
+KEYLESS_PORTS = (5900, 6080, 8081, 8091, 9222)
+# The start-time check's page. Chromium is told this address is public (sandbox.BROWSER_ARGS), so the page stands in
+# for any web site, and it answers without the key.
+BROWSER_CHECK_PAGE = "http://127.0.0.1:8080/v1/ping"
+_BROWSER_CHECK_JS = """(async () => {
+  if (location.href !== %(page)s || !isSecureContext) return "no page";
+  // What the page reached. A request still waiting (a permission prompt, say) counts as reached.
+  const reached = (target, attempt) => Promise.race([
+    attempt.then(() => target, () => null), new Promise((done) => setTimeout(() => done(target), 5000)),
+  ]);
+  const socket = (url) => new Promise((ok, fail) => {
+    const ws = new WebSocket(url);
+    ws.onopen = () => { ws.close(); ok(); };
+    ws.onerror = fail;
+  });
+  return (await Promise.all([
+    ...%(fetch)s.map((url) => reached(url, fetch(url, {mode: "no-cors", cache: "no-store"}))),
+    ...%(sockets)s.map((url) => reached(url, socket(url))),
+  ])).filter(Boolean);
+})()""" % {
+    "page": json.dumps(BROWSER_CHECK_PAGE),
+    "fetch": json.dumps([
+        *(f"http://127.0.0.1:{port}/" for port in (8081, 8091, 9222)), "http://localhost:8081/", "http://localhost:8091/",
+    ]),
+    "sockets": json.dumps(["ws://127.0.0.1:6080/"]),
+}
+BROWSER_OPEN = (
+    "the desktop's browser check failed: {what}. A web page must reach none of the container's keyless services, "
+    "which run commands without the key; the sandbox image or its browser may have changed "
+    "(docs/guides/desktop.md#browser-loopback-guard)"
+)
+
 
 class SandboxClient:
     def __init__(self, base_url: str, api_key: str | None, http: httpx.AsyncClient):
@@ -193,6 +231,37 @@ class SandboxClient:
             if not 400 <= response.status_code < 500:
                 return what
         return None
+
+    async def browser_open(self) -> str | None:
+        """None when a web page in the desktop's browser can reach none of KEYLESS_PORTS; otherwise what it reached, or
+        what could not be checked. Fails closed. Runs in a tab of its own, which it closes, so call it only while
+        nothing else uses the browser."""
+        try:
+            tab = await self._json("browser/tabs", {"url": BROWSER_CHECK_PAGE}, timeout=30)
+            if not isinstance(tab, dict) or type(tab.get("index")) is not int:
+                return "it could not open its tab"
+            try:
+                reached = await self._eval_raw(_BROWSER_CHECK_JS, timeout=30)
+                if reached == "no page":
+                    return f"its page, {BROWSER_CHECK_PAGE}, did not load as a secure page"
+                if not isinstance(reached, list):
+                    return "its page gave no answer"
+                if reached:
+                    return "a web page reached " + ", ".join(map(str, reached))
+                # Local Network Access leaves navigation alone, and a page that opens a keyless port can do anything the
+                # API can: the policy's blocklist must stop it.
+                for port in KEYLESS_PORTS:
+                    url = f"http://127.0.0.1:{port}/"
+                    with contextlib.suppress(SandboxError):  # the blocked page is an error
+                        await self._json("browser/page/navigate", {"url": url, "timeout": 10}, timeout=20)
+                    if str(await self._eval_raw("location.href", timeout=10)).startswith(url):
+                        return f"a web page could open {url}"
+                return None
+            finally:
+                with contextlib.suppress(SandboxError):
+                    self._check(*await self._fetch("DELETE", f"browser/tabs/{tab['index']}", limit=JSON_LIMIT))
+        except SandboxError as exc:
+            return f"it could not run ({exc})"
 
     def auth_headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}

@@ -22,6 +22,7 @@ from tghelpers import GROUP, OWNER
 
 SECCOMP_PROFILE = Path(__file__).resolve().parents[1] / "dom/desktop/seccomp-chromium.json"
 GATEWAY_FILES = Path(__file__).resolve().parents[1] / "dom/desktop/gateway"
+BROWSER_POLICY = Path(__file__).resolve().parents[1] / "dom/desktop/browser-policy.json"
 
 PROBES = ["192.0.2.1:443", "192.0.2.2:22"]
 BRIDGE = IPv4Network("172.30.0.0/24")
@@ -125,8 +126,11 @@ async def test_local_start_exact_arguments_and_idle_stop(tmp_path, monkeypatch, 
              "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL", "--cap-add", "SYS_CHROOT",
              "-e", "SANDBOX_API_KEY", "-e", "DISABLE_CODE_SERVER=true",
              "-e", "DISABLE_NODEJS_REPL=true", "-e", "DISABLE_MCP_BROWSER=true", "-e", "DISABLE_JUPYTER=true",
+             "-e", "BROWSER_EXTRA_ARGS=--enable-features=LocalNetworkAccessChecksWebSockets "
+                   "--ip-address-space-overrides=127.0.0.1:8080=public",
              "-v", f"{GATEWAY_FILES}/nginx-server-with-auth.conf:/opt/gem/nginx-server-with-auth.conf:ro",
              "-v", f"{GATEWAY_FILES}/nginx-server-port-proxy.conf.template:/opt/gem/nginx-server-port-proxy.conf.template:ro",
+             "-v", f"{BROWSER_POLICY}:/etc/chromium/policies/managed/zz-dom-loopback-guard.json:ro",
              "-v", f"{tmp_path}/desktop-profile:/home/gem/.config/browser", "-v", f"{tmp_path}/home/workspace:/workspace",
              "-v", f"{tmp_path}/home/projects/.building/default:/projects",
              config.desktop.image),

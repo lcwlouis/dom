@@ -42,6 +42,7 @@ include = ["dom*"]
 dom = [
     "desktop/seccomp-chromium.json",
     "desktop/gateway/*",
+    "desktop/browser-policy.json",
     "desktop/README.md",
     "store/migrations/*.sql",
     "packs/*.md",
@@ -63,4 +64,5 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 markers = [
     "real_gateway: run the desktop's start-time API gateway check against the test's fake API",
+    "real_browser_guard: run the desktop's start-time browser loopback check against the test's fake API",
 ]
