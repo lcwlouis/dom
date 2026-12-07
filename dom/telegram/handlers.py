@@ -537,7 +537,8 @@ async def record_command_message(
         is_bot=False,
         role="user",
         visibility_scope=app.store.visibility_for(msg.chat_id),
-        text=msg.text,
+        # /setup takes no arguments, so anything typed after it may be a key: the transcript keeps only the command.
+        text="/setup" if _command_name(msg.text, app.bot_username) == "/setup" else msg.text,
         media_json=json.dumps({"description": None, **msg.media}) if msg.media else None,
         created_at=msg.date.isoformat(),
         origin=origin,

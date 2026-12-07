@@ -55,8 +55,13 @@ def _google_fields(ctx: Context, _values: Values) -> list[Field]:
 def _google_keys(ctx: Context, values: Values) -> dict[str, str]:
     # The dashboard may write the client only while Google is disconnected, so a browser session can't swap the OAuth
     # client under a live connection. Disconnecting first is the explicit way to change it.
-    if ctx.surface == "web" and google_state(ctx)[1].get("status") == "connected":
-        raise SetupError("Disconnect Google first (Settings → Services → Google), then change the client.")
+    if ctx.surface == "web":
+        try:
+            status = json.loads(read_kv(ctx.home, STATE_KEY) or "{}").get("status", "disconnected")
+        except (OSError, sqlite3.Error, ValueError, AttributeError):
+            raise SetupError("Could not read Google's state, so the client can't be changed now. Try again.") from None
+        if status != "disconnected":  # connected, or needing a reconnect: the same client still holds the grant
+            raise SetupError("Disconnect Google first (Settings → Services → Google), then change the client.")
     google_redirect(ctx)
     keys = {item.secret_env: values[item.name] for item in _google_fields(ctx, values) if values.get(item.name)}
     for item in _google_fields(ctx, values):
