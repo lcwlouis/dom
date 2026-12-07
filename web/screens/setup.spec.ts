@@ -51,7 +51,7 @@ test("setup mode's page walks the steps, then Start shows the claim line", async
     await route.fulfill({ json: { ok: true, changed: true, detail: "", test: { status: "ok", detail: "", checked: true, confirmation: "", bot: "", notices: [] } } });
   });
   await page.route("**/api/onboarding/start", async (route) => {
-    await route.fulfill({ status: 202, json: { handover: "local", bot: "dombot", claimed: false, claim_line: "/claim abcdEFGH1234" } });
+    await route.fulfill({ status: 202, json: { handover: "local", bot: "demo_dom_bot", claimed: false, claim_line: "/claim abcdEFGH1234" } });
   });
   await page.goto("/app/onboarding");
   await expect(page.getByRole("heading", { level: 1, name: "Set up Dom" })).toBeVisible();
@@ -65,7 +65,7 @@ test("setup mode's page walks the steps, then Start shows the claim line", async
   await page.getByRole("button", { name: "Start Dom" }).click();
   await expect(page.getByText("Dom is starting")).toBeVisible();
   await expect(page.getByText("/claim abcdEFGH1234")).toBeVisible();
-  await expect(page.getByText("@dombot")).toBeVisible();
+  await expect(page.getByText("demo_dom_bot")).toBeVisible();
 });
 
 test("a starting job is filed as a card and says where to approve it", async ({ page }) => {

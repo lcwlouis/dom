@@ -28,6 +28,15 @@ FETCH = {"Sec-Fetch-Site": "same-origin"}
 
 
 @pytest.fixture
+def dashboard_home(tmp_path, monkeypatch):
+    clear_secret_env(monkeypatch)
+    init_home(tmp_path)
+    migrate_database(tmp_path / "state.db")
+    setup_status.forget()
+    return tmp_path
+
+
+@pytest.fixture
 def dashboard(make_app, tmp_path, monkeypatch):
     clear_secret_env(monkeypatch)
     monkeypatch.setenv("DOM_TEST_TOKEN", TOKEN)
@@ -141,6 +150,56 @@ async def test_google_client_is_written_only_while_google_is_disconnected(dashbo
     assert _read_dotenv(home / ".env")["GOOGLE_CLIENT_ID"] == client_id  # unchanged
 
 
+async def test_a_host_only_step_has_no_fields_even_by_the_fields_route_and_a_persona_save_needs_no_restart(dashboard):
+    app, home, browser = dashboard
+    async with browser() as client:
+        fields = await client.post("/api/onboarding/fields", json={"step": "telegram.token", "values": {}}, headers=JSON)
+        assert fields.json() == {"fields": []}
+        refused = await client.post("/api/onboarding/apply", json={"step": "telegram.token", "values": {}}, headers=JSON)
+        assert refused.json()["ok"] is False and refused.json()["restart_needed"] is False
+        saved = await client.post("/api/onboarding/apply", json={"step": "soul", "values": {"name": "Rowan"}}, headers=JSON)
+        assert saved.json()["ok"] is True and saved.json()["changed"] is True and saved.json()["restart_needed"] is False
+
+
+async def test_google_client_is_locked_in_every_state_but_disconnected_and_when_state_is_unreadable(dashboard, monkeypatch):
+    app, home, browser = dashboard
+    edit_config(home, lambda document: document["web"].update(enabled=True, public_url="https://dom.example.org"))
+    values = {"client_id": "12345" + "67890-abcdef.apps.googleusercontent.com", "client_secret": "GOCSPX-" + "gh78" * 6}
+    async with browser() as client:
+        with sqlite3.connect(home / "state.db") as db:
+            db.execute("INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, '2026-12-01')", (STATE_KEY, json.dumps({"status": "needs_reconnect", "scopes": []})))
+        locked = await client.post("/api/onboarding/apply", json={"step": "google.client", "values": values}, headers=JSON)
+        assert locked.json()["ok"] is False and "Disconnect Google first" in locked.json()["detail"]
+        import dom.onboarding.steps.integrations as integrations
+
+        def broken(*_args):
+            raise sqlite3.OperationalError("locked")
+
+        monkeypatch.setattr(integrations, "read_kv", broken)
+        unreadable = await client.post("/api/onboarding/apply", json={"step": "google.client", "values": values}, headers=JSON)
+    assert unreadable.json()["ok"] is False and "Could not read Google's state" in unreadable.json()["detail"]
+    assert "GOOGLE_CLIENT_ID" not in _read_dotenv(home / ".env")
+
+
+def test_online_checks_are_not_asked_again_inside_their_interval_even_after_a_save(dashboard_home, monkeypatch):
+    home = dashboard_home
+    from dom.onboarding import web as steps_web
+
+    calls = []
+    real = setup_status.doctor.collect
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs.get("modules"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(setup_status.doctor, "collect", counted)
+    ctx = steps_web.context(home, "web", lambda _home: None)
+    setup_status.online(ctx, "owner")
+    setup_status.forget()  # a save happened
+    setup_status.online(ctx, "owner")
+    assert len(calls) == 1
+
+
 async def test_wizard_writes_need_a_same_origin_json_post(dashboard):
     app, home, browser = dashboard
     async with browser() as client:
@@ -189,3 +248,9 @@ async def test_setup_card_is_owner_only_redacts_and_closes_itself(make_app, tmp_
     await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text=f"/setup {OR_KEY}", msg_id=2))
     refused = app.bot.of("send", OWNER)[before:][-1]
     assert "Never paste keys here" in refused[2] and OR_KEY not in refused[2]
+    # Not a key-shaped one either: anything after /setup is refused, and the transcript never keeps it.
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/setup GOCSPX-" + "gh78" * 6, msg_id=3))
+    with sqlite3.connect(home / "state.db") as db:
+        stored = [row[0] for row in db.execute("SELECT text FROM messages WHERE is_command = 1")]
+    assert "/setup" in stored and not any("GOCSPX" in text or OR_KEY in text for text in stored)
+    assert "Never paste keys here" in app.bot.of("send", OWNER)[-1][2]

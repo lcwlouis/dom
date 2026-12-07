@@ -100,13 +100,13 @@ async def apply(request: Request) -> dict:
         async with _CONFIG_WRITE:
             result = await steps_web.run_apply(
                 _ctx(request), data.get("step"), data.get("values", {}), confirmed=data.get("confirmed") is True,
-                offline=data.get("offline") is True,
+                offline=data.get("offline") is True, threaded=True,
             )
     except SetupError as error:
         raise _refused(error) from None
     if result["changed"]:
         setup_status.forget()
-    return result | {"restart_needed": result["changed"]}
+    return result | {"restart_needed": result["changed"] and data.get("step") not in steps_web.TAKES_EFFECT_AT_ONCE}
 
 
 @router.get(JOBS)

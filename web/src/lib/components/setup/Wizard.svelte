@@ -64,7 +64,14 @@
   }
 
   /** What is sent: every field that has an answer. An empty secret means "keep what is saved". */
-  const answers = $derived(Object.fromEntries(Object.entries(values).filter(([name, value]) => value !== "" || fields.find((item) => item.name === name)?.kind !== "secret")));
+  const answers = $derived(
+    Object.fromEntries(
+      Object.entries(values).filter(([name, value]) => {
+        const item = fields.find((candidate) => candidate.name === name);
+        return value !== "" || !(item?.kind === "secret" || item?.keeps_current);
+      }),
+    ),
+  );
 
   /** A choice can change what else is asked (the chat provider's own fields), so ask the server again. */
   async function refresh() {
