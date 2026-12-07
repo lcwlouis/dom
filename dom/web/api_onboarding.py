@@ -12,14 +12,15 @@ from fastapi import APIRouter, HTTPException, Request
 
 from dom.onboarding import status as setup_status, web as steps_web
 from dom.onboarding.engine import SetupError
+from dom.onboarding.steps.jobs import TEMPLATES, template_rows
 from dom.web.login_page import read_body
 from dom.web.model_settings import _CONFIG_WRITE
 
 router = APIRouter()
 STEPS, FIELDS, TEST, APPLY, STATE = (f"/api/onboarding/{name}" for name in ("steps", "fields", "test", "apply", "state"))
-SETUP, SETUP_TEST = "/api/setup", "/api/setup/test"
-GUARDED_GETS = {STATE, STEPS, SETUP}
-JSON_POSTS = {FIELDS, TEST, APPLY, SETUP_TEST}
+SETUP, SETUP_TEST, JOBS, JOBS_DRAFT = "/api/setup", "/api/setup/test", "/api/setup/jobs", "/api/setup/jobs/draft"
+GUARDED_GETS = {STATE, STEPS, SETUP, JOBS}
+JSON_POSTS = {FIELDS, TEST, APPLY, SETUP_TEST, JOBS_DRAFT}
 MAX_BODY = 16384
 
 
@@ -106,3 +107,27 @@ async def apply(request: Request) -> dict:
     if result["changed"]:
         setup_status.forget()
     return result | {"restart_needed": result["changed"]}
+
+
+@router.get(JOBS)
+async def jobs_start(request: Request) -> dict:
+    """The starting points offered after Scheduled jobs is set up, and whether jobs are on."""
+    return {"enabled": request.app.state.dom.config.jobs.enabled, "templates": template_rows()}
+
+
+@router.post(JOBS_DRAFT)
+async def jobs_draft(request: Request) -> dict:
+    """File one starting point as a pending job card. Nothing runs until the owner previews and approves it in
+    Waiting for you; this never creates a job."""
+    dom = request.app.state.dom
+    template = (await _body(request)).get("template")
+    spec = TEMPLATES.get(template) if isinstance(template, str) else None
+    if spec is None:
+        raise HTTPException(404, "Unknown job template.")
+    if not dom.config.jobs.enabled:
+        raise HTTPException(409, "Turn on scheduled jobs first (System → Setup → Scheduled jobs).")
+    try:
+        proposal_id = await dom.proposals.create("job", spec.title, spec.model_dump(), "setup", notify=False)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None
+    return {"id": await dom.store.public_id("p", proposal_id), "title": spec.title, "href": "/app/waiting"}

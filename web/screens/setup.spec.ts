@@ -67,3 +67,28 @@ test("setup mode's page walks the steps, then Start shows the claim line", async
   await expect(page.getByText("/claim abcdEFGH1234")).toBeVisible();
   await expect(page.getByText("@dombot")).toBeVisible();
 });
+
+test("a starting job is filed as a card and says where to approve it", async ({ page }) => {
+  const filed: string[] = [];
+  await page.route("**/api/setup/jobs", async (route) => {
+    await route.fulfill({
+      json: {
+        enabled: true,
+        templates: [
+          { id: "headlines", title: "Weekday headlines at 08:00", schedule: "Weekdays 08:00" },
+          { id: "stretch", title: "A stretch nudge", schedule: "Weekdays 15:00" },
+        ],
+      },
+    });
+  });
+  await page.route("**/api/setup/jobs/draft", async (route) => {
+    filed.push(route.request().postData() ?? "");
+    await route.fulfill({ json: { id: "p1", title: "Weekday headlines", href: "/app/waiting" } });
+  });
+  await page.goto("/app/setup/jobs");
+  const first = page.getByRole("listitem").filter({ hasText: "Weekday headlines at 08:00" });
+  await first.getByRole("button", { name: "Add as a card" }).click();
+  await expect(first.getByText("Waiting for you")).toBeVisible();
+  await expect(first.getByRole("link", { name: "Review it" })).toHaveAttribute("href", "/app/waiting");
+  expect(filed).toEqual([JSON.stringify({ template: "headlines" })]);
+});

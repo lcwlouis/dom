@@ -9,6 +9,7 @@
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
+  import JobStarters from "$lib/components/setup/JobStarters.svelte";
   import Wizard from "$lib/components/setup/Wizard.svelte";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
@@ -73,6 +74,7 @@
 
 {#if module}
   <Wizard {module} onfinish={() => navigate("/app/system/setup")} finishLabel="Back to Setup" />
+  {#if module === "jobs"}<JobStarters />{/if}
   <p class="mt-4"><a href="/app/system/setup" class="text-sm underline">Back to the checklist</a></p>
 {:else if failed}
   <StatusNote tone="error" title="Couldn't load the checklist" detail={failed} />

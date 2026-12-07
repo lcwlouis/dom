@@ -1483,3 +1483,6 @@ export type SetupRow = {
 };
 export type SetupData = { rows: SetupRow[]; required_failing: number };
 export type SetupCheck = { status: "ok" | "warn" | "fail"; name: string; id: string; detail: string };
+
+/** GET /api/setup/jobs: whether scheduled jobs are on, and the starting points to file as a card. */
+export type JobStarters = { enabled: boolean; templates: { id: string; title: string; schedule: string }[] };

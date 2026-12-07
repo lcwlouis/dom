@@ -130,17 +130,47 @@ def _scheduled_jobs(config: Config, home: Path) -> list[Check]:
     findings = []
     if paused:
         findings.append(Check("warn", "scheduled jobs", "jobs.paused", "jobs", f"{paused} jobs are paused for setup. Check search and Jev."))
-    if needs_search:
-        try:
-            usable = any(
-                search_provider_available(endpoint, config.secret(endpoint.api_key_env) if endpoint.api_key_env else None)
-                for endpoint in config.providers("search")
-            )
-        except (OSError, ValueError):
-            usable = False
-        if not usable:
-            findings.append(Check("warn", "scheduled jobs", "jobs.search", "jobs", f"{needs_search} jobs need a configured web search route."))
+    if needs_search and not search_ready(config):
+        findings.append(Check("warn", "scheduled jobs", "jobs.search", "jobs", f"{needs_search} jobs need a configured web search route."))
     return findings
+
+
+def search_ready(config: Config) -> bool:
+    """A search route that can return result lists exists."""
+    try:
+        return any(
+            search_provider_available(endpoint, config.secret(endpoint.api_key_env) if endpoint.api_key_env else None)
+            for endpoint in config.providers("search")
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def _jobs_setup(config: Config) -> list[Check]:
+    """Jobs switched on without what they need, or with a budget that blocks every run. Nothing while they are off."""
+    jobs = config.jobs
+    if not jobs.enabled:
+        return []
+    lacking = []
+    if "triage" not in config.models or not _route_key_set(config, "triage"):
+        lacking.append("Jev")
+    if not search_ready(config):
+        lacking.append("a web search route")
+    checks = [
+        Check("warn", "jobs prerequisites", "jobs.prereq", "jobs", f"Scheduled jobs are on but need {' and '.join(lacking)}. Their runs pause until then.")
+        if lacking else Check("ok", "jobs prerequisites", "jobs.prereq", "jobs", "Jev and a web search route are set up."),
+    ]
+    blocked = [name for name, value in (("daily", jobs.day_usd), ("per-run", jobs.run_usd)) if value == 0]
+    checks.append(
+        Check("warn", "jobs budget", "jobs.budget", "jobs", f"The {' and '.join(blocked)} job budget is 0, so every run is blocked.")
+        if blocked else Check("ok", "jobs budget", "jobs.budget", "jobs", "Job budgets allow runs."),
+    )
+    return checks
+
+
+def _route_key_set(config: Config, role: str) -> bool:
+    route = config.models.get(role)
+    return route is not None and (not route.api_key_env or bool(config.secret(route.api_key_env)))
 
 
 def _backups(home: Path) -> Check:
@@ -640,7 +670,7 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
         if (oom_policy := _oom_policy()) is not None:
             checks.append(oom_policy)
     if wanted("jobs") and config is not None and not misplaced_key:
-        checks.extend(_scheduled_jobs(config, home))
+        checks.extend((*_jobs_setup(config), *_scheduled_jobs(config, home)))
     if wanted("plugins"):
         runner = PluginRunner(home=home)
         if bwrap_available(runner):

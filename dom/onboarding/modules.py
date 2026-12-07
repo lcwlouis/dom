@@ -11,6 +11,7 @@ from dom.onboarding.steps.basics import BASICS, PERSONA, SLEEP, SPEND
 from dom.onboarding.steps.credentials import TELEGRAM
 from dom.onboarding.steps.dashboard import DASHBOARD
 from dom.onboarding.steps.integrations import BACKUPS, GOOGLE
+from dom.onboarding.steps.jobs import PREREQ, SWITCH
 from dom.onboarding.steps.models import CHAT, JEV, OPENROUTER, SEARCH
 from dom.onboarding.steps.studio import STUDIO
 
@@ -82,6 +83,10 @@ REGISTRY = {
         Module("search", "Search", "optional", (SEARCH,), ("models.search",), "/app/models", "models.search"),
         Module("google", "Google", "optional", (GOOGLE,), ("google.client", "google.connected"), "/app/services", "google.client"),
         Module("studio", "Studio", "optional", (STUDIO,), ("studio",), "/app/services", "studio"),
+        Module(
+            "jobs", "Scheduled jobs", "optional", (PREREQ, SWITCH), ("jobs.prereq", "jobs.budget", "jobs.paused", "jobs.search"),
+            "/app/work/jobs", "jobs.prereq",
+        ),
         Module("gifs", "GIFs", "optional", check_ids=("gifs",), card_href="/app/services", doc_anchor="gifs"),
         Module("stt", "Voice in", "optional", check_ids=("stt",), card_href="/app/models", doc_anchor="stt"),
         Module("desktop", "Desktop", "optional", check_ids=("desktop", "workspace", "self-work"), card_href="/app/services",
