@@ -702,6 +702,8 @@ async def test_an_unrelated_owner_message_names_no_ask(make_app):
     assert app.bot.of("send", GROUP) == []  # nothing goes back by itself
     jev.choice, jev.confidence = str(ask_id(app, GROUP)), 0.6  # an unsure yes is no
     assert "<answering_ask>" not in await owner_says(app, "maybe", msg_id=41)
+    jev.choice, jev.confidence = [ask_id(app, GROUP)], 0.99  # a malformed answer is no answer
+    assert "<answering_ask>" not in await owner_says(app, "sure", msg_id=42)
 
 
 async def test_jev_finds_the_answer_without_a_reply(make_app):

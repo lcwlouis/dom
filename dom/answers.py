@@ -78,7 +78,7 @@ def _chosen(answer: object, ids: set[str]) -> int | None:
     if not isinstance(answer, dict) or answer.get("type") != "choice":
         return None
     choice, confidence = answer.get("choice"), answer.get("confidence")
-    if choice not in ids or type(confidence) not in (int, float) or not ANSWER_MIN <= confidence <= 1:
+    if not isinstance(choice, str) or choice not in ids or type(confidence) not in (int, float) or not ANSWER_MIN <= confidence <= 1:
         return None
     return int(choice)
 
