@@ -320,23 +320,26 @@ async def run(
             ) from None
         origin = f"{'https' if tls else 'http'}://{address}:{port}"
         listening_file = home / LISTENING_FILE
-        listening_file.write_text(json.dumps({"origin": origin, "pid": os.getpid()}))
-        listening_file.chmod(0o600)
-        if tty:
-            url = f"{origin}/app/login#c={mint_code(home)}"
-            say(
-                f"\nDom needs setting up. Open this link (it works once, for 10 minutes):\n  {url}\n"
-                f"A new link: dom dashboard-link {quote(str(home))}"
-            )
-            if lan is None and not os.environ.get("SSH_CONNECTION"):
-                # In a thread: a console browser would otherwise block the server from ever starting.
-                asyncio.get_running_loop().run_in_executor(None, _open, open_browser, url)
-        else:
-            log.warning("Dom needs setting up: run `dom dashboard-link %s` on this machine for a sign-in link.", home)
         started = time.monotonic()
         with listener:
             task = asyncio.create_task(_serve(server, listener))
             try:
+                while not server.started and not task.done():  # the link is offered only once the page can answer
+                    await asyncio.sleep(0.02)
+                if not task.done():
+                    listening_file.write_text(json.dumps({"origin": origin, "pid": os.getpid()}))
+                    listening_file.chmod(0o600)
+                    if tty:
+                        url = f"{origin}/app/login#c={mint_code(home)}"
+                        say(
+                            f"\nDom needs setting up. Open this link (it works once, for 10 minutes):\n  {url}\n"
+                            f"A new link: dom dashboard-link {quote(str(home))}"
+                        )
+                        if lan is None and not os.environ.get("SSH_CONNECTION"):
+                            # In a thread: a console browser would otherwise block the server from ever starting.
+                            asyncio.get_running_loop().run_in_executor(None, _open, open_browser, url)
+                    else:
+                        log.warning("Dom needs setting up: run `dom dashboard-link %s` on this machine for a sign-in link.", home)
                 while not controller.done.is_set() and not task.done():
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(controller.done.wait(), timeout=5)
