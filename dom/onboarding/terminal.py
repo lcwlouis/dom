@@ -26,7 +26,6 @@ from dom.onboarding.modules import FIRST_RUN_STEPS, REGISTRY, module_status
 from dom.onboarding.notices import TAILSCALE, ZDR_NOTICE
 from dom.onboarding.steps.credentials import BOT_CHANGE, TOKEN, prepare_home, require_bot_change_confirmation
 from dom.onboarding.steps.integrations import BACKUPS, cron_line, google_redirect
-from dom.onboarding.steps.models import OPENROUTER_KEY
 from dom.store.store import OutdatedDatabase
 
 log = logging.getLogger(__name__)
