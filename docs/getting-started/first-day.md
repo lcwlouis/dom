@@ -13,7 +13,8 @@ set up. Nothing nags you about it.
 - **Set up** or **Change** opens the same wizard as `dom setup`, at that part. Search, Google, the media studio and
   scheduled jobs are here.
 - **Check** asks the live services, such as Telegram and your model providers. It can use a little of your balance, and
-  runs at most once every 30 seconds per part.
+  runs at most once every 30 seconds per part. A part's own wizard checks each step at most once every 30 seconds too,
+  and asks you to try again if you change a value sooner.
 - A part the browser can't change shows the command to run on the machine Dom runs on instead. The Telegram bot token and
   how the dashboard itself is reached are never changed from the dashboard.
 - A part that needs attention says why and shows the path of its section in [Troubleshooting](../guides/troubleshooting.md).
