@@ -1,6 +1,6 @@
 # Dom makes plugins: plugins as builds, and pitches from real gaps
 
-Status: draft for the owner, 2026-12-07. Docs only, nothing built yet.
+Status: draft for the owner, 2026-12-07. Docs only, nothing built yet. Section 7 (plugin pages) was added the same day.
 
 > Owner decision, 7 Dec: do both, A first. **A.** "Make me a plugin that…" goes through the build pipeline and ends
 > as the plugin card the owner approves. **B.** In nightly reflection Dom notices a capability gap that keeps coming
@@ -27,7 +27,7 @@ This spec joins the two and changes neither safety model.
 **Where unreviewed code may run.** Plugin code may run before approval in three places only. The first is the
 build container, cut off from the internet. The second is the throwaway check containers, which have no network.
 The third is the plugin sandbox trial, which runs offline with disposable empty storage. Unreviewed code never runs
-as a tool, command or panel. It never runs with network access or with the plugin's real storage. That holds until
+as a tool, command, panel or page. It never runs with network access or with the plugin's real storage. That holds until
 the owner has reviewed and approved its hash. The one network run before approval, the live check in §4, needs the
 owner to have reviewed that hash first.
 
@@ -181,14 +181,108 @@ of one opener a day. There is no pitch while the owner is away or while builds a
 plugins`, defaults to on. Saying "stop pitching plugins" in words turns it off, and Jev's owner-intent check
 (`dom/intent.py`) makes sure the switch was actually saved before Dom says "got it".
 
-**Build nights (coding design §8 step 3, owner decision 6).** Build nights are Dom's own projects in
+**Build nights (coding design §8 step 3, and that design's owner decision 6).** Build nights are Dom's own projects in
 `projects/own/`, chosen from his interests, each approved through the Ask flow and run in the one-task-a-night slot.
 A plugin pitch is the owner-facing version: it comes from the owner's needs, its project goes in `projects/owner/`,
 and once tapped it runs as an owner build, outside the night slot. A build night never makes a plugin. The only way
 code becomes one of Dom's tools is a plugin build and the owner's review. When build nights ship, a night carries at
 most one ask to the owner: a build-night ask or a plugin pitch.
 
-## 7. Build plan
+## 7. C. Plugin pages, shared with friends (after A and B)
+
+> Owner, 7 Dec: plugins get their own UI, and it can be shared with friends in chats. Not with other Dom owners:
+> no catalog, no export.
+
+Today a plugin's only surfaces are slash commands, which reply in plain text, and dashboard panels, which return
+data that Dom renders with his own template (`dom/plugins/surfaces.py`, `PluginPanel.svelte`). No plugin code runs
+in a browser. A page changes that, so it gets its own origin, its own listener and its own sign-in.
+
+**The page in the manifest.** A plugin may declare a page in `plugin.toml`:
+`[page] entry = "page/index.html"`, `title`, and `scopes` (`owner_dm`, `friend_dm`, `group`).
+- **Files.** Up to 5 files under `page/`, using `.html`, `.css`, `.js` or `.svg`, at most 256 KB in all. They count
+  toward a raised plugin cap of 320 KB. The text checks that `.py` files get apply here too.
+- **One hash.** The page files are part of the plugin's hash. So the page is reviewed with the code, shown as a diff
+  on updates, and approved per version, and a stale page can't outlive its approval. `_surfaces` gains `page`, so a
+  change to the page's scopes shows as a surface change.
+- **Scope rule.** A page may use only the plugin's own tools whose scopes include the viewer's scope. It adds no new
+  backend. A network or storage plugin's page stays owner-only, because the manifest rule already holds those
+  plugins to `owner_dm`, until decision 6 says otherwise.
+
+**Isolation: three layers, all Dom's code except the innermost.**
+
+| Layer | What it is | Rules |
+|---|---|---|
+| **The apps origin** | A second hostname, such as `apps.<your domain>`, served by its own small listener on its own port (`dom/web/plugin_pages.py`). It is a separate FastAPI app with no dashboard routes. | It never sees or sets a dashboard cookie, and it sets no cookies of its own. It refuses any request without a valid session. Its CSP is `default-src 'self'; script-src 'self' https://telegram.org; frame-src 'self'; frame-ancestors <dashboard origin> https://web.telegram.org`. |
+| **The shell** | Dom's own page at `/p/<share>`. It loads Telegram's `telegram-web-app.js` only when opened as a Mini App. | It turns a ticket or `initData` into a session that lives only in memory. It loads the plugin's page and relays its calls. Plugin code never sees the session. |
+| **The plugin frame** | An `<iframe sandbox="allow-scripts">` (without `allow-same-origin`, so its origin is opaque) built from `srcdoc`, with the page's CSS and JS inlined. | Its own CSP is `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'`. It has no network, no storage, no popups and no top navigation. Its only way out is `postMessage` to the shell: `call(tool, args)` and `resize(height)`. |
+
+**Each call the page makes** goes from the shell to `POST /api/call`, with the session in a header and the apps
+origin checked. Dom then runs the same steps a tool call runs (`plugins/tools.py`): the scope check, the 4 KB
+argument limit, `check_local_private_text`, the leak check for a network plugin, a fresh `approved_folder` check on
+the hash, and the sandbox run. The page gets back the tool's text, which may be JSON for the page to parse, capped
+at 16 KB. The runner runs one plugin process at a time (`_PROCESS`), so the shell retries `PluginBusy` with a
+backoff. Pages are for small interactions, not live sync.
+
+**Where a page shows.**
+- **For the owner, on the dashboard.** The plugin's System page embeds the shell in a frame from the apps origin.
+  The dashboard mints a single-use, 10-minute owner ticket for it, and the dashboard's CSP gains `frame-src <apps
+  origin>`.
+- **For the owner, in the DM.** An inline `web_app` button opens it as a Mini App. Telegram allows these buttons only
+  in private chats. The owner is identified when Dom validates the `initData` user against `owner_id`.
+- **For friends and groups.** When a plugin command runs in that chat, or Dom offers a page during his own turn
+  there, Dom posts a message in that chat with a URL button. The button is a direct link,
+  `t.me/<bot>/<app>?startapp=<share>`. That kind of link opens in any chat and passes `start_param`. Dom never posts
+  a page into another chat; that is cross-chat work, and the rules of PR #240 apply. One-time setup: you register
+  the Mini App with BotFather, pointing at the apps origin.
+
+**How a friend is signed in.** Friends can't pass Google login, so the apps hostname gets no Cloudflare Access app,
+or only a bypass policy. That makes it public (decision 5). Dom's own checks take Access's place:
+1. **The share.** `<share>` is a random 128-bit id for a row in a new `plugin_shares` table. The row holds the
+   plugin, the chat, the scope, who posted it, an expiry (7 days, or as long as the poll runs) and a revoked flag.
+   The link carries no rights of its own.
+2. **`initData`.** Dom validates it with the bot-token HMAC Telegram documents, and rejects it if `auth_date` is more
+   than 10 minutes old. The validated `user.id` is the viewer.
+3. **The chat binding.** For a group, the viewer must be a current member, checked with `getChatMember` and cached
+   for 10 minutes. For a friend DM, the viewer must be that friend or the owner. The first open records the
+   `chat_instance` from `initData`. A later open from a different `chat_instance` is refused, so a forwarded link
+   does nothing in another chat.
+4. **The live check.** The plugin must still be approved, the share's scope must still be among the page's scopes,
+   and the chat must still be allowed. Disabling or deleting the plugin revokes its shares. Only "Stop sharing" or
+   expiry ends a share. The page still shows whichever version is approved when it is opened.
+
+Anything that fails returns a bare 403. The listener serves nothing without a session, so it gives no way to tell
+which plugins or chats exist.
+
+**What the page may know about the viewer:** the scope, whether the viewer is the owner, and a viewer id. The viewer
+id is `HMAC(plugin, chat, user)`: stable within one chat, so a poll counts one vote per person, but different in
+every other chat and plugin. The page gets no name, username, photo or language unless decision 6 adds the first
+name. It gets no chat title, no history and nothing from memory. The plugin itself still sees only the arguments it
+is given.
+
+**Rate limits**, in code, per share:
+- 30 calls a minute per viewer;
+- 120 calls a minute per chat;
+- 20 new sessions a minute per share;
+- at most 5 live shares per chat.
+Going over a limit returns 429 and is logged on the plugin's activity, the way command cooldowns are.
+
+**Testing the page in the build pipeline.** A plugin with a page gets one more check, `page`, which runs inside the
+existing `plugin` receipt check. A check container serves the real shell and page from the commit, offline. Its
+`call` runs the plugin in the same container, using the self-test's sample calls. Chromium then loads it at phone
+width (390 px) and at desktop width.
+- **Recorded:** a screenshot at each width, attached to the receipt and the card.
+- **Accessibility:** an axe-core run, using a pinned copy that ships with Dom's check image. Any `serious` or
+  `critical` violation fails the check.
+- **Must be clean:** no CSP violations or console errors, and no attempted network requests.
+
+The build engine can also look at its page in the desktop browser during the build, through `serve`, like any app.
+The receipt is still made only by the checks.
+
+**Approval.** It is the same as for plugin code. The review page lists the page files as documents with diffs, shows
+both screenshots and the axe summary, and adds a line for the page's scopes: "Friends in groups can open this page."
+No page and no share works before you approve that hash.
+
+## 8. Build plan
 
 Each PR adds a `changelog.d/` fragment, passes CI including the `plugin-sandbox` job, and gets a check on Dominic Dev.
 Dev runs on macOS, which has no Bubblewrap. So Dev checks everything up to the card, and the live plugin call is
@@ -204,10 +298,15 @@ covered by CI and decision 4.
 | **5. Pitches, in shadow** | The `plugin` noticing kind; the `plugin_gap` output; refused-tool counts; the Jev question; evidence checks; shadow rows only ("would have pitched"). | Jev fails closed; evidence must cover two or more days; group and friend-DM rows are never read; `declined_before` and `already_have` stop a pitch. | Ask Dev for bus times twice, on two days. After the night, the shadow row is there and no message was sent. |
 | **6. Pitches, live** | The card with Build it, Not now and Not that; pacing; the Settings switch; "stop pitching plugins" in words with the intent check. | 1 a week, 1 open, the opener cap, nothing while away; Not that is passed to Jev; the switch is enforced in code. | Repeat PR 5's setup. One pitch arrives, Build it starts a build, and Not that on a second pitch stops a similar one. |
 
-PRs 0 and 1 can be worked on at the same time. PR 2 needs PR 1. PRs 3 and 4 need PR 2. PRs 5 and 6 can start after
-PR 2.
+| **7. Page format and the page check** | `[page]` in the manifest; page files in the hash; the raised cap; `page` in `_surfaces`; the `page` check (an offline shell in a check container, screenshots at two widths, pinned axe-core); review page documents, screenshots and the scope line. Nothing is served yet. | Manifest limits, and a `.js` file with invisible characters is refused; a page fixture that fails axe, one that tries `fetch` (a CSP violation) and one that passes; the hash changes when only the page changes. | Build a "split the bill" plugin with a page. The card shows both screenshots and axe passing. |
+| **8. Apps origin, for the owner** | The separate listener and shell; the frame with `srcdoc`; the `postMessage` relay; `/api/call` running the tool path; owner tickets from the dashboard; a `web_app` button in the owner DM; the `[plugins.pages]` config, off by default. | The listener has no dashboard routes and sets no cookies; the CSP headers are exact; a ticket is single-use and expires; calls outside the page's tools or scopes are refused; leak and private-text checks run; the dashboard still answers 403 to any request without auth. | On Dev's loopback apps port, open the page from the dashboard and from the DM button. It renders, and on macOS its calls say plugins are unavailable here. |
+| **9. Sharing with friends** | `plugin_shares`; direct-link posts in that chat only; `initData` validation, membership checks and the `chat_instance` pin; viewer ids; rate limits; Stop sharing; revoking shares on disable or delete; the public hostname setup in the guide. | A bad HMAC, a stale `auth_date`, a non-member and a forwarded link all get a bare 403; viewer ids differ across chats; every limit returns 429; nothing reads another chat's data (a property test over the API); a share stops working when its plugin is disabled. | In the Dev group, a second account opens the page. A third account that isn't a member is refused. A link forwarded to another chat does nothing. |
+| **10. Shared state** (only if decision 6 allows it) | Per-chat storage partitions for offline group and friend pages; the first name, if allowed. | One chat's partition is never readable from another; the 64 KB cap applies per partition; deleting the plugin deletes its partitions. | Run a two-person poll in the Dev group. Each account counts once, and another chat's copy of the poll starts empty. |
 
-## 8. Owner decisions
+PRs 0 and 1 can be worked on at the same time. PR 2 needs PR 1. PRs 3 and 4 need PR 2. PRs 5 and 6 can start after
+PR 2. Pages (PRs 7 to 10) start after A and B, in order. PR 9 also needs the owner's Cloudflare and BotFather setup.
+
+## 9. Owner decisions
 
 1. **Retire the one-reply plugin draft?** *Recommendation:* yes. Plugins are made only through builds, and when
    builds are off Dom says he can't make one. Keeping two paths means two levels of trust behind the same card.
@@ -221,3 +320,12 @@ PR 2.
    a smoke check on the real Dom with a throwaway offline plugin. You approve it, call it once, and delete it. This
    follows the existing rule of a smoke check on the real Dom after an update, instead of setting up a Linux Dev
    host.
+5. **May plugin pages have a public hostname?** Friends can't pass Cloudflare Access, so the apps hostname would
+   have no Access app. Dom's own checks would guard it instead: shares, `initData`, membership, rate limits and a bare
+   403. *Recommendation:* yes. Use a separate hostname, never a path on the dashboard's hostname, so plugin code never
+   shares the dashboard's origin or cookies. Keep it off until you switch it on, and keep owner-only use working
+   without it.
+6. **What may a shared page keep and know?** *Recommendation:* let an offline group or friend page keep 64 KB of
+   storage per chat, which a poll or a bill split needs. No chat could ever read another chat's storage. Show
+   viewers only by the per-chat viewer id, with no names, at first. Add first names later if polls feel faceless.
+   Network plugins stay owner-only, as they are today.
