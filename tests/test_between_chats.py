@@ -353,6 +353,33 @@ async def test_a_bare_reply_to_the_owner_pings_unless_jev_is_sure_nobody_asks(ma
     assert alert["status"] == "sent" and items(app)[0]["why"] == "replied to the owner; Jev gave no answer"
 
 
+async def test_a_reply_no_arrival_judges_alerts_at_once(make_app):
+    """A late, out-of-order reply starts no arrival (Dom has seen newer messages), so nothing would act on Jev's answer:
+    `alert` must not leave it waiting."""
+    app = make_app()
+    await setup(app)
+    jev = await with_jev(app, Jev("no", 0.99))
+    await handle_message(app, owner_message(app))
+    await say(app, "unrelated", msg_id=9)
+    jev.calls.clear()
+    await say(app, "ok sounds good", msg_id=6, reply_to=owner_message(app))
+    [alert] = await app.store.cross_chat_items()
+    assert alert["status"] == "sent" and jev.calls == []
+
+
+async def test_a_ping_jev_noticed_in_a_group_names_nobody(make_app):
+    """Jev judges the group's newest messages together: the last sender is not necessarily the one asking."""
+    app = make_app()
+    await setup(app)
+    await with_jev(app, Jev("asking", 0.9))
+    await say(app, "no idea", msg_id=5)
+    [sent] = app.bot.of("send", OWNER)
+    assert sent[2].startswith('👋 Someone is asking for you in "The Group"')
+    [item] = items(app)
+    assert item["said_by"] is None
+    assert "Someone asked for the owner" in await app.dispatch.mind.block_for(GROUP, "group", app.dispatch.now())
+
+
 async def test_the_spend_cap_keeps_the_code_path(make_app, monkeypatch):
     app = make_app()
     await setup(app)

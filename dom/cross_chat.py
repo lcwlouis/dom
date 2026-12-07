@@ -101,7 +101,7 @@ class CrossChat:
         bare reply waits for Jev's `for_owner` answer (`noticed`), since replying to him is not always asking for him."""
         if not msg.mentions_owner or msg.is_bot or msg.chat_type == "private" or msg.sender_id == self.app.owner_id:
             return  # the owner naming himself is no call for his attention
-        if msg.replies_to_owner and self.app.config.between_chats.pings == "on" and self.dispatch.jev is not None:
+        if msg.replies_to_owner and self.app.config.between_chats.pings == "on" and self.dispatch.judging(msg):
             return
         await self._ping(msg, "group", "replied to the owner" if msg.replies_to_owner else "mentioned the owner")
 
@@ -120,7 +120,7 @@ class CrossChat:
             if verdict is not None and verdict.for_owner is not None and verdict.for_owner_confidence is not None
             else "Jev gave no answer"
         )
-        deferred = msg.replies_to_owner and mode == "on" and self.dispatch.jev is not None
+        deferred = msg.replies_to_owner and mode == "on"  # only an arrival calls this, so `alert` left it here
         if msg.mentions_owner and not deferred:  # pinged on arrival: Jev's answer only goes in the log
             if verdict is not None:
                 verdict_note = judged + (": would not have pinged" if msg.replies_to_owner and call == "no" else "")
@@ -129,14 +129,16 @@ class CrossChat:
         if deferred and call != "no":
             await self._ping(msg, scope, f"replied to the owner; {judged}", level=call or "")
         elif call in ("asking", "urgent"):
-            await self._ping(msg, scope, judged, level=call, deliver=mode == "on")
+            # Jev judged the group's newest messages, not one sender: the ping names nobody it cannot be sure of.
+            await self._ping(msg, scope, judged, level=call, deliver=mode == "on", named=scope != "group")
 
     async def _ping(
-        self, msg: IncomingMessage, scope: str, why: str, *, level: str = "", deliver: bool = True,
+        self, msg: IncomingMessage, scope: str, why: str, *, level: str = "", deliver: bool = True, named: bool = True,
     ) -> None:
         """Tell the owner someone wants him, and note the ask. `deliver` False (a ping only shadow knows of) notes it
-        alone. In shadow the alert itself goes as it always did."""
-        name = " ".join(msg.sender_name.split())[:128] or "Someone"
+        alone. In shadow the alert itself goes as it always did. `named` False says "Someone" and ties the ask to the
+        chat, not to the sender of the newest message."""
+        name = (" ".join(msg.sender_name.split())[:128] if named else "") or "Someone"
         title = " ".join(msg.chat_title.split())[:128] or ("a DM with me" if scope == "friend_dm" else "a group")
         text = f'👋 {name} is asking for you in "{title}"' if scope == "group" else f"👋 {name} is asking for you, in a DM with me"
         if msg.message_url and scope == "group":
@@ -144,7 +146,8 @@ class CrossChat:
         at = self.now()
         mode = self.app.config.between_chats.pings
         ask, again = await self.dispatch.mind.ask_fields(
-            msg.chat_id, scope, title, msg_id=msg.msg_id, said_by=msg.sender_id, gist=CODE_ASK, why=why, at=at, mode=mode,
+            msg.chat_id, scope, title, msg_id=msg.msg_id, said_by=msg.sender_id if named else None, gist=CODE_ASK, why=why,
+            at=at, mode=mode,
         )
         if again and mode == "on":
             return  # Dom already told him: the chat's own note says so, and its turn can say it

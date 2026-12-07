@@ -336,12 +336,18 @@ class Dispatcher:
         try:
             await self._triage_arrival_body(arrival)
         finally:
+            # A cancelled arrival (its chat migrated, or Dom is stopping) settles only a reply `alert` left to it, so
+            # that ping is not lost; anything else it would have noticed goes unnoticed, as Jev never answered.
             task = asyncio.current_task()
-            if task is None or not task.cancelling():
+            if task is None or not task.cancelling() or arrival.msg.replies_to_owner:
                 try:
                     await self.cross_chat.noticed(arrival.msg, arrival.owner_call)
                 except Exception:
                     log.exception("could not settle whether chat %s asked for the owner", arrival.msg.chat_id)
+
+    def judging(self, msg: IncomingMessage) -> bool:
+        """Whether an arrival is under way for this very message, so its `for_owner` answer will be acted on."""
+        return msg.msg_id in self._arrivals.get(msg.chat_id, {})
 
     async def _owner_names(self, msg: IncomingMessage, scope: Scope) -> str | None:
         """The owner's names for the `for_owner` question, or None when it is not asked here: in his own DM, about
