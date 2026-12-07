@@ -3,7 +3,7 @@
 import sqlite3
 
 import pytest
-from aiogram.types import MessageEntity
+from aiogram.types import MessageEntity, User
 
 from dom.config import BetweenChatsConfig, Config
 from dom.mind import CODE_ASK, Mind
@@ -168,6 +168,25 @@ async def test_a_ping_the_limits_refuse_is_logged_dropped(make_app):
     assert first["state"] == "waiting" and (second["state"], second["drop_reason"]) == ("dropped", "limit")
     await mention(app, 6, sender=FRIEND + 1)  # the same update again notes nothing new
     assert len(items(app)) == 2
+
+
+@pytest.mark.parametrize("mode", ["shadow", "on"])
+async def test_a_refused_alert_does_not_stop_doms_own_note(make_app, mode):
+    """The owner wrote in the group a moment ago, so the mention's alert is refused and its ask is logged dropped. Dom
+    may still tell the owner himself about the same message, as he could before asks were noted."""
+    app = make_app()
+    await setup(app, mode)
+    await handle_message(app, tg(chat_id=GROUP, sender=OWNER, msg_id=4, text="back in a bit", chat_type="supergroup").model_copy(
+        update={"date": app.dispatch.now(), "from_user": User(id=OWNER, is_bot=False, first_name="Captain", username="captain")},
+    ))
+    await mention(app, 5)
+    [item] = items(app)
+    assert (item["state"], item["drop_reason"]) == ("dropped", "limit")
+    sent = await call_tool(app, "group", GROUP, "tell_owner", text="Fran is asking if he's coming tonight.", reason="Asked")
+    assert sent == "Sent to the owner."
+    await process_ready(app)
+    assert [row["kind"] for row in await app.store.cross_chat_items()] == ["owner_note"]
+    assert len(items(app)) == 1
 
 
 async def test_an_ask_without_a_source_message_is_not_noted(tmp_path):
