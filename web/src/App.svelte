@@ -60,7 +60,8 @@
     if (target) navigate(`${target}${route.search}`, { replace: true });
   });
 
-  // The menu's waiting dot: fresh on every page change, and every minute while the tab is in view.
+  // The menu's waiting dot, the status pill and the Orbit's pose: fresh on every page change, and every ten seconds
+  // while the tab is in view (the design's 5–10 s, so the pose follows Dom closely without loading him).
   $effect(() => {
     void route.path;
     shell.refresh();
@@ -71,7 +72,7 @@
   // Whether Settings → Carried history is in the navigation: asked once, then kept fresh by its own pages.
   onMount(() => void shell.refreshCarried());
   $effect(() => {
-    const timer = setInterval(() => document.visibilityState === "visible" && shell.refresh(), 60_000);
+    const timer = setInterval(() => document.visibilityState === "visible" && shell.refresh(), 10_000);
     return () => clearInterval(timer);
   });
 

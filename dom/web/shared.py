@@ -115,21 +115,33 @@ def _title(chat: dict, owner_id: int | None) -> str:
     return "Your DM" if chat["chat_id"] == str(owner_id) else title
 
 
-async def _chats(app: App, *, habits: Habits | None = None) -> dict:
+async def presence_rows(app: App, *, habits: Habits | None = None) -> list[dict]:
+    """Each approved chat's presence as its next turn would find it (writes nothing): id, title, scope, state, until
+    and `when` (until as Dom's local HH:MM). The Chats page, Home and the shell's status pill all read it from here."""
     rows = await app.store.list_approved_chats()
     tz = ZoneInfo(app.config.timezone)
+    return [
+        {
+            "id": (chat_id := int(row["chat_id"])), "title": _title(row, app.owner_id), "state": state, "until": until,
+            "when": until.astimezone(tz).strftime("%H:%M") if until else "",
+            "scope": app.store.scope_for(chat_id, "group" if chat_id < 0 else "private"),
+        }
+        for row, (state, until) in zip(rows, app.dispatch.peek_presence(rows, habits=habits))
+    ]
+
+
+async def _chats(app: App, *, habits: Habits | None = None) -> dict:
+    tz = ZoneInfo(app.config.timezone)
     chats = []
-    for row, (state, until) in zip(rows, app.dispatch.peek_presence(rows, habits=habits)):
-        chat_id = int(row["chat_id"])
+    for base in await presence_rows(app, habits=habits):
+        chat_id = base["id"]
         sliders, preset = await traits.for_chat(app.home, app.store, chat_id, app.dispatch.now())
         unread, _ = await app.store.get_unread(chat_id)
         own, raw_traits = await app.store.get_chat_personality(chat_id)
         own_traits = traits.normalise(traits.decode(raw_traits))
         task = await traits.task_mode(app.store, chat_id, app.dispatch.now())
         chats.append({
-            "id": chat_id, "title": _title(row, app.owner_id), "state": state, "until": until,
-            "when": until.astimezone(tz).strftime("%H:%M") if until else "",
-            "scope": app.store.scope_for(chat_id, "group" if chat_id < 0 else "private"),
+            **base,
             "unread": unread, "traits": sliders, "own_traits": own_traits,
             "sliders": [(name, sliders.get(name, 0.5), name in own_traits) for name in traits.NAMES],
             "preset": preset, "own_preset": own,

@@ -14,6 +14,14 @@ has its pages as tabs under its header.
 | **Settings** | **Settings**, **Access**, **Plugins**, **Spend**, **Usage**, **Activities**, **Carried history**, **Context**, **Turn log** | Models, providers, permissions and services; saved logins and approvals history; plugins and spend; what other chats may know about you, where enabled; and the turn log. |
 | **Waiting for you** | | Pending decisions across chats, memory and tasks, at the foot of the sidebar and the top of the phone menu. |
 
+Dom's status is on every page. A pill under his name in the sidebar says what he is doing in his own words: typing
+or replying in a chat, on the desktop, running a scheduled job, how many things need you, or whether he's online,
+asleep or away and until when. On a phone, and when the sidebar is folded, the pill is in the top bar. Tap it to open
+the page it is about: the conversation, Tasks, Jobs, Waiting for you or Today. The Orbit logo takes a matching pose:
+a small screen rides its ring on the desktop, a small clock during a scheduled job; it turns faster while he replies,
+dims to a crescent while he sleeps, and shows an amber dot when something waits for you. The pill always says the same
+in words, and with reduced motion on the Orbit stays still.
+
 Today is at `/app/today` and Talk at `/app`; an old `/app/talk` link still opens Talk. Every other page keeps its
 address, so links in Telegram messages and older bookmarks still open it.
 

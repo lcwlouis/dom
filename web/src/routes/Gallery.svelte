@@ -48,7 +48,7 @@
     { value: "openrouter", label: "OpenRouter" },
     { value: "anthropic", label: "Anthropic" },
   ];
-  const activities: OrbitActivity[] = ["idle", "replying", "desktop", "asleep"];
+  const activities: OrbitActivity[] = ["idle", "replying", "desktop", "job", "asleep"];
   const tokens = [
     ["Canvas", "bg-canvas", "--canvas"],
     ["Surface", "bg-surface", "--surface"],
@@ -320,7 +320,7 @@
   <Card.Root aria-labelledby="g-orbit">
     <Card.Header>
       <Card.Title id="g-orbit" class="text-lg">Presence orbit</Card.Title>
-      <Card.Description>Follows what Dom is doing. Still under reduced motion.</Card.Description>
+      <Card.Description>Dom's poses: what he is doing, and an amber dot when something needs you. Still under reduced motion.</Card.Description>
     </Card.Header>
     <Card.Content class="grid grid-cols-2 gap-3">
       {#each activities as activity (activity)}
@@ -329,6 +329,10 @@
           <figcaption class="text-center text-sm">{ACTIVITY_LABELS[activity]}</figcaption>
         </figure>
       {/each}
+      <figure class="flex flex-col items-center gap-2 rounded-xl border bg-raised/50 p-3">
+        <Orbit activity="idle" waiting size="md" />
+        <figcaption class="text-center text-sm">Something needs you</figcaption>
+      </figure>
     </Card.Content>
   </Card.Root>
 

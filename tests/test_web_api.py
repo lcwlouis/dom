@@ -1,6 +1,8 @@
+import asyncio
 import json
 import re
 from datetime import time, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -100,15 +102,94 @@ async def test_home_api_reads_presence_vibe_waiting_today_and_recent_replies(mak
         assert (await client.get("/api/shell", headers={"Authorization": ""})).status_code == 403
 
 
-@pytest.mark.parametrize(("replying", "desktop_task", "presence", "expected"), [
-    (True, True, "asleep", "replying"),
-    (False, True, "online", "desktop"),
-    (False, False, "asleep", "asleep"),
-    (False, False, "online", "idle"),
-    (False, False, "offline", "idle"),
+@pytest.mark.parametrize(("replying", "desktop_task", "job", "presence", "expected"), [
+    (True, True, True, "asleep", "replying"),
+    (False, True, True, "online", "desktop"),
+    (False, False, True, "asleep", "job"),
+    (False, False, False, "asleep", "asleep"),
+    (False, False, False, "online", "idle"),
+    (False, False, False, "offline", "idle"),
 ])
-def test_orbit_activity_prefers_a_turn_then_a_desktop_task_then_sleep(replying, desktop_task, presence, expected):
-    assert activity(replying=replying, desktop_task=desktop_task, presence=presence) == expected
+def test_orbit_activity_prefers_a_turn_then_a_desktop_task_then_a_job_then_sleep(replying, desktop_task, job, presence, expected):
+    assert activity(replying=replying, desktop_task=desktop_task, presence=presence, job=job) == expected
+
+
+async def test_shell_status_says_what_dom_is_doing_in_his_words(make_app, browser):
+    """The pill on every page: work first, then what waits for the owner, then presence, all from live state."""
+    app = make_app()
+    app.home.write_habits_line(time(23), time(7))
+    habits = read_habits(app.home)
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
+    await app.dispatch.presence.sleep(OWNER, habits)
+    await app.dispatch.presence.sleep(GROUP, habits)
+
+    async def now() -> dict:
+        async with browser(app) as client:
+            return (await client.get("/api/shell")).json()["status"]
+
+    asleep = await now()
+    assert (asleep["activity"], asleep["presence"], asleep["tone"], asleep["href"]) == ("asleep", "asleep", "rest", "/app/today")
+    assert re.fullmatch(r"asleep till \d\d:\d\d", asleep["line"])
+
+    await app.dispatch.presence.wake(GROUP, habits)
+    online = await now()
+    assert (online["activity"], online["tone"]) == ("idle", "idle") and re.fullmatch(r"online till \d\d:\d\d", online["line"])
+
+    async with app.dispatch._turn_slot(GROUP):
+        assert {k: v for k, v in (await now()).items() if k != "presence"} == {
+            "activity": "replying", "line": "replying in Book Club", "tone": "live", "href": "/app/chats",
+        }
+    async with app.dispatch._turn_slot(OWNER):
+        assert ((typing := await now())["line"], typing["href"]) == ("typing…", "/app")
+
+    app.scheduled.current = "Morning fares"
+    try:
+        assert {k: (await now())[k] for k in ("activity", "line", "tone", "href")} == {
+            "activity": "job", "line": "running a job · Morning fares", "tone": "live", "href": "/app/work/jobs",
+        }
+    finally:
+        app.scheduled.current = None
+
+    app.home._write_regular("SOUL.md", "One old line")
+    await app.proposals.create("soul_edit", "Add a line about tea", {"old": "One old line", "new": "Tea"}, "reflection")
+    waiting = await now()
+    assert (waiting["activity"], waiting["line"], waiting["tone"], waiting["href"]) == ("idle", "1 thing needs you", "waiting", "/app/waiting")
+
+    async with browser(make_app(owner_id=None)) as client:
+        assert (await client.get("/api/shell")).json()["status"] is None
+
+
+async def test_shell_status_names_the_desktop_task_and_says_when_it_needs_the_owner(make_app, browser):
+    app = make_app()
+    # Only the worker's presence matters here: the task rows are the store's.
+    app.desktop_worker = SimpleNamespace(close=lambda: asyncio.sleep(0))
+    task = await app.store.enqueue_desktop_task(OWNER, "Find a train from Central to Harbor after 6 pm.")
+    async with browser(app) as client:
+        status = (await client.get("/api/shell")).json()["status"]
+    assert (status["activity"], status["line"], status["tone"], status["href"]) == (
+        "desktop", "on the desktop · Find a train from Central to Harbor after 6 pm.", "live", "/app/work",
+    )
+    await app.store.update_desktop_task(task, OWNER, ("queued",), "waiting_owner", error="Sign in to continue.")
+    async with browser(app) as client:
+        status = (await client.get("/api/shell")).json()["status"]
+    assert (status["activity"], status["line"], status["tone"]) == ("desktop", "the desktop task needs you", "waiting")
+
+
+async def test_a_scheduled_job_names_itself_only_while_it_runs(make_app):
+    app = make_app()
+    seen = []
+
+    async def run_claimed(job, owner, run, *, due):
+        seen.append(app.scheduled.current)
+        raise RuntimeError("broke")
+
+    async def settle(job, owner, run, exc):
+        return None
+
+    app.scheduled._run_claimed = run_claimed
+    app.scheduled._settle_broken = settle
+    await app.scheduled._run({"title": "Morning fares"}, OWNER, {"id": 1}, due=None)
+    assert seen == ["Morning fares"] and app.scheduled.current is None
 
 
 @pytest.mark.parametrize("path", ["/app", "/app/", "/app/work/reminders", "/app/gallery"])
