@@ -69,8 +69,11 @@ MAX_NEW_ENTITY_NOTES = 3
 RETRY_BACKOFF_SECONDS = 300  # times the attempts so far, before a fact that failed is tried again
 MAX_ATTEMPTS = 3  # failures (other than a full note) before a fact waits for the owner's Try again
 # A failed organizer call (an outage, an unreadable or empty reply) is no fact's failure: it charges no attempt, and its
-# facts wait RETRY_BACKOFF_SECONDS doubled for each such call in a row, at most this long, then are tried again.
+# facts wait RETRY_BACKOFF_SECONDS doubled for each such call in a row, at most this long, then are tried again, in a
+# batch halved for each such call (so a fact whose plan always breaks the call ends up alone, and the rest are filed).
+# After MAX_ERRORS in a row, a fact waits for the owner's Try again like one that failed MAX_ATTEMPTS times.
 MAX_ERROR_BACKOFF_SECONDS = 6 * 3600
+MAX_ERRORS = 8
 NOTICE_LINE_LIMIT = 200  # the notice names full notes by path, so its lines may run past the usual 80 characters
 MAX_FULL_NAMED = 3  # full notes the notice names; the rest are counted ("and 4 more (see Memory)")
 LEFT_OUT_NAMED = 3  # left-out lines Dom's event quotes, each cut to LEFT_OUT_LINE_CHARS; the rest are counted
@@ -750,6 +753,11 @@ def _new_note(rel: str, entity_notes: set[str]) -> bool:
     return rel.startswith("memory/") and rel not in entity_notes
 
 
+def _stuck(item: dict[str, Any]) -> bool:
+    """Whether a staged fact waits for the owner's Try again: too many failed tries, or failed calls in a row."""
+    return item.get("attempts", 0) >= MAX_ATTEMPTS or item.get("errors", 0) >= MAX_ERRORS
+
+
 def _fresh_try(item: dict[str, Any]) -> None:
     """Clear what holds a staged fact back (see _WAIT_FIELDS), keeping why its last try failed for the next one."""
     for name in _WAIT_FIELDS:
@@ -836,7 +844,7 @@ class MemoryImport:
         versions: dict[str, str | None] = {}
         ready = []
         for item in items:
-            if "disputed" in item or item.get("attempts", 0) >= MAX_ATTEMPTS:
+            if "disputed" in item or _stuck(item):
                 continue  # waiting for the owner's decision, or for Try again
             if item.get("retry_at"):
                 try:
@@ -865,7 +873,7 @@ class MemoryImport:
         for item in items:
             if "disputed" in item:
                 disputed += 1
-            elif item.get("attempts", 0) >= MAX_ATTEMPTS:
+            elif _stuck(item):
                 stuck += 1
             elif item.get("held") and item.get("replanned") and not _held_note_changed(home, item, versions):
                 full[item["held"]] = full.get(item["held"], 0) + 1
@@ -967,7 +975,7 @@ class MemoryImport:
         async with self._lock:
             items, retried = await self.staged(), 0
             for item in items:
-                if "disputed" not in item and (item.get("held") or item.get("attempts", 0) >= MAX_ATTEMPTS):
+                if "disputed" not in item and (item.get("held") or _stuck(item)):
                     retried += 1
                     _fresh_try(item)
             updates = {STAGED_KEY: _dump_staged(items), REJUDGE_KEY: REJUDGE_VERSION, REJUDGE_PROGRESS_KEY: ""}
@@ -986,7 +994,7 @@ class MemoryImport:
             ready = await self.ready()
             if not ready:
                 break
-            batch = ready[:BATCH_SIZE]
+            batch = ready[:max(1, BATCH_SIZE >> ready[0].get("errors", 0))]  # smaller after each failed call
             try:
                 outcome = await self._organize_batch(batch)
             except ModelCallSkipped:
@@ -1066,7 +1074,7 @@ class MemoryImport:
                     item["errors"] = errors = item.get("errors", 0) + 1
                     wait = min(RETRY_BACKOFF_SECONDS * 2 ** min(errors - 1, 30), MAX_ERROR_BACKOFF_SECONDS)
                     item["retry_at"] = (now + timedelta(seconds=wait)).isoformat()
-                    item["reason"] = detail
+                    item["reason"] = item.get("reason") or detail  # a real try's reason tells the next try more
                 elif what in ("failed", "deferred"):
                     for name in ("held", "held_version", "replanned", *(("errors",) if what == "failed" else ())):
                         item.pop(name, None)

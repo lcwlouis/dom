@@ -184,9 +184,11 @@ Everything else stays queued, with the reason:
   again 5 minutes later, then 10 minutes after that: three tries in all, then it waits for **Try again**. Each retry
   tells the organizer why the last try failed, and names the line it wrote that missed part of the fact, so the same
   miss isn't repeated. **Try again** keeps that reason for the next try.
-- **A failed organizer call.** An outage, or a reply that can't be read or plans nothing, is no fact's failure: it
-  uses up none of their three tries. The batch waits 5 minutes, then twice as long after each failed call in a row (at
-  most 6 hours), and is tried again by itself; the Memory page counts it as waiting to be tried again.
+- **A failed organizer call.** An outage, or a reply that can't be read or plans nothing, uses up none of the facts'
+  three tries. The batch waits 5 minutes, then twice as long after each failed call in a row (at most 6 hours), and is
+  tried again by itself, each time half as big, so a fact whose plan keeps breaking the call ends up alone and the rest
+  are filed. A failed call keeps the reason of the last real try for the next one. After 8 failed calls in a row a fact
+  waits for **Try again**, like one that failed three tries.
 - **Dom thinks it is already in your notes.** The organizer listed it as known, and the line it named doesn't carry it
   (or isn't in your own notes). It is neither dropped nor written, and the organizer doesn't try it again: the Memory
   page lists it with the line Dom named (and its note, which opens), and you answer **It's there** (it leaves the queue
@@ -198,9 +200,9 @@ Everything else stays queued, with the reason:
 
 **After an upgrade.** Once per release that changes how facts are routed, the first downtime looks at the queue again
 by itself, before the organizer's batches. In v0.9.5 (place, project and goal notes make room) every fact waiting for
-room in a full note loses its wait, so the organizer tries it afresh. In v0.9.21 (failed calls no longer use up tries,
-and retries are told why the last one failed) every fact stuck after three failures gets a fresh try too, without you
-pressing **Try again**. Nothing else changes: a fact waiting for your word ("Dom thinks it is already in your notes")
+room in a full note loses its wait, so the organizer tries it afresh. The update in which failed calls stopped using up
+tries, and retries started being told why the last one failed, does this again, and also gives every fact stuck
+waiting for **Try again** a fresh try, without you pressing it. Nothing else changes: a fact waiting for your word ("Dom thinks it is already in your notes")
 keeps waiting for you and is never judged again (a fact that reverses its line, "anna owes ben" for "ben owes anna",
 can read to the word check like the line itself, and only you can say). No paid call is made by the look itself. The
 next **Imported memories organized** notice says how many got a fresh try ("After the update, Dom looked at the waiting
