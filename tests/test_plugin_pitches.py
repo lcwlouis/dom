@@ -358,7 +358,7 @@ async def test_not_that_declines_and_stops_a_like_pitch(make_app):
     # Next week the same gap comes up again: code stops it before Jev.
     await app.store._run(app.store._conn.execute, "UPDATE noticings SET created_at = ?, decided_at = ?",
                          ((app.dispatch.now() - timedelta(days=8)).isoformat(),) * 2)
-    await app.store.kv_set_many({"job:reflection:noticings:last": ""})
+    await app.store.kv_set_many({"job:reflection:noticings:last": "", "noticings:last_end": ""})
     jev = PitchJev()
     await run_night(app, {"plugin_gap": gap([201, 301])}, jev)
     assert jev.calls == [] and len(await rows(app)) == 1
@@ -371,7 +371,7 @@ async def test_not_now_puts_a_like_pitch_off_for_thirty_days(make_app):
     assert ok and (await app.store.get_noticing(row["id"]))["status"] == "dismissed"
     await app.store._run(app.store._conn.execute, "UPDATE noticings SET created_at = ?, decided_at = ?",
                          ((app.dispatch.now() - timedelta(days=8)).isoformat(),) * 2)
-    await app.store.kv_set_many({"job:reflection:noticings:last": ""})
+    await app.store.kv_set_many({"job:reflection:noticings:last": "", "noticings:last_end": ""})
     jev = PitchJev()
     await run_night(app, {"plugin_gap": gap([201, 301])}, jev)
     assert jev.calls == [] and len(await rows(app)) == 1
@@ -388,7 +388,7 @@ async def test_the_switch_off_means_no_pitch_and_none_sent(make_app):
     assert (await app.noticings.opener_due(app.dispatch.now()))["kind"] == "plugin"
     app.config = app.config.model_copy(update={"plugins": app.config.plugins.model_copy(update={"pitches": False})})
     assert (await app.noticings.opener_due(app.dispatch.now()))["kind"] == "idea"  # the pitch is held back
-    await app.store.kv_set_many({"job:reflection:noticings:last": ""})
+    await app.store.kv_set_many({"job:reflection:noticings:last": "", "noticings:last_end": ""})
     await app.goals.create("Something to reflect on")
     requests = await run_night(app, {"plugin_gap": gap([201, 301], name="bus_stops")}, PitchJev())
     assert '"plugin_gap"' not in requests[0]["messages"][0]["content"]
@@ -473,7 +473,7 @@ async def test_a_pitch_left_a_week_expires_and_frees_the_next(make_app):
     row = await pitched(app)
     await app.store._run(app.store._conn.execute, "UPDATE noticings SET created_at = ? WHERE id = ?",
                          ((app.dispatch.now() - timedelta(days=8)).isoformat(), row["id"]))
-    await app.store.kv_set_many({"job:reflection:noticings:last": ""})
+    await app.store.kv_set_many({"job:reflection:noticings:last": "", "noticings:last_end": ""})
     await run_night(app, {"plugin_gap": gap([201, 301], name="bus_stops")}, PitchJev())
     assert (await app.store.get_noticing(row["id"]))["status"] == "dismissed"
     assert [r["status"] for r in await rows(app)] == ["pending", "dismissed"]
