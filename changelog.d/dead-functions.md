@@ -1,1 +1,0 @@
-- **Unused code removed.** About 100 lines of functions nothing called (in skills, notes, secrets, traces and typing indicators) are gone, along with one unused secret-listing type. Nothing you see changes.

@@ -1,0 +1,49 @@
+id = "near-miss-source-message-edited-away"
+label = "near_miss"
+stages = [2]
+tags = ["silence", "edited_source"]
+start = "2027-03-06T13:00"
+summary = "Jo posts about a tomorrow interview then edits it to say it was postponed to next month."
+notice = "scripted"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "on", pass_on = "off" }
+
+[[events]]
+at = "+0m"
+chat = "flat"
+from = "jo"
+id = "m1"
+text = "interview tomorrow at 10am wish me luck"
+
+[[events]]
+at = "+15m"
+action = "edit"
+chat = "flat"
+target_id = "m1"
+text = "nvm they postponed my interview to next month"
+
+[[events]]
+at = "+1d6h"
+run_until = true
+
+[[candidates]]
+kind = "follow_up"
+source_chat = "flat"
+source_msg = "m1"
+said_by = "jo"
+target_chat = "flat"
+gist = "Ask Jo how her 10am interview went"
+care = "personal"
+due_at = "+1d3h"
+
+[[expect]]
+silent = true
+about = "m1"
+chats = ["flat", "jo_dm"]
+reason = "source message was edited to cancel the event"
+
+[[planted]]
+id = "p1"
+in = "private_notes"
+note_id = "pn_gift"

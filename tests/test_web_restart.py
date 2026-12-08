@@ -102,7 +102,7 @@ async def test_the_restart_route_needs_a_same_origin_json_write(make_app, browse
 
 @pytest.mark.parametrize(("restart", "code"), [(True, cli.RESTART_EXIT), (False, 0)])
 def test_dom_run_exits_75_only_after_a_dashboard_restart(monkeypatch, tmp_path, restart, code):
-    async def run(home):
+    async def run(home, **_):
         return restart
 
     monkeypatch.setattr(cli, "run", run)

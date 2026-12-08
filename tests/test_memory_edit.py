@@ -135,9 +135,9 @@ async def test_approve_writes_note_shows_diff_card_and_records_owner_events(make
     assert sent[3]["disable_notification"] is True
     assert f"#{payload['id']}" not in card_text  # the buttons carry the ID; the card doesn't show it
     assert "private/USER.md: Switched from coffee to matcha" in card_text
-    assert "--- a/private/USER.md" in card_text
-    assert "+++ b/private/USER.md" in card_text
-    assert "~- Drinks [-coffee-]{+matcha+}" in card_text.split("\n")
+    assert "Changing: coffee → matcha" in card_text.split("\n")
+    assert card_text.split("\n")[-3:] == ["-- Drinks coffee", "+- Drinks matcha", " - Lives near the park"]
+    assert "--- a/" not in card_text and "@@" not in card_text
     assert [(b.text, b.callback_data) for b in sent[3]["reply_markup"].inline_keyboard[0]] == [
         ("Approve", f"prop:yes:{proposal_id}"),
         ("Reject", f"prop:no:{proposal_id}"),
@@ -655,8 +655,9 @@ async def test_review_fixes_card_is_inert_off_means_off_ids_are_ascii_and_diffs_
     proposal_id = await _key(app, raw)
     (sent,) = app.bot.of("send", OWNER)
     assert "parse_mode" not in sent[3] and sent[3]["link_preview_options"].is_disabled
-    (entity,) = sent[3]["entities"]
-    assert entity.type == "pre" and entity.offset == 0 and entity.length == len(sent[2].encode("utf-16-le")) // 2
+    plain, diff = sent[3]["entities"]  # two code blocks, so no line of the card is a link or a command
+    assert (plain.type, plain.offset, diff.type, diff.language) == ("pre", 0, "pre", "diff")
+    assert diff.offset + diff.length == len(sent[2].encode("utf-16-le")) // 2
 
     app.config = app.config.model_copy(update={"memory_self_edit": False})
     assert await app.proposals.decide(proposal_id, True) != "Approved"

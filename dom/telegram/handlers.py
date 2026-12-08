@@ -398,6 +398,8 @@ async def _record(
     await app.store.set_chat_title(msg.chat_id, msg.chat_title)
     if notify and msg.mentions_owner:
         await app.dispatch.cross_chat.alert(msg)
+    if notify and msg.chat_type != "private" and app.owner_id is not None and msg.sender_id == app.owner_id:
+        await app.dispatch.mind.owner_spoke(msg.chat_id, app.dispatch.now())
 
 
 def _claim_code(text: str, username: str) -> str | None:
@@ -420,7 +422,7 @@ async def _handle_claim(app: App, msg: IncomingMessage, code: str) -> None:
         await app.store.set_owner(msg.sender_id)
         await app.store.resolve_person(msg.sender_id, msg.sender_handle, msg.sender_name)
         app.config = load_config(app.config.home)
-        await _send(app, msg.chat_id, "Done: you are my owner now. Other chats will ask you before I talk in them.")
+        await _send(app, msg.chat_id, "Done: you are my owner now. Other chats will ask you before I talk in them. Next: /setup, or Settings → Setup in the dashboard.")
         await owner.refresh_menu(app)
     elif msg.chat_type == "private":
         await _send(app, msg.chat_id, "That code did not work.")
@@ -504,7 +506,7 @@ async def _relay(
 
 
 _SILENT_NON_OWNER_COMMANDS = frozenset({
-    "/plugins", "/studio", "/skills", "/assistant", "/ownwork",
+    "/plugins", "/studio", "/skills", "/assistant", "/ownwork", "/setup",
     "/t3", "/tasks", "/relay", "/export", "/import",
 })
 _OWNER_ONLY_COMMANDS = _SILENT_NON_OWNER_COMMANDS | frozenset({
@@ -540,7 +542,8 @@ async def record_command_message(
         is_bot=False,
         role="user",
         visibility_scope=app.store.visibility_for(msg.chat_id),
-        text=msg.text,
+        # /setup takes no arguments, so anything typed after it may be a key: the transcript keeps only the command.
+        text="/setup" if _command_name(msg.text, app.bot_username) == "/setup" else msg.text,
         media_json=json.dumps({"description": None, **msg.media}) if msg.media else None,
         created_at=msg.date.isoformat(),
         origin=origin,
@@ -567,6 +570,9 @@ async def _execute_core_owner_command(
         else:
             await owner.show_plugins(app)
             await owner.record_event(app, f"{who} ran /plugins")
+        return
+    if command == "/setup":
+        await owner.show_setup(app, msg.text.split()[1:])
         return
     if command == "/studio":
         from dom.studio.profile import status_text
@@ -1457,6 +1463,12 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         item_id = _item_id(raw_id)
         if subaction == "cancel" and item_id is not None:
             await _toast(app, query, await app.dispatch.cross_chat.cancel_send(item_id))
+        elif subaction == "unsend" and item_id is not None:
+            await _toast(app, query, await app.dispatch.cross_chat.unsend(item_id, query.message.message_id))
+        elif subaction == "dont":
+            raw_item, _, choice = raw_id.partition(":")
+            if (dont_id := _item_id(raw_item)) is not None:
+                await _toast(app, query, await app.dispatch.cross_chat.dont(dont_id, query.message.message_id, choice or None))
         return
     if action == "desktop":
         if (

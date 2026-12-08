@@ -420,6 +420,16 @@ REQUESTED_ACTIONS = (
         r"got\s+it|noted|will\s+do|sure\s+thing|no\s+more\s+(?:plugin\s+)?pitches",
     ),
     _requested(
+        # The owner's rules about what Dom carries between chats (cross-chat §5.4): "stop pinging me from the book
+        # club", "never pass work stuff to the family group", "it's fine to tell Mei things from trivia".
+        "rule", {"between_chats"},
+        r"(?:stop|quit|no\s+more|don'?t|do\s+not|never)\s+(?:\w+\s+){0,2}?(?:ping|alert|bug|bother)(?:ing|s)?\s+me\b"
+        r"|(?:stop|don'?t|do\s+not|never)\s+(?:\w+\s+){0,2}?pass(?:ing)?\s+(?:\S+\s+){0,4}?(?:on|to)\b"
+        r"|(?:it'?s\s+(?:fine|ok(?:ay)?)|you\s+can|feel\s+free)\s+to\s+(?:tell|pass|ping)\b",
+        r"saved|stopped|turned\s+off|muted",
+        r"got\s+it|noted|will\s+do|understood|sure\s+thing|you\s+got\s+it|won'?t\s+happen\s+again",
+    ),
+    _requested(
         "goal", {"goals", "remind"},
         r"(?:add|create|make|set|start|track|log)\s+(?:up\s+)?(?:\S+\s+){0,2}?(?:goals?|tasks?|to-?dos?)\b",
         r"added|created|made|set|saved|logged|started|tracked",
