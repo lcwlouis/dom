@@ -490,6 +490,7 @@ class Actions(BaseModel):
     outfit: str | None = Field(default=None, min_length=1, max_length=64, strict=True)
     bubbles: list[Bubble] = Field(default_factory=list)
     elsewhere: str | None = None
+    side_summary: str | None = None  # on a side-thread turn: where the thread stands, for the main chat (dom.side_threads)
 
     @field_validator("image_place", mode="before")
     @classmethod
@@ -497,10 +498,11 @@ class Actions(BaseModel):
         """A place is a key from the turn note's list; anything else is no place, never a repair round."""
         return value if isinstance(value, str) and PLACE_KEY.fullmatch(value) else None
 
-    @field_validator("elsewhere", mode="before")
+    @field_validator("elsewhere", "side_summary", mode="before")
     @classmethod
     def _optional_elsewhere(cls, value: object) -> object:
-        """The elsewhere line is optional: a wrongly typed one is dropped instead of costing the reply a repair round."""
+        """The elsewhere and side-summary lines are optional: a wrongly typed one is dropped instead of costing the reply
+        a repair round."""
         return value if isinstance(value, str) or value is None else None
 
     @model_validator(mode="before")

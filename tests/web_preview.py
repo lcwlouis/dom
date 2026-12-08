@@ -27,7 +27,7 @@ import uvicorn
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from dom import capabilities, traits  # noqa: E402
+from dom import capabilities, side_threads, traits  # noqa: E402
 from dom.active_context import control, db, learning  # noqa: E402
 from dom.config import load_config  # noqa: E402
 from dom.briefs import write_brief  # noqa: E402
@@ -794,7 +794,20 @@ async def seed_talk(app: handlers.App) -> None:
             sender_user_id=None if role == "assistant" else OWNER, created_at=(start + timedelta(seconds=seconds)).isoformat(),
             visibility_scope=store.visibility_for(OWNER), origin=origin,
         ))
+    # A side thread off the first message, settled, with the line it left for the main chat.
+    side = await side_threads.create(store, OWNER, title=lines[0][1], origin="dashboard", anchor_msg_id=70)
+    for role, text, msg_id, seconds in (
+        ("user", "Should I bring snacks too?", 73, 30), ("assistant", "Chips and the good salsa. There'll be six of you.", 74, 38),
+    ):
+        await store.record_new_message(StoredMessage(
+            chat_id=str(OWNER), role=role, text=text, msg_id=msg_id, is_bot=role == "assistant", thread_id=side.thread_id,
+            reply_to_msg_id=70 if msg_id == 73 else 73, sender_user_id=None if role == "assistant" else OWNER,
+            created_at=(start + timedelta(seconds=seconds)).isoformat(), visibility_scope=store.visibility_for(OWNER),
+            origin="dashboard" if role == "user" else None,
+        ))
+    await side_threads.set_summary(store, OWNER, side.thread_id, "Bringing chips and salsa for six", start + timedelta(seconds=38))
     await store.mark_chat_read(OWNER, 72)  # answered already: the preview must not answer it again at start
+    await store.mark_chat_read(OWNER, 74, thread_id=side.thread_id)
     calls = [{"kind": "chat", "model": "example/chat-model", "input_tokens": 2048, "output_tokens": 96, "cached_tokens": 1536}]
     row = await store.record_turn(start, OWNER, "owner_dm", 1, ["final"], "example/chat-model", False, 11000, "Replied",
                                   model_calls=calls, first_bubble_ms=9000, last_bubble_ms=11000)

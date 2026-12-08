@@ -23,7 +23,9 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pydantic import ValidationError
 
-from dom import answers, asked_send, guard, intent, news, notice, preferred_name, projects, salvage, turn_log, workspace
+from dom import (
+    answers, asked_send, guard, intent, news, notice, preferred_name, projects, salvage, side_threads, turn_log, workspace,
+)
 from dom.secrets import redact_secrets
 from dom import window as chat_window
 from dom.actions import MAX_BUBBLES, SEEN, Actions, Bubble, SendFile, asks_for_media
@@ -2187,6 +2189,12 @@ class Dispatcher:
             )
             if actions.sticker and sent:
                 self._last_sticker[chat_id] = self.now()
+            if sent and actions.side_summary:
+                try:
+                    if (side := await side_threads.find(app.store, chat_id, thread_id)) is not None:
+                        await side_threads.keep_summary(app.store, side, actions.side_summary, self.now())
+                except Exception:
+                    log.exception("could not keep the side thread's summary in chat %s", chat_id)
             if sent.reaction_result is False:
                 self._reactions_off.add(chat_id)
             if sent:  # Dom has answered, so media he saw as it was won't be attached again: describe it for later turns
@@ -2848,6 +2856,14 @@ class Dispatcher:
             note += f"\n{attempt.late_document}"
         if extra_note:
             note += f"\n{extra_note}"
+        # A side thread reads the main chat's latest lines; the main chat reads where its side threads stand. Both from
+        # this chat only (dom.side_threads).
+        if (side := await side_threads.find(app.store, chat_id, newest.thread_id if newest is not None else None)) is not None:
+            note += f"\n{await side_threads.thread_note(app.store, side)}"
+        elif (newest is None or newest.thread_id is None) and (
+            lately := await side_threads.main_note(app.store, chat_id, self.now())
+        ):
+            note += f"\n{lately}"
         if final_bot_turn:
             note += f"\n{BOT_EXIT_NOTE}"
         participants = [m.sender_user_id for m in window if m.role == "user" and m.sender_user_id is not None]
@@ -3107,7 +3123,10 @@ class Dispatcher:
             actions = actions.model_copy(update={"outfit": actions.outfit if actions.outfit in wardrobe else outfit})
         if final_bot_turn:
             bubbles = actions.bubbles[:1] if not actions.no_response else []
-            actions = Actions(bubbles=bubbles or [Bubble(text="I'll leave it there for now.")], elsewhere=actions.elsewhere)
+            actions = Actions(
+                bubbles=bubbles or [Bubble(text="I'll leave it there for now.")], elsewhere=actions.elsewhere,
+                side_summary=actions.side_summary,
+            )
         return actions
 
     async def _send_coding_notice(self, chat_id: int, notes: list[str]) -> None:

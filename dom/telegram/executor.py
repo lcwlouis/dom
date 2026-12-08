@@ -26,6 +26,7 @@ from aiogram.types import (
 from pydantic import ValidationError
 
 from dom import provenance, turn_log
+from dom.side_threads import telegram_thread
 from dom.actions import TELEGRAM_TEXT_LIMIT, Actions, Bubble, SendFile, utf16_len
 from dom.gifs import GifSearch
 from dom.media_files import file_id_of
@@ -217,7 +218,7 @@ async def retry_telegram(
 async def _send_typing(bot, chat_id: int, thread_id: int | None) -> bool:
     """Send one typing indicator; cosmetic only, so failures (including flood waits) are skipped, never retried."""
     try:
-        await bot.send_chat_action(chat_id, "typing", message_thread_id=thread_id)
+        await bot.send_chat_action(chat_id, "typing", message_thread_id=telegram_thread(thread_id))
         return True
     except TelegramRetryAfter as exc:
         log.debug("skipping typing indicator in chat %s due to flood control (retry_after=%s)", chat_id, exc.retry_after)
@@ -512,7 +513,7 @@ async def perform(
                 with turn_log.timed("send"):
                     sent = await send_chunk(
                         bot, chat_id, bubble._telegram_chunk, sleep=sleep, budget=flood,
-                        message_thread_id=thread_id, ephemeral_message_parameters=parameters,
+                        message_thread_id=telegram_thread(thread_id), ephemeral_message_parameters=parameters,
                     )
             except TelegramMigrateToChat:
                 if on_migrate is not None:
@@ -579,6 +580,9 @@ async def perform(
                     await _type_for(bot, chat_id, seconds, thread_id, sleep)
         if _earlier_bot(bubble.reply_to, "a reply", chat_id):
             bubble = bubble.model_copy(update={"reply_to": None})
+        if index == 0 and bubble.reply_to is None and thread_id is not None and thread_id < 0 and (trigger_msg_id or 0) > 0:
+            # A reply-chain side thread lives in its replies: the answer's first bubble keeps the chain going.
+            bubble = bubble.model_copy(update={"reply_to": trigger_msg_id})
         reply = (
             ReplyParameters(message_id=bubble.reply_to, allow_sending_without_reply=True)
             if bubble.reply_to is not None
@@ -592,7 +596,7 @@ async def perform(
                 return PerformResult(sent_ids, reacted=False, reaction_result=None, flood_limited=True)
             with turn_log.timed("send"):
                 sent = await send_chunk(
-                    bot, chat_id, chunk, reply_parameters=reply, message_thread_id=thread_id,
+                    bot, chat_id, chunk, reply_parameters=reply, message_thread_id=telegram_thread(thread_id),
                     sleep=sleep, budget=flood, retry_refused=retry_refused, authorize_message=authorize_message, **options,
                 )
         except TelegramMigrateToChat:
@@ -654,7 +658,7 @@ async def perform(
                 if not await enter_send_boundary():
                     return PerformResult(sent_ids, reacted=False, reaction_result=None, flood_limited=True)
                 sticker_id = await _send_media(
-                    lambda p=picked: bot.send_sticker(chat_id, p, message_thread_id=thread_id),
+                    lambda p=picked: bot.send_sticker(chat_id, p, message_thread_id=telegram_thread(thread_id)),
                     store, chat_id, "sticker", {"kind": "sticker", "emoji": emoji}, now, on_sent,
                     thread_id=thread_id, sleep=sleep, record=record, budget=flood, trigger_msg_id=trigger_msg_id,
                     authorize_message=authorize_message, pac_heard=pac_heard,
@@ -689,7 +693,7 @@ async def perform(
                 if not await enter_send_boundary():
                     return PerformResult(sent_ids, reacted=False, reaction_result=None, flood_limited=True)
                 gif_id = await _send_media(
-                    lambda u=url: bot.send_animation(chat_id, u, message_thread_id=thread_id),
+                    lambda u=url: bot.send_animation(chat_id, u, message_thread_id=telegram_thread(thread_id)),
                     store, chat_id, "gif", {"kind": "gif", "query": actions.gif}, now, on_sent,
                     thread_id=thread_id, sleep=sleep, record=record, budget=flood, trigger_msg_id=trigger_msg_id,
                     authorize_message=authorize_message, pac_heard=pac_heard,
@@ -730,10 +734,10 @@ async def perform(
                 if fallback_text == f"*{actions.gif}*":  # the GIF's query in italics, set directly, not via Markdown
                     italic = MessageEntity(type="italic", offset=0, length=utf16_len(actions.gif))
                     sent = await send_chunk(bot, chat_id, (actions.gif, [italic]), sleep=sleep, budget=flood,
-                                            message_thread_id=thread_id, authorize_message=authorize_message, **options)
+                                            message_thread_id=telegram_thread(thread_id), authorize_message=authorize_message, **options)
                 else:
                     sent = await send_text(bot, chat_id, fallback_text, sleep=sleep, budget=flood,
-                                           message_thread_id=thread_id, authorize_message=authorize_message, **options)
+                                           message_thread_id=telegram_thread(thread_id), authorize_message=authorize_message, **options)
         except TelegramMigrateToChat:
             if on_migrate is not None:
                 on_migrate(Actions(bubbles=[Bubble(text=fallback_text)]))
@@ -838,7 +842,7 @@ LOCAL_WORKER = {"voice": "voice", "photo": "image", "video_note": "video", "spec
 async def _studio_indicator(bot, chat_id: int, thread_id: int | None, action: str) -> None:
     while True:
         try:
-            await bot.send_chat_action(chat_id, action, message_thread_id=thread_id)
+            await bot.send_chat_action(chat_id, action, message_thread_id=telegram_thread(thread_id))
         except TelegramAPIError:
             return
         await asyncio.sleep(TYPING_REFRESH_SECONDS)
@@ -1156,7 +1160,7 @@ async def _deliver_studio(
                 with app.dispatch.protect_send() as commit:
                     commit()
                     delivered = await _send_media(
-                        lambda: send(chat_id, BufferedInputFile(data, filename=filename), message_thread_id=thread_id),
+                        lambda: send(chat_id, BufferedInputFile(data, filename=filename), message_thread_id=telegram_thread(thread_id)),
                         app.store, chat_id, message_kind, media, now, on_sent, thread_id=thread_id,
                         sleep=app.sleep, budget=budget, trigger_msg_id=trigger_msg_id, history_text=f"[{message_kind}] {text}",
                         keep=keep, pac_heard=await heard(),
@@ -1176,7 +1180,7 @@ async def _deliver_studio(
             commit()
             await _send_media(
                 lambda: send_text(app.bot, chat_id, text, literal=True, sleep=app.sleep, budget=budget,
-                                  message_thread_id=thread_id,
+                                  message_thread_id=telegram_thread(thread_id),
                                   link_preview_options=LinkPreviewOptions(is_disabled=True)),
                 app.store, chat_id, "text", None, now, on_sent, thread_id=thread_id,
                 sleep=app.sleep, budget=budget, trigger_msg_id=trigger_msg_id, history_text=text, pac_heard=await heard(),

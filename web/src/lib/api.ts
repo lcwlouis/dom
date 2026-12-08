@@ -1286,6 +1286,20 @@ export type TraceSummary = { id: number; turn_id: number | null; kind: string; l
 /** A chat the Talk page can open: the owner's DM first, then every approved chat. */
 export type TalkChat = { id: number; title: string; scope: string };
 
+/** A side thread (docs/superpowers/specs/2026-12-08-side-threads.md): a short conversation off one message of a chat.
+ *  In another chat than the DM its title and summary are one line, as its messages are. */
+export type SideThread = {
+  /** null: about to start from `anchor_msg_id`, made by the first message sent. */
+  id: number | null;
+  title: string;
+  /** Dom's latest line on where it stands, which the main chat's turns read. */
+  summary: string | null;
+  anchor_msg_id: number | null;
+  messages: number;
+  last_at: string | null;
+  kind: "replies" | "topic";
+};
+
 export type TalkData = {
   chat_id: number;
   /** The owner's DM, in full; any other chat is one line per message, with who wrote it. */
@@ -1297,6 +1311,10 @@ export type TalkData = {
   typing: boolean;
   traced: boolean;
   turns?: TraceSummary[];
+  /** The main chat's side threads, for the chips under their anchors (not on a thread's own page). */
+  side_threads?: SideThread[];
+  /** A thread's own page: the thread, with the message it started from. */
+  thread?: SideThread & { anchor: TalkMessage | null };
 };
 
 /** One event in a trace (dom/tracer.py); fields beyond these depend on `type`. */

@@ -112,6 +112,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (59, "0058_mind_asks.sql"),
     (60, "0059_mind_answers.sql"),
     (61, "0060_mind_rules.sql"),
+    (65, "0064_side_threads.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -1323,6 +1324,7 @@ class Store:
                 marks = ",".join("?" * len(aliases))
                 self.drop_knowledge_messages(conn, f"chat_id IN ({marks})", tuple(aliases))
                 conn.execute(f"DELETE FROM messages WHERE chat_id IN ({marks})", aliases)
+                conn.execute(f"DELETE FROM side_threads WHERE chat_id IN ({marks})", aliases)
                 conn.execute(
                     f"DELETE FROM chat_migrations WHERE old_chat_id IN ({marks}) OR new_chat_id IN ({marks})",
                     (*aliases, *aliases),
@@ -2514,22 +2516,36 @@ class Store:
     ) -> list[StoredMessage]:
         return await self._run(self._get_recent_chat_window, str(chat_id), limit, through_id, thread_id, filter_thread)
 
+    @staticmethod
+    def _thread_view(thread: int | str) -> tuple[str, tuple[Any, ...]]:
+        """`thread` for a dashboard read: "all" (every message), "main" (none from a side thread) or one side thread's id."""
+        if thread == "all":
+            return "", ()
+        if thread == "main":
+            return " AND (thread_id IS NULL OR thread_id NOT IN (SELECT thread_id FROM side_threads s WHERE s.chat_id = messages.chat_id))", ()
+        return " AND thread_id = ?", (int(thread),)
+
     async def get_recent_chat_messages(
         self, chat_id: int | str, limit: int = 20, *, before_id: int | None = None, include_events: bool = False,
-        include_reports: bool = False,
+        include_reports: bool = False, thread: int | str = "all",
     ) -> tuple[list[StoredMessage], int | None]:
         """Visible user/assistant messages in a chat, newest first, with a cursor (the oldest returned row id)
-        when more older messages exist. `include_events` adds the chat's event notes (what Dom reads beside them)."""
-        return await self._run(self._get_recent_chat_messages, str(chat_id), limit, before_id, include_events, include_reports)
+        when more older messages exist. `include_events` adds the chat's event notes (what Dom reads beside them);
+        `thread` narrows them to the main chat or one side thread (`_thread_view`)."""
+        return await self._run(
+            self._get_recent_chat_messages, str(chat_id), limit, before_id, include_events, include_reports, thread,
+        )
 
     def _get_recent_chat_messages(
         self, chat_id: str, limit: int, before_id: int | None, include_events: bool = False, include_reports: bool = False,
+        thread: int | str = "all",
     ) -> tuple[list[StoredMessage], int | None]:
         limit = max(1, min(limit, 100))
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         reports = " OR (role = 'event' AND origin = 'task-report')" if include_reports else ""
-        where = f"chat_id = ? AND is_deleted = 0 AND (role IN {_roles(include_events)}{reports}){hide}"
-        args: list[Any] = [chat_id]
+        narrow, narrow_args = self._thread_view(thread)
+        where = f"chat_id = ? AND is_deleted = 0 AND (role IN {_roles(include_events)}{reports}){hide}{narrow}"
+        args: list[Any] = [chat_id, *narrow_args]
         if before_id is not None:
             where += " AND id < ?"
             args.append(before_id)
@@ -2544,22 +2560,26 @@ class Store:
 
     async def get_chat_messages_after(
         self, chat_id: int | str, after_id: int, limit: int = 100, *, include_events: bool = False,
-        include_reports: bool = False,
+        include_reports: bool = False, thread: int | str = "all",
     ) -> list[StoredMessage]:
         """Visible user/assistant messages newer than a row id, oldest first: the dashboard Talk page's poll.
-        `include_events` adds the chat's event notes."""
-        return await self._run(self._get_chat_messages_after, str(chat_id), after_id, limit, include_events, include_reports)
+        `include_events` adds the chat's event notes; `thread` as in `get_recent_chat_messages`."""
+        return await self._run(
+            self._get_chat_messages_after, str(chat_id), after_id, limit, include_events, include_reports, thread,
+        )
 
     def _get_chat_messages_after(
         self, chat_id: str, after_id: int, limit: int, include_events: bool = False, include_reports: bool = False,
+        thread: int | str = "all",
     ) -> list[StoredMessage]:
         limit = max(1, min(limit, 200))
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         reports = " OR (role = 'event' AND origin = 'task-report')" if include_reports else ""
+        narrow, narrow_args = self._thread_view(thread)
         rows = self._conn.execute(
             f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND id > ? AND is_deleted = 0 "
-            f"AND (role IN {_roles(include_events)}{reports}){hide} ORDER BY id LIMIT ?",
-            (chat_id, after_id, limit),
+            f"AND (role IN {_roles(include_events)}{reports}){hide}{narrow} ORDER BY id LIMIT ?",
+            (chat_id, after_id, *narrow_args, limit),
         ).fetchall()
         return [_row_to_message(r) for r in rows]
 
