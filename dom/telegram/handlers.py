@@ -398,6 +398,8 @@ async def _record(
     await app.store.set_chat_title(msg.chat_id, msg.chat_title)
     if notify and msg.mentions_owner:
         await app.dispatch.cross_chat.alert(msg)
+    if notify and msg.chat_type != "private" and app.owner_id is not None and msg.sender_id == app.owner_id:
+        await app.dispatch.mind.owner_spoke(msg.chat_id, app.dispatch.now())
 
 
 def _claim_code(text: str, username: str) -> str | None:

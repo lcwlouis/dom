@@ -15,6 +15,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 
 from dom import asked_send, guard
 from dom.actions import Actions, Bubble, VideoNote
+from dom.mind import CODE_ASK, ask_gist
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
 from dom.style import scrub_dashes
 from dom.turn_ledger import HELD_RESULT
@@ -102,14 +103,33 @@ class CrossChat:
         text = f'👋 {name} is asking for you in "{title}"'
         if msg.message_url:
             text += f" · {msg.message_url}"
+        at = self.now()
+        mode = self.app.config.between_chats.pings
+        ask, again = await self.dispatch.mind.ask_fields(
+            msg.chat_id, "group", title, msg_id=msg.msg_id, said_by=msg.sender_id, gist=CODE_ASK,
+            why="mentioned the owner", at=at, mode=mode,
+        )
+        if again and mode == "on":
+            return  # Dom already told him: the chat's own note says so, and its turn can say it
         if await self.store.add_owner_delivery(
-            "alert", msg.chat_id, text, "", self.now(), sender=msg.sender_id, msg_id=msg.msg_id,
+            "alert", msg.chat_id, text, "", at, sender=msg.sender_id, msg_id=msg.msg_id, ask=ask,
         ):
             self._wake.set()
 
-    async def tell_owner(self, source: int, text: object, reason: object) -> str:
+    async def tell_owner(self, source: int, scope: str, text: object, reason: object) -> str:
         text, reason = validate_text(text, reason)
-        if not await self.store.add_owner_delivery("owner_note", source, text, reason, self.now()):
+        at = self.now()
+        mode = self.app.config.between_chats.pings
+        newest = await self.store.newest_person_message(source)
+        title = (await self.store.get_chat_auth_status(str(source)))["title"] or ""
+        ask, again = await self.dispatch.mind.ask_fields(
+            source, scope, title, msg_id=newest["msg_id"] if newest else None,
+            said_by=newest["sender_user_id"] if newest else None, gist=ask_gist(text), why="Dom told the owner",
+            at=at, mode=mode,
+        )
+        if again and mode == "on":
+            raise ValueError("You already told the owner about this person's ask and he hasn't answered yet.")
+        if not await self.store.add_owner_delivery("owner_note", source, text, reason, at, ask=ask):
             raise ValueError("You've already let the owner know recently. Give him some time.")
         self._wake.set()
         return "Sent to the owner."
