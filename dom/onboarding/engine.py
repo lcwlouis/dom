@@ -31,7 +31,11 @@ log = logging.getLogger(__name__)
 
 
 class SetupError(ValueError):
-    """An error with a fixed, owner-facing message."""
+    """An error with a fixed, owner-facing message. `field` names the one answer to ask for again, when there is one."""
+
+    def __init__(self, message: str = "", field: str | None = None):
+        super().__init__(message)
+        self.field = field
 
 
 @dataclass(frozen=True)
@@ -74,6 +78,7 @@ class TestResult:
     confirmation: str = ""
     bot_username: str = ""
     checked: bool = True
+    field: str | None = None  # a failed check that is one answer's fault: the field to ask for again
 
 
 @dataclass(frozen=True)
@@ -128,6 +133,7 @@ class SetupStep:
     tier: Tier = "required"
     surfaces: frozenset[Surface] = ALL_SURFACES
     notices_once: tuple[Notice, ...] = ()
+    defaulted: bool = False  # it works with its defaults, so "configured" can't tell whether the owner ever answered it
 
     def current(self, ctx: Context) -> StepState:
         state = self.state_for(ctx)
@@ -156,7 +162,7 @@ class SetupStep:
                     bot_username=safe_text(result.bot_username, ctx.config),
                 )
             except SetupError as exc:
-                return TestResult("fail", safe_text(str(exc), ctx.config))
+                return TestResult("fail", safe_text(str(exc), ctx.config), field=exc.field)
             except (OSError, ValueError, httpx.HTTPError, httpx.InvalidURL):
                 log.warning("Onboarding check %s failed.", self.id)
                 return TestResult("fail", "Check the values and connectivity, then try again.")
@@ -188,14 +194,17 @@ class SetupStep:
         typed = self._secrets(ctx, values)
         for item in fields:
             value = values.get(item.name, "")
-            if value and item.kind == "secret":
-                validate_secret(item.secret_env or "", value)
-            elif value and item.kind not in ("choice", "bool") and _holds_secret(value, ctx.config, typed):
-                raise SetupError("Use a hidden credential field to enter a key or token.")
-            if value and item.kind in ("choice", "bool") and value not in {choice.value for choice in item.choices}:
-                raise SetupError(f"Choose one of the options for {item.label}.")
-            if not value and item.required and not (item.secret_env and ctx.config.secret(item.secret_env)):
-                raise SetupError(f"{item.label} is required.")
+            try:
+                if value and item.kind == "secret":
+                    validate_secret(item.secret_env or "", value)
+                elif value and item.kind not in ("choice", "bool") and _holds_secret(value, ctx.config, typed):
+                    raise SetupError("Use a hidden credential field to enter a key or token.")
+                if value and item.kind in ("choice", "bool") and value not in {choice.value for choice in item.choices}:
+                    raise SetupError(f"Choose one of the options for {item.label}.")
+                if not value and item.required and not (item.secret_env and ctx.config.secret(item.secret_env)):
+                    raise SetupError(f"{item.label} is required.")
+            except SetupError as exc:
+                raise SetupError(str(exc), item.name) from None
         self.validate(ctx, values)
         return values
 
@@ -240,11 +249,36 @@ def validate_secret(name: str, value: str) -> None:
         raise SetupError("Use a single key or token without spaces.")
     if name == "TELEGRAM_BOT_TOKEN":
         if not TELEGRAM_BOT_TOKEN.fullmatch(value) or API_KEY.fullmatch(value):
-            raise SetupError("Paste the Telegram bot token from BotFather.")
+            raise SetupError(
+                "That doesn't look like a bot token. BotFather's looks like 1234567:AA… (digits, a colon, then about "
+                "35 letters and numbers)."
+            )
     elif TELEGRAM_BOT_TOKEN.fullmatch(value):
         raise SetupError("This field expects a key, and the value looks like a Telegram bot token.")
     if name == "GOOGLE_CLIENT_ID" and not value.endswith(".apps.googleusercontent.com"):
         raise SetupError("Use a Google OAuth client ID ending in .apps.googleusercontent.com.")
+
+
+PROGRESS_FILE = ".setup-answered"
+
+
+def answered_steps(home: Path) -> frozenset[str]:
+    """The setup steps the owner has answered or confirmed, in the terminal or the browser. A step that works with its
+    defaults (the time zone, sleep hours) can't tell this by itself."""
+    try:
+        return frozenset((home / PROGRESS_FILE).read_text().split())
+    except OSError:
+        return frozenset()
+
+
+def mark_answered(home: Path, step_id: str) -> None:
+    if step_id in answered_steps(home):
+        return
+    try:
+        with (home / PROGRESS_FILE).open("a") as progress:
+            progress.write(f"{step_id}\n")
+    except OSError:
+        log.warning("Could not record the setup progress.")  # only a re-run asks again
 
 
 def save_secrets(home: Path, updates: dict[str, str]) -> bool:

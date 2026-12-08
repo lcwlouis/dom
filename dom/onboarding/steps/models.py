@@ -121,7 +121,7 @@ def _endpoint(ctx: Context, role: str, values: Values) -> ProviderEndpoint:
         if role == "chat":
             address = answers["url"] if choice == "local" else CHAT_PRESETS[choice].base_url
             if choice == "local" and not is_local_url(address):
-                raise SetupError("Use a local, private or tailnet address for a server on your network.")
+                raise SetupError("Use a local, private or tailnet address for a server on your network.", "url")
             model = answers["model"]
             if choice == "OpenRouter":
                 key_env = OPENROUTER_KEY
@@ -204,12 +204,12 @@ def _state(ctx: Context, role: str) -> StepState:
 CHAT = SetupStep(
     "models.chat", "models", "Chat model", _chat_fields, lambda ctx: _state(ctx, "chat"),
     lambda ctx, values: _save(ctx, "chat", values), lambda ctx, values: _validate(ctx, "chat", values),
-    lambda ctx, values: _probe(ctx, "chat", values), notices_once=(ZDR_NOTICE,),
+    lambda ctx, values: _probe(ctx, "chat", values), notices_once=(ZDR_NOTICE,), defaulted=True,  # the starter route
 )
 JEV = SetupStep(
     "models.triage", "models", "Jev decisions", lambda _ctx, _values: [], lambda ctx: _state(ctx, "triage"),
     lambda _ctx, _values: Changes(), lambda ctx, values: _validate(ctx, "triage", values),
-    lambda ctx, values: _probe(ctx, "triage", values),
+    lambda ctx, values: _probe(ctx, "triage", values), defaulted=True,
 )
 SEARCH = SetupStep(
     "models.search", "search", "Web search", _search_fields, lambda ctx: _state(ctx, "search"),

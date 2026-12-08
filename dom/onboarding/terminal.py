@@ -21,7 +21,9 @@ import httpx
 
 from dom import doctor, service
 from dom.config import _read_dotenv, load_config
-from dom.onboarding.engine import Context, Field, Notice, SetupError, Step, Values, safe_text, validate_secret
+from dom.onboarding.engine import (
+    Context, Field, Notice, SetupError, Step, Values, answered_steps, mark_answered, safe_text, validate_secret,
+)
 from dom.onboarding.modules import FIRST_RUN_STEPS, REGISTRY, module_status
 from dom.onboarding.notices import TAILSCALE, ZDR_NOTICE
 from dom.onboarding.steps.credentials import BOT_CHANGE, TOKEN, prepare_home, require_bot_change_confirmation
@@ -58,6 +60,7 @@ class Terminal:
         self.changed = False
         self.bot_username = ""
         self.answers = 0  # questions answered so far, which tells a retry that can differ from one that can't
+        self.values: Values = {}  # the answers of the step being asked, so a retry keeps all but the wrong one
         self.exported: list[str] = []  # variables taken from the environment without asking, not yet saved
         self.finished = False  # setup is done and Dom is running in this terminal
 
@@ -136,11 +139,12 @@ class Terminal:
             redirect = google_redirect(ctx)
             self.say("Enable the Google APIs and configure OAuth consent as described in docs/guides/google.md.")
             self.say(f"Create a Web application OAuth client with this redirect URI: {safe_text(redirect, ctx.config)}")
-        attempt = 1
+        attempt, retried = 1, False
         while True:
             answered = self.answers
             try:
-                self.attempt(ctx, step, presets, targeted=targeted, again=attempt > 1)
+                self.attempt(ctx, step, presets, targeted=targeted, again=attempt > 1, retried=retried)
+                mark_answered(ctx.home, step.id)
                 return
             except Halt:
                 raise
@@ -154,13 +158,18 @@ class Terminal:
                     raise
                 self.say(str(exc))
                 self.say("Try again, or press Ctrl-C to stop.")
+                # An answer the step named is asked for again alone. Otherwise a command-line value may be what
+                # failed, so every question is asked.
+                retried = exc.field is not None and exc.field in self.values
+                presets = {name: value for name, value in self.values.items() if name != exc.field} if retried else None
             attempt += 1
-            presets = None  # a command-line value may be what failed, so ask for it too
             ctx = ctx.refresh()
 
-    def attempt(self, ctx: Context, step: Step, presets: Values | None, *, targeted: bool, again: bool) -> None:
+    def attempt(
+        self, ctx: Context, step: Step, presets: Values | None, *, targeted: bool, again: bool, retried: bool = False,
+    ) -> None:
         self.exported = []
-        values = dict(presets or {})
+        values = self.values = dict(presets or {})
         kept: set[str] = set()  # hidden current values, left for the step to fill in
         # Re-read the fields after each answer so the renderer never asks for a hidden or irrelevant field.
         while item := next(
@@ -175,6 +184,8 @@ class Terminal:
             else:
                 values[item.name] = answer
         used = {item.name for item in step.fields(ctx, values)}
+        if retried:  # an answer kept from before may belong to a question the new answer no longer asks
+            values = self.values = {name: value for name, value in values.items() if name in used}
         if "url" in (presets or {}) and "url" not in used:  # --studio-url with external APIs, as before the wizard
             del values["url"]
             self.say("The studio address isn't used with external APIs, so it was ignored.")
@@ -188,7 +199,7 @@ class Terminal:
                 return
         result = asyncio.run(step.test(ctx, values, offline=self.offline))
         if result.status == "fail":
-            raise SetupError(result.detail)
+            raise SetupError(result.detail, result.field)
         for notice in result.notices:
             self.notice(notice)
         if step.id == "models.chat" and self.offline and values.get("provider") not in {"keep", "local", "OpenRouter"}:
@@ -210,6 +221,43 @@ class Terminal:
             self.say(f"Saved the exported {name} to .env (there is no terminal to ask first).")
         if changes.detail:
             self.say(changes.detail)
+
+    def settled(self, ctx: Context, step: Step) -> bool:
+        """Show a step that is already set (its status, from a check where one can run) instead of asking it again.
+        False when it isn't set, or its check now fails: it is asked as usual."""
+        state = step.current(ctx)
+        if not (step.id in answered_steps(ctx.home) or state.configured and not getattr(step, "defaulted", False)):
+            return False
+        result = asyncio.run(step.test(ctx, {}, offline=self.offline))
+        if result.status == "fail":
+            return False
+        for notice in result.notices:
+            self.notice(notice)
+        if result.bot_username:
+            self.bot_username = result.bot_username
+        detail = state.detail if self.offline else result.detail or state.detail
+        self.say(f"{step.title}: already set{f'. {detail}' if detail else ''}")
+        return True
+
+    def change(self, ctx: Context, steps: tuple[Step, ...]) -> Context:
+        """One question after a re-run showed what is set: change anything? Then which part, until the answer is no."""
+        askable = [step for step in steps if step.fields(ctx)]
+        while self.prompt("Change anything? [y/N] ").lower() in YES:
+            for number, step in enumerate(askable, 1):
+                self.say(f"  {number}) {step.title}")
+            answer = self.prompt("Change which? Number or name, Enter to stop: ")
+            chosen = next(
+                (step for number, step in enumerate(askable, 1)
+                 if answer in (str(number), step.id) or answer.lower() == step.title.lower()), None,
+            )
+            if not answer:
+                break
+            if chosen is None:
+                self.say("Choose one of the numbers or names above.")
+                continue
+            self.step(ctx, chosen, targeted=True)
+            ctx = ctx.refresh()
+        return ctx
 
     def summary(self, ctx: Context) -> str:
         modules = {m.id for m in REGISTRY.values() if not m.platforms or ctx.platform in m.platforms}
@@ -473,11 +521,17 @@ def run_setup(
                 say(f"Optional daily cron entry: {cron_line(ctx)}")
             terminal.restart_offer(ctx)
             return 0
+        kept = False
         for step in FIRST_RUN_STEPS:
+            if terminal.settled(ctx, step):
+                kept = True
+                continue
             terminal.step(ctx, step)
             ctx = ctx.refresh()
             if step.id == "soul":
                 terminal.maybe_edit_soul(ctx)
+        if kept and terminal.tty:
+            ctx = terminal.change(ctx, FIRST_RUN_STEPS)
         terminal.restart_offer(ctx)
         return terminal.start(ctx, run_bot)
     except (KeyboardInterrupt, EOFError):

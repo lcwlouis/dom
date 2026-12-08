@@ -198,13 +198,13 @@ def _studio_candidate(ctx: Context, values: Values) -> tuple[str, str | None]:
         return "", None
     address = StudioConfig(base_url=values["url"]).base_url
     if _is_dashboard(ctx, address):
-        raise SetupError("That address is Dom's own dashboard. Enter the studio's address, on another port.")
+        raise SetupError("That address is Dom's own dashboard. Enter the studio's address, on another port.", "url")
     existing = ctx.config.secret(ctx.config.studio.token_env)
     token = values.get("token") or (existing if address == ctx.config.studio.base_url else None)
     if values["path"] == "cloud" and not token:
-        raise SetupError("A cloud studio needs its token. Enter it for this address.")
+        raise SetupError("A cloud studio needs its token. Enter it for this address.", "token")
     if not token and existing and address != ctx.config.studio.base_url:
-        raise SetupError("The studio address changed. Enter a token for the new address before saving.")
+        raise SetupError("The studio address changed. Enter a token for the new address before saving.", "token")
     if token:
         validate_secret(ctx.config.studio.token_env, token)
     return address, token

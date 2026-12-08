@@ -71,14 +71,17 @@ def _settings(ctx: Context, values: Values) -> WebConfig | None:
     mode = values["mode"]
     if mode in ("keep", "off"):
         return None
-    port = int(values["port"])
+    try:
+        port = int(values["port"])
+    except ValueError:
+        raise SetupError("Enter the dashboard port as a number, like 8090.", "port") from None
     if mode == "local":
         return WebConfig(
             enabled=True, bind="127.0.0.1", port=port, dev_token_env=TOKEN_ENV,
             public_url=ctx.config.web.public_url, access_emails=list(ctx.config.web.access_emails),
         )
     if not dashboard_url(values["public_url"], ""):
-        raise SetupError("Enter the dashboard's HTTPS public URL without credentials, a query or a fragment.")
+        raise SetupError("Enter the dashboard's HTTPS public URL without credentials, a query or a fragment.", "public_url")
     web = WebConfig(
         enabled=True, bind=values["bind"], port=port, access_team=values["team"], access_aud=values["audience"],
         access_emails=[part.strip() for part in values.get("emails", "").split(",") if part.strip()],
@@ -97,7 +100,7 @@ def _validate(ctx: Context, values: Values) -> None:
         raise SetupError("Check the dashboard port and authentication settings.") from exc
     studio = ctx.config.studio
     if web and studio.enabled and studio.base_url and on_listener(studio.base_url, web.bind, web.port):
-        raise SetupError(f"Port {web.port} is the media studio's address. Choose another dashboard port.")
+        raise SetupError(f"Port {web.port} is the media studio's address. Choose another dashboard port.", "port")
     if web and web.port != ctx.own_port and not (
         ctx.running and ctx.config.web.enabled and (web.bind, web.port) == (ctx.config.web.bind, ctx.config.web.port)
     ):
@@ -107,7 +110,7 @@ def _validate(ctx: Context, values: Values) -> None:
             ):
                 pass
         except OSError as exc:
-            raise SetupError(f"Port {web.port} on {web.bind} is unavailable. Choose a free port.") from exc
+            raise SetupError(f"Port {web.port} on {web.bind} is unavailable. Choose a free port.", "port") from exc
 
 
 async def _probe(ctx: Context, values: Values) -> TestResult:

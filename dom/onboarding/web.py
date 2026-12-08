@@ -17,7 +17,7 @@ from pathlib import Path
 
 from dom import doctor
 from dom.config import load_config
-from dom.onboarding.engine import Context, Field, SetupError, Step, TestResult, Values, safe_text
+from dom.onboarding.engine import Context, Field, SetupError, Step, TestResult, Values, mark_answered, safe_text
 from dom.onboarding.modules import FIRST_RUN_STEPS, REGISTRY
 from dom.onboarding.status import ONLINE_INTERVAL
 
@@ -133,7 +133,7 @@ def fields_json(ctx: Context, step_id: object, values: object) -> dict:
 
 def test_json(result: TestResult) -> dict:
     return {
-        "status": result.status, "detail": result.detail, "checked": result.checked,
+        "status": result.status, "detail": result.detail, "checked": result.checked, "field": result.field,
         "confirmation": result.confirmation, "bot": result.bot_username,
         "notices": [{"id": notice.id, "text": notice.text} for notice in result.notices],
     }
@@ -166,6 +166,7 @@ async def run_apply(
         changes = await asyncio.to_thread(step.apply, ctx, values) if threaded else step.apply(ctx, values)
     except SetupError as exc:
         return payload | {"detail": safe_text(str(exc), ctx.config)}
+    mark_answered(ctx.home, step.id)  # so a later `dom setup` shows this step as set instead of asking it again
     if limit and changes.changed:
         limit.saved(ctx, step)
     return payload | {"ok": True, "changed": changes.changed, "detail": changes.detail}

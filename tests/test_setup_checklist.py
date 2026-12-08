@@ -315,3 +315,19 @@ async def test_a_probe_may_run_again_after_the_interval_and_other_steps_are_not_
     assert later.status_code == 200 and later.json()["ok"] is True
     assert len(probes_of(calls)) == 2
     assert _read_dotenv(home / ".env")["OPENROUTER_API_KEY"] == KEY_B
+
+
+async def test_the_telegram_card_and_the_dashboard_checklist_show_the_same_list(dashboard):
+    """D16: /setup and Settings → Setup both come from setup_status.rows, so a row is on both or on neither."""
+    app, home, browser = dashboard
+    app.config = app.config.model_copy(update={"owner_id": OWNER})
+    async with browser() as client:
+        rows = (await client.get("/api/setup", headers=FETCH)).json()["rows"]
+    await handlers.handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/setup"))
+    card = app.bot.of("send", OWNER)[-1][2].splitlines()
+    glyphs = {"done": "✓", "attention": "!", "not_set_up": "·", "unavailable": "–"}
+    expected = [  # the dashboard groups its rows by tier too, in this order
+        f"{glyphs[row['status']]} {row['title']}: {row['detail']}".rstrip(": ")
+        for tier in ("required", "recommended", "optional") for row in rows if row["tier"] == tier
+    ]
+    assert [line for line in card if line[:1] in "✓!·–"] == expected

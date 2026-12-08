@@ -19,10 +19,10 @@ import pytest
 
 from dom import cli, doctor, setup
 from dom.claim import try_claim, write_claim_code
-from dom.config import _read_dotenv, load_config, save_owner
+from dom.config import WorldConfig, _read_dotenv, load_config, save_owner
 from dom.home import init_home
-from dom.onboarding import terminal
-from dom.onboarding.engine import WEB_SETUP, Context, SetupError, edit_config
+from dom.onboarding import terminal, web as web_onboarding
+from dom.onboarding.engine import WEB_SETUP, Context, SetupError, edit_config, validate_secret
 from dom.onboarding.modules import CLI_MODULES, REGISTRY
 from dom.onboarding.notices import STUDIO_NOTE_TAILSCALE, ZDR_RECOMMENDATION
 from dom.onboarding.steps.basics import BASICS, PERSONA, SLEEP, SPEND
@@ -241,25 +241,25 @@ def test_second_identical_run_changes_no_bytes(tmp_path, monkeypatch):
     tracked = ("config.toml", ".env", "SOUL.md", "memory/HABITS.md", ".claim")
     before = {name: (home / name).read_bytes() for name in tracked}
 
-    # On the second run (still unclaimed), secrets already in .env are NOT asked again; dashboard defaults to "keep".
-    answers_second = iter([
-        "OpenRouter", "",
-        "UTC", "", "",
-        "23:59-07:30",
-        "Dom",
-        "1.0", "0",
-        "keep",
-        "n",
-    ])
+    # On the second run (still unclaimed), everything is already set: it shows that and asks only once.
+    answers_second = iter(["n", "n"])  # change anything? no. run Dom here? no.
     said2: list[str] = []
+    prompts2: list[str] = []
+
+    def ask_second(prompt):
+        prompts2.append(prompt)
+        return next(answers_second)
+
     rc2 = terminal.run_setup(
         home, module=None, offline=False, new_claim_code=False, studio_path=None, studio_url="",
         running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: next(answers_second),
+        ask=ask_second,
         ask_secret=lambda _p: pytest.fail("already-set secret should not be re-prompted"),
         say=said2.append, tty=True,
     )
     assert rc2 == 0, "\n".join(said2)
+    assert prompts2 == ["Change anything? [y/N] ", "Run Dom in this terminal? [Y/n] "]
+    assert "Chat model: already set" in "\n".join(said2)
     after = {name: (home / name).read_bytes() for name in tracked}
     assert after == before
 
@@ -808,8 +808,10 @@ def test_basics_place_coordinates_and_studio_cloud_probe_tailscale_notice(tmp_pa
     home = tmp_path / "place-studio-home"
     init_home(home, "UTC")
 
-    # Place without coordinates is rejected.
+    # Place without coordinates is fine: the weather line stays off. A latitude without a longitude is not.
     res = asyncio.run(BASICS.test(ctx_for(home), {"timezone": "UTC", "country": "", "place": "Central", "latitude": "", "longitude": ""}))
+    assert res.status == "ok"
+    res = asyncio.run(BASICS.test(ctx_for(home), {"timezone": "UTC", "country": "", "place": "Central", "latitude": "1.3", "longitude": ""}))
     assert res.status == "fail"
 
     # Place with coordinates saves cleanly, and clearing place clears coordinates too.
@@ -992,12 +994,12 @@ def test_studio_and_dashboard_never_share_an_address(fresh):
 
 def test_an_invalid_answer_is_shown_and_asked_again(fresh):
     code, out, prompts = setup_run(fresh, module="basics", answers=[
-        "Mars/Base", "", "",  # refused by the step
-        "Asia/Singapore", "", "",
-        "99:99", "23:00-07:00",
+        "Mars/Base", "", "",  # refused by the step, which asks only for the time zone again
+        "Asia/Singapore",
+        "99:99", "23:00-07:00",  # then the sleep hours, asked again alone
     ])
     assert code == 0, out
-    assert "valid IANA timezone" in out and "Try again" in out and "HH:MM-HH:MM" in out
+    assert "IANA timezone like" in out and "Try again" in out and "HH:MM-HH:MM" in out
     assert load_config(fresh).timezone == "Asia/Singapore"
     assert 'sleep: "23:00-07:00"' in (fresh / "memory/HABITS.md").read_text()
     # An unknown choice is refused before anything that depends on it is asked.
@@ -1214,3 +1216,111 @@ def test_any_setup_run_tightens_env_permissions(fresh):
     save_owner(fresh, 1001)
     code, _, _ = setup_run(fresh, answers=[""])  # looks at the summary and leaves
     assert code == 0 and stat.S_IMODE((fresh / ".env").stat().st_mode) == 0o600
+
+
+# --- what a wrong answer says, and which question comes back ---------------------------------------------------------
+
+
+def test_a_wrong_bot_token_says_what_one_looks_like():
+    with pytest.raises(SetupError, match=r"1234567:AA.*digits.*colon.*35"):
+        validate_secret("TELEGRAM_BOT_TOKEN", "not-a-token")
+
+
+def basics_answers(*, place="Singapore", latitude="", longitude="", sleep=None):
+    return ["UTC", "", place, *([latitude, longitude] if place else []), *([sleep] if sleep is not None else [])]
+
+
+def test_blank_coordinates_skip_the_weather_line_and_keep_the_place(fresh):
+    code, out, _ = setup_run(fresh, module="basics", answers=basics_answers() + [""])
+    assert code == 0, out
+    world = load_config(fresh).world
+    assert world.place == "Singapore" and world.latitude is None and world.longitude is None
+    assert world.configured is False  # the weather line stays off until both are set
+
+
+def test_coordinates_need_each_other_and_a_place(fresh):
+    with pytest.raises(ValueError, match="together"):
+        WorldConfig(place="Singapore", latitude=1.29)
+    with pytest.raises(ValueError):
+        WorldConfig(latitude=1.29, longitude=103.85)
+    assert WorldConfig(place="Singapore").configured is False
+
+
+def test_a_bad_latitude_asks_only_for_the_latitude_again(fresh):
+    code, out, prompts = setup_run(fresh, module="basics", answers=basics_answers(latitude="north", longitude="103.85") + ["1.29", ""])
+    assert code == 0, out
+    assert "Latitude is a number from -90 to 90" in out
+    assert len([p for p in prompts if p.startswith("IANA timezone")]) == 1
+    assert len([p for p in prompts if p.startswith("Longitude")]) == 1
+    assert len([p for p in prompts if p.startswith("Latitude")]) == 2
+    assert len([p for p in prompts if p.startswith("Place for the weather line")]) == 1
+    world = load_config(fresh).world
+    assert (world.latitude, world.longitude) == (1.29, 103.85)
+
+
+def test_a_longitude_without_a_latitude_asks_only_for_the_missing_half(fresh):
+    code, out, prompts = setup_run(fresh, module="basics", answers=basics_answers(longitude="103.85") + ["1.29", ""])
+    assert code == 0, out
+    assert "latitude too" in out.lower()
+    assert len([p for p in prompts if p.startswith("Longitude")]) == 1
+    assert len([p for p in prompts if p.startswith("Latitude")]) == 2
+    assert load_config(fresh).world.configured
+
+
+def test_a_bad_timezone_asks_only_for_the_timezone_again(fresh):
+    answers = ["Mars/Base", "", "", "UTC", ""]  # tz, country, place, then the timezone again; sleep keeps its default
+    code, out, prompts = setup_run(fresh, module="basics", answers=answers)
+    assert code == 0, out
+    assert "like Asia/Singapore" in out
+    assert len([p for p in prompts if p.startswith("IANA timezone")]) == 2
+    assert len([p for p in prompts if p.startswith("Place for the weather line")]) == 1
+
+
+def test_a_bad_sleep_answer_asks_only_that_question_again(fresh):
+    code, out, prompts = setup_run(fresh, module="basics", answers=basics_answers(place="", sleep="late") + ["23:00-07:00"])
+    assert code == 0, out
+    assert len([p for p in prompts if p.startswith("Dom sleeps")]) == 2
+    assert len([p for p in prompts if p.startswith("IANA timezone")]) == 1
+
+
+def test_the_web_wizard_saves_a_place_without_coordinates(fresh):
+    result = asyncio.run(web_onboarding.run_apply(
+        ctx_for(fresh, surface="web"), "timezone",
+        {"timezone": "UTC", "country": "", "place": "Singapore", "latitude": "", "longitude": ""}, confirmed=False, offline=True,
+    ))
+    assert result["ok"] is True, result
+    assert load_config(fresh).world.place == "Singapore"
+    bad = asyncio.run(web_onboarding.run_apply(
+        ctx_for(fresh, surface="web"), "timezone",
+        {"timezone": "UTC", "country": "", "place": "Singapore", "latitude": "north", "longitude": ""}, confirmed=False, offline=True,
+    ))
+    assert bad["ok"] is False and "Latitude is a number" in bad["detail"]
+
+
+def test_a_rerun_changes_only_what_is_picked(fresh):
+    first = ["OpenRouter", "", "UTC", "", "", "", "Dom", "1.0", "0", "off"]
+    code, out, _ = setup_run(fresh, answers=first + ["n"], pasted=[BOT_TOKEN, OR_KEY])
+    assert code == 0, out
+    code, out, prompts = setup_run(fresh, answers=["y", "Persona", "Buddy", "n", "n"], pasted=[])
+    assert code == 0, out
+    assert prompts[:3] == ["Change anything? [y/N] ", "Change which? Number or name, Enter to stop: ", "Name [Dom]: "]
+    assert "name: Buddy" in (fresh / "SOUL.md").read_text()
+    assert not any(p.startswith(("Chat provider", "IANA timezone")) for p in prompts)
+
+
+def test_a_stopped_first_run_resumes_at_the_question_it_stopped_on(fresh):
+    code, out, _ = setup_run(fresh, answers=["OpenRouter", "", KeyboardInterrupt()], pasted=[BOT_TOKEN, OR_KEY])
+    assert code == terminal.INTERRUPTED
+    code, out, prompts = setup_run(fresh, answers=["UTC", "", "", "", "Dom", "1.0", "0", "off", "n"], pasted=[])
+    assert code == 0, out
+    assert prompts[0].startswith("IANA timezone")
+    assert not any(p.startswith(("Chat provider", "Chat model")) for p in prompts)
+    assert "Chat model: already set" in out and "Telegram bot: already set" in out
+
+
+def test_enter_at_change_which_goes_on_to_starting_dom(fresh):
+    first = ["OpenRouter", "", "UTC", "", "", "", "Dom", "1.0", "0", "off"]
+    setup_run(fresh, answers=first + ["n"], pasted=[BOT_TOKEN, OR_KEY])
+    code, out, prompts = setup_run(fresh, answers=["y", "", "n"], pasted=[])
+    assert code == 0, out
+    assert prompts[-1].startswith("Run Dom in this terminal?") and len(prompts) == 3

@@ -515,8 +515,13 @@ class WorldConfig(BaseModel):
             "Empty, the default, turns the line off."
         ),
     )
-    latitude: float | None = Field(None, ge=-90, le=90, allow_inf_nan=False, description="Latitude of the place, in degrees.")
-    longitude: float | None = Field(None, ge=-180, le=180, allow_inf_nan=False, description="Longitude of the place, in degrees.")
+    latitude: float | None = Field(
+        None, ge=-90, le=90, allow_inf_nan=False,
+        description="Latitude of the place, in degrees. Without it and the longitude the weather line stays off.",
+    )
+    longitude: float | None = Field(
+        None, ge=-180, le=180, allow_inf_nan=False, description="Longitude of the place, in degrees.",
+    )
 
     country: str = Field(
         "", max_length=2,
@@ -547,10 +552,11 @@ class WorldConfig(BaseModel):
         return "" if isinstance(value, str) else value
 
     @model_validator(mode="after")
-    def _all_or_none(self) -> WorldConfig:
-        given = [bool(self.place.strip()), self.latitude is not None, self.longitude is not None]
-        if any(given) and not all(given):
-            raise ValueError("[world] needs place, latitude and longitude together, or none of them")
+    def _coordinates_together(self) -> WorldConfig:
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("[world] needs latitude and longitude together, or neither")
+        if self.latitude is not None and not self.place.strip():
+            raise ValueError("[world] needs a place with its latitude and longitude")
         return self
 
     @property
