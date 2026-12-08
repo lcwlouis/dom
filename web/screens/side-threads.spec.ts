@@ -61,7 +61,7 @@ test.describe("side threads under the CSP", () => {
     const main = page.getByRole("log", { name: "Conversation with Dom" });
     const anchor = main.getByRole("listitem").filter({ hasText: "Yes! Alex is bringing the new one with the trains." });
     await anchor.hover();
-    await anchor.getByRole("button", { name: "Start a side thread from this message" }).click();
+    await anchor.getByRole("button", { name: /^Start a side thread from “Yes! Alex is bringing/ }).click();
     await expect(page).toHaveURL(/[?&]side=71\b/);
     const panel = page.getByRole("log", { name: /^Side thread/ });
     await expect(panel.getByText("Started from")).toBeVisible();

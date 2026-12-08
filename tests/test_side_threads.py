@@ -190,3 +190,21 @@ async def test_the_side_thread_routes_refuse_what_they_should(traced, browser):
         group = (await client.get(f"/api/talk?chat={GROUP}&thread={thread.thread_id}", headers=SAME_SITE)).json()
         assert group["full"] is False and len(group["messages"][0]["text"]) <= 120
     assert not [call for call in app.bot.calls if call[0] == "send"]
+
+
+async def test_a_fresh_start_hides_what_came_before_it_from_side_threads_too(make_app):
+    from datetime import timedelta
+
+    from dom import window
+
+    app = make_app()
+    now = app.dispatch.now()
+    await _record(app, OWNER, "the old plan nobody should hear again", 10)
+    thread = await side_threads.start(app.store, OWNER, await app.store.get_message(OWNER, 10), "dashboard")
+    await side_threads.set_summary(app.store, OWNER, thread.thread_id, "old plan settled", now - timedelta(minutes=5))
+    event = await app.store.record_chat_event(OWNER, "Fresh start.")
+    await window.start_fresh(app.store, OWNER, event, now.isoformat())
+    await _record(app, OWNER, "a new day", 11)
+    note = await side_threads.thread_note(app.store, await side_threads.find(app.store, OWNER, thread.thread_id))
+    assert "old plan nobody" not in note and "a new day" in note
+    assert await side_threads.main_note(app.store, OWNER, now) == ""

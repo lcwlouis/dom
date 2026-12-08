@@ -310,6 +310,7 @@
   const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
   const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   const newDay = (index: number) => index === 0 || day(items[index].at) !== day(items[index - 1].at);
+  const short = (text: string) => (text.length > 40 ? `${text.slice(0, 39).trimEnd()}…` : text);
   const count = (side: SideThread) => `${side.messages} ${side.messages === 1 ? "message" : "messages"}`;
 </script>
 
@@ -391,7 +392,7 @@
             <li class="group/message">
               {#snippet start()}
                 <IconButton
-                  label="Start a side thread from this message"
+                  label={`Start a side thread from “${short(message.text)}”`}
                   icon={MessagesSquare}
                   class="shrink-0 opacity-0 group-hover/message:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-40"
                   onclick={() => onstartthread?.(message.msg_id!)}
@@ -413,8 +414,10 @@
                   >
                     <CornerDownRight class="mt-0.5 size-3.5 shrink-0 text-signal" aria-hidden="true" />
                     <span class="min-w-0">
-                      <span class="font-medium">Side thread</span>
+                      <!-- Under one message several threads go by their names; one goes by its kind, named for a screen reader. -->
+                      <span class="font-medium">{sides.length > 1 ? side.title : "Side thread"}</span>
                       <span class="text-muted-foreground"> · {count(side)}</span>
+                      {#if sides.length === 1}<span class="sr-only">: {side.title}</span>{/if}
                       {#if side.summary}<span class="block truncate text-caption text-muted-foreground">{side.summary}</span>{/if}
                     </span>
                   </button>

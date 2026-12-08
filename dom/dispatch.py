@@ -2189,7 +2189,7 @@ class Dispatcher:
             )
             if actions.sticker and sent:
                 self._last_sticker[chat_id] = self.now()
-            if sent and actions.side_summary:
+            if actions.side_summary:  # where the thread stands, said even on a turn that sent nothing
                 try:
                     if (side := await side_threads.find(app.store, chat_id, thread_id)) is not None:
                         await side_threads.keep_summary(app.store, side, actions.side_summary, self.now())

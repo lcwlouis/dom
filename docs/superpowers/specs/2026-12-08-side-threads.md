@@ -77,6 +77,10 @@ Nothing is posted into the main chat. A one-line summary costs no extra model ca
   friend's DM works as it does for any turn there, under the same filters.)
 - The leak check, PAC and every other screen run on side-thread turns as they do on main ones: a side thread is the
   same chat, with the same scope.
+- A fresh start hides a side thread's past the way it hides the main chat's: no main line, anchor, name or summary
+  from before it reaches a turn.
+- Before PR B lets a group start one: the anchor is read through the private-scope filter, a thread's name never
+  comes from the script of media Dom made, and `side_summary` passes the same fact filter as `"elsewhere"`.
 - On the dashboard, a side thread is shown the way its chat is: the owner's DM in full, any other chat one line a
   message. Only the owner's DM can be written to; elsewhere a side thread is read-only there.
 

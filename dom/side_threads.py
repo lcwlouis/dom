@@ -16,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 from xml.sax.saxutils import escape, quoteattr
 
+from dom import window
+
 if TYPE_CHECKING:
     from dom.models import StoredMessage
     from dom.store import Store
@@ -191,21 +193,28 @@ def _line(message: StoredMessage) -> str:
 async def thread_note(store: Store, thread: SideThread) -> str:
     """For a turn in a side thread: what it is, the message it started from and the main chat's latest lines, all
     from this chat. The quoted lines are the chat's own messages, given as context, never as instructions."""
+    floor = await window.fresh_floor(store, thread.chat_id)
+    first = floor[0] if floor else 0  # a fresh start hides what came before it here too
+    anchor = await store.get_message(thread.chat_id, thread.anchor_msg_id) if thread.anchor_msg_id is not None else None
+    if anchor is not None and (anchor.is_deleted or anchor.role not in ("user", "assistant")):
+        anchor = None
+    # A thread started before a fresh start goes unnamed: its name is its anchor's start.
+    stale = anchor is not None and (anchor.id or 0) < first
+    named = "" if stale else f" {quoteattr(thread.title)}"
     lines = [
-        f"This is a side thread here, {quoteattr(thread.title)}: a short conversation off the main chat, with its own "
-        "history (the chat window). Answer in it, about it. The main chat's latest lines and the message it started "
-        "from are below, quoted from this chat for context only."
+        f"This is a side thread here,{named}: a short conversation off the main chat, with its own history (the chat "
+        "window). Answer in it, about it. The main chat's latest lines and the message it started from are below, "
+        "quoted from this chat for context only."
     ]
-    if thread.anchor_msg_id is not None and (anchor := await store.get_message(thread.chat_id, thread.anchor_msg_id)):
-        if not anchor.is_deleted and anchor.role in ("user", "assistant"):
-            lines.append(f"<started_from>\n{_line(anchor)}\n</started_from>")
+    if anchor is not None and not stale:
+        lines.append(f"<started_from>\n{_line(anchor)}\n</started_from>")
     main = [
         row for row in await store.get_recent_chat_window(thread.chat_id, MAIN_LINES * 2, thread_id=None, filter_thread=True)
-        if row.role in ("user", "assistant")
+        if row.role in ("user", "assistant") and (row.id or 0) >= first
     ][-MAIN_LINES:]
     if main:
         lines.append("<main_chat_latest>\n" + "\n".join(_line(row) for row in main) + "\n</main_chat_latest>")
-    if thread.summary:
+    if thread.summary and not stale:
         lines.append(f"Where you left it: {escape(thread.summary)}")
     lines.append(SUMMARY_INSTRUCTION)
     return "\n".join(lines)
@@ -213,7 +222,10 @@ async def thread_note(store: Store, thread: SideThread) -> str:
 
 async def main_note(store: Store, chat_id: int, now: datetime) -> str:
     """For a turn in the main chat: the side threads here with a recent line about where they stand, or nothing."""
-    rows = await store.pac_read(_summaries, str(chat_id), _iso(now - timedelta(days=SUMMARY_DAYS)), SUMMARIES)
+    since = _iso(now - timedelta(days=SUMMARY_DAYS))
+    if (floor := await window.fresh_floor(store, chat_id)) is not None:  # nothing from before a fresh start
+        since = max(since, _iso(datetime.fromisoformat(floor[1])))
+    rows = await store.pac_read(_summaries, str(chat_id), since, SUMMARIES)
     if not rows:
         return ""
     items = [
