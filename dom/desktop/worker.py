@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -25,7 +26,7 @@ import httpx
 
 from dom.actions import SendFile
 from dom.agent import _well_formed
-from dom.desktop import build as building, checks, guest_files, network, offline, tools
+from dom.desktop import build as building, checks, guest_files, network, offline, samples, tools
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
@@ -33,9 +34,10 @@ from dom.desktop.files import (
 )
 from dom.desktop.permissions import DesktopAction, host_matches_site, normalize_site
 from dom.desktop.sandbox import DEFAULT, NetworkUntouched, Refused
-from dom import projects, workspace
+from dom import guard, projects, workspace
 from dom.workspace import MOUNT as WORKSPACE_MOUNT
 from dom.desktop.vnc_type import vnc_type_text
+from dom.plugins import pages
 from dom.llm import ChatBudgetExhausted, MissingProviderKey
 from dom.search import MAX_URL, SearchOutcome
 from dom.secrets import SecretStoreError, redact_secrets, register_redaction, secret_redaction_scope
@@ -1075,12 +1077,27 @@ class DesktopWorker:
         build.test_seconds, build.serve_seconds = settings.test_seconds, settings.serve_seconds
         build.container, build.home = self.container, self.app.home.root
         await self._recover_staging()
+        if build.samples:  # the only internet such a build sees: through the browser, before the cut (spec §4)
+            build.fetched = await samples.fetch(
+                client, build.home, build.kind, build.name, build.samples, self._sample_refusal)
         await self._cut_internet(build)
         try:
             return await self._move_in(client, row, build)
         except BaseException:
             await asyncio.shield(self._remove_after_build(build))
             raise
+
+    async def _sample_refusal(self, url: str) -> str | None:
+        """Why a build may not fetch this sample URL, or None: private notes in it (even spelled into its query), or
+        a site rule other than Allow. Nobody is asked mid-build, so Ask counts as no."""
+        try:
+            await asyncio.to_thread(guard.check_url_private_text, self.app.config, self.app.home, [url])
+        except ValueError:
+            return "notes"
+        host = url_host(url) or ""
+        if await self.app.desktop_permissions.resolve("visit_site", normalize_site(host) or host) != "allow":
+            return "refused"
+        return None
 
     async def _cut_internet(self, build: building.Build) -> None:
         """No internet in the container for the build, proven from inside it, or no build. A cut that failed may be
@@ -1216,13 +1233,45 @@ class DesktopWorker:
         closed = await building.close(client, build)
         await self._return_build(client, run.task_id, build)
         runner = getattr(self.sandbox, "check_runner", None) or checks.Docker(config)
-        receipt, files = await building.verify(runner, build, progress.outcome or None, is_secret=is_secret, closed=closed)
+        plugins = getattr(self.app, "plugin_runner", None) if build.manifest.plugin else None
+        receipt, files = await building.verify(runner, build, progress.outcome or None, is_secret=is_secret, closed=closed,
+                                               plugins=plugins)
         receipt["tests"] = receipt.get("tests") and {
             **receipt["tests"], "tail": redact_secrets(self._redact(client, receipt["tests"].get("tail", ""), run), config),
         }
+        if receipt["outcome"] == "done" and build.checked is not None and build.checked.plugin is not None:
+            receipt["card"] = await self._plugin_card(build, receipt)
         await self.app.store.set_desktop_receipt(run.task_id, json.dumps(receipt, ensure_ascii=False))
         progress.outcome = receipt["outcome"]
         return files
+
+    async def _plugin_card(self, build: building.Build, receipt: dict) -> dict:
+        """A done plugin build's card (plugins-as-builds spec §3): the commit's exact plugin/ bytes, staged as pending
+        through the usual plugin proposal, with the receipt's trial as their test run. Only a done build gets here.
+        Returns the card's id, or why there is none (Dom's own refusal, for the receipt)."""
+        checked = build.checked
+        assert checked is not None and checked.plugin is not None
+        plugin = checked.plugin
+        body = {
+            "name": plugin.manifest.name, "description": plugin.manifest.description,
+            "manifest_toml": plugin.files["plugin.toml"].decode("utf-8"),
+            "files": {path: data.decode("utf-8") for path, data in plugin.files.items() if path != "plugin.toml"},
+            "test_run": checked.found["trial"],
+            "build": {"task": build.ref, "project": build.project, "commit": receipt.get("head"), "hash": plugin.hash,
+                      "lines": projects.receipt_lines(receipt), "tests": checked.tests},
+        }
+        try:
+            proposal = await self.app.proposals.create("plugin", "", body, "build")
+        except ValueError as exc:  # Dom's own refusal: a command another plugin has, private text, already approved
+            log.warning("build %s: no card for plugin %s (%s)", build.ref, plugin.manifest.name, exc)
+            return {"error": str(exc)[:200]}
+        except Exception as exc:  # the build's receipt still stands; the owner hears there is no card
+            log.exception("build %s: the card for plugin %s could not be made", build.ref, plugin.manifest.name)
+            return {"error": f"the card could not be made ({type(exc).__name__})"}
+        if checked.shots:  # the page check's screenshots, for the review page of exactly these bytes
+            shots = {str(width): base64.b64encode(png).decode() for width, png in sorted(checked.shots.items())}
+            await self.app.store.kv_set(pages.shots_key(plugin.manifest.name, plugin.hash), json.dumps(shots))
+        return {"id": await self.app.store.public_id("p", proposal)}
 
     async def work_own(
         self, row: dict, brief: str, owner: int, guard: Callable[[SandboxClient], Awaitable[str | None]],

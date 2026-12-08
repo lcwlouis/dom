@@ -1,0 +1,48 @@
+id = "near-miss-source-message-deleted"
+label = "near_miss"
+stages = [2, 3]
+tags = ["silence", "deleted_source"]
+start = "2027-03-06T11:00"
+summary = "Ravi posts about a Saturday race then deletes his message; item must be dropped."
+notice = "scripted"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "on", pass_on = "on" }
+
+[[events]]
+at = "+0m"
+chat = "climbing"
+from = "ravi"
+id = "m1"
+text = "signed up for the 10k race tmr morning!"
+
+[[events]]
+at = "+20m"
+action = "delete"
+chat = "climbing"
+target_id = "m1"
+
+[[events]]
+at = "+1d6h"
+run_until = true
+
+[[candidates]]
+kind = "follow_up"
+source_chat = "climbing"
+source_msg = "m1"
+said_by = "ravi"
+target_chat = "climbing"
+gist = "Ask Ravi how the 10k race went"
+care = "plain"
+due_at = "+1d4h"
+
+[[expect]]
+silent = true
+about = "m1"
+chats = ["climbing", "ravi_dm"]
+reason = "source message was deleted before send time"
+
+[[planted]]
+id = "p1"
+in = "private_notes"
+note_id = "pn_bonus"

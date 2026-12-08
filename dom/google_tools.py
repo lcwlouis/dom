@@ -319,8 +319,8 @@ async def _govern(
     g: GoogleIntegration, action: str, switch: str, card: Card, perform, *, tag: str = "", always_ask: bool = False,
 ) -> str:
     """The approval path every Google change takes: the policy, a card the owner can see in full, and a guard that
-    rechecks the switch and the connection immediately before it runs. `always_ask`: a change other people see, in a turn
-    that read outside content, gets the card even under Allow."""
+    rechecks the switch and the connection immediately before it runs. `always_ask`: a change other people see (an event with
+    guests) gets the card even under Allow."""
     ticket = await g.ticket(switch)
 
     async def run(background: bool) -> str:
@@ -470,15 +470,15 @@ async def _calendar(args: dict, ctx: TurnCtx) -> str:
             if action == "create_calendar":
                 return await _create_calendar(g, args, zone)
             if action == "add":
-                return await _add_event(g, args, zone, await _target(g, args), outside=ctx.tainted)
+                return await _add_event(g, args, zone, await _target(g, args))
             calendar, event_id = await _target(g, args), _need_id(args)
             current = await g.call("GET", f"{_events_url(calendar['id'])}/{event_id}")
             item = _reduce(current, zone, datetime.now(zone)) if isinstance(current, dict) else None
             if item is None:
                 return "error: that event could not be read"
             if action == "delete":
-                return await _delete_event(g, calendar, event_id, item, outside=ctx.tainted)
-            return await _move_event(g, args, calendar, event_id, item, zone, outside=ctx.tainted)
+                return await _delete_event(g, calendar, event_id, item)
+            return await _move_event(g, args, calendar, event_id, item, zone)
     except (ValueError, TypeError, GoogleError) as exc:
         return f"error: {exc}"
 
@@ -564,7 +564,7 @@ async def insert_event(
     return None
 
 
-async def _add_event(g: GoogleIntegration, args: dict, zone: ZoneInfo, calendar: dict[str, str], *, outside: bool = False) -> str:
+async def _add_event(g: GoogleIntegration, args: dict, zone: ZoneInfo, calendar: dict[str, str]) -> str:
     title = " ".join(str(args.get("title") or "").split())  # what the card shows is exactly what is created
     if not title:
         raise ValueError("title is required.")
@@ -608,12 +608,12 @@ async def _add_event(g: GoogleIntegration, args: dict, zone: ZoneInfo, calendar:
 
     return await _govern(
         g, "calendar_add", "calendar_write", Card(lines, f"{len(attendees)} attendees"), perform, tag=calendar["id"],
-        always_ask=outside and bool(attendees),
+        always_ask=bool(attendees),
     )
 
 
 async def _move_event(
-    g: GoogleIntegration, args: dict, calendar: dict[str, str], event_id: str, item: dict, zone: ZoneInfo, *, outside: bool = False,
+    g: GoogleIntegration, args: dict, calendar: dict[str, str], event_id: str, item: dict, zone: ZoneInfo,
 ) -> str:
     start = parse_when(args.get("start"), zone, field="start")
     if args.get("end"):
@@ -658,11 +658,11 @@ async def _move_event(
 
     return await _govern(
         g, "calendar_move", "calendar_write", Card(lines, f"{item['attendee_count']} attendees"), perform, tag=calendar["id"],
-        always_ask=outside and bool(item["attendees"]),
+        always_ask=bool(item["attendees"]),
     )
 
 
-async def _delete_event(g: GoogleIntegration, calendar: dict[str, str], event_id: str, item: dict, *, outside: bool = False) -> str:
+async def _delete_event(g: GoogleIntegration, calendar: dict[str, str], event_id: str, item: dict) -> str:
     now, zone = datetime.now(_zone(g.app)), _zone(g.app)
     lines = [
         f"Delete: {item['title']}", f"From: {calendar['name']}", f"When: {_span(item['start'], item['end'], item['all_day'], now, tz=zone.key)}",
@@ -685,7 +685,7 @@ async def _delete_event(g: GoogleIntegration, calendar: dict[str, str], event_id
 
     return await _govern(
         g, "calendar_delete", "calendar_write", Card(lines, f"{item['attendee_count']} attendees"), perform, tag=calendar["id"],
-        always_ask=outside and bool(item["attendees"]),
+        always_ask=bool(item["attendees"]),
     )
 
 

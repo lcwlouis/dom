@@ -539,9 +539,8 @@ class Booking:
         result = await perms.run_governed(
             "booking_confirm", detail=card.detail(), lines=card.telegram(), dashboard_only=not card.fits(),
             perform=run, guard=lambda: g.permits(ticket), tag=calendar["id"], declined=declined,
-            # A name match is not proof of the person, and outside content read in this turn may have asked for the
-            # invite: either way an address Google would email is the owner's call.
-            always_ask=bool(known) or (ctx.tainted and bool(invite)),
+            # An invite emails an outside address, so any booking carrying a guest email always asks the owner.
+            always_ask=bool(invite),
         )
         if result.startswith("error"):  # nothing was asked and nothing ran: the offer stays open
             await store.move_booking_offer(offer["id"], "awaiting", "offered", self.now().isoformat())

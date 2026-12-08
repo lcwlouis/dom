@@ -139,10 +139,11 @@ async def test_nothing_is_fetched_without_a_place():
     await http.aclose()
 
 
-def test_the_place_needs_its_coordinates_and_the_default_is_off():
+def test_the_weather_needs_a_place_with_both_coordinates_and_the_default_is_off():
     assert not WorldConfig().configured
     assert SINGAPORE.configured
-    for partial in ({"place": "Singapore"}, {"latitude": 1.0, "longitude": 2.0}, {"place": "x", "latitude": 1.0}):
+    assert not WorldConfig(place="Singapore").configured  # a place alone is kept (the news uses it); no weather line
+    for partial in ({"latitude": 1.0, "longitude": 2.0}, {"place": "x", "latitude": 1.0}):
         with pytest.raises(ValidationError):
             WorldConfig(**partial)
     with pytest.raises(ValidationError):

@@ -1,5 +1,7 @@
 <script lang="ts">
+  import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import Info from "@lucide/svelte/icons/info";
+  import X from "@lucide/svelte/icons/x";
   import { onMount } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { getJSON, type ChatList, type ChatListItem, type ChatsData, type HomeData } from "$lib/api";
@@ -24,7 +26,8 @@
   // sits beside it on a wide screen and slides in on a phone. The address says which chat (`?chat=`, none for your
   // DM), whether Trace is on (`?trace=1`) and which turn a link opened (`?turn=`), so old /app/talk and /app/chats
   // links, a search hit and the status pill all land on the right chat. Switching chats here keeps the history: Back
-  // returns to the chat before.
+  // returns to the chat before. A side thread (`?thread=`, or `?side=` for one about to start from a message) opens
+  // beside the conversation on a wide screen, in place of the info, and in place of the conversation on a phone.
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   const PANEL_MS = 15_000;
@@ -35,6 +38,9 @@
   });
   const tracing = $derived(params.get("trace") === "1");
   const turn = $derived(params.get("turn") && /^\d+$/.test(params.get("turn")!) ? Number(params.get("turn")) : null);
+  const thread = $derived(/^-?\d+$/.test(params.get("thread") ?? "") ? Number(params.get("thread")) : null);
+  const sideFrom = $derived(thread === null && /^\d+$/.test(params.get("side") ?? "") ? Number(params.get("side")) : null);
+  const threadOpen = $derived(thread !== null || sideFrom !== null);
 
   let list = $state<ChatList | null>(null);
   let chats = $state<ChatsData | null>(null);
@@ -109,7 +115,7 @@
     go((url) => {
       if (chat.scope === "owner_dm") url.searchParams.delete("chat");
       else url.searchParams.set("chat", String(chat.id));
-      url.searchParams.delete("turn");
+      for (const key of ["turn", "thread", "side"]) url.searchParams.delete(key);
     }, true);
     // The new chat's conversation has its own title: focus goes back there, as it would to the one that was clicked
     // (once the popover has closed and tried to return it to the old one).
@@ -124,6 +130,30 @@
         url.searchParams.delete("turn");
       }
     }, false);
+  }
+
+  /** Open a side thread, or one about to start from a message: a new history entry, so Back closes it. */
+  function openThread(change: { thread?: number; side?: number }) {
+    go((url) => {
+      url.searchParams.delete("thread");
+      url.searchParams.delete("side");
+      if (change.thread !== undefined) url.searchParams.set("thread", String(change.thread));
+      if (change.side !== undefined) url.searchParams.set("side", String(change.side));
+    }, true);
+    if (!wide.current) window.scrollTo({ top: 0 });
+  }
+  /** The first message made the thread: the address names it now, in place. */
+  function threadMade(id: number) {
+    go((url) => {
+      url.searchParams.delete("side");
+      url.searchParams.set("thread", String(id));
+    }, false);
+  }
+  function closeThread() {
+    go((url) => {
+      url.searchParams.delete("thread");
+      url.searchParams.delete("side");
+    }, true);
   }
 
   /** Dom finished a turn or a command: what the list, the info and Dom right now show may have changed. */
@@ -150,7 +180,7 @@
   <ChatInfo chat={infoChat} data={chats} {home} onchange={(fresh) => ((chats = fresh), loadList())} />
 {/snippet}
 
-{#snippet bar()}
+{#snippet bar(_title: string)}
   <ChatSwitcher {list} current={chatId ?? dm?.id ?? 0} {title} {sub} onopen={loadList} onswitch={switchTo} />
   {#if chatId !== null}
     <InfoGlyph label="About this chat" class="max-sm:hidden">One line a message, the way Dom reads it here. A note you add only Dom sees.</InfoGlyph>
@@ -174,6 +204,15 @@
   </Sheet.Root>
 {/snippet}
 
+{#snippet threadBar(threadTitle: string)}
+  <IconButton label="Back to the chat" icon={ArrowLeft} variant="ghost" class="shrink-0 lg:hidden" onclick={closeThread} />
+  <div class="min-w-0 flex-1 px-1">
+    <p class="kicker">Side thread{chatId === null ? "" : ` · ${title}`}</p>
+    <p class="truncate text-sm font-semibold">{threadTitle || "…"}</p>
+  </div>
+  <IconButton label="Close the side thread" icon={X} variant="ghost" class="shrink-0 max-lg:hidden" onclick={closeThread} />
+{/snippet}
+
 <!-- On a phone the page's header gives its room to the conversation: the card's own bar names the chat. The heading
      stays for screen readers and for the router, which moves focus to it. -->
 <div class="max-lg:sr-only">
@@ -190,24 +229,47 @@
 
 <!-- On a wide screen the header scrolls away and the card and the info fill the screen (PinnedWorkspace). -->
 <PinnedWorkspace class="max-lg:flex max-lg:min-h-0 max-lg:flex-1 max-lg:flex-col" bodyClass="max-lg:flex max-lg:min-h-0 max-lg:flex-1 max-lg:flex-col">
-  <div class="grid gap-6 max-lg:min-h-0 max-lg:flex-1 grid-rows-[minmax(0,1fr)] lg:h-full lg:grid-cols-[minmax(0,1fr)_19rem]">
-    {#key `${chatId}:${tracing}`}
-      <Conversation
-        {chatId}
-        {tracing}
-        {turn}
-        {title}
-        first={!opened}
-        header={bar}
-        onstate={(state) => {
-          opened = opened || !state.failed;
-          traced = state.traced;
-          typing = state.typing;
-        }}
-        onsettled={settled}
-      />
-    {/key}
-    {#if wide.current}
+  <div
+    class={[
+      "grid gap-6 max-lg:min-h-0 max-lg:flex-1 grid-rows-[minmax(0,1fr)] lg:h-full",
+      threadOpen ? "lg:grid-cols-[minmax(0,1fr)_minmax(22rem,28rem)]" : "lg:grid-cols-[minmax(0,1fr)_19rem]",
+    ]}
+  >
+    <!-- On a phone a side thread takes the conversation's place; on a wide screen it sits beside it. -->
+    {#if wide.current || !threadOpen}
+      {#key `${chatId}:${tracing}`}
+        <Conversation
+          {chatId}
+          {tracing}
+          {turn}
+          {title}
+          first={!opened}
+          header={bar}
+          onstate={(state) => {
+            opened = opened || !state.failed;
+            traced = state.traced;
+            typing = state.typing;
+          }}
+          onsettled={settled}
+          onopenthread={(id) => openThread({ thread: id })}
+          onstartthread={(msgId) => openThread({ side: msgId })}
+        />
+      {/key}
+    {/if}
+    {#if threadOpen}
+      {#key `${chatId}:${thread}:${sideFrom}`}
+        <Conversation
+          {chatId}
+          tracing={false}
+          {title}
+          header={threadBar}
+          {thread}
+          {sideFrom}
+          onthread={threadMade}
+          onsettled={settled}
+        />
+      {/key}
+    {:else if wide.current}
       <aside class="lg:min-h-0 lg:overflow-y-auto" aria-label="Chat info">
         <div class="rounded-xl border bg-surface p-4">{@render info()}</div>
       </aside>

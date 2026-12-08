@@ -202,3 +202,6 @@ chat_history.json
 # SwiftPM build output (mac/whatsapp-reader)
 .build/
 .swiftpm/
+
+# The dashboard build (web/ -> npm run build). Release tags carry it in one commit of their own; main never does.
+/dom/web/static/app/

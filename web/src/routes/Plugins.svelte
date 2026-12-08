@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { PluginRow, PluginsData } from "$lib/api";
+  import { send, type PluginRow, type PluginShare, type PluginsData } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -20,8 +20,32 @@
   let retiring = $state<PluginRow | null>(null);
   let deleting = $state<PluginRow | null>(null);
   let reopening = $state<PluginRow | null>(null);
+  let stopping = $state<PluginShare | null>(null);
+  let wiping = $state<PluginRow | null>(null);
+  const megabytes = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const until = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 
   onMount(() => page.load());
+
+  // A page opens on the apps origin with a single-use link. The tab is opened at the tap (so no popup blocker stops
+  // it) and sent to the link once Dom gives it; it gets no handle back to the dashboard.
+  let opening = $state("");
+  async function openPage(row: PluginRow) {
+    if (opening) return;
+    opening = row.name;
+    const tab = window.open("about:blank", "_blank");
+    try {
+      const { url } = await send<{ url: string }>("/api/system/plugins/page-link", { name: row.name });
+      if (tab) {
+        tab.opener = null;
+        tab.location.replace(url);
+      }
+    } catch {
+      tab?.close(); // send() already said why
+    } finally {
+      opening = "";
+    }
+  }
 
   const tone = (status: string) => (status === "pending" ? "secondary" : status === "approved" ? "default" : "outline");
   // A disabled plugin was either rejected before it ever ran or retired after it was approved.
@@ -61,10 +85,16 @@
                 {#if row.available}
                   <Button href={`/app/system/plugins/${row.name}/${row.hash}`} variant="secondary" size="sm" aria-label={`Review code of ${row.name}`}>Review code</Button>
                 {/if}
+                {#if data.pages_on && row.page && row.status === "approved" && row.available}
+                  <Button variant="secondary" size="sm" aria-label={`Open the page of ${row.name}`} disabled={opening !== ""} onclick={() => openPage(row)}>Open page</Button>
+                {/if}
                 {#if row.status !== "disabled"}
                   <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Retire ${row.name}`} onclick={() => (retiring = row)}>Retire</Button>
                 {:else if row.available}
                   <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Review ${row.name} again`} onclick={() => (reopening = row)}>Review again</Button>
+                {/if}
+                {#if row.uploads > 0}
+                  <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Wipe the uploads to ${row.name}'s page`} onclick={() => (wiping = row)}>Wipe uploads ({megabytes(row.uploads)})</Button>
                 {/if}
                 <Button variant="destructive" size="sm" disabled={page.busy} aria-label={`Delete ${row.name}`} onclick={() => (deleting = row)}>Delete</Button>
               </div>
@@ -73,6 +103,20 @@
         </li>
       {/each}
     </ul>
+  {/if}
+
+  {#if data.shares.length}
+    <section aria-labelledby="shares" class="mt-8">
+      <h2 id="shares" class="kicker mb-3">Shared pages</h2>
+      <ul class="grid gap-2" aria-label="Pages shared into chats">
+        {#each data.shares as share (share.id)}
+          <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-surface px-3 py-2">
+            <span><span class="font-mono">{share.plugin}</span> in {share.chat} · opens until {until(share.expires_at)}</span>
+            <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Stop sharing ${share.plugin} in ${share.chat}`} onclick={() => (stopping = share)}>Stop sharing</Button>
+          </li>
+        {/each}
+      </ul>
+    </section>
   {/if}
 
   {#if data.panels.length}
@@ -94,6 +138,22 @@
   keep="Keep it"
   action="Retire plugin"
   onconfirm={() => retiring && page.write("/api/system/plugins/decide", { name: retiring.name, digest: retiring.hash, decision: "disable" })}
+/>
+<Confirm
+  bind:open={() => stopping !== null, (open) => !open && (stopping = null)}
+  title={`Stop sharing ${stopping?.plugin} in ${stopping?.chat}?`}
+  description="Its button in that chat opens nothing from now on, and anyone with it open is closed out. Dom can share it again."
+  keep="Keep sharing"
+  action="Stop sharing"
+  onconfirm={() => stopping && page.write("/api/system/plugins/stop-share", { id: stopping.id })}
+/>
+<Confirm
+  bind:open={() => wiping !== null, (open) => !open && (wiping = null)}
+  title={`Wipe the uploads to ${wiping?.name}'s page?`}
+  description="Every photo and PDF people added to its page, in every chat, is deleted for good. Backups never held them."
+  keep="Keep them"
+  action="Wipe uploads"
+  onconfirm={() => wiping && page.write("/api/system/plugins/wipe-uploads", { name: wiping.name })}
 />
 <Confirm
   bind:open={() => reopening !== null, (open) => !open && (reopening = null)}

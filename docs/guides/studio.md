@@ -47,6 +47,13 @@ the home's `media/` folder (size-capped by `studio.keep_cap_mb`), and Dom looks 
 a generated photo before sending it when Dom's chat model takes images. See
 [Media Dom sees and sends](../concepts/privacy.md#media-dom-sees-and-sends).
 
+## Set it up
+
+**Settings → Setup → Studio**, or `dom setup <home> studio`, asks where the studio runs (on this machine, on a rented
+cloud GPU, or external APIs only), asks for its address and token, and tests it with a harmless health request. See
+[Choose where the studio runs](#choose-where-the-studio-runs). Outside Dom you run the studio itself on its host
+([studio guide](../../studio/README.md)) and, for a cloud GPU, join it and Dom's host to one Tailscale network.
+
 ## How readily Dom adds media
 
 `studio.spontaneity` sets how readily Dom adds a voice note, video note or photo unprompted, in replies and when
@@ -100,7 +107,7 @@ the same chat and forum topic, since Dom last spoke there and in the 15 minutes 
 
 ## Where the studio runs
 
-`dom setup <home>` (see [Set up Dom](studio.md#choose-where-the-studio-runs)) offers three paths:
+`dom setup <home> studio` (see [Choose where the studio runs](#choose-where-the-studio-runs)) offers three paths:
 
 - **On this machine.** The studio runs beside Dom (default address `http://127.0.0.1:8080`).
 - **On a rented cloud GPU.** The studio runs on a machine you rent by the hour. Join that
@@ -337,7 +344,7 @@ Gemini model ID, a separate key variable and `paid = true`. See the
 
 ## Choose where the studio runs
 
-`dom setup <home>` asks where the media studio (voice notes, round videos and photos)
+`dom setup <home> studio` (or `dom setup <home> --studio ...`) asks where the media studio (voice notes, round videos and photos)
 runs and writes the matching `[studio]` settings, keeping the old file as
 `config.toml.bak`. It first says once, as plain text, that zero data retention is
 recommended for every cloud model that sees your chats; the dashboard afterwards shows
@@ -349,6 +356,8 @@ that as an info glyph, never as a warning.
 | On a rented cloud GPU | The same, with the GPU's address and its token, both required. Reach the GPU over Tailscale, as [described above](#where-the-studio-runs). |
 | External APIs only | The studio off (`enabled = false`, no address), the voice and photo switches on, and OpenRouter voice and photo backups using `OPENROUTER_MEDIA_API_KEY`. Add that key to `.env`. Video stays off until you choose a backup: no OpenRouter video endpoint offers zero data retention. |
 
-Skip the questions with `dom setup <home> --studio local|cloud|apis --studio-url <address>`.
+Skip the questions with `dom setup <home> --studio local|cloud|apis --studio-url <address>`. External APIs use no
+address, so `--studio-url` is ignored for `apis`. Setup refuses the address of Dom's own dashboard: if your dashboard
+already listens on port 8080, run the studio on another port and enter that address.
 The token is only ever asked for at a hidden prompt, never as an argument. Backups you
 already configured are kept.

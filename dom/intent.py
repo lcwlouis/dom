@@ -96,11 +96,29 @@ QUESTIONS: dict[str, dict] = {
             "this." + _NOT_A_REQUEST
         ),
     },
+    "rule": {
+        "type": "choice",
+        "criteria": _YES_NO,
+        "instructions": (
+            "Do the owner's new messages tell Dom to stop, or that it is fine, to ping him when people in his other "
+            "chats ask for him, or to pass things between his chats (\"stop pinging me from the book club\", \"don't "
+            "ping me about memes\", \"never pass work stuff to the family group\")?" + _NOT_A_REQUEST
+        ),
+    },
     "goal": {
         "type": "choice",
         "criteria": _YES_NO,
         "instructions": (
             "Do the owner's new messages ask Dom to add, start or track a goal, a task or a to-do?" + _NOT_A_REQUEST
+        ),
+    },
+    "plugin_pitches": {
+        "type": "choice",
+        "criteria": _YES_NO,
+        "instructions": (
+            "Do the owner's new messages ask Dom to stop, or to start again, offering to build plugins for him (Dom's "
+            "plugin pitches)? Saying no to one pitch is not this; asking to stop them all, or turn them back on, is."
+            + _NOT_A_REQUEST
         ),
     },
 }

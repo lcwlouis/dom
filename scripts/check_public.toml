@@ -1,7 +1,7 @@
 # Known synthetic values in tests only. Signed chat IDs retain their sign.
 # Synthetic dates in backup filenames, and in Claude model snapshot names.
 test_telegram_ids = ["20000101", "29990101", "29990102", "20251001", "20261101"]
-test_handles = ["@dombot", "@inviter", "@newbie", "@proxy_with_auth", "@proxy_without_auth"]
+test_handles = ["@captain", "@dombot", "@inviter", "@newbie", "@proxy_with_auth", "@proxy_without_auth", "@sam_example"]
 
 # Exact network addresses used by the local desktop bridge and firewall.
 generic_cidrs = [
@@ -16,6 +16,7 @@ generic_cidrs = [
     "198.18.0.0/15",
     "224.0.0.0/3",
     "172.30.0.0/24",
+    "172.30.1.0/24", # The default plugin bridge (container runner).
     "100.64.0.0", # Tailscale's CGNAT range (100.64.0.0/10), as written in docs
     "100.64.0.10", # a generic Tailscale address in tests
 ]

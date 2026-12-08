@@ -167,7 +167,14 @@
     await load();
   }
 
-  onMount(() => load(""));
+  onMount(() => {
+    // A link may open a project, as a plugin's review page does: /app/files?area=projects&path=owner/plugin-dice
+    const asked = new URLSearchParams(window.location.search);
+    if (asked.get("area") === "projects") {
+      area = "projects";
+      void load(asked.get("path") ?? "");
+    } else void load("");
+  });
 </script>
 
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb} />
