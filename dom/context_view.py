@@ -13,7 +13,7 @@ import asyncio
 import json
 from typing import TYPE_CHECKING
 
-from dom import capabilities, window
+from dom import capabilities, side_threads, window
 from dom.models import Scope
 from dom.prompt import prefix_blocks
 from dom.tools import enabled_tools
@@ -87,12 +87,14 @@ async def _window(app: App, chat_id: int, thread_id: int | None, label: str | No
 
 
 async def _windows(app: App, chat_id: int) -> list[dict]:
-    """The chat's window, then one per forum topic it has messages in. The chat's own window is named only when topics
-    exist, and left out when it is empty beside them (a forum's messages all sit in topics)."""
+    """The chat's window, then one per forum topic or side thread it has messages in. The chat's own window is named
+    only when topics exist, and left out when it is empty beside them (a forum's messages all sit in topics)."""
     topics = await app.store.chat_topics(chat_id)
+    sides = {row["thread_id"]: row["title"] for row in await side_threads.listed(app.store, chat_id)}
     main = await _window(app, chat_id, None, "General" if topics else None)
     return [*([main] if main["messages"] or main["events"] or not topics else []),
-            *[await _window(app, chat_id, topic, f"Topic {topic}") for topic in topics]]
+            *[await _window(app, chat_id, topic, f"Side thread: {sides[topic]}" if topic in sides else f"Topic {topic}")
+              for topic in topics]]
 
 
 class _Prefixes:

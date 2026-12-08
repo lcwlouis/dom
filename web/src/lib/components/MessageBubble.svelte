@@ -1,5 +1,6 @@
 <script lang="ts">
   import Monitor from "@lucide/svelte/icons/monitor";
+  import type { Snippet } from "svelte";
   import type { MessageTurn, TalkMessage } from "$lib/api";
   import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
@@ -14,6 +15,7 @@
     time,
     turn = null,
     named = false,
+    action,
   }: {
     message: Pick<TalkMessage, "mine" | "who" | "text" | "origin" | "edited" | "media"> & { at: string };
     /** The time as shown under the text; `message.at` is the exact one, for the time element. */
@@ -21,6 +23,8 @@
     turn?: MessageTurn | null;
     /** Show who wrote it above the text: in a group or a friend's chat, where it isn't always the owner. */
     named?: boolean;
+    /** Beside the bubble, on its inner side: what can be done with the message (start a side thread). */
+    action?: Snippet;
   } = $props();
 
   const count = new Intl.NumberFormat();
@@ -30,7 +34,7 @@
   const lanes: Record<string, string> = { fast: "Fast lane", main: "Main lane" };
 </script>
 
-<div class={cn("flex", message.mine ? "justify-start" : "justify-end")}>
+<div class={cn("flex items-center gap-1", message.mine ? "justify-start" : "flex-row-reverse justify-start")}>
   <div class={cn("bubble max-w-[min(85%,36rem)] min-w-0 rounded-2xl px-3.5 py-2", message.mine ? "rounded-bl-md bg-raised" : "rounded-br-md bg-tint")}>
     {#if named && !message.mine}
       <p class="text-meta font-medium text-signal-strong">{message.who}<span class="sr-only">:</span></p>
@@ -73,4 +77,5 @@
       {/if}
     </p>
   </div>
+  {#if action}{@render action()}{/if}
 </div>

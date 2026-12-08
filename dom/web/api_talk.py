@@ -24,11 +24,12 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom import talk, turn_log
+from dom import side_threads, talk, turn_log
 from dom.models import GENERATED_MEDIA
 from dom.telegram import owner
 from dom.tracer import redact_text
 from dom.web.api import _line
+from dom.web.home_presence import preview as _preview
 from dom.web.model_settings import _input
 from dom.web.shared import WHO, _title, owner_app
 
@@ -54,6 +55,8 @@ class Send(BaseModel):
     mime: str | None = Field(None, max_length=40)
     file: str | None = Field(None, max_length=MAX_SEND)  # base64, at most 20 MB decoded, as a document
     name: str | None = Field(None, max_length=255)  # the file's name
+    thread: int | None = Field(None, lt=0)  # a side thread of the DM to write in (dom.side_threads)
+    side_from: int | None = None  # the DM message to start a side thread from
 
 
 class Note(BaseModel):
@@ -161,6 +164,18 @@ async def _approved(app) -> list[dict]:
     return owner + [chat for chat in chats if chat["id"] != app.owner_id]
 
 
+def _side_thread(row: dict, full: bool) -> dict:
+    """A side thread as the page shows it: under its anchor as a chip, and atop its own panel. In another chat its
+    name and summary are one line, as that chat's messages are."""
+    title, summary = row["title"], row["summary"]
+    if not full:
+        title, summary = _preview(title, 60), (_preview(summary, 120) if summary else None)
+    return {
+        "id": row["thread_id"], "title": title, "summary": summary, "anchor_msg_id": row["anchor_msg_id"],
+        "messages": row.get("messages", 0), "last_at": row.get("last_at"), "kind": row["kind"],
+    }
+
+
 async def _chat(app, chat: int | None) -> dict:
     """The chat asked for (the owner's DM when none is), which must be an approved one; 404 otherwise."""
     if chat is None or chat == app.owner_id:
@@ -180,20 +195,31 @@ async def read_talk(
     before: int | None = Query(None, ge=1),
     trace: bool = False,
     trace_after: int | None = Query(None, ge=0),
+    thread: int | None = Query(None),
+    side_from: int | None = Query(None),
 ) -> dict:
     """The owner DM, or another approved chat with `chat`. No cursor: the newest page, with the chats to pick from.
     `after`: what came since (the poll). `before`: an older page. With `trace`, the trace parts beside them: from the
     oldest message shown, or after `trace_after`, the page's own trace cursor, so a part written long after its
-    messages still arrives."""
+    messages still arrives. The main chat leaves its side threads' messages out and lists the threads; `thread` reads
+    one of them instead, with the message it started from."""
     app = owner_app(request)
     shown = await _chat(app, chat)
     chat_id, full = shown["id"], shown["scope"] == "owner_dm"
+    if side_from is not None:
+        return await _new_side_thread(app, chat_id, full, side_from)
+    side = await side_threads.row(app.store, chat_id, thread) if thread is not None else None
+    if thread is not None and side is None:
+        raise HTTPException(404, "No such side thread in this chat.")
+    view = thread if thread is not None else "main"
     has_more = False
     if after is not None:
-        rows = await app.store.get_chat_messages_after(chat_id, after, include_events=not full, include_reports=full)
+        rows = await app.store.get_chat_messages_after(
+            chat_id, after, include_events=not full, include_reports=full, thread=view,
+        )
     else:
         newest, cursor = await app.store.get_recent_chat_messages(
-            chat_id, FIRST_PAGE, before_id=before, include_events=not full, include_reports=full,
+            chat_id, FIRST_PAGE, before_id=before, include_events=not full, include_reports=full, thread=view,
         )
         rows, has_more = list(reversed(newest)), cursor is not None
     turns = await _message_turns(app, chat_id, rows) if full else None
@@ -205,6 +231,14 @@ async def read_talk(
         "typing": app.dispatch.turn_running(chat_id) or (chat_id == app.owner_id and app.talk_commands_running > 0),
         "traced": app.traces is not None,
     }
+    if side is not None:
+        anchor = await app.store.get_message(chat_id, side["anchor_msg_id"]) if side["anchor_msg_id"] is not None else None
+        data["thread"] = {
+            **_side_thread(side, full),
+            "anchor": _message(anchor, full) if anchor is not None and not anchor.is_deleted else None,
+        }
+    else:
+        data["side_threads"] = [_side_thread(row, full) for row in await side_threads.listed(app.store, chat_id)]
     if after is None and before is None:
         data["chats"] = await _approved(app)
     if trace and app.traces is not None:
@@ -216,6 +250,22 @@ async def read_talk(
             )
             data["turns"] = await app.traces.store.summaries(chat_id, since)
     return data
+
+
+async def _new_side_thread(app, chat_id: int, full: bool, side_from: int) -> dict:
+    """A side thread about to start from one of the DM's main-chat messages: the panel shows that message until the
+    first message goes (POST /api/talk/send with `side_from`), which makes the thread."""
+    anchor = await app.store.get_message(chat_id, side_from) if full else None
+    if anchor is None or anchor.is_deleted or anchor.role not in ("user", "assistant") or anchor.thread_id is not None:
+        raise HTTPException(404, "No such message in your DM's main chat.")
+    return {
+        "chat_id": chat_id, "full": full, "messages": [], "has_more": False, "traced": app.traces is not None,
+        "typing": app.dispatch.turn_running(chat_id),
+        "thread": {
+            "id": None, "title": side_threads.title_from(anchor.text), "summary": None, "anchor_msg_id": side_from,
+            "messages": 0, "last_at": None, "kind": "replies", "anchor": _message(anchor, full),
+        },
+    }
 
 
 def _decoded(data: str | None, what: str) -> bytes | None:
@@ -235,13 +285,14 @@ async def send(request: Request) -> dict:
     try:
         outcome = await talk.send_from_dashboard(
             app, body.text, photo=photo, mime=body.mime, document=document, name=body.name,
+            thread=body.thread, side_from=body.side_from,
         )
     except talk.TalkRefused as refusal:
-        raise HTTPException(400, str(refusal)) from None
+        raise HTTPException(404 if isinstance(refusal, talk.TalkNotFound) else 400, str(refusal)) from None
     except Exception as exc:
         log.warning("could not send the owner's dashboard message (%s)", type(exc).__name__, exc_info=True)
         raise HTTPException(502, "Telegram didn't take the message. Try again in a moment.") from None
-    return {"msg_id": outcome.msg_id, "command": outcome.command}
+    return {"msg_id": outcome.msg_id, "command": outcome.command, "thread": outcome.thread}
 
 
 @router.post("/api/talk/note")

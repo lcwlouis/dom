@@ -42,13 +42,26 @@ Each chat has its info: beside the conversation on a wide screen, or behind **Ch
 
 The **Trace** switch in the conversation's bar lays each turn's full audit between the messages, in any chat.
 
+### Side threads
+
+Point at a message in your DM (on a phone, tap the faint icon beside it) and choose **Start a side thread from this
+message** to talk about it without derailing the chat. The thread opens beside the conversation on a wide screen, and
+in its place on a phone, with the message it started from on top. It exists once you send its first message, which
+goes to Telegram as a reply to that message; Dom answers in the same reply chain.
+
+A side thread has its own short history. Dom still sees the main chat's latest lines while he answers there, and
+leaves one line on where the thread stands. That line shows under the message the thread started from, and the main
+chat's turns read it, so Dom can bring the outcome up. Nothing from a side thread reaches another chat. In a group or a
+friend's DM, a side thread reads one line a message, like its chat.
+
 **All chats** (`/app/chats`) lists every chat, and keeps what belongs to no single chat: the vibe everywhere, chats
 Dom can no longer reach (with their history, Hide and Forget) and sticker sets.
 
 ## Addresses
 
 Today is at `/app/today` and Talk at `/app`. A chat has its own address, `/app?chat=…`, so a search hit, the status
-pill and Carried history open that chat. Old links still land: `/app/talk` opens Talk, and an `/app/chats` link that
+pill and Carried history open that chat. A side thread adds `thread=…` (or `side=…` for one about to start from a
+message), so Back closes it. Old links still land: `/app/talk` opens Talk, and an `/app/chats` link that
 names a chat, a trace or a turn (`?chat=`, `?trace=`, `?turn=`) opens that chat in Talk. Every other page keeps its
 address, so links in Telegram messages and older bookmarks still open it.
 
