@@ -102,7 +102,7 @@ async def test_two_owner_messages_together_never_compose_at_once(setup_dispatch,
     assert dispatch.attention.fast.active is None and not dispatch.attention.fast.waiting
 
 
-async def test_the_lanes_share_the_cache_history_and_facts(setup_dispatch):
+async def test_the_lanes_share_the_cache_history_and_the_last_conversation(setup_dispatch):
     attention = Attention(fast_lane=True)
     clock_at = Clock()()
     assert attention.lane_for("owner_dm") is attention.fast
@@ -112,10 +112,8 @@ async def test_the_lanes_share_the_cache_history_and_facts(setup_dispatch):
     attention.record_call(OWNER, clock_at, 40)  # a fast-lane call
     attention.record_call(GROUP, clock_at, 10)
     assert attention.previous_call(OWNER) == (clock_at, 10)  # the group's call since is counted for the owner
-    attention.finish_conversation(GROUP, "group", clock_at, title="Book Club", fact="picked a book")
-    assert "picked a book" in attention.elsewhere(OWNER, "owner_dm", clock_at)  # the owner sees it, not vice versa
-    attention.finish_conversation(OWNER, "owner_dm", clock_at, fact="private")
-    assert "private" not in attention.elsewhere(GROUP, "group", clock_at)
+    attention.finish_conversation(OWNER, clock_at)  # a fast-lane turn
+    assert attention.elsewhere(GROUP, "group", clock_at) == "you were just in another conversation"
 
 
 async def test_the_switch_off_keeps_one_token(setup_dispatch):

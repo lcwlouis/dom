@@ -197,7 +197,7 @@ async def test_retention_prunes_old_traces_and_a_forgotten_chat_loses_its_traces
     writer = TraceWriter(store, lambda: (7, 10**9), lambda: (), now=lambda: now)
     await writer.prune()
     assert await store.traced(range(3)) == {1, 2}
-    await store.delete_chat("2")
+    await store.delete_chats(["2"])
     assert await store.traced(range(3)) == {1}
     store.close()
 

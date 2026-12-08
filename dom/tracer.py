@@ -507,9 +507,6 @@ class TraceStore:
 
         return await self._run(delete)
 
-    async def delete_chat(self, chat_id: int | str) -> int:
-        return await self.delete_chats([chat_id])
-
     async def turn_json(self, turn_id: int) -> bytes | None:
         """Every part of one turn as `{"turn_id", "parts"}` JSON, the turn first, then the work after it in order."""
         def read() -> bytes | None:
@@ -587,12 +584,6 @@ class TraceStore:
             return _join(parts, {**extra, "truncated": truncated})
 
         return await self._run(read)
-
-    async def stats(self) -> dict:
-        row = await self._run(lambda: self._conn.execute(
-            "SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes, MIN(at) AS oldest FROM traces",
-        ).fetchone())
-        return dict(row)
 
 
 def _join(parts: list[bytes], head: dict) -> bytes:

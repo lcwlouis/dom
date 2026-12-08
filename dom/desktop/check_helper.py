@@ -50,6 +50,7 @@ TEST_PATH = re.compile(
     re.IGNORECASE,
 )
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+MANIFEST = "dom-project.toml"  # dom.projects.MANIFEST: this file runs alone in the check container
 
 
 class Failed(Exception):
@@ -219,6 +220,10 @@ def inspect(req):
     if git(env, "cat-file", "-e", f"{base}^{{commit}}").returncode:
         raise Failed("base")
     diff, changed, commits = changes(env, base, head)
+    # Whether any commit since the start touched the manifest, even if the last one put it back (build_helper.close).
+    touched = git(env, "log", "--full-history", "--format=%H", "-n", "1", f"{base}..{head}", "--", MANIFEST)
+    if touched.returncode:
+        raise Failed("commit")
     entries, skipped = tree_of(env, head)
     archive = os.path.join(work, "export.tar")
     tests, total = {}, 0
@@ -250,7 +255,7 @@ def inspect(req):
         batch.kill()
         batch.wait()
     answer = {"head": head, "diff": diff, "changed": changed, "commits": commits, "left_out": left_out(src, entries),
-              "files": len(entries), "skipped": skipped, "tests": tests}
+              "files": len(entries), "skipped": skipped, "tests": tests, "manifest_touched": bool(touched.stdout.strip())}
     out = sys.stdout.buffer
     out.write(json.dumps(answer).encode() + b"\n")
     with open(archive, "rb") as handle:

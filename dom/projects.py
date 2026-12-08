@@ -1136,6 +1136,8 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
             lines.append(f"Test files changed in this build: {len(changed)}.")
     if receipt.get("manifest_changed"):
         lines.append(f"The build changed {MANIFEST}; the checks used the copy it started with, and the next build needs its commands stated again.")
+    elif receipt.get("manifest_restored"):
+        lines.append(f"The build touched {MANIFEST}; Dom put back the copy it started with, which the checks used. The next build can start as usual.")
     if between := receipt.get("tests_changed_between"):
         if between == [UNRECORDED]:
             lines.append("Dom has no record of the project as the last build left it, so test changes since then can't "
