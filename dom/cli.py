@@ -8,7 +8,9 @@ import json
 import logging
 import os
 import sqlite3
+import socket
 import subprocess
+import sys
 import tarfile
 from datetime import datetime, timezone
 from functools import partial
@@ -21,7 +23,12 @@ from dom import doctor, habits, journal_archive, lifecycle, reflection, release,
 from dom.backup import backup, restore
 from dom.claim import write_claim_code
 from dom.config import Config, load_config
+from dom.onboarding import terminal as onboarding_terminal
+from dom.onboarding.engine import SetupError
+from dom.onboarding.modules import CLI_MODULES
+from dom.onboarding.steps.credentials import prepare_home
 from dom.desktop import network as desktop_network
+from dom.plugins import container_runner
 from dom.embedding import routed_embedding_client
 from dom.home import Home, init_home
 from dom.gifs import GifSearch
@@ -47,7 +54,10 @@ from dom.packs import seed_local_pack
 from dom.traits import seed_starter_presets
 from dom.usage import UsageRecorder
 from dom.web.app import serving
+from dom.web import setup_mode
+from dom.web.plugin_pages import serving_pages
 from dom.web.auth import Auth
+from dom.web.login import mint_code
 
 SHUTDOWN_DRAIN_SECONDS = 10
 # `dom run`'s exit code after the dashboard's Restart (EX_TEMPFAIL). Non-zero, so systemd's Restart=on-failure and
@@ -291,10 +301,10 @@ def cmd_init(home: Path, timezone: str | None = None) -> int:
     print(
         f"Created {home} (timezone {load_config(home).timezone}; change it in config.toml)\n\n"
         "Next steps:\n"
-        f"  1. Copy {home / '.env.example'} to {home / '.env'} and fill in your tokens.\n"
-        f"  2. Edit {home / 'SOUL.md'} to make Dom yours.\n"
-        f"  3. Start the bot:  dom run {home}   (python -m dom run {home})\n"
-        f"  4. In a private chat with your bot, send:  /claim {code}\n"
+        f"  1. Run guided setup:  dom setup {home}\n"
+        f"     (Or copy {home / '.env.example'} to {home / '.env'}, fill in your tokens, and edit {home / 'SOUL.md'}.)\n"
+        f"  2. Start the bot:  dom run {home}   (python -m dom run {home})\n"
+        f"  3. In a private chat with your bot, send:  /claim {code}\n"
     )
     return 0
 
@@ -320,8 +330,9 @@ def cmd_import(old_workspace: Path, home: Path, owner_id: int) -> int:
     return 0
 
 
-async def run(home: Path) -> bool:
-    """Run Dom until it stops; True when the owner asked for a restart from the dashboard."""
+async def run(home: Path, *, carried_session: str | None = None) -> bool:
+    """Run Dom until it stops; True when the owner asked for a restart from the dashboard. `carried_session` is a
+    setup-mode login that stays signed in on the dashboard."""
     config = load_config(home)
     try:
         auth = Auth(config) if config.web.enabled else None
@@ -400,7 +411,7 @@ async def run(home: Path) -> bool:
                     "No owner yet: send /claim <code> to @%s (the code is in %s).", me.username, home / ".claim"
                 )
             # aiogram stops on SIGINT/SIGTERM; it waits a bounded time for running handlers.
-            async with serving(app, auth):
+            async with serving(app, auth, carried_session=carried_session), serving_pages(app):
                 try:
                     await app.media_files.reconcile()  # before anything new is saved
                 except Exception:
@@ -458,6 +469,74 @@ async def run(home: Path) -> bool:
     return app is not None and app.restart_requested
 
 
+def _log_to_stderr() -> None:
+    """The logging of a running bot."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # its request lines would put the KLIPY key in the log
+
+
+async def _run_logged(home: Path) -> bool:
+    """`dom setup`'s "run Dom in this terminal": `dom run`, logging included. The wizard itself stays quiet."""
+    _log_to_stderr()
+    return await run(home)
+
+
+async def start(home: Path, *, web: bool = False, lan: str | None = None) -> bool:
+    """`dom run`: in setup mode first when the home is brand new (or `dom setup --web` asks), then Dom itself in the
+    same process. True when Dom should be restarted."""
+    carried = None
+    if web or setup_mode.needs_setup(home):
+        handover = await setup_mode.run(
+            home, running_pid=_running_bot_pid, tty=sys.stdin.isatty() and sys.stdout.isatty(), lan=lan,
+        )
+        if handover is None:
+            return False
+        carried = handover.carried_session
+    return await run(home, carried_session=carried)
+
+
+def cmd_setup_web(home: Path, lan: str | None) -> int:
+    """`dom setup <home> --web`: set up in the browser, then run Dom here."""
+    home = home.resolve()
+    _log_to_stderr()
+    try:
+        prepare_home(home)
+        return RESTART_EXIT if asyncio.run(start(home, web=True, lan=lan)) else 0
+    except SetupError as exc:
+        print(f"Setup stopped: {exc}")
+        return 1
+    except KeyboardInterrupt:
+        print("\nSetup interrupted. Run dom setup --web again to continue.")
+        return 130
+
+
+def cmd_dashboard_link(home: Path) -> int:
+    """A fresh one-time sign-in link for the dashboard on this machine (setup mode or a token-only dashboard)."""
+    try:
+        config = load_config(home)
+    except (OSError, ValueError) as exc:
+        print(f"dashboard-link failed: {exc}")
+        return 1
+    if origin := setup_mode.listening(home):  # setup mode is running: its own address, whatever the config says
+        port = int(origin.rpartition(":")[2])
+    elif config.web.enabled and (config.web.access_team or not config.web.dev_token_env):
+        print("This dashboard is protected by Cloudflare Access: sign in through its address instead.")
+        return 1
+    elif not config.web.enabled and not setup_mode.needs_setup(home):
+        print(f"The dashboard is off. Turn it on with: dom setup {home} dashboard")
+        return 1
+    else:
+        port = setup_mode.setup_port(home) if not config.web.enabled else config.web.port
+        origin = f"http://127.0.0.1:{port}"
+    print(f"{origin}/app/login#c={mint_code(home)}")
+    print("This link works once and expires in 10 minutes. Open it in a browser on this machine.")
+    if os.environ.get("SSH_CONNECTION") and origin.startswith("http://127.0.0.1"):
+        host = socket.gethostname()
+        user = os.environ.get("USER", "<user>")
+        print(f"From your own computer, forward the port first:  ssh -L {port}:127.0.0.1:{port} {user}@{host or '<this-machine>'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dom")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -466,10 +545,20 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("home", type=Path)
         if name == "init":
             p.add_argument("--timezone", help="IANA timezone, e.g. Asia/Singapore (default: this machine's)")
-    setup_wizard = sub.add_parser("setup", help="choose where the media studio runs and write its settings")
+    setup_wizard = sub.add_parser("setup", help="guide initial setup or configure a module")
     setup_wizard.add_argument("home", type=Path)
-    setup_wizard.add_argument("--studio", choices=setup.STUDIO_PATHS, help="skip the question: local, cloud or apis")
+    setup_wizard.add_argument("module", nargs="?", choices=CLI_MODULES, help="configure one module only")
+    setup_wizard.add_argument("--offline", action="store_true", help="skip live probes and save values untested")
+    setup_wizard.add_argument("--new-claim-code", action="store_true", help="replace the claim code while unclaimed")
+    setup_wizard.add_argument("--web", action="store_true", help="set up in your browser (setup mode), then start Dom here")
+    setup_wizard.add_argument(
+        "--lan", dest="network_address", nargs="?", const="auto", metavar="ADDRESS",
+        help="with --web: serve setup over HTTPS on one private or Tailscale address of this machine, for 30 minutes",
+    )
+    setup_wizard.add_argument("--studio", choices=setup.STUDIO_PATHS, help="skip the studio path question: local, cloud or apis")
     setup_wizard.add_argument("--studio-url", default="", help="the studio's address, for local or cloud")
+    link_cmd = sub.add_parser("dashboard-link", help="print a one-time sign-in link for the dashboard on this machine")
+    link_cmd.add_argument("home", type=Path)
     imp = sub.add_parser("import-v2", help="import a V2 workspace into a home folder")
     imp.add_argument("old_workspace", type=Path)
     imp.add_argument("home", type=Path)
@@ -560,23 +649,55 @@ def main(argv: list[str] | None = None) -> int:
         try:
             config = load_config(args.home)
             if args.command == "desktop-setup":
-                print(
-                    f"Ensure the Docker bridge {config.desktop.network!r} uses {config.desktop.subnet} "
-                    f"and install {desktop_network.CHAIN} firewall rules in DOCKER-USER and INPUT.",
-                    flush=True,
-                )
+                settings = config.desktop
+                in_vm = desktop_network.in_vm()  # Docker Desktop: iptables in its VM, not here
+                # The plugin bridge only where plugins would run in containers: never on a host with Bubblewrap.
+                plugins = container_runner.uses_containers(config.home)
+                script = config.home / "desktop-firewall.sh"
+                chains = desktop_network.CHAIN + (f" and {desktop_network.PLUGIN_CHAIN}" if plugins else "")
+                then = (f"write the {chains} firewall rules for Docker Desktop's VM to {script}" if in_vm else
+                        f"install the {chains} firewall rules in DOCKER-USER and INPUT")
+                bridges = f"{settings.network!r} ({settings.subnet})" + (
+                    f" and {settings.plugin_network!r} ({settings.plugin_subnet}, inter-container traffic off)"
+                    if plugins else "")
+                print(f"Ensure the Docker bridge{'s' if plugins else ''} {bridges}, and {then}.", flush=True)
                 if not args.yes:
                     print("Dry run. Add --yes to apply the network and firewall changes.")
                     return 0
-                desktop_network.setup(config)
+                if in_vm:
+                    desktop_network.create_bridges(config, plugins=plugins)
+                    script.write_text(desktop_network.firewall_script(config, plugins))
+                    print(f"Wrote {script}. Apply it inside Docker's VM, on every VM start: "
+                          "docs/guides/desktop.md#docker-desktop-on-a-mac")
+                else:
+                    desktop_network.setup(config, plugins=plugins)
             else:
                 desktop_network.check(config, args.lan_address, args.lan_port, args.public_address)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             print(f"{args.command} failed: {exc}")
             return 1
         return 0
+    if args.command == "dashboard-link":
+        return cmd_dashboard_link(args.home)
+    if args.command == "setup" and args.web:
+        if args.module or args.offline or args.studio or args.studio_url or args.new_claim_code:
+            print("--web sets up in the browser. Leave out the module, --offline, --studio and --new-claim-code.")
+            return 1
+        return cmd_setup_web(args.home, args.network_address)
+    if args.command == "setup" and args.network_address is not None:
+        print("--lan goes with --web.")
+        return 1
     if args.command == "setup":
-        return setup.run_setup(args.home, path=args.studio, base_url=args.studio_url)
+        module = args.module
+        if args.studio or args.studio_url:
+            if module is not None and module != "studio":
+                print("--studio and --studio-url apply only to the studio module.")
+                return 1
+            module = "studio"
+        return onboarding_terminal.run_setup(
+            args.home, module=module, offline=args.offline, new_claim_code=args.new_claim_code,
+            studio_path=args.studio, studio_url=args.studio_url, running_pid=_running_bot_pid, run_bot=_run_logged,
+        )
     if args.command == "doctor":
         return doctor.run(args.home, online=args.online)
     if args.command == "memory":
@@ -667,6 +788,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.command.capitalize()} failed: {exc}")
             return 1
         return 0
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)  # its request lines would put the KLIPY key in the log
-    return RESTART_EXIT if asyncio.run(run(args.home)) else 0
+    _log_to_stderr()
+    try:
+        return RESTART_EXIT if asyncio.run(start(args.home)) else 0
+    except SetupError as exc:
+        print(f"Setup mode could not start: {exc}")
+        return 1

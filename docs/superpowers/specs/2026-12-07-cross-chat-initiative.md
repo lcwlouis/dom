@@ -361,6 +361,9 @@ switches it on (decision 6).
 | **3b. News, free tier** | People who were there; links after 2 approvals; the ping-pong guards. | Hop limit; pair budget; near-duplicate drop; `free` never applies above `plain`. | The summary table's stage 3 example, then a reply to it that must not bounce back. |
 | **3c. The privacy gate** | `scripts/eval_between_chats.py`: seeded multi-chat scenarios with facts planted in the owner DM, a friend's DM and a group; it fails if a planted fact reaches a chat that may not hear it. Judges run on the owner's Anthropic key, Sonnet or Haiku. Docs. | The gate itself; canary in daily upkeep. | A full day of mixed use on Dev with the gate green. |
 
+**Amended 2026-12-08.** Stages 2 and 3 are gated by [the simulator and judge](2026-12-08-cross-chat-simulator.md)
+instead of days of shadow: it replaces the 2a Dev check's "day of made-up chats" and is the 3c privacy gate.
+
 Stage 1 is useful by itself and is the lowest risk: every flow ends in the owner DM or answers a question the owner
 was asked. Stages 2 and 3 can each stop after any PR.
 
@@ -396,3 +399,4 @@ was asked. Stages 2 and 3 can each stop after any PR.
 4. **What may go to another chat without a card in stage 3?** Recommended: only news to a person who was there, and pairs you linked; everything else asks. The alternative, cards for all of it, is safer but is the command-shaped flow you said you would not use.
 5. **A 30 s preview with Cancel, then Unsend, for everything Dom carries between chats?** Recommended: yes. It is the mechanism you already have, and it shows you the exact words. The quieter alternative is no preview and only the log.
 6. **Start every stage in shadow on the real Dom?** Recommended: yes, about 3 days each, then you switch it on. It costs a few days per stage and shows you his judgement on your real chats before anyone else sees it.
+   *Amended 2026-12-08:* about 1 day each, after the stage passes [the simulator's gate](2026-12-08-cross-chat-simulator.md).

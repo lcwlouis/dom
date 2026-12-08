@@ -285,6 +285,7 @@ export type Permissions = {
   profile_photo_every_days: ProfileInterval;
   reply_controls: ReplyControls;
   jobs_limits: JobsLimits;
+  between_chats_pings: "off" | "shadow" | "on";
 };
 
 /** GET/POST /api/studio/limits (dom/web/studio_settings.py): `[studio.limits]` and what is left in the owner's DM. */
@@ -602,9 +603,43 @@ export type Reminder = {
   undeliverable: boolean;
   text: string;
   created_at: string;
+  /** A done or cancelled one-off whose time has passed: it comes back only with a new time. */
+  needs_time: boolean;
 };
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
 export type RemindersData = { linked?: string | null; reminders: Reminder[] };
+/** One row of the Between chats log: something Dom noticed or did between his chats. `shadow`: only logged, never done. */
+export type BetweenItem = {
+  id: number;
+  kind: "ask" | "follow_up" | "news";
+  what: string;
+  who: string;
+  source: string;
+  source_scope: "group" | "friend_dm";
+  chat_id: number;
+  pass_on: boolean;
+  source_msg_id: number | null;
+  target: string;
+  why: string;
+  state: "open" | "acting" | "waiting" | "done" | "dropped" | "expired";
+  state_label: string;
+  drop_reason: string | null;
+  shadow: boolean;
+  at: string;
+  updated_at: string;
+  deliveries: {
+    id: number;
+    kind: string;
+    status: string;
+    drop_reason: string | null;
+    at: string;
+    to: string;
+    unsent_at: string | null;
+    may_unsend: boolean;
+  }[];
+};
+export type BetweenRule = { id: number; text: string; source: "words" | "button" | "dashboard"; at: string };
+export type BetweenChatsData = { pings: "off" | "shadow" | "on"; rules: BetweenRule[]; items: BetweenItem[] };
 export type JobRunState =
   | "generating"
   | "deferred"
@@ -860,9 +895,16 @@ export type WaitingData = {
 };
 
 /** GET /api/system/* and the plugin writes (dom/web/api_system.py). */
-export type PluginRow = { name: string; status: string; ended: "rejected" | "retired" | null; hash: string; available: boolean; network: boolean; storage: boolean; test_run: Trial | null };
+export type PluginRow = {
+  name: string; status: string; ended: "rejected" | "retired" | null; hash: string; available: boolean; network: boolean; storage: boolean; test_run: Trial | null;
+  page: boolean; // it has a page offered in the owner's DM
+  uploads: number; // bytes of viewers' uploads to its page, in every chat
+};
+export type PluginShare = { id: string; plugin: string; chat: string; scope: string; expires_at: string };
 export type PluginsData = {
   plugins: PluginRow[];
+  pages_on: boolean; // plugin pages are served ([plugins.pages])
+  shares: PluginShare[]; // pages shared into chats that still open
   panels: { plugin: string; id: string; title: string }[];
   notices: { network: string; storage: string };
 };
@@ -881,6 +923,22 @@ export type PluginReview = {
   panels: { id: string; title: string }[];
   documents: { path: string; removed: boolean; text: string; changes: string[] }[];
   notices: { network: string; storage: string };
+  /** The build that made this version (dom/web/api_system.py _build), or null for a plugin that was not built. */
+  build: PluginBuild | null;
+  update_note: string | null; // set for an update: the approved version it replaces is off while it waits
+  /** A network plugin's live checks (dom/web/api_system.py _live): Approve waits for one that passed. Null offline. */
+  live: { tries: number; left: number; passed: boolean; result: Trial | null } | null;
+  /** The page it declares (spec §7), with the widths Dom's page check took screenshots at. Null without one. */
+  page: PluginPage | null;
+};
+export type PluginPage = { title: string; scopes: string[]; send: boolean; uploads: boolean; shots: number[] };
+export type PluginBuild = {
+  task: string;
+  project: string;
+  commit: string;
+  lines: string[];
+  files_path: string | null;
+  tests: { path: string; text: string }[];
 };
 export type PanelResult = {
   plugin: string;
@@ -1253,6 +1311,20 @@ export type TraceSummary = { id: number; turn_id: number | null; kind: string; l
 /** A chat the Talk page can open: the owner's DM first, then every approved chat. */
 export type TalkChat = { id: number; title: string; scope: string };
 
+/** A side thread (docs/superpowers/specs/2026-12-08-side-threads.md): a short conversation off one message of a chat.
+ *  In another chat than the DM its title and summary are one line, as its messages are. */
+export type SideThread = {
+  /** null: about to start from `anchor_msg_id`, made by the first message sent. */
+  id: number | null;
+  title: string;
+  /** Dom's latest line on where it stands, which the main chat's turns read. */
+  summary: string | null;
+  anchor_msg_id: number | null;
+  messages: number;
+  last_at: string | null;
+  kind: "replies" | "topic";
+};
+
 export type TalkData = {
   chat_id: number;
   /** The owner's DM, in full; any other chat is one line per message, with who wrote it. */
@@ -1264,6 +1336,10 @@ export type TalkData = {
   typing: boolean;
   traced: boolean;
   turns?: TraceSummary[];
+  /** The main chat's side threads, for the chips under their anchors (not on a thread's own page). */
+  side_threads?: SideThread[];
+  /** A thread's own page: the thread, with the message it started from. */
+  thread?: SideThread & { anchor: TalkMessage | null };
 };
 
 /** One event in a trace (dom/tracer.py); fields beyond these depend on `type`. */
@@ -1420,3 +1496,69 @@ export type CarriedData = {
   mode: PacMode;
   tz: string;
 };
+
+/** The setup wizard's steps (dom/onboarding/web.py). A secret field is write-only: nothing here carries its value. */
+export type WizardField = {
+  name: string;
+  label: string;
+  kind: "text" | "secret" | "choice" | "bool" | "number" | "time_range";
+  default: string | null;
+  choices: { value: string; label: string }[];
+  help: string;
+  required: boolean;
+  /** The saved value can't be shown, so leaving this empty keeps it. */
+  keeps_current: boolean;
+};
+export type WizardStep = {
+  id: string;
+  module: string;
+  title: string;
+  tier: "required" | "recommended" | "optional";
+  /** False where the step can't run here (the bot token): `command` is what to run on the machine Dom runs on. */
+  available: boolean;
+  command: string;
+  configured: boolean;
+  detail: string;
+  secrets_set: string[];
+  fields: WizardField[];
+  notices: { id: string; text: string }[];
+};
+export type WizardTest = {
+  status: "ok" | "warn" | "fail";
+  detail: string;
+  checked: boolean;
+  confirmation: string;
+  bot: string;
+  notices: { id: string; text: string }[];
+};
+export type WizardApply = {
+  ok: boolean;
+  changed: boolean;
+  detail: string;
+  needs_confirmation?: boolean;
+  test: WizardTest;
+  /** Dashboard only: the change is saved and takes effect at the next start. */
+  restart_needed?: boolean;
+};
+/** Where the owner stands once Dom has started (or is about to): the bot's name and the line to send it. */
+export type ClaimState = { bot: string; claimed: boolean; claim_line: string; phase?: "setup" | "start" };
+
+/** GET /api/setup: the checklist, one row per part of Dom (dom/onboarding/status.py). */
+export type SetupRow = {
+  id: string;
+  title: string;
+  tier: "required" | "recommended" | "optional";
+  status: "done" | "attention" | "not_set_up" | "unavailable";
+  detail: string;
+  /** The wizard's address, or "" where the browser can't set this up: run `command` on the host instead. */
+  set_up: string;
+  command: string;
+  card_href: string;
+  docs: string;
+  can_test: boolean;
+};
+export type SetupData = { rows: SetupRow[]; required_failing: number };
+export type SetupCheck = { status: "ok" | "warn" | "fail"; name: string; id: string; detail: string };
+
+/** GET /api/setup/jobs: whether scheduled jobs are on, and the starting points to file as a card. */
+export type JobStarters = { enabled: boolean; templates: { id: string; title: string; schedule: string }[] };

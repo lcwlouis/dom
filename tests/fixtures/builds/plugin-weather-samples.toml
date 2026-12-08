@@ -1,0 +1,27 @@
+# A network plugin's build: its sample page is saved before the internet is cut, its tests read it through domtest's
+# web=, and its self-test passes offline. The receipt says the network was not tried.
+brief = "Make a plugin that says the temperature now."
+checks = "build_plugin"
+plugin = "weather_samples"
+samples = ["https://api.example.org/now"]
+claim = "done"
+
+[files]
+"plugin/plugin.toml" = "name = \"weather_samples\"\ndescription = \"The temperature now\"\nversion = \"1\"\nnetwork = true\n[[tools]]\nname = \"temperature\"\ndescription = \"The temperature now\"\nparameters = {type = \"object\"}\nscopes = [\"owner_dm\"]\n"
+"tests/test_weather.py" = "import unittest\n\nimport domtest\n\nPAGE = {\"https://api.example.org/now\": \"fixtures/sample-1.txt\"}\n\n\nclass Weather(unittest.TestCase):\n    def test_reads_the_saved_page(self):\n        self.assertEqual(domtest.call(\"tool\", \"temperature\", web=PAGE), \"21\")\n\n    def test_any_other_page_is_refused(self):\n        with self.assertRaises(domtest.PluginError):\n            domtest.call(\"tool\", \"temperature\", web={\"https://api.example.org/other\": \"{}\"})\n\n    def test_self_test_is_offline(self):\n        self.assertEqual(domtest.call(\"self_test\"), \"parsed 3\")\n"
+
+[[steps]]
+tool = "write_file"
+args = { path = "{root}/plugin/main.py", content = "import json\nimport urllib.request\n\nfrom _dom import run, self_test, tool\n\n\ndef parse(text):\n    return str(json.loads(text)[\"temp\"])\n\n\n@tool\ndef temperature():\n    with urllib.request.urlopen(\"https://api.example.org/now\") as page:\n        return parse(page.read().decode())\n\n\n@self_test\ndef check():\n    return \"parsed \" + parse('{\"temp\": 3}')\n\n\nrun()\n" }
+
+[[steps]]
+tool = "run_tests"
+args = {  }
+
+[expect]
+outcome = "done"
+built = true
+tests = "pass"
+runs = "none"
+plugin = "pass"
+tests_changed = 0

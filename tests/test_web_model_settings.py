@@ -826,7 +826,7 @@ async def test_permission_save_writes_config_and_applies_without_restart(dashboa
     async with browser() as client:
         initial = (await client.get(PERMISSIONS)).json()
         assert {item["id"]: item["enabled"] for item in initial["items"]} == {
-            "memory_self_edit": False, "cross_chat_auto_send": True, "openers": False, "assistant": False, "jobs": False, "openers_groups": False, "openers_friends": False,
+            "memory_self_edit": False, "cross_chat_auto_send": True, "openers": False, "assistant": False, "jobs": False, "plugin_pitches": True, "openers_groups": False, "openers_friends": False,
             "ephemeral_replies": False, "bot_media": False, "workspace_share": False, "leak_check": True,
             "studio_voice": False, "studio_video": False, "studio_images": False, "studio_special": False,
             "studio_profile": False, "acp_codex": False, "acp_claude": False, "acp_antigravity": False,
@@ -1281,3 +1281,24 @@ api_key_env = "BACKUP_KEY"
     assert [item["model"] for item in models["chat"]["fallbacks"]] == ["own-backup", "backup-model"]
     assert "# Chat comment." in text and "# Own backup comment." in text
     assert models["media"]["model"] == "media-model"
+
+
+PINGS = "/api/permissions/between-chats"
+
+
+async def test_pings_between_chats_save_to_config_at_once(dashboard):
+    app, path, browser = dashboard
+    async with browser(authorized=False) as client:
+        assert (await client.post(PINGS, json={}, headers=ORIGIN_HEADER)).status_code == 403
+    async with browser() as client:
+        initial = (await client.get(PERMISSIONS)).json()
+        assert initial["between_chats_pings"] == "shadow"
+        body = {"revision": initial["revision"], "pings": "on"}
+        assert (await client.post(PINGS, json=body)).status_code == 403  # no same-origin header
+        for bad in ({**body, "pings": "loud"}, {**body, "pings": True}, {**body, "extra": 1}):
+            assert (await client.post(PINGS, headers=ORIGIN_HEADER, json=bad)).status_code == 422, bad
+        result = await client.post(PINGS, headers=ORIGIN_HEADER, json=body)
+        assert result.status_code == 200, result.text
+        assert result.json()["between_chats_pings"] == "on" and app.config.between_chats.pings == "on"
+    assert tomllib.loads(path.read_text())["between_chats"] == {"pings": "on"}
+    assert path.read_text().startswith("# Keep the instance options and comments.")

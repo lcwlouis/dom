@@ -109,9 +109,19 @@ MIGRATIONS: list[tuple[int, str]] = [
     (56, "0055_scheduled_jobs.sql"),
     (57, "0056_builds.sql"),
     (58, "0057_mind.sql"),
+    (59, "0058_mind_asks.sql"),
+    (60, "0059_mind_answers.sql"),
+    (61, "0060_mind_rules.sql"),
+    (62, "0061_plugin_pitches.sql"),
+    (63, "0062_plugin_shares.sql"),
+    (64, "0063_plugin_chat_storage.sql"),
+    (65, "0064_plugin_uploads.sql"),
+    (66, "0065_side_threads.sql"),
     (67, "0066_memory.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
+UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
+ANSWER_PASSED = "passed on the owner's answer"
 
 _PRESENCE_COLUMNS = ("is_sleeping", "sleep_until", "is_offline", "offline_until", "online_until")
 _CHAT_AUTH_STATUSES = {"approved", "pending_approval", "ignored", "left", "blocked"}
@@ -326,6 +336,19 @@ def _reset_markers(conn: sqlite3.Connection, chat_id: str, now: str) -> None:
 
 def _topic_key(thread_id: int | None) -> int:
     return 0 if thread_id is None else int(thread_id)
+
+
+PLUGIN_KV_PREFIXES = (
+    "plugin-reviewed", "plugin-storage", "plugin-ended", "plugin-build", "plugin-update", "plugin-live", "plugin-page-shots",
+)
+
+
+def _plugin_kv(name: str) -> tuple[str, tuple]:
+    """The kv rows that belong to a plugin (its approved snapshot, storage and per-version records), as a WHERE clause."""
+    prefixes = [f"{prefix}:{name}:" for prefix in PLUGIN_KV_PREFIXES]
+    where = "key IN (?, ?)" + " OR substr(key, 1, ?) = ?" * len(prefixes)
+    return where, (f"plugin-files:{name}", f"plugin-storage:{name}",
+                   *(item for prefix in prefixes for item in (len(prefix), prefix)))
 
 
 def _now() -> str:
@@ -1293,6 +1316,11 @@ class Store:
             conn.execute("DELETE FROM chat_topic_reads WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM booking_offers WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM video_watched WHERE chat_id = ?", (chat_id,))
+            # Plugin pages: the chat's storage partitions and shares go with it, under every id it had.
+            chats = ",".join("?" * len(aliases))
+            conn.execute(f"DELETE FROM plugin_chat_storage WHERE chat_id IN ({chats})", aliases)
+            conn.execute(f"DELETE FROM plugin_shares WHERE chat_id IN ({chats})", aliases)
+            conn.execute(f"DELETE FROM plugin_uploads WHERE chat_id IN ({chats})", aliases)  # files: uploads.sweep
             # Activity sharing: the chat's heard rows and their reply links go; masked replies stay masked (PAC §8).
             ids = [int(a) for a in aliases if re.fullmatch(r"-?\d+", a)]
             if ids:
@@ -1319,6 +1347,7 @@ class Store:
                 marks = ",".join("?" * len(aliases))
                 self.drop_knowledge_messages(conn, f"chat_id IN ({marks})", tuple(aliases))
                 conn.execute(f"DELETE FROM messages WHERE chat_id IN ({marks})", aliases)
+                conn.execute(f"DELETE FROM side_threads WHERE chat_id IN ({marks})", aliases)
                 conn.execute(
                     f"DELETE FROM chat_migrations WHERE old_chat_id IN ({marks}) OR new_chat_id IN ({marks})",
                     (*aliases, *aliases),
@@ -2510,22 +2539,36 @@ class Store:
     ) -> list[StoredMessage]:
         return await self._run(self._get_recent_chat_window, str(chat_id), limit, through_id, thread_id, filter_thread)
 
+    @staticmethod
+    def _thread_view(thread: int | str) -> tuple[str, tuple[Any, ...]]:
+        """`thread` for a dashboard read: "all" (every message), "main" (none from a side thread) or one side thread's id."""
+        if thread == "all":
+            return "", ()
+        if thread == "main":
+            return " AND (thread_id IS NULL OR thread_id NOT IN (SELECT thread_id FROM side_threads s WHERE s.chat_id = messages.chat_id))", ()
+        return " AND thread_id = ?", (int(thread),)
+
     async def get_recent_chat_messages(
         self, chat_id: int | str, limit: int = 20, *, before_id: int | None = None, include_events: bool = False,
-        include_reports: bool = False,
+        include_reports: bool = False, thread: int | str = "all",
     ) -> tuple[list[StoredMessage], int | None]:
         """Visible user/assistant messages in a chat, newest first, with a cursor (the oldest returned row id)
-        when more older messages exist. `include_events` adds the chat's event notes (what Dom reads beside them)."""
-        return await self._run(self._get_recent_chat_messages, str(chat_id), limit, before_id, include_events, include_reports)
+        when more older messages exist. `include_events` adds the chat's event notes (what Dom reads beside them);
+        `thread` narrows them to the main chat or one side thread (`_thread_view`)."""
+        return await self._run(
+            self._get_recent_chat_messages, str(chat_id), limit, before_id, include_events, include_reports, thread,
+        )
 
     def _get_recent_chat_messages(
         self, chat_id: str, limit: int, before_id: int | None, include_events: bool = False, include_reports: bool = False,
+        thread: int | str = "all",
     ) -> tuple[list[StoredMessage], int | None]:
         limit = max(1, min(limit, 100))
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         reports = " OR (role = 'event' AND origin = 'task-report')" if include_reports else ""
-        where = f"chat_id = ? AND is_deleted = 0 AND (role IN {_roles(include_events)}{reports}){hide}"
-        args: list[Any] = [chat_id]
+        narrow, narrow_args = self._thread_view(thread)
+        where = f"chat_id = ? AND is_deleted = 0 AND (role IN {_roles(include_events)}{reports}){hide}{narrow}"
+        args: list[Any] = [chat_id, *narrow_args]
         if before_id is not None:
             where += " AND id < ?"
             args.append(before_id)
@@ -2540,22 +2583,26 @@ class Store:
 
     async def get_chat_messages_after(
         self, chat_id: int | str, after_id: int, limit: int = 100, *, include_events: bool = False,
-        include_reports: bool = False,
+        include_reports: bool = False, thread: int | str = "all",
     ) -> list[StoredMessage]:
         """Visible user/assistant messages newer than a row id, oldest first: the dashboard Talk page's poll.
-        `include_events` adds the chat's event notes."""
-        return await self._run(self._get_chat_messages_after, str(chat_id), after_id, limit, include_events, include_reports)
+        `include_events` adds the chat's event notes; `thread` as in `get_recent_chat_messages`."""
+        return await self._run(
+            self._get_chat_messages_after, str(chat_id), after_id, limit, include_events, include_reports, thread,
+        )
 
     def _get_chat_messages_after(
         self, chat_id: str, after_id: int, limit: int, include_events: bool = False, include_reports: bool = False,
+        thread: int | str = "all",
     ) -> list[StoredMessage]:
         limit = max(1, min(limit, 200))
         hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
         reports = " OR (role = 'event' AND origin = 'task-report')" if include_reports else ""
+        narrow, narrow_args = self._thread_view(thread)
         rows = self._conn.execute(
             f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND id > ? AND is_deleted = 0 "
-            f"AND (role IN {_roles(include_events)}{reports}){hide} ORDER BY id LIMIT ?",
-            (chat_id, after_id, limit),
+            f"AND (role IN {_roles(include_events)}{reports}){hide}{narrow} ORDER BY id LIMIT ?",
+            (chat_id, after_id, *narrow_args, limit),
         ).fetchall()
         return [_row_to_message(r) for r in rows]
 
@@ -3418,32 +3465,53 @@ class Store:
             (json.dumps(result), name, digest),
         ))
 
-    def read_plugin_storage(self, name: str, digest: str) -> str | None:
-        """Read state for a pinned approved version, from the sandbox worker thread."""
+    def read_plugin_storage(self, name: str, digest: str, *, chat: int | None = None) -> str | None:
+        """Read state for a pinned approved version, from the sandbox worker thread: the owner's partition (his DM and
+        panels) when `chat` is None, else that chat's own, which no other chat's call reads."""
         with self._lock:
-            row = self._conn.execute(
-                "SELECT plugin_storage.value_json FROM plugins LEFT JOIN plugin_storage USING (name) "
-                "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved'",
-                (name, digest, digest),
-            ).fetchone()
+            if chat is None:
+                row = self._conn.execute(
+                    "SELECT plugin_storage.value_json FROM plugins LEFT JOIN plugin_storage USING (name) "
+                    "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved'",
+                    (name, digest, digest),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT s.value_json FROM plugins p LEFT JOIN plugin_chat_storage s ON s.name = p.name "
+                    "AND s.chat_id = ? WHERE p.name = ? AND p.hash = ? AND p.approved_hash = ? AND p.status = 'approved'",
+                    (str(chat), name, digest, digest),
+                ).fetchone()
             if row is None:
                 raise ValueError("Plugin is no longer approved.")
             return row[0]
 
-    def write_plugin_storage(self, name: str, digest: str, value_json: str) -> None:
-        """Commit state only if this exact version is still approved."""
+    def write_plugin_storage(self, name: str, digest: str, value_json: str, *, chat: int | None = None) -> None:
+        """Commit state only if this exact version is still approved, to the partition `read_plugin_storage` read."""
         with self._lock:
-            updated = self._conn.execute(
-                "INSERT INTO plugin_storage (name, value_json) SELECT name, ? FROM plugins "
-                "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved' "
-                "ON CONFLICT(name) DO UPDATE SET value_json = excluded.value_json",
-                (value_json, name, digest, digest),
-            )
+            if chat is None:
+                updated = self._conn.execute(
+                    "INSERT INTO plugin_storage (name, value_json) SELECT name, ? FROM plugins "
+                    "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved' "
+                    "ON CONFLICT(name) DO UPDATE SET value_json = excluded.value_json",
+                    (value_json, name, digest, digest),
+                )
+            else:
+                updated = self._conn.execute(
+                    "INSERT INTO plugin_chat_storage (name, chat_id, value_json) SELECT name, ?, ? FROM plugins "
+                    "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved' "
+                    "ON CONFLICT(name, chat_id) DO UPDATE SET value_json = excluded.value_json",
+                    (str(chat), value_json, name, digest, digest),
+                )
             if updated.rowcount != 1:
                 raise ValueError("Plugin is no longer approved.")
 
     async def drop_plugin_storage(self, name: str) -> None:
-        await self._run(lambda: self._conn.execute("DELETE FROM plugin_storage WHERE name = ?", (name,)))
+        def drop() -> None:
+            with self._tx() as conn:
+                conn.execute("DELETE FROM plugin_storage WHERE name = ?", (name,))
+                conn.execute("DELETE FROM plugin_chat_storage WHERE name = ?", (name,))
+
+        await self._run(drop)
 
     async def set_plugin_status(self, name: str, digest: str, status: str) -> bool:
         return await self._run(self._set_plugin_status, name, digest, status)
@@ -3473,6 +3541,7 @@ class Store:
                 if status == "disabled":  # how it ended: an approved plugin is retired, a pending one rejected
                     ended = "retired" if row["status"] == "approved" else "rejected"
                     self._write_kv(conn, {f"plugin-ended:{name}:{digest}": ended})
+                    self._stop_plugin_shares(conn, name)
                 if snapshot is not None:
                     self._write_kv(conn, {f"plugin-files:{name}": json.dumps(snapshot)})
                 conn.execute(
@@ -3495,28 +3564,45 @@ class Store:
                 conn.execute(
                     "DELETE FROM kv WHERE key IN (?, ?)", (f"plugin-reviewed:{name}:{digest}", f"plugin-ended:{name}:{digest}"),
                 )
+                # A live check counts for the review it followed, so its result goes; its tries are the hash's and stay.
+                conn.execute(
+                    "UPDATE kv SET value = json_object('tries', COALESCE(json_extract(value, '$.tries'), 0)) "
+                    "WHERE key = ? AND json_valid(value)",
+                    (f"plugin-live:{name}:{digest}",),
+                )
                 return True
 
         return await self._run(reopen)
 
+    async def restore_plugin(self, name: str, rejected: str, approved: str, manifest_json: str, test_run_json: str | None) -> bool:
+        """Reject a pending update and put the approved version it replaced back, in one transaction: the row is that
+        version's again, approved, with its manifest and test run. Only while the row is still that pending update of
+        that approved hash; the caller writes the approved bytes back to plugins/<name>/ after this."""
+        def restore() -> bool:
+            with self._tx() as conn:
+                changed = conn.execute(
+                    "UPDATE plugins SET hash = ?, status = 'approved', manifest_json = ?, test_run_json = ?, updated_at = ? "
+                    "WHERE name = ? AND hash = ? AND status = 'pending' AND approved_hash = ?",
+                    (approved, manifest_json, test_run_json, _now(), name, rejected, approved),
+                ).rowcount
+                if changed != 1:
+                    return False
+                self._write_kv(conn, {f"plugin-ended:{name}:{rejected}": "rejected"})
+                conn.execute(
+                    "UPDATE proposals SET status = 'rejected', decided_at = ? WHERE kind = 'plugin' AND status = 'pending' "
+                    "AND json_extract(body_json, '$.name') = ? AND json_extract(body_json, '$.hash') = ?",
+                    (_now(), name, rejected),
+                )
+                return True
+
+        return await self._run(restore)
+
     async def plugin_state_snapshot(self, name: str) -> dict[str, Any]:
         """Read a plugin's DB row, KV entries, and pending proposals for its deletion archive."""
         def snapshot() -> dict[str, Any]:
-            reviewed_prefix = f"plugin-reviewed:{name}:"
-            storage_prefix = f"plugin-storage:{name}:"
-            ended_prefix = f"plugin-ended:{name}:"
             plugin_row = self._conn.execute("SELECT * FROM plugins WHERE name = ?", (name,)).fetchone()
-            kv_rows = [
-                dict(r) for r in self._conn.execute(
-                    "SELECT * FROM kv WHERE key IN (?, ?) OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ?",
-                    (
-                        f"plugin-files:{name}", f"plugin-storage:{name}",
-                        len(reviewed_prefix), reviewed_prefix,
-                        len(storage_prefix), storage_prefix,
-                        len(ended_prefix), ended_prefix,
-                    ),
-                )
-            ]
+            where, params = _plugin_kv(name)
+            kv_rows = [dict(r) for r in self._conn.execute(f"SELECT * FROM kv WHERE {where}", params)]
             proposals = [
                 dict(r) for r in self._conn.execute(
                     "SELECT * FROM proposals WHERE kind = 'plugin' AND status = 'pending' "
@@ -3527,10 +3613,14 @@ class Store:
             storage = [  # the plugin's stored state goes with its row (ON DELETE CASCADE), so archive it too
                 dict(r) for r in self._conn.execute("SELECT * FROM plugin_storage WHERE name = ?", (name,))
             ]
+            chat_storage = [
+                dict(r) for r in self._conn.execute("SELECT * FROM plugin_chat_storage WHERE name = ?", (name,))
+            ]
             return {
                 "plugin": dict(plugin_row) if plugin_row is not None else None,
                 "kv": kv_rows,
                 "storage": storage,
+                "chat_storage": chat_storage,
                 "pending_proposals": proposals,
             }
 
@@ -3541,9 +3631,6 @@ class Store:
     ) -> str:
         """Verify plugin hash and remove DB row, KV state, pending proposals, and record owner event in one tx."""
         def delete() -> str:
-            reviewed_prefix = f"plugin-reviewed:{name}:"
-            storage_prefix = f"plugin-storage:{name}:"
-            ended_prefix = f"plugin-ended:{name}:"
             with self._tx() as conn:
                 row = conn.execute("SELECT * FROM plugins WHERE name = ?", (name,)).fetchone()
                 if row is None and not allow_missing_row:
@@ -3551,15 +3638,9 @@ class Store:
                 if row is not None and not hash_matches(row["hash"], expected_hash):
                     return "stale"
                 conn.execute("DELETE FROM plugins WHERE name = ?", (name,))
-                conn.execute(
-                    "DELETE FROM kv WHERE key IN (?, ?) OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ?",
-                    (
-                        f"plugin-files:{name}", f"plugin-storage:{name}",
-                        len(reviewed_prefix), reviewed_prefix,
-                        len(storage_prefix), storage_prefix,
-                        len(ended_prefix), ended_prefix,
-                    ),
-                )
+                self._stop_plugin_shares(conn, name)
+                where, params = _plugin_kv(name)
+                conn.execute(f"DELETE FROM kv WHERE {where}", params)
                 conn.execute(
                     "UPDATE proposals SET status = 'rejected', decided_at = ? WHERE kind = 'plugin' "
                     "AND status = 'pending' AND json_extract(body_json, '$.name') = ?",
@@ -3703,41 +3784,67 @@ class Store:
 
     async def add_owner_delivery(
         self, kind: str, source: int, text: str, reason: str, now: datetime,
-        *, sender: int | None = None, msg_id: int | None = None,
+        *, sender: int | None = None, msg_id: int | None = None, ask: dict[str, Any] | None = None,
     ) -> bool:
+        """File an alert or a note for the owner's DM, within its limits. With `ask` (the fields of an `ask` item, as
+        `dom.mind` gives them), the same transaction notes the item and links the delivery to it; a delivery the limits
+        refuse still notes it, dropped, for the log."""
         def insert() -> bool:
-            hour = (now - timedelta(hours=1)).isoformat()
-            interval = (now - timedelta(minutes=15 if kind == "alert" else 10)).isoformat()
-            at = now.isoformat()
             with self._tx() as conn:
-                if self.owner_id is None or not self._is_chat_approved(str(source)) or source == self.owner_id:
-                    return False
-                if kind == "alert" and (source >= 0 or conn.execute(
-                    "SELECT 1 FROM messages WHERE chat_id = ? AND sender_user_id = ? AND role = 'user' "
-                    "AND is_bot = 0 AND julianday(created_at) > julianday(?) LIMIT 1",
-                    (str(source), self.owner_id, interval),
-                ).fetchone()):
-                    return False
-                recent = conn.execute(
-                    "SELECT kind, source_chat_id, sender_user_id, created_at FROM cross_chat "
-                    "WHERE kind IN ('alert', 'owner_note') AND created_at > ?", (hour,),
-                ).fetchall()
-                if len(recent) >= 6 or any(
-                    row["source_chat_id"] == source and row["kind"] == kind
-                    and (row["created_at"] > interval or (kind == "alert" and row["sender_user_id"] == sender))
-                    for row in recent
-                ):
-                    return False
-                return conn.execute(
-                    "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, sender_user_id, "
-                    "source_message, status, created_at, queued_at, updated_at, status_history) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, json_array(json_object('status', 'queued', 'at', ?))) "
-                    "ON CONFLICT DO NOTHING",
-                    (kind, source, self.owner_id, text, reason, sender,
-                     f"{source}:{msg_id}" if msg_id is not None else None, at, at, at, at),
-                ).rowcount == 1
+                # One item per message: an ask already noted for it (a repeated update, or an alert before Dom's own
+                # note) is not noted again, but the delivery goes or not by its own limits, as without items.
+                noted = ask is not None and ask.get("source_msg_id") is not None and conn.execute(
+                    "SELECT 1 FROM mind WHERE kind = 'ask' AND source_chat_id = ? AND source_msg_id = ?",
+                    (source, ask["source_msg_id"]),
+                ).fetchone() is not None
+                filed = self._owner_delivery(conn, kind, source, text, reason, now, sender, msg_id)
+                if ask is not None and not noted:
+                    item = self._insert_mind_item(conn, "ask", source, now, **ask)
+                    if filed is None:
+                        conn.execute(
+                            "UPDATE mind SET state = 'dropped', drop_reason = 'limit' WHERE id = ?", (item,),
+                        )
+                    else:
+                        conn.execute("UPDATE cross_chat SET mind_id = ? WHERE id = ?", (item, filed))
+                return filed is not None
 
         return await self._run(insert)
+
+    def _owner_delivery(
+        self, conn: sqlite3.Connection, kind: str, source: int, text: str, reason: str, now: datetime,
+        sender: int | None, msg_id: int | None,
+    ) -> int | None:
+        """The new delivery's id, or None when its limits refuse it."""
+        hour = (now - timedelta(hours=1)).isoformat()
+        interval = (now - timedelta(minutes=15 if kind == "alert" else 10)).isoformat()
+        at = now.isoformat()
+        if self.owner_id is None or not self._is_chat_approved(str(source)) or source == self.owner_id:
+            return None
+        if kind == "alert" and source < 0 and (conn.execute(
+            "SELECT 1 FROM messages WHERE chat_id = ? AND sender_user_id = ? AND role = 'user' "
+            "AND is_bot = 0 AND julianday(created_at) > julianday(?) LIMIT 1",
+            (str(source), self.owner_id, interval),
+        ).fetchone()):
+            return None
+        recent = conn.execute(
+            "SELECT kind, source_chat_id, sender_user_id, created_at FROM cross_chat "
+            "WHERE kind IN ('alert', 'owner_note') AND created_at > ?", (hour,),
+        ).fetchall()
+        if len(recent) >= 6 or any(
+            row["source_chat_id"] == source and row["kind"] == kind
+            and (row["created_at"] > interval or (kind == "alert" and row["sender_user_id"] == sender))
+            for row in recent
+        ):
+            return None
+        row = conn.execute(
+            "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, sender_user_id, "
+            "source_message, status, created_at, queued_at, updated_at, status_history) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, json_array(json_object('status', 'queued', 'at', ?))) "
+            "ON CONFLICT DO NOTHING RETURNING id",
+            (kind, source, self.owner_id, text, reason, sender,
+             f"{source}:{msg_id}" if msg_id is not None else None, at, at, at, at),
+        ).fetchone()
+        return row[0] if row is not None else None
 
     def _cross_chat_send_count(self, day_start: str) -> int:
         return self._conn.execute(
@@ -3749,11 +3856,13 @@ class Store:
 
     async def create_cross_chat_card(
         self, body: dict, at: str, day_start: str, *, auto_approved: bool = False, undo_seconds: int | None = None,
+        mind_id: int | None = None,
     ) -> None:
         """File a message for another chat with the owner. `auto_approved` files it already approved and queued, with
         its own source so the Waiting page shows it went out without a card (the owner asked, and the checks were clean).
         `undo_seconds` holds that queued send back for the owner's window to cancel it. The history says "Queued":
-        only the delivery worker's `sent` transition says it reached the chat."""
+        only the delivery worker's `sent` transition says it reached the chat. `mind_id` links it to the `ask` it
+        answers (dom.mind), at most once per chat while an earlier answer is pending or sent."""
         def create() -> None:
             source, target = body["source_chat_id"], body["target_chat_id"]
             with self._tx() as conn:
@@ -3773,15 +3882,20 @@ class Store:
                     raise ValueError("There are already three messages about to go out. Wait for them or let the owner cancel one.")
                 if self._cross_chat_send_count(day_start) >= 10:
                     raise ValueError("The daily limit for messages to other chats has been reached.")
+                if mind_id is not None and conn.execute(
+                    "SELECT 1 FROM cross_chat WHERE mind_id = ? AND target_chat_id = ? AND status != 'dropped'",
+                    (mind_id, target),
+                ).fetchone():
+                    raise ValueError("You already passed the owner's answer on to that chat.")
                 status = "queued" if auto_approved else "awaiting_approval"
                 # Until the owner is shown the preview `send_after` only carries the window's length (filing time plus
                 # window); `set_cross_chat_preview` makes it the real time the send may go out.
                 send_after = (datetime.fromisoformat(at) + timedelta(seconds=undo_seconds)).isoformat() if undo_seconds is not None else None
                 body["item_id"] = conn.execute(
                     "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, status, "
-                    "created_at, updated_at, send_after, status_history) VALUES ('message', ?, ?, ?, ?, ?, ?, ?, ?, "
-                    "json_array(json_object('status', ?, 'at', ?))) RETURNING id",
-                    (source, target, body["text"], body["reason"], status, at, at, send_after, status, at),
+                    "created_at, updated_at, send_after, mind_id, status_history) VALUES ('message', ?, ?, ?, ?, ?, ?, ?, "
+                    "?, ?, json_array(json_object('status', ?, 'at', ?))) RETURNING id",
+                    (source, target, body["text"], body["reason"], status, at, at, send_after, mind_id, status, at),
                 ).fetchone()[0]
                 kind_label = "video note" if body.get("video_note") else "voice note" if body.get("voice") else "message"
                 title = f'Send a {kind_label} to "{body["target_title"]}"'
@@ -3923,20 +4037,31 @@ class Store:
         """Previews whose send is no longer pending, so their Cancel button must become the outcome."""
         def select() -> list[dict[str, Any]]:
             return [dict(row) for row in self._conn.execute(
-                "SELECT id, preview_msg_id, status, drop_reason FROM cross_chat WHERE preview_msg_id IS NOT NULL "
+                "SELECT id, preview_msg_id, status, drop_reason, sent_msg_id FROM cross_chat WHERE preview_msg_id IS NOT NULL "
                 "AND status IN ('sent', 'dropped', 'awaiting_approval')",
             )]
 
         return await self._run(select)
 
-    async def cross_chat_items(self, *, work: bool = False) -> list[dict[str, Any]]:
+    async def cross_chat_item(self, item_id: int) -> dict[str, Any] | None:
+        """One row of the queue, as `cross_chat_items` gives it, however old."""
+        rows = await self.cross_chat_items(item_id=item_id)
+        return rows[0] if rows else None
+
+    async def cross_chat_items(self, *, work: bool = False, item_id: int | None = None) -> list[dict[str, Any]]:
         def select() -> list[dict[str, Any]]:
             predicate = "WHERE c.status IN ('awaiting_approval', 'queued', 'sending')" if work else ""
             order = "ORDER BY c.created_at, c.id" if work else "ORDER BY c.created_at DESC, c.id DESC LIMIT 20"
+            params: tuple = ()
+            if item_id is not None:
+                predicate, order, params = "WHERE c.id = ?", "", (item_id,)
             return [dict(row) for row in self._conn.execute(
                 "SELECT c.*, p.status AS approval_status, p.created_at AS card_created_at, p.body_json AS proposal_body_json, "
-                "(SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
-                f"FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id {predicate} {order}",
+                "(SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title, "
+                "(SELECT shadow FROM mind WHERE id = c.mind_id) AS mind_shadow, "
+                "(SELECT state FROM mind WHERE id = c.mind_id) AS mind_state, "
+                "(SELECT expires_at FROM mind WHERE id = c.mind_id) AS mind_expires_at "
+                f"FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id {predicate} {order}", params,
             )]
 
         return await self._run(select)
@@ -3960,7 +4085,11 @@ class Store:
     async def change_cross_chat(
         self, item_id: int, before: str, after: str, at: str, *, target: int | None = None,
         day_start: str | None = None, reason: str | None = None, sent_msg_id: int | None = None,
+        text: str | None = None, quiet: bool = False, note: str | None = None,
     ) -> bool:
+        """Move one delivery from `before` to `after`. `text` replaces what it says (a ping sent in Dom's own words);
+        `quiet` adds no note to the owner's DM (it is there already, as Dom's own message); `note` is the note to add
+        instead of the row's own (the fixed lines of several pings sent as one message)."""
         def change() -> bool:
             event = None
             with self._tx() as conn:
@@ -4010,13 +4139,101 @@ class Store:
                     "status_history = json_insert(status_history, '$[#]', json_object('status', ?, 'at', ?)) WHERE id = ?",
                     (status, at, why, sent_msg_id, status, at, status, at, status, status, at, item_id),
                 )
+                if text is not None:
+                    conn.execute("UPDATE cross_chat SET text = ? WHERE id = ?", (text, item_id))
+                if quiet:
+                    event = None
+                elif note is not None and event is not None:
+                    event = note
                 if event and self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
+                if row["mind_id"] is not None and status in ("sent", "dropped"):
+                    self._follow_delivery(conn, row["mind_id"], row["kind"], status, why, at)
             if event:
                 self._append_owner_event_transcript(event, at)
             return status == after
 
         return await self._run(change)
+
+    @staticmethod
+    def _follow_delivery(conn: sqlite3.Connection, item_id: int, kind: str, status: str, why: str | None, at: str) -> None:
+        """An item follows the delivery that carries it: a ping that reached the owner waits for his answer; one that
+        did not is dropped with the delivery's reason. The owner's answer, once it reached the asking chat, closes the
+        ask; one that did not go (cancelled, refused) leaves it waiting for another try."""
+        if kind == "message":
+            if status == "sent":
+                conn.execute(
+                    "UPDATE mind SET state = 'done', updated_at = ?, "
+                    "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
+                    "WHERE id = ? AND state IN ('open', 'acting', 'waiting')",
+                    (at, ANSWER_PASSED, ANSWER_PASSED, item_id),
+                )
+            return
+        if status == "sent":
+            state = "waiting" if kind in ("alert", "owner_note") else "done"
+            conn.execute(
+                "UPDATE mind SET state = ?, updated_at = ? WHERE id = ? AND state IN ('open', 'acting')", (state, at, item_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE mind SET state = 'dropped', drop_reason = ?, updated_at = ? WHERE id = ? "
+                "AND state IN ('open', 'acting')", (why or "not sent", at, item_id),
+            )
+
+    async def claim_unsend(self, item_id: int, at: datetime) -> tuple[str, dict[str, Any] | None]:
+        """Take a sent message back: mark it unsent, once, if Telegram still lets a bot delete it. Answers `claimed`
+        with the row, or why not (`unsent before`, `too old`, `not sent`, `unknown`)."""
+        def claim() -> tuple[str, dict[str, Any] | None]:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT c.*, (SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
+                    "FROM cross_chat c WHERE c.id = ? AND c.kind = 'message'", (item_id,),
+                ).fetchone()
+                if row is None:
+                    return "unknown", None
+                if row["unsent_at"] is not None:
+                    return "unsent before", None
+                if row["status"] != "sent" or row["sent_msg_id"] is None:
+                    return "not sent", None
+                if at - datetime.fromisoformat(row["updated_at"]) >= UNSEND_WINDOW:
+                    return "too old", None
+                conn.execute("UPDATE cross_chat SET unsent_at = ? WHERE id = ?", (_iso(at), item_id))
+                return "claimed", dict(row)
+
+        return await self._run(claim)
+
+    async def finish_unsend(self, item_id: int, at: datetime, *, deleted: bool) -> None:
+        """After the delete: tell the owner's DM it was taken back, or give the claim back when Telegram refused."""
+        def finish() -> None:
+            event = None
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT c.*, (SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
+                    "FROM cross_chat c WHERE c.id = ?", (item_id,),
+                ).fetchone()
+                if row is None:
+                    return
+                if not deleted:
+                    conn.execute("UPDATE cross_chat SET unsent_at = NULL WHERE id = ?", (item_id,))
+                    return
+                conn.execute(
+                    "UPDATE cross_chat SET status_history = json_insert(status_history, '$[#]', "
+                    "json_object('status', 'unsent', 'at', ?)) WHERE id = ?", (_iso(at), item_id),
+                )
+                if row["mind_id"] is not None:
+                    conn.execute(
+                        "UPDATE mind SET updated_at = ?, why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, "
+                        "1, 600) WHERE id = ?", (_iso(at), "the owner unsent the answer", "the owner unsent the answer",
+                                                 row["mind_id"]),
+                    )
+                title = row["target_title"] or str(row["target_chat_id"])
+                event = f'Unsent the message to "{title}": {" ".join(row["text"].split())[:80]}'
+                if self.owner_id is not None:
+                    self._insert_owner_event(conn, event, _iso(at))
+            if event and self.owner_id is not None:
+                self._append_owner_event_transcript(event, _iso(at))
+
+        await self._run(finish)
 
     async def prune_cross_chat(self, before: datetime) -> None:
         """Drop old finished messages to other chats. An undo send's proposal has no other record of how it ended, so
@@ -4045,26 +4262,305 @@ class Store:
     ) -> int:
         def insert() -> int:
             with self._tx() as conn:
-                return conn.execute(
-                    "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, gist, "
-                    "created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-                    (kind, source_chat_id, source_scope, source_title, source_msg_id, gist,
-                     _iso(at), _iso(at), _iso(expires_at)),
-                ).fetchone()[0]
+                return self._insert_mind_item(
+                    conn, kind, source_chat_id, at, source_scope=source_scope, gist=gist, expires_at=expires_at,
+                    source_title=source_title, source_msg_id=source_msg_id,
+                )
 
         return await self._run(insert)
 
+    @staticmethod
+    def _insert_mind_item(
+        conn: sqlite3.Connection, kind: str, source_chat_id: int, at: datetime, *, source_scope: str, gist: str,
+        expires_at: datetime, source_title: str = "", source_msg_id: int | None = None, said_by: int | None = None,
+        why: str = "", shadow: bool = False,
+    ) -> int:
+        return conn.execute(
+            "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, why, "
+            "shadow, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (kind, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, why, int(shadow),
+             _iso(at), _iso(at), _iso(expires_at)),
+        ).fetchone()[0]
+
+    async def newest_person_message(self, chat_id: int) -> dict[str, Any] | None:
+        """The newest stored message a person (not a bot, not the owner) wrote in this chat: its id and sender."""
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute(
+                "SELECT msg_id, sender_user_id FROM messages WHERE chat_id = ? AND role = 'user' AND is_bot = 0 "
+                "AND is_deleted = 0 AND msg_id > 0 AND (? IS NULL OR sender_user_id != ?) ORDER BY id DESC LIMIT 1",
+                (str(chat_id), self.owner_id, self.owner_id),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def mind_item(self, item_id: int) -> dict[str, Any] | None:
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute("SELECT * FROM mind WHERE id = ?", (item_id,)).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def asking_messages(
+        self, chat_id: int, msg_id: int, *, owner_id: int | None, within: timedelta, limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        """What people wrote in this chat up to and including one message, oldest first, for the ping's writer: only what
+        was said within `within` before it, and never the owner's own words, which are no part of anyone's ask."""
+        def select() -> list[dict[str, Any]]:
+            rows = [dict(row) for row in self._conn.execute(
+                "SELECT msg_id, sender_user_id, sender_name, text, created_at FROM messages WHERE chat_id = ? "
+                "AND role = 'user' AND is_bot = 0 AND is_deleted = 0 AND msg_id > 0 AND msg_id <= ? "
+                "AND sender_user_id IS NOT ? ORDER BY msg_id DESC LIMIT ?",
+                (str(chat_id), msg_id, owner_id, limit),
+            )]
+            if not rows:
+                return []
+            since = datetime.fromisoformat(rows[0]["created_at"]) - within
+            return [
+                {key: row[key] for key in ("msg_id", "sender_user_id", "sender_name", "text")}
+                for row in reversed(rows) if datetime.fromisoformat(row["created_at"]) >= since
+            ]
+
+        return await self._run(select)
+
+    async def open_ask(self, source_chat_id: int, said_by: int | None, now: datetime, *, shadow: bool) -> dict[str, Any] | None:
+        """The newest unfinished, unexpired ask from this chat and person (any person when None), real or shadow."""
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute(
+                "SELECT * FROM mind WHERE kind = 'ask' AND source_chat_id = ? AND (? IS NULL OR said_by = ?) "
+                "AND shadow = ? AND state IN ('open', 'acting', 'waiting') AND expires_at > ? ORDER BY id DESC LIMIT 1",
+                (source_chat_id, said_by, said_by, int(shadow), _iso(now)),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def waiting_asks(self, now: datetime, *, shadow: bool) -> list[dict[str, Any]]:
+        """Asks the owner was told about and has not answered, newest first, each with its ping's text and the ids of
+        the owner-DM messages that carried it (a reply to one answers that ask)."""
+        def select() -> list[dict[str, Any]]:
+            rows = [dict(row) for row in self._conn.execute(
+                "SELECT m.*, (SELECT title FROM chats WHERE chat_id = CAST(m.source_chat_id AS TEXT)) AS chat_title "
+                "FROM mind m WHERE kind = 'ask' AND state = 'waiting' AND shadow = ? AND expires_at > ? "
+                "ORDER BY id DESC LIMIT 8", (int(shadow), _iso(now)),
+            )]
+            for row in rows:
+                pings = self._conn.execute(
+                    "SELECT text, sent_msg_id FROM cross_chat WHERE mind_id = ? AND kind IN ('alert', 'owner_note') "
+                    "AND status = 'sent' ORDER BY id", (row["id"],),
+                ).fetchall()
+                row["ping_msg_ids"] = [ping["sent_msg_id"] for ping in pings if ping["sent_msg_id"] is not None]
+                # A ping that told him of other asks too is no one ask's words: each keeps its own gist instead.
+                row["shared_ping"] = self._ping_shared(row["id"])
+                row["ping_text"] = pings[-1]["text"] if pings and not row["shared_ping"] else ""
+            return rows
+
+        return await self._run(select)
+
+    def _ping_shared(self, mind_id: int) -> bool:
+        return self._conn.execute(
+            "SELECT 1 FROM cross_chat c JOIN cross_chat o ON o.sent_msg_id = c.sent_msg_id AND o.target_chat_id = c.target_chat_id "
+            "WHERE c.mind_id = ? AND c.kind IN ('alert', 'owner_note') AND c.status = 'sent' AND c.sent_msg_id IS NOT NULL "
+            "AND o.kind IN ('alert', 'owner_note') AND o.status = 'sent' AND o.mind_id IS NOT ? LIMIT 1",
+            (mind_id, mind_id),
+        ).fetchone() is not None
+
+    async def ping_shared(self, mind_id: int) -> bool:
+        """Whether the message that told the owner of this ask told him of another ask too (pings sent together)."""
+        return await self._run(self._ping_shared, mind_id)
+
+    async def replied_to(self, chat_id: int | None, msg_ids: Iterable[int | None]) -> set[int]:
+        """The messages these messages of a chat reply to."""
+        ids = [msg_id for msg_id in msg_ids if msg_id is not None]
+        if chat_id is None or not ids:
+            return set()
+
+        def select() -> set[int]:
+            marks = ",".join("?" * len(ids))
+            return {row[0] for row in self._conn.execute(
+                f"SELECT reply_to_msg_id FROM messages WHERE chat_id = ? AND msg_id IN ({marks}) "
+                "AND reply_to_msg_id IS NOT NULL", (str(chat_id), *ids),
+            )}
+
+        return await self._run(select)
+
+    async def add_mind_ask(self, source_chat_id: int, at: datetime, ask: dict[str, Any]) -> int | None:
+        """Note an ask with no delivery (one only shadow knows of). None when this message already has one."""
+        def insert() -> int | None:
+            with self._tx() as conn:
+                if conn.execute(
+                    "SELECT 1 FROM mind WHERE kind = 'ask' AND source_chat_id = ? AND source_msg_id = ?",
+                    (source_chat_id, ask["source_msg_id"]),
+                ).fetchone():
+                    return None
+                return self._insert_mind_item(conn, "ask", source_chat_id, at, **ask)
+
+        return await self._run(insert)
+
+    async def note_ask_for_message(
+        self, source_chat_id: int, msg_id: int, at: datetime, why: str, *, level: str = "",
+    ) -> bool:
+        """Add one step to the `why` of the ask that rests on this message, if there is one. `level` (Jev's `asking` or
+        `urgent`) is given to its ping while that still waits to go."""
+        def note() -> bool:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "UPDATE mind SET why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600), "
+                    "updated_at = ? WHERE kind = 'ask' AND source_chat_id = ? AND source_msg_id = ? RETURNING id",
+                    (why, why, _iso(at), source_chat_id, msg_id),
+                ).fetchone()
+                if row is not None and level:
+                    conn.execute(
+                        "UPDATE cross_chat SET reason = ? WHERE mind_id = ? AND kind = 'alert' AND status = 'queued'",
+                        (level, row[0]),
+                    )
+                return row is not None
+
+        return await self._run(note)
+
+    async def drop_mind(self, item_id: int, at: datetime, reason: str) -> None:
+        await self._run(
+            self._conn.execute,
+            "UPDATE mind SET state = 'dropped', drop_reason = ?, updated_at = ? WHERE id = ? AND state IN ('open', 'acting')",
+            (reason, _iso(at), item_id),
+        )
+
+    async def note_mind(self, item_id: int, at: datetime, why: str) -> None:
+        """Add one step to an item's `why`, for the log."""
+        await self._run(
+            self._conn.execute,
+            "UPDATE mind SET why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600), updated_at = ? "
+            "WHERE id = ?", (why, why, _iso(at), item_id),
+        )
+
+    async def close_asks(self, source_chat_id: int, at: datetime, why: str) -> list[int]:
+        """Close every unfinished ask from this chat (the owner answered there himself). Returns their ids."""
+        def close() -> list[int]:
+            with self._tx() as conn:
+                return [row[0] for row in conn.execute(
+                    "UPDATE mind SET state = 'done', updated_at = ?, "
+                    "why = substr(CASE WHEN why = '' THEN ? ELSE why || '; ' || ? END, 1, 600) "
+                    "WHERE kind = 'ask' AND source_chat_id = ? AND state IN ('open', 'acting', 'waiting') "
+                    "AND expires_at > ? RETURNING id",
+                    (_iso(at), why, why, source_chat_id, _iso(at)),
+                ).fetchall()]
+
+        return await self._run(close)
+
+    async def mind_log(self, limit: int = 100) -> list[dict[str, Any]]:
+        """The newest items other than `happening` lines, for the Between chats log, each with its deliveries."""
+        def select() -> list[dict[str, Any]]:
+            rows = [dict(row) for row in self._conn.execute(
+                "SELECT m.*, (SELECT title FROM chats WHERE chat_id = CAST(m.source_chat_id AS TEXT)) AS chat_title "
+                "FROM mind m WHERE kind != 'happening' ORDER BY id DESC LIMIT ?", (limit,),
+            )]
+            for row in rows:
+                row["deliveries"] = [dict(delivery) for delivery in self._conn.execute(
+                    "SELECT id, kind, target_chat_id, status, drop_reason, created_at, updated_at, text, unsent_at, "
+                    "(SELECT title FROM chats WHERE chat_id = CAST(target_chat_id AS TEXT)) AS target_title "
+                    "FROM cross_chat WHERE mind_id = ? ORDER BY id", (row["id"],),
+                )]
+            return rows
+
+        return await self._run(select)
+
     async def live_mind_items(self, now: datetime) -> list[dict[str, Any]]:
-        """Unfinished, unexpired items, newest first, with only the newest `happening` line of each chat."""
+        """Unfinished, unexpired items, newest first, with only the newest `happening` line of each chat. An ask whose
+        answer Dom passed on (and the owner did not take back) stays until it expires, marked `answered`, so the asking
+        chat knows."""
         def select() -> list[dict[str, Any]]:
             rows = self._conn.execute(
-                "SELECT * FROM mind m WHERE state NOT IN ('done', 'dropped') AND expires_at > :now AND "
+                "SELECT m.*, EXISTS (SELECT 1 FROM cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' "
+                "AND c.status = 'sent' AND c.unsent_at IS NULL) AS answered FROM mind m "
+                "WHERE (state NOT IN ('done', 'dropped') OR (kind = 'ask' AND state = 'done' AND EXISTS (SELECT 1 FROM "
+                "cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' AND c.status = 'sent' AND c.unsent_at IS NULL))) "
+                "AND expires_at > :now AND "
                 "(kind != 'happening' OR id = (SELECT MAX(id) FROM mind n WHERE n.kind = 'happening' "
                 "AND n.source_chat_id = m.source_chat_id AND n.state NOT IN ('done', 'dropped') "
                 "AND n.expires_at > :now)) ORDER BY id DESC",
                 {"now": _iso(now)},
             ).fetchall()
             return [dict(row) for row in rows]
+
+        return await self._run(select)
+
+    async def add_mind_rule(
+        self, at: datetime, *, scope: str, effect: str, kind: str | None = None, chat_id: int | None = None,
+        person_id: int | None = None, target_chat_id: int | None = None, description: str = "", source: str = "words",
+    ) -> int:
+        """Save what the owner told Dom about carrying things between chats (dom.mind). Returns the rule's id; the same
+        rule already in force (a second tap, the owner saying it twice) is not saved again and its id is returned."""
+        description = " ".join(description.split())[:300]
+
+        def insert() -> int:
+            with self._tx() as conn:
+                same = conn.execute(
+                    "SELECT id FROM mind_rules WHERE revoked_at IS NULL AND kind IS ? AND scope = ? AND chat_id IS ? "
+                    "AND person_id IS ? AND target_chat_id IS ? AND effect = ? AND description = ?",
+                    (kind, scope, chat_id, person_id, target_chat_id, effect, description),
+                ).fetchone()
+                if same is not None:
+                    return same[0]
+                return conn.execute(
+                    "INSERT INTO mind_rules (kind, scope, chat_id, person_id, target_chat_id, effect, description, source, "
+                    "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    (kind, scope, chat_id, person_id, target_chat_id, effect, description, source, _iso(at)),
+                ).fetchone()[0]
+
+        return await self._run(insert)
+
+    async def mind_rules(self, *, revoked: bool = False) -> list[dict[str, Any]]:
+        """The rules in force, newest first, with their chats' titles; with `revoked`, the revoked ones too."""
+        def select() -> list[dict[str, Any]]:
+            where = "" if revoked else "WHERE r.revoked_at IS NULL"
+            return [dict(row) for row in self._conn.execute(
+                "SELECT r.*, (SELECT title FROM chats WHERE chat_id = CAST(r.chat_id AS TEXT)) AS chat_title, "
+                "(SELECT title FROM chats WHERE chat_id = CAST(r.target_chat_id AS TEXT)) AS target_title "
+                f"FROM mind_rules r {where} ORDER BY r.id DESC",
+            )]
+
+        return await self._run(select)
+
+    async def revoke_mind_rule(self, rule_id: int, at: datetime) -> bool:
+        def revoke() -> bool:
+            with self._tx() as conn:
+                return conn.execute(
+                    "UPDATE mind_rules SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (_iso(at), rule_id),
+                ).rowcount == 1
+
+        return await self._run(revoke)
+
+    async def may_pass_on(self, chat_id: int) -> bool:
+        """The chat's own switch: may what is said there be carried elsewhere in Dom's words."""
+        def select() -> bool:
+            row = self._conn.execute("SELECT may_pass_on FROM chats WHERE chat_id = ?", (str(chat_id),)).fetchone()
+            return row is None or bool(row[0])
+
+        return await self._run(select)
+
+    async def set_may_pass_on(self, chat_id: int, on: bool) -> bool:
+        def update() -> bool:
+            with self._tx() as conn:
+                return conn.execute(
+                    "UPDATE chats SET may_pass_on = ? WHERE chat_id = ?", (int(on), str(chat_id)),
+                ).rowcount == 1
+
+        return await self._run(update)
+
+    async def find_people(self, query: str) -> list[tuple[int, str]]:
+        """People whose name, display name or handle is exactly `query` (case aside): (user ID, name)."""
+        wanted = " ".join(query.split()).casefold().removeprefix("@")
+
+        def select() -> list[tuple[int, str]]:
+            found = []
+            for user_id, preferred, display, handle in self._conn.execute(
+                "SELECT telegram_user_id, preferred_name, display_name, current_handle FROM people_identities "
+                "WHERE telegram_user_id IS NOT NULL",
+            ):
+                names = [preferred or "", display or "", (handle or "").lstrip("@")]
+                if wanted and any(" ".join(name.split()).casefold() == wanted for name in names if name):
+                    found.append((int(user_id), preferred or display or f"@{(handle or '').lstrip('@')}"))
+            return found
 
         return await self._run(select)
 
@@ -4550,6 +5046,47 @@ class Store:
                 ).rowcount == 1
 
         return await self._run(cancel)
+
+    async def reinstate_reminder(
+        self, chat_id: int, reminder_id: int, expected_created_at: str, due_at: str, limit: int,
+    ) -> str:
+        """Make a done or cancelled reminder active again at `due_at`, if it is still the one created at
+        `expected_created_at`: "reinstated", or why not ("not_found", "stale", "active", "held" while a review card
+        for it is pending, "duplicate" of an active reminder, "full" at `limit` active reminders). One transaction, so the checks cannot go stale."""
+        def reinstate() -> str:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT created_at, status, text, repeat FROM reminders WHERE chat_id = ? AND id = ?",
+                    (str(chat_id), reminder_id),
+                ).fetchone()
+                if row is None:
+                    return "not_found"
+                if not stamp_matches(row["created_at"], expected_created_at):
+                    return "stale"
+                if row["status"] == "active":
+                    return "active"
+                text, repeat = row["text"], row["repeat"]
+                if conn.execute(
+                    "SELECT 1 FROM proposals WHERE kind = 'reminder' AND status = 'pending' "
+                    "AND json_extract(body_json, '$.held_reminder') = ?", (reminder_id,),
+                ).fetchone():
+                    return "held"
+                if conn.execute(
+                    "SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND status = 'active'", (str(chat_id),),
+                ).fetchone()[0] >= limit:
+                    return "full"
+                if conn.execute(
+                    "SELECT 1 FROM reminders WHERE chat_id = ? AND status = 'active' AND text = ? AND due_at = ? AND repeat = ?",
+                    (str(chat_id), text, due_at, repeat),
+                ).fetchone():
+                    return "duplicate"
+                conn.execute(
+                    "UPDATE reminders SET status = 'active', due_at = ?, undeliverable = 0 WHERE chat_id = ? AND id = ?",
+                    (due_at, str(chat_id), reminder_id),
+                )
+                return "reinstated"
+
+        return await self._run(reinstate)
 
     async def update_reminder(
         self, chat_id: int, reminder_id: int, previous: dict[str, Any], *,
@@ -5937,11 +6474,12 @@ class Store:
             )
         ])
 
-    async def next_unsent_noticing(self, since_day: str) -> dict[str, Any] | None:
+    async def next_unsent_noticing(self, since_day: str, *, plugin: bool = True) -> dict[str, Any] | None:
+        """The newest pending noticing not yet sent, from `since_day` on; a plugin pitch only when `plugin`."""
         def select() -> dict[str, Any] | None:
             row = self._conn.execute(
                 "SELECT * FROM noticings WHERE status = 'pending' AND sent_as_opener_at IS NULL "
-                "AND day >= ? ORDER BY id DESC LIMIT 1", (since_day,),
+                "AND day >= ? AND (? OR kind != 'plugin') ORDER BY id DESC LIMIT 1", (since_day, int(plugin)),
             ).fetchone()
             return dict(row) if row is not None else None
 
@@ -5990,6 +6528,206 @@ class Store:
             "UPDATE noticings SET outcome = ? WHERE id = ?",
             (outcome, noticing_id),
         )
+
+    # ---- plugin pitches (plugins-as-builds spec §6): noticings of kind 'plugin' -------------------------------------
+
+    async def owner_dm_evidence(self, start: datetime, end: datetime, limit: int) -> list[dict[str, Any]]:
+        """The owner DM's messages in (start, end], newest first, at most `limit`: what the owner wrote himself (never
+        forwarded) and Dom's replies. Only the owner's DM is read; never a group or a friend's DM."""
+        def select() -> list[dict[str, Any]]:
+            if self.owner_id is None:
+                return []
+            return [dict(row) for row in self._conn.execute(
+                "SELECT msg_id, role, authored, text, created_at FROM messages "
+                "WHERE chat_id = ? AND is_deleted = 0 AND is_command = 0 AND pac_seen = 0 AND msg_id IS NOT NULL "
+                "AND julianday(created_at) > julianday(?) AND julianday(created_at) <= julianday(?) "
+                "AND ((role = 'user' AND authored = 1) OR role = 'assistant') AND COALESCE(text, '') != '' "
+                "ORDER BY julianday(created_at) DESC, id DESC LIMIT ?",
+                (str(self.owner_id), start.isoformat(), end.isoformat(), limit),
+            )]
+
+        return await self._run(select)
+
+    async def refused_tool_counts(self, chat_id: int | str, since: datetime) -> dict[str, int]:
+        """How many of a chat's turns since `since` had each tool refused (a `<tool> refused` step): names and counts
+        only, never the arguments."""
+        def count() -> dict[str, int]:
+            counts: dict[str, int] = {}
+            for (trace,) in self._conn.execute(
+                "SELECT trace FROM turns WHERE chat_id = ? AND at >= ? AND trace LIKE '% refused\"%'",
+                (str(chat_id), since.astimezone(timezone.utc).isoformat()),
+            ):
+                try:
+                    steps = json.loads(trace)
+                except ValueError:
+                    continue
+                names = {step[:-len(" refused")] for step in steps if isinstance(step, str) and step.endswith(" refused")}
+                for name in names:
+                    if name and " " not in name and name != "media":  # media: an image the model could not read
+                        counts[name] = counts.get(name, 0) + 1
+            return counts
+
+        return await self._run(count)
+
+    async def plugin_pitches_since(self, since: str) -> list[dict[str, Any]]:
+        """Plugin pitches made or decided since `since` (an ISO time), newest first, any status."""
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM noticings WHERE kind = 'plugin' AND (julianday(created_at) >= julianday(?) "
+            "OR julianday(COALESCE(decided_at, created_at)) >= julianday(?)) ORDER BY id DESC",
+            (since, since),
+        )])
+
+    async def expire_plugin_pitches(self, before: str, at: str) -> int:
+        """Plugin pitches still waiting that were made before `before` are put off, as a "Not now" would."""
+        return await self._run(lambda: self._conn.execute(
+            "UPDATE noticings SET status = 'dismissed', outcome = 'Expired', decided_at = ? "
+            "WHERE kind = 'plugin' AND status = 'pending' AND julianday(created_at) < julianday(?)",
+            (at, before),
+        ).rowcount)
+
+    async def reopen_noticing(self, noticing_id: int, outcome: str) -> None:
+        """Give back a claimed noticing whose action did not start: pending again, to tap later."""
+        await self._run(lambda: self._conn.execute(
+            "UPDATE noticings SET status = 'pending', outcome = ?, decided_at = NULL WHERE id = ? AND status = 'accepted'",
+            (outcome, noticing_id),
+        ))
+
+    async def plugin_pitches_open(self) -> list[dict[str, Any]]:
+        """Plugin pitches waiting for the owner."""
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM noticings WHERE kind = 'plugin' AND status = 'pending' ORDER BY id DESC",
+        )])
+
+    async def create_plugin_share(
+        self, share_id: str, plugin: str, chat_id: int | str, scope: str, posted_by: str, at: str, expires_at: str,
+        *, live_limit: int,
+    ) -> tuple[str, bool] | None:
+        """The id of the plugin's live share in this chat, its expiry moved to `expires_at`, or else of a new one, and
+        whether it is new; None when the chat already has `live_limit` live shares (unrevoked and unexpired)."""
+        def create() -> tuple[str, bool] | None:
+            with self._tx() as conn:
+                live = "chat_id = ? AND revoked_at IS NULL AND julianday(expires_at) > julianday(?)"
+                found = conn.execute(
+                    f"SELECT id FROM plugin_shares WHERE {live} AND plugin = ? AND scope = ? "
+                    "ORDER BY created_at DESC LIMIT 1", (str(chat_id), at, plugin, scope),
+                ).fetchone()
+                if found is not None:  # shared again: the same button, for another week
+                    conn.execute("UPDATE plugin_shares SET expires_at = ? WHERE id = ?", (expires_at, found[0]))
+                    return found[0], False
+                if conn.execute(f"SELECT COUNT(*) FROM plugin_shares WHERE {live}", (str(chat_id), at)).fetchone()[0] \
+                        >= live_limit:
+                    return None
+                conn.execute(
+                    "INSERT INTO plugin_shares (id, plugin, chat_id, scope, posted_by, created_at, expires_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (share_id, plugin, str(chat_id), scope, posted_by, at, expires_at),
+                )
+                return share_id, True
+
+        return await self._run(create)
+
+    async def plugin_share(self, share_id: str) -> dict[str, Any] | None:
+        row = await self._run(lambda: self._conn.execute(
+            "SELECT * FROM plugin_shares WHERE id = ?", (share_id,)).fetchone())
+        return dict(row) if row else None
+
+    async def pin_share_chat_instance(self, share_id: str, chat_instance: str) -> bool:
+        """Pin the share to the chat it was first opened from; True when `chat_instance` is (now) that chat."""
+        def pin() -> bool:
+            with self._tx() as conn:
+                conn.execute("UPDATE plugin_shares SET chat_instance = ? WHERE id = ? AND chat_instance IS NULL",
+                             (chat_instance, share_id))
+                row = conn.execute("SELECT chat_instance FROM plugin_shares WHERE id = ?", (share_id,)).fetchone()
+                return row is not None and row[0] == chat_instance
+
+        return await self._run(pin)
+
+    async def live_plugin_shares(self, at: str) -> list[dict[str, Any]]:
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT s.*, c.title AS chat_title FROM plugin_shares s LEFT JOIN chats c ON c.chat_id = s.chat_id "
+            "WHERE s.revoked_at IS NULL AND julianday(s.expires_at) > julianday(?) ORDER BY s.created_at DESC",
+            (at,))])
+
+    async def add_plugin_upload(self, row: dict[str, Any], quota: int) -> bool:
+        """Record an upload unless its plugin's uploads in that chat would pass `quota` bytes; one transaction."""
+        def add() -> bool:
+            with self._tx() as conn:
+                used = conn.execute(
+                    "SELECT COALESCE(SUM(size), 0) FROM plugin_uploads WHERE plugin = ? AND chat_id = ?",
+                    (row["plugin"], str(row["chat_id"])),
+                ).fetchone()[0]
+                if used + row["size"] > quota:
+                    return False
+                conn.execute(
+                    "INSERT INTO plugin_uploads (id, plugin, chat_id, viewer, kind, size, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (row["id"], row["plugin"], str(row["chat_id"]), row["viewer"], row["kind"], row["size"],
+                     row["created_at"]),
+                )
+                return True
+
+        return await self._run(add)
+
+    async def plugin_uploads(self, plugin: str, chat_id: int | str) -> list[dict[str, Any]]:
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM plugin_uploads WHERE plugin = ? AND chat_id = ? ORDER BY created_at, id",
+            (plugin, str(chat_id)))])
+
+    async def plugin_upload(self, upload_id: str) -> dict[str, Any] | None:
+        row = await self._run(lambda: self._conn.execute(
+            "SELECT * FROM plugin_uploads WHERE id = ?", (upload_id,)).fetchone())
+        return dict(row) if row else None
+
+    async def delete_plugin_uploads(self, *, upload_id: str | None = None, plugin: str | None = None,
+                                    before: str | None = None) -> list[dict[str, Any]]:
+        """Delete one upload, every upload of a plugin, or every upload made before `before`; the rows deleted."""
+        where, value = (("id = ?", upload_id) if upload_id is not None else ("plugin = ?", plugin)
+                        if plugin is not None else ("julianday(created_at) < julianday(?)", before))
+        assert value is not None
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            f"DELETE FROM plugin_uploads WHERE {where} RETURNING *", (value,))])
+
+    async def plugin_upload_ids(self) -> set[str]:
+        return await self._run(lambda: {row[0] for row in self._conn.execute("SELECT id FROM plugin_uploads")})
+
+    async def plugin_upload_bytes(self) -> dict[str, int]:
+        return await self._run(lambda: {row[0]: row[1] for row in self._conn.execute(
+            "SELECT plugin, SUM(size) FROM plugin_uploads GROUP BY plugin")})
+
+    async def stop_plugin_share(self, share_id: str) -> bool:
+        """Stop one share; True when it was live (not already stopped)."""
+        return await self._run(lambda: self._conn.execute(
+            "UPDATE plugin_shares SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (_now(), share_id),
+        ).rowcount == 1)
+
+    @staticmethod
+    def _stop_plugin_shares(conn: sqlite3.Connection, name: str) -> None:
+        """Every share of a plugin that is retired, rejected or deleted stops for good (approving it again or a new
+        version doesn't bring a share back)."""
+        conn.execute("UPDATE plugin_shares SET revoked_at = ? WHERE plugin = ? AND revoked_at IS NULL", (_now(), name))
+
+    async def create_plugin_pitch(self, day: str, item: dict[str, Any], at: str, status: str, week_start: str) -> dict[str, Any] | None:
+        """Insert one plugin pitch, or None when the pace forbids it: one pitch at a time (none pending), and none made
+        since `week_start`, shadow ones included. Checked and written in one transaction."""
+        assert status in ("pending", "shadow")
+
+        def insert() -> dict[str, Any] | None:
+            with self._tx() as conn:
+                if conn.execute(
+                    "SELECT 1 FROM noticings WHERE kind = 'plugin' AND (status = 'pending' "
+                    "OR (status != 'pending' AND julianday(created_at) >= julianday(?))) LIMIT 1",
+                    (week_start,),
+                ).fetchone() is not None:
+                    return None
+                cur = conn.execute(
+                    "INSERT INTO noticings (day, kind, title, body, action_kind, action_payload_json, source_kind, "
+                    "source_chat_id, source_msg_id, source_label, status, created_at) "
+                    "VALUES (?, 'plugin', ?, ?, 'plugin_build', ?, 'owner_dm', ?, ?, 'Your DM', ?, ?)",
+                    (day, item["title"], item["body"], item["action_payload_json"], item["source_chat_id"],
+                     item["source_msg_id"], status, at),
+                )
+                return dict(conn.execute("SELECT * FROM noticings WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+        return await self._run(insert)
 
     async def delete_noticing(
         self, noticing_id: int, expected_created_at: str, event_text: str, event_at: str,

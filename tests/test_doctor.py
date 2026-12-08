@@ -30,8 +30,14 @@ def home(tmp_path, monkeypatch):
     (backups / f"dom-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.tar.gz").touch()
     monkeypatch.setattr(doctor.shutil, "disk_usage", lambda path: SimpleNamespace(free=3_000_000_000))
     monkeypatch.setattr(doctor.PluginRunner, "self_test", lambda self: True)
-    monkeypatch.setattr(doctor, "bwrap_available", lambda runner: True)
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings, port: bubblewrap(home))
     return root
+
+
+def bubblewrap(home, *, present=True):
+    runner = doctor.PluginRunner(home=home)
+    runner.unavailable = lambda: None if present else "Plugins need Linux and bubblewrap at /usr/bin/bwrap."
+    return runner
 
 
 def change_config(home, old, new):
@@ -47,7 +53,7 @@ def test_offline_healthy_and_never_requests_http(home, monkeypatch, capsys):
     assert main(["doctor", str(home)]) == 0
     out = capsys.readouterr().out
     for label in ("config", "secrets", "owner", "timezone", "SOUL.md", "memory", "state.db",
-                  "backups", "disk", "web", "desktop", "bwrap", "plugin sandbox"):
+                  "backups", "disk", "web", "desktop", "plugin runner", "plugin sandbox"):
         assert f"ok {label}:" in out
     assert "warn config:" not in out
     assert BOT_TOKEN not in out and MODEL_KEY not in out
@@ -149,21 +155,57 @@ def test_web_dev_token_reuses_auth_and_does_not_print_token(home, capsys):
     assert "fail web:" in out and "32 characters" in out and token not in out
 
 
+def test_an_unbuilt_dashboard_is_a_warning_with_the_build_step(home, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(doctor.dashboard, "APP_INDEX", tmp_path / "missing" / "index.html")
+    main(["doctor", str(home)])
+    assert "dashboard:" not in capsys.readouterr().out  # the dashboard is off
+    change_config(home, "[web]\nenabled = false", "[web]\nenabled = true")
+    main(["doctor", str(home)])
+    out = capsys.readouterr().out
+    assert "warn dashboard:" in out and "npm run build" in out
+    built = tmp_path / "index.html"
+    built.write_text("<!doctype html>")
+    monkeypatch.setattr(doctor.dashboard, "APP_INDEX", built)
+    main(["doctor", str(home)])
+    assert "ok dashboard:" in capsys.readouterr().out
+
+
 def test_local_desktop_and_optional_plugin_warnings(home, monkeypatch, capsys):
     change_config(home, 'mode = "off"', 'mode = "local"')
     change_config(home, "lan_probes = []", 'lan_probes = ["192.0.2.1:443"]')
     monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
-    monkeypatch.setattr(doctor, "bwrap_available", lambda runner: False)
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings, port: bubblewrap(home, present=False))
     assert main(["doctor", str(home)]) == 1
     out = capsys.readouterr().out
     assert "fail desktop:" in out and "Docker" in out
-    assert "warn bwrap:" in out and "warn plugin sandbox:" in out
+    assert "warn plugin runner:" in out and "warn plugin sandbox:" in out
     monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/" + name)
-    monkeypatch.setattr(doctor, "bwrap_available", lambda runner: True)
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings, port: bubblewrap(home))
     monkeypatch.setattr(doctor.PluginRunner, "self_test", lambda self: False)
     assert main(["doctor", str(home)]) == 0
     out = capsys.readouterr().out
-    assert "ok desktop:" in out and "warn plugin sandbox:" in out
+    assert "ok desktop:" in out and "ok plugin runner: Bubblewrap." in out and "warn plugin sandbox:" in out
+
+
+def test_doctor_names_the_container_runner_where_there_is_no_bubblewrap(home, monkeypatch, capsys):
+    network = [None]
+
+    def container(home, store, settings, port):
+        runner = doctor.ContainerRunner(home=home, store=store, settings=settings, web_port=port, docker="/usr/bin/docker")
+        runner.unavailable = lambda: None
+        runner.self_test = lambda: True
+        runner.network_ready = lambda: network[0]
+        return runner
+
+    monkeypatch.setattr(doctor, "choose_runner", container)
+    assert main(["doctor", str(home)]) == 0
+    out = capsys.readouterr().out
+    assert "ok plugin runner: Containers:" in out and "ok plugin sandbox: Isolation self-test passed (container)." in out
+    assert "ok network plugins:" in out
+    network[0] = "the plugin network 'dom-plugins' is missing"
+    assert main(["doctor", str(home)]) == 0
+    assert "warn network plugins: Off: the plugin network 'dom-plugins' is missing. Offline plugins still work." in \
+        capsys.readouterr().out
 
 
 def test_remote_desktop_configuration_needs_isolation_confirmation(home, capsys):
@@ -361,7 +403,7 @@ def test_doctor_stops_after_one_line_when_home_is_missing(tmp_path, capsys):
     missing = tmp_path / "missing"
     assert main(["doctor", str(missing), "--online"]) == 1
     assert capsys.readouterr().out.splitlines() == [
-        "fail home: Instance home does not exist or is not a directory.",
+        "fail home: Instance home does not exist or is not a directory. → docs/guides/troubleshooting.md#home",
     ]
     assert not missing.exists()
 
@@ -502,6 +544,72 @@ def test_doctor_lists_chats_that_may_have_switched_bots(home, capsys):
     assert main(["doctor", str(home)]) == 0  # a warning, not a failure
     out = capsys.readouterr().out
     assert "warn bot change: Chat 222 may have switched Telegram bots" in out
+
+
+def test_collect_exposes_stable_ids_and_limits_modules(tmp_path):
+    from dom import doctor
+    from dom.home import init_home
+
+    home = tmp_path / "home"
+    init_home(home)
+    checks = doctor.collect(home)
+    assert len({check.id for check in checks}) == len(checks)
+    assert [(check.id, check.module) for check in doctor.collect(home, modules={"owner", "basics"})] == [
+        ("owner", "owner"), ("timezone", "basics"),
+    ]
+
+
+def test_format_check_links_documented_problems_and_ids_stay_unique(home, monkeypatch):
+    ok_check = doctor.Check("ok", "owner", "owner", "owner", "Claimed.")
+    assert doctor.format_check(ok_check) == "ok owner: Claimed."
+    spend_warn = doctor.Check("warn", "OpenRouter spend (OPENROUTER_API_KEY)", "openrouter.spend.openrouter_api_key", "models", "No spend.")
+    assert doctor.format_check(spend_warn) == (
+        "warn OpenRouter spend (OPENROUTER_API_KEY): No spend. → docs/guides/troubleshooting.md#openrouter.spend"
+    )
+    unknown = doctor.Check("warn", "x", "something.new", "home", "Odd.")
+    assert doctor.format_check(unknown) == "warn x: Odd."  # no section, so no link
+    assert doctor.anchor_for("models.embedding") == "models" and doctor.anchor_for("models.chat") == "models.chat"
+
+    # Repeated custom roles and colliding/secret-shaped OpenRouter variable names produce unique, secret-free check IDs.
+    secret_role = "sk-or-v1-" + "aa11" * 8
+    (home / "config.toml").write_text(
+        (home / "config.toml").read_text()
+        + '\n[models."custom-one"]\nbase_url = "https://openrouter.ai/api/v1"\nmodel = "m1"\napi_key_env = "OPENROUTER_API_KEY"\n'
+        + '\n[models."custom-two"]\nbase_url = "https://openrouter.ai/api/v1"\nmodel = "m2"\napi_key_env = "OPENROUTER_API_KEY"\n'
+        + f'\n[models."{secret_role}"]\nbase_url = "https://openrouter.ai/api/v1"\nmodel = "m3"\napi_key_env = "OPENROUTER_API_KEY"\n'
+        + '\n[models."!!!"]\nbase_url = "https://openrouter.ai/api/v1"\nmodel = "m4"\napi_key_env = "OPENROUTER_API_KEY"\n'
+    )
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(request.url.host)
+        if request.url.host == "api.telegram.org":
+            ok = request.url.path.endswith("/getMe")
+            return httpx.Response(200, json={"ok": True, "result": {"is_bot": True} if ok else []})
+        if request.url.path.endswith("/decisions"):
+            return httpx.Response(200, json={"answers": {"check": {"type": "choice", "choice": "yes"}}})
+        if request.url.path.endswith("/key"):
+            return httpx.Response(200, json={"data": {"limit_remaining": 1.5}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+    mock_http(monkeypatch, handler)
+    online_search = doctor.collect(home, online=True, modules={"search"})
+    assert [check.id for check in online_search] == ["models.search"]
+    assert "api.telegram.org" not in called
+
+    all_online = doctor.collect(home, online=True)
+    ids = [check.id for check in all_online]
+    assert len(ids) == len(set(ids))
+    assert "models.custom-one" in ids and "models.custom-two" in ids
+    assert "models.custom" in ids and "models.custom.2" in ids
+    assert all(secret_role not in check_id for check_id in ids)
+
+    # _unique_ids also deduplicates repeated invalid/case-colliding OpenRouter spend check IDs.
+    deduped = doctor._unique_ids([
+        doctor.Check("ok", "OpenRouter spend (key)", "openrouter.spend.key", "models", "ok"),
+        doctor.Check("ok", "OpenRouter spend (key)", "openrouter.spend.key", "models", "ok"),
+    ])
+    assert [c.id for c in deduped] == ["openrouter.spend.key", "openrouter.spend.key.2"]
 
 
 @pytest.fixture
