@@ -96,6 +96,7 @@ def test_owner_commands():
         ("pending", "Chats waiting for your approval"),
         ("chats", "Every group and DM Dom knows about"),
         ("studio", "Check media generation status"),
+        ("setup", "What is set up and what isn't"),
         ("preset", "Change Dom's persona in a chat"),
         ("fresh", "Start this chat's window from now (/fresh undo to put it back)"),
         ("proposals", "Review pending or delete settled proposals"),

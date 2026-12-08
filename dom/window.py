@@ -110,6 +110,11 @@ async def _floor(store: Store, chat_id: int) -> tuple[int, str] | None:
         return None
 
 
+async def fresh_floor(store: Store, chat_id: int) -> tuple[int, str] | None:
+    """The chat's fresh-start floor, `(row id, time)`: what came before it Dom no longer reads anywhere in the chat."""
+    return await _floor(store, chat_id)
+
+
 async def start_fresh(store: Store, chat_id: int, first_id: int, at: str) -> None:
     """Make `first_id` (the row of the fresh-start event) the first message the model reads in this chat. The floor
     it replaces is kept for one undo."""

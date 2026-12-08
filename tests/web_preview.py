@@ -27,7 +27,7 @@ import uvicorn
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from dom import capabilities, traits  # noqa: E402
+from dom import capabilities, side_threads, traits  # noqa: E402
 from dom.active_context import control, db, learning  # noqa: E402
 from dom.config import load_config  # noqa: E402
 from dom.briefs import write_brief  # noqa: E402
@@ -39,7 +39,7 @@ from dom.home import Home  # noqa: E402
 from dom.workspace import ensure_workspace  # noqa: E402
 from dom.llm import ChatClient  # noqa: E402
 from dom.models import StoredMessage  # noqa: E402
-from dom.plugins.tools import DRAFT_PLUGIN_TOOL  # noqa: E402
+from dom.plugins.manifest import validate_plugin  # noqa: E402
 from dom.presence import Presence, read_habits  # noqa: E402
 from dom import public_id  # noqa: E402
 from dom.selfwork import task_files  # noqa: E402
@@ -47,7 +47,6 @@ from dom import skills  # noqa: E402
 from dom.skills import Skill, write_skill  # noqa: E402
 from dom.store import Store  # noqa: E402
 from dom.telegram import handlers, owner  # noqa: E402
-from dom.tools import TurnCtx  # noqa: E402
 from dom.web import api as web_api  # noqa: E402
 from dom.web.app import create_app  # noqa: E402
 from dom.web.auth import Auth  # noqa: E402
@@ -655,20 +654,28 @@ async def seed_system(app: handlers.App) -> None:
     runner.trial = lambda *_: {"output": "Planned 2 trips.", "self_test": True}
     runner.self_test = lambda: True
     runner.run_request = lambda folder, request, manifest, *, approved_hash: PANEL
-    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, store, OWNER, app=app)
     for name, description, manifest, source in (
         ("wall_calendar", "Show what is on the wall calendar", CALENDAR, "def events():\n    return ['Dentist on Tuesday']\n"),
         ("trip_planner", "Plan a day trip from two stations", PLUGIN, "def plan(a, b):\n    return f'{a} to {b}'\n"),
     ):
-        await DRAFT_PLUGIN_TOOL.handler({"name": name, "description": description, "files": {"main.py": source}, "manifest_toml": manifest}, ctx)
+        body = {"name": name, "description": description, "files": {"main.py": source}, "manifest_toml": manifest}
+        if name == "trip_planner":  # made by a build: its card shows the build, its receipt and the tests it passed
+            digest = validate_plugin(name, {"plugin.toml": manifest.encode(), "main.py": source.encode()}).hash
+            body |= {"test_run": {"label": "self-test", "elapsed_ms": 40, "output": "Planned 2 trips.", "error": None}, "build": {
+                "task": "d12", "project": "plugin-trip-planner", "commit": "4f2a9c1e0b7d", "hash": digest,
+                "lines": ["Built: plugin-trip-planner at 4f2a9c1e0b7d.", "Tests: passed.",
+                          f"Plugin trip_planner: valid, trial passed (self-test, 40 ms, in the container runner), hash {digest[:12]}…."],
+                "tests": {"tests/test_plan.py": "import domtest\n\n\ndef test_plan():\n    assert domtest.call('tool', 'plan', {'a': 'Central', 'b': 'Harbor'})\n"},
+            }}
+        await app.proposals.create("plugin", "", body, "build" if "build" in body else "chat", notify=False)
     calendar = next(row for row in await store.list_plugins() if row["name"] == "wall_calendar")
     await app.plugins.mark_reviewed("wall_calendar", calendar["hash"])
     await app.plugins.decide("wall_calendar", calendar["hash"], "approve")
     # A plugin the owner turned down: it shows as Rejected, with Review again.
-    await DRAFT_PLUGIN_TOOL.handler({
+    await app.proposals.create("plugin", "", {
         "name": "tide_times", "description": "Show today's tide times", "files": {"main.py": "def tides():\n    return []\n"},
         "manifest_toml": TIDES,
-    }, ctx)
+    }, "chat", notify=False)
     tides = next(row for row in await store.list_plugins() if row["name"] == "tide_times")
     await app.plugins.decide("tide_times", tides["hash"], "reject")
 
@@ -681,6 +688,22 @@ async def seed_system(app: handlers.App) -> None:
         "cross_chat", "Tell the crew about Saturday",
         {"text": "Heads up: the train on Saturday leaves at 9 am.", "reason": "The owner asked Dom to share the plan.", "leak_score": 0},
         "chat", now.isoformat(),
+    )
+    # Between chats: Sam asked for the owner in the crew's chat and Dom told him; Alex's ask was only logged, in shadow.
+    await store.resolve_person(SAM, "@sam_example", "Sam")
+    for said_by, gist, minutes, state, shadow, why in (
+        (SAM, "Sam wants to know if you're still coming on Saturday.", 25, "waiting", 0, "Dom told the owner"),
+        (ALEX, "asked for the owner", 190, "done", 1, "mentioned the owner; the owner wrote in the chat himself"),
+    ):
+        at = (now - timedelta(minutes=minutes)).isoformat()
+        store._conn.execute(
+            "INSERT INTO mind (kind, source_chat_id, source_scope, source_title, source_msg_id, said_by, gist, state, "
+            "why, shadow, created_at, updated_at, expires_at) VALUES ('ask', ?, 'group', 'Weekend crew', 1, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (CREW, said_by, gist, state, why, shadow, at, at, (now + timedelta(hours=20)).isoformat()),
+        )
+    # A rule the owner gave in words: no pings about the crew's polls.
+    await store.add_mind_rule(
+        now, scope="chat", chat_id=CREW, kind="ask", effect="never", description="polls are never for me",
     )
     old = await app.proposals.create("soul_edit", "Mention tea", {"old": "Dom likes quiet evenings.", "new": "Dom likes quiet evenings and tea."}, "reflection", notify=False)
     await app.proposals.decide(old, False)
@@ -778,7 +801,20 @@ async def seed_talk(app: handlers.App) -> None:
             sender_user_id=None if role == "assistant" else OWNER, created_at=(start + timedelta(seconds=seconds)).isoformat(),
             visibility_scope=store.visibility_for(OWNER), origin=origin,
         ))
+    # A side thread off the first message, settled, with the line it left for the main chat.
+    side = await side_threads.create(store, OWNER, title=lines[0][1], origin="dashboard", anchor_msg_id=70)
+    for role, text, msg_id, seconds in (
+        ("user", "Should I bring snacks too?", 73, 30), ("assistant", "Chips and the good salsa. There'll be six of you.", 74, 38),
+    ):
+        await store.record_new_message(StoredMessage(
+            chat_id=str(OWNER), role=role, text=text, msg_id=msg_id, is_bot=role == "assistant", thread_id=side.thread_id,
+            reply_to_msg_id=70 if msg_id == 73 else 73, sender_user_id=None if role == "assistant" else OWNER,
+            created_at=(start + timedelta(seconds=seconds)).isoformat(), visibility_scope=store.visibility_for(OWNER),
+            origin="dashboard" if role == "user" else None,
+        ))
+    await side_threads.set_summary(store, OWNER, side.thread_id, "Bringing chips and salsa for six", start + timedelta(seconds=38))
     await store.mark_chat_read(OWNER, 72)  # answered already: the preview must not answer it again at start
+    await store.mark_chat_read(OWNER, 74, thread_id=side.thread_id)
     calls = [{"kind": "chat", "model": "example/chat-model", "input_tokens": 2048, "output_tokens": 96, "cached_tokens": 1536}]
     row = await store.record_turn(start, OWNER, "owner_dm", 1, ["final"], "example/chat-model", False, 11000, "Replied",
                                   model_calls=calls, first_bubble_ms=9000, last_bubble_ms=11000)

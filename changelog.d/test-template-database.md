@@ -1,1 +1,0 @@
-- **The test suite starts each test from a ready database.** A new database used to run all 57 migrations in every test that needs one. The suite now migrates one copy per run and hands each test a copy of it.

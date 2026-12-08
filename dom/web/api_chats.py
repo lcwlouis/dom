@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from dom import tracer, traits
+from dom.plugins import uploads
 from dom.reachability import check_reachability
 from dom.telegram import owner
 from dom.traits import NAMES
@@ -233,6 +234,7 @@ async def forget_chat(request: Request) -> dict:
     aliases = await app.store.chat_id_aliases(update.chat_id)  # before the forget drops the migration records
     if not await app.store.forget_chat(update.chat_id, delete_history=update.delete_history):
         raise HTTPException(404, "Unknown chat, or one Dom can still reach.")
+    await uploads.sweep(app)  # its plugin pages' uploads: the forget deleted their rows
     detail = " and deleted its history" if update.delete_history else " (history kept)"
     if update.delete_history:
         try:  # its debug traces hold its messages too, under every id it had

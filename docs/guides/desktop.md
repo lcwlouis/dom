@@ -36,6 +36,37 @@ both parent chains and moves it back to rule 1 if another tool displaced it, so 
 rerun after Docker restarts is always safe. Rules from an older Dom that sit
 directly in `DOCKER-USER` or `INPUT` are redundant and can be deleted.
 
+On a host without Bubblewrap, such as a Mac, where [plugins](../plugins/reference.md#limits-shared-by-every-surface)
+run in containers, setup also makes a second bridge: `dom-plugins`, subnet `172.30.1.0/24` (`[desktop] plugin_network` and `plugin_subnet`), created
+with `com.docker.network.bridge.enable_icc=false` so containers on it cannot reach each other. Its own chain,
+`DOM-PLUGINS`, holds the same rules for its subnet, so a network plugin reaches the internet but not your LAN, this
+host, a desktop container or another plugin. Both jumps sit at the top of `DOCKER-USER` and `INPUT`, the desktop's
+first. The two subnets must not overlap. A host with Bubblewrap (the Pi) gets neither the bridge nor the chain, so
+`plugin_subnet` does not matter there.
+
+## Docker Desktop on a Mac
+
+Docker Desktop runs containers in a Linux VM, and the firewall has to live in that VM: the Mac has no iptables, and
+the VM starts afresh with Docker Desktop. On a Mac, `dom desktop-setup <home> --yes` creates both bridges and writes
+the rules to `<home>/desktop-firewall.sh` instead of applying them. Like setup on Linux, the script only inserts
+missing rules at their place and never flushes a chain, so it is safe to run again. Apply it in the VM from a
+small privileged container on the VM's own network, which Docker starts again whenever Docker Desktop starts:
+
+```sh
+dom desktop-setup /path/to/dom-home --yes
+mkdir -p ~/dom-firewall && cp /path/to/dom-home/desktop-firewall.sh ~/dom-firewall/rules.sh
+printf 'FROM alpine:3.22\nRUN apk add --no-cache iptables\nCOPY rules.sh /rules.sh\nCMD ["sh", "-c", "sh /rules.sh && exec sleep infinity"]\n' > ~/dom-firewall/Dockerfile
+docker build -t dom-firewall ~/dom-firewall
+docker run -d --name dom-firewall --restart=always --privileged --net=host dom-firewall
+```
+
+After a Dom upgrade that changes the rules, run `desktop-setup` again, rebuild the image and replace the container
+(`docker rm -f dom-firewall`, then the last two commands). Dom never trusts the script ran: the desktop proves the
+cut before every start, and network plugins before calls, reusing a proof for five minutes (so a call may end up to
+five minutes plus its own timeout after the last proof). Until the
+rules are in place, local desktop tasks and network plugins are off. On a Mac without Bubblewrap, plugins run in
+containers: offline plugins need only Docker, but with no Docker at all, no plugin runs, offline ones included.
+
 ## Chromium and startup
 
 Local mode passes the packaged `seccomp-chromium.json` profile to Docker.
@@ -408,6 +439,55 @@ the Files page, and one build per project runs at a time.
 made only when the task starts, never earlier. A build whose checks need a command the project doesn't have is refused
 before it starts. After outside content, the build waits on the usual Approve/Reject card, which shows the project, its
 checks and the test and run commands it will use.
+
+**Plugin builds.** A build may make a plugin: `start_desktop_task` with `plugin` (the plugin's name) and, the first
+time, `why`. Its project is `projects/owner/plugin-<name>` (with `_` as `-`), and its `dom-project.toml` has one more
+key, `plugin`. Its commands are fixed by Dom, so the owner never states them: the tests are
+`python3 -m unittest discover -s tests`, and nothing runs on a port. The layout is `plugin/plugin.toml` and
+`plugin/main.py` (plus at most 8 more `.py` files: exactly what ships, under the usual plugin rules) and
+`tests/test_*.py`, which are never shipped. The tests get Dom's `_dom` and a small `domtest` on their path, outside
+the project: `domtest.call(kind, name, args)` runs `plugin/main.py` with one request line, the way the plugin sandbox
+does, so tests use the real protocol and never import `main.py`. The checks are `build_plugin`: built, tests, and a
+`plugin` check that runs after the tests on the commit's files. It reads `plugin/` out of the commit, validates it on
+this computer with the plugin rules (only parsing), needs at least one `tests/test_*.py` and a `self_test`, and runs
+the plugin's trial in the plugin sandbox: Bubblewrap, or the container runner where there is none. The trial is
+offline, with empty, disposable storage. The receipt records the plugin's hash, what it offers (tools, commands,
+panels, network, storage) and which runner ran the trial, in Dom's words only: what the plugin printed is never a
+receipt line.
+
+**From receipt to card.** Only a `done` plugin build makes a card. Dom's code takes the exact `plugin/` files from
+the commit, stages them at `plugins/<name>/` as pending (the hash must be the one on the receipt), and files the plugin
+card in Waiting for you, with the trial the check already ran. The receipt says which card waits. The review page shows
+"Built in #… · tests pass · trial passed", the commit with a link to the project under Files, the receipt, and the
+tests, collapsed and marked "not shipped". Approving still needs the owner's review of that exact hash, and if the
+files on disk change first, the card says "Plugin changed". A `partial` or `blocked` build makes no card. In the
+owner's DM, `draft_plugin(name, brief)` is how Dom asks for one: it starts such a build, or holds on the usual start
+card after outside content. With builds off it says so and does nothing. Dom may say he made a plugin only when its
+receipt says done, and that it is live only once the owner approved it.
+
+**Network plugins.** A build has no internet, so a plugin that reads the web is tested offline. `draft_plugin` may
+name up to 3 public `https://` `sample_urls`, and the start card shows them. Before the build's internet is cut, Dom's
+own Python in the build's container fetches each one once, which cannot reach the LAN. It looks the name up itself and
+connects only to an address that lookup found public, so a name that answers differently a second time is never
+fetched from a private one. It is not the desktop's browser, so no login or cookie goes with it, and it follows no
+redirect. The engine and this computer fetch nothing.
+A URL is skipped when its name resolves to a private address, when your site rule for it is Ask or Never, or when it
+holds a line of your private notes (two words are enough), even spelled into its query. Each response as it came, up to 256 KB, is saved to
+`fixtures/sample-<n>.txt`, under a header line that marks it as web text. A URL that fails is noted on the receipt.
+The tests call `domtest.call(..., web={url: "fixtures/sample-1.txt"})`, which serves those pages to
+`urllib.request.urlopen` in the plugin through `unittest.mock`. The self-test must pass offline. The receipt says
+`Network: not tried; offline tests only`. After review, **Try it live** on the review page runs the self-test, and
+only the self-test, once with the network on, at most 3 times per version, and Approve waits for one that passes. A failing check offers
+**Ask Dom to fix**, which starts an update build whose brief carries the failure as data.
+
+**Plugin updates.** A change to a plugin is another build on its project ("make bus_times also show the last bus"):
+a new commit, a new hash, a new receipt and a new card. The review page shows the diff against the approved version.
+While the update waits, the approved version is off, and its card and review page say so. **Reject** brings the
+approved version back: Dom writes its saved copy to `plugins/<name>/` only if those bytes hash to the approved hash,
+and the plugin is approved again with its own trial. If the saved copy does not match, nothing comes back and the
+owner's log says why. A plugin the owner had turned off is never brought back this way. If `plugins/<name>/` differs
+from the project's `plugin/` (a hand edit, or a version the owner rejected), the next build's start card says so,
+because the build starts from the project.
 
 **The approved manifest.** Dom keeps the manifest each build used in its own database. The next build compares the
 project's `dom-project.toml` with it. If the file changed in between (a build edited it, say), the build is refused

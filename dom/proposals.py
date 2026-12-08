@@ -25,9 +25,11 @@ from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_m
 from dom.guard import check_local_private_text
 from dom.memory_edit import (
     CHAT_SOURCE, CLOSED, DOCTOR_SOURCE, PENDING_LIMIT, NoteFull, NoteUnreadable, overtaken, same_lines,
-    apply_proposal as apply_memory_edit, format_summary as memory_edit_summary, prepare_proposal as prepare_memory_edit,
+    apply_proposal as apply_memory_edit, card_text as memory_edit_card, format_summary as memory_edit_summary,
+    prepare_proposal as prepare_memory_edit,
 )
-from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, Plugin, validate_name, validate_plugin
+from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, Plugin, validate_plugin
+from dom.plugins.registry import LIVE_TRIES, update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_summary
 from dom import notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
@@ -55,19 +57,6 @@ SETTLED_LABELS = {
     "became_job": "Became a job card",
 }
 CLOSED_PREFIX = "Closed, not applied: "  # what an approval that can't succeed answers
-PLUGIN_DRAFT_FORMAT = (
-    "Put plugin.toml in manifest_toml and main.py in files. The manifest starts with name, description and version. "
-    "The description must match the JSON description. Optional network, storage, timeout_seconds and memory_mb "
-    "go before [[tools]], [[commands]] and [[panels]]. Tools declare name, description, parameters (a JSON schema "
-    "of type object) and scopes. Commands declare name, description and scopes. Panels declare id and title. "
-    "Scopes are owner_dm, friend_dm or group, default owner_dm. Network plugins may only use owner_dm. "
-    "Use the standard library and _dom. Decorate each matching function with tool, command or panel and end "
-    "main.py with run(). Tools take keyword arguments and return text. Commands take text and scope and return "
-    "text. Panels take no arguments and return data with only title, paragraphs (list of text), items (pairs) "
-    "or table (columns and rows). An offline owner-only plugin can opt in with storage = true and use load_storage() "
-    "and save_storage(value) for one 64 KB JSON blob. Include a zero-argument self_test decorator for a function "
-    "that returns text or None and raises on failure. Trials use empty disposable state and no network."
-)
 
 
 class Refused(ValueError):
@@ -260,7 +249,19 @@ def review_button(app: App, body: dict) -> InlineKeyboardButton | None:
 def desktop_task_detail(body: dict) -> str:
     """Everything the owner approves: the desktop it runs on, the build it is (if it is one) and the exact brief."""
     build = f"{projects.spec_detail(body['build'])}\n" if body.get("build") else ""
+    if body.get("drift"):
+        build += f"{body['drift']}\n"
     return f"Desktop: {body['container']}\n{build}Brief:\n{body['brief']}"
+
+
+def live_line(live: object) -> str:
+    """A network plugin card's live check (spec §4): the owner's Try it live on the review page, which Approve waits for."""
+    tries = live.get("tries") if isinstance(live, dict) and isinstance(live.get("tries"), int) else 0
+    if isinstance(live, dict) and live.get("passed") is True:
+        return f"Live check passed ({tries} of {LIVE_TRIES} tries used)."
+    if isinstance(live, dict) and isinstance(live.get("result"), dict):
+        return f"Live check failed ({tries} of {LIVE_TRIES} tries used). Approve waits for one that passes."
+    return "Live check: not tried yet. Approve waits for one that passes."
 
 
 def summary(row: dict, *, number: int | None = None) -> str:
@@ -290,8 +291,14 @@ def summary(row: dict, *, number: int | None = None) -> str:
         panels = [f"{panel['id']} ({panel['title']})" for panel in body.get("panels", [])]
         files = [f"{path} ({size} bytes)" for path, size in body["files"].items()]
         network = NETWORK_NOTICE if body["network"] else "Network off"
+        built = body.get("build")
+        made = [f"Built in #{built['task']} · tests pass · trial passed"] if isinstance(built, dict) else []
+        if body.get("replaces"):
+            made.append(update_note(body["replaces"]))
+        if body["network"]:
+            made.append(live_line(body.get("live")))
         return "\n".join([
-            heading, body["description"], STORAGE_NOTICE if body.get("storage") else "Storage off",
+            heading, body["description"], *made, STORAGE_NOTICE if body.get("storage") else "Storage off",
             test_run_summary(body["test_run"]) if body.get("test_run") else "Test run pending.",
             f"Tools: {', '.join(tools) or 'none'}",
             f"Commands: {', '.join(commands) or 'none'}", f"Panels: {', '.join(panels) or 'none'}", network,
@@ -395,18 +402,20 @@ class Proposals:
         replaced: list[dict] | None = None,
     ) -> int:
         """`draft=False` proposes a skill as written, without the drafting model's pass. A note edit of Dom's own
-        replaces whatever waits on the same lines; the rows it closed are added to `replaced`."""
-        from_brief = kind in ("plugin", "skill") and "brief" in body
+        replaces whatever waits on the same lines; the rows it closed are added to `replaced`. A plugin is never
+        drafted here: its body is the exact files a build checked (`build`, the plugin's hash on its receipt and what
+        the review page shows of it), or, from Dom's own code, files to stage as they are."""
+        from_brief = kind == "skill" and "brief" in body
+        if kind == "plugin" and "brief" in body:
+            raise ValueError("A plugin is made by a build now, never drafted in one reply.")
         if from_brief:
             name, brief = body.get("name"), body.get("brief")
-            if kind == "plugin":
-                validate_name(name)
             if not isinstance(name, str) or not isinstance(brief, str) or not brief.strip() or len(brief) > BODY_LIMIT:
                 raise ValueError(f"A draft needs a name and a brief of up to {BODY_LIMIT} characters.")
             check_local_private_text(self.app.config, self.app.home, [name, brief])
             body = await self._write_draft(kind, {"name": name, "brief": brief})
         if kind == "plugin":
-            body = await self._draft_plugin(body, authored=from_brief)
+            body = await self._draft_plugin(body)
             title = f"Plugin: {body['name']}"
         elif kind == "soul_edit":
             world = edits_world(body)
@@ -460,6 +469,8 @@ class Proposals:
             build = projects.check_spec(body["build"]) if body.get("build") is not None else None
             container = self.app.desktop_worker.check_task(body.get("brief"), body.get("container"), build)
             body = {"brief": body["brief"].strip(), "container": container} | ({"build": build} if build else {})
+            if build and (drift := await asyncio.to_thread(projects.plugin_drift, self.app.home.root, build)):
+                body["drift"] = drift
         else:
             raise ValueError("unknown proposal kind")
         older: list[dict] = []
@@ -576,17 +587,12 @@ class Proposals:
                 raise ValueError("The drafting model's provider is out of budget or credits, so no job draft was written.") from None
             except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, RecursionError):
                 raise ValueError("The drafting model could not return a job draft.") from None
-        fields = (
-            "name, description, manifest_toml and files (a mapping from filenames to Python source)"
-            if kind == "plugin" else "name, description and body (a reusable procedure in Markdown)"
-        )
         instructions = (
             f"Write a {kind} for Dom's owner to review. Use the supplied brief and produce a complete "
-            f"JSON object with {fields}. Keep the name and requested behaviour. Use only public information. "
-            "Leave out personal data, private notes, chat history, memory and credentials. Return only the JSON object."
+            "JSON object with name, description and body (a reusable procedure in Markdown). Keep the name and "
+            "requested behaviour. Use only public information. Leave out personal data, private notes, chat history, "
+            "memory and credentials. Return only the JSON object."
         )
-        if kind == "plugin":
-            instructions += "\n" + PLUGIN_DRAFT_FORMAT
         try:
             reply = await client.complete([
                 {"role": "system", "content": instructions},
@@ -765,12 +771,22 @@ class Proposals:
         await self.settle_cards()
         return job_ref, drafted["title"]
 
-    async def _draft_plugin(self, body: dict, *, authored: bool) -> dict:
+    async def _draft_plugin(self, body: dict) -> dict:
+        """Stage the plugin's files and make its card's body. From a build, the files must be the very bytes its
+        plugin check passed (the receipt's hash), and that check's trial is this hash's test run."""
         plugin = self._plugin_from_draft(body)
-        if self.app.draft_client is not None and not authored:
-            seed = {key: body[key] for key in ("name", "description", "manifest_toml", "files")}
-            plugin = self._plugin_from_draft(await self._write_draft("plugin", seed))
-        return _plugin_body(plugin, await self.app.plugins.draft(plugin))
+        build = body.get("build")
+        if build is None:
+            made = _plugin_body(plugin, await self.app.plugins.draft(plugin))
+        else:
+            if not isinstance(build, dict) or build.get("hash") != plugin.hash or not isinstance(body.get("test_run"), dict):
+                raise ValueError("These plugin files are not the ones the build's checks passed.")
+            shown = {key: build.get(key) for key in ("task", "project", "commit", "lines")}
+            result = await self.app.plugins.draft(plugin, tested=body["test_run"], build={**shown, "tests": build.get("tests") or {}})
+            made = {**_plugin_body(plugin, result), "build": shown}
+        if (earlier := await self.app.plugins.update_of(plugin.manifest.name, plugin.hash)) is not None:
+            made["replaces"] = earlier["hash"]  # the approved version, off while this waits
+        return made
 
     async def review_plugin_again(self, name: str, digest: str) -> int:
         """File a rejected or retired plugin version back in Waiting for you. The registry makes it pending and
@@ -824,13 +840,15 @@ class Proposals:
         path = plugin_review_path(json.loads(row["body_json"])) if kind == "plugin" else f"/app/waiting?proposal={row['public_id']}"
         link = link_button(app.config, path, REVIEW_LABEL)
         # Cards are what the owner approves, so they show the exact text, link destinations included.
-        shape = {"literal": True, "pre": kind == "memory_edit"}
+        shape: dict = {"literal": True}
         text = None
-        if full or link is None:
-            text = summary(row)
-        elif kind not in NOTICE_KINDS:
-            text = summary(row)
-            if len(format_text(text, **shape)) > 1:
+        if full or link is None or kind not in NOTICE_KINDS:
+            if kind == "memory_edit":  # a plain block, then the diff as a block Telegram clients colour
+                text, start = memory_edit_card(row["title"], json.loads(row["body_json"]))
+                shape["code"] = (start, "diff")
+            else:
+                text = summary(row)
+            if not (full or link is None) and len(format_text(text, **shape)) > 1:
                 text = None
         if text is None:
             label = PROPOSAL_KINDS.get(kind, kind)
@@ -850,6 +868,10 @@ class Proposals:
             keyboard = self._held_keyboard(row["public_id"])
         elif kind == "job":
             keyboard = self._job_keyboard(json.loads(row["body_json"]), row["public_id"])
+        elif kind == "cross_chat" and (body := json.loads(row["body_json"])).get("mind_id") is not None:
+            from dom.cross_chat import DONT_BUTTON  # something Dom carries between chats: the owner can teach him
+
+            keyboard.append([InlineKeyboardButton(text="Don't do that", callback_data=DONT_BUTTON.format(body["item_id"]))])
         if kind == "plugin":  # its link goes first: a plugin is approved only after its review there
             if link is not None:
                 keyboard.insert(0, [link])
@@ -911,7 +933,8 @@ class Proposals:
 
     async def _current(self, rows: list[dict]) -> list[dict]:
         """A plugin card shows the plugin row's own trial result, which a later test run updates; the copy taken when
-        the draft was proposed would otherwise say "Test run pending." for good."""
+        the draft was proposed would otherwise say "Test run pending." for good. A network plugin's card also shows
+        its live check as it stands."""
         if not any(row["kind"] == "plugin" for row in rows):
             return rows
         plugins = {plugin["name"]: plugin for plugin in await self.app.store.list_plugins()}
@@ -920,6 +943,8 @@ class Proposals:
             body = json.loads(row["body_json"]) if row["kind"] == "plugin" else None
             if body is not None and (plugin := plugins.get(body.get("name"))) and plugin["hash"] == body.get("hash"):
                 body["test_run"] = json.loads(plugin["test_run_json"] or "null")
+                if body.get("network"):  # and its live check, which the review page runs
+                    body["live"] = await self.app.plugins.live(body["name"], body["hash"])
                 row = {**row, "body_json": json.dumps(body)}
             current.append(row)
         return current

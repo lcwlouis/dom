@@ -27,7 +27,7 @@ from dom.memory import service as memory_service, writer as memory_writer
 from dom.home import PrivateAccessError, limit_for
 from dom.models import Scope, StoredMessage
 from dom.notice import send_notice, shorten
-from dom.turn_ledger import UNSUPPORTED_NAG
+from dom.turn_ledger import UNSUPPORTED_NAG, note_request
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
@@ -330,6 +330,22 @@ _CHANGE_REQUEST = re.compile(
 )
 
 
+# The model sometimes saves one of two "note that" requests in a batch and drops the other; named, it records both.
+NOTE_REQUESTS = (
+    "The owner explicitly asked Dom to note something in messages {ids}. Record each one in NOTES.md (add or replace), "
+    "unless the notes already say it."
+)
+
+
+def _note_requests(messages: list[StoredMessage], owner_id: int) -> list[str]:
+    """The NOTE_REQUESTS line for the owner's explicit requests to note something; none when there are none."""
+    ids = [
+        str(m.msg_id) for m in _own_messages(messages, owner_id)
+        if m.msg_id is not None and any(note_request(text) == "keep" for text in _said(m))
+    ]
+    return [NOTE_REQUESTS.format(ids=", ".join(ids))] if ids else []
+
+
 def asks_for_a_change(messages: list[StoredMessage], owner_id: int) -> bool:
     """Whether the owner's own messages in the batch ask for a plan to change."""
     return any(
@@ -381,6 +397,7 @@ class MemoryPass:
                 {"role": "user", "content": "\n\n".join([
                     *self._files(home, offered, scope, chat_id), store.format_chat_window_xml(str(chat_id), batch, ZoneInfo(app.config.timezone)),
                     FORMAT_NOTE + (" " + DATED_QUESTION_FORMAT if held else ""), self._core_note(),
+                    *(_note_requests(messages, chat_id) if scope == "owner_dm" else ()),
                 ])},
             ]
         reply = await self._ask(chat_id, request)

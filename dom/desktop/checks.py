@@ -16,6 +16,10 @@ at startup (label `dom.check=1`). `check_helper.py` runs in them as `/usr/bin/py
 3. `serve` and `probe`: the app runs in one container with the tar, and a second container that shares only its
    loopback asks the port for / without following a redirect and takes the screenshot, its browser's own sandbox on.
    The app cannot reach the probe's processes or files.
+4. `page`, for a plugin with a page: Dom's shell and the page's frame, served on loopback in a container with no
+   network, looked at in a headless browser (its own sandbox on) at two widths, with axe-core. The page's calls come
+   back to Dom, which runs the plugin's tool in the plugin sandbox and writes the answer in: no plugin code runs in
+   that container, so every line it prints is Dom's helper's.
 
 The build's desktop container never touches any of this, so nothing it left (a planted interpreter, a rewritten
 toolchain, a process still running) can change what the checks see.
@@ -41,6 +45,8 @@ from typing import IO
 
 from dom.config import Config
 from dom.desktop.sandbox import SECCOMP_PROFILE
+from dom.plugins import pages
+from dom.plugins.manifest import Plugin
 
 log = logging.getLogger(__name__)
 HELPER = (Path(__file__).with_name("check_helper.py")).read_text()
@@ -68,12 +74,14 @@ LIMITS = {
               "--tmpfs", "/tmp:rw,nosuid,nodev,exec,size=512m"),
     "probe": ("--memory", "768m", "--memory-swap", "768m", "--pids-limit", "128", "--cpus", "1", "--shm-size", "256m",
               "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m"),
+    "page": ("--memory", "1024m", "--memory-swap", "1024m", "--pids-limit", "160", "--cpus", "1", "--shm-size", "256m",
+             "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m"),
 }
 # The probe's browser keeps its own sandbox, which needs SYS_CHROOT (one of the desktop container's own capabilities,
 # only in the bounding set for a non-root user) and Dom's seccomp profile; every other check container has no
 # capability and Docker's default profile.
-CAPABILITIES = {"probe": ("SYS_CHROOT",)}
-SECCOMP = {"probe": ("--security-opt", f"seccomp={SECCOMP_PROFILE}")}
+CAPABILITIES = {"probe": ("SYS_CHROOT",), "page": ("SYS_CHROOT",)}
+SECCOMP = {action: ("--security-opt", f"seccomp={SECCOMP_PROFILE}") for action in ("probe", "page")}
 
 
 class CheckError(Exception):
@@ -234,10 +242,12 @@ def _rewind(archive: IO[bytes]) -> int:
     return fd
 
 
-async def run_tests(runner, archive: IO[bytes], command: str, seconds: int, user: tuple[int, int]) -> dict:
-    """The test command on the commit's files. Exit code from Docker; the output's end, as the project printed it."""
-    handle = await runner.start("test", {"action": "test", "test": command}, user=user, stdin=_rewind(archive),
-                                limit=UNPACK_SECONDS + seconds)
+async def run_tests(runner, archive: IO[bytes], command: str, seconds: int, user: tuple[int, int],
+                    lib: dict[str, str] | None = None) -> dict:
+    """The test command on the commit's files. Exit code from Docker; the output's end, as the project printed it.
+    `lib`: files of Dom's the tests import (a plugin project's `_dom` and `domtest`), put on their PYTHONPATH."""
+    request = {"action": "test", "test": command, **({"lib": lib} if lib else {})}
+    handle = await runner.start("test", request, user=user, stdin=_rewind(archive), limit=UNPACK_SECONDS + seconds)
     process = handle.process
     try:
         ready = await _line(handle, UNPACK_SECONDS)
@@ -309,3 +319,92 @@ async def run_app(runner, archive: IO[bytes], command: str, port: int, seconds: 
         error = answer.get("error")
         run["error"] = error if error in ("start", "status", "screenshot") else "screenshot" if run["status"] else "start"
     return run, shot
+
+
+PAGE_SECONDS = 150  # the whole page check: two widths, the calls and axe-core
+PAGE_WIDTHS = (390, 1280)
+IMPACT_FAILS = ("serious", "critical")
+
+
+def _look(answer: object) -> tuple[dict, bytes | None] | None:
+    """One width's facts as Dom keeps them (counts and axe-core rule ids), and its screenshot."""
+    if not isinstance(answer, dict) or answer.get("width") not in PAGE_WIDTHS:
+        return None
+    count = lambda key: answer[key] if type(answer.get(key)) is int and answer[key] >= 0 else 0  # noqa: E731
+    axe = answer.get("axe")
+    rules = None
+    if isinstance(axe, list):
+        rules = [{"id": item["id"], "impact": item["impact"], "nodes": item["nodes"]} for item in axe
+                 if isinstance(item, dict) and isinstance(item.get("id"), str) and re.fullmatch(r"[a-z0-9-]{1,64}", item["id"])
+                 and item.get("impact") in ("minor", "moderate", "serious", "critical") and type(item.get("nodes")) is int][:50]
+    shot = None
+    if isinstance(answer.get("png"), str):
+        with contextlib.suppress(binascii.Error, ValueError):
+            shot = base64.b64decode(answer["png"], validate=True)
+        if shot is not None and not shot.startswith(PNG):
+            shot = None
+    return {"width": answer["width"], "loaded": answer.get("loaded") is True, "hung": answer.get("hung") is True,
+            "errors": count("errors"), "csp": count("csp"), "requests": count("requests"), "axe": rules}, shot
+
+
+def page_passes(found: object) -> bool:
+    """The page check: loaded at both widths and kept answering, no console errors, no blocked or stray requests, and
+    axe-core ran and found nothing serious or critical."""
+    if not isinstance(found, dict) or found.get("error") is not None:
+        return False
+    widths = found.get("widths") if isinstance(found.get("widths"), list) else []
+    return sorted(item.get("width") for item in widths if isinstance(item, dict)) == sorted(PAGE_WIDTHS) and all(
+        item["loaded"] and not (item["hung"] or item["errors"] or item["csp"] or item["requests"])
+        and isinstance(item["axe"], list)
+        and not any(rule["impact"] in IMPACT_FAILS for rule in item["axe"])
+        for item in widths
+    ) and not found.get("strays")
+
+
+async def run_page(runner, plugin: Plugin, user: tuple[int, int], call) -> tuple[dict, dict[int, bytes]]:
+    """The page check of a valid plugin with a page: its facts (fixed keys and counts, never the page's own words)
+    and a screenshot per width. `call(tool, args)` answers each of the page's calls: (ok, text)."""
+    page = plugin.manifest.page
+    assert page is not None
+    try:
+        frame = pages.frame_document(plugin)
+    except ValueError:
+        return {"error": "unsafe", "widths": []}, {}
+    viewer = {"scope": page.scopes[0], "owner": True, "id": "check"}
+    spec = {"shell": pages.shell_document(page.title, "/f", {"call": "/api/call", "viewer": viewer}),
+            "shell_csp": pages.shell_csp("'self'"), "frame": frame,
+            "frame_csp": f"{pages.FRAME_CSP}; sandbox {pages.SANDBOX}", "axe": pages.axe_source()}
+    handle = await runner.start("page", {"action": "page"}, user=user, stdin=asyncio.subprocess.PIPE, limit=PAGE_SECONDS)
+    found: dict = {"error": None, "widths": [], "calls": 0, "strays": 0}
+    shots: dict[int, bytes] = {}
+    try:
+        stdin = handle.process.stdin
+        stdin.write(json.dumps(spec).encode() + b"\n")
+        await stdin.drain()
+        end = time.monotonic() + PAGE_SECONDS
+        while True:
+            answer = await _line(handle, max(1.0, end - time.monotonic()))
+            if isinstance(answer.get("call"), dict):
+                request = answer["call"]
+                ok, text = await call(request.get("tool"), request.get("args"))
+                stdin.write(json.dumps({"id": request.get("id"), "ok": ok, "result" if ok else "error": text}).encode()
+                            + b"\n")
+                await stdin.drain()
+            elif "look" in answer:
+                if (looked := _look(answer["look"])) is not None:
+                    found["widths"].append(looked[0])
+                    if looked[1] is not None:
+                        shots[looked[0]["width"]] = looked[1]
+            elif answer.get("done") is True:
+                found["calls"] = answer["calls"] if type(answer.get("calls")) is int else 0
+                found["strays"] = answer["strays"] if type(answer.get("strays")) is int else 0
+                break
+            else:
+                raise _failure(answer)
+    except (BrokenPipeError, ConnectionResetError):
+        raise CheckError("checks") from None
+    finally:
+        await runner.stop(handle)
+    if not page_passes(found):
+        found["error"] = "failed"
+    return found, shots

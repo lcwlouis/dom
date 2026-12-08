@@ -23,13 +23,15 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pydantic import ValidationError
 
-from dom import guard, intent, news, notice, preferred_name, projects, salvage, turn_log, workspace
+from dom import (
+    answers, asked_send, guard, intent, news, notice, preferred_name, projects, salvage, side_threads, turn_log, workspace,
+)
 from dom.secrets import redact_secrets
 from dom import window as chat_window
 from dom.actions import MAX_BUBBLES, SEEN, Actions, Bubble, SendFile, asks_for_media
 from dom.active_context.service import PacTurn
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
-from dom.mind import Mind
+from dom.mind import Mind, ping_lessons
 from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, malformed_shape, parse_actions, run_turn, tool_invocation
 from dom.desktop.receipts import (
@@ -69,7 +71,9 @@ from dom.skills import skill_view, skills_list
 from dom.telegram import executor, gate
 from dom.tools import Taint, Tool, TurnCtx, enabled_tools
 from dom.traits import ASSISTANT, for_chat, keep_task_mode, switch_blocker, task_mode
-from dom.triage import Triage, chat_state, persona_card, triage_offline, triage_online, triage_stay, triage_urgency
+from dom.triage import (
+    Triage, chat_state, persona_card, triage_for_owner, triage_offline, triage_online, triage_stay, triage_urgency,
+)
 from dom.usage import ModelCallSkipped, Usage, check_model_allowed, local_hosts, model_request, request_kind, task_cost_pause
 
 if TYPE_CHECKING:
@@ -150,6 +154,10 @@ class Arrival:
     reaction: asyncio.Task | None = None
     typing: executor.TypingIndicator | None = None
     feedback: bool = True
+    owner_call: Triage | None = None  # Jev's verdict on whether this arrival is someone trying to reach the owner
+
+    def note_owner_call(self, verdict: Triage) -> None:
+        self.owner_call = verdict
 
     def stop_typing(self) -> None:
         if self.typing is not None:
@@ -328,6 +336,79 @@ class Dispatcher:
         self._debounces[chat_id] = self._spawn(self._after_debounce(chat_id, received, first + DEBOUNCE_CAP))
 
     async def _triage_arrival(self, arrival: Arrival) -> None:
+        try:
+            await self._triage_arrival_body(arrival)
+        finally:
+            # A cancelled arrival (its chat migrated, or Dom is stopping) settles only a ping `alert` left to it (a
+            # reply, or a mention held for the owner's words), so it is not lost; anything else it would have noticed
+            # goes unnoticed, as Jev never answered.
+            task = asyncio.current_task()
+            if task is None or not task.cancelling() or arrival.msg.mentions_owner:
+                try:
+                    await self.cross_chat.noticed(arrival.msg, arrival.owner_call)
+                except Exception:
+                    log.exception("could not settle whether chat %s asked for the owner", arrival.msg.chat_id)
+
+    def judging(self, msg: IncomingMessage) -> bool:
+        """Whether an arrival is under way for this very message, so its `for_owner` answer will be acted on."""
+        return msg.msg_id in self._arrivals.get(msg.chat_id, {})
+
+    async def _owner_names(self, msg: IncomingMessage, scope: Scope) -> str | None:
+        """The owner's names for the `for_owner` question, or None when it is not asked here: in his own DM, about
+        a bot's or his own message, or with pings off."""
+        owner = self.app.owner_id
+        if (
+            owner is None or scope == "owner_dm" or msg.is_bot or msg.sender_id == owner
+            or self.app.config.between_chats.pings == "off"
+        ):
+            return None
+        labels = await self.app.store.person_labels(owner)
+        return ", ".join(labels) or "the owner"
+
+    async def _asleep_owner_check(self, arrival: Arrival, scope: Scope, owner: str, lessons: list[str]) -> None:
+        """While Dom is asleep in a chat no triage runs, so one small Jev call asks `for_owner` alone, and only about a
+        message that calls on the owner or names him. That filter only saves calls; Jev decides."""
+        msg = arrival.msg
+        store = self.app.store
+        labels = await store.person_labels(self.app.owner_id)
+        if not msg.mentions_owner and asked_send.named_in([msg.text], labels, []) is None:
+            return
+        count, newest = await store.get_unread(msg.chat_id, thread_id=msg.thread_id, filter_thread=True)
+        if newest is None or newest.msg_id != msg.msg_id:
+            return
+        rows = await store.get_window_from(
+            msg.chat_id, None, TRIAGE_WINDOW * 2, through_id=newest.id, thread_id=msg.thread_id, filter_thread=True,
+        )
+        with turn_log.track(arrival.trace), model_request("triage", msg.chat_id, partial(self.model_allowed, msg.chat_id)):
+            await check_model_allowed()
+            verdict = await triage_for_owner(
+                self.jev, persona_card(self.app.home), self._triage_xml(msg.chat_id, rows), owner, lessons,
+            )
+            turn_log.event("triage", mode="for_owner", state="asleep", scope=scope, verdict=verdict)
+        arrival.note_owner_call(verdict)
+
+    async def asked_past_words(self, chat_id: int, lessons: list[str]) -> bool:
+        """Whether Jev, weighing the owner's words (`lessons`), is sure someone in this chat's newest messages wants
+        him, for a note Dom writes him from here (`tell_owner`). No Jev, no answer or an unsure one is no."""
+        if self.jev is None:
+            return False
+        labels = await self.app.store.person_labels(self.app.owner_id)
+        rows = await self.app.store.get_window_from(chat_id, None, TRIAGE_WINDOW * 2)
+        try:
+            with model_request("triage", chat_id, partial(self.model_allowed, chat_id)):
+                await check_model_allowed()
+                verdict = await triage_for_owner(
+                    self.jev, persona_card(self.app.home), self._triage_xml(chat_id, rows), ", ".join(labels) or "the owner",
+                    lessons,
+                )
+        except (JevUnavailable, ModelCallSkipped):
+            return False
+        except Exception:
+            log.exception("could not weigh the owner's words for chat %s", chat_id)
+            return False
+        return verdict.owner_call in ("asking", "urgent")
+
+    async def _triage_arrival_body(self, arrival: Arrival) -> None:
         msg = arrival.msg
         chat_id = msg.chat_id
         store = self.app.store
@@ -335,7 +416,13 @@ class Dispatcher:
         try:
             state, _ = self.presence.peek(await store.get_presence(chat_id), habits)
             scope = store.scope_for(chat_id, msg.chat_type)
+            owner = await self._owner_names(msg, scope)
+            # What the owner taught Dom about pings from here goes to Jev with the question (cross-chat §5.4).
+            lessons = [rule["description"] for rule in ping_lessons(await store.mind_rules(), chat_id, msg.sender_id)] \
+                if owner is not None else []
             if (state == "asleep" and scope != "owner_dm") or (state == "offline" and scope == "friend_dm"):
+                if owner is not None and self.jev is not None:
+                    await self._asleep_owner_check(arrival, scope, owner, lessons)
                 return
             if state == "online" and await store.is_catch_up_pending(chat_id, msg.thread_id):
                 return  # a flood-limited catch-up is waiting to retry as a catch-up, not a plain online turn
@@ -367,15 +454,17 @@ class Dispatcher:
                 if state == "online":
                     arrival.verdict = await triage_online(
                         self.jev, card, xml, owner_dm=scope == "owner_dm", skills=skills,
-                        min_confidence=self.app.config.dispatch.triage_confidence,
+                        min_confidence=self.app.config.dispatch.triage_confidence, owner=owner, lessons=lessons,
                     )
                     self._log_triage(arrival.verdict)
                 elif scope == "owner_dm":
                     arrival.urgency = await triage_urgency(self.jev, card, xml)
                     turn_log.event("triage", mode="away", state=state, urgency=arrival.urgency)
                 else:
-                    arrival.verdict = await triage_offline(self.jev, card, xml)
+                    arrival.verdict = await triage_offline(self.jev, card, xml, owner=owner, lessons=lessons)
                     turn_log.event("triage", mode="offline", state=state, verdict=arrival.verdict)
+                if owner is not None and arrival.verdict is not None:
+                    arrival.note_owner_call(arrival.verdict)
         except (JevUnavailable, ModelCallSkipped):
             return
         except Exception:
@@ -2101,6 +2190,12 @@ class Dispatcher:
             )
             if actions.sticker and sent:
                 self._last_sticker[chat_id] = self.now()
+            if actions.side_summary:  # where the thread stands, said even on a turn that sent nothing
+                try:
+                    if (side := await side_threads.find(app.store, chat_id, thread_id)) is not None:
+                        await side_threads.keep_summary(app.store, side, actions.side_summary, self.now())
+                except Exception:
+                    log.exception("could not keep the side thread's summary in chat %s", chat_id)
             if sent.reaction_result is False:
                 self._reactions_off.add(chat_id)
             if sent:  # Dom has answered, so media he saw as it was won't be attached again: describe it for later turns
@@ -2447,6 +2542,9 @@ class Dispatcher:
                 f"{' '.join(lines)} Say it is built, the tests pass or it runs only where this receipt says so, never "
                 "from the task's own result. "
             )
+            if receipt is not None and isinstance(receipt.get("plugin"), dict):
+                checked += ("It was a plugin build: say you made the plugin only if the receipt says done, and never "
+                            "that it is live or on: it stays off until the owner reviews and approves its card. ")
         async with self._dispatch_slot(chat_id, wait_media=False):
             note = (
                 f"Your desktop task #{ref}{where} {status}. Result: {untrusted(result)} "
@@ -2562,12 +2660,23 @@ class Dispatcher:
         return reminders, tasks
 
     async def _recent_builds(self, chat_id: int) -> list[dict]:
-        """What Dom's code checked on the latest finished builds: what a reply may say about them (turn_ledger)."""
+        """What Dom's code checked on the latest finished builds: what a reply may say about them (turn_ledger). A
+        plugin build's plugin is live only while the registry runs the hash its receipt checked: approved, and those
+        bytes on disk."""
         rows = await self.app.store.desktop_tasks(chat_id, limit=15)
-        return [
-            {"id": row["public_id"], **projects.summary(receipt)}
-            for row in rows if row.get("project") and (receipt := projects.receipt_of(row)) is not None
+        found = [
+            (row, receipt) for row in rows if row.get("project") and (receipt := projects.receipt_of(row)) is not None
         ][:3]
+        live = set()  # the registry's approved plugins: the approved bytes, verified on disk
+        if any(isinstance(receipt.get("plugin"), dict) for _, receipt in found):
+            live = {(plugin.manifest.name, plugin.hash) for plugin in await self.app.plugins.approved()}
+        builds = []
+        for row, receipt in found:
+            summary = {"id": row["public_id"], **projects.summary(receipt)}
+            if isinstance(plugin := receipt.get("plugin"), dict):
+                summary["live"] = (plugin.get("name"), plugin.get("hash")) in live
+            builds.append(summary)
+        return builds
 
     @staticmethod
     def _active_work_note(reminders: list[dict], tasks: list[dict]) -> str:
@@ -2762,6 +2871,14 @@ class Dispatcher:
             note += f"\n{attempt.late_document}"
         if extra_note:
             note += f"\n{extra_note}"
+        # A side thread reads the main chat's latest lines; the main chat reads where its side threads stand. Both from
+        # this chat only (dom.side_threads).
+        if (side := await side_threads.find(app.store, chat_id, newest.thread_id if newest is not None else None)) is not None:
+            note += f"\n{await side_threads.thread_note(app.store, side)}"
+        elif (newest is None or newest.thread_id is None) and (
+            lately := await side_threads.main_note(app.store, chat_id, self.now())
+        ):
+            note += f"\n{lately}"
         if final_bot_turn:
             note += f"\n{BOT_EXIT_NOTE}"
         participants = [m.sender_user_id for m in window if m.role == "user" and m.sender_user_id is not None]
@@ -2882,6 +2999,15 @@ class Dispatcher:
                 note += f"\n{elsewhere}"
             if across := await self.mind.block_for(chat_id, scope, self.now()):
                 note += f"\n{across}"
+            if scope == "owner_dm" and answers_unread:
+                own = [item for item in unread if item.authored]
+                try:
+                    if asks := await answers.answered(
+                        self, [item.text for item in own], [item.msg_id for item in own], self.now(),
+                    ):
+                        note += f"\n{answers.note(asks)}"
+                except Exception:
+                    log.exception("could not check whether the owner answered an ask")
             if recalled := await memory_recall.block_for_turn(
                 app, chat_id, scope, participants, [item.text for item in unread], layered,
             ):
@@ -3018,7 +3144,10 @@ class Dispatcher:
             actions = actions.model_copy(update={"outfit": actions.outfit if actions.outfit in wardrobe else outfit})
         if final_bot_turn:
             bubbles = actions.bubbles[:1] if not actions.no_response else []
-            actions = Actions(bubbles=bubbles or [Bubble(text="I'll leave it there for now.")], elsewhere=actions.elsewhere)
+            actions = Actions(
+                bubbles=bubbles or [Bubble(text="I'll leave it there for now.")], elsewhere=actions.elsewhere,
+                side_summary=actions.side_summary,
+            )
         return actions
 
     async def _send_coding_notice(self, chat_id: int, notes: list[str]) -> None:

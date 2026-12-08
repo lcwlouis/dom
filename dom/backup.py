@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from dom import projects, workspace
+from dom.plugins import uploads
 
 log = logging.getLogger(__name__)
 
@@ -177,6 +178,8 @@ def _home_files(tar: tarfile.TarFile, home: Path, folder: Path, destination: Pat
             continue
         if folder == home and name in (workspace.WORKSPACE_DIR, projects.PROJECTS_DIR):
             _archive_workspace(tar, home, name)  # the desktop writes there: walked by descriptors, not by name
+            continue
+        if folder == home and name == uploads.FOLDER:  # friends' uploads to plugin pages: never in backups (spec §7)
             continue
         if folder == home and name.startswith("traces.db"):  # debug traces: large and short-lived (tracer.retention_days)
             continue

@@ -1,4 +1,4 @@
-"""Expose approved plugin tools and the owner-only draft tool."""
+"""Expose approved plugin tools and the owner-only tool that starts a plugin build."""
 
 from __future__ import annotations
 
@@ -8,13 +8,12 @@ import logging
 from typing import TYPE_CHECKING
 
 from dom.desktop.tools import untrusted
-from dom import guard
-from dom.guard import check_local_private_text
+from dom import guard, projects
+from dom.guard import check_local_private_text, check_url_private_text
 from dom.models import Scope
 from dom.plugins.manifest import Plugin, ToolManifest
-from dom.plugins.runner import MAX_OUTPUT, PluginError
-from dom.skills import BODY_LIMIT
-from dom.tools import Tool, TurnCtx
+from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError
+from dom.tools import Tool, TurnCtx, _start_desktop_task
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 log = logging.getLogger(__name__)
@@ -25,34 +24,143 @@ if TYPE_CHECKING:
     from dom.telegram.handlers import App
 
 
+BRIEF_LIMIT = 1800  # with "Make the plugin <name>. " it stays within a desktop task's 2,000 characters
+
+
 async def _draft(args: dict, ctx: TurnCtx) -> str:
+    """Make a plugin the one way there is (plugins-as-builds spec §3, decision 1): a build in its plugin project, whose
+    receipt, when done, files the card the owner reviews. Held on a start card after outside content, as any build."""
     app = ctx.app
     if app is None or not ctx.is_owner_dm():
-        return "error: plugins can only be drafted in the owner's DM"
+        return "error: plugins can only be made in the owner's DM"
+    if not app.config.desktop.builds.enabled or ctx.desktop is None:
+        return ("error: Not started: plugins are made by builds on the desktop, and builds are off here, so you can't "
+                "make one now. Tell the owner.")
+    name, brief, why = args.get("name"), args.get("brief"), args.get("why")
     try:
-        proposal_id = await app.proposals.create("plugin", "", args, "draft_plugin")
-    except (OSError, ValueError) as error:
-        return f"error: {error}"
-    return json.dumps({"id": await app.store.public_id("p", proposal_id)})
+        project = projects.plugin_project(projects.check_plugin(name))
+        if not isinstance(brief, str) or not brief.strip() or len(brief) > BRIEF_LIMIT:
+            raise ValueError(f"brief must be 1 to {BRIEF_LIMIT} characters")
+        if why is not None and not isinstance(why, str):
+            raise ValueError("why must be text")
+        urls = projects.check_samples(args.get("sample_urls"))
+        check_local_private_text(app.config, app.home, [name, brief, why or ""])
+        check_url_private_text(app.config, app.home, urls)
+        existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
+    except (ValueError, projects.ProjectError) as error:
+        return f"error: Not started: {error}."
+    task = {"brief": f"Make the plugin {name}. {brief.strip()}", "plugin": name}
+    if args.get("sample_urls"):
+        task["sample_urls"] = args["sample_urls"]  # checked with the build spec: public https:// only
+    if existing is None:  # a new plugin project: its one-line why, written to dom-project.toml
+        task["why"] = " ".join((why or brief).split())[:projects.WHY_LIMIT]
+    return await _start_desktop_task(task, ctx)
 
 
 DRAFT_PLUGIN_TOOL = Tool(
     name="draft_plugin",
     description=(
-        "Request a Python plugin draft for owner review. Describe what it should do, the agent tools, Telegram "
-        "commands or dashboard panels it needs, and whether it needs owner-only offline storage or network access. "
-        "Use only public information. Leave out private notes, chat history, memory and credentials."
+        "Make a Python plugin: this starts a build on the desktop that writes it, with tests, in its project "
+        "plugin-<name>. Describe in brief what it should do, the agent tools, Telegram commands or dashboard panels "
+        "it needs, and whether it needs owner-only offline storage or network access; why is one line for a new "
+        "plugin. A network plugin's build has no internet: give up to 3 public https:// sample_urls of the pages it "
+        "reads, which Dom saves once before the internet is cut, for its offline tests. Use only public information. Leave out private notes, chat history, memory and credentials. When the "
+        "build is done, your own code checks it, and a card waits for the owner's review. Say you made it only when "
+        "the build's receipt says done, and that it is live only once the owner has approved it."
     ),
     schema={
         "type": "object",
         "properties": {
             "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$"},
-            "brief": {"type": "string", "maxLength": BODY_LIMIT},
+            "why": {"type": "string", "maxLength": projects.WHY_LIMIT},
+            "brief": {"type": "string", "maxLength": BRIEF_LIMIT},
+            "sample_urls": {"type": "array", "items": {"type": "string", "maxLength": 500}, "maxItems": projects.SAMPLES},
         },
         "required": ["name", "brief"],
     },
     handler=_draft,
     scopes={"owner_dm"},
+)
+
+
+async def _pitches(args: dict, ctx: TurnCtx) -> str:
+    """Turn plugin pitches on or off, in config.toml and the running config (the Settings switch "Pitch plugins")."""
+    from dom import plugin_pitches
+
+    app = ctx.app
+    if app is None or not ctx.is_owner_dm():
+        return "error: only the owner can change this, in his DM"
+    on = args.get("on")
+    if not isinstance(on, bool):
+        return "error: on must be true or false"
+    try:
+        await plugin_pitches.set_switch(app, on)
+    except Exception as error:  # the file could not be read or written: say so, never "done"
+        log.warning("could not save the plugin pitches switch: %s", type(error).__name__)
+        return "error: Not saved: config.toml could not be changed. Tell the owner to use Settings → Pitch plugins."
+    if on and not plugin_pitches.enabled(app):
+        return "Saved: plugin pitches are on, but none will come while builds are off here. Tell the owner."
+    return "Saved: plugin pitches are on." if on else "Saved: plugin pitches are off. No more plugin pitches until he turns them back on."
+
+
+PLUGIN_PITCHES_TOOL = Tool(
+    name="plugin_pitches",
+    description=(
+        "Turn your plugin pitches on or off: the occasional offer, after your nightly reflection, to build a plugin for "
+        "something the owner keeps asking you for that you can't do. Use it when he asks you to stop (or start again) "
+        "pitching plugins. Say it's done only after this returns Saved."
+    ),
+    schema={"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]},
+    handler=_pitches,
+    scopes={"owner_dm"},
+)
+
+
+async def _share_page(args: dict, ctx: TurnCtx) -> str:
+    """Post a button that opens an approved plugin's page, as a Telegram Mini App, in this chat (spec §7)."""
+    from aiogram.types import InlineKeyboardButton
+
+    from dom import notice
+
+    app = ctx.app
+    pages = getattr(app, "pages", None)
+    if app is None or pages is None or not pages.mini_app:
+        return "error: Not shared: plugin pages can't be shared here. Tell the owner."
+    name = args.get("plugin")
+    if not isinstance(name, str):
+        return "error: plugin must be a plugin's name"
+    try:
+        link, share, new = await pages.share(name, ctx.chat_id, ctx.scope,
+                                             "owner" if ctx.sender_id == app.owner_id else "dom")
+    except ValueError as error:
+        return f"error: Not shared: {error}"
+    plugin = next((plugin for plugin in await app.plugins.approved() if plugin.manifest.name == name), None)
+    try:
+        if plugin is None or plugin.manifest.page is None:
+            raise ValueError("the plugin was turned off meanwhile")
+        title = notice.shorten(plugin.manifest.page.title, 40)
+        await notice.send_notice(
+            app, ctx.chat_id, title, ["Opens in Telegram for anyone in this chat. It works for 7 days."],
+            buttons=[InlineKeyboardButton(text=f"Open {title}", url=link)],
+        )
+    except Exception as error:  # no button went out: no share is left behind without one
+        log.warning("could not post a plugin page button: %s", type(error).__name__)
+        if new:  # a share that was already live keeps its earlier button
+            await pages.stop_share(share)
+        return "error: Not shared: the button could not be posted."
+    return f"Shared: a button that opens {title} is in the chat now. Don't post the link yourself."
+
+
+SHARE_PAGE_TOOL = Tool(
+    name="share_plugin_page",
+    description=(
+        "Post a button in this chat that opens an approved plugin's page (its own small app) inside Telegram, for "
+        "anyone in the chat. Use it when someone asks to use or see a plugin's page here. The page shows only in chats "
+        "its plugin offers it in. Say it's shared only after this returns Shared."
+    ),
+    schema={"type": "object", "properties": {"plugin": {"type": "string", "maxLength": 64}}, "required": ["plugin"]},
+    handler=_share_page,
+    scopes={"owner_dm", "friend_dm", "group"},
 )
 
 
@@ -91,37 +199,56 @@ async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict
     return True
 
 
+async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx: TurnCtx) -> tuple[str, str]:
+    """One call of an approved plugin's tool, with every check a call gets: scope, size, private notes, the leak
+    check, and exactly the approved bytes. ("ok", the plugin's text), ("plugin", the error it raised) or ("dom", why
+    Dom refused or could not run it). Used by Dom's turns (`_tool`) and by plugin pages (dom.web.plugin_pages)."""
+    if ctx.scope not in tool.scopes:
+        return "dom", "tool not available here"
+    if not isinstance(args, dict):
+        return "dom", "plugin arguments must be a JSON object"
+    try:
+        encoded = json.dumps(args, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        return "dom", "plugin arguments must be JSON"
+    if len(encoded.encode("utf-8")) > MAX_ARGUMENT_BYTES:
+        return "dom", "plugin arguments are limited to 4 KB"
+    try:
+        check_local_private_text(app.config, app.home, _argument_texts(args))
+        try:
+            if await _held_by_leak_check(app, ctx, plugin, args):
+                return "dom", "arguments held back because they looked like private information"
+        except ModelCallSkipped:
+            return "dom", "plugin call skipped"
+        # The registry lock covers only the approval check. The runner pins the hash again and refuses
+        # to queue behind another plugin, so a slow plugin never stalls approvals or scans.
+        with app.plugin_runner.active(plugin.manifest.name):
+            folder = await app.plugins.approved_folder(plugin)
+            if folder is None:
+                return "dom", "plugin changed or is no longer approved"
+            # The owner's DM keeps the plugin's one blob; any other chat gets its own partition (spec §7, decision 6).
+            partition = None if ctx.scope == "owner_dm" else ctx.chat_id
+            result = await asyncio.to_thread(
+                app.plugin_runner.run, folder, tool.name, args, plugin.manifest, approved_hash=plugin.hash,
+                chat=partition,
+            )
+    except PluginBusy as error:
+        return "busy", str(error)
+    except PluginError as error:
+        return "plugin", str(error)
+    except (OSError, ValueError, RuntimeError):
+        return "dom", "plugin could not run with these arguments"
+    return "ok", result
+
+
 def _tool(app: App, plugin: Plugin, tool: ToolManifest) -> Tool:
     async def call(args: dict, ctx: TurnCtx) -> str:
-        if ctx.scope not in tool.scopes:
-            return "error: tool not available here"
-        try:
-            encoded = json.dumps(args, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-        except (TypeError, ValueError, RecursionError):
-            return "error: plugin arguments must be JSON"
-        if len(encoded.encode("utf-8")) > MAX_ARGUMENT_BYTES:
-            return "error: plugin arguments are limited to 4 KB"
-        try:
-            check_local_private_text(app.config, app.home, _argument_texts(args))
-            try:
-                if await _held_by_leak_check(app, ctx, plugin, args):
-                    return "error: arguments held back because they looked like private information"
-            except ModelCallSkipped:
-                return "error: plugin call skipped"
-            # The registry lock covers only the approval check. The runner pins the hash again and refuses
-            # to queue behind another plugin, so a slow plugin never stalls approvals or scans.
-            with app.plugin_runner.active(plugin.manifest.name):
-                folder = await app.plugins.approved_folder(plugin)
-                if folder is None:
-                    return "error: plugin changed or is no longer approved"
-                result = await asyncio.to_thread(
-                    app.plugin_runner.run, folder, tool.name, args, plugin.manifest, approved_hash=plugin.hash,
-                )
-        except PluginError as error:
-            return untrusted(f"error: {error}", limit=WRAPPED_OUTPUT_LIMIT)
-        except (OSError, ValueError, RuntimeError):
-            return "error: plugin could not run with these arguments"
-        return untrusted(result, limit=WRAPPED_OUTPUT_LIMIT)
+        kind, text = await run_tool(app, plugin, tool, args, ctx)
+        if kind == "ok":
+            return untrusted(text, limit=WRAPPED_OUTPUT_LIMIT)
+        if kind in ("plugin", "busy"):  # the plugin's own words (busy: as PluginError said it before)
+            return untrusted(f"error: {text}", limit=WRAPPED_OUTPUT_LIMIT)
+        return f"error: {text}"
 
     return Tool(plugin.tool_name(tool), tool.description, tool.parameters, call, set(tool.scopes), live=True)
 
