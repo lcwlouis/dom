@@ -151,6 +151,8 @@ def ensure_entity(
     was merged into. Never logged: making an empty page changes nothing Dom knows."""
     if kind not in ENTITY_KINDS:
         raise ValueError(f"unknown page kind {kind!r}")
+    if default_visibility == vis.ANY:
+        raise ValueError("only the owner widens a page to Anywhere (engine.Unit.set_default_visibility)")
     if (found := find_entity(conn, kind, key)) is not None:
         return int(found["id"])
     default = default_visibility or vis.initial_default(kind, source_chat_id, owner_chat_id)
@@ -265,6 +267,8 @@ def visible_facts(
     facts_: Iterable[dict[str, Any]], where: vis.Where, owner_chat_id: str,
 ) -> list[dict[str, Any]]:
     """The rows of `facts_` that `where` may read: the one filter every prompt, recall and search applies."""
+    if where.scope == "owner_dm" and where.chat_id != str(owner_chat_id):
+        where = vis.Where(where.chat_id, "friend_dm", where.present)  # only the owner's own DM reads everything
     return [
         fact for fact in facts_
         if vis.visible(audience(fact, owner_chat_id), where, fact["entity_kind"], fact["about_entity_id"])

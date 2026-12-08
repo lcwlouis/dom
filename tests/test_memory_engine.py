@@ -355,3 +355,151 @@ def test_reflections_are_a_separate_table_no_fact_read_touches(store):
     with pytest.raises(sqlite3.IntegrityError):
         store._conn.execute("INSERT INTO memory_facts (about_entity_id, text, voice, source_kind, layer, content_hash, "
                             "created_at, updated_at) VALUES (1, 'x', 'dom_own', 'owner', 'hot', 'h', 'n', 'n')")
+
+
+# ---- review findings (PR #292) -----------------------------------------------------------------------
+
+
+def test_no_writer_but_the_owner_can_add_a_fact_wider_than_its_floor(store):
+    def run(conn):
+        return engine.open_unit(conn, "memory_pass", "x").add(
+            owner_page(conn), "Owner secret", voice="said", source_kind="owner", override="any")
+    with pytest.raises(Refused) as caught:
+        tx(store, run)
+    assert caught.value.code == "widen_needs_owner"
+    with pytest.raises(ValueError):
+        tx(store, lambda conn: db.ensure_entity(conn, "person", "9", "Nine", str(OWNER), default_visibility="any"))
+
+
+def test_undo_keeps_sources_and_links_added_later(store):
+    said = [message(store, OWNER, f"m{n}", sender=OWNER) for n in range(3)]
+
+    def run(conn):
+        unit = engine.open_unit(conn, "memory_pass", "x")
+        return unit.add(owner_page(conn), "Likes tea", voice="said", source_kind="chat", source_chat_id=str(OWNER),
+                        message_ids=[said[0]], layer="hot")
+
+    fact_id = tx(store, run)
+    unit_id, _ = demote(store, fact_id)
+    tx(store, lambda conn: engine.open_unit(conn, "memory_pass", "y").add_source(fact_id, message_ids=said[1:]))
+    e1 = tx(store, friend_page)
+    e2 = tx(store, lambda conn: db.group_entity(conn, OWNER, GROUP, "G"))
+    link1 = tx(store, lambda conn: (u := engine.open_unit(conn, "owner", "l1")).link(fact_id, e1) or u.id)
+    tx(store, lambda conn: engine.open_unit(conn, "owner", "l2").link(fact_id, e2))
+    tx(store, lambda conn: engine.undo_unit(conn, unit_id))
+    assert {s["message_id"] for s in db.sources(store._conn, fact_id)} == set(said)
+    tx(store, lambda conn: engine.undo_unit(conn, link1))
+    assert db.links(store._conn, fact_id) == [e2]
+
+
+def test_forget_scrubs_the_inbox_card_it_came_from(store):
+    def run(conn):
+        unit = engine.open_unit(conn, "import", "Import")
+        card = unit.inbox_create("import_fact", "Has a rare condition", "Waiting to be filed")
+        fact_id = unit.add(owner_page(conn), "Has a rare condition", voice="said", source_kind="import")
+        unit.inbox_resolve(card, fact_id=fact_id)
+        dispute = unit.inbox_create("disputed", "Has a rarer condition", "New wording", target_fact_id=fact_id)
+        return fact_id, card, dispute
+
+    fact_id, card, dispute = tx(store, run)
+    tx(store, lambda conn: engine.forget_fact(conn, fact_id))
+    for table in ("memory_inbox", "memory_events"):
+        for row in store._conn.execute(f"SELECT * FROM {table}"):
+            assert "condition" not in json.dumps(tuple(row)).lower(), (table, tuple(row))
+
+
+def test_ids_are_never_reused_after_forget(store):
+    first, _ = add_owner_fact(store, "First")
+    tx(store, lambda conn: engine.forget_fact(conn, first))
+    second, _ = add_owner_fact(store, "Second")
+    assert second != first
+    assert tx(store, lambda conn: engine.forget_preview(conn, second)).history == 1
+
+
+def test_undoing_an_undo_after_a_source_id_was_reused_does_not_crash(store):
+    said = message(store, OWNER, "z", sender=OWNER)
+
+    def run(conn):
+        unit = engine.open_unit(conn, "memory_pass", "x")
+        return unit.id, unit.add(owner_page(conn), "Fact Z", voice="said", source_kind="chat",
+                                 source_chat_id=str(OWNER), message_ids=[said])
+    unit_id, _ = tx(store, run)
+    undo = tx(store, lambda conn: engine.undo_unit(conn, unit_id))
+    other, _ = add_owner_fact(store, "Other")
+    tx(store, lambda conn: engine.open_unit(conn, "memory_pass", "y").add_source(other, message_ids=[said]))
+    tx(store, lambda conn: engine.undo_unit(conn, undo))
+    assert store._conn.execute("SELECT COUNT(*) FROM memory_facts WHERE text = 'Fact Z'").fetchone()[0] == 1
+
+
+def test_undoing_any_move_down_by_dom_makes_him_ask(store):
+    fact_id, _ = add_owner_fact(store)
+    unit_id = tx(store, lambda conn: (u := engine.open_unit(conn, "memory_pass", "x")).set_layer(fact_id, "warm") or u.id)
+    tx(store, lambda conn: engine.undo_unit(conn, unit_id))
+    assert db.fact_row(store._conn, fact_id)["demote_policy"] == "ask"
+
+
+def test_keep_in_mind_restores_the_layer_it_came_from(store):
+    fact_id, _ = add_owner_fact(store, layer="warm")
+
+    def run(conn):
+        unit = engine.open_unit(conn, "auto_demote", "x")
+        unit.set_layer(fact_id, "cold")
+        return conn.execute("SELECT id FROM memory_events WHERE unit_id = ? AND op = 'demote'", (unit.id,)).fetchone()[0]
+    event = tx(store, run)
+    tx(store, lambda conn: engine.undo_demotion(conn, event))
+    assert db.fact_row(store._conn, fact_id)["layer"] == "warm"
+
+
+def test_merge_checks_first_and_its_undo_takes_the_copied_sources_back(store):
+    a_msg, b_msg = message(store, OWNER, "a", sender=OWNER), message(store, OWNER, "b", sender=OWNER)
+
+    def seed(conn):
+        unit = engine.open_unit(conn, "memory_pass", "seed")
+        page = owner_page(conn)
+        a = unit.add(page, "Tea", voice="said", source_kind="chat", source_chat_id=str(OWNER), message_ids=[a_msg])
+        b = unit.add(page, "Drinks tea", voice="said", source_kind="chat", source_chat_id=str(OWNER), message_ids=[b_msg])
+        return a, b
+    a, b = tx(store, seed)
+    with pytest.raises(Refused):
+        tx(store, lambda conn: engine.open_unit(conn, "memory_pass", "m").merge(99999, [b], "x"))
+    with pytest.raises(Refused):
+        tx(store, lambda conn: engine.open_unit(conn, "memory_pass", "m").merge(a, [99999], "x"))
+    unit_id = tx(store, lambda conn: (u := engine.open_unit(conn, "memory_pass", "m")).merge(a, [b], "Likes tea") or u.id)
+    tx(store, lambda conn: engine.undo_unit(conn, unit_id))
+    assert {s["message_id"] for s in db.sources(store._conn, a)} == {a_msg}
+    assert db.fact_row(store._conn, a)["text"] == "Tea"
+    assert db.fact_row(store._conn, b)["status"] == "current"
+
+
+def test_a_partial_undo_that_can_undo_nothing_refuses(store):
+    fact_id, unit_id = add_owner_fact(store, actor="memory_pass")
+    tx(store, lambda conn: engine.open_unit(conn, "owner", "c").correct(fact_id, "Changed"))
+    with pytest.raises(UndoConflict):
+        tx(store, lambda conn: engine.undo_unit(conn, unit_id, partial=True))
+    assert store._conn.execute("SELECT COUNT(*) FROM memory_change_units WHERE actor = 'undo'").fetchone()[0] == 0
+
+
+def test_undoing_an_add_that_another_fact_points_at_is_a_conflict(store):
+    old, _ = add_owner_fact(store, "Walks after lunch")
+
+    def run(conn):
+        unit = engine.open_unit(conn, "memory_pass", "x")
+        return unit.id, unit.add(owner_page(conn), "Walks after dinner", voice="said", source_kind="owner")
+    unit_id, new = tx(store, run)
+    tx(store, lambda conn: engine.open_unit(conn, "owner", "r").replace(old, new))
+    with pytest.raises(UndoConflict):
+        tx(store, lambda conn: engine.undo_unit(conn, unit_id))
+
+
+def test_a_unit_must_be_inside_a_transaction(store):
+    with pytest.raises(AssertionError):
+        engine.open_unit(store._conn, "owner", "x")
+
+
+def test_owner_dm_scope_needs_the_owners_chat():
+    from dom.memory import visibility as vis
+
+    fake = {"id": 1, "about_entity_id": 1, "source_chat_id": None, "source_kind": "owner", "visibility_override": None,
+            "entity_default": "owner_dm", "entity_chat": None, "entity_kind": "owner"}
+    assert db.visible_facts([fake], vis.Where(str(OWNER), "owner_dm"), str(OWNER)) == [fake]
+    assert db.visible_facts([fake], vis.Where("999", "owner_dm"), str(OWNER)) == []

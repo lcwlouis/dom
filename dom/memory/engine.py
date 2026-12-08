@@ -26,6 +26,7 @@ ACTORS = ("memory_pass", "import", "auto_demote", "date_age", "owner", "doctor",
 FORGOTTEN = "Forgotten fact"
 KEEP_IN_MIND_REASON = "You moved it back to Always in mind; Dom will ask before moving it down again"
 _VOLATILE = frozenset({"updated_at", "last_used_at", "use_count", "_sources", "_links"})
+_OWNERISH = ("owner", "undo", "migration")  # actors that may widen who sees a fact past where it was said
 _INVERSE = {"add": "remove", "remove": "add", "demote": "promote", "promote": "demote"}
 
 
@@ -52,6 +53,7 @@ class Unit:
     actor: str
     seq: int = 0
     corroborated: list[int] = field(default_factory=list)
+    owner_chat: str = ""
 
     # ---- logging ----------------------------------------------------------
 
@@ -115,6 +117,7 @@ class Unit:
         _check(kind in db.FACT_KINDS and status in db.STATUSES and layer in db.LAYERS, "bad_field")
         _check(policy in db.POLICIES, "bad_policy")
         _check(override is None or vis.valid(override), "bad_visibility")
+        self._may_set(override, {"source_kind": source_kind, "source_chat_id": source_chat_id})
         message_ids = tuple(dict.fromkeys(int(m) for m in message_ids))
         if source_kind == "chat":
             _check(source_chat_id is not None, "chat_fact_needs_chat")
@@ -184,18 +187,27 @@ class Unit:
 
     def merge(self, keep_id: int, other_ids: Iterable[int], text: str | None = None, *, reason: str = "") -> None:
         """Several facts that say one thing become `keep_id` (reworded to `text` if given); the others are Replaced by
-        it and their sources move over. All or nothing, like every unit."""
+        it and their sources move over, logged so Undo takes them back. Every id is checked before anything changes."""
         others = [int(o) for o in dict.fromkeys(other_ids) if int(o) != keep_id]
         _check(bool(others), "nothing_to_merge")
-        if text is not None:
-            self.correct(keep_id, text, reason=reason)
+        self._fact(keep_id)
         for other in others:
             self._fact(other)
+        if text is not None:
+            _text(text)
+            self.correct(keep_id, text, reason=reason)
+        before = self._fact_state(keep_id)
+        for other in others:
             self.conn.execute(
                 "INSERT INTO memory_fact_sources (fact_id, message_id, import_batch_id, excerpt, noted_at) "
                 "SELECT ?, message_id, import_batch_id, excerpt, noted_at FROM memory_fact_sources WHERE fact_id = ?",
                 (keep_id, other),
             )
+        after = db.fact_state(self.conn, keep_id)
+        if after is not None and after["_sources"] != before["_sources"]:
+            self.log("merge", f"Took in the sources of merged facts: {after['text']}", fact_id=keep_id,
+                     before=before, after=after, reason=reason)
+        for other in others:
             self._update(other, "merge", {"status": "replaced", "superseded_by_fact_id": keep_id},
                          "Merged into another fact: {text}", reason)
 
@@ -222,7 +234,7 @@ class Unit:
         """The fact's own audience (None: back to the page's default). Widening is for the owner alone; the caller
         (a dashboard action) checks the text for secrets first."""
         _check(override is None or vis.valid(override), "bad_visibility")
-        _check(self.actor in ("owner", "undo", "migration") or override in (None, vis.OWNER_DM), "widen_needs_owner")
+        self._may_set(override, self._fact(fact_id))
         self._update(fact_id, "set_visibility", {"visibility_override": override}, "Changed who can see: {text}",
                      reason)
 
@@ -258,7 +270,7 @@ class Unit:
 
     def set_default_visibility(self, entity_id: int, default: str, *, reason: str = "") -> None:
         _check(default in vis.DEFAULTS, "bad_visibility")
-        _check(self.actor in ("owner", "undo", "migration"), "widen_needs_owner")
+        _check(self.actor in _OWNERISH, "widen_needs_owner")
         before = self._live_entity(entity_id)
         if before["default_visibility"] == default:
             return
@@ -310,20 +322,31 @@ class Unit:
                  fact_id=target_fact_id, after=db.inbox_row(self.conn, inbox_id), reason=reason)
         return inbox_id
 
-    def inbox_resolve(self, inbox_id: int, state: str = "resolved", *, reason: str = "") -> None:
+    def inbox_resolve(
+        self, inbox_id: int, state: str = "resolved", *, reason: str = "", fact_id: int | None = None,
+    ) -> None:
+        """Close a card. `fact_id`: the fact it became, recorded on the card so a Forget of that fact blanks it too."""
         _check(state in ("resolved", "dismissed"), "bad_state")
         before = db.inbox_row(self.conn, inbox_id)
         _check(before is not None, "no_such_item")
         assert before is not None
         self.conn.execute(
-            "UPDATE memory_inbox SET state = ?, resolved_unit_id = ?, updated_at = ? WHERE id = ?",
-            (state, self.id, db.now(), inbox_id),
+            "UPDATE memory_inbox SET state = ?, resolved_unit_id = ?, updated_at = ?, "
+            "target_fact_id = COALESCE(target_fact_id, ?) WHERE id = ?",
+            (state, self.id, db.now(), fact_id, inbox_id),
         )
         self.log("inbox_resolve", f"Settled: {before['proposed_text']}"[:300], inbox_id=inbox_id,
                  fact_id=before["target_fact_id"], before=before, after=db.inbox_row(self.conn, inbox_id),
                  reason=reason)
 
     # ---- helpers ----------------------------------------------------------
+
+    def _may_set(self, override: str | None, fact: dict[str, Any]) -> None:
+        """Only the owner widens: any other writer may set an override no wider than where the fact was said."""
+        if override is None or self.actor in _OWNERISH:
+            return
+        floor = vis.ceiling(fact, self.owner_chat)
+        _check(vis.narrowest(override, floor) == override, "widen_needs_owner")
 
     def _fact(self, fact_id: int) -> dict[str, Any]:
         row = db.fact_row(self.conn, fact_id)
@@ -378,11 +401,15 @@ def open_unit(conn: sqlite3.Connection, actor: str, label: str, *, chat_id: str 
     """A new change unit inside the caller's transaction."""
     if actor not in ACTORS:
         raise ValueError(f"unknown actor {actor!r}")
+    assert conn.in_transaction, "a change unit runs inside one transaction (Store.pac_tx)"
     cur = conn.execute(
         "INSERT INTO memory_change_units (actor, chat_id, label, reason, created_at) VALUES (?, ?, ?, ?, ?)",
         (actor, chat_id, label[:200], reason[:300], db.now()),
     )
-    return Unit(conn, int(cur.lastrowid), actor)
+    owner = conn.execute(
+        "SELECT telegram_user_id FROM memory_entities WHERE kind = 'owner' AND entity_key = 'owner'",
+    ).fetchone()
+    return Unit(conn, int(cur.lastrowid), actor, owner_chat=str(owner[0]) if owner and owner[0] is not None else "")
 
 
 def drop_if_empty(unit: Unit) -> None:
@@ -400,6 +427,9 @@ def _events(conn: sqlite3.Connection, where: str, args: Sequence[Any]) -> list[d
     return [dict(zip(cols, row)) for row in conn.execute(
         f"SELECT {', '.join(cols)} FROM memory_events WHERE {where} ORDER BY seq DESC", args,
     )]
+
+
+_TABLES = {"memory_facts": db.FACT_COLUMNS, "memory_entities": db.ENTITY_COLUMNS, "memory_inbox": db.INBOX_COLUMNS}
 
 
 def _target(event: dict[str, Any]) -> tuple[str, int] | None:
@@ -432,12 +462,55 @@ def _reversible(event: dict[str, Any]) -> bool:
     return event["op"] != "forget" and (event["before_json"] is not None or event["after_json"] is not None)
 
 
-def _clean(conn: sqlite3.Connection, event: dict[str, Any]) -> bool:
-    """Whether the row an event changed still stands exactly as the event left it."""
+@dataclass(frozen=True)
+class _Change:
+    """What one event changed on its row: the columns, and the links and sources it added or removed."""
+
+    fields: tuple[str, ...]
+    links_added: frozenset[int]
+    links_removed: frozenset[int]
+    sources_added: tuple[dict[str, Any], ...]
+    sources_removed: tuple[dict[str, Any], ...]
+
+
+def _change(before: dict[str, Any], after: dict[str, Any]) -> _Change:
+    keys = (set(before) | set(after)) - _VOLATILE
+    before_links, after_links = set(before.get("_links", [])), set(after.get("_links", []))
+    before_sources = {s["id"]: s for s in before.get("_sources", [])}
+    after_sources = {s["id"]: s for s in after.get("_sources", [])}
+    return _Change(
+        tuple(sorted(k for k in keys if before.get(k) != after.get(k))),
+        frozenset(after_links - before_links), frozenset(before_links - after_links),
+        tuple(s for i, s in after_sources.items() if i not in before_sources),
+        tuple(s for i, s in before_sources.items() if i not in after_sources),
+    )
+
+
+def _clean(conn: sqlite3.Connection, event: dict[str, Any], undone_with: frozenset[int] = frozenset()) -> bool:
+    """Whether what the event changed still stands as the event left it. A change made later to other columns of the
+    same fact does not block it; a later change to the same columns, or a later Forget, does."""
     target = _target(event)
     if target is None or not _reversible(event):
         return False
-    return _same(_current(conn, *target), db.loads(event["after_json"]))
+    before, after = db.loads(event["before_json"]), db.loads(event["after_json"])
+    current = _current(conn, *target)
+    if after is None:  # the event deleted the row
+        return current is None
+    if current is None:
+        return False
+    if before is None:  # the event made the row: undoing deletes it, so it must be untouched and nothing may point at it
+        pointing = {row[0] for row in conn.execute(
+            "SELECT id FROM memory_facts WHERE superseded_by_fact_id = ? AND id != ?", (target[1], target[1]),
+        )} if target[0] == "memory_facts" else set()
+        if pointing - undone_with:  # a fact outside this undo was replaced by this one
+            return False
+        return _same(current, after)
+    change = _change(before, after)
+    links = set(current.get("_links", []))
+    sources = {s["id"] for s in current.get("_sources", [])}
+    return (all(current.get(k) == after.get(k) for k in change.fields)
+            and change.links_added <= links and not (change.links_removed & links)
+            and all(s["id"] in sources for s in change.sources_added))
 
 
 def undoable(conn: sqlite3.Connection, unit_id: int) -> bool:
@@ -448,9 +521,10 @@ def undoable(conn: sqlite3.Connection, unit_id: int) -> bool:
 
 
 def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, label: str = "") -> int:
-    """Reverse a whole unit in one new `undo` unit, newest op first. If any fact changed since (a later edit, or a
-    Forget), nothing is undone and `UndoConflict` names those facts, unless `partial`, which undoes the untouched ops
-    only. Undoing Dom's move of a fact out of Always in mind also makes Dom ask before moving it again (M3)."""
+    """Reverse a whole unit in one new `undo` unit, newest op first. If any fact changed since in a way the unit's
+    ops touched (a later edit of the same field, or a Forget), nothing is undone and `UndoConflict` names those facts,
+    unless `partial`, which undoes the untouched ops only. Undoing Dom's move of a fact out of Always in mind also
+    makes Dom ask before moving it again (M3)."""
     unit = conn.execute("SELECT actor, undone_by_unit_id, label FROM memory_change_units WHERE id = ?",
                         (unit_id,)).fetchone()
     if unit is None:
@@ -464,89 +538,102 @@ def undo_unit(conn: sqlite3.Connection, unit_id: int, *, partial: bool = False, 
     if not events:
         raise Refused("nothing_to_undo")
     dirty = _dirty(conn, events)
-    if dirty and not partial:
-        raise UndoConflict(sorted({e["fact_id"] for e in dirty if e["fact_id"] is not None}))
+    conflict = sorted({e["fact_id"] for e in events if e["id"] in dirty and e["fact_id"] is not None})
+    if dirty and (not partial or len(dirty) == len(events)):
+        raise UndoConflict(conflict)
     undo = open_unit(conn, "undo", label or f"Undid: {unit_label}")
-    reversed_all = True
     for event in events:
-        if event in dirty:
-            reversed_all = False
+        if event["id"] in dirty:
             continue
         _reverse(undo, event)
-        if actor == "auto_demote" and event["op"] == "demote" and event["fact_id"] is not None:
+        if event["op"] == "demote" and actor not in ("owner", "undo") and event["fact_id"] is not None:
             undo.set_policy(event["fact_id"], "ask", reason=KEEP_IN_MIND_REASON)
-    if reversed_all:
+    if not dirty:
         conn.execute("UPDATE memory_change_units SET undone_by_unit_id = ? WHERE id = ?", (undo.id, unit_id))
     return undo.id
 
 
-def _dirty(conn: sqlite3.Connection, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Events whose row changed after them. Within the unit, only each row's last event must match the row now; its
-    earlier events are checked against the event that came after them."""
-    dirty, latest = [], {}
+def _dirty(conn: sqlite3.Connection, events: list[dict[str, Any]]) -> set[int]:
+    """Ids of events whose change no longer stands. Within one unit each op's snapshot follows the previous one, so a
+    row's earlier events stand or fall with its newest one."""
+    dirty: set[int] = set()
+    newest: dict[tuple[str, int], bool] = {}
     for event in events:  # newest first
         target = _target(event)
-        key = target
-        if key is None:
-            dirty.append(event)
+        if target is None:
+            dirty.add(event["id"])
             continue
-        if key not in latest:
-            latest[key] = event
-            if not _clean(conn, event):
-                dirty.append(event)
-        elif latest[key] in dirty:
-            dirty.append(event)
-        else:
-            later = latest[key]
-            if not _same(db.loads(later["before_json"]), db.loads(event["after_json"])):
-                dirty.append(event)
-            latest[key] = event
+        if target not in newest:
+            # facts this same undo reverses, whose pointers at a fact the unit made go back with them
+            clean_facts = frozenset(t[1] for t, ok in newest.items() if ok and t[0] == "memory_facts")
+            newest[target] = _clean(conn, event, clean_facts)
+        if not newest[target]:
+            dirty.add(event["id"])
     return dirty
 
 
 def _reverse(undo: Unit, event: dict[str, Any]) -> None:
     table, row_id = _target(event)  # type: ignore[misc]
     before, after = db.loads(event["before_json"]), db.loads(event["after_json"])
-    _restore(undo.conn, table, row_id, before)
-    now_row = _current(undo.conn, table, row_id)
+    conn = undo.conn
+    was = _current(conn, table, row_id)
+    if before is None:
+        conn.execute(f"DELETE FROM {table} WHERE id = ?", (row_id,))
+    elif after is None:
+        _insert(conn, table, before)
+    else:
+        change = _change(before, after)
+        fields = [k for k in change.fields if k in _TABLES[table] and k != "id"]
+        if fields:
+            conn.execute(
+                f"UPDATE {table} SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
+                (*[before.get(k) for k in fields], row_id),
+            )
+        if table == "memory_facts":
+            for entity_id in change.links_added:
+                conn.execute("DELETE FROM memory_fact_links WHERE fact_id = ? AND entity_id = ?", (row_id, entity_id))
+            for entity_id in change.links_removed:
+                conn.execute("INSERT OR IGNORE INTO memory_fact_links (fact_id, entity_id) VALUES (?, ?)",
+                             (row_id, entity_id))
+            for source in change.sources_added:
+                conn.execute("DELETE FROM memory_fact_sources WHERE id = ?", (source["id"],))
+            for source in change.sources_removed:
+                _insert_source(conn, row_id, source)
     undo.log(
         _INVERSE.get(event["op"], event["op"]), f"Undone: {event['summary']}"[:300],
         fact_id=event["fact_id"], entity_id=event["entity_id"], inbox_id=event["inbox_id"],
-        before=after, after=now_row,
+        before=was, after=_current(conn, table, row_id),
     )
-    undo.conn.execute("UPDATE memory_events SET undone_by_unit_id = ? WHERE id = ?", (undo.id, event["id"]))
+    conn.execute("UPDATE memory_events SET undone_by_unit_id = ? WHERE id = ?", (undo.id, event["id"]))
 
 
-def _restore(conn: sqlite3.Connection, table: str, row_id: int, row: dict[str, Any] | None) -> None:
-    if row is None:
-        conn.execute(f"DELETE FROM {table} WHERE id = ?", (row_id,))
-        return
-    plain = {k: v for k, v in row.items() if not k.startswith("_")}
-    exists = conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (row_id,)).fetchone()
-    if exists:
-        sets = ", ".join(f"{k} = ?" for k in plain if k != "id")
-        conn.execute(f"UPDATE {table} SET {sets} WHERE id = ?", (*[v for k, v in plain.items() if k != "id"], row_id))
-    else:
-        conn.execute(
-            f"INSERT INTO {table} ({', '.join(plain)}) VALUES ({', '.join('?' for _ in plain)})", tuple(plain.values()),
-        )
+def _insert(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
+    """Put back a row an event deleted, with its own id (ids are never reused: every table is AUTOINCREMENT)."""
+    plain = {k: row.get(k) for k in _TABLES[table] if k in row}
+    conn.execute(
+        f"INSERT INTO {table} ({', '.join(plain)}) VALUES ({', '.join('?' for _ in plain)})", tuple(plain.values()),
+    )
     if table == "memory_facts":
-        conn.execute("DELETE FROM memory_fact_sources WHERE fact_id = ?", (row_id,))
         for source in row.get("_sources", []):
-            conn.execute(
-                "INSERT INTO memory_fact_sources (id, fact_id, message_id, import_batch_id, excerpt, noted_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (source["id"], row_id, source["message_id"], source["import_batch_id"], source["excerpt"],
-                 source["noted_at"]),
-            )
-        conn.execute("DELETE FROM memory_fact_links WHERE fact_id = ?", (row_id,))
+            _insert_source(conn, row["id"], source)
         for entity_id in row.get("_links", []):
-            conn.execute("INSERT OR IGNORE INTO memory_fact_links (fact_id, entity_id) VALUES (?, ?)",
-                         (row_id, entity_id))
+            if db.entity_row(conn, entity_id) is not None:
+                conn.execute("INSERT OR IGNORE INTO memory_fact_links (fact_id, entity_id) VALUES (?, ?)",
+                             (row["id"], entity_id))
+
+
+def _insert_source(conn: sqlite3.Connection, fact_id: int, source: dict[str, Any]) -> None:
+    taken = conn.execute("SELECT 1 FROM memory_fact_sources WHERE id = ?", (source["id"],)).fetchone()
+    conn.execute(
+        "INSERT INTO memory_fact_sources (id, fact_id, message_id, import_batch_id, excerpt, noted_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (None if taken else source["id"], fact_id, source.get("message_id"), source.get("import_batch_id"),
+         source.get("excerpt") or "", source.get("noted_at") or db.now()),
+    )
 
 
 def undo_demotion(conn: sqlite3.Connection, event_id: int) -> int:
-    """"Keep in mind" on one move out of Always in mind: back in, and Dom asks before moving it again (M3)."""
+    """"Keep in mind" on one move down: back to the layer it came from, and Dom asks before moving it again (M3)."""
     found = _events(conn, "id = ?", (event_id,))
     if not found or found[0]["op"] != "demote" or found[0]["fact_id"] is None:
         raise Refused("not_a_demotion")
@@ -554,11 +641,11 @@ def undo_demotion(conn: sqlite3.Connection, event_id: int) -> int:
     if event["undone_by_unit_id"] is not None:
         raise Refused("already_undone")
     fact = db.fact_row(conn, event["fact_id"])
-    after = db.loads(event["after_json"])
-    if fact is None or after is None or fact["layer"] != after.get("layer"):
+    before, after = db.loads(event["before_json"]), db.loads(event["after_json"])
+    if fact is None or before is None or after is None or fact["layer"] != after.get("layer"):
         raise UndoConflict([event["fact_id"]])
     unit = open_unit(conn, "owner", "Kept in mind", reason=KEEP_IN_MIND_REASON)
-    unit.set_layer(event["fact_id"], "hot", reason=KEEP_IN_MIND_REASON)
+    unit.set_layer(event["fact_id"], before["layer"], reason=KEEP_IN_MIND_REASON)
     unit.set_policy(event["fact_id"], "ask", reason=KEEP_IN_MIND_REASON)
     conn.execute("UPDATE memory_events SET undone_by_unit_id = ? WHERE id = ?", (unit.id, event_id))
     if not conn.execute(
@@ -599,28 +686,48 @@ def forget_preview(conn: sqlite3.Connection, fact_id: int) -> ForgetPreview:
     return ForgetPreview(fact["text"], history, tuple(pages), fact["layer"] == "hot", messages)
 
 
+def _wordings(conn: sqlite3.Connection, fact: dict[str, Any]) -> set[str]:
+    """Every wording the fact has had: now, and in its History."""
+    found = {fact["text"]}
+    for before, after in conn.execute(
+        "SELECT before_json, after_json FROM memory_events WHERE fact_id = ?", (fact["id"],),
+    ):
+        for snap in (db.loads(before), db.loads(after)):
+            if snap and isinstance(snap.get("text"), str):
+                found.add(snap["text"])
+    return found
+
+
 def forget_fact(conn: sqlite3.Connection, fact_id: int, *, exclude_messages: bool = False) -> int:
-    """Forget (M6): the fact is deleted, and every earlier audit event about it keeps only "Forgotten fact" (no
-    wording, no snapshot). One content-free line records that a fact was forgotten. With `exclude_messages`, the
-    messages it rested on leave Dom's search too (they stay in the chat). Never automatic; the owner confirms first."""
+    """Forget (M6): the fact is deleted, and every earlier audit event about it, and every Inbox card it came from or
+    is named on, keeps only "Forgotten fact" (no wording, no snapshot). One content-free line records that a fact was
+    forgotten. With `exclude_messages`, the messages it rested on leave Dom's search too (they stay in the chat).
+    Never automatic; the owner confirms first."""
     fact = db.fact_row(conn, fact_id)
     if fact is None:
         raise Refused("no_such_fact")
     message_ids = [s["message_id"] for s in db.sources(conn, fact_id) if s["message_id"] is not None]
+    wordings = _wordings(conn, fact)
     secure = conn.execute("PRAGMA secure_delete").fetchone()[0]
     conn.execute("PRAGMA secure_delete = ON")  # freed pages are zeroed, so the words are not left in the file
     try:
         unit = open_unit(conn, "owner", "Forgot a fact")
-        # Inbox cards about it carry its wording (an ask to demote) or point at it: closed and blanked.
-        conn.execute(
-            "UPDATE memory_inbox SET proposed_text = ?, payload_json = '{}', state = 'dismissed', updated_at = ? "
-            "WHERE target_fact_id = ? AND kind = 'demote_ask'",
-            (FORGOTTEN, db.now(), fact_id),
-        )
+        cards = {row[0] for row in conn.execute("SELECT id FROM memory_inbox WHERE target_fact_id = ?", (fact_id,))}
+        for text in wordings:
+            cards.update(row[0] for row in conn.execute(
+                "SELECT id FROM memory_inbox WHERE proposed_text = ?", (text,)))
+        for card in cards:
+            conn.execute(
+                "UPDATE memory_inbox SET proposed_text = ?, payload_json = '{}', reason = ?, updated_at = ?, "
+                "state = CASE WHEN state IN ('needs_owner', 'waiting') AND (kind = 'demote_ask' OR target_fact_id = ?) "
+                "THEN 'dismissed' ELSE state END WHERE id = ?",
+                (FORGOTTEN, FORGOTTEN, db.now(), fact_id, card),
+            )
+        marks = ", ".join("?" for _ in cards)
         conn.execute(
             "UPDATE memory_events SET summary = ?, reason = '', before_json = NULL, after_json = NULL "
-            "WHERE fact_id = ?",
-            (FORGOTTEN, fact_id),
+            f"WHERE fact_id = ?{f' OR inbox_id IN ({marks})' if cards else ''}",
+            (FORGOTTEN, fact_id, *cards),
         )
         _drop_from_index(conn, fact_id, fact["content_hash"])
         conn.execute("DELETE FROM memory_facts WHERE id = ?", (fact_id,))

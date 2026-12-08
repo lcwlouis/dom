@@ -1,4 +1,5 @@
--- Layered memory (docs/superpowers/specs/2026-12-08-memory-redesign.md §2.2). Purely additive: new tables and two
+-- Layered memory (docs/superpowers/specs/2026-12-08-memory-redesign.md §2.2). Ids are never reused (AUTOINCREMENT), so a
+-- forgotten fact's History can't attach to a new one and Undo can put a row back under its own id. Purely additive: new tables and two
 -- defaulted columns, so the previous release still runs against a database that took this migration.
 --
 -- One row per page (the owner, a person, a group, a place, project, goal or topic). `default_visibility` is who may
@@ -23,7 +24,7 @@ CREATE INDEX idx_memory_entities_chat ON memory_entities(telegram_chat_id);
 
 -- One row per fact. Never Dom's own feelings, journal or interests (those live on his own page).
 CREATE TABLE memory_facts (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     about_entity_id INTEGER NOT NULL REFERENCES memory_entities(id),
     text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 1000),
     voice TEXT NOT NULL CHECK (voice IN ('said', 'inferred')),
@@ -70,7 +71,7 @@ END;
 
 -- What a fact rests on: messages (messages.id), an import batch, or a short label when neither exists.
 CREATE TABLE memory_fact_sources (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     fact_id INTEGER NOT NULL REFERENCES memory_facts(id) ON DELETE CASCADE,
     message_id INTEGER,
     import_batch_id TEXT,
@@ -90,7 +91,7 @@ CREATE INDEX idx_memory_fact_links_entity ON memory_fact_links(entity_id);
 
 -- The audit log: one unit per pass, import, upkeep run or owner action, one event per change inside it.
 CREATE TABLE memory_change_units (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     actor TEXT NOT NULL
         CHECK (actor IN ('memory_pass', 'import', 'auto_demote', 'date_age', 'owner', 'doctor', 'migration', 'undo')),
     chat_id TEXT,
@@ -104,7 +105,7 @@ CREATE INDEX idx_memory_change_units_created ON memory_change_units(created_at);
 -- `before_json` and `after_json` are the row as it stood before and after the change (NULL when there was none), so
 -- Undo restores exactly. A Forget clears them, with the summary and reason, on every event of the forgotten fact.
 CREATE TABLE memory_events (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     unit_id INTEGER NOT NULL REFERENCES memory_change_units(id) ON DELETE CASCADE,
     seq INTEGER NOT NULL,
     fact_id INTEGER,
@@ -128,7 +129,7 @@ CREATE INDEX idx_memory_events_op ON memory_events(op, created_at);
 
 -- Everything Dom could not place on his own, in one queue.
 CREATE TABLE memory_inbox (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL CHECK (kind IN ('disputed', 'unfiled', 'import_fact', 'demote_ask', 'journal_check')),
     state TEXT NOT NULL CHECK (state IN ('needs_owner', 'waiting', 'refused', 'resolved', 'dismissed')),
     import_batch_id TEXT,
@@ -150,7 +151,7 @@ CREATE INDEX idx_memory_inbox_target ON memory_inbox(target_fact_id);
 -- Dom's own feelings about people and groups. Shown on his own page only; no person, owner or prompt fact query
 -- reads this table (spec §2.2 invariant).
 CREATE TABLE dom_reflections (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     about_entity_id INTEGER REFERENCES memory_entities(id) ON DELETE SET NULL,
     text TEXT NOT NULL,
     journal_file TEXT NOT NULL DEFAULT '',
