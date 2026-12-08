@@ -6,6 +6,7 @@ files carry no memory logic of their own (ordering plan §5).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
@@ -25,8 +26,9 @@ def layered(app: App) -> bool:
 
 
 async def start(app: App) -> None:
-    """With `[memory] layered = true`, move the notes over once (backup first). A failure leaves the notes as they
-    were and Dom running on them: the error is logged, never raised."""
+    """With `[memory] layered = true`, move the notes over once (backup first), and on every later start move the
+    lines written to the notes since (`migrate.catch_up`). A failure leaves the notes as they were and Dom running on
+    them: the error is logged, never raised."""
     if not layered(app):
         return
     owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
@@ -38,14 +40,40 @@ async def start(app: App) -> None:
 
     try:
         result = await app.store._run(move)
+    except migrate.Blocked as blocked:
+        log.warning("layered memory waits: %s", blocked)
+        return
     except Exception:
         log.exception("could not move the notes to layered memory; nothing was changed")
         return
+    if not result:
+        try:
+            if caught := await app.store.pac_tx(migrate.catch_up, app.home.root, owner_id, today=today, hot_budget=budget):
+                log.info("moved %d note line(s) written since the move to layered memory", caught)
+        except Exception:
+            log.exception("could not move the notes written since the move; they stay in the notes")
     if result:
         log.info(
-            "moved the notes to layered memory: %s facts, %s not filed, %s lost; backup in %s",
-            result["facts"], result["not_filed"], result["lost"], result["backup"],
+            "moved the notes to layered memory: %s facts, %s not filed, %s lost; backup in %s and %s",
+            result["facts"], result["not_filed"], result["lost"], result["backup"], result["private_backup"],
         )
+
+
+async def forget(app: App, fact_id: int, *, exclude_messages: bool = False) -> int:
+    """Forget a fact (M6) everywhere: the tables (`engine.forget_fact`), then the old note files and the move's
+    backups (`migrate.scrub_notes`). Returns the forget unit's id."""
+    from dom.memory import engine
+
+    def both(conn: sqlite3.Connection) -> tuple[int, set[str]]:
+        wordings = migrate.wordings_for(conn, fact_id)
+        return engine.forget_fact(conn, fact_id, exclude_messages=exclude_messages), wordings
+
+    unit_id, wordings = await app.store.pac_tx(both)
+    try:
+        await asyncio.to_thread(migrate.scrub_notes, app.home.root, wordings, today=owner_today(app))
+    except Exception:
+        log.exception("forgot a fact but could not scrub the old notes; it is gone from memory")
+    return unit_id
 
 
 def export_pages(conn: sqlite3.Connection, owner_id: int) -> dict[str, bytes]:
@@ -103,4 +131,8 @@ async def export_extra(app: App) -> dict[str, bytes]:
     if not layered(app):
         return {}
     owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
-    return await app.store.pac_read(export_pages, owner_id)
+    try:
+        return await app.store.pac_read(export_pages, owner_id)
+    except Exception:
+        log.exception("could not add layered memory's pages to the export; the notes still travel")
+        return {}

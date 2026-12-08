@@ -156,6 +156,9 @@ def cmd_memory_migrate(home: Path, *, apply: bool) -> int:
         print(migrate.report(result))
         print("Dry run: nothing was changed. Run with --apply (Dom stopped) to move the notes over.")
         return 0
+    if not config.memory.layered:
+        print("memory migrate refused: set [memory] layered = true first, so nothing keeps writing to the notes alone.")
+        return 1
     running_pid = _running_bot_pid(home)
     if running_pid is not None:
         print(f"memory migrate refused: Dom appears to be running (PID {running_pid} in {release.READY}). Stop Dom first.")
@@ -178,7 +181,7 @@ def cmd_memory_migrate(home: Path, *, apply: bool) -> int:
         print("Already moved to layered memory; nothing to do.")
         return 0
     print("\n".join(f"{migrate.REPORT_LABELS[key]}: {value}" for key, value in result.items() if key in migrate.REPORT_LABELS))
-    print(f"Notes copied, untouched, to {result['backup']}. Set [memory] layered = true to use them.")
+    print(f"Notes copied, untouched, to {result['backup']} and {result['private_backup']}. Start Dom to use them.")
     return 0
 
 

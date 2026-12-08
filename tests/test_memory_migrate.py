@@ -81,7 +81,6 @@ def test_the_dry_run_changes_nothing_and_loses_nothing(home, store):
     counts = result.counts()
     assert counts["lost"] == 0
     assert counts["not_filed"] == 1
-    assert counts["dom_own"] == 1
     assert counts["import_queue"] == 3
     assert counts["owner_pins"] == counts["owner_pins_ask"] == 1
     assert counts["private_total"] == counts["private_owner_dm"]
@@ -135,8 +134,10 @@ def test_every_line_lands_where_the_spec_says(home, store):
     assert f["Has a cafe"]["visibility_override"] == vis.ANY
     assert (f["Had a sauna once"]["layer"], f["Had a sauna once"]["status"]) == ("warm", "current")
     assert (f["Was closed in June"]["layer"], f["Was closed in June"]["status"]) == ("cold", "past")
-    assert "Dom is learning the ukulele" not in f
-    assert store._conn.execute("SELECT text FROM dom_reflections").fetchall()[0][0] == "Dom is learning the ukulele"
+    # "About Dom" lines were in every chat's prompt: they stay shared notes, so nothing leaves the prompt.
+    ukulele = f["Dom is learning the ukulele"]
+    assert (ukulele["entity_label"], ukulele["visibility_override"], ukulele["layer"]) == ("Shared notes", vis.ANY, "hot")
+    assert store._conn.execute("SELECT COUNT(*) FROM dom_reflections").fetchone()[0] == 0
 
 
 def test_overflow_goes_to_recalled_never_dropped(home, store):
@@ -146,15 +147,16 @@ def test_overflow_goes_to_recalled_never_dropped(home, store):
     assert f["Allergic to peanuts"]["layer"] == "hot"  # USER.md and pins stay in mind
 
 
-def test_prose_lines_and_the_import_queue_land_in_the_inbox(home, store):
+def test_prose_lines_land_in_the_inbox_and_the_import_queue_is_left_alone(home, store):
+    """The import queue keeps every field it had (held, reminders, the owner's "Add it"): the layered importer files
+    it, so the move neither copies it nor empties it."""
+    queue = store._conn.execute("SELECT value FROM kv WHERE key = 'import:staged'").fetchone()[0]
     run(home, store)
-    rows = store._conn.execute("SELECT kind, state, proposed_text, attempts FROM memory_inbox ORDER BY id").fetchall()
+    rows = store._conn.execute("SELECT kind, state, proposed_text FROM memory_inbox ORDER BY id").fetchall()
     by = {r[2]: tuple(r) for r in rows}
     assert by["this line lost its bullet in an old bug"][:2] == ("unfiled", "needs_owner")
-    assert by["Has two sisters"][:2] == ("import_fact", "needs_owner") and by["Has two sisters"][3] == 3
-    assert by["Lives in Tampines"][:2] == ("disputed", "needs_owner")
-    assert by["Plays chess"][:2] == ("import_fact", "waiting")
-    assert store._conn.execute("SELECT value FROM kv WHERE key = 'import:staged'").fetchone()[0] == "[]"
+    assert "Has two sisters" not in by and "Lives in Tampines" not in by
+    assert store._conn.execute("SELECT value FROM kv WHERE key = 'import:staged'").fetchone()[0] == queue
 
 
 def test_it_runs_once_as_one_unit_and_backs_up_first(home, store):
@@ -164,10 +166,14 @@ def test_it_runs_once_as_one_unit_and_backs_up_first(home, store):
     assert store._conn.execute("SELECT COUNT(*) FROM memory_facts").fetchone()[0] == count
     assert [tuple(r) for r in store._conn.execute("SELECT actor FROM memory_change_units")] == [("migration",)]
     backup = home / first["backup"]
+    private = home / first["private_backup"]
+    assert private.relative_to(home).parts[0] == "private"  # private notes are backed up on the private side
     for rel, text in NOTES.items():
-        assert (backup / rel).read_text(encoding="utf-8") == text
+        copy = private / rel if rel.startswith("private/") else backup / rel
+        assert copy.read_text(encoding="utf-8") == text
         assert (home / rel).read_text(encoding="utf-8") == text  # the notes themselves are untouched
-    assert stat.S_IMODE((backup / "private/USER.md").stat().st_mode) == 0o600
+    assert not (backup / "private").exists()
+    assert stat.S_IMODE((private / "private/USER.md").stat().st_mode) == 0o600
     assert first["lost"] == 0
 
 
@@ -237,10 +243,179 @@ def test_the_cli_dry_run_prints_counts_only(home, store, capsys, monkeypatch):
     store._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     monkeypatch.setattr(cli, "load_config", lambda h: type("C", (), {
         "owner_id": OWNER, "timezone": "UTC",
-        "memory": type("M", (), {"always_in_mind_tokens": 2000})(),
+        "memory": type("M", (), {"always_in_mind_tokens": 2000, "layered": False})(),
     })())
     assert cli.cmd_memory_migrate(home, apply=False) == 0
     out = capsys.readouterr().out
     assert "lines lost" in out and "Dry run" in out
     assert "peanuts" not in out
     assert not migrate.migrated(store._conn)
+
+
+# ---- review findings (PR #293) ---------------------------------------------------------------------------------
+
+
+def write(home, rel, text):
+    (home / rel).parent.mkdir(parents=True, exist_ok=True)
+    (home / rel).write_text(text, encoding="utf-8")
+
+
+def where(scope, chat_id, present=()):
+    return vis.Where(chat_id=str(chat_id), scope=scope, present=frozenset(present))
+
+
+def test_a_shared_line_in_the_owners_people_note_needs_the_owner_in_the_chat(home, store):
+    """Before, `people/<owner>.md` was read only where the owner took part, so its shared lines must not reach a
+    friend's DM the owner isn't in."""
+    write(home, f"memory/people/{OWNER}.md", "- Had surgery last week {any}\n")
+    run(home, store)
+    fact = by_text(store)["Had surgery last week"]
+    assert fact["entity_kind"] == "owner" and fact["visibility_override"] == vis.ANY
+    owner_page = fact["about_entity_id"]
+    assert not vis.visible(vis.ANY, where("friend_dm", 42), "owner", owner_page)
+    assert vis.visible(vis.ANY, where("group", -1001, {owner_page}), "owner", owner_page)
+
+
+def test_former_lines_of_notes_that_never_reached_a_chat_stay_in_the_owners_dm(home, store):
+    write(home, "memory/people/42.former.md", "- Is pregnant {any} [former 2026-11-01: removed]\n"
+                                              "- Plays bass [former 2026-11-01: kept from an interrupted change]\n")
+    write(home, "memory/MEMORY.former.md", "- Old group joke [former 2026-11-01: replaced]\n")
+    run(home, store)
+    f = by_text(store)
+    for text in ("Is pregnant", "Plays bass", "Old group joke"):
+        assert f[text]["visibility_override"] == vis.OWNER_DM, text
+    # A place, project or goal archive was searchable before, under the note's own rules: unchanged.
+    assert f["Has a cafe"]["visibility_override"] == vis.ANY
+    assert f["Had a sauna once"]["visibility_override"] == vis.OWNER_DM
+
+
+def test_the_same_words_with_different_audiences_stay_two_facts_and_a_pin_is_kept(home, store):
+    write(home, "memory/people/42.md", "- Got a new job {chat -100}\n- Got a new job {chat -200}\n- Likes tea {chat -100}\n")
+    write(home, "memory/chats/42.md", "- Likes tea\n")
+    write(home, "private/NOTES.md", "- Loves tea\n- Loves tea {core owner 2026-11-25}\n")
+    run(home, store)
+    rows = facts(store)
+    job = sorted(f["visibility_override"] for f in rows if f["text"] == "Got a new job")
+    assert job == ["chat:-100", "chat:-200"]
+    tea = sorted(f["visibility_override"] for f in rows if f["text"] == "Likes tea")
+    assert tea == ["chat:-100", "chat:42"]
+    loves = [f for f in rows if f["text"] == "Loves tea"]
+    assert len(loves) == 1
+    assert (loves[0]["confirmed_by_owner"], loves[0]["demote_policy"], loves[0]["layer"]) == (1, "ask", "hot")
+
+
+def test_a_chat_note_line_tagged_for_another_chat_narrows_to_the_owners_dm(home, store):
+    write(home, "memory/chats/-100.md", "- Secret only for B {chat -200}\n- Group in-joke {any}\n")
+    write(home, f"memory/chats/{OWNER}.md", "- Owner's own DM note\n")
+    run(home, store)
+    f = by_text(store)
+    assert f["Secret only for B"]["visibility_override"] == vis.OWNER_DM
+    assert f["Group in-joke"]["visibility_override"] == "chat:-100"
+    assert f["Owner's own DM note"]["visibility_override"] == vis.OWNER_DM
+
+
+def test_nothing_is_skipped_without_a_trace(home, store):
+    write(home, "memory/chats/oldgroup.md", "- Met at the old club\n")
+    write(home, "memory/people/43.former.md", "- Used to live in Leeds [former 2026-01-01: replaced]\n")
+    write(home, "private/NOTES.md", "#1 rule: never call him Bob\n# A heading\n")
+    (home / "memory/people/archive").mkdir()
+    result = migrate.dry_run(home, OWNER, today=TODAY, hot_budget=2000)
+    counts = result.counts()
+    assert counts["lost"] == 0 and counts["files_skipped"] == 1
+    assert "memory/chats/oldgroup.md" in result.files and "memory/people/43.former.md" in result.files
+    first = run(home, store)
+    inbox = {r[0] for r in store._conn.execute("SELECT proposed_text FROM memory_inbox")}
+    assert {"Met at the old club", "#1 rule: never call him Bob"} <= inbox
+    assert "Used to live in Leeds" in by_text(store)
+    assert (home / first["backup"] / "memory/chats/oldgroup.md").is_file()
+
+
+def test_the_move_finishes_an_interrupted_note_change_and_waits_for_the_owners_look(home, store):
+    from dom import notes
+
+    rel = "memory/places/boulder-gym.md"
+    former_before = (home / notes.former_rel(rel)).read_text()
+    record = {"note": rel, "archive": notes.former_rel(rel), "before": (home / rel).read_text(),
+              "text": "- Has a cafe {any}\n- New climbing wall\n",
+              "former_before": former_before, "former": former_before + "- Open till 11pm [former 2026-12-08: archived]\n"}
+    write(home, notes.pending_rel(rel), json.dumps(record))
+    run(home, store)
+    assert "New climbing wall" in by_text(store)
+
+
+def test_a_note_waiting_for_the_owners_look_stops_the_move(home, store):
+    from dom import notes
+
+    write(home, notes.unsettled_rel("memory/places/boulder-gym.md", "20261201T000000Z"), "{}")
+    with pytest.raises(migrate.Blocked) as caught:
+        run(home, store)
+    assert "memory/places/boulder-gym.md" in str(caught.value)
+    assert not migrate.migrated(store._conn)
+    assert not (home / migrate.BACKUP_DIR).exists()
+
+
+def test_notes_written_after_the_move_are_caught_up_once_and_a_forgotten_fact_stays_forgotten(home, store):
+    from dom.memory import engine
+
+    run(home, store)
+    gone = by_text(store)["Likes cats"]["id"]
+    with store._tx() as tx:
+        engine.forget_fact(tx, gone)
+    write(home, "memory/people/42.md", (home / "memory/people/42.md").read_text() + "- Started pottery\n")
+    with store._tx() as tx:
+        assert migrate.catch_up(home, tx, OWNER, today=TODAY, hot_budget=2000) == 1
+    f = by_text(store)
+    assert f["Started pottery"]["visibility_override"] == vis.ANY
+    assert "Likes cats" not in f
+    with store._tx() as tx:
+        assert migrate.catch_up(home, tx, OWNER, today=TODAY, hot_budget=2000) == 0
+    assert sum(1 for x in facts(store) if x["text"] == "Started pottery") == 1
+
+
+def test_forget_also_scrubs_the_old_notes_and_their_backup(home, store):
+    first = run(home, store)
+    fact = by_text(store)["Moving to Oslo"]
+    with store._tx() as tx:
+        wordings = migrate.wordings_for(tx, fact["id"])
+        from dom.memory import engine
+
+        engine.forget_fact(tx, fact["id"])
+    migrate.scrub_notes(home, wordings)
+    for path in (home / "memory/people/42.md", home / first["backup"] / "memory/people/42.md"):
+        text = path.read_text(encoding="utf-8")
+        assert "Oslo" not in text and "Vegetarian" in text
+
+
+def test_an_impossible_end_date_stays_in_the_words_and_a_heading_is_kept_as_context(home, store):
+    write(home, "private/NOTES.md", "## Allergies\n- Shellfish (until 2026-02-30)\n")
+    run(home, store)
+    fact = by_text(store)["Shellfish (until 2026-02-30)"]
+    assert fact["valid_until"] is None
+    excerpt = store._conn.execute("SELECT excerpt FROM memory_fact_sources WHERE fact_id = ?", (fact["id"],)).fetchone()[0]
+    assert excerpt == "private/NOTES.md › Allergies"
+
+
+def test_the_cli_moves_only_with_layered_memory_on(home, store, capsys, monkeypatch):
+    from dom import cli
+
+    store._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    monkeypatch.setattr(cli, "load_config", lambda h: type("C", (), {
+        "owner_id": OWNER, "timezone": "UTC",
+        "memory": type("M", (), {"always_in_mind_tokens": 2000, "layered": False})(),
+    })())
+    assert cli.cmd_memory_migrate(home, apply=True) == 1
+    assert "layered = true" in capsys.readouterr().out
+    assert not migrate.migrated(store._conn)
+
+
+async def test_the_export_still_works_when_the_pages_cannot_be_read(make_app, monkeypatch):
+    from dom.memory import service
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"memory": app.config.memory.model_copy(update={"layered": True})})
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(app.store, "pac_read", broken)
+    assert await service.export_extra(app) == {}
