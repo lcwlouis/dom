@@ -59,12 +59,12 @@ def test_bad_page_tables_are_refused(page, message):
         Manifest.parse(TOOL + page)
 
 
-@pytest.mark.parametrize("capability", ["network = true", "storage = true"])
-def test_a_network_or_storage_plugins_page_is_owner_dm_only(capability):
-    head = f'name = "tally"\ndescription = "d"\nversion = "1"\n{capability}\n'
+def test_a_network_plugins_page_is_owner_dm_only_and_a_storage_plugins_is_not():
+    head = 'name = "tally"\ndescription = "d"\nversion = "1"\nnetwork = true\n'
     with pytest.raises(ValueError, match="owner_dm"):
         Manifest.parse(head + PAGE)
     assert Manifest.parse(head + '[page]\nentry = "page/index.html"\ntitle = "T"\n').page.scopes == ("owner_dm",)
+    assert Manifest.parse(head.replace("network", "storage") + PAGE).page.scopes != ("owner_dm",)
 
 
 def test_page_files_are_part_of_the_plugin_and_its_hash():

@@ -114,6 +114,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (61, "0060_mind_rules.sql"),
     (62, "0061_plugin_pitches.sql"),
     (63, "0062_plugin_shares.sql"),
+    (64, "0063_plugin_chat_storage.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -1312,6 +1313,10 @@ class Store:
             conn.execute("DELETE FROM chat_topic_reads WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM booking_offers WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM video_watched WHERE chat_id = ?", (chat_id,))
+            # Plugin pages: the chat's storage partitions and shares go with it, under every id it had.
+            chats = ",".join("?" * len(aliases))
+            conn.execute(f"DELETE FROM plugin_chat_storage WHERE chat_id IN ({chats})", aliases)
+            conn.execute(f"DELETE FROM plugin_shares WHERE chat_id IN ({chats})", aliases)
             # Activity sharing: the chat's heard rows and their reply links go; masked replies stay masked (PAC §8).
             ids = [int(a) for a in aliases if re.fullmatch(r"-?\d+", a)]
             if ids:
@@ -3437,32 +3442,53 @@ class Store:
             (json.dumps(result), name, digest),
         ))
 
-    def read_plugin_storage(self, name: str, digest: str) -> str | None:
-        """Read state for a pinned approved version, from the sandbox worker thread."""
+    def read_plugin_storage(self, name: str, digest: str, *, chat: int | None = None) -> str | None:
+        """Read state for a pinned approved version, from the sandbox worker thread: the owner's partition (his DM and
+        panels) when `chat` is None, else that chat's own, which no other chat's call reads."""
         with self._lock:
-            row = self._conn.execute(
-                "SELECT plugin_storage.value_json FROM plugins LEFT JOIN plugin_storage USING (name) "
-                "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved'",
-                (name, digest, digest),
-            ).fetchone()
+            if chat is None:
+                row = self._conn.execute(
+                    "SELECT plugin_storage.value_json FROM plugins LEFT JOIN plugin_storage USING (name) "
+                    "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved'",
+                    (name, digest, digest),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT s.value_json FROM plugins p LEFT JOIN plugin_chat_storage s ON s.name = p.name "
+                    "AND s.chat_id = ? WHERE p.name = ? AND p.hash = ? AND p.approved_hash = ? AND p.status = 'approved'",
+                    (str(chat), name, digest, digest),
+                ).fetchone()
             if row is None:
                 raise ValueError("Plugin is no longer approved.")
             return row[0]
 
-    def write_plugin_storage(self, name: str, digest: str, value_json: str) -> None:
-        """Commit state only if this exact version is still approved."""
+    def write_plugin_storage(self, name: str, digest: str, value_json: str, *, chat: int | None = None) -> None:
+        """Commit state only if this exact version is still approved, to the partition `read_plugin_storage` read."""
         with self._lock:
-            updated = self._conn.execute(
-                "INSERT INTO plugin_storage (name, value_json) SELECT name, ? FROM plugins "
-                "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved' "
-                "ON CONFLICT(name) DO UPDATE SET value_json = excluded.value_json",
-                (value_json, name, digest, digest),
-            )
+            if chat is None:
+                updated = self._conn.execute(
+                    "INSERT INTO plugin_storage (name, value_json) SELECT name, ? FROM plugins "
+                    "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved' "
+                    "ON CONFLICT(name) DO UPDATE SET value_json = excluded.value_json",
+                    (value_json, name, digest, digest),
+                )
+            else:
+                updated = self._conn.execute(
+                    "INSERT INTO plugin_chat_storage (name, chat_id, value_json) SELECT name, ?, ? FROM plugins "
+                    "WHERE name = ? AND hash = ? AND approved_hash = ? AND status = 'approved' "
+                    "ON CONFLICT(name, chat_id) DO UPDATE SET value_json = excluded.value_json",
+                    (str(chat), value_json, name, digest, digest),
+                )
             if updated.rowcount != 1:
                 raise ValueError("Plugin is no longer approved.")
 
     async def drop_plugin_storage(self, name: str) -> None:
-        await self._run(lambda: self._conn.execute("DELETE FROM plugin_storage WHERE name = ?", (name,)))
+        def drop() -> None:
+            with self._tx() as conn:
+                conn.execute("DELETE FROM plugin_storage WHERE name = ?", (name,))
+                conn.execute("DELETE FROM plugin_chat_storage WHERE name = ?", (name,))
+
+        await self._run(drop)
 
     async def set_plugin_status(self, name: str, digest: str, status: str) -> bool:
         return await self._run(self._set_plugin_status, name, digest, status)
@@ -3564,10 +3590,14 @@ class Store:
             storage = [  # the plugin's stored state goes with its row (ON DELETE CASCADE), so archive it too
                 dict(r) for r in self._conn.execute("SELECT * FROM plugin_storage WHERE name = ?", (name,))
             ]
+            chat_storage = [
+                dict(r) for r in self._conn.execute("SELECT * FROM plugin_chat_storage WHERE name = ?", (name,))
+            ]
             return {
                 "plugin": dict(plugin_row) if plugin_row is not None else None,
                 "kv": kv_rows,
                 "storage": storage,
+                "chat_storage": chat_storage,
                 "pending_proposals": proposals,
             }
 

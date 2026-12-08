@@ -226,8 +226,11 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
             folder = await app.plugins.approved_folder(plugin)
             if folder is None:
                 return "dom", "plugin changed or is no longer approved"
+            # The owner's DM keeps the plugin's one blob; any other chat gets its own partition (spec §7, decision 6).
+            partition = None if ctx.scope == "owner_dm" else ctx.chat_id
             result = await asyncio.to_thread(
                 app.plugin_runner.run, folder, tool.name, args, plugin.manifest, approved_hash=plugin.hash,
+                chat=partition,
             )
     except PluginBusy as error:
         return "busy", str(error)

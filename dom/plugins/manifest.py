@@ -38,17 +38,20 @@ PLUGIN_FORMAT = (
     "standard library and _dom. Decorate each matching function with tool, command or panel and end main.py with "
     "run(). Tools take keyword arguments and return text. Commands take text and scope and return text. Panels take "
     "no arguments and return data with only title, paragraphs (list of text), items (pairs) or table (columns and "
-    "rows). An offline owner-only plugin can opt in with storage = true and use load_storage() and save_storage(value) "
-    "for one 64 KB JSON blob. Include a zero-argument self_test decorator for a function that returns text or None "
+    "rows). An offline plugin can opt in with storage = true and use load_storage() and save_storage(value) for a "
+    "64 KB JSON blob per chat: each chat its tools or page are used in has its own, starting empty, and the owner's "
+    "DM and panels share one; a storage plugin's commands are owner_dm only. Include a zero-argument self_test decorator for a function that returns text or None "
     "and raises on failure. Trials use empty disposable state and no network. "
     "A plugin may also have a page: a [page] table (after the top-level keys) with entry (a page/ .html file), "
-    "title and scopes (owner_dm, friend_dm, group; default owner_dm; a network or storage plugin's page is owner_dm "
-    "only), and up to 5 files directly under page/ (.html, .css, .js, .svg; 256 KB in all). Dom inlines the "
+    "title and scopes (owner_dm, friend_dm, group; default owner_dm; a network plugin's page is owner_dm only), "
+    "and up to 5 files directly under page/ (.html, .css, .js, .svg; 256 KB in all). Dom inlines the "
     "page's own CSS, JS and SVG files by name and shows it in a sandboxed frame with no network, no storage and no "
     "popups, and no frames, objects, embeds, declarative shadow roots or WebRTC: a page that names one is refused. "
     "Its only way out is `await dom.call(tool, args)`, which runs one of the plugin's own tools allowed in "
     "the viewer's chat and resolves to the tool's text (parse JSON yourself); `dom.viewer` holds scope, owner and id "
-    "once the `dom:ready` event fires. Give the page an html lang, a title and a main landmark. It must have no console errors, no attempted network requests and no "
+    "once the `dom:ready` event fires. With send = true in [page], `await dom.send(file, options)` (options may give caption and name) posts a PNG, "
+    "JPEG, PDF or CSV of up to 2 MB the page made (a Blob, such as a canvas's) into the viewer's chat, with a caption of "
+    "up to 200 characters; Dom checks it and may refuse it. Give the page an html lang, a title and a main landmark. It must have no console errors, no attempted network requests and no "
     "serious accessibility problems: it is checked with axe-core at 390 px and 1280 px wide."
 )
 _NAME = re.compile(r"[a-z][a-z0-9_]{1,31}")
@@ -180,13 +183,15 @@ class Manifest:
         page = _page(data["page"]) if "page" in data else None
         if not (parsed or commands or panels or page):
             raise ValueError("Manifest must declare at least one tool, command, panel or page.")
-        if page is not None and (network or storage) and page.scopes != ("owner_dm",):
-            capability = "network access" if network else "storage"
-            raise ValueError(f'A plugin with {capability} can only offer its page in the "owner_dm" scope.')
-        # Only the owner may trigger calls that can reach the local network or share persistent state.
-        if (network or storage) and any(item.scopes != ("owner_dm",) for item in (*parsed, *commands)):
-            capability = "network access" if network else "storage"
-            raise ValueError(f'A plugin with {capability} can only offer tools and commands in the "owner_dm" scope.')
+        # Only the owner may trigger calls that can reach the internet. An offline storage plugin may offer its tools and
+        # page in other chats, because each chat gets a storage partition of its own (spec §7, decision 6); its
+        # commands stay the owner's.
+        if network and page is not None and page.scopes != ("owner_dm",):
+            raise ValueError('A plugin with network access can only offer its page in the "owner_dm" scope.')
+        if network and any(item.scopes != ("owner_dm",) for item in (*parsed, *commands)):
+            raise ValueError('A plugin with network access can only offer tools and commands in the "owner_dm" scope.')
+        if storage and any(item.scopes != ("owner_dm",) for item in commands):
+            raise ValueError('A plugin with storage can only offer commands in the "owner_dm" scope.')
         return cls(name, description, version, tuple(parsed), network,
                    _integer(data, "timeout_seconds", 10, 1, 30), _integer(data, "memory_mb", 64, 16, 256),
                    commands, panels, storage, page)
