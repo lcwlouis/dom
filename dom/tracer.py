@@ -126,13 +126,6 @@ def redact_text(text: str, config: Any) -> str:
     return _Cleaner(instance_secrets(config)).redact(text)
 
 
-def redact_counted(text: str, secrets: Secrets) -> tuple[str, int]:
-    """`text` cleaned as a trace is (see `redact_text`) with how many values were replaced, for a caller that already
-    holds the instance's `secrets` (read once, off the event loop)."""
-    cleaner = _Cleaner(secrets)
-    return cleaner.redact(text), cleaner.redactions
-
-
 def _base64_forms(secret: bytes) -> set[str]:
     """The secret's base64 wherever it sits in an encoded string: at each of the three byte alignments, standard and
     URL-safe, without the edge characters that also carry the neighbouring bytes."""

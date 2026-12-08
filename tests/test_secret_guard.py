@@ -2,6 +2,7 @@
 
 import json
 import re
+import urllib.parse
 from datetime import datetime, timezone
 
 import pytest
@@ -10,6 +11,7 @@ from aiogram.exceptions import TelegramBadRequest
 from dom.config import WebConfig
 from dom.models import IncomingMessage
 from dom.secret_guard import mask, screen
+from dom.secret_patterns import API_KEY
 from dom.telegram import handlers
 from dom.tracer import Secrets
 from tghelpers import FRIEND, GROUP, OWNER
@@ -20,9 +22,20 @@ TAVILY = "tvly-" + "AbCdEfGh" * 3
 HF = "hf_" + "AbCdEfGh" * 3
 BOT = "1234567" + "89:" + "AAEhBP0a" * 5
 BEARER = "Bearer " + "eyJhbGciOiJIUzI1NiJ9" + ".e30.abc_def-123"
+GEMINI = "AIza" + "SyAbCdEf" * 4 + "xyz"
+JWT = "eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0" + ".dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+PEM = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU\n-----END OPENSSH PRIVATE KEY-----"
 SHAPES = [
-    SK_KEY, TAVILY, HF, BOT, BEARER, "Basic dXNlcjpwYXNzd29yZDEyMw==",
-    "Authorization: Token abc123def456", "Cookie: session=abcdef123456", "ghp_" + "AbCdEfGh" * 4,
+    SK_KEY, TAVILY, HF, BOT, BEARER, "Basic dXNlcjpwYXNzd29yZDEyMw==", GEMINI, JWT, PEM,
+    "Authorization: Token abc123def456ghi789", "Cookie: session=abcdef123456ghij", "ghp_" + "AbCdEfGh" * 4,
+    "github_pat_" + "AbCdEfGh" * 4, "AKIA" + "ABCDEFGH" * 2, "xoxb-" + "12345" + "67890-abcdefghij", "sk_live_" + "AbCdEfGh" * 3,
+    "OPENAI_API_KEY=" + "abcd1234" * 4, "MY_SERVICE_PASSWORD=correcthorse9",
+]
+# Words a loose pattern would take for a credential: they must pass untouched, and never get a message deleted.
+LOOKALIKES = [
+    "I need the basic overview of the plan.", "Bearer" + " of bad news here.", "The Authorization: header is missing.",
+    "basic idea is fine", "Cookie: chocolate chip batch 2 for the party tomorrow",
+    "set SESSION_TTL=3600 and PASSWORD=changeme in the sample file",
 ]
 ORDINARY = [
     "Meet me at https://example.org/a/very/long/path/to/the/page-with-a-long-name?x=1&y=2",
@@ -52,21 +65,38 @@ def online(app):
 @pytest.mark.parametrize("shape", SHAPES)
 def test_every_credential_shape_is_masked(shape):
     masked, count = mask(f"here you go: {shape} thanks", Secrets())
-    assert count >= 1 and "[redacted]" in masked
-    assert re.split(r"[ =:]", shape.rstrip("="))[-1] not in masked
-    assert masked.startswith("here you go: ")
+    assert count >= 1 and "[redacted]" in masked and masked.startswith("here you go: ")
+    assert re.split(r"[ =:\n]", shape.rstrip("="))[-1] not in masked and "b3BlbnNz" not in masked
+    # A header line and a private key's block take what follows them on the line, or to the end of the text.
+    assert masked.endswith(" thanks") or shape.startswith(("Authorization", "Cookie")) or "PRIVATE KEY" in shape
 
 
-@pytest.mark.parametrize("text", ORDINARY)
+@pytest.mark.parametrize("text", [*ORDINARY, *LOOKALIKES])
 def test_ordinary_text_passes_untouched(text):
     assert mask(text, Secrets()) == (text, 0)
 
 
+@pytest.mark.parametrize("text", [
+    "密钥" + SK_KEY, SK_KEY + "这个是我的", "token是" + BOT + "，谢谢", "clé:" + SK_KEY + "é", "Authorization: Bearer " + "é" + SK_KEY,
+])
+def test_a_key_beside_other_scripts_is_still_masked(text):
+    masked, count = mask(text, Secrets())
+    assert count >= 1 and SK_KEY not in masked and BOT not in masked
+
+
+def test_a_key_shape_the_tracer_finds_is_one_this_finds():
+    assert API_KEY.search(SK_KEY) and mask(SK_KEY, Secrets())[1] == 1
+
+
+def test_a_short_value_in_the_instances_env_is_left_in_the_text():
+    assert mask("the port is 8080 and abc", Secrets(short=("8080", "abc")))[1] == 0
+
+
 def test_the_instances_own_keys_are_masked_in_every_encoding_it_may_arrive_in():
     key = "plain value with spaces & symbols/1"
-    secrets = Secrets(long=(key,), short=("tiny",))
-    masked, count = mask(f"key={key} json={json.dumps(key)[1:-1]} url=tiny and tinyness", secrets)
-    assert count == 3 and key not in masked and masked.endswith("and tinyness")
+    secrets = Secrets(long=(key,))
+    masked, count = mask(f"key={key} json={json.dumps(key)[1:-1]} url={urllib.parse.quote(key, safe='')}", secrets)
+    assert count == 3 and key not in masked and "&" not in masked.replace("[redacted]", "")
 
 
 async def test_a_key_in_the_owners_dm_is_masked_deleted_and_the_secure_card_offered(make_app):
@@ -81,6 +111,23 @@ async def test_a_key_in_the_owners_dm_is_masked_deleted_and_the_secure_card_offe
     assert card[3]["reply_markup"].inline_keyboard[0][0].url.startswith("https://dom.example.org/app/secret#t=")
     assert SK_KEY not in json.dumps(app.bot.calls, default=str)
     assert await app.store.pending_secret_requests("2026-01-01T12:00:00+00:00") != []
+
+
+@pytest.mark.parametrize("text", LOOKALIKES)
+async def test_a_message_that_only_looks_like_a_credential_is_left_alone_and_nothing_is_deleted(make_app, text):
+    app = online(make_app())
+    message = incoming(text=text)
+
+    assert await screen(app, message) is message
+    assert app.bot.calls == []
+
+
+async def test_a_loose_match_with_a_real_looking_value_in_the_dm_is_still_deleted(make_app):
+    app = online(make_app())
+
+    shown = await screen(app, incoming(text="curl -H 'Authorization: Bearer " + "eyJhbGciOiJIUzI1NiJ9abcd1234efgh'"))
+
+    assert "eyJhbGci" not in shown.text and app.bot.of("delete", OWNER)
 
 
 async def test_a_masked_message_stores_without_the_key_anywhere(make_app):
