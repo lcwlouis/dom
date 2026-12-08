@@ -30,8 +30,14 @@ def home(tmp_path, monkeypatch):
     (backups / f"dom-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.tar.gz").touch()
     monkeypatch.setattr(doctor.shutil, "disk_usage", lambda path: SimpleNamespace(free=3_000_000_000))
     monkeypatch.setattr(doctor.PluginRunner, "self_test", lambda self: True)
-    monkeypatch.setattr(doctor, "bwrap_available", lambda runner: True)
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings, port: bubblewrap(home))
     return root
+
+
+def bubblewrap(home, *, present=True):
+    runner = doctor.PluginRunner(home=home)
+    runner.unavailable = lambda: None if present else "Plugins need Linux and bubblewrap at /usr/bin/bwrap."
+    return runner
 
 
 def change_config(home, old, new):
@@ -47,7 +53,7 @@ def test_offline_healthy_and_never_requests_http(home, monkeypatch, capsys):
     assert main(["doctor", str(home)]) == 0
     out = capsys.readouterr().out
     for label in ("config", "secrets", "owner", "timezone", "SOUL.md", "memory", "state.db",
-                  "backups", "disk", "web", "desktop", "bwrap", "plugin sandbox"):
+                  "backups", "disk", "web", "desktop", "plugin runner", "plugin sandbox"):
         assert f"ok {label}:" in out
     assert "warn config:" not in out
     assert BOT_TOKEN not in out and MODEL_KEY not in out
@@ -149,21 +155,57 @@ def test_web_dev_token_reuses_auth_and_does_not_print_token(home, capsys):
     assert "fail web:" in out and "32 characters" in out and token not in out
 
 
+def test_an_unbuilt_dashboard_is_a_warning_with_the_build_step(home, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(doctor.dashboard, "APP_INDEX", tmp_path / "missing" / "index.html")
+    main(["doctor", str(home)])
+    assert "dashboard:" not in capsys.readouterr().out  # the dashboard is off
+    change_config(home, "[web]\nenabled = false", "[web]\nenabled = true")
+    main(["doctor", str(home)])
+    out = capsys.readouterr().out
+    assert "warn dashboard:" in out and "npm run build" in out
+    built = tmp_path / "index.html"
+    built.write_text("<!doctype html>")
+    monkeypatch.setattr(doctor.dashboard, "APP_INDEX", built)
+    main(["doctor", str(home)])
+    assert "ok dashboard:" in capsys.readouterr().out
+
+
 def test_local_desktop_and_optional_plugin_warnings(home, monkeypatch, capsys):
     change_config(home, 'mode = "off"', 'mode = "local"')
     change_config(home, "lan_probes = []", 'lan_probes = ["192.0.2.1:443"]')
     monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
-    monkeypatch.setattr(doctor, "bwrap_available", lambda runner: False)
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings, port: bubblewrap(home, present=False))
     assert main(["doctor", str(home)]) == 1
     out = capsys.readouterr().out
     assert "fail desktop:" in out and "Docker" in out
-    assert "warn bwrap:" in out and "warn plugin sandbox:" in out
+    assert "warn plugin runner:" in out and "warn plugin sandbox:" in out
     monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/" + name)
-    monkeypatch.setattr(doctor, "bwrap_available", lambda runner: True)
+    monkeypatch.setattr(doctor, "choose_runner", lambda home, store, settings, port: bubblewrap(home))
     monkeypatch.setattr(doctor.PluginRunner, "self_test", lambda self: False)
     assert main(["doctor", str(home)]) == 0
     out = capsys.readouterr().out
-    assert "ok desktop:" in out and "warn plugin sandbox:" in out
+    assert "ok desktop:" in out and "ok plugin runner: Bubblewrap." in out and "warn plugin sandbox:" in out
+
+
+def test_doctor_names_the_container_runner_where_there_is_no_bubblewrap(home, monkeypatch, capsys):
+    network = [None]
+
+    def container(home, store, settings, port):
+        runner = doctor.ContainerRunner(home=home, store=store, settings=settings, web_port=port, docker="/usr/bin/docker")
+        runner.unavailable = lambda: None
+        runner.self_test = lambda: True
+        runner.network_ready = lambda: network[0]
+        return runner
+
+    monkeypatch.setattr(doctor, "choose_runner", container)
+    assert main(["doctor", str(home)]) == 0
+    out = capsys.readouterr().out
+    assert "ok plugin runner: Containers:" in out and "ok plugin sandbox: Isolation self-test passed (container)." in out
+    assert "ok network plugins:" in out
+    network[0] = "the plugin network 'dom-plugins' is missing"
+    assert main(["doctor", str(home)]) == 0
+    assert "warn network plugins: Off: the plugin network 'dom-plugins' is missing. Offline plugins still work." in \
+        capsys.readouterr().out
 
 
 def test_remote_desktop_configuration_needs_isolation_confirmation(home, capsys):

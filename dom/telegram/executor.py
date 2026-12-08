@@ -275,24 +275,6 @@ class TypingIndicator:
         return self._previous
 
 
-@asynccontextmanager
-async def typing_while(
-    bot,
-    chat_id: int,
-    thread_id: int | None = None,
-    *,
-    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-):
-    """Show "typing" while Dom is still working out his reply (the model calls), so a slow answer does not look
-    like a crash. The indicator is cosmetic: a flooded or failed send stops refreshing, and it lapses by itself a few
-    seconds after the block ends if Dom decides to say nothing."""
-    indicator = TypingIndicator(bot, chat_id, thread_id, sleep=sleep)
-    try:
-        yield indicator
-    finally:
-        indicator.stop()
-
-
 def _earlier_bot(message_id: int | None, what: str, chat_id: int) -> bool:
     """Messages from an earlier bot have negative ids (the store sets them aside when a bot changes); the new bot
     can't reply to, react to, edit or delete them, so those calls are skipped rather than sent."""
@@ -349,10 +331,10 @@ async def send_chunk(
 
 async def send_text(
     bot, chat_id: int, text: str, *, sleep=asyncio.sleep, budget: FloodBudget | None = None,
-    literal: bool = False, pre: bool = False, reply_markup=None, **options,
+    literal: bool = False, pre: bool = False, code: tuple[int, str] | None = None, reply_markup=None, **options,
 ):
     """Send a notice or card. Its keyboard belongs to the final message."""
-    chunks = format_text(text, literal=literal, pre=pre)
+    chunks = format_text(text, literal=literal, pre=pre, code=code)
     sent = None
     for index, chunk in enumerate(chunks):
         if reply_markup is not None and index == len(chunks) - 1:
