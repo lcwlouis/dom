@@ -11,7 +11,7 @@ from tghelpers import FINAL, FRIEND, GROUP, OWNER, drain_dispatch
 
 import dom.dispatch as dispatch_module
 from dom.home import Home
-from dom.memory_pass import DATED_PLAN_RULE, GROUP_RULES, SYSTEM_PROMPT, MemoryPass
+from dom.memory_pass import DATED_PLAN_RULE, GROUP_RULES, NOTE_REQUESTS, SYSTEM_PROMPT, MemoryPass
 from dom.models import StoredMessage
 from dom.prompt import build_messages
 from dom.presence import parse_habits
@@ -1256,3 +1256,23 @@ def test_a_crash_mid_commit_of_a_staged_change_is_recovered(tmp_path):
     former = files(tmp_path, "private/NOTES.former.md")
     assert former.count("Likes tea") == 1 and "coffee" not in former
     assert not list((tmp_path / "private").glob("*.pending.json")) and not list((tmp_path / "private").glob("*unsettled*"))
+
+
+async def test_an_explicit_note_request_is_named_so_the_pass_cannot_skip_it(make_app):
+    """Dev check 0.10: of two "note that" requests in one batch the model saved one and dropped the dated one about half
+    the time. Naming each request's message makes it record both."""
+    app = make_app(contents=(ops(),))
+    await put(app, OWNER, 11, "note that my parking spot is B7", sender=OWNER, name="Lou", authored=True)
+    await put(app, OWNER, 12, "ok sure", role="assistant")
+    await put(app, OWNER, 13, "note that my haircut is on 12 Dec", sender=OWNER, name="Lou", authored=True)
+    await put(app, OWNER, 14, "remember to breathe lol", sender=FRIEND, name="Fran", authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert NOTE_REQUESTS.format(ids="11, 13") in user_content(app)
+
+
+@pytest.mark.parametrize("said", ["forget my parking spot", "I like tea", "can you note that down later?"])
+async def test_no_note_request_named_without_one(make_app, said):
+    app = make_app(contents=(ops(),))
+    await put(app, OWNER, 1, said, sender=OWNER, name="Lou", authored=True)
+    await MemoryPass(app).run(OWNER)
+    assert "explicitly asked" not in user_content(app)

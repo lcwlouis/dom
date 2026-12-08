@@ -3,8 +3,10 @@
 A Svelte 5 app with [shadcn-svelte](https://shadcn-svelte.com) components (on Bits UI) and Tailwind 4. Dom serves it
 at `/app`, next to the server-rendered dashboard at `/`, which keeps working until each page is ported.
 
-The build is committed under `dom/web/static/app/`, so `/update` and the Raspberry Pi never run Node. CI
-(`.github/workflows/dashboard-app.yml`) rebuilds it and fails when the committed files differ.
+The build goes to `dom/web/static/app/`, which `main` ignores. Release tags carry it: `scripts/release_bundle.py` adds
+it as one commit on top of the release commit and tags that, so `/update` and the Raspberry Pi never run Node. CI
+(`.github/workflows/dashboard-app.yml`) builds and checks every change, and on a release tag checks that the tag's build
+matches a fresh one. Without a build, `/app` shows "Dashboard not built" and `dom run` logs how to build it.
 
 ## Work on it
 
@@ -12,7 +14,7 @@ The build is committed under `dom/web/static/app/`, so `/update` and the Raspber
 cd web
 nvm use            # Node from .nvmrc
 npm ci
-npm run build      # writes ../dom/web/static/app; commit it with the sources
+npm run build      # writes ../dom/web/static/app (ignored; never commit it)
 npm run check      # svelte-check
 npm run test:screens          # Playwright against tests/web_preview.py (fictional data, real CSP)
 npm run test:screens:update   # re-render the PNG baselines in screens/baseline after a visual change

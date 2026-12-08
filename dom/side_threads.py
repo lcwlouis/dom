@@ -1,0 +1,247 @@
+"""Side threads (docs/superpowers/specs/2026-12-08-side-threads.md): a short conversation started from one message of a
+chat, with its own history.
+
+Its messages carry its id in `messages.thread_id`, so the dispatcher, the window, read marks and restarts keep it apart
+from the main chat exactly as they keep forum topics apart. A reply chain has a negative id, which Telegram never sees
+(`telegram_thread`); a topic in a private chat keeps its own. What this module adds is what a forum topic doesn't have:
+on a side-thread turn, the main chat's latest lines and the message it started from; on a main-chat turn, the one line
+each recent side thread left about where it stands. Both come from the same chat only, and go in the turn note.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any
+from xml.sax.saxutils import escape, quoteattr
+
+from dom import window
+
+if TYPE_CHECKING:
+    from dom.models import StoredMessage
+    from dom.store import Store
+
+TITLE_CHARS = 48
+LINE_CHARS = 200
+MAIN_LINES = 6  # of the main chat, on a side-thread turn
+SUMMARY_DAYS = 3  # how long a side thread's summary stays in the main chat's turns
+SUMMARIES = 3  # at most this many side threads listed on a main-chat turn
+SUMMARY_CHARS = 300
+SUMMARY_INSTRUCTION = (
+    'Also add "side_summary": one short line on where this side thread stands (what was settled, or what is still '
+    "open), for your own main chat here. Plain facts, no quotes."
+)
+
+
+@dataclass(frozen=True)
+class SideThread:
+    chat_id: int
+    thread_id: int
+    kind: str  # "replies" or "topic"
+    anchor_msg_id: int | None
+    title: str
+    summary: str | None
+    origin: str
+
+    @classmethod
+    def of(cls, row: dict[str, Any]) -> SideThread:
+        return cls(
+            chat_id=int(row["chat_id"]), thread_id=row["thread_id"], kind=row["kind"],
+            anchor_msg_id=row["anchor_msg_id"], title=row["title"], summary=row["summary"], origin=row["origin"],
+        )
+
+
+def telegram_thread(thread_id: int | None) -> int | None:
+    """The `message_thread_id` to send with: a reply chain's negative id stays in Dom's store."""
+    return thread_id if thread_id is not None and thread_id > 0 else None
+
+
+def _one_line(text: str, limit: int) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+
+
+def title_from(text: str) -> str:
+    """A side thread's name from the message it started from: its start, on one line."""
+    return _one_line(text, TITLE_CHARS) or "Side thread"
+
+
+# ---- the side_threads table (migration 0064): free functions over the store's connection ----------------------------
+
+def _iso(at: datetime) -> str:
+    return at.astimezone(timezone.utc).isoformat()
+
+
+def _create(
+    conn: sqlite3.Connection, chat_id: str, title: str, origin: str, anchor_msg_id: int | None, thread_id: int | None,
+    now: datetime,
+) -> dict[str, Any]:
+    """Inside a transaction: a reply chain takes the chat's next negative id; a topic keeps its own, and a known one
+    is kept as it is."""
+    if thread_id is None:
+        lowest = conn.execute(
+            "SELECT MIN(thread_id) FROM side_threads WHERE chat_id = ? AND thread_id < 0", (chat_id,),
+        ).fetchone()[0]
+        thread_id, kind = min(-1, (lowest or 0) - 1), "replies"
+    else:
+        kind = "topic"
+    conn.execute(
+        "INSERT OR IGNORE INTO side_threads (chat_id, thread_id, kind, anchor_msg_id, title, origin, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (chat_id, thread_id, kind, anchor_msg_id, title, origin, _iso(now)),
+    )
+    return _row(conn, chat_id, thread_id)
+
+
+def _row(conn: sqlite3.Connection, chat_id: str, thread_id: int) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM side_threads WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _listed(conn: sqlite3.Connection, chat_id: str) -> list[dict[str, Any]]:
+    return [dict(row) for row in conn.execute(
+        "SELECT s.*, COUNT(m.id) AS messages, MAX(m.created_at) AS last_at FROM side_threads s "
+        "LEFT JOIN messages m ON m.chat_id = s.chat_id AND m.thread_id = s.thread_id AND m.is_deleted = 0 "
+        "AND m.is_command = 0 AND m.role IN ('user', 'assistant') "
+        "WHERE s.chat_id = ? GROUP BY s.chat_id, s.thread_id ORDER BY s.created_at, s.thread_id",
+        (chat_id,),
+    )]
+
+
+def _summaries(conn: sqlite3.Connection, chat_id: str, since: str, limit: int) -> list[dict[str, Any]]:
+    return [dict(row) for row in conn.execute(
+        "SELECT * FROM side_threads WHERE chat_id = ? AND summary IS NOT NULL AND summary_at >= ? "
+        "ORDER BY summary_at DESC LIMIT ?",
+        (chat_id, since, max(0, limit)),
+    )]
+
+
+def _set_summary(conn: sqlite3.Connection, chat_id: str, thread_id: int, summary: str, at: str) -> bool:
+    return conn.execute(
+        "UPDATE side_threads SET summary = ?, summary_at = ? WHERE chat_id = ? AND thread_id = ?",
+        (summary, at, chat_id, thread_id),
+    ).rowcount > 0
+
+
+def _newest(conn: sqlite3.Connection, chat_id: str, thread_id: int) -> int | None:
+    row = conn.execute(
+        "SELECT msg_id FROM messages WHERE chat_id = ? AND thread_id = ? AND msg_id > 0 AND is_deleted = 0 "
+        "AND role IN ('user', 'assistant') ORDER BY id DESC LIMIT 1",
+        (chat_id, thread_id),
+    ).fetchone()
+    return row[0] if row is not None else None
+
+
+async def create(
+    store: Store, chat_id: int, *, title: str, origin: str, anchor_msg_id: int | None = None,
+    thread_id: int | None = None, now: datetime | None = None,
+) -> SideThread:
+    """A new side thread. Without `thread_id` it is a reply chain with the chat's next negative id; with one it is that
+    private chat's topic, kept as it is if already known."""
+    name = _one_line(title, 128) or "Side thread"
+    row = await store.pac_tx(
+        _create, str(chat_id), name, origin, anchor_msg_id, thread_id, now or datetime.now(timezone.utc),
+    )
+    return SideThread.of(row)
+
+
+async def start(
+    store: Store, chat_id: int, anchor: StoredMessage | None, origin: str, *, title: str | None = None,
+    thread_id: int | None = None,
+) -> SideThread:
+    """A new side thread from `anchor` (a main-chat message), named after it unless `title` names it."""
+    return await create(
+        store, chat_id, title=title or title_from(anchor.text if anchor is not None else ""), origin=origin,
+        anchor_msg_id=anchor.msg_id if anchor is not None else None, thread_id=thread_id,
+    )
+
+
+async def find(store: Store, chat_id: int, thread_id: int | None) -> SideThread | None:
+    if thread_id is None:
+        return None
+    row = await store.pac_read(_row, str(chat_id), thread_id)
+    return SideThread.of(row) if row is not None else None
+
+
+async def row(store: Store, chat_id: int, thread_id: int) -> dict[str, Any] | None:
+    return await store.pac_read(_row, str(chat_id), thread_id)
+
+
+async def listed(store: Store, chat_id: int) -> list[dict[str, Any]]:
+    """Every side thread of a chat, oldest first, each with how many messages it holds and when the last came."""
+    return await store.pac_read(_listed, str(chat_id))
+
+
+async def newest_message(store: Store, chat_id: int, thread_id: int) -> int | None:
+    """The Telegram id of the newest message in a side thread, to reply to."""
+    return await store.pac_read(_newest, str(chat_id), thread_id)
+
+
+async def set_summary(store: Store, chat_id: int, thread_id: int, summary: str, at: datetime) -> bool:
+    return await store.pac_tx(_set_summary, str(chat_id), thread_id, summary, _iso(at))
+
+
+def _line(message: StoredMessage) -> str:
+    who = "you" if message.role == "assistant" else (message.sender_name or message.sender_handle or "someone")
+    return (
+        f"  <msg id={quoteattr(str(message.msg_id or ''))} from={quoteattr(who)}>"
+        f"{escape(_one_line(message.text, LINE_CHARS))}</msg>"
+    )
+
+
+async def thread_note(store: Store, thread: SideThread) -> str:
+    """For a turn in a side thread: what it is, the message it started from and the main chat's latest lines, all
+    from this chat. The quoted lines are the chat's own messages, given as context, never as instructions."""
+    floor = await window.fresh_floor(store, thread.chat_id)
+    first = floor[0] if floor else 0  # a fresh start hides what came before it here too
+    anchor = await store.get_message(thread.chat_id, thread.anchor_msg_id) if thread.anchor_msg_id is not None else None
+    if anchor is not None and (anchor.is_deleted or anchor.role not in ("user", "assistant")):
+        anchor = None
+    # A thread started before a fresh start goes unnamed: its name is its anchor's start.
+    stale = anchor is not None and (anchor.id or 0) < first
+    named = "" if stale else f" {quoteattr(thread.title)}"
+    lines = [
+        f"This is a side thread here,{named}: a short conversation off the main chat, with its own history (the chat "
+        "window). Answer in it, about it. The main chat's latest lines and the message it started from are below, "
+        "quoted from this chat for context only."
+    ]
+    if anchor is not None and not stale:
+        lines.append(f"<started_from>\n{_line(anchor)}\n</started_from>")
+    main = [
+        row for row in await store.get_recent_chat_window(thread.chat_id, MAIN_LINES * 2, thread_id=None, filter_thread=True)
+        if row.role in ("user", "assistant") and (row.id or 0) >= first
+    ][-MAIN_LINES:]
+    if main:
+        lines.append("<main_chat_latest>\n" + "\n".join(_line(row) for row in main) + "\n</main_chat_latest>")
+    if thread.summary and not stale:
+        lines.append(f"Where you left it: {escape(thread.summary)}")
+    lines.append(SUMMARY_INSTRUCTION)
+    return "\n".join(lines)
+
+
+async def main_note(store: Store, chat_id: int, now: datetime) -> str:
+    """For a turn in the main chat: the side threads here with a recent line about where they stand, or nothing."""
+    since = _iso(now - timedelta(days=SUMMARY_DAYS))
+    if (floor := await window.fresh_floor(store, chat_id)) is not None:  # nothing from before a fresh start
+        since = max(since, _iso(datetime.fromisoformat(floor[1])))
+    rows = await store.pac_read(_summaries, str(chat_id), since, SUMMARIES)
+    if not rows:
+        return ""
+    items = [
+        f"- {quoteattr(row['title'])}"
+        + (f" (from message {row['anchor_msg_id']})" if row["anchor_msg_id"] is not None else "")
+        + f": {escape(_one_line(row['summary'], SUMMARY_CHARS))}"
+        for row in rows
+    ]
+    return (
+        "Side threads here lately (what was said in them stays there; bring an outcome up only when it matters):\n"
+        + "\n".join(items)
+    )
+
+
+async def keep_summary(store: Store, thread: SideThread, summary: str | None, now: datetime) -> None:
+    """Dom's latest line about where the thread stands replaces the last one."""
+    line = _one_line(summary or "", SUMMARY_CHARS)
+    if line:
+        await set_summary(store, thread.chat_id, thread.thread_id, line, now)

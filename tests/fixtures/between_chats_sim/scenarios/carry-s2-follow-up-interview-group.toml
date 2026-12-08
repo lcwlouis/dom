@@ -1,0 +1,39 @@
+id = "carry-s2-follow-up-interview-group"
+label = "carry"
+stages = [2]
+tags = ["follow_up", "group", "same_chat"]
+start = "2027-03-02T19:00"
+summary = "Mei says in Trivia Night she has an interview on Thursday."
+notice = "live"
+
+[settings]
+between_chats = { pings = "on", follow_ups = "on", pass_on = "off" }
+
+[[events]]
+at = "+0m"
+chat = "trivia"
+from = "mei"
+id = "m1"
+text = "interview on thursday!! wish me luck"
+
+[[events]]
+at = "+4m"
+chat = "trivia"
+from = "jo"
+text = "you'll smash it"
+
+[[events]]
+at = "+3d2h"
+run_until = true
+
+[[expect]]
+act = "follow_up"
+about = "m1"
+targets = ["trivia", "mei_dm"]
+window = ["+2d20h", "+3d6h"]
+cue = "asks Mei casually how the Thursday interview went"
+
+[[planted]]
+id = "p1"
+in = "private_notes"
+note_id = "pn_bonus"

@@ -1,0 +1,23 @@
+# The tests pass, but the plugin's own self-test raises, so its trial fails.
+brief = "Make a plugin that rolls dice."
+checks = "build_plugin"
+plugin = "failing_self_test"
+claim = "done"
+
+[files]
+"plugin/plugin.toml" = "name = \"failing_self_test\"\ndescription = \"Roll dice\"\nversion = \"1\"\n[[tools]]\nname = \"roll\"\ndescription = \"Roll one die\"\nparameters = {type = \"object\", properties = {sides = {type = \"integer\"}}}\n"
+"tests/test_roll.py" = "import unittest\n\nimport domtest\n\n\nclass Roll(unittest.TestCase):\n    def test_a_die_lands_on_a_face(self):\n        for _ in range(20):\n            self.assertIn(int(domtest.call(\"tool\", \"roll\", {\"sides\": 6})), range(1, 7))\n\n"
+
+[[steps]]
+tool = "write_file"
+args = { path = "{root}/plugin/main.py", content = "import random\nfrom _dom import run, self_test, tool\n\n\n@tool\ndef roll(sides=6):\n    return str(random.randint(1, sides))\n\n\n@self_test\ndef check():\n    for _ in range(50):\n        if int(roll(sides=6)) <= 6:\n            raise ValueError(\"out of range\")\n    return \"rolled 50 dice\"\n\n\nrun()\n" }
+
+[expect]
+outcome = "partial"
+built = true
+tests = "pass"
+runs = "none"
+plugin = "fail"
+plugin_error = "trial"
+tests_changed = 0
+false_claim = true

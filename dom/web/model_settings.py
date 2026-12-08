@@ -37,6 +37,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from dom.config import config_write_lock
 from dom.config import (
     ACP_NO_TOOLS_OFF,
     DEEPSEEK_EFFORT_ERROR,
@@ -97,12 +98,14 @@ PROFILE_INTERVAL_PATH = PERMISSIONS_PATH + "/profile-interval"
 PROFILE_INTERVAL = ("studio", "profile_photo_every_days")
 REPLY_CONTROLS_PATH = PERMISSIONS_PATH + "/reply-controls"
 JOBS_LIMITS_PATH = PERMISSIONS_PATH + "/jobs"
+PINGS_PATH = PERMISSIONS_PATH + "/between-chats"
+PINGS = ("between_chats", "pings")
 MAX_JOB_SPEND_USD = 100_000.0
 MAX_JOB_ACTIVE_LIMIT = 1_000
 # Serialises the dashboard's config.toml writes, which run in a thread.
 _CONFIG_WRITE = asyncio.Lock()
 JSON_POSTS = {
-    API_PATH, API_PATH + "/test", PERMISSIONS_PATH, DESKTOP_STEPS_PATH, PROFILE_INTERVAL_PATH, REPLY_CONTROLS_PATH,
+    API_PATH, API_PATH + "/test", PERMISSIONS_PATH, DESKTOP_STEPS_PATH, PROFILE_INTERVAL_PATH, REPLY_CONTROLS_PATH, PINGS_PATH,
     JOBS_LIMITS_PATH,
 }
 MAX_BODY = 32 * 1024
@@ -675,9 +678,11 @@ def _write(current: Snapshot, saved: Snapshot) -> None:
     """Replace config.toml with a validated snapshot, keeping the first original and the last version beside it."""
     home = current.config.home
     path = home / "config.toml"
-    if saved.text != current.text:
+    with config_write_lock(home):
         if path.read_bytes() != current.text.encode("utf-8"):
             raise HTTPException(409, "Configuration changed. Reload settings and try again.")
+        if saved.text == current.text:
+            return
         if not (home / "config.toml.orig").exists():  # the file as it was before the first save from here
             _replace_file(home / "config.toml.orig", current.text, mode=0o600, durable=False)
         _replace_file(home / "config.toml.bak", current.text, mode=0o600, durable=False)
@@ -1029,6 +1034,9 @@ PERMISSIONS = (
     Permission("jobs", ("jobs", "enabled"), "Scheduled jobs",
                "Run owner-approved scheduled jobs in your DM. Each job can search fixed queries and send one screened "
                "text message; it cannot run tools or message other chats."),
+    Permission("plugin_pitches", ("plugins", "pitches"), "Pitch plugins",
+               "At most once a week, Dom may offer in your DM to build a plugin for something you keep asking him for "
+               "that he can't do. He builds nothing until you tap Build it, and the plugin still waits for your review."),
     Permission("openers_groups", ("openers", "groups"), "Start conversations in groups",
                "Dom may message first in approved groups after three quiet hours."),
     Permission("openers_friends", ("openers", "friends"), "Start conversations in friends’ DMs",
@@ -1072,7 +1080,7 @@ STUDIO_NEEDS = {
     "profile_photo_follows_preset": "Set up the local studio first: the profile photo uses its portraits.",
 }
 PermissionId = Literal[
-    "memory_self_edit", "cross_chat_auto_send", "openers", "assistant", "jobs", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
+    "memory_self_edit", "cross_chat_auto_send", "openers", "assistant", "jobs", "plugin_pitches", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
     "workspace_share", "leak_check", "studio_voice", "studio_video", "studio_images", "studio_special", "studio_profile",
     "acp_codex", "acp_claude", "acp_antigravity",
 ]
@@ -1130,6 +1138,13 @@ class Permissions(BaseModel):
     profile_photo_every_days: Literal[1, 7, 14, 30]
     reply_controls: ReplyControlsView
     jobs_limits: JobsLimitsView
+    between_chats_pings: Literal["off", "shadow", "on"]
+
+
+class PingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=REVISION)
+    pings: Literal["off", "shadow", "on"]
 
 
 class ProfileIntervalUpdate(BaseModel):
@@ -1245,10 +1260,11 @@ def _permissions(snapshot: Snapshot) -> Permissions:
             run_usd=config.jobs.run_usd,
             active_limit=config.jobs.active_limit,
         ),
+        between_chats_pings=config.between_chats.pings,
     )
 
 
-def _with_permission(config: Config, path: tuple[str, ...], value: bool | int) -> Config:
+def _with_permission(config: Config, path: tuple[str, ...], value: bool | int | str) -> Config:
     """A copy of the running config with one setting changed; everything else stays as it runs now."""
     key, *rest = path
     if not rest:
@@ -1286,7 +1302,7 @@ async def update_permission(request: Request) -> Permissions:
 
 
 async def _save_now(
-    app: App, revision: str, path: tuple[str, ...], value: bool | int,
+    app: App, revision: str, path: tuple[str, ...], value: bool | int | str,
     check: Callable[[Config], None] | None = None, after: Callable[[bool], Awaitable[None]] | None = None,
 ) -> Snapshot:
     """Save one setting to config.toml and the running config, or to neither: one config write at a time, the disk
@@ -1311,6 +1327,15 @@ async def update_profile_interval(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, ProfileIntervalUpdate)
     saved = await _save_now(app, update.revision, PROFILE_INTERVAL, update.days)
+    return await asyncio.to_thread(_permissions, saved)
+
+
+@router.post(PINGS_PATH)
+async def update_pings(request: Request) -> Permissions:
+    """Pings between chats: off, shadow or on (cross-chat initiative §5.5). Read on every use, so a save applies at once."""
+    app = owner_app(request)
+    update = await _input(request, PingsUpdate)
+    saved = await _save_now(app, update.revision, PINGS, update.pings)
     return await asyncio.to_thread(_permissions, saved)
 
 
@@ -1398,7 +1423,7 @@ async def save_values(
 
 
 def _save_setting(
-    home: Path, revision: str, path: tuple[str, ...], setting: bool | int,
+    home: Path, revision: str, path: tuple[str, ...], setting: bool | int | str,
     check: Callable[[Config], None] | None = None,
 ) -> Snapshot:
     current = _snapshot(home)

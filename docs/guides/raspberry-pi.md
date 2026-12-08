@@ -39,7 +39,8 @@ Maintainers [cut releases from tags](../../CONTRIBUTING.md#cut-a-release). See [
 ## Stage the first release
 
 Clone into a separate directory, such as `~/dom-source`, because `~/dom` holds the installed service.
-Choose a release tag and replace `vX.Y.Z` below. Use [the update guide](update-and-roll-back.md) for subsequent releases.
+Choose a release tag and replace `vX.Y.Z` below. Deploy only release tags: each carries the built dashboard
+in a commit of its own, and a branch such as `main` does not, so the Pi never needs Node. Use [the update guide](update-and-roll-back.md) for subsequent releases.
 
 ```sh
 git clone https://github.com/lcwlouis/dom.git ~/dom-source
@@ -56,16 +57,49 @@ git archive "$tag" | tar -x -C "$release"
 Use a new release directory each time. If staging fails, leave `app` pointing
 at the current release until the new one is ready.
 
-## Install on first run
+## Set up Dom on the Pi
+
+After you stage the release, link it and run setup from `~/dom/app`:
 
 ```sh
 ln -s "releases/$tag" "$root/app"
 cd "$root/app"
+```
+
+Pick one way in. Both end with a running service, then `/claim` in Telegram.
+
+**In the SSH terminal.** `.venv/bin/python -m dom setup ~/dom/instance` creates the home, asks for your keys with hidden
+input, checks each one and, on Linux with a user systemd, offers to install and start the service and the backup timer.
+Then it waits for your `/claim`. Later, `.venv/bin/python -m dom setup ~/dom/instance <module>` changes one part
+([Quick start](../getting-started/quick-start.md#change-a-part-later)).
+
+**In a browser, over an SSH forward.** Install the service first. With no owner and no keys yet, the service starts in
+setup mode, a web page on the Pi's own loopback:
+
+```sh
+.venv/bin/python -m dom init ~/dom/instance
+.venv/bin/python -m dom install-service ~/dom/instance --yes
+.venv/bin/python -m dom dashboard-link ~/dom/instance
+```
+
+Run the `ssh -L ...` line that `dashboard-link` prints on your own computer, then open the printed link in that
+computer's browser. It works once and lasts 10 minutes; run `dashboard-link` again for a new one. When the required
+steps pass, **Start Dom** hands over to the normal dashboard on the same port if the Dashboard step is **This machine
+only** and you kept the port. Without a forward, `--lan` offers the
+page over HTTPS on one private or Tailscale address for 30 minutes
+(`.venv/bin/python -m dom setup ~/dom/instance --web --lan`, from an SSH terminal). See
+[Setup mode](troubleshooting.md#setup-mode) for the certificate warning.
+
+## Install on first run
+
+By hand, from `$root/app` (linked above), instead of the wizard:
+
+```sh
 .venv/bin/python -m dom init "$root/instance"
 ```
 
 Copy `$root/instance/.env.example` to `$root/instance/.env` and set its mode to `600`. Set the keys as
-described in the [quick start](../getting-started/quick-start.md#add-keys-and-a-personality). Then check the
+described in the [quick start](../getting-started/quick-start.md#set-up-by-hand). Then check the
 home, preview the units and install them.
 
 ```sh

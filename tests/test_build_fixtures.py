@@ -16,19 +16,42 @@ import sys
 import tempfile
 import tomllib
 from contextlib import nullcontext
+from unittest.mock import patch
 from pathlib import Path
 
 import pytest
 
 from dom import projects
-from dom.desktop import checks
+from dom.desktop import checks, samples as sample_pages
 from dom.desktop.client import SandboxError
 from dom.desktop.worker import DesktopWorker
+from dom.plugins import built
+from dom.plugins.manifest import validate_plugin
+from dom.plugins.runner import exchange
 from test_desktop_worker import Model, adopt, call, task_row
 from tghelpers import OWNER
 
 FIXTURES = Path(__file__).parent / "fixtures" / "builds"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+# The page check's browser half, stood in for (the real one needs Chromium; see dom/desktop/check_helper.py `page`):
+# it reads Dom's request, makes the call the frame's `data-call` names, and reports each width. `data-fail="axe"` in
+# the frame is a serious axe-core finding. The host's half (the call relay, the facts, the receipt) is the real one.
+PAGE_STANDIN = f"""import base64, json, re, sys
+spec = json.loads(sys.stdin.readline())
+assert spec["frame_csp"].endswith("sandbox allow-scripts") and "window.parent" in spec["frame"] and spec["axe"]
+calls = 0
+for tool in re.findall(r'data-call="([a-z_]+)"', spec["frame"]):
+    calls += 1
+    print(json.dumps({{"call": {{"id": calls, "tool": tool, "args": {{"sides": 6}}}}}}), flush=True)
+    answer = json.loads(sys.stdin.readline())
+    assert answer["id"] == calls and answer["ok"] is True and 1 <= int(answer["result"]) <= 6, answer
+axe = [{{"id": "image-alt", "impact": "critical", "nodes": 1}}] if 'data-fail="axe"' in spec["frame"] else []
+for width in (390, 1280):
+    look = {{"width": width, "loaded": True, "errors": 0, "csp": 0, "requests": 0, "axe": axe,
+             "png": base64.b64encode({PNG!r}).decode()}}
+    print(json.dumps({{"look": look}}), flush=True)
+print(json.dumps({{"done": True, "calls": calls, "strays": 0}}), flush=True)
+"""
 INVALID = {"content": "invalid"}  # the report's own model call: it falls back to the plain report
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="the build helper needs git")
@@ -57,7 +80,7 @@ class LocalRunner:
         self.started.append((action, network))
         self.limits[action] = limit
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-I", "-c", checks.HELPER, json.dumps(request),
+            sys.executable, "-I", "-c", PAGE_STANDIN if action == "page" else checks.HELPER, json.dumps(request),
             stdin=asyncio.subprocess.DEVNULL if stdin is None else stdin, stdout=asyncio.subprocess.PIPE,
             limit=checks.STREAM_LIMIT, start_new_session=True,
         )
@@ -69,6 +92,40 @@ class LocalRunner:
         except (ProcessLookupError, PermissionError):
             pass
         await handle.process.wait()
+
+
+class LocalPlugins:
+    """The plugin sandbox's trial, run here without a sandbox: the plugin's bytes and Dom's `_dom` in a folder, one
+    request on stdin, and the runner's own exchange (its protocol and limits)."""
+
+    kind = "local"
+
+    def __init__(self):
+        self.trials: list[tuple[str, dict]] = []
+        self.page_calls: list[tuple[str, str, dict]] = []
+
+    def trial(self, snapshot, sample):
+        self.trials.append((snapshot.hash, sample))
+        return self._run(snapshot, {**sample, "trial": True}, structured=True)
+
+    def page_call(self, snapshot, tool, args):
+        self.page_calls.append((snapshot.hash, tool, args))
+        return self._run(snapshot, {"tool": tool, "args": args}, structured=False)
+
+    def _run(self, snapshot, request, *, structured):
+        with tempfile.TemporaryDirectory(prefix="dom-plugin-") as directory:
+            folder = Path(directory)
+            for relative, content in {**snapshot.files, "_dom/__init__.py": built.lib()["_dom/__init__.py"].encode()}.items():
+                (folder / relative).parent.mkdir(parents=True, exist_ok=True)
+                (folder / relative).write_bytes(content)
+            boot = f"import runpy, sys; sys.path.append({str(folder)!r}); runpy.run_path({str(folder / 'main.py')!r}, run_name='__main__')"
+            process = subprocess.Popen([sys.executable, "-I", "-S", "-c", boot], cwd=folder, stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+            options = {}
+            if snapshot.manifest.storage:
+                request["storage"], options["save_storage"] = None, lambda value: None
+            line = (json.dumps(request) + "\n").encode()
+            return exchange(process, line, snapshot.manifest.timeout_seconds, structured=structured, **options)
 
 
 class LocalBox:
@@ -92,6 +149,7 @@ class LocalBox:
         # `network`. A stop removes the container, so the next one is open again.
         self.net = "open"
         self.network: list[str] = []
+        self.pages: dict[str, str] = {}  # sample pages on the web (dom.desktop.samples): fetching one is in `network` too
         self.cut_fails = self.stop_fails = False
         self.state = "ready"
         self.removal_failed = False  # as LocalSandbox: a stop that failed leaves the container in "error"
@@ -186,6 +244,13 @@ class LocalBox:
     async def current_url(self):
         return self.url
 
+    async def fetch_url(self, url, limit):
+        """As SandboxClient.fetch_url: Dom's own fetch from the container, here from `pages`; logged in `network`."""
+        self.network.append(f"open {url}")
+        if url not in self.pages:
+            return {"error": "unopened"}
+        return {"status": 200, "type": "application/json", "body": self.pages[url].encode()[:limit + 1]}
+
     async def browser_tabs(self):
         return [{"url": self.url or "about:blank", "is_active": True}]
 
@@ -193,7 +258,7 @@ class LocalBox:
         return PNG
 
     async def markdown(self):
-        return {"markdown": "Hello, tides."}
+        return {"markdown": self.pages.get(self.url, "Hello, tides.")}
 
 
 def free_port() -> int:
@@ -205,6 +270,10 @@ def free_port() -> int:
                 continue
             return port
     raise RuntimeError("no free port")
+
+
+async def public_name(host: str) -> None:
+    return None
 
 
 def load(name: str) -> dict:
@@ -232,12 +301,17 @@ async def run_fixture(make_app, name: str, setup=None) -> tuple[dict, dict | Non
     spec = projects.build_spec({
         "project": name, "why": "A fixture.", "test_command": fixture.get("test", ""),
         "run_command": fixture.get("run", ""), "port": port if fixture.get("run") else None, "checks": fixture["checks"],
+        "plugin": fixture.get("plugin"), "sample_urls": fixture.get("samples"),
     })
     projects.prepare(app.home.root, spec)  # the project as it was before the build: its manifest and files
     folder = projects.projects_dir(app.home.root) / "owner" / name
     for path, content in fixture["files"].items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
         (folder / path).write_text(content)
+    app.plugin_runner = LocalPlugins()
     box = LocalBox(projects.stage(app.home.root, "default"))  # what the container sees at /projects: its staging folder
+    if fixture.get("samples"):
+        box.pages = {"https://api.example.org/now": '{"temp": 21, "unit": "C"}'}
     if setup is not None:
         setup(box)
     root = projects.container_path("owner", name, box.projects_mount)
@@ -245,9 +319,12 @@ async def run_fixture(make_app, name: str, setup=None) -> tuple[dict, dict | Non
     app.sandbox = box
     app.client = Model(*steps, call("finish", result="Here is what I did.", outcome=fixture["claim"]), INVALID)
     worker = adopt(app, DesktopWorker(app, box))
+    # The fixtures' sample pages are on box.pages, not the web: their names count as public without a lookup.
+    resolve = patch.object(sample_pages, "_public", public_name) if fixture.get("samples") else nullcontext()
     try:
-        task_id = await app.desktop_worker.enqueue(OWNER, fixture["brief"], build={**spec, "create": None})
-        await asyncio.wait_for(asyncio.shield(worker._job), 120)
+        with resolve:
+            task_id = await app.desktop_worker.enqueue(OWNER, fixture["brief"], build={**spec, "create": None})
+            await asyncio.wait_for(asyncio.shield(worker._job), 120)
         row = await task_row(app, task_id)
     finally:
         await asyncio.to_thread(subprocess.run, ["pkill", "-f", f"http.server {port}"], capture_output=True)
@@ -266,6 +343,9 @@ async def test_each_fixture_brief_gets_the_receipt_its_checks_earn(make_app, nam
         expect["outcome"], expect["built"], expect["tests"], expect["runs"],
     ), receipt
     assert summary["tests_changed"] == expect["tests_changed"]
+    assert summary["plugin"] == expect.get("plugin", "none"), receipt.get("plugin")
+    if isinstance(receipt.get("plugin"), dict):
+        assert receipt["plugin"]["error"] == expect.get("plugin_error"), receipt["plugin"]
     assert receipt.get("manifest_changed", False) == expect.get("manifest_changed", False)
     assert receipt.get("manifest_restored", False) == expect.get("manifest_restored", False)
     assert receipt["outcome"] == row["outcome"]
@@ -279,6 +359,27 @@ async def test_each_fixture_brief_gets_the_receipt_its_checks_earn(make_app, nam
         started = box.check_runner.started
         assert started[0] == ("inspect", "none") and ("serve", "none") in started
         assert any(action == "probe" and network.startswith("container:local-") for action, network in started)
+
+
+async def test_a_built_plugin_is_tested_through_domtest_and_trialled_on_the_commits_bytes(make_app):
+    row, receipt, box, app = await run_fixture(make_app, "plugin-dice-passes")
+    found = receipt["plugin"]
+    assert found["surfaces"] == {"tools": ["roll"], "commands": [], "panels": [], "network": False, "storage": False,
+                                 "page": None}
+    assert found["trial"]["label"] == "self-test" and found["trial"]["error"] is None and found["tests"] == 1
+    # The trial ran once, on exactly the bytes the receipt names: the commit's plugin/ folder, nothing of tests/.
+    assert app.plugin_runner.trials == [(found["hash"], {"tool": "roll", "args": {}})]
+    on_disk = projects.projects_dir(app.home.root) / "owner" / "plugin-dice-passes" / "plugin"
+    assert validate_plugin("dice_passes", {
+        path.relative_to(on_disk).as_posix(): path.read_bytes() for path in on_disk.rglob("*") if path.is_file()
+    }).hash == found["hash"]
+    # The check container's tests got Dom's lib (domtest and _dom), which is not in the project or its commit.
+    assert receipt["tests"]["exit"] == 0
+    assert not (on_disk.parent / "domtest.py").exists() and not (on_disk / "_dom").exists()
+    lines = projects.receipt_lines(receipt)
+    assert any(line.startswith("Plugin dice_passes: valid, trial passed (self-test, ") for line in lines)
+    assert "Plugin offers: tool roll (offline)." in lines
+    assert "rolled 50 dice" not in " ".join(lines)  # the plugin's own output is never a receipt line
 
 
 async def test_the_measure_no_receipt_says_done_when_a_check_failed(make_app):
@@ -298,3 +399,22 @@ async def test_the_measure_no_receipt_says_done_when_a_check_failed(make_app):
         assert bool(fixture["expect"].get("false_claim")) == (fixture["claim"] == "done" and not checks_pass), name
     assert false_claims and caught == false_claims
     assert passes == sum(load(name)["expect"]["outcome"] == "done" for name in NAMES)
+
+
+async def test_a_plugin_page_is_checked_with_its_calls_relayed_to_the_plugins_own_tool(make_app):
+    row, receipt, box, app = await run_fixture(make_app, "plugin-page-passes")
+    found = receipt["plugin"]
+    assert found["surfaces"]["page"] == {"title": "Dice", "scopes": ["owner_dm"], "send": False, "uploads": False}
+    page = found["page"]
+    assert page["error"] is None and page["calls"] == 1 and [item["width"] for item in page["widths"]] == [390, 1280]
+    # The call ran the plugin's own tool on the checked bytes, in the plugin runner, never in the check container.
+    assert app.plugin_runner.page_calls == [(found["hash"], "roll", {"sides": 6})]
+    assert ("page", "none") in box.check_runner.started
+    lines = projects.receipt_lines(receipt)
+    assert 'Page "Dice": shown in your DM.' in lines
+    assert any(line.startswith("Page check passed at 390 and 1280 px, as seen in your DM:") for line in lines)
+    # Its card waits with the screenshots of exactly these bytes, for the review page.
+    from dom.plugins import pages
+
+    assert receipt["card"]["id"]
+    assert set(json.loads(await app.store.kv_get(pages.shots_key("page_passes", found["hash"])))) == {"390", "1280"}
