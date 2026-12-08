@@ -7,4 +7,4 @@ CREATE TABLE plugin_chat_storage (
     PRIMARY KEY (name, chat_id)
 );
 
-PRAGMA user_version = 60;
+PRAGMA user_version = 64;

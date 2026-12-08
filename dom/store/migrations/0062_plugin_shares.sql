@@ -15,4 +15,4 @@ CREATE TABLE plugin_shares (
 CREATE INDEX idx_plugin_shares_chat ON plugin_shares(chat_id, expires_at);
 CREATE INDEX idx_plugin_shares_plugin ON plugin_shares(plugin);
 
-PRAGMA user_version = 59;
+PRAGMA user_version = 63;

@@ -108,10 +108,11 @@ MIGRATIONS: list[tuple[int, str]] = [
     (55, "0054_desktop_outcome.sql"),
     (56, "0055_scheduled_jobs.sql"),
     (57, "0056_builds.sql"),
-    # 58 is also 0057_mind on main: whichever merges second renumbers its file (the contiguity test enforces it).
-    (58, "0057_plugin_pitches.sql"),
-    (59, "0058_plugin_shares.sql"),
-    (60, "0059_plugin_chat_storage.sql"),
+    # 58-61 are main's 0057_mind and cross-chat's 0058-0060, not on this branch yet: the runner takes every version
+    # above a database's own, so a database already at 61 takes these next. The number is final when the PR merges.
+    (62, "0061_plugin_pitches.sql"),
+    (63, "0062_plugin_shares.sql"),
+    (64, "0063_plugin_chat_storage.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
