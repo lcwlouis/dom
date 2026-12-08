@@ -863,6 +863,7 @@ export type WaitingData = {
 export type PluginRow = {
   name: string; status: string; ended: "rejected" | "retired" | null; hash: string; available: boolean; network: boolean; storage: boolean; test_run: Trial | null;
   page: boolean; // it has a page offered in the owner's DM
+  uploads: number; // bytes of viewers' uploads to its page, in every chat
 };
 export type PluginShare = { id: string; plugin: string; chat: string; scope: string; expires_at: string };
 export type PluginsData = {

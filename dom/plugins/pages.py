@@ -10,7 +10,8 @@ in a frame that has no network, no storage, no popups and no navigation:
   page's own scripts could not run there.
 - The page's own CSS, JS and SVG files are inlined by name. Nothing else is loaded: any other reference stays as it
   is and FRAME_CSP blocks it (the page check fails on that).
-- Its only way out is `postMessage` to the shell, through BRIDGE: `dom.call(tool, args)` and its size.
+- Its only way out is `postMessage` to the shell, through BRIDGE: `dom.call(tool, args)`, `dom.send` on a page with
+  `send = true`, the uploads calls on a page with `uploads = true`, and its size.
 
 `frame_document` builds that document from the plugin's approved bytes. The page check (dom.desktop.checks) and the
 apps origin (dom.web.plugin_pages) both serve exactly this.
@@ -38,8 +39,9 @@ FRAME_CSP = (
 )
 SANDBOX = "allow-scripts"  # never allow-same-origin, allow-popups, allow-forms, allow-top-navigation or allow-modals
 
-# What the page's scripts get: `dom.call`, `dom.send` (a page with `send = true`), `dom.viewer` and the `dom:ready`
-# event. Messages go only to the parent (the shell), and only messages from the parent are read. The shell checks each
+# What the page's scripts get: `dom.call`, `dom.send` (a page with `send = true`), `dom.uploads()`, `dom.image(id)`,
+# `dom.download(id)`, `dom.deleteUpload(id)` and the `dom:upload` event (a page with `uploads = true`; the file picker is
+# the shell's), `dom.viewer` and the `dom:ready` event. Messages go only to the parent (the shell), and only messages from the parent are read. The shell checks each
 # message's source in turn.
 BRIDGE = """(() => {
   "use strict";
@@ -66,6 +68,10 @@ BRIDGE = """(() => {
       else throw new TypeError("dom.send takes a Blob, an ArrayBuffer, a typed array or text.");
       return ask({ kind: "send", data, caption: String(said.caption || ""), name: String(said.name || "") });
     },
+    uploads() { return ask({ kind: "uploads" }); },
+    image(id) { return ask({ kind: "image", upload: String(id) }); },
+    download(id) { return ask({ kind: "download", upload: String(id) }); },
+    deleteUpload(id) { return ask({ kind: "deleteUpload", upload: String(id) }); },
   };
   Object.defineProperty(window, "dom", { value: Object.freeze(dom), writable: false, configurable: false });
   for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCRtpSender"]) {
@@ -102,6 +108,12 @@ BRIDGE = """(() => {
       const said = message.viewer || {};
       viewer = Object.freeze({ scope: String(said.scope), owner: said.owner === true, id: String(said.id) });
       window.dispatchEvent(new CustomEvent("dom:ready", { detail: viewer }));
+      return;
+    }
+    if (message.kind === "upload") {  // a viewer added a file through the shell's picker
+      const said = message.upload || {};
+      const detail = Object.freeze({ id: String(said.id), kind: String(said.kind), mine: said.mine === true, at: String(said.at) });
+      window.dispatchEvent(new CustomEvent("dom:upload", { detail }));
       return;
     }
     const waiting = pending.get(message.id);
@@ -218,31 +230,42 @@ SHELL_SCRIPT = """(() => {
   const config = JSON.parse(document.getElementById("dom-config").textContent);
   const frame = document.getElementById("dom-page");
   const reply = (message) => frame.contentWindow.postMessage({ dom: 1, ...message }, "*");
-  // Nothing is posted without the viewer's own tap here, in Dom's shell, where the page can't reach.
+  const api = async (url, body) => {  // same-origin, no cookies: the session is the header
+    const response = await fetch(url, {
+      method: "POST", credentials: "omit", cache: "no-store",
+      headers: { "content-type": "application/json", ...(config.headers || {}) }, body: JSON.stringify(body),
+    });
+    return await response.json();
+  };
+  const base64 = (bytes) => {
+    let binary = "";
+    for (let at = 0; at < bytes.length; at += 32768) binary += String.fromCharCode.apply(null, bytes.subarray(at, at + 32768));
+    return btoa(binary);
+  };
+  // Nothing is posted or downloaded without the viewer's own tap here, in Dom's shell, where the page can't reach.
   let asking = null;
-  const confirm = (bytes, binary, caption) => new Promise((done) => {
+  const choose = (label, text, picture, yes, no) => new Promise((done) => {
     if (asking) { done(false); return; }
     const bar = document.createElement("div");
     bar.setAttribute("role", "dialog");
-    bar.setAttribute("aria-label", "Post to the chat");
+    bar.setAttribute("aria-label", label);
     bar.style.cssText = "position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #888;padding:12px;"
       + "font:16px system-ui,sans-serif;color:#111;display:grid;gap:8px;z-index:1";
     const say = document.createElement("p");
     say.style.margin = "0";
-    say.textContent = "Post this in the chat?" + (caption ? " “" + caption + "”" : "");
+    say.textContent = text;
     bar.append(say);
-    const kind = bytes[0] === 0x89 ? "image/png" : bytes[0] === 0xff ? "image/jpeg" : "";
-    if (kind) {
+    if (picture) {
       const image = document.createElement("img");
       image.alt = "What will be posted";
-      image.src = "data:" + kind + ";base64," + btoa(binary);
+      image.src = picture;
       image.style.cssText = "max-height:160px;max-width:100%;object-fit:contain;justify-self:start";
       bar.append(image);
     }
     const row = document.createElement("div");
     row.style.cssText = "display:flex;gap:8px";
     const finish = (answer) => { bar.remove(); asking = null; done(answer); };
-    for (const [label, answer] of [["Post", true], ["Don't post", false]]) {
+    for (const [label, answer] of [[yes, true], [no, false]]) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = label;
@@ -255,28 +278,88 @@ SHELL_SCRIPT = """(() => {
     document.body.append(bar);
     row.firstChild.focus();
   });
+  const confirm = (bytes, data, caption) => {
+    const kind = bytes[0] === 0x89 ? "image/png" : bytes[0] === 0xff ? "image/jpeg" : "";
+    return choose("Post to the chat", "Post this in the chat?" + (caption ? " “" + caption + "”" : ""),
+                  kind ? "data:" + kind + ";base64," + data : "", "Post", "Don't post");
+  };
   const send = async (message) => {  // into the page's own chat: the request names no chat
     if (!config.send) return { ok: false, error: "This page can't post into the chat." };
     if (!(message.data instanceof ArrayBuffer) || message.data.byteLength > 2 * 1024 * 1024) {
       return { ok: false, error: "Files can be at most 2 MB." };
     }
-    const bytes = new Uint8Array(message.data);
-    let binary = "";
-    for (let at = 0; at < bytes.length; at += 32768) binary += String.fromCharCode.apply(null, bytes.subarray(at, at + 32768));
-    if (!(await confirm(bytes, binary, String(message.caption)))) return { ok: false, error: "Not posted." };
+    const bytes = new Uint8Array(message.data), data = base64(bytes);
+    if (!(await confirm(bytes, data, String(message.caption)))) return { ok: false, error: "Not posted." };
     try {
-      const response = await fetch(config.send, {
-        method: "POST", credentials: "omit", cache: "no-store",
-        headers: { "content-type": "application/json", ...(config.headers || {}) },
-        body: JSON.stringify({ data: btoa(binary), caption: String(message.caption), name: String(message.name) }),
-      });
-      const body = await response.json();
+      const body = await api(config.send, { data, caption: String(message.caption), name: String(message.name) });
       return body && body.ok === true ? { ok: true, result: "posted" }
         : { ok: false, error: String((body && body.error) || "Not posted.") };
     } catch (error) {
       return { ok: false, error: "Not posted." };
     }
   };
+  // A PDF leaves as a download, never shown here: Telegram's own downloader in the app, a plain link elsewhere.
+  const save = (link) => {
+    const url = new URL(link, location.href).href, file_name = "upload.pdf";
+    const proxy = window.TelegramWebviewProxy;
+    if (proxy && proxy.postEvent) { proxy.postEvent("web_app_request_file_download", JSON.stringify({ url, file_name })); return; }
+    if (window.parent !== window) {
+      window.parent.postMessage(JSON.stringify({ eventType: "web_app_request_file_download", eventData: { url, file_name } }),
+                                "https://web.telegram.org");
+      return;
+    }
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = file_name;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  };
+  const uploaded = async (message) => {
+    if (!config.uploads) return { ok: false, error: "This page takes no uploads." };
+    const failed = (body) => ({ ok: false, error: String((body && body.error) || "That didn't work.") });
+    try {
+      if (message.kind === "uploads") {
+        const body = await api("/api/uploads", {});
+        return body && body.ok === true ? { ok: true, result: body.uploads } : failed(body);
+      }
+      const id = String(message.upload);
+      if (message.kind === "deleteUpload") {
+        const body = await api("/api/upload/delete", { id });
+        return body && body.ok === true ? { ok: true, result: "deleted" } : failed(body);
+      }
+      if (message.kind === "image") {
+        const body = await api("/api/upload/get", { id });
+        if (body && body.ok === true && typeof body.data === "string") return { ok: true, result: body.data };
+        return body && body.link ? { ok: false, error: "That upload is a PDF: use dom.download." } : failed(body);
+      }
+      if (!(await choose("Download", "Download this PDF?", "", "Download", "Cancel"))) return { ok: false, error: "Not downloaded." };
+      const body = await api("/api/upload/get", { id });
+      if (!(body && body.ok === true && typeof body.link === "string")) return failed(body);
+      save(body.link);
+      return { ok: true, result: "offered" };
+    } catch (error) {
+      return { ok: false, error: "That didn't work." };
+    }
+  };
+  const picker = document.getElementById("dom-upload");
+  const status = document.getElementById("dom-upload-status");
+  if (config.uploads && picker) picker.addEventListener("change", async () => {
+    const file = picker.files && picker.files[0];
+    picker.value = "";
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) { status.textContent = "Files can be at most 5 MB."; return; }
+    status.textContent = "Adding…";
+    try {
+      const body = await api("/api/upload", { data: base64(new Uint8Array(await file.arrayBuffer())) });
+      if (body && body.ok === true) {
+        status.textContent = "Added.";
+        reply({ kind: "upload", upload: body.upload });
+      } else status.textContent = String((body && body.error) || "Not added.");
+    } catch (error) {
+      status.textContent = "Not added.";
+    }
+  });
   frame.addEventListener("load", () => reply({ kind: "hello", viewer: config.viewer }));
   window.addEventListener("message", async (event) => {
     if (event.source !== frame.contentWindow) return;
@@ -292,17 +375,16 @@ SHELL_SCRIPT = """(() => {
       reply({ id: message.id, ...(await send(message)) });
       return;
     }
+    if (["uploads", "image", "download", "deleteUpload"].includes(message.kind)) {
+      reply({ id: message.id, ...(await uploaded(message)) });
+      return;
+    }
     if (message.kind !== "call") return;
     let answer = { ok: false, error: "The call failed." };
     for (const wait of [0, 400, 1000, 2500]) {  // a busy plugin (one process at a time) is tried again
       if (wait) await new Promise((done) => setTimeout(done, wait));
       try {
-        const response = await fetch(config.call, {
-          method: "POST", credentials: "omit", cache: "no-store",
-          headers: { "content-type": "application/json", ...(config.headers || {}) },
-          body: JSON.stringify({ tool: String(message.tool), args: message.args }),
-        });
-        const body = await response.json();
+        const body = await api(config.call, { tool: String(message.tool), args: message.args });
         answer = body && body.ok === true ? { ok: true, result: String(body.result) }
           : { ok: false, error: String((body && body.error) || "The call failed.") };
         if (!(body && body.busy === true)) break;
@@ -368,8 +450,17 @@ def mini_app_document() -> str:
     )
 
 
+UPLOAD_PICKER = (
+    '<div style="font:16px system-ui,sans-serif;padding:8px 12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">'
+    '<label style="min-height:44px;display:flex;align-items:center;gap:8px">Add a photo or PDF '
+    '<input id="dom-upload" type="file" accept="image/jpeg,image/png,image/webp,application/pdf"></label>'
+    '<span id="dom-upload-status" role="status"></span></div>'
+)
+
+
 def shell_document(title: str, frame_url: str, config: dict) -> str:
-    """The shell around a page's frame. `config`: {"call": URL, "viewer": {...}, "headers": {...}} for SHELL_SCRIPT."""
+    """The shell around a page's frame. `config`: {"call": URL, "viewer": {...}, "headers": {...}} for SHELL_SCRIPT,
+    with "send" and "uploads" for pages that have them. An uploads page gets Dom's own file picker above the frame."""
     data = json.dumps(config, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     name = markup.escape(title)
     return (
@@ -377,6 +468,7 @@ def shell_document(title: str, frame_url: str, config: dict) -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">'
         f"<title>{name}</title><style>html,body{{margin:0;padding:0;background:#fff}}"
         "iframe{border:0;width:100%;display:block;height:100vh}</style></head><body>"
+        f"{UPLOAD_PICKER if config.get('uploads') else ''}"
         f'<iframe id="dom-page" title="{name}" sandbox="{SANDBOX}" src="{markup.escape(frame_url)}"></iframe>'
         f'<script type="application/json" id="dom-config">{data}</script><script>{SHELL_SCRIPT}</script></body></html>'
     )

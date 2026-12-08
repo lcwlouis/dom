@@ -19,6 +19,7 @@ from tempfile import TemporaryDirectory
 
 from dom.deletion import STALE_MESSAGE, hash_matches, prune_deletions, stage_deletion
 from dom.home import Home
+from dom.plugins import uploads
 from dom.plugins.manifest import (
     CommandManifest, Manifest, PanelManifest, Plugin, ToolManifest, read_plugin, validate_name, validate_plugin,
 )
@@ -548,6 +549,9 @@ class PluginRegistry:
                 await asyncio.to_thread(archive.rollback)
                 return STALE_MESSAGE if result == "stale" else "Unknown plugin"
             await asyncio.to_thread(archive.commit)
+            # Viewers' uploads to its page go with it, and never into the deletion archive (spec §7); the rows went with
+            # the plugin's row.
+            await asyncio.to_thread(uploads.wipe_folder, self.home.root, name)
 
         if self.on_change is not None:
             try:

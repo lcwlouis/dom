@@ -25,7 +25,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from dom import context_view, projects
-from dom.plugins import pages, surfaces
+from dom.plugins import pages, surfaces, uploads
 from dom.plugins.manifest import NETWORK_NOTICE, validate_name
 from dom.plugins.registry import LIVE_TRIES, update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
@@ -38,7 +38,7 @@ PREFIX = "/api/system"
 JSON_POSTS = {
     f"{PREFIX}/plugins/reviewed", f"{PREFIX}/plugins/decide", f"{PREFIX}/plugins/review-again", f"{PREFIX}/plugins/delete",
     f"{PREFIX}/plugins/panel", f"{PREFIX}/plugins/live", f"{PREFIX}/plugins/fix", f"{PREFIX}/restart",
-    f"{PREFIX}/plugins/page-link", f"{PREFIX}/plugins/stop-share",
+    f"{PREFIX}/plugins/page-link", f"{PREFIX}/plugins/stop-share", f"{PREFIX}/plugins/wipe-uploads",
 }
 log = logging.getLogger("dom.web")
 BOOT_ID = uuid.uuid4().hex  # new in every process, so the page can tell a restarted Dom from the one it asked
@@ -93,11 +93,13 @@ def _trial(result: dict | None) -> dict | None:
 
 
 async def _plugins(app) -> dict:
+    upload_bytes = await app.store.plugin_upload_bytes()
     return {
         "plugins": [{
             "name": row["name"], "status": row["status"], "ended": row["ended"], "hash": row["hash"], "available": row["available"],
             "network": row["network"], "storage": row["storage"], "test_run": _trial(row["test_run"]),
             "page": isinstance(row.get("page"), dict) and "owner_dm" in (row["page"].get("scopes") or []),
+            "uploads": upload_bytes.get(row["name"], 0),
         } for row in await app.plugins.listing()],
         "pages_on": app.pages is not None,
         "shares": [{
@@ -232,6 +234,16 @@ async def plugin_page_link(request: Request) -> dict:
         return {"url": await app.pages.owner_link(_name(update.name))}
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
+
+
+@router.post(PREFIX + "/plugins/wipe-uploads")
+async def plugin_wipe_uploads(request: Request) -> dict:
+    """Delete every viewer upload to a plugin's page, in every chat."""
+    app = owner_app(request)
+    name = _name((await _input(request, PageLink)).name)
+    await uploads.wipe(app, name)
+    await app.store.record_owner_event(f"Wiped the uploads to plugin {name}'s page")
+    return await _plugins(app)
 
 
 class StopShare(Strict):

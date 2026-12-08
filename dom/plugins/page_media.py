@@ -18,8 +18,10 @@ MAX_RATIO = 20  # Telegram refuses photos longer than this to one side
 PDF_PAGES = 50
 CSV_ROWS = 20_000
 EXTENSIONS = {"png": (".png",), "jpeg": (".jpg", ".jpeg"), "pdf": (".pdf",), "csv": (".csv",)}
-IMAGES = {"png": "PNG", "jpeg": "JPEG"}
-FORMATS = dict(IMAGES)
+IMAGES = {"png": "PNG", "jpeg": "JPEG"}  # what a page may post
+UPLOAD_IMAGES = {**IMAGES, "webp": "WEBP"}  # what a viewer may upload
+FORMATS = UPLOAD_IMAGES
+UPLOAD_EXTENSIONS = {"png": ".png", "jpeg": ".jpg", "webp": ".webp", "pdf": ".pdf"}
 _STEM = re.compile(r"[^A-Za-z0-9 _-]+")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _FORMULA = re.compile(r"[=+@\t\r]|-(?![0-9.])")  # a spreadsheet would run a cell that starts so
@@ -142,3 +144,17 @@ def prepare_send(data: bytes, name: str) -> Media:
         return Media(kind, named, clean_image(data, kind), "")
     clean, text = clean_pdf(data) if kind == "pdf" else clean_csv(data)
     return Media(kind, named, clean, text)
+
+
+def prepare_upload(data: bytes) -> Media:
+    """A viewer's upload: JPEG, PNG or WebP (re-encoded without metadata, scaled down to MAX_SIDE) or a PDF (rebuilt
+    from its pages). ValueError otherwise. Its text is never kept: an upload goes only to the page, never to Dom, his
+    model or the plugin."""
+    kind = sniff(data)
+    if kind == "csv" or kind is None:
+        kind = "webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None
+    if kind is None:
+        raise ValueError("Only JPEG, PNG or WebP images and PDFs can be uploaded.")
+    if kind == "pdf":
+        return Media(kind, "upload.pdf", clean_pdf(data)[0], "")
+    return Media(kind, "upload" + UPLOAD_EXTENSIONS[kind], clean_image(data, kind, scale=True), "")
