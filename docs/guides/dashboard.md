@@ -1,17 +1,43 @@
 # Dashboard
 
-Open the owner dashboard locally, or put it behind Cloudflare Access for use on other devices.
+Open the owner dashboard on the machine that runs Dom, or put it behind Cloudflare Access for use on other devices.
 
-## Local testing with a bearer token
+## Set it up
 
-For a local check without Access, set `enabled = true`, use
-`bind = "127.0.0.1"` and `port = 8080`, leave `access_team` and
-`access_aud` empty, and set `dev_token_env = "DOM_DASHBOARD_TOKEN"`. Put a
-random value of at least 32 characters under `DOM_DASHBOARD_TOKEN` in the
-environment or `DOM_HOME/.env`. Dom refuses to start if the token is shorter,
-if `bind` is not a loopback address, or if `access_team` or `access_aud` is
-also set. Each local request supplies that value as an
-`Authorization: Bearer <token>` header.
+Pick the dashboard's door once, in first setup or later with `dom setup <home> dashboard`: **Off**, **This machine
+only** or **Cloudflare Access**. The running dashboard never changes this part: **Settings → Setup → Dashboard** shows the
+command to run on the machine Dom runs on. Setup checks the port, and for Access it fetches your team's signing key.
+Outside Dom you only create the Cloudflare tunnel and Access application, as described [below](#publish-with-cloudflare-access).
+
+## This machine only
+
+This is the default on a first run. The dashboard listens on `127.0.0.1` (port 8484 unless you pick another; the media studio
+uses 8080 by default) and keeps a random token in `DOM_DASHBOARD_TOKEN` in `.env`. Run this on the machine that runs
+Dom:
+
+```sh
+uv run dom dashboard-link ~/dom-home
+```
+
+It prints a one-time link such as `http://127.0.0.1:8484/app/login#c=<code>`. Open it in a browser on that machine. The
+link works once and expires in 10 minutes. Your browser then holds a sign-in cookie for 14 days, named for the port
+(`dom_session_8484`), so two Doms on one machine don't sign each other out. A new link signs in another browser.
+
+- The code travels after the `#`, so it never reaches a log or a request line.
+- The cookie is accepted only by a dashboard with just a token on this machine. It is never accepted behind Cloudflare
+  Access or on a network address, and changing `DOM_DASHBOARD_TOKEN` signs every browser out.
+- The page answers only to the `Host` names `127.0.0.1`, `localhost` and `[::1]` with its port.
+- On a Raspberry Pi over SSH, `dom dashboard-link` also prints the `ssh -L` line to run on your own computer first.
+  [Raspberry Pi deployment](raspberry-pi.md#set-up-dom-on-the-pi).
+- A phone or another computer can't reach this address. For those, use Cloudflare Access.
+
+### Use the token without a browser
+
+To set it up by hand, set `enabled = true`, `bind = "127.0.0.1"` and `port = 8484` in `[web]`, leave `access_team` and
+`access_aud` empty, and set `dev_token_env = "DOM_DASHBOARD_TOKEN"`. Put a random value of at least 32 characters under
+`DOM_DASHBOARD_TOKEN` in the environment or `DOM_HOME/.env`. Dom refuses to start if the token is shorter, if `bind` is
+not a loopback address, or if `access_team` or `access_aud` is also set. A script or `curl` can supply that value as an
+`Authorization: Bearer <token>` header on each request.
 
 Restart Dom after changing `config.toml`. To verify access locally, paste your token at the hidden prompt in
 Bash or Zsh. You should see HTTP 200.
@@ -21,12 +47,11 @@ printf 'Dashboard token: '
 read -rs dom_dashboard_token
 printf '\n'
 curl --silent --output /dev/null --write-out '%{http_code}\n' \
-  --header "Authorization: Bearer $dom_dashboard_token" http://127.0.0.1:8080/app
+  --header "Authorization: Bearer $dom_dashboard_token" http://127.0.0.1:8484/app
 unset dom_dashboard_token
 ```
 
-A browser used in this mode needs a way to attach the same header to requests on this origin. For regular browser
-access, use Cloudflare Access.
+Switching to Access with `dom setup <home> dashboard` removes the local token from `.env`.
 
 ## Publish with Cloudflare Access
 
