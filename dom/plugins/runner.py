@@ -455,14 +455,18 @@ class PluginRunner:
         finally:
             _PROCESS.release()
 
-    def trial(self, snapshot: Plugin, sample: dict) -> dict:
-        """Run staged bytes offline with synthetic arguments and disposable empty state."""
+    def trial(self, snapshot: Plugin, sample: dict, *, network: bool = False) -> dict:
+        """Run staged bytes offline with synthetic arguments and disposable empty state. `network` is the owner's live
+        check of a reviewed network plugin (dom.plugins.registry.live_check): its self-test, online, with the same
+        limits and network guard as a live call."""
         if not self.self_test():
             raise PluginsUnavailable("Plugins are unavailable because the sandbox could not be verified.")
         if not _PROCESS.acquire(blocking=False):
             raise PluginBusy("plugin busy, try again")
         try:
             request = {**sample, "trial": True}
+            if network and snapshot.manifest.network:
+                return self._invoke(snapshot, request, True, structured=True)
             if snapshot.manifest.storage:
                 request["storage"] = None
                 return self._invoke(snapshot, request, False, structured=True, save_storage=lambda value: None)

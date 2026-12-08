@@ -916,6 +916,19 @@ export type PluginReview = {
   panels: { id: string; title: string }[];
   documents: { path: string; removed: boolean; text: string; changes: string[] }[];
   notices: { network: string; storage: string };
+  /** The build that made this version (dom/web/api_system.py _build), or null for a plugin that was not built. */
+  build: PluginBuild | null;
+  update_note: string | null; // set for an update: the approved version it replaces is off while it waits
+  /** A network plugin's live checks (dom/web/api_system.py _live): Approve waits for one that passed. Null offline. */
+  live: { tries: number; left: number; passed: boolean; result: Trial | null } | null;
+};
+export type PluginBuild = {
+  task: string;
+  project: string;
+  commit: string;
+  lines: string[];
+  files_path: string | null;
+  tests: { path: string; text: string }[];
 };
 export type PanelResult = {
   plugin: string;

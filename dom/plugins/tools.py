@@ -1,4 +1,4 @@
-"""Expose approved plugin tools and the owner-only draft tool."""
+"""Expose approved plugin tools and the owner-only tool that starts a plugin build."""
 
 from __future__ import annotations
 
@@ -8,13 +8,12 @@ import logging
 from typing import TYPE_CHECKING
 
 from dom.desktop.tools import untrusted
-from dom import guard
-from dom.guard import check_local_private_text
+from dom import guard, projects
+from dom.guard import check_local_private_text, check_url_private_text
 from dom.models import Scope
 from dom.plugins.manifest import Plugin, ToolManifest
 from dom.plugins.runner import MAX_OUTPUT, PluginError
-from dom.skills import BODY_LIMIT
-from dom.tools import Tool, TurnCtx
+from dom.tools import Tool, TurnCtx, _start_desktop_task
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 log = logging.getLogger(__name__)
@@ -25,29 +24,57 @@ if TYPE_CHECKING:
     from dom.telegram.handlers import App
 
 
+BRIEF_LIMIT = 1800  # with "Make the plugin <name>. " it stays within a desktop task's 2,000 characters
+
+
 async def _draft(args: dict, ctx: TurnCtx) -> str:
+    """Make a plugin the one way there is (plugins-as-builds spec §3, decision 1): a build in its plugin project, whose
+    receipt, when done, files the card the owner reviews. Held on a start card after outside content, as any build."""
     app = ctx.app
     if app is None or not ctx.is_owner_dm():
-        return "error: plugins can only be drafted in the owner's DM"
+        return "error: plugins can only be made in the owner's DM"
+    if not app.config.desktop.builds.enabled or ctx.desktop is None:
+        return ("error: Not started: plugins are made by builds on the desktop, and builds are off here, so you can't "
+                "make one now. Tell the owner.")
+    name, brief, why = args.get("name"), args.get("brief"), args.get("why")
     try:
-        proposal_id = await app.proposals.create("plugin", "", args, "draft_plugin")
-    except (OSError, ValueError) as error:
-        return f"error: {error}"
-    return json.dumps({"id": await app.store.public_id("p", proposal_id)})
+        project = projects.plugin_project(projects.check_plugin(name))
+        if not isinstance(brief, str) or not brief.strip() or len(brief) > BRIEF_LIMIT:
+            raise ValueError(f"brief must be 1 to {BRIEF_LIMIT} characters")
+        if why is not None and not isinstance(why, str):
+            raise ValueError("why must be text")
+        urls = projects.check_samples(args.get("sample_urls"))
+        check_local_private_text(app.config, app.home, [name, brief, why or ""])
+        check_url_private_text(app.config, app.home, urls)
+        existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
+    except (ValueError, projects.ProjectError) as error:
+        return f"error: Not started: {error}."
+    task = {"brief": f"Make the plugin {name}. {brief.strip()}", "plugin": name}
+    if args.get("sample_urls"):
+        task["sample_urls"] = args["sample_urls"]  # checked with the build spec: public https:// only
+    if existing is None:  # a new plugin project: its one-line why, written to dom-project.toml
+        task["why"] = " ".join((why or brief).split())[:projects.WHY_LIMIT]
+    return await _start_desktop_task(task, ctx)
 
 
 DRAFT_PLUGIN_TOOL = Tool(
     name="draft_plugin",
     description=(
-        "Request a Python plugin draft for owner review. Describe what it should do, the agent tools, Telegram "
-        "commands or dashboard panels it needs, and whether it needs owner-only offline storage or network access. "
-        "Use only public information. Leave out private notes, chat history, memory and credentials."
+        "Make a Python plugin: this starts a build on the desktop that writes it, with tests, in its project "
+        "plugin-<name>. Describe in brief what it should do, the agent tools, Telegram commands or dashboard panels "
+        "it needs, and whether it needs owner-only offline storage or network access; why is one line for a new "
+        "plugin. A network plugin's build has no internet: give up to 3 public https:// sample_urls of the pages it "
+        "reads, which Dom saves once before the internet is cut, for its offline tests. Use only public information. Leave out private notes, chat history, memory and credentials. When the "
+        "build is done, your own code checks it, and a card waits for the owner's review. Say you made it only when "
+        "the build's receipt says done, and that it is live only once the owner has approved it."
     ),
     schema={
         "type": "object",
         "properties": {
             "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$"},
-            "brief": {"type": "string", "maxLength": BODY_LIMIT},
+            "why": {"type": "string", "maxLength": projects.WHY_LIMIT},
+            "brief": {"type": "string", "maxLength": BRIEF_LIMIT},
+            "sample_urls": {"type": "array", "items": {"type": "string", "maxLength": 500}, "maxItems": projects.SAMPLES},
         },
         "required": ["name", "brief"],
     },

@@ -440,6 +440,55 @@ made only when the task starts, never earlier. A build whose checks need a comma
 before it starts. After outside content, the build waits on the usual Approve/Reject card, which shows the project, its
 checks and the test and run commands it will use.
 
+**Plugin builds.** A build may make a plugin: `start_desktop_task` with `plugin` (the plugin's name) and, the first
+time, `why`. Its project is `projects/owner/plugin-<name>` (with `_` as `-`), and its `dom-project.toml` has one more
+key, `plugin`. Its commands are fixed by Dom, so the owner never states them: the tests are
+`python3 -m unittest discover -s tests`, and nothing runs on a port. The layout is `plugin/plugin.toml` and
+`plugin/main.py` (plus at most 8 more `.py` files: exactly what ships, under the usual plugin rules) and
+`tests/test_*.py`, which are never shipped. The tests get Dom's `_dom` and a small `domtest` on their path, outside
+the project: `domtest.call(kind, name, args)` runs `plugin/main.py` with one request line, the way the plugin sandbox
+does, so tests use the real protocol and never import `main.py`. The checks are `build_plugin`: built, tests, and a
+`plugin` check that runs after the tests on the commit's files. It reads `plugin/` out of the commit, validates it on
+this computer with the plugin rules (only parsing), needs at least one `tests/test_*.py` and a `self_test`, and runs
+the plugin's trial in the plugin sandbox: Bubblewrap, or the container runner where there is none. The trial is
+offline, with empty, disposable storage. The receipt records the plugin's hash, what it offers (tools, commands,
+panels, network, storage) and which runner ran the trial, in Dom's words only: what the plugin printed is never a
+receipt line.
+
+**From receipt to card.** Only a `done` plugin build makes a card. Dom's code takes the exact `plugin/` files from
+the commit, stages them at `plugins/<name>/` as pending (the hash must be the one on the receipt), and files the plugin
+card in Waiting for you, with the trial the check already ran. The receipt says which card waits. The review page shows
+"Built in #… · tests pass · trial passed", the commit with a link to the project under Files, the receipt, and the
+tests, collapsed and marked "not shipped". Approving still needs the owner's review of that exact hash, and if the
+files on disk change first, the card says "Plugin changed". A `partial` or `blocked` build makes no card. In the
+owner's DM, `draft_plugin(name, brief)` is how Dom asks for one: it starts such a build, or holds on the usual start
+card after outside content. With builds off it says so and does nothing. Dom may say he made a plugin only when its
+receipt says done, and that it is live only once the owner approved it.
+
+**Network plugins.** A build has no internet, so a plugin that reads the web is tested offline. `draft_plugin` may
+name up to 3 public `https://` `sample_urls`, and the start card shows them. Before the build's internet is cut, Dom's
+own Python in the build's container fetches each one once, which cannot reach the LAN. It looks the name up itself and
+connects only to an address that lookup found public, so a name that answers differently a second time is never
+fetched from a private one. It is not the desktop's browser, so no login or cookie goes with it, and it follows no
+redirect. The engine and this computer fetch nothing.
+A URL is skipped when its name resolves to a private address, when your site rule for it is Ask or Never, or when it
+holds a line of your private notes (two words are enough), even spelled into its query. Each response as it came, up to 256 KB, is saved to
+`fixtures/sample-<n>.txt`, under a header line that marks it as web text. A URL that fails is noted on the receipt.
+The tests call `domtest.call(..., web={url: "fixtures/sample-1.txt"})`, which serves those pages to
+`urllib.request.urlopen` in the plugin through `unittest.mock`. The self-test must pass offline. The receipt says
+`Network: not tried; offline tests only`. After review, **Try it live** on the review page runs the self-test, and
+only the self-test, once with the network on, at most 3 times per version, and Approve waits for one that passes. A failing check offers
+**Ask Dom to fix**, which starts an update build whose brief carries the failure as data.
+
+**Plugin updates.** A change to a plugin is another build on its project ("make bus_times also show the last bus"):
+a new commit, a new hash, a new receipt and a new card. The review page shows the diff against the approved version.
+While the update waits, the approved version is off, and its card and review page say so. **Reject** brings the
+approved version back: Dom writes its saved copy to `plugins/<name>/` only if those bytes hash to the approved hash,
+and the plugin is approved again with its own trial. If the saved copy does not match, nothing comes back and the
+owner's log says why. A plugin the owner had turned off is never brought back this way. If `plugins/<name>/` differs
+from the project's `plugin/` (a hand edit, or a version the owner rejected), the next build's start card says so,
+because the build starts from the project.
+
 **The approved manifest.** Dom keeps the manifest each build used in its own database. The next build compares the
 project's `dom-project.toml` with it. If the file changed in between (a build edited it, say), the build is refused
 and the refusal names what changed. To build anyway, the owner states the commands again (`why`, `test_command`,

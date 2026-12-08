@@ -23,7 +23,7 @@ from dom._version import VERSION
 from dom.briefs import LIMITS as BRIEF_LIMITS, write_brief
 from dom.cross_chat import MAX_REASON, MAX_TEXT
 from dom.desktop.receipts import describe_task, shown_status
-from dom.guard import check_local_private_text
+from dom.guard import check_local_private_text, check_url_private_text
 
 from dom.home import Home
 from dom.models import Scope
@@ -706,12 +706,17 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
         return "error: desktop tasks are available only in the owner's DM"
     try:
         build = projects.build_spec(args)
-    except projects.ProjectError as exc:
+        if build is not None and build.get("samples") and ctx.app is not None:  # checked again before each fetch
+            await asyncio.to_thread(check_url_private_text, ctx.app.config, ctx.app.home, build["samples"])
+    except (projects.ProjectError, ValueError) as exc:
         return f"error: Not started and not queued: {exc}."
     if build is not None and ctx.app is not None and not ctx.app.config.desktop.builds.enabled:
         return "error: Not started and not queued: builds are turned off ([desktop.builds] enabled = false). Tell the owner."
     if ctx.tainted:  # outside content may have asked for this task: it waits for the owner's Approve
         return await _hold_desktop_task(args, ctx, build)
+    drift = None  # read before the build starts changing the project
+    if build is not None and ctx.app is not None:
+        drift = await asyncio.to_thread(projects.plugin_drift, ctx.app.home.root, build)
     try:
         task_id = await ctx.desktop.enqueue(ctx.chat_id, args.get("brief"), args.get("container"), build=build)
     except ValueError as exc:  # nothing waits for a slot, so say so: the model once told the owner it was "on the waiting list"
@@ -719,6 +724,8 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     started = {"id": await ctx.store.public_id("d", task_id), "status": "pending"}
     if build is not None:
         started["project"] = projects.rel(build["kind"], build["name"])
+        if drift:
+            started["note"] = drift
     return json.dumps(started)
 
 
@@ -763,7 +770,10 @@ START_DESKTOP_TASK = Tool(
         "projects/owner/ on the desktop); for a new project also why (one line), and test_command and/or run_command with "
         "port (3000-5899). checks says what must pass for it to be done: build_test (default), build_run or "
         "build_test_run. No packages can be installed. When it ends, your own code checks it and writes a receipt; say "
-        "built, tests pass or it runs only when the receipt does, and that it is still running while it runs."
+        "built, tests pass or it runs only when the receipt does, and that it is still running while it runs. "
+        "A plugin build: give plugin (its name: lowercase letters, digits and underscores) and, the first time, why; "
+        "the project is plugin-<name> with the _ as -, its commands and checks are fixed (give no test_command, "
+        "run_command, port or checks), and it is done only when its tests pass and your plugin check passes."
     ),
     schema={"type": "object", "properties": {
         "brief": {"type": "string", "maxLength": 2000},
@@ -774,6 +784,7 @@ START_DESKTOP_TASK = Tool(
         "run_command": {"type": "string", "maxLength": projects.COMMAND_LIMIT},
         "port": {"type": "integer", "minimum": projects.PORTS.start, "maximum": projects.PORTS.stop - 1},
         "checks": {"type": "string", "enum": list(projects.CHECKS)},
+        "plugin": {"type": "string", "maxLength": 32},
     }, "required": ["brief"]},
     handler=_start_desktop_task, scopes={"owner_dm"}, live=True,
 )

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 import unicodedata
+from urllib.parse import unquote_plus
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
@@ -373,20 +374,49 @@ def check_public_topic(
             raise ValueError("This content includes a term from the private notes.")
 
 
+def _private_lines(home: Home) -> list[str]:
+    """Every line of the owner's private text that is a note: headings and the RECENT.md header are structure."""
+    private = home.scoped(allow_private=True)
+    found = []
+    for rel in private.private_text_files():
+        for raw in private.read(rel).splitlines():
+            if raw.lstrip().startswith("#") or raw.startswith("Through "):
+                continue  # headings ("Background", "## 2026-11-25") and the RECENT.md header are structure, not notes
+            found.append(notes.strip_tags(raw).strip(" \t#-*"))  # a pinned line is the private line without its mark
+    return found
+
+
 def check_local_private_text(config: Config, home: Home, texts: list[str]) -> None:
     """Keep known credentials and verbatim private notes out of public artifacts and plugin inputs."""
     secrets = [config.secret(name) for name in config.secret_names()]
     if any(secret and len(secret) >= 8 and secret in text for secret in secrets for text in texts):
         raise ValueError("This content includes an instance credential.")
-    private = home.scoped(allow_private=True)
-    candidates = set()
-    for rel in private.private_text_files():
-        for raw in private.read(rel).splitlines():
-            if raw.lstrip().startswith("#") or raw.startswith("Through "):
-                continue  # headings ("Background", "## 2026-11-25") and the RECENT.md header are structure, not notes
-            line = notes.strip_tags(raw).strip(" \t#-*")  # a pinned line is still the private line without its mark
-            # A fact needs a few words: a lone date or a two-word line ("Watches costs.") matches ordinary text.
-            if len(line) >= 8 and len(line.split()) >= MIN_PRIVATE_WORDS:
-                candidates.add(line.casefold())
+    # A fact needs a few words: a lone date or a two-word line ("Watches costs.") matches ordinary text.
+    candidates = {line.casefold() for line in _private_lines(home) if len(line) >= 8 and len(line.split()) >= MIN_PRIVATE_WORDS}
     if candidates and any(candidate in text.casefold() for text in texts for candidate in candidates):
         raise ValueError("This content includes private notes.")
+
+
+URL_DECODINGS = 3  # %2520 is a space encoded twice
+
+
+def check_url_private_text(config: Config, home: Home, urls: list[str]) -> None:
+    """Keep credentials and private notes out of URLs Dom fetches (a build's sample pages): a URL leaves this computer
+    as it is, so it is read as written and decoded (%20 and + as spaces, up to URL_DECODINGS times), and every note line
+    of two words or more counts, short ones too ("Watches costs."), matched as whole words so punctuation and the
+    separators of a query string do not hide one. A one-word line is left out: it would refuse ordinary words."""
+    texts = []
+    for url in urls:
+        text = url
+        for _ in range(URL_DECODINGS + 1):
+            texts.append(text)
+            decoded = unquote_plus(text)
+            if decoded == text:
+                break
+            text = decoded
+    check_local_private_text(config, home, texts)
+    spoken = [_spoken(text) for text in texts]
+    for line in _private_lines(home):
+        words = _spoken(line).split()
+        if len(words) >= 2 and any(f" {' '.join(words)} " in text for text in spoken):
+            raise ValueError("This content includes private notes.")

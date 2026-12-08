@@ -234,10 +234,12 @@ def _rewind(archive: IO[bytes]) -> int:
     return fd
 
 
-async def run_tests(runner, archive: IO[bytes], command: str, seconds: int, user: tuple[int, int]) -> dict:
-    """The test command on the commit's files. Exit code from Docker; the output's end, as the project printed it."""
-    handle = await runner.start("test", {"action": "test", "test": command}, user=user, stdin=_rewind(archive),
-                                limit=UNPACK_SECONDS + seconds)
+async def run_tests(runner, archive: IO[bytes], command: str, seconds: int, user: tuple[int, int],
+                    lib: dict[str, str] | None = None) -> dict:
+    """The test command on the commit's files. Exit code from Docker; the output's end, as the project printed it.
+    `lib`: files of Dom's the tests import (a plugin project's `_dom` and `domtest`), put on their PYTHONPATH."""
+    request = {"action": "test", "test": command, **({"lib": lib} if lib else {})}
+    handle = await runner.start("test", request, user=user, stdin=_rewind(archive), limit=UNPACK_SECONDS + seconds)
     process = handle.process
     try:
         ready = await _line(handle, UNPACK_SECONDS)
