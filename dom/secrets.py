@@ -19,7 +19,6 @@ import secrets
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -76,15 +75,6 @@ SECRET_VALUE_LIMIT = 4096
 
 class SecretStoreError(RuntimeError):
     """Raised when the master key is missing/invalid or encrypted data fails authentication."""
-
-
-@dataclass(frozen=True)
-class SecretMeta:
-    namespace: str
-    key: str
-    key_id: str
-    created_at: str
-    updated_at: str
 
 
 def generate_master_key() -> str:
@@ -338,21 +328,6 @@ class SecretStore:
     async def exists(self, namespace: str, key: str) -> bool:
         _validate_namespace_and_key(namespace, key)
         return await self.store.get_encrypted_secret(namespace, key) is not None
-
-    async def list_keys(self, namespace: str) -> list[SecretMeta]:
-        if not isinstance(namespace, str) or not _NAMESPACE_RE.fullmatch(namespace):
-            raise ValueError("invalid secret namespace")
-        rows = await self.store.list_encrypted_secrets(namespace)
-        return [
-            SecretMeta(
-                namespace=row["namespace"],
-                key=row["key"],
-                key_id=row["key_id"],
-                created_at=row["created_at"],
-                updated_at=row["updated_at"],
-            )
-            for row in rows
-        ]
 
     async def key_status(self) -> dict[str, Any]:
         """Return non-secret master key status for the dashboard and diagnostics."""

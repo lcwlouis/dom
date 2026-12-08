@@ -24,6 +24,16 @@ class Clock:
         return self.now
 
 
+@pytest.fixture(autouse=True)
+def built_page(tmp_path_factory, monkeypatch):
+    """/app is the authenticated page these tests knock on; serve a stand-in so they pass without a dashboard build."""
+    from dom.web import api
+
+    page = tmp_path_factory.mktemp("app") / "index.html"
+    page.write_text("<!doctype html>")
+    monkeypatch.setattr(api, "APP_INDEX", page)
+
+
 @pytest.fixture
 def clock(monkeypatch):
     clock = Clock()

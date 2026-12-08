@@ -12,15 +12,21 @@ BotFather and create the account.
 
 ## Install Dom and create a home folder
 
-Clone the code and create a separate folder for your settings, notes and database. Replace `Asia/Singapore` with your
-own [IANA time zone](https://www.iana.org/time-zones), or omit the flag to use your machine's time zone.
+Clone the code, check out the newest release and create a separate folder for your settings, notes and database.
+Replace `Asia/Singapore` with your own [IANA time zone](https://www.iana.org/time-zones), or omit the flag to use your
+machine's time zone.
 
 ```sh
 git clone https://github.com/lcwlouis/dom.git
 cd dom
+git checkout "$(git tag --list --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
 uv sync --frozen
 uv run dom init ~/dom-home --timezone Asia/Singapore
 ```
+
+Install from a release tag like this, not from `main`: a release tag carries the built dashboard, and `main` holds only
+its sources. Git says you are in "detached HEAD" state; that is expected. To run a checkout of `main` anyway, build the
+dashboard first, as in [Contributing](../../CONTRIBUTING.md#set-up-a-checkout).
 
 Save the claim code that `init` prints. You can also read it in `~/dom-home/.claim` until you claim the bot.
 

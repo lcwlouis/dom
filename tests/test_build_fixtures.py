@@ -303,6 +303,7 @@ async def test_each_fixture_brief_gets_the_receipt_its_checks_earn(make_app, nam
     if isinstance(receipt.get("plugin"), dict):
         assert receipt["plugin"]["error"] == expect.get("plugin_error"), receipt["plugin"]
     assert receipt.get("manifest_changed", False) == expect.get("manifest_changed", False)
+    assert receipt.get("manifest_restored", False) == expect.get("manifest_restored", False)
     assert receipt["outcome"] == row["outcome"]
     # The owner hears the receipt in code's words, and the screenshot of a running app comes with it.
     sent = str(app.bot.calls)

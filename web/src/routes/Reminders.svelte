@@ -9,8 +9,12 @@
   import { LINKED, linkedId, reveal } from "$lib/deep-link";
   import { Badge } from "$lib/components/ui/badge";
   import { Button } from "$lib/components/ui/button";
+  import * as AlertDialog from "$lib/components/ui/alert-dialog";
   import * as Card from "$lib/components/ui/card";
   import { Checkbox } from "$lib/components/ui/checkbox";
+  import { Input } from "$lib/components/ui/input";
+  import { Label } from "$lib/components/ui/label";
+  import SectionHeading from "$lib/components/kit/SectionHeading.svelte";
   import Confirm from "$lib/components/work/Confirm.svelte";
   import type { Destination, Tab } from "$lib/nav";
   import { WorkPage } from "$lib/work.svelte";
@@ -26,7 +30,10 @@
   let deleting = $state<Reminder | null>(null);
   // Bulk: the selected ids, and which action waits on its one confirm.
   let selected = $state<string[]>([]);
-  let bulk = $state<"cancel" | "delete" | null>(null);
+  let bulk = $state<"cancel" | "reinstate" | "delete" | null>(null);
+  // A done or cancelled one-off whose time has passed comes back only with a new time, asked for in its own dialog.
+  let rescheduling = $state<Reminder | null>(null);
+  let newTime = $state("");
 
   onMount(async () => {
     await page.load(linked ? `?id=${linked}` : "");
@@ -39,9 +46,18 @@
   const tone = (row: Reminder) => (row.status === "active" ? (row.undeliverable ? "destructive" : "secondary") : "outline");
   const label = (row: Reminder) => (row.status !== "active" ? row.status : row.undeliverable ? "undeliverable" : "active");
   const rows = $derived(page.data?.reminders ?? []);
+  // What is coming, what comes round again, and what has ended: done (it was sent) and cancelled (it was not).
+  const sections = $derived([
+    { id: "upcoming", title: "Upcoming", rows: rows.filter((row) => row.status === "active" && !row.repeat) },
+    { id: "repeating", title: "Repeating", rows: rows.filter((row) => row.status === "active" && row.repeat) },
+    { id: "done", title: "Done", rows: rows.filter((row) => row.status === "done") },
+    { id: "cancelled", title: "Cancelled", rows: rows.filter((row) => row.status === "cancelled") },
+  ].filter((section) => section.rows.length > 0));
   // A reminder that left the list (deleted elsewhere) drops out of the selection.
   const chosen = $derived(rows.filter((row) => selected.includes(row.id)));
   const active = $derived(chosen.filter((row) => row.status === "active"));
+  const settled = $derived(chosen.filter((row) => row.status !== "active"));
+  const revivable = $derived(settled.filter((row) => !row.needs_time)); // the bulk action leaves a one-off past its time to its own dialog
   const all = $derived(rows.length > 0 && chosen.length === rows.length);
   const plural = (count: number) => `${count} reminder${count === 1 ? "" : "s"}`;
 
@@ -49,11 +65,19 @@
     selected = on ? [...selected, id] : selected.filter((other) => other !== id);
   }
 
-  async function runBulk(action: "cancel" | "delete") {
-    const targets = action === "cancel" ? active : chosen;
+  async function runBulk(action: "cancel" | "reinstate" | "delete") {
+    const targets = action === "cancel" ? active : action === "reinstate" ? revivable : chosen;
     const items = targets.map((row) => ({ id: row.id, expected: row.created_at }));
     if (items.length && (await page.write("/api/work/reminders/bulk", { action, items }))) selected = [];
     else selected = selected.filter((id) => rows.some((row) => row.id === id)); // keep what is still there to retry
+  }
+
+  // One back to active: at once when it can keep its time (or a repeating one's next), asking for a new time when it cannot.
+  function reinstate(row: Reminder) {
+    if (row.needs_time) {
+      newTime = "";
+      rescheduling = row;
+    } else page.write("/api/work/reminders/reinstate", { id: row.id, expected: row.created_at });
   }
 </script>
 
@@ -90,43 +114,53 @@
       <Button variant="outline" size="sm" disabled={page.busy || active.length === 0} aria-label={`Cancel ${plural(active.length)} selected`} onclick={() => (bulk = "cancel")}>
         Cancel{active.length ? ` ${active.length}` : ""}
       </Button>
+      <Button variant="outline" size="sm" disabled={page.busy || revivable.length === 0} aria-label={`Reinstate ${plural(revivable.length)} selected`} onclick={() => (bulk = "reinstate")}>
+        Reinstate{revivable.length ? ` ${revivable.length}` : ""}
+      </Button>
       <Button variant="destructive" size="sm" disabled={page.busy || chosen.length === 0} aria-label={`Delete ${plural(chosen.length)} selected`} onclick={() => (bulk = "delete")}>
         Delete{chosen.length ? ` ${chosen.length}` : ""}
       </Button>
     </div>
   </div>
-  <ul class="grid gap-3" aria-label="Reminders">
-    {#each rows as row (row.id)}
-      <li id={`reminder-row-${row.id}`} tabindex="-1" class={row.id === linked ? LINKED : "rounded-xl outline-none"}>
-        <Card.Root class={selected.includes(row.id) ? "border-signal/45" : ""}>
-          <Card.Content class="flex flex-wrap items-center gap-x-4 gap-y-3">
-            <Checkbox
-              id={`reminder-${row.id}`}
-              aria-label={`Select reminder ${row.text}`}
-              checked={selected.includes(row.id)}
-              onCheckedChange={(on) => toggle(row.id, on === true)}
-            />
-            <span class="hidden size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal sm:grid" aria-hidden="true"><Bell class="size-4" /></span>
-            <div class="min-w-0 flex-1">
-              <p class="font-medium break-words">{row.text}</p>
-              <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-                <span class="font-mono">{row.due}</span>
-                <span>{row.importance}{row.repeat ? `, ${row.repeat}` : ""}</span>
-                <Badge variant={tone(row)}>{label(row)}</Badge>
-              </p>
-            </div>
-            <!-- On a phone the buttons take their own line, so the reminder's text keeps the width. -->
-            <div class="flex gap-2 max-sm:basis-full max-sm:justify-end">
-              {#if row.status === "active"}
-                <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Cancel reminder ${row.text}`} onclick={() => (cancelling = row)}>Cancel</Button>
-              {/if}
-              <Button variant="destructive" size="sm" disabled={page.busy} aria-label={`Delete reminder ${row.text}`} onclick={() => (deleting = row)}>Delete</Button>
-            </div>
-          </Card.Content>
-        </Card.Root>
-      </li>
-    {/each}
-  </ul>
+  {#each sections as section (section.id)}
+    <section class="mb-6" aria-labelledby={`reminders-${section.id}`}>
+      <SectionHeading id={`reminders-${section.id}`} title={section.title} kicker={plural(section.rows.length)} />
+      <ul class="grid gap-3" aria-label={section.title}>
+        {#each section.rows as row (row.id)}
+          <li id={`reminder-row-${row.id}`} tabindex="-1" class={row.id === linked ? LINKED : "rounded-xl outline-none"}>
+            <Card.Root class={selected.includes(row.id) ? "border-signal/45" : ""}>
+              <Card.Content class="flex flex-wrap items-center gap-x-4 gap-y-3">
+                <Checkbox
+                  id={`reminder-${row.id}`}
+                  aria-label={`Select reminder ${row.text}`}
+                  checked={selected.includes(row.id)}
+                  onCheckedChange={(on) => toggle(row.id, on === true)}
+                />
+                <span class="hidden size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal sm:grid" aria-hidden="true"><Bell class="size-4" /></span>
+                <div class="min-w-0 flex-1">
+                  <p class="font-medium break-words">{row.text}</p>
+                  <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+                    <span class="font-mono">{row.due}</span>
+                    <span>{row.importance}{row.repeat ? `, ${row.repeat}` : ""}</span>
+                    {#if row.status !== "active" || row.undeliverable}<Badge variant={tone(row)}>{label(row)}</Badge>{/if}
+                  </p>
+                </div>
+                <!-- On a phone the buttons take their own line, so the reminder's text keeps the width. -->
+                <div class="flex gap-2 max-sm:basis-full max-sm:justify-end">
+                  {#if row.status === "active"}
+                    <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Cancel reminder ${row.text}`} onclick={() => (cancelling = row)}>Cancel</Button>
+                  {:else}
+                    <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Reinstate reminder ${row.text}`} onclick={() => reinstate(row)}>Reinstate</Button>
+                  {/if}
+                  <Button variant="destructive" size="sm" disabled={page.busy} aria-label={`Delete reminder ${row.text}`} onclick={() => (deleting = row)}>Delete</Button>
+                </div>
+              </Card.Content>
+            </Card.Root>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/each}
 {/if}
 
 <Confirm
@@ -147,11 +181,39 @@
 />
 <Confirm
   bind:open={() => bulk !== null, (open) => !open && (bulk = null)}
-  title={bulk === "cancel" ? `Cancel ${plural(active.length)}?` : `Delete ${plural(chosen.length)}?`}
+  title={bulk === "cancel" ? `Cancel ${plural(active.length)}?` : bulk === "reinstate" ? `Reinstate ${plural(revivable.length)}?` : `Delete ${plural(chosen.length)}?`}
   description={bulk === "cancel"
     ? `Dom won't remind you of these. They stay in the list as cancelled.${active.length < chosen.length ? " Selected reminders that are already done or cancelled are left as they are." : ""}`
-    : "A copy of each is saved to the deletion archive."}
+    : bulk === "reinstate"
+      ? `Dom will remind you of these again, at the same time. A repeating one picks up at its next time.${settled.length > revivable.length ? " A one-off whose time has passed needs a new time, so reinstate it by itself." : ""}${active.length ? " Selected reminders that are already active are left as they are." : ""}`
+      : "A copy of each is saved to the deletion archive."}
   keep="Keep them"
-  action={bulk === "cancel" ? "Cancel reminders" : "Delete reminders"}
+  action={bulk === "cancel" ? "Cancel reminders" : bulk === "reinstate" ? "Reinstate reminders" : "Delete reminders"}
+  destructive={bulk !== "reinstate"}
   onconfirm={() => bulk && runBulk(bulk)}
 />
+<AlertDialog.Root bind:open={() => rescheduling !== null, (open) => !open && (rescheduling = null)}>
+  <AlertDialog.Content>
+    <AlertDialog.Header>
+      <AlertDialog.Title>Reinstate this reminder?</AlertDialog.Title>
+      <AlertDialog.Description>Its time has passed. Pick a new time and Dom will remind you of it then.</AlertDialog.Description>
+    </AlertDialog.Header>
+    <div class="grid gap-2">
+      <Label for="reminder-new-time">New time</Label>
+      <Input id="reminder-new-time" type="datetime-local" bind:value={newTime} />
+    </div>
+    <AlertDialog.Footer>
+      <AlertDialog.Cancel variant="outline">Keep it as it is</AlertDialog.Cancel>
+      <AlertDialog.Action
+        disabled={!newTime}
+        onclick={() => {
+          const row = rescheduling;
+          rescheduling = null;
+          if (row) page.write("/api/work/reminders/reinstate", { id: row.id, expected: row.created_at, when: newTime });
+        }}
+      >
+        Reinstate reminder
+      </AlertDialog.Action>
+    </AlertDialog.Footer>
+  </AlertDialog.Content>
+</AlertDialog.Root>

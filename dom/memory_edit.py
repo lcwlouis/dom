@@ -20,7 +20,7 @@ from dom.config import Config
 from dom.home import UNBOUNDED, Home, PrivateAccessError, content_version, has_room, limit_for, make_room
 from dom.style import DASHES, scrub_dashes
 from dom.tools import Tool, TurnCtx
-from dom.word_diff import inline_rows, marked
+from dom.word_diff import inline_rows, marked, marked_within, word_runs
 
 REASON_LIMIT = 200
 MAX_JOURNAL_CHARS = 65536
@@ -590,6 +590,54 @@ def format_summary(heading: str, body: dict) -> str:
     one line with the changed words marked (dom/word_diff.py)."""
     diff = body.get("diff") or "\n".join(memory_diff(body["file"], body["old"], body["new"]))
     return f"{heading}\n\n" + "\n".join(map(marked, inline_rows(diff.split("\n")))) if diff else heading
+
+
+CARD_LINE = 300  # characters of a line the card's summary quotes
+_BULLET_MARK = re.compile(r"^\s*[-*]\s+")
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= CARD_LINE else text[:CARD_LINE - 1].rstrip() + "…"
+
+
+def _card_summary(removed: list[str], added: list[str]) -> str:
+    """One plain line for what a card changes: the line (or the words) going, coming or changing, or a count."""
+    removed, added = [_BULLET_MARK.sub("", line) for line in removed], [_BULLET_MARK.sub("", line) for line in added]
+    if not removed or not added:
+        lines, verb = (removed, "Removing") if removed else (added, "Adding")
+        return f"{verb}: {_clip(lines[0])}" if len(lines) == 1 else f"{verb} {len(lines)} lines"
+    if len(removed) > 1 or len(added) > 1:
+        return f"Removing {len(removed)} line{'s' * (len(removed) > 1)}, adding {len(added)}"
+    old, new = removed[0], added[0]
+    if old == new:
+        return f"Changing the tags on: {_clip(old)}"
+    if (runs := word_runs(old, new)) and len(dropped := [t for op, t in runs if op == "-"]) == 1 == len(
+        written := [t for op, t in runs if op == "+"]
+    ):
+        return f"Changing: {_clip(dropped[0])} → {_clip(written[0])}"
+    if runs and (text := marked_within(runs, CARD_LINE)):
+        return f"Changing: {text}"
+    return f"Changing: {_clip(old)} → {_clip(new)}"
+
+
+def card_text(heading: str, body: dict) -> tuple[str, int]:
+    """A `memory_edit` card for Telegram and where its diff block starts: the heading and a plain summary of the
+    change, then the change as diff lines (the line going "-", the line coming "+", one unchanged line around each, no
+    `{entities}` tags) for a `diff` code block, which Telegram clients colour."""
+    rows: list[str] = []
+    removed: list[str] = []
+    added: list[str] = []
+    for line in list(unified_diff(body["old"].splitlines(), body["new"].splitlines(), n=1, lineterm=""))[2:]:
+        if line.startswith("@@"):
+            if rows:
+                rows.append("@@")
+            continue
+        line = notes.strip_entities(line)
+        rows.append(line)
+        (removed if line[0] == "-" else added if line[0] == "+" else []).append(line[1:])
+    summary = _card_summary(removed, added)
+    head = f"{heading}\n\n{summary}\n"
+    return head + "\n".join(rows), len(head)
 
 
 async def _propose_memory_edit(args: dict, ctx: TurnCtx) -> str:

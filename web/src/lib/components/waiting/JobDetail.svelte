@@ -218,7 +218,7 @@
       {#if card.preview.text}
         <p class="whitespace-pre-line break-words text-sm">{card.preview.text}</p>
       {:else}
-        <p class="text-sm text-muted-foreground">{card.preview.detail || "No message (no_response)."}</p>
+        <p class="text-sm text-muted-foreground first-letter:uppercase">{card.preview.detail || "No message (no_response)."}</p>
       {/if}
     </div>
   {/if}
