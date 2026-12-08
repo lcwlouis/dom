@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -31,6 +32,7 @@ JSON_POSTS = {
     f"{PREFIX}/desk/computer", f"{PREFIX}/desk/done", f"{PREFIX}/desk/delete", f"{PREFIX}/desk/cancel",
     f"{PREFIX}/own/cancel", f"{PREFIX}/own/delete", f"{PREFIX}/skills/action",
     f"{PREFIX}/reminders/cancel", f"{PREFIX}/reminders/delete", f"{PREFIX}/reminders/bulk",
+    f"{PREFIX}/reminders/reinstate",
 }
 MAX_BULK = 100
 SHOWN_RESULT = 4000  # a task's result and error are short by construction; this only bounds a hostile row
@@ -59,9 +61,13 @@ class Cancel(Strict):
     id: PublicRef
 
 
+class Reinstate(Remove):
+    when: str = Field(default="", max_length=40)  # a new local time, for a one-off whose own has passed
+
+
 class Bulk(Strict):
-    """Several reminders at once, after one confirm. A delete names each row's created-at stamp, as a single one does."""
-    action: Literal["cancel", "delete"]
+    """Several reminders at once, after one confirm. Each item names its row's created-at stamp, as a single one does."""
+    action: Literal["cancel", "delete", "reinstate"]
     items: list[Remove] = Field(min_length=1, max_length=MAX_BULK)
 
 
@@ -267,10 +273,14 @@ async def skill_action(request: Request) -> dict:
 
 
 async def _reminder_rows(app, focus: int | None = None) -> dict:
+    """The reminders the page lists. `needs_time`: a settled one-off whose time has passed, which comes back only
+    with a new time."""
+    now = app.dispatch.now()
     return {"linked": await linked_ref(app, "r", focus), "reminders": [{
         "id": row["public_id"], "due": row["due_local"], "importance": row["importance"], "repeat": row["repeat"],
         "status": row["status"], "undeliverable": bool(row["undeliverable"]), "text": row["text"],
         "created_at": row["created_at"],
+        "needs_time": row["status"] != "active" and not row["repeat"] and datetime.fromisoformat(row["due_at"]) <= now,
     } for row in (await _reminders(app, focus=focus))["rows"]]}
 
 
@@ -301,10 +311,20 @@ async def delete_reminder(request: Request) -> dict:
     return {"ok": True, "message": message, **await _reminder_rows(app)}
 
 
+@router.post(PREFIX + "/reminders/reinstate")
+async def reinstate_reminder(request: Request) -> dict:
+    app = owner_app(request)
+    update = await _input(request, Reinstate)
+    ok, message = await app.dispatch.reminders.reinstate(await ref_key(app, "r", update.id), update.expected, update.when)
+    if not ok:
+        raise HTTPException(_status(message), message)
+    return {"ok": True, "message": message, **await _reminder_rows(app)}
+
+
 @router.post(PREFIX + "/reminders/bulk")
 async def bulk_reminders(request: Request) -> dict:
-    """Cancel or delete the selected reminders one by one, as their single routes do; one that cannot be (gone,
-    changed, being delivered) is reported and the rest still go ahead."""
+    """Cancel, reinstate or delete the selected reminders one by one, as their single routes do; one that cannot be
+    (gone, changed, being delivered, a one-off past its time) is reported and the rest still go ahead."""
     app = owner_app(request)
     update = await _input(request, Bulk)
     reminders = app.dispatch.reminders
@@ -316,12 +336,12 @@ async def bulk_reminders(request: Request) -> dict:
         if update.action == "cancel":
             if not await reminders.cancel(reminder_id, expected):
                 failed.append(f"Reminder #{ref} is no longer active or has changed.")
-        else:
-            ok, message = await reminders.delete(reminder_id, expected)
-            if not ok:
-                failed.append(message)
+            continue
+        ok, message = await (reminders.delete if update.action == "delete" else reminders.reinstate)(reminder_id, expected)
+        if not ok:
+            failed.append(f"Reminder #{ref}: {message}" if update.action == "reinstate" else message)
     done = len(ids) - len(failed)
-    verb = "Cancelled" if update.action == "cancel" else "Deleted"
+    verb = {"cancel": "Cancelled", "delete": "Deleted", "reinstate": "Reinstated"}[update.action]
     message = f"{verb} {done} of {len(ids)} reminders." + (" " + " ".join(failed) if failed else "")
     if not failed:
         message = f"{verb} {done} reminder{'' if done == 1 else 's'}."
