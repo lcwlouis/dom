@@ -32,7 +32,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom import goals as goals_mod
 from dom import public_id
-from dom import notes, reflection, selfwork
+from dom import notes, plugin_pitches, reflection, selfwork
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
@@ -48,10 +48,11 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-KINDS = ("deadline", "help", "followup", "idea")
+KINDS = ("deadline", "help", "followup", "idea")  # what the model may propose
+LISTED_KINDS = (*KINDS, plugin_pitches.KIND)  # a plugin pitch is made by code from a checked gap (dom.plugin_pitches)
 ACTION_KINDS = ("chat", "reminder", "self_work", "cross_chat", "brief")
 SOURCE_KINDS = ("owner_dm", "group_paraphrase", "memory", "self_work", "goal")
-STATUSES = ("pending", "accepted", "dismissed")
+STATUSES = ("pending", "accepted", "dismissed", "declined", "shadow")
 
 MAX_PER_NIGHT = 3
 MAX_OPENERS_PER_DAY = 1
@@ -392,8 +393,8 @@ class Noticings:
             raise ValueError(f"status must be one of: {', '.join(STATUSES)}")
         if kind == "all":
             kind = None
-        if kind is not None and kind not in KINDS:
-            raise ValueError(f"kind must be one of: {', '.join(KINDS)}")
+        if kind is not None and kind not in LISTED_KINDS:
+            raise ValueError(f"kind must be one of: {', '.join(LISTED_KINDS)}")
         return await self.app.store.list_noticings(status=status, kind=kind, limit=limit)
 
     async def pending(self, limit: int = 20) -> list[dict]:
@@ -443,6 +444,8 @@ class Noticings:
         end_utc = now_local.astimezone(timezone.utc)
 
         owner_msgs, group_msgs = await app.store.noticing_messages_since(start, end_utc)
+        # A plugin pitch may be made tonight (spec §6): the owner DM's earlier days and refused tools, read by code.
+        evidence = await plugin_pitches.ready(app, end_utc, start)
         active_goals = await app.goals.active()
         recent_self = await app.store.self_tasks(limit=6)
         dismissed = await app.store.dismissed_noticings(limit=15)
@@ -463,7 +466,7 @@ class Noticings:
         )
         group_texts.extend(group_note_lines)
 
-        if not (owner_msgs or group_msgs or active_goals or recent_self or notes_text):
+        if not (owner_msgs or group_msgs or active_goals or recent_self or notes_text or evidence):
             await app.store.kv_set_many({
                 NOTICINGS_DAY_KEY: day.isoformat(),
                 NOTICINGS_LAST_END_KEY: end_utc.isoformat(),
@@ -478,8 +481,12 @@ class Noticings:
         context = self._build_context(
             soul, notes_text, owner_msgs, group_msgs, group_note_lines, active_goals, recent_self, dismissed,
         )
+        frame = f"{REFLECT_FRAME}\n{REFLECT_FORMAT}"
+        if evidence is not None:
+            context += plugin_pitches.context(evidence, self._tz)
+            frame += f" {plugin_pitches.GAP_FORMAT}"
         request = [
-            {"role": "system", "content": f"{REFLECT_FRAME}\n{REFLECT_FORMAT}"},
+            {"role": "system", "content": frame},
             {"role": "user", "content": context},
         ]
 
@@ -557,6 +564,10 @@ class Noticings:
         stored = await app.store.create_noticings(
             day.isoformat(), valid_items, end_utc.isoformat(), daily_cap=MAX_PER_NIGHT,
         )
+        try:
+            await plugin_pitches.consider(app, data.get("plugin_gap"), evidence, day.isoformat(), end_utc)
+        except Exception:  # a pitch is optional: it never costs the night's noticings
+            log.exception("could not consider a plugin pitch")
         await app.store.kv_set_many({
             NOTICINGS_DAY_KEY: day.isoformat(),
             NOTICINGS_LAST_END_KEY: end_utc.isoformat(),

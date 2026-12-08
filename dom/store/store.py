@@ -108,6 +108,8 @@ MIGRATIONS: list[tuple[int, str]] = [
     (55, "0054_desktop_outcome.sql"),
     (56, "0055_scheduled_jobs.sql"),
     (57, "0056_builds.sql"),
+    # 58 to 61 are taken by migrations in open PRs (0057_mind on main, the cross-chat stack's 0058 to 0060).
+    (62, "0061_plugin_pitches.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 
@@ -5956,6 +5958,84 @@ class Store:
             "UPDATE noticings SET outcome = ? WHERE id = ?",
             (outcome, noticing_id),
         )
+
+    # ---- plugin pitches (plugins-as-builds spec §6): noticings of kind 'plugin' -------------------------------------
+
+    async def owner_dm_evidence(self, start: datetime, end: datetime, limit: int) -> list[dict[str, Any]]:
+        """The owner DM's messages in (start, end], newest first, at most `limit`: what the owner wrote himself (never
+        forwarded) and Dom's replies. Only the owner's DM is read; never a group or a friend's DM."""
+        def select() -> list[dict[str, Any]]:
+            if self.owner_id is None:
+                return []
+            return [dict(row) for row in self._conn.execute(
+                "SELECT msg_id, role, authored, text, created_at FROM messages "
+                "WHERE chat_id = ? AND is_deleted = 0 AND is_command = 0 AND pac_seen = 0 AND msg_id IS NOT NULL "
+                "AND julianday(created_at) > julianday(?) AND julianday(created_at) <= julianday(?) "
+                "AND ((role = 'user' AND authored = 1) OR role = 'assistant') AND COALESCE(text, '') != '' "
+                "ORDER BY julianday(created_at) DESC, id DESC LIMIT ?",
+                (str(self.owner_id), start.isoformat(), end.isoformat(), limit),
+            )]
+
+        return await self._run(select)
+
+    async def refused_tool_counts(self, chat_id: int | str, since: datetime) -> dict[str, int]:
+        """How many of a chat's turns since `since` had each tool refused (a `<tool> refused` step): names and counts
+        only, never the arguments."""
+        def count() -> dict[str, int]:
+            counts: dict[str, int] = {}
+            for (trace,) in self._conn.execute(
+                "SELECT trace FROM turns WHERE chat_id = ? AND at >= ? AND trace LIKE '% refused\"%'",
+                (str(chat_id), since.astimezone(timezone.utc).isoformat()),
+            ):
+                try:
+                    steps = json.loads(trace)
+                except ValueError:
+                    continue
+                names = {step[:-len(" refused")] for step in steps if isinstance(step, str) and step.endswith(" refused")}
+                for name in names:
+                    if name and " " not in name:
+                        counts[name] = counts.get(name, 0) + 1
+            return counts
+
+        return await self._run(count)
+
+    async def plugin_pitches_since(self, since: str) -> list[dict[str, Any]]:
+        """Plugin pitches made or decided since `since` (an ISO time), newest first, any status."""
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM noticings WHERE kind = 'plugin' AND (julianday(created_at) >= julianday(?) "
+            "OR julianday(COALESCE(decided_at, created_at)) >= julianday(?)) ORDER BY id DESC",
+            (since, since),
+        )])
+
+    async def plugin_pitches_open(self) -> list[dict[str, Any]]:
+        """Plugin pitches waiting for the owner."""
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM noticings WHERE kind = 'plugin' AND status = 'pending' ORDER BY id DESC",
+        )])
+
+    async def create_plugin_pitch(self, day: str, item: dict[str, Any], at: str, status: str, week_start: str) -> dict[str, Any] | None:
+        """Insert one plugin pitch, or None when the pace forbids it: one pitch at a time (none pending), and none made
+        since `week_start`, shadow ones included. Checked and written in one transaction."""
+        assert status in ("pending", "shadow")
+
+        def insert() -> dict[str, Any] | None:
+            with self._tx() as conn:
+                if conn.execute(
+                    "SELECT 1 FROM noticings WHERE kind = 'plugin' AND (status = 'pending' "
+                    "OR (status != 'pending' AND julianday(created_at) >= julianday(?))) LIMIT 1",
+                    (week_start,),
+                ).fetchone() is not None:
+                    return None
+                cur = conn.execute(
+                    "INSERT INTO noticings (day, kind, title, body, action_kind, action_payload_json, source_kind, "
+                    "source_chat_id, source_msg_id, source_label, status, created_at) "
+                    "VALUES (?, 'plugin', ?, ?, 'plugin_build', ?, 'owner_dm', ?, ?, 'Your DM', ?, ?)",
+                    (day, item["title"], item["body"], item["action_payload_json"], item["source_chat_id"],
+                     item["source_msg_id"], status, at),
+                )
+                return dict(conn.execute("SELECT * FROM noticings WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+        return await self._run(insert)
 
     async def delete_noticing(
         self, noticing_id: int, expected_created_at: str, event_text: str, event_at: str,
