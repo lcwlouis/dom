@@ -16,6 +16,7 @@ import os
 import signal
 import uuid
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -118,6 +119,22 @@ async def _review(app, name: str, digest: str) -> dict:
             for file in review["documents"]
         ],
         "notices": {"network": NETWORK_NOTICE, "storage": STORAGE_NOTICE},
+        "build": _build(review["build"]),
+    }
+
+
+def _build(found: dict | None) -> dict | None:
+    """The build that made this version, as text: its task, project and commit, the receipt's lines, and the tests it
+    passed, which are not shipped and so are not the code under review."""
+    if not isinstance(found, dict):
+        return None
+    project = str(found.get("project") or "")
+    tests = found.get("tests") if isinstance(found.get("tests"), dict) else {}
+    return {
+        "task": str(found.get("task") or ""), "project": project, "commit": str(found.get("commit") or ""),
+        "lines": [str(line) for line in found.get("lines") or []],
+        "files_path": f"/app/files?area=projects&path={quote(project)}" if project else None,
+        "tests": [{"path": str(path), "text": str(text)} for path, text in sorted(tests.items())],
     }
 
 

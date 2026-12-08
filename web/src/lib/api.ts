@@ -916,6 +916,16 @@ export type PluginReview = {
   panels: { id: string; title: string }[];
   documents: { path: string; removed: boolean; text: string; changes: string[] }[];
   notices: { network: string; storage: string };
+  /** The build that made this version (dom/web/api_system.py _build), or null for a plugin that was not built. */
+  build: PluginBuild | null;
+};
+export type PluginBuild = {
+  task: string;
+  project: string;
+  commit: string;
+  lines: string[];
+  files_path: string | null;
+  tests: { path: string; text: string }[];
 };
 export type PanelResult = {
   plugin: string;

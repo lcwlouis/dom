@@ -976,6 +976,11 @@ def plugin_passes(receipt: dict) -> bool:
     return isinstance(found.get("hash"), str) and isinstance(trial, dict) and trial.get("error") is None
 
 
+def plugin_made(receipt: dict) -> bool:
+    """A plugin build that may be called made: its receipt says done (every check, the plugin check among them)."""
+    return receipt.get("outcome") == "done" and plugin_passes(receipt)
+
+
 def passed(receipt: dict) -> dict[str, bool]:
     """Each check as Dom's code saw it."""
     return {"built": receipt.get("built") is True, "tests": tests_pass(receipt), "runs": runs(receipt),
@@ -1012,6 +1017,7 @@ def summary(receipt: dict) -> dict:
         "tests": "none" if not isinstance(tests, dict) else "pass" if seen["tests"] else "fail",
         "runs": "none" if not isinstance(run, dict) else "yes" if seen["runs"] else "no",
         "plugin": "none" if not isinstance(receipt.get("plugin"), dict) else "pass" if seen["plugin"] else "fail",
+        "plugin_name": receipt["plugin"].get("name") if isinstance(receipt.get("plugin"), dict) else None,
         "tests_changed": len(receipt.get("tests_changed") or []),
         "outcome": receipt.get("outcome"),
     }
@@ -1070,6 +1076,11 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
         else:
             lines.append(f"Runs: no ({RUN_ERRORS.get(run.get('error'), RUN_ERRORS['status'])}).")
     lines.extend(plugin_lines(receipt.get("plugin"), names=names))
+    if isinstance(card := receipt.get("card"), dict):
+        if card.get("id"):
+            lines.append(f"Plugin card: waiting for your review as #{card['id']}. The plugin is off until you approve it.")
+        else:
+            lines.append(f"No plugin card: {card.get('error')}." if names else "No plugin card could be made.")
     if found := receipt.get("secrets"):
         lines.append(f"Secret-like text in {len(found)} changed file(s): check before this leaves the box.")
     if receipt.get("error"):
@@ -1169,6 +1180,12 @@ CLAIMS = {
     "built": re.compile(r"\b(?:built it|(?:it'?s|it is|the build is) (?:built|done)|build (?:passed|succeeded|worked|is green)|committed (?:it|the change|the fix))\b", re.I),
     "tests": re.compile(r"\b(?:(?:all |the )?tests? (?:all |now )?(?:pass(?:ed|es|ing)?|(?:are|is) (?:green|passing))|all green|green tests)\b", re.I),
     "runs": re.compile(r"\b(?:it runs|it'?s running|(?:the )?app (?:is )?(?:running|up)|(?:it'?s|it is) (?:up|live) on|serving on)\b", re.I),
+    # A plugin is made when its build's receipt says done, and live only once the owner approved it: no receipt says so.
+    "plugin": re.compile(r"\b(?:(?:made|built|finished|wrote)(?: you)? (?:the |your |a |that |this )?(?:[\w-]+ )?plugin|(?:the |your |that |this )?"
+                         r"plugin(?:'s| is) (?:ready|made|built|done|finished))\b", re.I),
+    "live": re.compile(r"\b(?:(?:the |your |that |this )?plugin(?:'s| is) (?:now )?(?:live|on|enabled|approved|active|working)|"
+                       r"(?:it'?s|it is) (?:now )?(?:live(?! on)|enabled|approved|switched on|turned on)|"
+                       r"(?:turned|switched) (?:it|the plugin|your plugin) on)\b", re.I),
 }
 # A word that, before a claim in the same clause, turns it into something else: a denial ("not all tests pass"), a
 # condition ("once the tests pass") or a doubt ("I can't say the tests pass"). Elsewhere in the sentence it says nothing
@@ -1203,16 +1220,22 @@ def unbacked(text: str, receipt: dict | None) -> set[str]:
     claims = claimed(text)
     if receipt is None:
         return claims
-    seen = passed(receipt)
+    seen = passed(receipt) | {"plugin": plugin_made(receipt), "live": False}
     return {check for check in claims if not seen[check]}
 
 
-def named(text: str, project: object) -> bool:
-    """Whether a reply names this project ("owner/tide-chart" is named by "tide-chart")."""
+def named(text: str, project: object, plugin: object = None) -> bool:
+    """Whether a reply names this project ("owner/tide-chart" is named by "tide-chart"), or the plugin it makes
+    ("bus_times" is named by "bus_times", "bus-times" or "bus times")."""
     if not isinstance(project, str) or "/" not in project:
         return False
     name = project.rsplit("/", 1)[1]
-    return re.search(rf"(?<![a-z0-9-]){re.escape(name)}(?![a-z0-9-])", text, re.I) is not None
+    if re.search(rf"(?<![a-z0-9-]){re.escape(name)}(?![a-z0-9-])", text, re.I) is not None:
+        return True
+    if not isinstance(plugin, str) or not plugin:
+        return False
+    spelled = r"[_\- ]".join(re.escape(part) for part in plugin.split("_"))
+    return re.search(rf"(?<![a-z0-9_-]){spelled}(?![a-z0-9_-])", text, re.I) is not None
 
 
 def summary_backs(text: str, summaries: list[dict]) -> bool | None:
@@ -1222,7 +1245,7 @@ def summary_backs(text: str, summaries: list[dict]) -> bool | None:
     claims = claimed(text)
     if not claims:
         return None
-    about = [item for item in summaries if named(text, item.get("project"))]
+    about = [item for item in summaries if named(text, item.get("project"), item.get("plugin_name"))]
     if about:
         latest: dict[str, dict] = {}
         for item in about:
@@ -1233,7 +1256,8 @@ def summary_backs(text: str, summaries: list[dict]) -> bool | None:
     if not about:
         return False
     for item in about:
-        seen = {"built": item.get("built") is True, "tests": item.get("tests") == "pass", "runs": item.get("runs") == "yes"}
+        seen = {"built": item.get("built") is True, "tests": item.get("tests") == "pass", "runs": item.get("runs") == "yes",
+                "plugin": item.get("plugin") == "pass" and item.get("outcome") == "done", "live": item.get("live") is True}
         if not all(seen[check] for check in claims):
             return False
     return True

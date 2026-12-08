@@ -1222,9 +1222,36 @@ class DesktopWorker:
         receipt["tests"] = receipt.get("tests") and {
             **receipt["tests"], "tail": redact_secrets(self._redact(client, receipt["tests"].get("tail", ""), run), config),
         }
+        if receipt["outcome"] == "done" and build.checked is not None and build.checked.plugin is not None:
+            receipt["card"] = await self._plugin_card(build, receipt)
         await self.app.store.set_desktop_receipt(run.task_id, json.dumps(receipt, ensure_ascii=False))
         progress.outcome = receipt["outcome"]
         return files
+
+    async def _plugin_card(self, build: building.Build, receipt: dict) -> dict:
+        """A done plugin build's card (plugins-as-builds spec §3): the commit's exact plugin/ bytes, staged as pending
+        through the usual plugin proposal, with the receipt's trial as their test run. Only a done build gets here.
+        Returns the card's id, or why there is none (Dom's own refusal, for the receipt)."""
+        checked = build.checked
+        assert checked is not None and checked.plugin is not None
+        plugin = checked.plugin
+        body = {
+            "name": plugin.manifest.name, "description": plugin.manifest.description,
+            "manifest_toml": plugin.files["plugin.toml"].decode("utf-8"),
+            "files": {path: data.decode("utf-8") for path, data in plugin.files.items() if path != "plugin.toml"},
+            "test_run": checked.found["trial"],
+            "build": {"task": build.ref, "project": build.project, "commit": receipt.get("head"), "hash": plugin.hash,
+                      "lines": projects.receipt_lines(receipt), "tests": checked.tests},
+        }
+        try:
+            proposal = await self.app.proposals.create("plugin", "", body, "build")
+        except ValueError as exc:  # Dom's own refusal: a command another plugin has, private text, already approved
+            log.warning("build %s: no card for plugin %s (%s)", build.ref, plugin.manifest.name, exc)
+            return {"error": str(exc)[:200]}
+        except Exception as exc:  # the build's receipt still stands; the owner hears there is no card
+            log.exception("build %s: the card for plugin %s could not be made", build.ref, plugin.manifest.name)
+            return {"error": f"the card could not be made ({type(exc).__name__})"}
+        return {"id": await self.app.store.public_id("p", proposal)}
 
     async def work_own(
         self, row: dict, brief: str, owner: int, guard: Callable[[SandboxClient], Awaitable[str | None]],

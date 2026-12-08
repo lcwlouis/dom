@@ -141,7 +141,10 @@ class PluginRegistry:
         finally:
             self._trials.pop(key, None)
 
-    async def draft(self, plugin: Plugin) -> dict | None:
+    async def draft(self, plugin: Plugin, *, tested: dict | None = None, build: dict | None = None) -> dict | None:
+        """Stage these exact bytes at plugins/<name>/ as pending. `tested` is the trial a build's plugin check already
+        ran on them (dom.plugins.built), stored as this hash's test run so it never runs twice; without it the trial
+        runs now. `build` is what the review page shows of the build that made them (`build_info`)."""
         async with self.lock:
             name = plugin.manifest.name
             rows = await self.store.list_plugins()
@@ -151,8 +154,23 @@ class PluginRegistry:
             await asyncio.to_thread(self._write, plugin)
             await self.store.stage_plugins([(name, plugin.hash, json.dumps(asdict(plugin.manifest)))])
             await self.store.set_plugin_status(name, plugin.hash, "pending")
+            if build is not None:
+                await self.store.kv_set(f"plugin-build:{name}:{plugin.hash}", json.dumps(build, ensure_ascii=False))
+            if tested is not None:
+                await self.store.set_plugin_test_run(name, plugin.hash, tested)
+                return tested
             trial = self._queue_trial(plugin)
         return await asyncio.shield(trial)
+
+    async def build_info(self, name: str, digest: str) -> dict | None:
+        """The build that made this version (its task, project, commit, receipt lines and its tests, which are not
+        shipped), or None for a plugin that was not built."""
+        raw = await self.store.kv_get(f"plugin-build:{name}:{digest}")
+        try:
+            found = json.loads(raw) if raw else None
+        except ValueError:
+            return None
+        return found if isinstance(found, dict) else None
 
     async def _check_commands(self, plugin: Plugin, rows: list[dict]) -> None:
         # A disabled plugin keeps its files but gives up its command names.
@@ -261,6 +279,7 @@ class PluginRegistry:
             return {
                 "plugin": plugin, "status": row["status"], "documents": documents, "reviewed": reviewed,
                 "surfaces_changed": surfaces_changed, "test_run": json.loads(row["test_run_json"] or "null"),
+                "build": await self.build_info(name, digest),
             }
 
     async def mark_reviewed(self, name: str, digest: str) -> None:

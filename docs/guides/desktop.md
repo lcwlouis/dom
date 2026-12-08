@@ -455,6 +455,16 @@ offline, with empty, disposable storage. The receipt records the plugin's hash, 
 panels, network, storage) and which runner ran the trial, in Dom's words only: what the plugin printed is never a
 receipt line.
 
+**From receipt to card.** Only a `done` plugin build makes a card. Dom's code takes the exact `plugin/` files from
+the commit, stages them at `plugins/<name>/` as pending (the hash must be the one on the receipt), and files the plugin
+card in Waiting for you, with the trial the check already ran. The receipt says which card waits. The review page shows
+"Built in #… · tests pass · trial passed", the commit with a link to the project under Files, the receipt, and the
+tests, collapsed and marked "not shipped". Approving still needs the owner's review of that exact hash, and if the
+files on disk change first, the card says "Plugin changed". A `partial` or `blocked` build makes no card. In the
+owner's DM, `draft_plugin(name, brief)` is how Dom asks for one: it starts such a build, or holds on the usual start
+card after outside content. With builds off it says so and does nothing. Dom may say he made a plugin only when its
+receipt says done, and that it is live only once the owner approved it.
+
 **The approved manifest.** Dom keeps the manifest each build used in its own database. The next build compares the
 project's `dom-project.toml` with it. If the file changed in between (a build edited it, say), the build is refused
 and the refusal names what changed. To build anyway, the owner states the commands again (`why`, `test_command`,

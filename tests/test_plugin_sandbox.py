@@ -419,7 +419,8 @@ async def test_a_built_plugins_trial_matches_the_one_its_card_would_run(tmp_path
     store = Store(tmp_path, owner_id=None)
     try:
         runner = make_runner(kind, tmp_path, store)
-        found, plugin = built.check(runner, archive, "convert")
+        checked = built.check(runner, archive, "convert")
+        found, plugin = checked.found, checked.plugin
         assert found["error"] is None and found["runner"] == runner.kind, found
         drafted = await PluginRegistry(Home(tmp_path), store, runner=runner).draft(plugin)
         assert (await store.list_plugins())[0]["hash"] == found["hash"] == plugin.hash

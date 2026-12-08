@@ -77,6 +77,8 @@ class Receipt:
 
 def receipt(function: dict, result: str) -> Receipt:
     name = function["name"]
+    if name == "draft_plugin":  # it starts a build (plugins-as-builds spec §3): held, queued and refused as one
+        name = "start_desktop_task"
     try:
         supplied = json.loads(function.get("arguments") or "{}")
     except (ValueError, TypeError):
@@ -867,9 +869,13 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         _, receipts = _build_receipts(ctx, ledger)
         if receipts:
             item = next((row for row in receipts if projects.named(draft, row.get("project"))), receipts[0])
+            plugin = ""
+            if item.get("plugin") not in (None, "none"):
+                state = "live" if item.get("live") else "not live until you approve it"
+                plugin = f", plugin check {item.get('plugin')}, {state}"
             return [Bubble(text=(
                 f"going by what my own checks found on {item.get('project')}: built {'yes' if item.get('built') else 'no'}, "
-                f"tests {item.get('tests')}, runs {item.get('runs')}."
+                f"tests {item.get('tests')}, runs {item.get('runs')}{plugin}."
             ))]
         return [Bubble(text="i can only go by what my own checks found, and they don't say that.")]
     if "desktop status" in reasons:
