@@ -16,6 +16,7 @@ from pathlib import Path
 MAX_EXPORT_BYTES = 20 * 1024 * 1024  # of file content, before compression; Telegram accepts documents up to 50 MB
 ROOT_FILES = ("SOUL.md",)
 ROOT_FOLDERS = ("memory", "private", "skills", "presets")
+SKIPPED_DIRS = ("backups", "_pre_redesign_backup")  # copies, not memory: `dom backup` and the layered-memory move
 
 
 class ExportTooLarge(Exception):
@@ -43,7 +44,7 @@ def _files(home: Path) -> list[Path]:
         if base.is_symlink() or not base.is_dir():
             continue
         for root, dirs, names in os.walk(base, followlinks=False):
-            dirs[:] = sorted(d for d in dirs if d.lower() != "backups" and not (Path(root) / d).is_symlink())
+            dirs[:] = sorted(d for d in dirs if d.lower() not in SKIPPED_DIRS and not (Path(root) / d).is_symlink())
             found.extend(Path(root) / name for name in sorted(names) if not _skip_file(name))
     return [path for path in found if _regular(path)]
 
@@ -55,8 +56,9 @@ def _regular(path: Path) -> bool:
         return False
 
 
-def build_export(home: Path, max_bytes: int = MAX_EXPORT_BYTES) -> bytes:
-    """The zip's bytes. Raises ExportTooLarge when the files add up to more than `max_bytes`."""
+def build_export(home: Path, max_bytes: int = MAX_EXPORT_BYTES, extra: dict[str, bytes] | None = None) -> bytes:
+    """The zip's bytes. Raises ExportTooLarge when the files add up to more than `max_bytes`. `extra`: generated files
+    (layered memory's pages and facts.json, `dom.memory.service.export_pages`) added under their own names."""
     home = home.resolve()
     out = io.BytesIO()
     total = 0
@@ -71,4 +73,9 @@ def build_export(home: Path, max_bytes: int = MAX_EXPORT_BYTES) -> bytes:
             if total > max_bytes:
                 raise ExportTooLarge(f"Dom's memory is over {max_bytes // (1024 * 1024)} MB; use `dom backup` for a full copy.")
             archive.writestr(path.relative_to(home).as_posix(), data)
+        for name, data in sorted((extra or {}).items()):
+            total += len(data)
+            if total > max_bytes:
+                raise ExportTooLarge(f"Dom's memory is over {max_bytes // (1024 * 1024)} MB; use `dom backup` for a full copy.")
+            archive.writestr(name, data)
     return out.getvalue()

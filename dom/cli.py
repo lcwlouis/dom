@@ -33,6 +33,7 @@ from dom.jev import decisions_client
 from dom.knowledge import KnowledgeIndex
 from dom.llm import FallbackClient, routed_client
 from dom.media import MediaDescriber
+from dom.memory import service as memory_service
 from dom.memory_import import BATCH_SIZE, requeue_import
 from dom.stt import SttClient
 from dom.search import SearchRouter, routed_search_client
@@ -125,6 +126,59 @@ def cmd_eval(args: argparse.Namespace) -> int:
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(f"eval {args.eval_command} failed: {exc}")
         return 1
+    return 0
+
+
+def cmd_memory_migrate(home: Path, *, apply: bool) -> int:
+    """`dom memory migrate`: count where every note line would go in layered memory (counts only, never a fact). The
+    dry run reads the notes and state.db read-only, at any schema version. --apply needs Dom stopped, backs up
+    state.db, copies every note into `memory/_pre_redesign_backup/`, and moves the notes over once; the note files
+    are left as they were. Dom also does this by himself on the first start with `[memory] layered = true`."""
+    from dom.memory import migrate
+    from dom.owner_time import owner_zone
+
+    try:
+        config = load_config(home)
+    except (OSError, ValueError) as exc:
+        print(f"memory migrate failed: {exc}")
+        return 1
+    if config.owner_id is None:
+        print("memory migrate stopped: no owner yet (claim Dom first).")
+        return 1
+    today = datetime.now(owner_zone(config)).date()
+    budget = config.memory.always_in_mind_tokens
+    if not apply:
+        try:
+            result = migrate.dry_run(Path(home), config.owner_id, today=today, hot_budget=budget)
+        except (OSError, sqlite3.Error) as exc:
+            print(f"memory migrate failed: {exc}")
+            return 1
+        print(migrate.report(result))
+        print("Dry run: nothing was changed. Run with --apply (Dom stopped) to move the notes over.")
+        return 0
+    running_pid = _running_bot_pid(home)
+    if running_pid is not None:
+        print(f"memory migrate refused: Dom appears to be running (PID {running_pid} in {release.READY}). Stop Dom first.")
+        return 1
+    try:
+        archive = backup(home)
+    except (OSError, EOFError, ValueError, sqlite3.Error, tarfile.TarError) as exc:
+        print(f"memory migrate refused: could not back up state.db first: {exc}")
+        return 1
+    print(f"Backed up to {archive}")
+    store = Store(home, config.owner_id)
+    try:
+        result = migrate.run(Path(home), store, config.owner_id, today=today, hot_budget=budget)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"memory migrate failed, nothing was moved: {exc}")
+        return 1
+    finally:
+        store.close()
+    if not result:
+        print("Already moved to layered memory; nothing to do.")
+        return 0
+    print("\n".join(f"{migrate.REPORT_LABELS[key]}: {value}" for key, value in result.items() if key in migrate.REPORT_LABELS))
+    print(f"Notes copied, untouched, to {result['backup']}. Set [memory] layered = true to use them.")
     return 0
 
 
@@ -318,6 +372,7 @@ async def run(home: Path) -> bool:
             if settled := await asyncio.to_thread(app.home.scoped(allow_private=True).settle_changes):
                 logging.getLogger("dom").info("finished %d interrupted note change(s)", settled)
             await app.memory_doctor.share_dates()
+            await memory_service.start(app)  # layered memory: the one-time move from notes, when switched on
             await app.plugins.cleanup_drafts()
             await app.desktop_permissions.expire_pending()
             await app.secret_requests.expire_pending()
@@ -471,6 +526,15 @@ def main(argv: list[str] | None = None) -> int:
     requeue_mode.add_argument(
         "--apply", action="store_true", help="back up state.db, then queue every fact no organize placed or confirmed",
     )
+    migrate_cmd = memory_sub.add_parser(
+        "migrate", help="move the Markdown notes to layered memory (counts only unless --apply)",
+    )
+    migrate_cmd.add_argument("home", type=Path)
+    migrate_mode = migrate_cmd.add_mutually_exclusive_group()
+    migrate_mode.add_argument("--dry-run", action="store_true", help="only count, reading everything read-only (the default)")
+    migrate_mode.add_argument(
+        "--apply", action="store_true", help="with Dom stopped: back up state.db and the notes, then move them over once",
+    )
     eval_cmd = sub.add_parser("eval", help="measure how Dom's replies read against his chats (read-only)")
     eval_sub = eval_cmd.add_subparsers(dest="eval_command", required=True)
     tone_cmd = eval_sub.add_parser(
@@ -513,6 +577,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         return doctor.run(args.home, online=args.online)
     if args.command == "memory":
+        if args.memory_command == "migrate":
+            return cmd_memory_migrate(args.home, apply=args.apply)
         return cmd_requeue_import(args.home, apply=args.apply)
     if args.command == "rotate-key":
         from dom.secrets import SecretStore, SecretStoreError

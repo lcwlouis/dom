@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dom import guard, memory_export, memory_import, preferred_name
 from dom.home import LOCAL, MAX_SOUL_EDIT, ROOM_GROWTH, WORLD, content_version, has_room
+from dom.memory.service import export_extra
 from dom.proposals import APPROVE_ALL_MAX, soul_edit_lines
 from dom.reminders import reminder_proposal_view
 from dom.telegram import owner
@@ -403,7 +404,7 @@ async def export_memory(request: Request) -> Response:
     """All of Dom's memory as a zip: owner-only, built off the event loop, and noted as an owner event."""
     app = owner_app(request)
     try:
-        data = await asyncio.to_thread(memory_export.build_export, app.home.root)
+        data = await asyncio.to_thread(memory_export.build_export, app.home.root, memory_export.MAX_EXPORT_BYTES, await export_extra(app))
     except memory_export.ExportTooLarge as exc:
         raise HTTPException(413, str(exc)) from None
     except OSError:

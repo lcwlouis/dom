@@ -29,6 +29,7 @@ from aiogram.types import (
 
 from dom import memory_export, memory_import, proposals, reflection, release, skills, traits
 from dom import window as chat_window
+from dom.memory.service import export_extra
 from dom.reminders import needs_review
 from dom.studio.profile import unserved_note
 from dom.t3 import update as t3_update
@@ -1136,7 +1137,7 @@ async def refresh_sticker_descriptions(app: App) -> str:
 async def export_memory(app: App) -> str | None:
     """Send the owner a zip of Dom's memory as a document. Returns an error line for the DM, or None when it was sent."""
     try:
-        data = await asyncio.to_thread(memory_export.build_export, app.home.root)
+        data = await asyncio.to_thread(memory_export.build_export, app.home.root, memory_export.MAX_EXPORT_BYTES, await export_extra(app))
     except memory_export.ExportTooLarge as exc:
         return str(exc)
     except OSError:
