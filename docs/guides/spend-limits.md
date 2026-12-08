@@ -2,6 +2,9 @@
 
 Use **Settings → Spend** to see usage and set daily, monthly and per-area limits. Saves apply to new work without a restart.
 
+To set the caps for the first time, run `dom setup <home> spend` or use **Settings → Setup → Spend**. Nothing is needed
+outside Dom.
+
 - **Daily.** `daily_spend_cap_usd` defaults to USD 1. At the limit, groups and friends' chats pause until
   midnight in `timezone`.
 - **Monthly.** `monthly_spend_cap_usd` is off by default. At the limit, groups, friends' chats and background

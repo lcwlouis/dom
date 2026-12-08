@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
+
 import fcntl
 import ipaddress
 import logging
@@ -513,8 +515,13 @@ class WorldConfig(BaseModel):
             "Empty, the default, turns the line off."
         ),
     )
-    latitude: float | None = Field(None, ge=-90, le=90, allow_inf_nan=False, description="Latitude of the place, in degrees.")
-    longitude: float | None = Field(None, ge=-180, le=180, allow_inf_nan=False, description="Longitude of the place, in degrees.")
+    latitude: float | None = Field(
+        None, ge=-90, le=90, allow_inf_nan=False,
+        description="Latitude of the place, in degrees. Without it and the longitude the weather line stays off.",
+    )
+    longitude: float | None = Field(
+        None, ge=-180, le=180, allow_inf_nan=False, description="Longitude of the place, in degrees.",
+    )
 
     country: str = Field(
         "", max_length=2,
@@ -545,10 +552,11 @@ class WorldConfig(BaseModel):
         return "" if isinstance(value, str) else value
 
     @model_validator(mode="after")
-    def _all_or_none(self) -> WorldConfig:
-        given = [bool(self.place.strip()), self.latitude is not None, self.longitude is not None]
-        if any(given) and not all(given):
-            raise ValueError("[world] needs place, latitude and longitude together, or none of them")
+    def _coordinates_together(self) -> WorldConfig:
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("[world] needs latitude and longitude together, or neither")
+        if self.latitude is not None and not self.place.strip():
+            raise ValueError("[world] needs a place with its latitude and longitude")
         return self
 
     @property
@@ -1214,6 +1222,19 @@ class ActiveContextConfig(BaseModel):
         return value
 
 
+class BetweenChatsConfig(BaseModel):
+    """What Dom does across his chats on his own (docs/superpowers/specs/2026-12-07-cross-chat-initiative.md)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    pings: Literal["off", "shadow", "on"] = Field(
+        "shadow", description="When someone in a group or a friend's DM asks for you, Dom tells you in your DM and, in "
+        "that chat, knows he did, so a second ask gets \"I told him\" instead of a second ping. off: only today's short "
+        "alert when you are mentioned by your handle or replied to. shadow: the same alert, and Dom only logs what he "
+        "would have done on the Between chats page. on: Dom does it.",
+    )
+
+
 class Config(BaseModel):
     model_config = ConfigDict(frozen=True, populate_by_name=True)
 
@@ -1275,6 +1296,7 @@ class Config(BaseModel):
     acp: AcpConfig = Field(default_factory=AcpConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
     active_context: ActiveContextConfig = Field(default_factory=ActiveContextConfig)
+    between_chats: BetweenChatsConfig = Field(default_factory=BetweenChatsConfig)
     lifecycle_notices: bool = Field(True, description="Send a short system notice to the owner's DM when Dom shuts down (`restarting`, `updating to vX.Y.Z` or `stopped`), and at start only after an unexpected stop (a crash, a kill, a power cut) or a version change. Code writes it, not the model, and Dom notes it in the DM's history. It never goes to a group.")
     ephemeral_replies: bool = Field(False, description="Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group. In other groups the private reply goes to the owner's DM with a note explaining why.")
     cross_chat_auto_send: bool = Field(True, description="Let a message for another chat go out without an approval card. Two paths qualify, and nothing else does. One: a message Dom drafts for an approved group or friend's DM while answering you in your DM (at your request or at Dom's suggestion) is shown in your DM first as \"Sending to <chat> in N s\" with a Cancel button, and goes out by itself when the time is up unless you cancel (`cross_chat_undo_seconds`). Two: your own /relay <chat> <text> in your DM sends your typed text, verbatim, to the approved group whose title matches exactly, at once. Either way the private-text check and a Jev leak score under 0.5 must pass: a draft that fails the score or has none (Jev down) gets the usual approval card instead, and /relay refuses. A draft Dom starts in your DM outside a reply to you (a noticing follow-up, an opener or a plan), or in a reply that read outside content such as web pages, mail or files, gets a card, and groups and friends' DMs can't draft one. The one exception: in a reply that read outside content, a draft may still go out after the undo window when your own message in that turn named that chat and what to send. Off, every message waits for your Approve or Reject.")
@@ -1495,13 +1517,15 @@ _ENV_VALUE = re.compile(r"[\x21-\x7e]{1,512}")  # printable ASCII, no spaces: a 
 _DOTENV_LOCK = threading.Lock()
 
 
-def set_dotenv_many(home: Path, updates: dict[str, str | None]) -> None:
-    """Atomically set or drop several secrets in ``home/.env`` in one file replacement (mode 0600 when new).
+def set_dotenv_many(
+    home: Path, updates: dict[str, str | None], *, private: bool = False, template: Path | None = None,
+) -> bool:
+    """Atomically set or drop several secrets in ``home/.env`` in one file replacement (mode 0600 when new or when private is requested). Returns whether the file changed.
 
     Serialised across threads via a process-wide lock and across processes via an exclusive flock on ``home/.env.lock``.
     """
     if not updates:
-        return
+        return False
     for name, value in updates.items():
         if not _ENV_NAME.fullmatch(name):
             raise ValueError("not a variable name")
@@ -1515,7 +1539,9 @@ def set_dotenv_many(home: Path, updates: dict[str, str | None]) -> None:
             os.fchmod(fd, 0o600)
             fcntl.flock(fd, fcntl.LOCK_EX)
             try:
-                lines = path.read_text().splitlines() if path.is_file() else []
+                old = path.read_bytes().decode("utf-8") if path.is_file() else None
+                source = old if old is not None else template.read_text() if template and template.is_file() else ""
+                lines = source.splitlines()
                 placed = {name: (value is None) for name, value in updates.items()}
                 kept = []
                 for line in lines:
@@ -1529,10 +1555,15 @@ def set_dotenv_many(home: Path, updates: dict[str, str | None]) -> None:
                     if not placed[name] and value is not None:
                         kept.append(f"{name}={value}")
                         placed[name] = True
-                mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600
-                if not path.is_file():
-                    path.touch(mode=0o600)
+                prior_mode = stat.S_IMODE(path.stat().st_mode) if old is not None else None
+                mode = 0o600 if private or prior_mode is None else prior_mode
+                if private and old is not None and all(_read_dotenv(path).get(name) == value for name, value in updates.items()):
+                    if prior_mode == mode:
+                        return False
+                    _replace_file(path, old, mode=mode)
+                    return True
                 _replace_file(path, "\n".join(kept) + "\n" if kept else "", mode=mode)
+                return True
             finally:
                 fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
@@ -1604,6 +1635,17 @@ def validate_config(home: Path, raw: dict) -> Config:
 
 _OWNER_LINE = re.compile(r"^\s*owner_id\s*=.*$", re.MULTILINE)
 _FIRST_TABLE = re.compile(r"^\s*\[", re.MULTILINE)
+
+
+@contextmanager
+def config_write_lock(home: Path):
+    """Serialize short config commits across the bot, dashboard and host commands."""
+    fd = os.open(home / ".config.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def save_owner(home: Path, owner_id: int) -> None:

@@ -49,12 +49,14 @@ _MUTATIONS = {
     "write_brief": {"run"},
     "propose_job": {"run"},
     "jobs": {"pause", "resume"},
+    "between_chats": {"add", "remove"},
 }
 _SUCCESS_PREFIX = {
     "calendar": ("created the calendar ", "added ", "moved ", "deleted "),
     "booking": ("booked ", "saved."),
     "files": ("ok:",),
     "gmail": ("saved a draft ", "sent "),
+    "between_chats": ("saved rule ", "removed rule "),
 }
 _PENDING_PREFIX = ("asked the owner", "waiting for the owner's", "shown to the owner", "queued", "offer ")
 _REFUSED_PREFIX = ("error:", "tool not available", "search failed", "search unavailable", "not started", "not sent:", "couldn't ")
@@ -374,13 +376,20 @@ _NOTE_DENIAL = re.compile(
 )
 
 
+def note_request(text: str) -> str | None:
+    """"keep" or "remove" when the owner's message is an explicit request to note or forget something."""
+    if _MEMORY_REQUEST.match(text):
+        return "remove" if _NOTE_REMOVAL.match(text) else "keep"
+    return None
+
+
 def memory_request(ctx) -> str | None:
     """The owner DM's background memory pass can act on an explicit note request."""
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.sender_id not in (None, ctx.owner_id):
         return None
     for text in reversed(ctx.owner_texts or ()):
-        if _MEMORY_REQUEST.match(text):
-            return "remove" if _NOTE_REMOVAL.match(text) else "keep"
+        if kind := note_request(text):
+            return kind
     return None
 
 

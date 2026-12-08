@@ -24,6 +24,7 @@ WRITES = [
     ("/api/work/reminders/cancel", {"id": 1}),
     ("/api/work/reminders/delete", {"id": 1, "expected": "x"}),
     ("/api/work/reminders/bulk", {"action": "cancel", "items": [{"id": 1, "expected": "x"}]}),
+    ("/api/work/reminders/reinstate", {"id": 1, "expected": "x"}),
 ]
 READS = ["desk", "own", "reminders", "briefs"]
 
@@ -357,6 +358,71 @@ async def test_reminders_bulk_cancel_and_delete_report_each_one_they_could_not_d
         assert deleted["ok"] is False and deleted["message"].startswith("Deleted 2 of 3 reminders.")
         assert [r["id"] for r in deleted["reminders"]] == [ref(app, "r", ids[1])]  # the changed one stays
         assert await app.store.get_reminder(OWNER, ids[0]) is None and await app.store.get_reminder(OWNER, ids[2]) is None
+
+
+async def test_a_cancelled_reminder_is_reinstated_and_a_done_one_takes_a_new_time(make_app, browser):
+    app = make_app()
+    future = await app.dispatch.reminders.create("2026-06-01T12:00", "Water the plants")
+    daily = await app.dispatch.reminders.create("2026-01-01T12:30", "Stretch", "normal", "daily")
+    once = await app.dispatch.reminders.create("2026-01-01T12:30", "Call the bank")
+    await app.dispatch.reminders.cancel(future)
+    await app.dispatch.reminders.cancel(daily)
+    app.dispatch.now.advance(hours=2)
+    await app.store.finish_reminder(once, app.dispatch.now().isoformat(), None)
+
+    async def reinstate(key, **extra):
+        stamped = (await app.store.get_reminder(OWNER, key))["created_at"]
+        return await client.post("/api/work/reminders/reinstate", headers=JSON, json={"id": ref(app, "r", key), "expected": stamped, **extra})
+
+    async with browser(app) as client:
+        listed = {r["id"]: r for r in (await client.get("/api/work/reminders")).json()["reminders"]}
+        # Only a settled one-off whose time has passed needs a new time before it can come back.
+        assert {r["text"]: r["needs_time"] for r in listed.values()} == {"Water the plants": False, "Stretch": False, "Call the bank": True}
+
+        back = (await reinstate(future)).json()
+        assert back["ok"] is True and back["message"] == f"Reinstated reminder #{ref(app, 'r', future)}."
+        assert {r["id"]: r["status"] for r in back["reminders"]}[ref(app, "r", future)] == "active"
+
+        assert (await reinstate(daily)).json()["ok"] is True  # a repeating one resumes at its next time
+        assert (await app.store.get_reminder(OWNER, daily))["due_at"] == "2026-01-02T12:30:00+00:00"
+
+        refused = await reinstate(once)  # its one time has passed: the owner picks another
+        assert refused.status_code == 409 and "time has passed" in refused.json()["detail"]
+        assert (await reinstate(once, when="2026-01-01T09:00")).status_code == 409
+        assert (await reinstate(once, when="not a time")).status_code == 409
+        picked = (await reinstate(once, when="2026-01-05T08:00")).json()
+        assert picked["ok"] is True and (await app.store.get_reminder(OWNER, once))["due_at"] == "2026-01-05T08:00:00+00:00"
+
+        gone = await client.post("/api/work/reminders/reinstate", headers=JSON, json={"id": "r" + "f" * 15, "expected": "x"})
+        assert gone.status_code == 404
+        stale = await client.post("/api/work/reminders/reinstate", headers=JSON, json={
+            "id": ref(app, "r", future), "expected": "1999-01-01T00:00:00+00:00",
+        })
+        assert stale.status_code == 409
+        assert (await client.post("/api/work/reminders/reinstate", headers=JSON, json={"id": ref(app, "r", future)})).status_code == 422
+
+
+async def test_reminders_bulk_reinstate_brings_back_what_it_can_and_reports_the_rest(make_app, browser):
+    app = make_app()
+    ahead = await app.dispatch.reminders.create("2026-06-01T12:00", "Water the plants")
+    past = await app.dispatch.reminders.create("2026-01-01T12:30", "Call the bank")
+    live = await app.dispatch.reminders.create("2026-06-02T12:00", "Still going")
+    await app.dispatch.reminders.cancel(ahead)
+    await app.dispatch.reminders.cancel(past)
+    app.dispatch.now.advance(hours=2)  # the second one's time has passed
+    items = [{"id": ref(app, "r", key), "expected": (await app.store.get_reminder(OWNER, key))["created_at"]} for key in (ahead, past, live)]
+    async with browser(app) as client:
+        result = (await client.post("/api/work/reminders/bulk", headers=JSON, json={"action": "reinstate", "items": items})).json()
+    assert result["ok"] is False
+    assert result["message"].startswith("Reinstated 1 of 3 reminders.")
+    assert "time has passed" in result["message"] and "already active" in result["message"]
+    statuses = {r["id"]: r["status"] for r in result["reminders"]}
+    assert statuses == {ref(app, "r", ahead): "active", ref(app, "r", past): "cancelled", ref(app, "r", live): "active"}
+
+    async with browser(app) as client:
+        only = [items[0]]  # already back: nothing left to do, and nothing breaks
+        again = (await client.post("/api/work/reminders/bulk", headers=JSON, json={"action": "reinstate", "items": only})).json()
+    assert again["ok"] is False and "already active" in again["message"]
 
 
 async def test_reminders_bulk_cancel_never_cancels_a_new_reminder_that_reused_a_deleted_ones_id(make_app, browser):

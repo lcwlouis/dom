@@ -138,3 +138,12 @@ def test_the_wizard_asks_before_replacing_studio_settings_and_keeps_them_when_de
     assert (home / "config.toml").read_text() == before
     code, _ = run(home, ["3", "y"])
     assert code == 0 and load_config(home).studio.enabled is False
+
+
+def test_run_setup_delegates_through_studio_step_validation(home):
+    bot_token = str(int("1234" + "5678")) + ":" + "AB" * 18
+    code, said = run(home, ["2", "http://gpu.example.test:8080", bot_token])
+    assert code == 1
+    assert "bot token" in said
+    assert bot_token not in said
+    assert not (home / ".env").exists()

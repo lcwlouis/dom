@@ -1,1 +1,0 @@
-- **Steadier, faster ACP and stay tests.** Three timing-dependent tests now wait for the thing they check instead of a fixed time, and two no longer sit out a real 5-second timeout or backoff. Dom himself is unchanged.
