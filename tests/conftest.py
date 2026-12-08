@@ -1,3 +1,5 @@
+import shutil
+import sqlite3
 from pathlib import Path
 
 import httpx
@@ -10,8 +12,42 @@ from dom.config import Config, ModelEndpoint
 from dom.home import Home
 from dom.llm import ChatClient
 from dom.store import Store
+from dom.store import store as store_module
 from dom.telegram import handlers
 from tghelpers import BOT_USER, OWNER, Clock, FakeBot, FixedRandom, ModelScript, no_sleep
+
+
+@pytest.fixture(scope="session")
+def migrated_template(tmp_path_factory):
+    """One database migrated to the current version, once per session. A fresh `Store` runs every migration (about
+    90 ms, most of a typical test), so a test that needs an empty database is handed a copy of this one instead."""
+    path = tmp_path_factory.mktemp("template-db") / "state.db"
+    store_module.migrate_database(path)
+    conn = sqlite3.connect(path, isolation_level=None)
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.execute("PRAGMA journal_mode=DELETE")  # one self-contained file to copy
+    finally:
+        conn.close()
+    return path, (store_module.MIGRATIONS_DIR, tuple(store_module.MIGRATIONS), store_module.TARGET_VERSION)
+
+
+@pytest.fixture(autouse=True)
+def fresh_databases_start_from_the_template(monkeypatch, migrated_template):
+    """`migrate_database` finds no file: start from the template, then run the real function, which finds nothing
+    pending. A database a test made itself (an old version it upgrades) already exists, so it migrates for real, as
+    does any test that swaps the migrations (`MIGRATIONS`, `MIGRATIONS_DIR`, `TARGET_VERSION`) to start from less."""
+    template, migrations = migrated_template
+    real = store_module.migrate_database
+
+    def migrate(db_path):
+        current = (store_module.MIGRATIONS_DIR, tuple(store_module.MIGRATIONS), store_module.TARGET_VERSION)
+        if not Path(db_path).exists() and current == migrations:
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(template, db_path)
+        return real(db_path)
+
+    monkeypatch.setattr(store_module, "migrate_database", migrate)
 
 
 @pytest.fixture(autouse=True)

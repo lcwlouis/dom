@@ -4,8 +4,8 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 import { PREVIEW_PORT, PREVIEW_TOKEN } from "./screens/preview";
 
-// The built app is committed under dom/web/static/app so `/update` and the Pi never run Node.
-// Dom serves it at /app; its files at /static/app/.
+// The build goes to dom/web/static/app, ignored on main; scripts/release_bundle.py commits it onto each release tag,
+// so `/update` and the Pi never run Node. Dom serves it at /app; its files at /static/app/.
 export default defineConfig({
   base: "/static/app/",
   plugins: [tailwindcss(), svelte()],

@@ -831,7 +831,9 @@ friend DM or group), never the chat ID, the sender or chat history. A dashboard
 panel receives nothing. Command replies are sent as plain text and are not added
 to chat history. Panels return data that Dom renders with its own template.
 Every plugin call runs in a separate Bubblewrap process with a cleared
-environment, a bounded scratch filesystem and restricted system calls. Dom
+environment, a bounded scratch filesystem and restricted system calls, or, on a
+host without Bubblewrap, in a fresh locked-down Docker container that is removed
+afterwards. Dom
 probes isolation before running a plugin. Staging trials use synthetic input
 and empty disposable state in an offline sandbox. Live calls require approval of
 the exact code version. Offline plugins may opt in to one persistent JSON blob

@@ -388,11 +388,17 @@ def _render_or_plain(text: str) -> tuple[str, list[_Span], dict[int, int]]:
 
 def format_text(
     text: str, *, limit: int = TELEGRAM_TEXT_LIMIT, literal: bool = False, pre: bool = False,
+    code: tuple[int, str] | None = None,
 ) -> list[TextChunk]:
-    """Render once, then split. Literal notices skip parsing; pre treats the entire source as code."""
+    """Render once, then split. Literal notices skip parsing; pre treats the entire source as code. `code` is `pre`
+    with two blocks: the text before the index (and its newline) and, from it on, a block Telegram clients colour as
+    the given language."""
     if limit < 2:
         raise ValueError("Telegram chunk limit must fit a UTF-16 surrogate pair")
-    if pre:
+    if code:
+        start, language = code
+        spans = [_Span("pre", 0, start - 1), _Span("pre", start, len(text), language=language)]
+    elif pre:
         text = _BLANK_LINE.sub("", text)
         spans = [_Span("pre", 0, len(text))]
     elif literal:

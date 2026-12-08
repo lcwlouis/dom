@@ -25,7 +25,8 @@ from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_m
 from dom.guard import check_local_private_text
 from dom.memory_edit import (
     CHAT_SOURCE, CLOSED, DOCTOR_SOURCE, PENDING_LIMIT, NoteFull, NoteUnreadable, overtaken, same_lines,
-    apply_proposal as apply_memory_edit, format_summary as memory_edit_summary, prepare_proposal as prepare_memory_edit,
+    apply_proposal as apply_memory_edit, card_text as memory_edit_card, format_summary as memory_edit_summary,
+    prepare_proposal as prepare_memory_edit,
 )
 from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, Plugin, validate_name, validate_plugin
 from dom.plugins.trial import STORAGE_NOTICE, test_run_summary
@@ -824,13 +825,15 @@ class Proposals:
         path = plugin_review_path(json.loads(row["body_json"])) if kind == "plugin" else f"/app/waiting?proposal={row['public_id']}"
         link = link_button(app.config, path, REVIEW_LABEL)
         # Cards are what the owner approves, so they show the exact text, link destinations included.
-        shape = {"literal": True, "pre": kind == "memory_edit"}
+        shape: dict = {"literal": True}
         text = None
-        if full or link is None:
-            text = summary(row)
-        elif kind not in NOTICE_KINDS:
-            text = summary(row)
-            if len(format_text(text, **shape)) > 1:
+        if full or link is None or kind not in NOTICE_KINDS:
+            if kind == "memory_edit":  # a plain block, then the diff as a block Telegram clients colour
+                text, start = memory_edit_card(row["title"], json.loads(row["body_json"]))
+                shape["code"] = (start, "diff")
+            else:
+                text = summary(row)
+            if not (full or link is None) and len(format_text(text, **shape)) > 1:
                 text = None
         if text is None:
             label = PROPOSAL_KINDS.get(kind, kind)
