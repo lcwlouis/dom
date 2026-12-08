@@ -21,7 +21,7 @@ from dom.config import _read_dotenv, load_config, set_dotenv_many
 from dom.onboarding.engine import SetupError, edit_config
 from dom.onboarding.steps.credentials import prepare_home
 from dom.web import setup_mode
-from dom.web.app import create_app, loopback_hosts
+from dom.web.app import create_app, dashboard_hosts, loopback_hosts
 from dom.web.auth import Auth
 from dom.web.login import (
     COOKIE, LOGIN_FILE, MAX_MISSES, MemorySessions, SESSION_TTL, StoreSessions, mint_code, redeem_code,
@@ -656,6 +656,16 @@ async def test_a_dashboard_on_loopback_refuses_other_host_headers(dashboard):
         assert (await client.get("/api/home", headers={"Authorization": f"Bearer {'d' * 40}"})).status_code == 400
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url=f"http://localhost:{PORT}") as client:
         assert (await client.get("/api/home", headers={"Authorization": f"Bearer {'d' * 40}", **FETCH})).status_code == 200
+
+
+async def test_a_token_only_dashboard_also_answers_on_its_own_public_url(dashboard, tmp_path):
+    app, auth, _ = dashboard
+    assert dashboard_hosts(PORT, "") == loopback_hosts(PORT)
+    web = create_app(app, auth, hosts=dashboard_hosts(PORT, "https://Dom.example.com/"), login_home=tmp_path)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url="https://dom.example.com") as client:
+        assert (await client.get("/app/login")).status_code == 200
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url="https://rebind.example") as client:
+        assert (await client.get("/app/login")).status_code == 400
 
 
 async def test_the_cookie_is_ignored_behind_access_and_on_a_network_bind(tmp_path, make_app, monkeypatch):

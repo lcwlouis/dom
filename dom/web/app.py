@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -81,6 +82,12 @@ VNC_HEADERS = {
 def loopback_hosts(port: int) -> frozenset[str]:
     """The Host headers a page served from this machine has. Anything else is a DNS-rebinding attempt."""
     return frozenset({f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"})
+
+
+def dashboard_hosts(port: int, public_url: str) -> frozenset[str]:
+    """Loopback plus the host of the owner's own `web.public_url` (e.g. a Tailscale Serve name that proxies to loopback)."""
+    public = urlsplit(public_url.strip()).netloc.lower() if public_url.strip() else ""
+    return loopback_hosts(port) | ({public} if public else set())
 
 
 def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, login_home: Path | None = None) -> FastAPI:
@@ -225,7 +232,7 @@ async def serving(dom: App, auth: Auth | None, *, carried_session: str | None = 
             await auth.sessions.adopt(carried_session)
     server = DashboardServer(uvicorn.Config(
         create_app(
-            dom, auth, hosts=loopback_hosts(settings.port) if auth.token_only else None, login_home=dom.config.home,
+            dom, auth, hosts=dashboard_hosts(settings.port, settings.public_url) if auth.token_only else None, login_home=dom.config.home,
         ), host=settings.bind, port=settings.port,
         proxy_headers=False, access_log=False, timeout_graceful_shutdown=10,
         server_header=False, date_header=False,
