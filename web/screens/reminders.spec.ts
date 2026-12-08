@@ -1,0 +1,174 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import type { Reminder } from "../src/lib/api";
+import { PREVIEW_PORT as PORT } from "./preview";
+
+// The Reminders page: four sections, reinstate, and the bulk actions. The page's data is fixed here and every write is
+// answered by the test, so no other screen sees a reminder move (the server-side rules are tested in tests/).
+const viewports = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;
+const row = (id: string, text: string, extra: Partial<Reminder> = {}): Reminder => ({
+  id, text, due: "2026-11-23 08:00", importance: "normal", repeat: "", status: "active", undeliverable: false,
+  created_at: `2026-11-20T09:${id.slice(1)}:00+00:00`, needs_time: false, ...extra,
+});
+const fixture = (): Reminder[] => [
+  row("r01", "Check train times for Saturday"),
+  row("r02", "Pack a charger", { due: "2026-11-24 18:30", importance: "critical" }),
+  row("r03", "Water the plants", { due: "2026-11-23 21:45", repeat: "weekly" }),
+  row("r04", "Call the bank about the card", { due: "2026-11-21 10:00", status: "done", needs_time: true }),
+  row("r05", "Return the library books", { due: "2026-11-20 17:00", status: "done", needs_time: true }),
+  row("r06", "Book the dentist", { due: "2026-11-26 09:00", status: "cancelled" }),
+  row("r07", "Stretch", { due: "2026-11-25 07:30", status: "cancelled", repeat: "daily" }),
+];
+
+type Write = { path: string; body: Record<string, unknown> };
+
+/** Serve the page from `rows` and answer each write the way the server would: reinstated rows turn active. */
+async function remindersFixture(page: Page, rows: Reminder[] = fixture()) {
+  const writes: Write[] = [];
+  const reply = (message: string) => ({ ok: true, message, linked: null, reminders: rows });
+  await page.route("**/api/work/reminders", (route) => route.fulfill({ json: reply("") }));
+  await page.route("**/api/work/reminders/*", async (route) => {
+    const path = new URL(route.request().url()).pathname.split("/").pop()!;
+    const body = route.request().postDataJSON();
+    writes.push({ path, body });
+    const ids: string[] = body.items ? body.items.map((item: { id: string }) => item.id) : [body.id];
+    const action = path === "bulk" ? body.action : path;
+    for (const item of rows) {
+      if (!ids.includes(item.id)) continue;
+      if (action === "reinstate") Object.assign(item, { status: "active", needs_time: false, due: body.when ? body.when.replace("T", " ") : item.due });
+      if (action === "cancel") item.status = "cancelled";
+    }
+    if (action === "delete") rows.splice(0, rows.length, ...rows.filter((item) => !ids.includes(item.id)));
+    await route.fulfill({ json: reply(`Done: ${action}.`) });
+  });
+  return writes;
+}
+
+const headings = (page: Page) => page.getByRole("main").getByRole("heading", { level: 2 });
+const item = (page: Page, text: string) => page.getByRole("listitem").filter({ hasText: text });
+const toolbar = (page: Page) => page.getByRole("toolbar", { name: "Selected reminders" });
+
+async function watch(page: Page) {
+  const problems: string[] = [];
+  page.on("console", (message) => {
+    if (/Content Security Policy|Refused to/i.test(message.text())) problems.push(message.text());
+  });
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.host !== `127.0.0.1:${PORT}`) problems.push(`external request: ${url.origin}`);
+  });
+  return problems;
+}
+
+for (const [device, viewport] of Object.entries(viewports)) {
+  for (const colorScheme of ["light", "dark"] as const) {
+    test.describe(`reminders, ${device} ${colorScheme}`, () => {
+      test.use({ viewport, colorScheme });
+
+      test("the page groups reminders as upcoming, repeating, done and cancelled", async ({ page }, info) => {
+        const problems = await watch(page);
+        await remindersFixture(page);
+        await page.goto("/app/work/reminders");
+        await expect(headings(page)).toHaveText(["Upcoming", "Repeating", "Done", "Cancelled"]);
+        await expect(page.getByRole("list", { name: "Upcoming" }).getByRole("listitem")).toHaveCount(2);
+        await expect(page.getByRole("list", { name: "Repeating" }).getByRole("listitem")).toHaveCount(1);
+        await expect(page.getByRole("list", { name: "Done" }).getByRole("listitem")).toHaveCount(2);
+        // An active one repeats on its own list; a cancelled repeating one stays with the cancelled.
+        await expect(page.getByRole("list", { name: "Cancelled" }).getByRole("listitem").filter({ hasText: "Stretch" })).toHaveCount(1);
+        await expect(item(page, "Water the plants").getByRole("button", { name: /^Cancel reminder/ })).toBeVisible();
+        await expect(item(page, "Book the dentist").getByRole("button", { name: /^Reinstate reminder/ })).toBeVisible();
+        await expect(item(page, "Book the dentist").getByRole("button", { name: /^Cancel reminder/ })).toHaveCount(0);
+        expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+        await page.screenshot({ path: info.outputPath(`reminders-sections-${device}-${colorScheme}.png`), fullPage: true });
+        expect(problems).toEqual([]);
+      });
+    });
+  }
+}
+
+test.describe("reminders: reinstate and the bulk actions", () => {
+  test.use({ viewport: viewports.desktop });
+
+  test("a cancelled reminder still ahead comes back with one click, and no dialog", async ({ page }) => {
+    const writes = await remindersFixture(page);
+    await page.goto("/app/work/reminders");
+    await item(page, "Book the dentist").getByRole("button", { name: /^Reinstate reminder/ }).click();
+    await expect(page.getByRole("list", { name: "Upcoming" }).getByRole("listitem").filter({ hasText: "Book the dentist" })).toHaveCount(1);
+    expect(writes).toEqual([{ path: "reinstate", body: { id: "r06", expected: "2026-11-20T09:06:00+00:00" } }]);
+    await expect(page.getByRole("status").filter({ hasText: "Done: reinstate." })).toBeVisible();
+  });
+
+  test("a done one-off asks for a new time and sends it", async ({ page }, info) => {
+    const writes = await remindersFixture(page);
+    await page.goto("/app/work/reminders");
+    await item(page, "Call the bank").getByRole("button", { name: /^Reinstate reminder/ }).click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog.getByText("Its time has passed")).toBeVisible();
+    const confirm = dialog.getByRole("button", { name: "Reinstate reminder" });
+    await expect(confirm).toBeDisabled();
+    await page.screenshot({ path: info.outputPath("reminders-new-time.png") });
+    await dialog.getByLabel("New time").fill("2026-11-27T09:30");
+    await confirm.click();
+    await expect(dialog).toBeHidden();
+    expect(writes).toHaveLength(1);
+    expect(writes[0].body).toMatchObject({ id: "r04", when: "2026-11-27T09:30" });
+    await expect(page.getByRole("list", { name: "Upcoming" }).getByRole("listitem").filter({ hasText: "Call the bank" })).toHaveCount(1);
+  });
+
+  test("keeping a one-off as it is sends nothing", async ({ page }) => {
+    const writes = await remindersFixture(page);
+    await page.goto("/app/work/reminders");
+    await item(page, "Return the library").getByRole("button", { name: /^Reinstate reminder/ }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Keep it as it is" }).click();
+    await expect(page.getByRole("alertdialog")).toBeHidden();
+    expect(writes).toEqual([]);
+  });
+
+  test("select several, then reinstate only what can come back as it was", async ({ page }, info) => {
+    const writes = await remindersFixture(page);
+    await page.goto("/app/work/reminders");
+    for (const text of ["Check train times", "Call the bank", "Book the dentist", "Stretch"]) {
+      await item(page, text).getByRole("checkbox").check();
+    }
+    await expect(toolbar(page).getByText("4 selected")).toBeVisible();
+    // One is active (cancel), three are settled but the done one-off needs a time (reinstate 2), all four can go.
+    await expect(toolbar(page).getByRole("button", { name: "Cancel 1 reminder selected" })).toBeEnabled();
+    const reinstate = toolbar(page).getByRole("button", { name: "Reinstate 2 reminders selected" });
+    await expect(toolbar(page).getByRole("button", { name: "Delete 4 reminders selected" })).toBeEnabled();
+    await page.screenshot({ path: info.outputPath("reminders-selected.png"), fullPage: true });
+    await reinstate.click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog.getByText("needs a new time, so reinstate it by itself")).toBeVisible();
+    await dialog.getByRole("button", { name: "Reinstate reminders" }).click();
+    expect(writes).toHaveLength(1);
+    expect(writes[0].body).toEqual({
+      action: "reinstate",
+      items: [{ id: "r06", expected: "2026-11-20T09:06:00+00:00" }, { id: "r07", expected: "2026-11-20T09:07:00+00:00" }],
+    });
+    await expect(page.getByRole("list", { name: "Repeating" }).getByRole("listitem").filter({ hasText: "Stretch" })).toHaveCount(1);
+    await expect(toolbar(page).getByText("None selected")).toBeVisible();
+  });
+
+  test("select several, then cancel or delete them after one confirm", async ({ page }) => {
+    const writes = await remindersFixture(page);
+    await page.goto("/app/work/reminders");
+    await item(page, "Check train times").getByRole("checkbox").check();
+    await item(page, "Pack a charger").getByRole("checkbox").check();
+    await toolbar(page).getByRole("button", { name: "Cancel 2 reminders selected" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Cancel reminders" }).click();
+    await expect(page.getByRole("list", { name: "Cancelled" }).getByRole("listitem").filter({ hasText: "Pack a charger" })).toHaveCount(1);
+    await item(page, "Book the dentist").getByRole("checkbox").check();
+    await item(page, "Call the bank").getByRole("checkbox").check();
+    await toolbar(page).getByRole("button", { name: "Delete 2 reminders selected" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete reminders" }).click();
+    await expect(page.getByText("Book the dentist")).toHaveCount(0);
+    expect(writes.map((write) => [write.path, write.body.action])).toEqual([["bulk", "cancel"], ["bulk", "delete"]]);
+    expect((writes[1].body.items as { id: string }[]).map((entry) => entry.id)).toEqual(["r04", "r06"]);
+  });
+
+  test("with only done and cancelled reminders the page still shows its sections", async ({ page }) => {
+    await remindersFixture(page, fixture().filter((entry) => entry.status !== "active"));
+    await page.goto("/app/work/reminders");
+    await expect(headings(page)).toHaveText(["Done", "Cancelled"]);
+  });
+});

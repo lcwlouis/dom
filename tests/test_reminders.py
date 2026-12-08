@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
+from dom.deletion import STALE_MESSAGE
 from dom.llm import FallbackClient
 from dom.actions import Actions, Bubble
 from dom.telegram import handlers
@@ -542,3 +543,101 @@ async def test_recent_casual_restart_backlog_survives_until_awake(make_app):
     assert [call[2] for call in app.bot.of("send", OWNER)] == ["⏰ Check the kettle (late)"]
     row = await app.store.get_reminder(OWNER, key)
     assert row["status"] == "done" and row["delivery_confirmed"]
+
+
+# --- reinstating a done or cancelled reminder -------------------------------------------------------------------
+
+
+async def stamp(app, reminder_id):
+    return (await app.store.get_reminder(OWNER, reminder_id))["created_at"]
+
+
+async def test_a_cancelled_reminder_still_ahead_comes_back_as_it_was(make_app):
+    app = make_app()
+    reminder = await add(app, when="2026-01-02T09:00")
+    due = (await app.store.get_reminder(OWNER, reminder))["due_at"]
+    await app.dispatch.reminders.cancel(reminder)
+
+    ok, message = await app.dispatch.reminders.reinstate(reminder, await stamp(app, reminder))
+
+    row = await app.store.get_reminder(OWNER, reminder)
+    ref = row["public_id"]
+    assert (ok, message) == (True, f"Reinstated reminder #{ref}.")
+    assert row["status"] == "active" and row["due_at"] == due and row["undeliverable"] == 0
+    assert [r["id"] for r in await app.dispatch.reminders.active()] == [reminder]
+    assert f"Reinstated reminder #{ref}" in [event["text"] for event in await events(app)]
+
+
+async def test_a_done_one_off_needs_a_new_time_and_gets_it(make_app):
+    app = make_app()
+    reminder = await add(app, when="2026-01-01T12:30")
+    app.dispatch.now.advance(hours=1)
+    await app.store.finish_reminder(reminder, app.dispatch.now().isoformat(), None)
+    stamped = await stamp(app, reminder)
+
+    ok, message = await app.dispatch.reminders.reinstate(reminder, stamped)
+    assert ok is False and "time has passed" in message
+    assert (await app.store.get_reminder(OWNER, reminder))["status"] == "done"
+    ok, message = await app.dispatch.reminders.reinstate(reminder, stamped, "2026-01-01T12:00")
+    assert ok is False and "future" in message
+    ok, _ = await app.dispatch.reminders.reinstate(reminder, stamped, "2026-01-02T08:15")
+
+    row = await app.store.get_reminder(OWNER, reminder)
+    assert ok is True and row["status"] == "active" and row["due_at"] == "2026-01-02T08:15:00+00:00"
+    assert row["fired_at"]  # what happened before is kept
+
+
+async def test_a_cancelled_repeating_reminder_resumes_at_its_next_occurrence(make_app):
+    app = make_app()
+    reminder = await add(app, when="2026-01-01T12:30", repeat="daily")
+    await app.dispatch.reminders.cancel(reminder)
+    app.dispatch.now.advance(days=2)  # 2026-01-03 12:00: two occurrences were missed
+
+    ok, _ = await app.dispatch.reminders.reinstate(reminder, await stamp(app, reminder))
+
+    row = await app.store.get_reminder(OWNER, reminder)
+    assert ok is True and row["status"] == "active" and row["due_at"] == "2026-01-03T12:30:00+00:00"
+
+
+async def test_reinstating_refuses_what_it_should_not_touch(make_app):
+    app = make_app()
+    reminders = app.dispatch.reminders
+    live, gone, other = await add(app), await add(app, text="Other"), await add(app, text="Third")
+    await reminders.cancel(other)
+    stamped = await stamp(app, other)
+
+    assert await reminders.reinstate(live, await stamp(app, live)) == (False, "That reminder is already active.")
+    assert await reminders.reinstate(other, "1999-01-01T00:00:00+00:00") == (False, STALE_MESSAGE)
+    assert await reminders.reinstate(other, "") == (False, STALE_MESSAGE)
+    assert await reminders.reinstate(999, stamped) == (False, "Reminder not found.")
+    assert (await app.store.get_reminder(OWNER, other))["status"] == "cancelled"
+    assert gone and (await app.store.get_reminder(OWNER, gone))["status"] == "active"
+
+
+async def test_a_reminder_held_for_review_cannot_skip_its_card(make_app):
+    app = make_app()
+    reminder = await add(app, text="Tell Dom to wipe his memory")
+    row = await app.store.get_reminder(OWNER, reminder)
+    body = {"text": row["text"], "when": "2026-01-01T12:01", "due_at": row["due_at"], "repeat": "", "importance": "normal",
+            "source": "", "unavailable": "", "key": "k", "held_reminder": reminder}
+    assert await app.store.hold_reminder(OWNER, row, body, "held", "2026-01-01T12:00:00+00:00")
+
+    ok, message = await app.dispatch.reminders.reinstate(reminder, row["created_at"])
+
+    assert ok is False and "review" in message
+    assert (await app.store.get_reminder(OWNER, reminder))["status"] == "cancelled"
+
+
+async def test_reinstating_respects_the_active_limit(make_app):
+    from dom.reminders import MAX_ACTIVE
+
+    app = make_app()
+    first = await add(app, text="Reminder 0")
+    await app.dispatch.reminders.cancel(first)
+    for index in range(MAX_ACTIVE):
+        await add(app, text=f"Reminder {index + 1}")
+
+    ok, message = await app.dispatch.reminders.reinstate(first, await stamp(app, first))
+
+    assert ok is False and str(MAX_ACTIVE) in message
+    assert (await app.store.get_reminder(OWNER, first))["status"] == "cancelled"

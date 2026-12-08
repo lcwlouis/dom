@@ -480,6 +480,49 @@ class Reminders:
             await app.store.record_owner_event(f"Cancelled reminder #{await app.store.public_id('r', reminder_id)}")
         return changed
 
+    async def reinstate(self, reminder_id: int, expected_created_at: str, when: str | None = None) -> tuple[bool, str]:
+        """Make a done or cancelled reminder active again, if it is still the one created at `expected_created_at`.
+        It keeps its time when that is still ahead and a repeating one moves to its next occurrence; a one-off whose time
+        has passed needs a new `when` (a local or offset ISO time in the future). A reminder waiting for the owner's
+        review stays with that card."""
+        app = self.app
+        owner = app.owner_id
+        if owner is None:
+            return False, "There is no owner."
+        if not expected_created_at:
+            return False, STALE_MESSAGE
+        async with self._delivery_lock:
+            row = await app.store.get_reminder(owner, reminder_id)
+            if row is None:
+                return False, "Reminder not found."
+            if not stamp_matches(row["created_at"], expected_created_at):
+                return False, STALE_MESSAGE
+            now = self._now()
+            if when:
+                try:
+                    due = _parse_when(when, self._tz)
+                except ValueError as error:
+                    return False, str(error)
+                if due <= now:
+                    return False, "The new time must be in the future."
+                due_at = due.isoformat()
+            elif datetime.fromisoformat(row["due_at"]) > now:
+                due_at = row["due_at"]
+            elif not (due_at := _next_due(datetime.fromisoformat(row["due_at"]), row["repeat"], now, self._tz)):
+                return False, "That reminder's time has passed. Pick a new time for it."
+            ref = row["public_id"]
+            result = await app.store.reinstate_reminder(owner, reminder_id, expected_created_at, due_at, MAX_ACTIVE)
+            if result != "reinstated":
+                return False, {
+                    "not_found": "Reminder not found.", "stale": STALE_MESSAGE, "active": "That reminder is already active.",
+                    "held": "That reminder is waiting for your review. Decide it under Waiting for you.",
+                    "full": f"There are already {MAX_ACTIVE} active reminders.",
+                }[result]
+            self._deliveries.pop(reminder_id, None)
+            await self._clear_retry_state(reminder_id)
+        await app.store.record_owner_event(f"Reinstated reminder #{ref}")
+        return True, f"Reinstated reminder #{ref}."
+
     async def delete(self, reminder_id: int, expected_created_at: str) -> tuple[bool, str]:
         app = self.app
         owner = app.owner_id
