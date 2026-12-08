@@ -1,1 +1,1 @@
-- **Events with guests always ask.** Adding, moving or deleting a calendar event that has guests now shows its card every time, even if you once tapped Allow always on that kind. Events without guests follow your Allow setting as before.
+- **Events and bookings with guests always ask.** Adding, moving or deleting a calendar event that has guests, or confirming a friend's booking that carries a guest email, now shows its card every time, even when set to Allow. Events and bookings without guests follow your Allow setting as before.

@@ -28,7 +28,7 @@ from test_cross_chat import approve_chat, process_ready
 from test_cross_chat_undo import DELAY, only_item, previews, tap, use_jev, client  # noqa: F401  (client is a fixture)
 from test_desktop_fleet import active, fleet_for, settle
 from test_dispatch import drain_dispatch
-from test_google import OWNER as GOOGLE_OWNER, owner_ctx, pending, ready, setup  # noqa: F401  (setup is a fixture)
+from test_google import OWNER as GOOGLE_OWNER, owner_ctx, pending, ready, settle as settle_tasks, setup  # noqa: F401  (setup is a fixture)
 from test_google_files import DOC_ID, add, asks, files_ready
 from test_owner_controls import buttons
 from test_usage import chat, deliver
@@ -446,8 +446,10 @@ async def test_a_write_to_a_file_others_may_read_asks_after_outside_content(setu
     assert asks(await _drive({"action": "append", "file": DOC_ID, "text": "hello"}, ctx)) == marked
 
 
-@pytest.mark.parametrize("marked", [True, False])
-async def test_a_booking_invite_asks_after_outside_content_even_under_allow(setup, marked):
+@pytest.mark.parametrize(("marked", "email", "card"), [
+    (True, "sam@example.org", True), (True, None, False), (False, "sam@example.org", True), (False, None, False),
+])
+async def test_a_booking_invite_asks_even_under_allow(setup, marked, email, card):
     app, fake, _ = await make(setup)
     await app.booking.set_rules({"invite_friends": True})
     await app.desktop_permissions.set_policy("booking_confirm", "allow")
@@ -455,8 +457,13 @@ async def test_a_booking_invite_asks_after_outside_content_even_under_allow(setu
     if marked:
         ctx.mark_untrusted()
     offer = offer_id(await _booking({"action": "offer", "minutes": 60}, ctx))
-    await _booking({"action": "pick", "offer": offer, "slot": 1, "email": "sam@example.org"}, ctx)
-    if marked:
+    pick = {"action": "pick", "offer": offer, "slot": 1}
+    if email:
+        pick["email"] = email
+    await _booking(pick, ctx)
+    if not email:
+        await settle_tasks(app)
+    if card:
         assert (await pending(app))["action"] == "booking_confirm" and not inserts(fake)
     else:
         assert len(inserts(fake)) == 1 and not await app.desktop_permissions.pending_requests()

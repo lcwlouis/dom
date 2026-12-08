@@ -120,7 +120,7 @@ ACTION_META: dict[DesktopAction, dict[str, str]] = {
     "booking_confirm": {
         "label": "Confirm a booking",
         "description": "A friend picked a time Dom offered inside your meeting windows. The card shows who, where, when and why; "
-        "Allow once books it on Dom's booking calendar. Allow skips the card.",
+        "Allow once books it on Dom's booking calendar. Allow skips the card for calendar-only bookings. A booking that invites a guest always asks.",
     },
     "gmail_draft": {
         "label": "Save a Gmail draft",
