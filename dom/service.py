@@ -12,6 +12,7 @@ from tempfile import NamedTemporaryFile
 
 RELOAD = ["systemctl", "--user", "daemon-reload"]
 IS_ACTIVE = ["systemctl", "--user", "is-active", "--quiet", "dom.service"]
+IS_ENABLED = ["systemctl", "--user", "is-enabled", "--quiet", "dom.service"]
 RESTART = ["systemctl", "--user", "restart", "dom.service"]
 ENABLE = ["systemctl", "--user", "enable", "--now", "dom.service", "dom-backup.timer"]
 

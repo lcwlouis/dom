@@ -40,6 +40,7 @@
   import SectionTabs from "$lib/components/kit/SectionTabs.svelte";
   import ActivitySettings from "$lib/components/settings/ActivitySettings.svelte";
   import AssistantCard from "$lib/components/settings/AssistantCard.svelte";
+  import BetweenChatsPings from "$lib/components/settings/BetweenChatsPings.svelte";
   import DesktopSteps from "$lib/components/settings/DesktopSteps.svelte";
   import EnvKeys from "$lib/components/settings/EnvKeys.svelte";
   import JobsLimits from "$lib/components/settings/JobsLimits.svelte";
@@ -82,6 +83,7 @@
   let desktopSteps = $state<Permissions["desktop_steps"] | null>(null);
   let replyControls = $state<Permissions["reply_controls"] | null>(null);
   let jobsLimits = $state<Permissions["jobs_limits"] | null>(null);
+  let pings = $state<Permissions["between_chats_pings"] | null>(null);
   let profileEvery = $state<ProfileInterval>(14);
   // One revision for the whole page: both GETs hash the same config.toml, and every save moves it.
   let revision = $state("");
@@ -128,6 +130,7 @@
       desktopSteps = loadedPermissions.desktop_steps;
       replyControls = loadedPermissions.reply_controls;
       jobsLimits = loadedPermissions.jobs_limits;
+      pings = loadedPermissions.between_chats_pings;
       profileEvery = loadedPermissions.profile_photo_every_days;
       revision = loadedModels.revision;
       failed = "";
@@ -322,10 +325,10 @@
   // `panels` counts the cards a section shows besides its switches, for the heading's count.
   const SECTIONS: { id: SectionId; label: string; summary: string; icon: Component; ids: string[]; words: string; panels: number }[] = [
     {
-      id: "messaging", label: "Messaging", icon: MessageCircle, panels: 1,
-      summary: "When Dom starts a conversation, where he may answer privately, and how he handles other bots.",
+      id: "messaging", label: "Messaging", icon: MessageCircle, panels: 2,
+      summary: "When Dom starts a conversation, where he may answer privately, how he handles other bots, and pings between chats.",
       ids: ["openers", "openers_friends", "openers_groups", "ephemeral_replies", "bot_media"],
-      words: "triage jev confidence silent ignore react bot loop depth cap cooldown reply media voice photo",
+      words: "triage jev confidence silent ignore react bot loop depth cap cooldown reply media voice photo between chats pings asks for you shadow",
     },
     {
       id: "assistant", label: "Assistant", icon: CalendarClock, panels: 1, ids: ["assistant"],
@@ -344,8 +347,8 @@
       words: "media limits voice notes video photos gap per day week left spend event days special trip birthday proactive nudge spontaneity pace local studio exempt",
     },
     {
-      id: "desktop", label: "Desktop", icon: Monitor, panels: 1, ids: [],
-      summary: "Tasks Dom runs on a computer for you.", words: "desktop tasks steps step budget computer",
+      id: "desktop", label: "Desktop", icon: Monitor, panels: 1, ids: ["plugin_pitches"],
+      summary: "Tasks Dom runs on a computer for you.", words: "desktop tasks steps step budget computer plugins pitch builds",
     },
     { id: "memory", label: "Memory", icon: Brain, panels: 0, ids: ["memory_self_edit"], summary: "How Dom keeps his own notes.", words: "" },
     {
@@ -968,6 +971,9 @@
               {/if}
               {#if group.id === "messaging" && group.extras && replyControls}
                 <ReplyControls bind:revision controls={replyControls} onsaved={(result) => (replyControls = result.reply_controls)} />
+              {/if}
+              {#if group.id === "messaging" && group.extras && pings}
+                <BetweenChatsPings bind:revision {pings} onsaved={(result) => (pings = result.between_chats_pings)} />
               {/if}
               {#if group.id === "media" && group.extras}
                 <MediaLimits bind:revision />

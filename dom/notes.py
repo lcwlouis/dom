@@ -35,6 +35,7 @@ _ENTITY = rf"(?:person:\d+|(?:place|project|goal):{_ENTITY_KEY})"
 _ENTITY_META = rf"\{{entities ({_ENTITY}(?:\|{_ENTITY})*)\}}"
 _META = rf"(?:\{{(?:any|chat -?\d+|core (?:owner|dom) \d{{4}}-\d{{2}}-\d{{2}}(?::[^{{}}\n]*)?)\}}|{_ENTITY_META})"
 _ANY_META = re.compile(rf"[ \t]*{_META}")
+_ENTITY_TAG = re.compile(rf"[ \t]*{_ENTITY_META}")
 _ONE_META = re.compile(r"\{(any|chat -?\d+|core (owner|dom) (\d{4}-\d{2}-\d{2})(?::([^{}\n]*))?)\}")
 _ONE_ENTITY_META = re.compile(_ENTITY_META)
 _UNTIL = re.compile(r"\(until (\d{4})-(\d{2})-(\d{2})\)")
@@ -111,6 +112,12 @@ def parse_line(line: str) -> Line:
 def strip_meta(text: str) -> str:
     """`text` without any metadata group (the rest of the line is kept as it is)."""
     return _ANY_META.sub("", text)
+
+
+def strip_entities(text: str) -> str:
+    """`text` without its `{entities ...}` tags (the links to people, places, projects and goals): bookkeeping an
+    approval card leaves out. The other tags stay; they say who sees a line."""
+    return _ENTITY_TAG.sub("", text)
 
 
 def blank_body(line: str) -> bool:

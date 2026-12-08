@@ -409,6 +409,27 @@ REQUESTED_ACTIONS = (
         r"deleted|removed|cancell?ed|cleared|scrapped|gone",
     ),
     _requested(
+        # Only about the pitches themselves, never about a plugin ("don't suggest the jetbrains plugin"): a fallback hit
+        # makes Dom call the tool, which turns all pitches off.
+        "plugin_pitches", {"plugin_pitches"},
+        r"(?:stop|quit|no\s+more|don'?t|do\s+not|enough(?:\s+with)?)\s+(?:the\s+|your\s+|these\s+)?plugin\s+(?:pitch|suggestion|offer)\w*\b"
+        r"|(?:stop|quit|don'?t|do\s+not|no\s+more)\s+(?:pitching|suggesting|offering)\s+(?:me\s+)?(?:any\s+|more\s+|new\s+)?plugins\b(?!\s+(?:for|to|in|on|that|which)\b)"
+        r"|(?:turn|switch)\s+(?:off|on)\s+(?:the\s+|your\s+)?plugin\s+pitch(?:es|ing)?\b"
+        r"|(?:start|resume)\s+(?:pitching|suggesting|offering)\s+(?:me\s+)?plugins\b(?!\s+(?:for|to|in|on|that|which)\b)",
+        r"turned|switched|stopped|paused|saved|disabled|enabled",
+        r"got\s+it|noted|will\s+do|sure\s+thing|no\s+more\s+(?:plugin\s+)?pitches",
+    ),
+    _requested(
+        # The owner's rules about what Dom carries between chats (cross-chat §5.4): "stop pinging me from the book
+        # club", "never pass work stuff to the family group", "it's fine to tell Mei things from trivia".
+        "rule", {"between_chats"},
+        r"(?:stop|quit|no\s+more|don'?t|do\s+not|never)\s+(?:\w+\s+){0,2}?(?:ping|alert|bug|bother)(?:ing|s)?\s+me\b"
+        r"|(?:stop|don'?t|do\s+not|never)\s+(?:\w+\s+){0,2}?pass(?:ing)?\s+(?:\S+\s+){0,4}?(?:on|to)\b"
+        r"|(?:it'?s\s+(?:fine|ok(?:ay)?)|you\s+can|feel\s+free)\s+to\s+(?:tell|pass|ping)\b",
+        r"saved|stopped|turned\s+off|muted",
+        r"got\s+it|noted|will\s+do|understood|sure\s+thing|you\s+got\s+it|won'?t\s+happen\s+again",
+    ),
+    _requested(
         "goal", {"goals", "remind"},
         r"(?:add|create|make|set|start|track|log)\s+(?:up\s+)?(?:\S+\s+){0,2}?(?:goals?|tasks?|to-?dos?)\b",
         r"added|created|made|set|saved|logged|started|tracked",
@@ -480,6 +501,7 @@ class Actions(BaseModel):
     outfit: str | None = Field(default=None, min_length=1, max_length=64, strict=True)
     bubbles: list[Bubble] = Field(default_factory=list)
     elsewhere: str | None = None
+    side_summary: str | None = None  # on a side-thread turn: where the thread stands, for the main chat (dom.side_threads)
 
     @field_validator("image_place", mode="before")
     @classmethod
@@ -487,10 +509,11 @@ class Actions(BaseModel):
         """A place is a key from the turn note's list; anything else is no place, never a repair round."""
         return value if isinstance(value, str) and PLACE_KEY.fullmatch(value) else None
 
-    @field_validator("elsewhere", mode="before")
+    @field_validator("elsewhere", "side_summary", mode="before")
     @classmethod
     def _optional_elsewhere(cls, value: object) -> object:
-        """The elsewhere line is optional: a wrongly typed one is dropped instead of costing the reply a repair round."""
+        """The elsewhere and side-summary lines are optional: a wrongly typed one is dropped instead of costing the reply
+        a repair round."""
         return value if isinstance(value, str) or value is None else None
 
     @model_validator(mode="before")

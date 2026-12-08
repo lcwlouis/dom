@@ -28,6 +28,9 @@
     onfocus,
     onblur,
     sent,
+    side = null,
+    onthread,
+    idPrefix = "talk",
   }: {
     full: boolean;
     chatId: number | null;
@@ -37,10 +40,17 @@
     onfocus: () => void;
     onblur: () => void;
     sent: (command?: boolean) => Promise<void>;
+    /** In a side thread of the DM: the thread written in, or the message the first message starts one from. */
+    side?: { thread: number | null; from: number | null } | null;
+    /** The first message made the side thread: its id. */
+    onthread?: (thread: number) => void;
+    /** Two composers can be on screen (the chat and a side thread): each names its fields apart. */
+    idPrefix?: string;
   } = $props();
 
   let sending = $state(false);
-  const key = untrack(() => String(chatId ?? "dm"));
+  const where = untrack(() => (side ? `:side${side.thread ?? `from${side.from}`}` : ""));
+  const key = untrack(() => String(chatId ?? "dm") + where);
   let draft = $state(drafts.get(`${key}:message`) ?? "");
   let note = $state(drafts.get(`${key}:note`) ?? "");
   $effect(() => {
@@ -71,9 +81,14 @@
           : attachment
             ? { text, file: attachment.data, name: attachment.name }
             : { text };
-      const res = await send<{ msg_id: number; command?: boolean }>("/api/talk/send", body);
+      const to = side?.thread != null ? { thread: side.thread } : side?.from != null ? { side_from: side.from } : {};
+      const res = await send<{ msg_id: number; command?: boolean; thread?: number | null }>("/api/talk/send", { ...body, ...to });
       draft = "";
       clearAttachment();
+      if (side?.thread == null && res.thread != null) {
+        onthread?.(res.thread);
+        return;
+      }
       await sent(res.command);
     } catch {
       // send() showed the server's reason; the draft stays so nothing is lost
@@ -170,12 +185,12 @@
     {/if}
     {#if failedAttach}<p class="mb-2 text-meta text-status-failed" role="alert">{failedAttach}</p>{/if}
     <fieldset disabled={!ready} class="flex min-w-0 items-end gap-1 sm:gap-2">
-      <input bind:this={photoInput} type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" id="talk-photo" tabindex="-1" aria-label="Photo to send" onchange={(event) => pick("photo", event)} />
-      <input bind:this={fileInput} type="file" class="sr-only" id="talk-file" tabindex="-1" aria-label="File to send" onchange={(event) => pick("file", event)} />
+      <input bind:this={photoInput} type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" id={`${idPrefix}-photo`} tabindex="-1" aria-label="Photo to send" onchange={(event) => pick("photo", event)} />
+      <input bind:this={fileInput} type="file" class="sr-only" id={`${idPrefix}-file`} tabindex="-1" aria-label="File to send" onchange={(event) => pick("file", event)} />
       <IconButton label="Attach a photo" icon={ImagePlus} onclick={() => photoInput?.click()} variant="ghost" size="icon" />
       <IconButton label="Attach a file" icon={Paperclip} onclick={() => fileInput?.click()} variant="ghost" size="icon" />
-      <label for="talk-draft" class="sr-only">Message to Dom</label>
-      <textarea id="talk-draft" bind:value={draft} onkeydown={onEnter(submit)} {onfocus} {onblur} rows="1" maxlength="4000" placeholder="Message Dom" class={field}></textarea>
+      <label for={`${idPrefix}-draft`} class="sr-only">{side ? "Message to Dom in this side thread" : "Message to Dom"}</label>
+      <textarea id={`${idPrefix}-draft`} bind:value={draft} onkeydown={onEnter(submit)} {onfocus} {onblur} rows="1" maxlength="4000" placeholder={side ? "Reply in this side thread" : "Message Dom"} class={field}></textarea>
       <!-- Pressing Send keeps the draft's focus, so a phone's keyboard stays up and the card doesn't resize under the tap. -->
       <IconButton label={sending ? "Sending…" : "Send"} shortcut="Enter" icon={SendIcon} type="submit" onmousedown={(event: MouseEvent) => event.preventDefault()} disabled={!ready || sending || reading || (!draft.trim() && !attachment)} variant="default" size="icon" />
     </fieldset>
@@ -190,8 +205,8 @@
     }}
   >
     <fieldset disabled={!ready} class="flex min-w-0 items-end gap-1 sm:gap-2">
-      <label for="talk-note" class="sr-only">Note for Dom in {title}</label>
-      <textarea id="talk-note" bind:value={note} onkeydown={onEnter(addNote)} {onfocus} {onblur} rows="1" maxlength="500" placeholder="A note only Dom sees" class={cn(field, "border-dashed")}></textarea>
+      <label for={`${idPrefix}-note`} class="sr-only">Note for Dom in {title}</label>
+      <textarea id={`${idPrefix}-note`} bind:value={note} onkeydown={onEnter(addNote)} {onfocus} {onblur} rows="1" maxlength="500" placeholder="A note only Dom sees" class={cn(field, "border-dashed")}></textarea>
       <IconButton label={sending ? "Adding…" : "Add the note"} shortcut="Enter" icon={NotebookPen} type="submit" onmousedown={(event: MouseEvent) => event.preventDefault()} disabled={!ready || sending || !note.trim()} variant="default" size="icon" />
     </fieldset>
   </form>

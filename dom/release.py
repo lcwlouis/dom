@@ -46,6 +46,7 @@ HISTORY_NOTES_LIMIT = 12_000
 GIT_TIMEOUT = 300
 SYNC_TIMEOUT = 1800
 RESULT_TIMEOUT = 2400  # how long a starting bot waits for a deploy it finds in progress
+DASHBOARD = "dom/web/static/app/index.html"  # built into each release tag's own commit; main has no build
 
 
 class DeployError(Exception):
@@ -349,6 +350,8 @@ def _stage(layout: Layout, tag: str, sync: Callable[[Path], None]) -> Path:
             )
         with tarfile.open(archive) as tar:
             tar.extractall(unpacked, filter="data")
+        if not (unpacked / DASHBOARD).is_file():
+            raise DeployError(f"{tag} has no built dashboard ({DASHBOARD}), so it is not a finished release")
         if target.is_symlink() or target.is_file():
             target.unlink()
         elif target.exists():

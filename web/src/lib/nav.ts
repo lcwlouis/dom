@@ -1,4 +1,5 @@
 import type { Component } from "svelte";
+import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
 import Bell from "@lucide/svelte/icons/bell";
 import CalendarClock from "@lucide/svelte/icons/calendar-clock";
 import ClipboardCheck from "@lucide/svelte/icons/clipboard-check";
@@ -11,6 +12,7 @@ import History from "@lucide/svelte/icons/history";
 import Inbox from "@lucide/svelte/icons/inbox";
 import House from "@lucide/svelte/icons/house";
 import Images from "@lucide/svelte/icons/images";
+import ListChecks from "@lucide/svelte/icons/list-checks";
 import KeyRound from "@lucide/svelte/icons/key-round";
 import Layers from "@lucide/svelte/icons/layers";
 import LibraryBig from "@lucide/svelte/icons/library-big";
@@ -66,6 +68,7 @@ export const destinations: Destination[] = [
       { id: "desk", label: "Tasks", href: "/app/work", icon: Monitor, blurb: "Desktop tasks and work Dom set himself, and the computer he works on." },
       { id: "reminders", label: "Reminders", href: "/app/work/reminders", icon: Bell, blurb: "What Dom will remind you of, and when." },
       { id: "jobs", label: "Jobs", href: "/app/work/jobs", icon: CalendarClock, blurb: "Scheduled searches and briefs Dom runs for your DM." },
+      { id: "between", label: "Between chats", href: "/app/today/between", icon: ArrowLeftRight, blurb: "What Dom noticed in one chat and did something about in another: who asked for you, where, and what became of it." },
       { id: "own-work", label: "Own work", href: "/app/work/own-work", icon: Sparkles, blurb: "How Dom's own work runs, and the skills he learned." },
     ],
   },
@@ -88,6 +91,7 @@ export const destinations: Destination[] = [
     blurb: "How Dom runs: models and providers, access, what other chats may know, plugins, spend and the turn log.",
     tabs: [
       { id: "settings", label: "Settings", href: "/app/system", icon: Settings, blurb: "Models, providers, permissions and services." },
+      { id: "setup", label: "Setup", href: "/app/system/setup", icon: ListChecks, blurb: "What is set up and what isn't, with the steps to set up or change each part." },
       { id: "access", label: "Access", href: "/app/system/access", icon: KeyRound, blurb: "Saved logins, desktop permissions and approvals history." },
       { id: "plugins", label: "Plugins", href: "/app/system/plugins", icon: Puzzle, blurb: "Plugins Dom drafted, their reviews and panels." },
       { id: "spend", label: "Spend", href: "/app/system/spend", icon: PiggyBank, blurb: "Today and this month against your caps, by area, and the caps themselves." },
@@ -111,6 +115,12 @@ export function forwarded(path: string, search: string): string | null {
   if (path === "/app/chats" && /[?&](chat|trace|turn)=/.test(search)) return `/app${search}`;
   return null;
 }
+
+/** The wizard for one module (`/app/setup/<module>`) lives under Settings → Setup. */
+export const setupWizard = "/app/setup";
+
+/** Setup mode's own page: a home nobody has set up yet shows only the wizard, with no menu around it. */
+export const onboarding = { href: "/app/onboarding" };
 
 // Everything waiting for the owner's yes or no: at the foot of the desktop sidebar and the top of the phone menu, with its count.
 export const waiting = { label: "Waiting for you", href: "/app/waiting", blurb: "Everything Dom won't do until you say so." };
@@ -146,6 +156,8 @@ const parents = new Set(allTabs.filter(({ tab }) => allTabs.some((other) => othe
  * opens. */
 export function locate(path: string): { destination: Destination; tab?: Tab } {
   if (path === waiting.href || path === search.href || path === secretEntry.href) return { destination: destinations[0] };
+  // /app/setup/<module>: a module's wizard, a page of Settings → Setup.
+  if (path.startsWith(`${setupWizard}/`)) return allTabs.find(({ tab }) => tab.id === "setup")!;
   const found =
     allTabs.find(({ tab }) => tab.href === path) ??
     allTabs.find(({ tab }) => !parents.has(tab.href) && path.startsWith(tab.href + "/"));

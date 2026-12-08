@@ -17,9 +17,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from aiogram.types import BufferedInputFile
+from aiogram.types import BufferedInputFile, ReplyParameters
 
-from dom import workspace
+from dom import side_threads, workspace
 from dom.models import IncomingMessage
 from dom.telegram.convert import _media
 from dom.telegram.executor import insert_command_reply, retry_telegram, send_text
@@ -49,10 +49,36 @@ class TalkRefused(ValueError):
     """The message can't be sent as asked; the text says why, for the owner."""
 
 
+class TalkNotFound(TalkRefused):
+    """The side thread, or the message to start one from, isn't in the owner's DM."""
+
+
 @dataclass(frozen=True)
 class SendOutcome:
     msg_id: int
     command: bool = False
+    thread: int | None = None  # the side thread it went to
+
+
+async def _side_target(
+    app: App, owner_id: int, thread: int | None, side_from: int | None,
+) -> tuple[side_threads.SideThread | None, object | None, int | None]:
+    """Where a side-thread message goes: `(thread, anchor, reply_to)`. An existing thread replies to its newest
+    message; a new one (`side_from`) to the message it starts from, which must be one of the DM's main chat."""
+    if thread is not None and side_from is not None:
+        raise TalkRefused("Write in a side thread, or start one from a message: not both.")
+    if thread is not None:
+        found = await side_threads.find(app.store, owner_id, thread)
+        if found is None:
+            raise TalkNotFound("That side thread isn't in your DM.")
+        newest = await side_threads.newest_message(app.store, owner_id, thread)
+        return found, None, newest if newest is not None else found.anchor_msg_id
+    if side_from is not None:
+        anchor = await app.store.get_message(owner_id, side_from)
+        if anchor is None or anchor.is_deleted or anchor.role not in ("user", "assistant") or anchor.thread_id is not None:
+            raise TalkNotFound("That message isn't in your DM's main chat.")
+        return None, anchor, side_from
+    return None, None, None
 
 
 def check(text: str, photo: bytes | None, mime: str | None, document: bytes | None = None) -> str:
@@ -139,12 +165,13 @@ async def _run_dashboard_command(
 
 async def send_from_dashboard(
     app: App, text: str, *, photo: bytes | None = None, mime: str | None = None, document: bytes | None = None,
-    name: str | None = None,
+    name: str | None = None, thread: int | None = None, side_from: int | None = None,
 ) -> SendOutcome:
     """Mirror the message into the owner DM, then start known commands in the background or record it as the owner's
     and wake the dispatcher. Returns its Telegram message id and whether it ran as a command. Holds the owner DM's
     ingest lock throughout the mirror and recording, as Telegram ingress does, so a message typed in Telegram at the
-    same moment is recorded strictly before or after this one."""
+    same moment is recorded strictly before or after this one. With `thread` it goes to that side thread, and with
+    `side_from` it starts one from that message (dom.side_threads): either way the mirror replies in the chain."""
     from dom.telegram.handlers import (
         _desktop_command,
         is_known_owner_command,
@@ -158,34 +185,45 @@ async def send_from_dashboard(
         raise TalkRefused("Claim Dom in Telegram first.")
     text = check(text, photo, mime, document)
     mirror = f"{MIRROR} {text}" if text else MIRROR
+    sided = thread is not None or side_from is not None
+    if sided and await is_known_owner_command(app, text):
+        raise TalkRefused("Commands go in the main chat.")
     row_id = 0
     async with app.ingest_locks[owner_id]:
+        side, anchor, reply_to = await _side_target(app, owner_id, thread, side_from)
+        options: dict = {"disable_notification": True}
+        if reply_to is not None and reply_to > 0:
+            options["reply_parameters"] = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
         if photo is not None:
             upload = BufferedInputFile(photo, PHOTO_TYPES[mime or "image/jpeg"])
             sent = await retry_telegram(
-                lambda: app.bot.send_photo(owner_id, upload, caption=mirror, disable_notification=True), sleep=app.sleep,
+                lambda: app.bot.send_photo(owner_id, upload, caption=mirror, **options), sleep=app.sleep,
             )
         elif document is not None:
             upload = BufferedInputFile(document, workspace.safe_name(name))
             sent = await retry_telegram(
                 lambda: app.bot.send_document(
-                    owner_id, upload, caption=mirror, disable_notification=True,
+                    owner_id, upload, caption=mirror,
                     disable_content_type_detection=True,  # stays a document, so it lands in the workspace
+                    **options,
                 ),
                 sleep=app.sleep,
             )
         else:
             sent = await retry_telegram(
-                lambda: app.bot.send_message(owner_id, mirror, disable_notification=True), sleep=app.sleep,
+                lambda: app.bot.send_message(owner_id, mirror, **options), sleep=app.sleep,
             )
+        if anchor is not None:  # the thread exists once Telegram took its first message
+            side = await side_threads.start(app.store, owner_id, anchor, ORIGIN)
         person = await app.store.resolve_person(owner_id, None, "")
         msg = IncomingMessage(
             chat_id=owner_id, chat_type="private", chat_title="", msg_id=sent.message_id, sender_id=owner_id,
             sender_handle=person.current_handle or None, sender_name=person.display_name or "",
-            is_bot=False, text=text, reply_to=None, media=_media(sent) if photo is not None or document is not None else None,
-            date=_sent_at(app, sent),
+            is_bot=False, text=text, reply_to=reply_to if side is not None else None,
+            media=_media(sent) if photo is not None or document is not None else None,
+            date=_sent_at(app, sent), thread_id=side.thread_id if side is not None else None,
         )
-        is_command = await is_known_owner_command(app, msg.text)
+        is_command = not sided and await is_known_owner_command(app, msg.text)
         if is_command:
             row_id = await record_command_message(app, msg, msg_id=sent.message_id, origin=ORIGIN)
         else:
@@ -208,4 +246,4 @@ async def send_from_dashboard(
             committed=True,
         )
     log.info("owner wrote from the dashboard (message %s, command=%s)", sent.message_id, is_command)
-    return SendOutcome(msg_id=sent.message_id, command=is_command)
+    return SendOutcome(msg_id=sent.message_id, command=is_command, thread=side.thread_id if side is not None else None)

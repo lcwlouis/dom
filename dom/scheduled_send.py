@@ -102,7 +102,8 @@ async def compose_and_deliver(
                 else:
                     actions = actions.model_copy(update={
                         "react": None, "sticker": None, "gif": None, "voice": None, "video_note": None, "image": None,
-                        "image_place": None, "outfit": None, "elsewhere": None, "private": False,
+                        "image_place": None, "outfit": None, "elsewhere": None, "side_summary": None,
+                        "private": False,
                     })
                 if is_job and not await still_wanted():
                     return "off"

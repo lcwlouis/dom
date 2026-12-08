@@ -1,6 +1,6 @@
 [project]
 name = "dom"
-version = "0.9.20"
+version = "0.9.21"
 description = "Dom: a Telegram bot account that acts like a friend, and a personal assistant to its owner."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -26,6 +26,7 @@ dom-wa = "dom.whatsapp.cli:main"
 
 [dependency-groups]
 dev = [
+    "anthropic>=2.18.0",
     "pytest",
     "pytest-asyncio",
 ]
@@ -43,6 +44,7 @@ dom = [
     "desktop/gateway/*",
     "desktop/browser-policy.json",
     "desktop/README.md",
+    "plugins/vendor/*",
     "store/migrations/*.sql",
     "packs/*.md",
     "starter_home/*",

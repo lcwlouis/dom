@@ -4,13 +4,14 @@
   import TopBar from "$lib/components/shell/TopBar.svelte";
   import Toaster from "$lib/components/Toaster.svelte";
   import * as Tooltip from "$lib/components/ui/tooltip";
-  import { forwarded, gallery, locate, search, secretEntry, waiting } from "$lib/nav";
+  import { forwarded, gallery, locate, onboarding, search, secretEntry, setupWizard, waiting } from "$lib/nav";
   import { interceptLinks, navigate, route } from "$lib/router.svelte";
   import { shell } from "$lib/shell.svelte";
   import { sidebar } from "$lib/sidebar.svelte";
   import { cn } from "$lib/utils";
   import Access from "./routes/Access.svelte";
   import Gallery from "./routes/Gallery.svelte";
+  import BetweenChats from "./routes/BetweenChats.svelte";
   import Briefs from "./routes/Briefs.svelte";
   import Chat from "./routes/Chat.svelte";
   import Chats from "./routes/Chats.svelte";
@@ -36,8 +37,12 @@
   import Waiting from "./routes/Waiting.svelte";
   import Search from "./routes/Search.svelte";
   import SecretEntry from "./routes/SecretEntry.svelte";
+  import Onboarding from "./routes/Onboarding.svelte";
   import Settings from "./routes/Settings.svelte";
+  import Setup from "./routes/Setup.svelte";
 
+  const isOnboarding = $derived(route.path === onboarding.href || route.path.startsWith(`${onboarding.href}/`));
+  const setupModule = $derived(route.path.startsWith(`${setupWizard}/`) ? route.path.slice(setupWizard.length + 1).split("/")[0] : undefined);
   const isGallery = $derived(route.path === gallery.href);
   const isWaiting = $derived(route.path === waiting.href);
   const isSearch = $derived(route.path === search.href);
@@ -74,19 +79,25 @@
   // while the tab is in view (the design's 5–10 s, so the pose follows Dom closely without loading him).
   $effect(() => {
     void route.path;
+    if (isOnboarding) return; // setup mode serves only the wizard's routes: the shell's own would all be refused
     shell.refresh();
     // Memory's Review badge, on Library's tab strip: the Memory and Review pages count it from the memory index they
     // load; Library's other pages ask.
     if (!aside && where.destination.id === "library" && where.tab && where.tab.id !== "notes" && where.tab.id !== "review") void shell.refreshReview();
   });
   // Whether Settings → Carried history is in the navigation: asked once, then kept fresh by its own pages.
-  onMount(() => void shell.refreshCarried());
+  onMount(() => void (isOnboarding || shell.refreshCarried()));
   $effect(() => {
+    if (isOnboarding) return;
     const timer = setInterval(() => document.visibilityState === "visible" && shell.refresh(), 10_000);
     return () => clearInterval(timer);
   });
 
   $effect(() => {
+    if (isOnboarding) {
+      document.title = "Set up · Dom";
+      return;
+    }
     const page = isGallery ? gallery.label : isWaiting ? waiting.label : isSearch ? search.label : isSecret ? secretEntry.label : (where.tab?.label ?? where.destination.label);
     document.title = where.tab?.id === "talk" && !aside ? "Dom" : `${page} · Dom`;
   });
@@ -94,6 +105,10 @@
 
 <svelte:document onclick={interceptLinks} />
 
+{#if isOnboarding}
+  <Onboarding />
+  <Toaster />
+{:else}
 <Tooltip.Provider delayDuration={250}>
   <a
     href="#main"
@@ -153,6 +168,8 @@
           <Memory destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "settings"}
           <Settings destination={where.destination} tab={where.tab} />
+        {:else if where.tab?.id === "setup"}
+          {#key route.path}<Setup destination={where.destination} tab={where.tab} module={setupModule} />{/key}
         {:else if where.tab?.id === "access"}
           <Access destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "desk"}
@@ -165,6 +182,8 @@
           <Jobs destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "files"}
           <Files destination={where.destination} tab={where.tab} />
+        {:else if where.tab?.id === "between"}
+          <BetweenChats destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "briefs"}
           <Briefs destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "plugins" && review.length === 2}
@@ -189,3 +208,4 @@
   </div>
   <Toaster />
 </Tooltip.Provider>
+{/if}

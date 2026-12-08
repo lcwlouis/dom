@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom.noticings import KINDS, STATUSES
+from dom.noticings import LISTED_KINDS, STATUSES
 from dom.web.model_settings import _input
 from dom.web.shared import PublicRef, owner_app, ref_key
 
@@ -22,7 +22,7 @@ class Strict(BaseModel):
 
 class DecideNoticing(Strict):
     id: PublicRef
-    decision: Literal["accept", "dismiss"]
+    decision: Literal["accept", "dismiss", "decline"]  # decline: "Not that" on a plugin pitch
     status: str = Field(default="", max_length=24)
     kind: str = Field(default="", max_length=24)
 
@@ -60,7 +60,7 @@ async def _listing(app, status: str | None = None, kind: str | None = None) -> d
     return {
         "noticings": [_public_row(r) for r in rows],
         "pending_count": len(pending),
-        "kinds": list(KINDS),
+        "kinds": list(LISTED_KINDS),
         "statuses": list(STATUSES),
     }
 
@@ -78,9 +78,13 @@ async def read_noticings(request: Request, status: str = "", kind: str = "") -> 
 async def decide_noticing(request: Request) -> dict:
     app = owner_app(request)
     body = await _input(request, DecideNoticing)
-    if (body.status and body.status not in STATUSES) or (body.kind and body.kind not in KINDS):
+    if (body.status and body.status not in STATUSES) or (body.kind and body.kind not in LISTED_KINDS):
         raise HTTPException(400, "Unknown status or kind filter.")  # checked before anything is carried out
-    ok, message, row = await app.noticings.decide(await ref_key(app, "n", body.id), accept=body.decision == "accept")
+    key = await ref_key(app, "n", body.id)
+    if body.decision == "decline":
+        ok, message, row = await app.noticings.decline(key)
+    else:
+        ok, message, row = await app.noticings.decide(key, accept=body.decision == "accept")
     return {
         "ok": ok,
         "message": message,
