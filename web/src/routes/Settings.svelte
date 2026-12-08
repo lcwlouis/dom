@@ -344,8 +344,8 @@
       words: "media limits voice notes video photos gap per day week left spend event days special trip birthday proactive nudge spontaneity pace local studio exempt",
     },
     {
-      id: "desktop", label: "Desktop", icon: Monitor, panels: 1, ids: [],
-      summary: "Tasks Dom runs on a computer for you.", words: "desktop tasks steps step budget computer",
+      id: "desktop", label: "Desktop", icon: Monitor, panels: 1, ids: ["plugin_pitches"],
+      summary: "Tasks Dom runs on a computer for you.", words: "desktop tasks steps step budget computer plugins pitch builds",
     },
     { id: "memory", label: "Memory", icon: Brain, panels: 0, ids: ["memory_self_edit"], summary: "How Dom keeps his own notes.", words: "" },
     {

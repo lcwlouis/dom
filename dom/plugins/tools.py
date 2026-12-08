@@ -83,6 +83,37 @@ DRAFT_PLUGIN_TOOL = Tool(
 )
 
 
+async def _pitches(args: dict, ctx: TurnCtx) -> str:
+    """Turn plugin pitches on or off, in config.toml and the running config (the Settings switch "Pitch plugins")."""
+    from dom import plugin_pitches
+
+    app = ctx.app
+    if app is None or not ctx.is_owner_dm():
+        return "error: only the owner can change this, in his DM"
+    on = args.get("on")
+    if not isinstance(on, bool):
+        return "error: on must be true or false"
+    try:
+        await plugin_pitches.set_switch(app, on)
+    except Exception as error:  # the file could not be read or written: say so, never "done"
+        log.warning("could not save the plugin pitches switch: %s", type(error).__name__)
+        return "error: Not saved: config.toml could not be changed. Tell the owner to use Settings → Pitch plugins."
+    return "Saved: plugin pitches are on." if on else "Saved: plugin pitches are off. No more plugin pitches until he turns them back on."
+
+
+PLUGIN_PITCHES_TOOL = Tool(
+    name="plugin_pitches",
+    description=(
+        "Turn your plugin pitches on or off: the occasional offer, after your nightly reflection, to build a plugin for "
+        "something the owner keeps asking you for that you can't do. Use it when he asks you to stop (or start again) "
+        "pitching plugins. Say it's done only after this returns Saved."
+    ),
+    schema={"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]},
+    handler=_pitches,
+    scopes={"owner_dm"},
+)
+
+
 def _argument_texts(value: object) -> list[str]:
     if isinstance(value, str):
         return [value]

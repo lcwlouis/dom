@@ -409,6 +409,16 @@ REQUESTED_ACTIONS = (
         r"deleted|removed|cancell?ed|cleared|scrapped|gone",
     ),
     _requested(
+        "plugin_pitches", {"plugin_pitches"},
+        r"(?:stop|quit|no\s+more|don'?t|do\s+not|enough(?:\s+with)?)\s+(?:\w+\s+){0,2}?(?:pitch|suggest|offer)\w*"
+        r"(?:\s+\w+){0,3}?\s+plugins?\b"
+        r"|(?:turn|switch)\s+(?:off|on)\s+(?:the\s+|your\s+)?plugin\s+pitch(?:es|ing)?\b"
+        r"|no\s+more\s+plugin\s+(?:pitch|suggestion|offer)\w*"
+        r"|(?:start|resume)\s+(?:pitching|suggesting|offering)\s+(?:\w+\s+){0,2}?plugins?\b",
+        r"turned|switched|stopped|paused|saved|disabled|enabled",
+        r"got\s+it|noted|will\s+do|sure\s+thing|no\s+more\s+(?:plugin\s+)?pitches",
+    ),
+    _requested(
         "goal", {"goals", "remind"},
         r"(?:add|create|make|set|start|track|log)\s+(?:up\s+)?(?:\S+\s+){0,2}?(?:goals?|tasks?|to-?dos?)\b",
         r"added|created|made|set|saved|logged|started|tracked",

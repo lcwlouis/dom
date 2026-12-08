@@ -197,7 +197,7 @@ class Openers:
                 card_text = format_card(live_noticing)
                 delivered = await executor.send_text(
                     app.bot, chat_id, card_text,
-                    reply_markup=card_markup(live_noticing["public_id"]),
+                    reply_markup=card_markup(live_noticing["public_id"], live_noticing["kind"]),
                     sleep=app.sleep, literal=True,
                 )
                 if delivered is not None:

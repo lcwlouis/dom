@@ -5905,11 +5905,12 @@ class Store:
             )
         ])
 
-    async def next_unsent_noticing(self, since_day: str) -> dict[str, Any] | None:
+    async def next_unsent_noticing(self, since_day: str, *, plugin: bool = True) -> dict[str, Any] | None:
+        """The newest pending noticing not yet sent, from `since_day` on; a plugin pitch only when `plugin`."""
         def select() -> dict[str, Any] | None:
             row = self._conn.execute(
                 "SELECT * FROM noticings WHERE status = 'pending' AND sent_as_opener_at IS NULL "
-                "AND day >= ? ORDER BY id DESC LIMIT 1", (since_day,),
+                "AND day >= ? AND (? OR kind != 'plugin') ORDER BY id DESC LIMIT 1", (since_day, int(plugin)),
             ).fetchone()
             return dict(row) if row is not None else None
 

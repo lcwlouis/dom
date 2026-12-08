@@ -315,6 +315,14 @@ A plan is sent at most once a day each, and late only within three hours of its 
 
 Each limit can be set to "unlimited" independently. Shared spend ceilings still apply.
 
+## Plugins
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `plugins.pitches` | `true` | Let Dom offer, at most once a week in your DM, to build a plugin for something you keep asking him for that he can't do. He never builds one until you tap Build it. |
+
+Dom makes plugins only as builds you start, and each one waits for your review. See [Plugins](../plugins/README.md).
+
 ## Meaning search
 
 | Key | Default | Meaning |

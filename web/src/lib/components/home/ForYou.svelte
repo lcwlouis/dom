@@ -15,13 +15,16 @@
   let gone = $state<string[]>([]);
   let deciding = $state<string | null>(null);
   const items = $derived(data.items.filter((item) => !gone.includes(item.id)));
-  const KIND: Record<string, string> = { deadline: "Coming up", help: "Could help", followup: "Follow up", idea: "Idea" };
+  const KIND: Record<string, string> = {
+    deadline: "Coming up", help: "Could help", followup: "Follow up", idea: "Idea", plugin: "Plugin idea",
+  };
 
-  async function decide(id: string, decision: "accept" | "dismiss") {
+  // A plugin pitch: "Build it" starts the build (its plugin card still waits for your review); "Not that" means never.
+  async function decide(id: string, decision: "accept" | "dismiss" | "decline") {
     deciding = id;
     try {
       const result = await send<NoticingsData & { ok: boolean; message: string }>("/api/noticings/decide", { id, decision });
-      gone = [...gone, id];
+      if (result.ok || !result.message.startsWith("Not started")) gone = [...gone, id]; // a build that couldn't start yet stays
       toast.show(result.ok ? "ok" : "error", result.message || (decision === "accept" ? "Dom's on it." : "Let go."));
       onchange?.();
     } catch {
@@ -54,11 +57,16 @@
             <div class="flex flex-wrap gap-2">
               <Button size="sm" onclick={() => decide(item.id, "accept")} disabled={deciding !== null}>
                 {#if deciding === item.id}<LoaderCircle class="animate-spin motion-reduce:animate-none" aria-hidden="true" />{/if}
-                Let's do it <span class="sr-only">: {item.title}</span>
+                {item.kind === "plugin" ? "Build it" : "Let's do it"} <span class="sr-only">: {item.title}</span>
               </Button>
               <Button size="sm" variant="ghost" onclick={() => decide(item.id, "dismiss")} disabled={deciding !== null}>
                 Not now <span class="sr-only">: {item.title}</span>
               </Button>
+              {#if item.kind === "plugin"}
+                <Button size="sm" variant="ghost" onclick={() => decide(item.id, "decline")} disabled={deciding !== null}>
+                  Not that <span class="sr-only">: {item.title}</span>
+                </Button>
+              {/if}
             </div>
           </li>
         {/each}

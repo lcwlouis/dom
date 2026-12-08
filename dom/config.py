@@ -240,6 +240,17 @@ JobSpendLimit = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)] 
 JobCountLimit = Annotated[int, Field(strict=True, ge=0)] | Literal["unlimited"]
 
 
+class PluginsConfig(BaseModel):
+    """Plugins Dom makes as builds (docs/superpowers/specs/2026-12-07-plugins-as-builds.md)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    pitches: bool = Field(
+        True, description="Let Dom offer, at most once a week in your DM, to build a plugin for something you keep "
+        "asking him for that he can't do. He never builds one until you tap Build it.",
+    )
+
+
 class JobsConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -1260,6 +1271,7 @@ class Config(BaseModel):
     openers: OpenersConfig = Field(default_factory=OpenersConfig)
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     jobs: JobsConfig = Field(default_factory=JobsConfig)
+    plugins: PluginsConfig = Field(default_factory=PluginsConfig)
     workspace: WorkspaceConfig = Field(default_factory=WorkspaceConfig)
     dispatch: DispatchConfig = Field(default_factory=DispatchConfig)
     presence: PresenceConfig = Field(default_factory=PresenceConfig)
