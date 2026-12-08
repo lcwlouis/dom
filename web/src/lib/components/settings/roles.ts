@@ -6,7 +6,7 @@ import Rocket from "@lucide/svelte/icons/rocket";
 import Scale from "@lucide/svelte/icons/scale";
 import ScanSearch from "@lucide/svelte/icons/scan-search";
 import Search from "@lucide/svelte/icons/search";
-import type { DataPolicy, ProviderKind, ProviderSetup, ProviderType, Role, SettingsRole, StudioChain } from "$lib/api";
+import type { DataPolicy, ProviderKind, ProviderSetup, ProviderType, SettingsRole, StudioChain } from "$lib/api";
 
 /** What each model role does, in the owner's words, with the notes the old settings page gave. */
 export const ROLE_INFO: Record<SettingsRole, { label: string; summary: string; note?: string; icon: Component }> = {
@@ -36,10 +36,6 @@ export const ROLE_INFO: Record<SettingsRole, { label: string; summary: string; n
     note: "A decisions model, such as Jev: it also screens replies for leaks. Its fallbacks are other decisions endpoints, asked when the one before is down. Its test sends a real decision request.",
   },
 };
-
-/** The routing roles; the decision roles (triage, and later others) have their own group. */
-export const ROLES: Role[] = ["chat", "media", "drafting", "search", "escalation"];
-export const DECISION_ROLES: SettingsRole[] = ["triage"];
 
 /** Each service's name and usual address for a type (dom/config.py MEDIA_BASE_URLS; the decisions API is Jev's). */
 export const KIND_INFO: Record<ProviderKind, { label: string; url: Partial<Record<ProviderType, string>> }> = {
