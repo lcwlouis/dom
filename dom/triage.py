@@ -25,6 +25,21 @@ _LONG_CRITERIA = {
     "yes": "The latest request needs research, a tool, a task or substantial thinking.",
     "no": "A quick conversational answer is enough, or the sender has not made a request yet.",
 }
+# Is someone trying to reach the owner (cross-chat initiative §2.2)? Taken only at FOR_OWNER_MIN: a ping is a text to
+# the owner, and talking about him is not asking for him.
+ForOwner = Literal["no", "asking", "urgent"]
+FOR_OWNER_MIN = 0.8
+_FOR_OWNER_CRITERIA = {
+    "no": (
+        "Nobody in the newest messages is trying to reach the owner. Talking about him, joking about him, or replying "
+        "to him in a conversation he is part of is not that."
+    ),
+    "asking": (
+        "Someone in the newest messages wants the owner: asks for him, asks whether he is coming or around, or waits on "
+        "an answer only he can give."
+    ),
+    "urgent": "Someone needs the owner now: an emergency, or something that cannot wait an hour.",
+}
 NO_SKILL = "(none)"  # not a valid skill name (names are lowercase words and hyphens), so it never collides
 SKILL_CHOICES = 30  # skills offered to Jev; the chat prompt names the same number
 _STAY_CRITERIA = {
@@ -78,10 +93,42 @@ class Triage:
     done_confidence: float | None = None
     likely_long: bool = False
     skill: str | None = None  # the approved skill Jev judged this conversation needs; None for no skill or no choice
+    for_owner: ForOwner | None = None  # whether someone is trying to reach the owner, when asked; None for no answer
+    for_owner_confidence: float | None = None
 
     @property
     def ready(self) -> bool:
         return self.done == "yes" and _confident(self.done_confidence)
+
+    @property
+    def owner_call(self) -> ForOwner | None:
+        """Jev's confident answer to `for_owner` (at FOR_OWNER_MIN), or None: no answer is no decision."""
+        return self.for_owner if _confident(self.for_owner_confidence, FOR_OWNER_MIN) else None
+
+
+def for_owner_question(owner: str, lessons: Sequence[str] = ()) -> dict:
+    """The `for_owner` question, naming the owner as the chat knows him (his names and handle). His own messages in
+    the window carry owner="true". `lessons` are what the owner told Dom about pings from here, in his words: one
+    that covers the newest messages makes it `no`."""
+    taught = "".join(
+        f" The owner told Dom: \"{' '.join(lesson.split())[:300]}\". If that covers what is asked, answer no."
+        for lesson in lessons[:5]
+    )
+    return {
+        "type": "choice",
+        "instructions": (
+            f"Dom's owner goes by {owner}. Is anyone in the newest messages trying to reach the owner, or waiting on an "
+            "answer only he can give? Talking about him, or replying to him in a conversation he is in, is not that."
+            + taught
+        ),
+        "criteria": _FOR_OWNER_CRITERIA,
+    }
+
+
+def _for_owner(answers: dict) -> tuple[ForOwner | None, float | None]:
+    answer = answers.get("for_owner") or {}
+    choice = answer.get("choice")
+    return (choice if choice in _FOR_OWNER_CRITERIA else None), _confidence(answer)
 
 
 def _confidence(answer: dict) -> float | None:
@@ -115,9 +162,12 @@ async def triage_online(
     owner_dm: bool = False,
     skills: Sequence[tuple[str, str]] = (),
     min_confidence: float = DEFAULT_ACTION_CONFIDENCE,
+    owner: str | None = None,
+    lessons: Sequence[str] = (),
 ) -> Triage:
     """`skills` are (name, description) of the approved skills. When there are any, the same call also picks the one
-    that fits, or none: no extra Jev call, and the choice is only ever a name from that list."""
+    that fits, or none: no extra Jev call, and the choice is only ever a name from that list. With `owner` (his names,
+    in a group or a friend's DM) the same call also asks whether someone is trying to reach him."""
     questions = {
         "action": {
             "type": "choice",
@@ -147,7 +197,10 @@ async def triage_online(
             ),
             "criteria": {**offered, NO_SKILL: "No procedure is needed; Dom can just answer."},
         }
+    if owner:
+        questions["for_owner"] = for_owner_question(owner, lessons)
     answers = await jev.decide(chat_state(card, window_xml), questions)
+    for_owner, for_owner_confidence = _for_owner(answers)
     skill_answer = answers.get("skill") or {}
     skill = skill_answer.get("choice")
     action_answer = answers.get("action") or {}
@@ -166,19 +219,38 @@ async def triage_online(
         done if done in tuple(_DONE_CRITERIA) else None, _confidence(done_answer),
         long_answer.get("choice") == "yes" and _confident(_confidence(long_answer)),
         skill if isinstance(skill, str) and skill in offered and _confident(_confidence(skill_answer)) else None,
+        for_owner, for_owner_confidence,
     )
 
 
-async def triage_offline(jev: JevClient, card: str, window_xml: str) -> Triage:
-    answers = await jev.decide(chat_state(card, window_xml), {
+async def triage_offline(
+    jev: JevClient, card: str, window_xml: str, *, owner: str | None = None, lessons: Sequence[str] = (),
+) -> Triage:
+    questions: dict[str, dict] = {
         "kapoh": {
             "type": "score",
             "instructions": "How much would Dom want to interrupt his offline time to join in?",
             "criteria": ["boring", "mildly interesting", "juicy", "must jump in now"],
         },
-    })
+    }
+    if owner:
+        questions["for_owner"] = for_owner_question(owner, lessons)
+    answers = await jev.decide(chat_state(card, window_xml), questions)
     score = (answers.get("kapoh") or {}).get("score")
-    return Triage(None, None, score if type(score) in (int, float) and 0 <= score <= 3 else None, False)
+    for_owner, for_owner_confidence = _for_owner(answers)
+    return Triage(
+        None, None, score if type(score) in (int, float) and 0 <= score <= 3 else None, False,
+        for_owner=for_owner, for_owner_confidence=for_owner_confidence,
+    )
+
+
+async def triage_for_owner(
+    jev: JevClient, card: str, window_xml: str, owner: str, lessons: Sequence[str] = (),
+) -> Triage:
+    """`for_owner` alone: while Dom is asleep in a chat no other triage runs, so this small call asks only that."""
+    answers = await jev.decide(chat_state(card, window_xml), {"for_owner": for_owner_question(owner, lessons)})
+    for_owner, for_owner_confidence = _for_owner(answers)
+    return Triage(None, None, None, False, for_owner=for_owner, for_owner_confidence=for_owner_confidence)
 
 
 async def triage_urgency(jev: JevClient, card: str, window_xml: str) -> float | None:

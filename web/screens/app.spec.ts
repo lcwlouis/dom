@@ -84,6 +84,8 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "work-reminders", path: "/app/work/reminders", heading: "Reminders" },
   { name: "work-jobs", path: "/app/work/jobs", heading: "Jobs" },
   { name: "work-briefs", path: "/app/work/briefs", heading: "Briefs" },
+  // Between chats: who asked for the owner where, what Dom did, and a row he only logged in shadow.
+  { name: "today-between", path: "/app/today/between", heading: "Between chats" },
   // The shared workspace (W3): the folder Dom and his desktop share, browsed and previewed.
   { name: "work-files", path: "/app/work/files", heading: "Files" },
   { name: "work-files-preview", path: "/app/work/files", heading: "Files", click: "notes.md" },
@@ -3245,7 +3247,7 @@ test.describe("interactions under the CSP", () => {
     await nav.getByRole("link", { name: "Today", exact: true }).click();
     await expect(page).toHaveURL(/\/app\/today$/);
     await expect(page.getByRole("heading", { level: 1, name: "Good evening." })).toBeFocused();
-    await expect(page.getByRole("navigation", { name: "Today pages" }).getByRole("link")).toHaveText(["Today", "Tasks", "Reminders", "Jobs", "Own work"]);
+    await expect(page.getByRole("navigation", { name: "Today pages" }).getByRole("link")).toHaveText(["Today", "Tasks", "Reminders", "Jobs", "Between chats", "Own work"]);
     await expect(page).toHaveTitle("Today · Dom");
     // Library holds what Dom keeps, and Settings what other chats may know.
     await page.goto("/app/work/briefs");
@@ -3281,7 +3283,7 @@ test.describe("interactions under the CSP", () => {
     const sheet = page.getByRole("dialog");
     for (const [label, pages] of [
       ["Chat", ["Talk", "All chats"]],
-      ["Today", ["Today", "Tasks", "Reminders", "Jobs", "Own work"]],
+      ["Today", ["Today", "Tasks", "Reminders", "Jobs", "Between chats", "Own work"]],
       ["Library", ["Memory", "Review", "World", "Briefs", "Files", "Media"]],
     ] as const) {
       await expect(sheet.getByRole("link", { name: label, exact: true }).first()).toBeVisible();

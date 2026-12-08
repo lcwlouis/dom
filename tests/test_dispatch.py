@@ -291,7 +291,7 @@ async def test_offline_kapoh_wakes_group(setup_dispatch):
     jev = FakeJev(kapoh=2.0)
     app, dispatch, _ = await setup_dispatch(jev)
     await deliver(app)
-    assert list(jev.calls[0][1]) == ["kapoh"]
+    assert list(jev.calls[0][1]) == ["kapoh", "for_owner"]  # pings start in shadow: the same call asks it
     assert len(app.script.requests) == 1
     assert (await dispatch.presence.state(GROUP, parse_habits("")))[0] == "online"
 
