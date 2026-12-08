@@ -263,3 +263,85 @@ async def test_search_indexes_facts_not_old_notes_and_forget_clears_it(make_app)
     tx(app.store, lambda c: engine.forget_fact(c, fact_id))
     await index.refresh()
     assert not await index.search("peanuts", requester_chat_id=OWNER, owner=True)
+
+
+# ---- review findings (PR #294) ---------------------------------------------------------------------------------
+
+
+async def test_search_rechecks_each_fact_so_a_narrowing_or_an_edit_counts_at_once(make_app):
+    """The index may lag the tables (it refreshes after a pass): a fact narrowed, edited or moved to Archive since
+    must not come back from search, and an Anywhere fact about a person needs them in the chat."""
+    from dom.knowledge import KnowledgeIndex
+
+    app = make_app()
+    seed(app.store)
+    index = KnowledgeIndex(app.store, app.home)
+    index.layered_owner = OWNER
+    await index.refresh()
+    rows = {r[0]: r[1] for r in app.store._conn.execute("SELECT text, id FROM memory_facts")}
+    assert await index.search("climbing", requester_chat_id=GROUP, participants=[FRIEND])
+    tx(app.store, lambda c: engine.open_unit(c, "owner", "narrow").set_visibility(
+        rows["SHARED-HOT the climbing group meets Thursdays"], "owner_dm"))
+    assert not await index.search("climbing", requester_chat_id=GROUP, participants=[FRIEND])
+    assert await index.search("climbing", requester_chat_id=OWNER, owner=True)
+    # An Anywhere fact about Ola: only where Ola is.
+    assert not await index.search("chess", requester_chat_id=GROUP, participants=[FRIEND])
+    assert await index.search("chess", requester_chat_id=GROUP, participants=[FRIEND, OTHER])
+    # An edited fact: the old words no longer find it.
+    tx(app.store, lambda c: engine.open_unit(c, "owner", "edit").correct(rows["FRIEND-ANY loves cats"], "FRIEND-ANY loves dogs"))
+    assert not await index.search("cats", requester_chat_id=GROUP, participants=[FRIEND])
+    assert not await index.search("cats", requester_chat_id=OWNER, owner=True)
+    # Archive only is not searched.
+    tx(app.store, lambda c: engine.open_unit(c, "owner", "cold").set_layer(rows["GROUP-PAGE dinners on Fridays"], "cold"))
+    assert not await index.search("dinners", requester_chat_id=GROUP, participants=[FRIEND])
+
+
+def test_an_owners_anywhere_fact_is_not_in_the_shared_block_and_needs_the_owner_present(store):
+    add(store, "owner", "OWNER-ANY had surgery", layer="hot", override="any")
+    assert "OWNER-ANY" not in view(store, "group", GROUP, [FRIEND]).shared
+    assert "OWNER-ANY" not in everything(view(store, "friend_dm", FRIEND, [FRIEND]))
+    assert "OWNER-ANY" in everything(view(store, "group", GROUP, [FRIEND, OWNER]))
+
+
+def test_recall_does_not_reshuffle_a_full_page(store):
+    """Page membership must not depend on what recall just touched, or each recall would reload the prompt."""
+    for n in range(layered.PERSON_PAGE_CAP + 5):
+        add(store, "friend", f"FRIEND-FACT {n} wq{n:02d}q", override="any")
+    before = view(store, "group", GROUP, [FRIEND])
+    shown = before.notes[next(k for k in before.notes if k.startswith(layered.PAGE_PREFIX))]
+    hidden = next(n for n in range(layered.PERSON_PAGE_CAP + 5) if f"wq{n:02d}q" not in shown)
+    out = tx(store, lambda c: recall._recall_and_touch(c, OWNER, "group", GROUP, [FRIEND], [f"wq{hidden:02d}q"], before.loaded))
+    assert f"wq{hidden:02d}q" in out
+    assert view(store, "group", GROUP, [FRIEND]).notes == before.notes
+
+
+def test_two_people_with_the_same_name_keep_their_own_pages(store):
+    def both(conn):
+        a = db.person_entity(conn, OWNER, FRIEND, "Sam")
+        b = db.person_entity(conn, OWNER, OTHER, "Sam")
+        unit = engine.open_unit(conn, "owner", "t")
+        unit.add(a, "SAM-ONE likes tea", voice="said", source_kind="owner", override="any")
+        unit.add(b, "SAM-TWO likes coffee", voice="said", source_kind="owner", override="any")
+    tx(store, both)
+    text = everything(view(store, "group", GROUP, [FRIEND, OTHER]))
+    assert "SAM-ONE" in text and "SAM-TWO" in text
+    blocks = [layered.format_block(k, v) for k, v in view(store, "group", GROUP, [FRIEND, OTHER]).notes.items()]
+    assert sum('<page about="Sam">' in b for b in blocks if b) == 2
+
+
+async def test_a_reminder_uses_layered_memory_not_the_old_notes(make_app):
+    app = await layered_app(make_app, {"memory/MEMORY.md": "- OLD-MEMORY-LINE\n"})
+    from dom.memory import prompt as memory_prompt
+
+    context = await memory_prompt.owner_context(app)
+    assert context is not None
+    memory_text, blocks = context
+    assert memory_prompt.is_layered_prefix(memory_text) and "OLD-MEMORY-LINE" not in "\n".join(blocks)
+
+
+def test_the_layered_frame_replaced_both_sentences():
+    from dom.prompt import FRAME
+
+    assert FRAME_LAYERED != FRAME
+    assert "Files below are your own notes and memory." not in FRAME_LAYERED
+    assert "<recalled_memory> are your memory." in FRAME_LAYERED

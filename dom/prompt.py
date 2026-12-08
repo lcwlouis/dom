@@ -63,6 +63,7 @@ FRAME_LAYERED = FRAME.replace(
     "Files below are your own notes and memory.",
     "<always_in_mind>, <page> and <recalled_memory> are your memory.",
 )
+assert FRAME_LAYERED.count("<recalled_memory>") == 2, "FRAME changed: update FRAME_LAYERED's anchors"
 
 
 REPORT_FRAME = f"""\

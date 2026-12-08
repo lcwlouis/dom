@@ -27,6 +27,7 @@ from pydantic import TypeAdapter, ValidationError
 from dom.agent import parse_actions
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.instruction_text import reads_as_instruction, text_digest
+from dom.memory import prompt as memory_prompt
 from dom.models import StoredMessage
 from dom.notice import send_notice, shorten
 from dom.prompt import build_messages
@@ -617,13 +618,16 @@ class Reminders:
             async with asyncio.timeout(MODEL_TIMEOUT):
                 prompt_cache = getattr(app.dispatch, "prompt_cache", None)
                 mem_text = prompt_cache.memory_text(app.home, app.dispatch.now()) if prompt_cache is not None else None
+                notes_blocks = None
+                if (layered := await memory_prompt.owner_context(app)) is not None:  # never the old notes
+                    mem_text, notes_blocks = layered
                 messages = build_messages(
                     app.home, "owner_dm", owner, [], "",
                     "Send one short in-character reminder using the reminder text below as content. "
                     "Include what the owner asked to remember. Do not invent a clock time or promise another nudge. "
                     f"This occurrence was scheduled for {due.isoformat()}.\n"
                     f"<reminder>{escape(text)}</reminder>",
-                    memory_text=mem_text,
+                    memory_text=mem_text, notes_blocks=notes_blocks,
                 )
                 with model_request("chat", owner, partial(app.dispatch.turn_allowed, owner, "owner_dm")):
                     await check_model_allowed()

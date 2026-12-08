@@ -517,6 +517,28 @@ class KnowledgeIndex:
             params += files
         return sql + ")", params
 
+    def _fresh(self, rows: list[Any], chat_id: str, owner: bool, people: tuple[int, ...]) -> list[Any]:
+        """Drop each structured fact (`memory_fact_id`) the tables no longer let this chat see. The index lags the
+        tables (it refreshes after a memory pass), so a fact narrowed, reworded, moved to Archive only or forgotten
+        since must not come back, and an Anywhere fact about a person counts only while they are in the chat: the
+        same check the prompt and recall make (`dom.memory.db.visible_facts`)."""
+        ids = sorted({int(row["memory_fact_id"]) for row in rows if row["memory_fact_id"] is not None})
+        if not ids or self.layered_owner is None:
+            return [row for row in rows if row["memory_fact_id"] is None] if ids else rows
+        from dom.memory import db as memory_db
+        from dom.memory import visibility as memory_vis
+
+        conn = self.store._conn
+        live = memory_db.facts(conn, ids=ids, layers=("hot", "warm"), statuses=("current", "disputed"))
+        if not owner:
+            present = memory_db.entities_for_users(conn, people)
+            scope = "group" if memory_vis.is_group_chat(chat_id) else "friend_dm"
+            where = memory_vis.Where(chat_id, scope, frozenset(present.values()))
+            live = memory_db.visible_facts(live, where, str(self.layered_owner))
+        current = {fact["id"]: fact["content_hash"] for fact in live}
+        return [row for row in rows if row["memory_fact_id"] is None
+                or current.get(int(row["memory_fact_id"])) == row["content_hash"]]
+
     def _keyword_rows(
         self, query: str, chat_id: str, owner: bool, people: tuple[int, ...], limit: int,
     ) -> list[dict[str, Any]]:
@@ -530,6 +552,7 @@ class KnowledgeIndex:
             f"WHERE knowledge_facts_fts MATCH ? AND {scope} ORDER BY bm25 LIMIT ?", [match, *scope_params, limit],
         ).fetchall()
         # bm25 is negative and smaller is better: turn it into a 0..1 relevance, 1.0 for the best hit of this search
+        rows = self._fresh(rows, chat_id, owner, people)
         relevance = [max(0.0, -float(row["bm25"])) for row in rows]
         best = max(relevance, default=0.0)
         return [
@@ -560,6 +583,7 @@ class KnowledgeIndex:
         except sqlite3.OperationalError:
             log.warning("vector query failed; meaning search uses keywords", exc_info=True)
             return []
+        rows = self._fresh(rows, chat_id, owner, people)
         similar = [{**self._row(row), "score": max(0.0, 1.0 - float(row["distance"]))} for row in rows]
         return [row for row in similar if row["score"] >= self.config.min_similarity]
 
@@ -582,6 +606,7 @@ class KnowledgeIndex:
             f"WHERE fe.entity_id IN ({marks}) AND {scope} ORDER BY k.pinned DESC, k.at DESC LIMIT ?",
             [*(row["id"] for row in entities), *scope_params, limit],
         ).fetchall()
+        rows = self._fresh(rows, chat_id, owner, people)
         return self._hits([{**self._row(row), "score": 1.0} for row in rows])
 
     async def related(
