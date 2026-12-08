@@ -8,6 +8,8 @@ Dom's own projects go in `own/` and the ones the owner asked for in `owner/`; th
 and only when the owner asks.
 
 Each project has a small `dom-project.toml`: its name, a one-line why, the test command, the run command and the port.
+A plugin project (plugins-as-builds spec §2) has one more key, `plugin`, the plugin it makes: its test command is fixed
+(`PLUGIN_TEST`), it has no run command or port, and its builds need the `plugin` check as well.
 Dom's code writes it when the project is made or when the owner restates its commands, and a build keeps the copy it
 started with: the harness checks with that copy, so an engine that edits the file changes nothing on the receipt. The
 next build compares the file with the copy the last build used and refuses a file that changed in between, until the
@@ -34,6 +36,7 @@ import tomllib
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
+from dom.plugins.manifest import validate_name
 from dom.workspace import Tree, WorkspaceError
 
 log = logging.getLogger(__name__)
@@ -55,8 +58,14 @@ CHECKS = {
     "build_test": ("built", "tests"),
     "build_run": ("built", "runs"),
     "build_test_run": ("built", "tests", "runs"),
+    "build_plugin": ("built", "tests", "plugin"),
 }
-CHECK_WORDS = {"build_test": "build and test", "build_run": "build and run", "build_test_run": "build, test and run"}
+CHECK_WORDS = {"build_test": "build and test", "build_run": "build and run", "build_test_run": "build, test and run",
+               "build_plugin": "build, test and check the plugin"}
+PLUGIN_CHECKS = "build_plugin"
+# A plugin project's test command, fixed by Dom: stdlib unittest on tests/, with Dom's `domtest` on the path.
+PLUGIN_TEST = "python3 -m unittest discover -s tests"
+PLUGIN_PREFIX = "plugin-"
 # Files a change to which is a change to the tests, shown on the receipt so "tests pass" after deleting tests shows.
 TEST_PATH = re.compile(
     r"(?:^|/)(?:tests?|__tests__|spec)/|(?:^|/)test_[^/]*$|_test\.[a-z]+$|\.(?:test|spec)\.[a-z]+$|(?:^|/)conftest\.py$",
@@ -89,6 +98,7 @@ class Manifest:
     test: str = ""
     run: str = ""
     port: int | None = None
+    plugin: str = ""  # the plugin a plugin project makes (dom.plugins.manifest name rules), or ""
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -123,17 +133,43 @@ def check_port(port: object) -> int | None:
     return port
 
 
+def check_plugin(plugin: object) -> str:
+    """A plugin name a project may make, or ProjectError."""
+    try:
+        validate_name(plugin)
+    except ValueError:
+        raise ProjectError("plugin must be 2 to 32 lowercase letters, digits and underscores, starting with a letter") from None
+    if not NAME.fullmatch(plugin_project(plugin)):  # its project's name: no trailing _, which would end in a hyphen
+        raise ProjectError("plugin must not end with an underscore")
+    return plugin
+
+
+def plugin_project(plugin: str) -> str:
+    """The project a plugin is built in: "plugin-" and the plugin's name with _ as -."""
+    return PLUGIN_PREFIX + plugin.replace("_", "-")
+
+
 def manifest_from(values: dict) -> Manifest:
-    """A manifest from the fields a build asked for, or ProjectError naming the field that is wrong."""
+    """A manifest from the fields a build asked for, or ProjectError naming the field that is wrong. A plugin project's
+    commands are Dom's: its test command is PLUGIN_TEST, and it has no run command or port."""
+    plugin = values.get("plugin") or ""
+    test = _line(values.get("test"), "test_command", COMMAND_LIMIT)
+    run = _line(values.get("run"), "run_command", COMMAND_LIMIT)
+    port = check_port(values.get("port"))
+    if plugin:
+        check_plugin(plugin)
+        if test not in ("", PLUGIN_TEST) or run or port is not None:
+            raise ProjectError(f"a plugin project's commands are fixed (tests: {PLUGIN_TEST}; nothing runs on a port), "
+                               "so give no test_command, run_command or port")
+        test = PLUGIN_TEST
     manifest = Manifest(
-        name=check_name(values.get("name")),
-        why=_line(values.get("why"), "why", WHY_LIMIT, required=True),
-        test=_line(values.get("test"), "test_command", COMMAND_LIMIT),
-        run=_line(values.get("run"), "run_command", COMMAND_LIMIT),
-        port=check_port(values.get("port")),
+        name=check_name(values.get("name")), why=_line(values.get("why"), "why", WHY_LIMIT, required=True),
+        test=test, run=run, port=port, plugin=plugin,
     )
     if manifest.run and manifest.port is None:
         raise ProjectError("a project with a run_command needs a port")
+    if plugin and manifest.name != plugin_project(plugin):
+        raise ProjectError(f"the plugin {plugin} is built in the project {plugin_project(plugin)}")
     return manifest
 
 
@@ -142,7 +178,7 @@ def parse_manifest(text: str) -> Manifest:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         raise ProjectError(f"{MANIFEST} is not valid TOML") from None
-    unknown = set(data) - {"name", "why", "test", "run", "port"}
+    unknown = set(data) - {"name", "why", "test", "run", "port", "plugin"}
     if unknown:
         raise ProjectError(f"{MANIFEST} has keys it should not: {', '.join(sorted(unknown))}")
     return manifest_from(data)
@@ -159,6 +195,8 @@ def render_manifest(manifest: Manifest) -> str:
     ]
     if manifest.port is not None:
         lines.append(f"port = {manifest.port}")
+    if manifest.plugin:
+        lines.append(f"plugin = {json.dumps(manifest.plugin)}")
     return "\n".join(lines) + "\n"
 
 
@@ -642,7 +680,7 @@ def approved_from(rows: list[dict]) -> Manifest | None:
 def manifest_drift(disk: Manifest, approved: Manifest) -> str:
     """How the file on disk differs from the approved copy, in one line."""
     changes = []
-    for field in ("why", "test", "run", "port"):
+    for field in ("why", "test", "run", "port", "plugin"):
         before, after = getattr(approved, field), getattr(disk, field)
         if before != after:
             changes.append(f"{field} {json.dumps(before, ensure_ascii=False)} → {json.dumps(after, ensure_ascii=False)}")
@@ -747,20 +785,29 @@ def build_spec(args: dict) -> dict | None:
     """What a `start_desktop_task` call asks to build, checked without touching the disk; None for a plain task.
     ProjectError names the argument that is wrong."""
     name = args.get("project")
+    plugin = args.get("plugin")
+    if plugin not in (None, ""):
+        expected = plugin_project(check_plugin(plugin))
+        if name in (None, ""):
+            name = expected
+        elif name != expected:
+            raise ProjectError(f"the plugin {plugin} is built in the project {expected}")
     extras = [key for key in ("why", "test_command", "run_command", "port", "checks") if args.get(key) not in (None, "")]
     if name in (None, ""):
         if extras:
             raise ProjectError(f"{extras[0]} only goes with project")
         return None
     check_name(name)
-    checks = args.get("checks") or "build_test"
+    checks = args.get("checks") or (PLUGIN_CHECKS if plugin else "build_test")
     if checks not in CHECKS:
         raise ProjectError(f"checks must be one of {', '.join(CHECKS)}")
+    if plugin and checks != PLUGIN_CHECKS:
+        raise ProjectError(f"a plugin build's checks are {PLUGIN_CHECKS}")
     create = None
     if args.get("why") not in (None, ""):
         create = manifest_from({
             "name": name, "why": args.get("why"), "test": args.get("test_command"), "run": args.get("run_command"),
-            "port": args.get("port"),
+            "port": args.get("port"), "plugin": plugin,
         }).as_dict()
     return {"kind": OWNER, "name": name, "checks": checks, "create": create}
 
@@ -775,7 +822,7 @@ def check_spec(spec: object) -> dict:
     fields = {"project": spec.get("name"), "checks": spec.get("checks")}
     if create:
         fields |= {"why": create.get("why"), "test_command": create.get("test"), "run_command": create.get("run"),
-                   "port": create.get("port")}
+                   "port": create.get("port"), "plugin": create.get("plugin")}
     checked = build_spec(fields)
     if checked is None:
         raise ProjectError("a build needs a project")
@@ -787,6 +834,10 @@ def check_spec(spec: object) -> dict:
 def missing_checks(manifest: Manifest, checks: str) -> str | None:
     """Why a build with these required checks could never be done on this project, or None."""
     needed = CHECKS[checks]
+    if manifest.plugin and checks != PLUGIN_CHECKS:
+        return f"project {manifest.name} makes the plugin {manifest.plugin}, so its builds have the checks {PLUGIN_CHECKS}"
+    if "plugin" in needed and not manifest.plugin:
+        return f"project {manifest.name} makes no plugin, so a build that must pass the plugin check could never be done"
     if "tests" in needed and not manifest.test:
         return f"project {manifest.name} has no test command, so a build that must pass tests could never be done; ask for build_run, or make the project with a test_command"
     if "runs" in needed and not (manifest.run and manifest.port):
@@ -801,6 +852,8 @@ def spec_detail(spec: dict) -> str:
     commands = spec.get("create") or spec.get("shown")
     if spec.get("create"):
         lines.append(f"Project's why (stated, written to {MANIFEST}): {commands['why']}")
+    if isinstance(commands, dict) and commands.get("plugin"):
+        lines.append(f"Plugin: {commands['plugin']}")
     if isinstance(commands, dict):
         lines.append(f"Test command: {commands.get('test') or '(none)'}")
         run = commands.get("run")
@@ -913,9 +966,20 @@ def runs(receipt: dict) -> bool:
     return type(status) is int and 200 <= status < 300 and bool(run.get("screenshot"))
 
 
+def plugin_passes(receipt: dict) -> bool:
+    """The plugin check (dom.plugins.built): plugin/ is a valid plugin with tests and a self-test, and its trial in the
+    plugin sandbox passed."""
+    found = receipt.get("plugin")
+    if not isinstance(found, dict) or found.get("error") is not None:
+        return False
+    trial = found.get("trial")
+    return isinstance(found.get("hash"), str) and isinstance(trial, dict) and trial.get("error") is None
+
+
 def passed(receipt: dict) -> dict[str, bool]:
     """Each check as Dom's code saw it."""
-    return {"built": receipt.get("built") is True, "tests": tests_pass(receipt), "runs": runs(receipt)}
+    return {"built": receipt.get("built") is True, "tests": tests_pass(receipt), "runs": runs(receipt),
+            "plugin": plugin_passes(receipt)}
 
 
 def offline_held(receipt: dict) -> bool:
@@ -947,6 +1011,7 @@ def summary(receipt: dict) -> dict:
         "built": seen["built"],
         "tests": "none" if not isinstance(tests, dict) else "pass" if seen["tests"] else "fail",
         "runs": "none" if not isinstance(run, dict) else "yes" if seen["runs"] else "no",
+        "plugin": "none" if not isinstance(receipt.get("plugin"), dict) else "pass" if seen["plugin"] else "fail",
         "tests_changed": len(receipt.get("tests_changed") or []),
         "outcome": receipt.get("outcome"),
     }
@@ -1004,6 +1069,7 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
             lines.append(f"Runs: port {run.get('port')} answered {run.get('status')} and a screenshot was saved.")
         else:
             lines.append(f"Runs: no ({RUN_ERRORS.get(run.get('error'), RUN_ERRORS['status'])}).")
+    lines.extend(plugin_lines(receipt.get("plugin"), names=names))
     if found := receipt.get("secrets"):
         lines.append(f"Secret-like text in {len(found)} changed file(s): check before this leaves the box.")
     if receipt.get("error"):
@@ -1011,6 +1077,52 @@ def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
     lines.extend(command_lines(receipt.get("manifest")))
     lines.append("Looks right: not checked by code.")
     return lines
+
+
+# Why the plugin check did not pass, in fixed words (dom.plugins.built).
+PLUGIN_ERRORS = {
+    "invalid": "plugin/ is not a plugin Dom can load",
+    "no_tests": "the commit has no tests/test_*.py, and a built plugin needs tests",
+    "no_self_test": "the plugin has no self_test, and a built plugin needs one",
+    "trial": "its trial failed",
+    "unavailable": "the plugin sandbox is not available on this computer, so the trial did not run",
+    "busy": "the plugin sandbox stayed busy, so the trial did not run",
+}
+RUNNER_WORDS = {"Bubblewrap": "in Bubblewrap", "container": "in the container runner"}
+
+
+def plugin_lines(found: object, *, names: bool = True) -> list[str]:
+    """The plugin check, in Dom's words: never the plugin's own output or error. Without `names`, no names the build
+    chose (its tools, commands and panels, or why its manifest was refused), only how many."""
+    if not isinstance(found, dict):
+        return []
+    name = found.get("name") or "?"
+    digest = found.get("hash")
+    error = found.get("error")
+    if not isinstance(digest, str):
+        problem = found.get("problem") if names and isinstance(found.get("problem"), str) else ""
+        reason = PLUGIN_ERRORS.get(error, PLUGIN_ERRORS["invalid"])
+        return [f"Plugin {name}: {reason}" + (f" ({problem})." if problem else ".")]
+    trial = found.get("trial") if isinstance(found.get("trial"), dict) else None
+    ran = ""
+    if trial is not None:
+        where = RUNNER_WORDS.get(found.get("runner"), "in the plugin sandbox")
+        ran = f" ({trial.get('label')}, {trial.get('elapsed_ms')} ms, {where})"
+    if error is None and trial is not None and trial.get("error") is None:
+        line = f"Plugin {name}: valid, trial passed{ran}, hash {digest[:12]}…."
+    else:
+        line = f"Plugin {name}: valid, hash {digest[:12]}…, but {PLUGIN_ERRORS.get(error, PLUGIN_ERRORS['trial'])}"
+        line += f"{ran}." if error in (None, "trial", "no_self_test") else "."
+    surfaces = found.get("surfaces") if isinstance(found.get("surfaces"), dict) else {}
+    offers = []
+    for key, word, mark in (("tools", "tool", ""), ("commands", "command", "/"), ("panels", "panel", "")):
+        items = [str(item) for item in surfaces.get(key) or []]
+        if items:
+            plural = word + ("s" if len(items) != 1 else "")
+            offers.append(f"{plural} {', '.join(mark + item for item in items)}" if names else f"{len(items)} {plural}")
+    access = ("reaches the internet" if surfaces.get("network") else "offline") + (
+        ", keeps storage" if surfaces.get("storage") else "")
+    return [line, f"Plugin offers: {'; '.join(offers) or 'nothing'} ({access})."]
 
 
 def offline_lines(found: object) -> list[str]:

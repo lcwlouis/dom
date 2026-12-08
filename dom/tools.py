@@ -763,7 +763,10 @@ START_DESKTOP_TASK = Tool(
         "projects/owner/ on the desktop); for a new project also why (one line), and test_command and/or run_command with "
         "port (3000-5899). checks says what must pass for it to be done: build_test (default), build_run or "
         "build_test_run. No packages can be installed. When it ends, your own code checks it and writes a receipt; say "
-        "built, tests pass or it runs only when the receipt does, and that it is still running while it runs."
+        "built, tests pass or it runs only when the receipt does, and that it is still running while it runs. "
+        "A plugin build: give plugin (its name: lowercase letters, digits and underscores) and, the first time, why; "
+        "the project is plugin-<name> with the _ as -, its commands and checks are fixed (give no test_command, "
+        "run_command, port or checks), and it is done only when its tests pass and your plugin check passes."
     ),
     schema={"type": "object", "properties": {
         "brief": {"type": "string", "maxLength": 2000},
@@ -774,6 +777,7 @@ START_DESKTOP_TASK = Tool(
         "run_command": {"type": "string", "maxLength": projects.COMMAND_LIMIT},
         "port": {"type": "integer", "minimum": projects.PORTS.start, "maximum": projects.PORTS.stop - 1},
         "checks": {"type": "string", "enum": list(projects.CHECKS)},
+        "plugin": {"type": "string", "maxLength": 32},
     }, "required": ["brief"]},
     handler=_start_desktop_task, scopes={"owner_dm"}, live=True,
 )

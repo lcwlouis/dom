@@ -1216,7 +1216,9 @@ class DesktopWorker:
         closed = await building.close(client, build)
         await self._return_build(client, run.task_id, build)
         runner = getattr(self.sandbox, "check_runner", None) or checks.Docker(config)
-        receipt, files = await building.verify(runner, build, progress.outcome or None, is_secret=is_secret, closed=closed)
+        plugins = getattr(self.app, "plugin_runner", None) if build.manifest.plugin else None
+        receipt, files = await building.verify(runner, build, progress.outcome or None, is_secret=is_secret, closed=closed,
+                                               plugins=plugins)
         receipt["tests"] = receipt.get("tests") and {
             **receipt["tests"], "tail": redact_secrets(self._redact(client, receipt["tests"].get("tail", ""), run), config),
         }

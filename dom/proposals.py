@@ -28,7 +28,7 @@ from dom.memory_edit import (
     apply_proposal as apply_memory_edit, card_text as memory_edit_card, format_summary as memory_edit_summary,
     prepare_proposal as prepare_memory_edit,
 )
-from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, Plugin, validate_name, validate_plugin
+from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, PLUGIN_FORMAT, Plugin, validate_name, validate_plugin
 from dom.plugins.trial import STORAGE_NOTICE, test_run_summary
 from dom import notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
@@ -57,17 +57,8 @@ SETTLED_LABELS = {
 }
 CLOSED_PREFIX = "Closed, not applied: "  # what an approval that can't succeed answers
 PLUGIN_DRAFT_FORMAT = (
-    "Put plugin.toml in manifest_toml and main.py in files. The manifest starts with name, description and version. "
-    "The description must match the JSON description. Optional network, storage, timeout_seconds and memory_mb "
-    "go before [[tools]], [[commands]] and [[panels]]. Tools declare name, description, parameters (a JSON schema "
-    "of type object) and scopes. Commands declare name, description and scopes. Panels declare id and title. "
-    "Scopes are owner_dm, friend_dm or group, default owner_dm. Network plugins may only use owner_dm. "
-    "Use the standard library and _dom. Decorate each matching function with tool, command or panel and end "
-    "main.py with run(). Tools take keyword arguments and return text. Commands take text and scope and return "
-    "text. Panels take no arguments and return data with only title, paragraphs (list of text), items (pairs) "
-    "or table (columns and rows). An offline owner-only plugin can opt in with storage = true and use load_storage() "
-    "and save_storage(value) for one 64 KB JSON blob. Include a zero-argument self_test decorator for a function "
-    "that returns text or None and raises on failure. Trials use empty disposable state and no network."
+    "Put plugin.toml in manifest_toml and main.py in files. The description must match the JSON description. "
+    + PLUGIN_FORMAT
 )
 
 

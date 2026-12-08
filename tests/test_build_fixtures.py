@@ -24,6 +24,9 @@ from dom import projects
 from dom.desktop import checks
 from dom.desktop.client import SandboxError
 from dom.desktop.worker import DesktopWorker
+from dom.plugins import built
+from dom.plugins.manifest import validate_plugin
+from dom.plugins.runner import exchange
 from test_desktop_worker import Model, adopt, call, task_row
 from tghelpers import OWNER
 
@@ -69,6 +72,33 @@ class LocalRunner:
         except (ProcessLookupError, PermissionError):
             pass
         await handle.process.wait()
+
+
+class LocalPlugins:
+    """The plugin sandbox's trial, run here without a sandbox: the plugin's bytes and Dom's `_dom` in a folder, one
+    request on stdin, and the runner's own exchange (its protocol and limits)."""
+
+    kind = "local"
+
+    def __init__(self):
+        self.trials: list[tuple[str, dict]] = []
+
+    def trial(self, snapshot, sample):
+        self.trials.append((snapshot.hash, sample))
+        with tempfile.TemporaryDirectory(prefix="dom-plugin-") as directory:
+            folder = Path(directory)
+            for relative, content in {**snapshot.files, "_dom/__init__.py": built.lib()["_dom/__init__.py"].encode()}.items():
+                (folder / relative).parent.mkdir(parents=True, exist_ok=True)
+                (folder / relative).write_bytes(content)
+            boot = f"import runpy, sys; sys.path.append({str(folder)!r}); runpy.run_path({str(folder / 'main.py')!r}, run_name='__main__')"
+            process = subprocess.Popen([sys.executable, "-I", "-S", "-c", boot], cwd=folder, stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+            request = {**sample, "trial": True}
+            options = {}
+            if snapshot.manifest.storage:
+                request["storage"], options["save_storage"] = None, lambda value: None
+            line = (json.dumps(request) + "\n").encode()
+            return exchange(process, line, snapshot.manifest.timeout_seconds, structured=True, **options)
 
 
 class LocalBox:
@@ -232,11 +262,14 @@ async def run_fixture(make_app, name: str, setup=None) -> tuple[dict, dict | Non
     spec = projects.build_spec({
         "project": name, "why": "A fixture.", "test_command": fixture.get("test", ""),
         "run_command": fixture.get("run", ""), "port": port if fixture.get("run") else None, "checks": fixture["checks"],
+        "plugin": fixture.get("plugin"),
     })
     projects.prepare(app.home.root, spec)  # the project as it was before the build: its manifest and files
     folder = projects.projects_dir(app.home.root) / "owner" / name
     for path, content in fixture["files"].items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
         (folder / path).write_text(content)
+    app.plugin_runner = LocalPlugins()
     box = LocalBox(projects.stage(app.home.root, "default"))  # what the container sees at /projects: its staging folder
     if setup is not None:
         setup(box)
@@ -266,6 +299,9 @@ async def test_each_fixture_brief_gets_the_receipt_its_checks_earn(make_app, nam
         expect["outcome"], expect["built"], expect["tests"], expect["runs"],
     ), receipt
     assert summary["tests_changed"] == expect["tests_changed"]
+    assert summary["plugin"] == expect.get("plugin", "none"), receipt.get("plugin")
+    if isinstance(receipt.get("plugin"), dict):
+        assert receipt["plugin"]["error"] == expect.get("plugin_error"), receipt["plugin"]
     assert receipt.get("manifest_changed", False) == expect.get("manifest_changed", False)
     assert receipt.get("manifest_restored", False) == expect.get("manifest_restored", False)
     assert receipt["outcome"] == row["outcome"]
@@ -279,6 +315,26 @@ async def test_each_fixture_brief_gets_the_receipt_its_checks_earn(make_app, nam
         started = box.check_runner.started
         assert started[0] == ("inspect", "none") and ("serve", "none") in started
         assert any(action == "probe" and network.startswith("container:local-") for action, network in started)
+
+
+async def test_a_built_plugin_is_tested_through_domtest_and_trialled_on_the_commits_bytes(make_app):
+    row, receipt, box, app = await run_fixture(make_app, "plugin-dice-passes")
+    found = receipt["plugin"]
+    assert found["surfaces"] == {"tools": ["roll"], "commands": [], "panels": [], "network": False, "storage": False}
+    assert found["trial"]["label"] == "self-test" and found["trial"]["error"] is None and found["tests"] == 1
+    # The trial ran once, on exactly the bytes the receipt names: the commit's plugin/ folder, nothing of tests/.
+    assert app.plugin_runner.trials == [(found["hash"], {"tool": "roll", "args": {}})]
+    on_disk = projects.projects_dir(app.home.root) / "owner" / "plugin-dice-passes" / "plugin"
+    assert validate_plugin("dice_passes", {
+        path.relative_to(on_disk).as_posix(): path.read_bytes() for path in on_disk.rglob("*") if path.is_file()
+    }).hash == found["hash"]
+    # The check container's tests got Dom's lib (domtest and _dom), which is not in the project or its commit.
+    assert receipt["tests"]["exit"] == 0
+    assert not (on_disk.parent / "domtest.py").exists() and not (on_disk / "_dom").exists()
+    lines = projects.receipt_lines(receipt)
+    assert any(line.startswith("Plugin dice_passes: valid, trial passed (self-test, ") for line in lines)
+    assert "Plugin offers: tool roll (offline)." in lines
+    assert "rolled 50 dice" not in " ".join(lines)  # the plugin's own output is never a receipt line
 
 
 async def test_the_measure_no_receipt_says_done_when_a_check_failed(make_app):
