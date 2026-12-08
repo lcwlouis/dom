@@ -22,6 +22,19 @@ MAX_FILES = 10
 MAX_PARAMETERS = 4 * 1024
 SCOPES = ("owner_dm", "friend_dm", "group")
 NETWORK_NOTICE = "This plugin can reach the internet and your local network"
+# The plugin format in words, for whoever writes one (the build engine; the drafting model).
+PLUGIN_FORMAT = (
+    "plugin.toml starts with name, description and version. Optional network, storage, timeout_seconds and "
+    "memory_mb go before [[tools]], [[commands]] and [[panels]]. Tools declare name, description, parameters (a JSON "
+    "schema of type object) and scopes. Commands declare name, description and scopes. Panels declare id and title. "
+    "Scopes are owner_dm, friend_dm or group, default owner_dm. Network plugins may only use owner_dm. Use the "
+    "standard library and _dom. Decorate each matching function with tool, command or panel and end main.py with "
+    "run(). Tools take keyword arguments and return text. Commands take text and scope and return text. Panels take "
+    "no arguments and return data with only title, paragraphs (list of text), items (pairs) or table (columns and "
+    "rows). An offline owner-only plugin can opt in with storage = true and use load_storage() and save_storage(value) "
+    "for one 64 KB JSON blob. Include a zero-argument self_test decorator for a function that returns text or None "
+    "and raises on failure. Trials use empty disposable state and no network."
+)
 _NAME = re.compile(r"[a-z][a-z0-9_]{1,31}")
 _TOOL_NAME = re.compile(r"[a-zA-Z0-9_-]+")
 _SURFACE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")  # Telegram's command rule, also used for panel ids
@@ -235,9 +248,11 @@ def validate_plugin(name: str, files: dict[str, bytes]) -> Plugin:
     return Plugin(manifest, files, digest.hexdigest())
 
 
-def read_plugin(folder: Path) -> Plugin:
-    """Open only regular, non-linked files and bound reads before hashing or parsing."""
-    validate_name(folder.name)
+def read_plugin(folder: Path, name: str | None = None) -> Plugin:
+    """Open only regular, non-linked files and bound reads before hashing or parsing. The plugin is named after its
+    folder unless `name` is given (a plugin project keeps it in plugin/)."""
+    name = folder.name if name is None else name
+    validate_name(name)
     files: dict[str, bytes] = {}
     remaining = MAX_BYTES
     entries = 0
@@ -279,4 +294,4 @@ def read_plugin(folder: Path) -> Plugin:
         walk(fd)
     finally:
         os.close(fd)
-    return validate_plugin(folder.name, files)
+    return validate_plugin(name, files)

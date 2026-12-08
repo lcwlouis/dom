@@ -16,6 +16,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+from dom.web import APP_INDEX, NOT_BUILT
 from dom.web.api import GUARDED_GETS as HOME_GETS, router as api_router
 from dom.web.api_access import JSON_POSTS as ACCESS_POSTS, router as access_router
 from dom.web.api_chats import GUARDED_GETS as CHAT_GETS, JSON_POSTS as CHAT_POSTS, STICKER_PREVIEWS, STICKER_SETS, router as chats_router
@@ -29,6 +30,7 @@ from dom.web.api_media import GUARDED_PREFIX as MEDIA_GET_PREFIX, JSON_POSTS as 
 from dom.web.api_world import GUARDED_PREFIX as WORLD_GET_PREFIX, JSON_POSTS as WORLD_POSTS, router as world_router
 from dom.web.api_memory import GUARDED_GETS as MEMORY_GETS, JSON_POSTS as MEMORY_POSTS, router as memory_router
 from dom.web.api_activities import JSON_POSTS as ACTIVITY_POSTS, router as activities_router
+from dom.web.api_between import GUARDED_GETS as BETWEEN_GETS, JSON_POSTS as BETWEEN_POSTS, router as between_router
 from dom.web.api_onboarding import GUARDED_GETS as ONBOARDING_GETS, JSON_POSTS as ONBOARDING_POSTS, router as onboarding_router
 from dom.web.api_noticings import JSON_POSTS as NOTICINGS_POSTS, router as noticings_router
 from dom.web.api_search import GUARDED_GETS as SEARCH_GETS, router as search_router
@@ -115,7 +117,7 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
             # dom/web/api_google.py). With Access configured the callback needs an Access identity like any request.
             response = await call_next(request)
         elif (
-            request.url.path in HOME_GETS | MEMORY_GETS | SEARCH_GETS | ONBOARDING_GETS | TALK_GETS | JOBS_GETS | CHAT_GETS
+            request.url.path in HOME_GETS | MEMORY_GETS | SEARCH_GETS | ONBOARDING_GETS | TALK_GETS | JOBS_GETS | CHAT_GETS | BETWEEN_GETS
             or request.url.path == STICKER_PREVIEWS
             or request.url.path.startswith((
                 MEDIA_GET_PREFIX, TRACE_GET_PREFIX, WORLD_GET_PREFIX, FILES_GET_PREFIX, GUEST_FILES_GET_PREFIX, JOBS_GET_PREFIX,
@@ -127,7 +129,7 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
             request.method == "POST"
             and request.url.path in (
                 JSON_POSTS | PROVIDER_POSTS | STUDIO_POSTS | SPEND_POSTS | SERVICES_POSTS | VIEWER_JSON_POSTS | CHAT_POSTS
-                | MEMORY_POSTS | ACTIVITY_POSTS | WORK_POSTS | JOBS_POSTS | WAITING_POSTS | SYSTEM_POSTS | GOALS_POSTS | NOTICINGS_POSTS | MEDIA_POSTS
+                | MEMORY_POSTS | ACTIVITY_POSTS | WORK_POSTS | JOBS_POSTS | WAITING_POSTS | SYSTEM_POSTS | GOALS_POSTS | NOTICINGS_POSTS | MEDIA_POSTS | BETWEEN_POSTS
                 | WORLD_POSTS | TALK_POSTS | ACCESS_POSTS | GOOGLE_POSTS | ASSISTANT_POSTS | FILES_POSTS | GUEST_FILES_POSTS
                 | ONBOARDING_POSTS | (LOGIN_POSTS if login else set())
             )
@@ -181,6 +183,7 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
     web.include_router(waiting_router)
     web.include_router(goals_router)
     web.include_router(noticings_router)
+    web.include_router(between_router)
     web.include_router(system_router)
     web.include_router(talk_router)
     web.include_router(desktop_router)
@@ -230,6 +233,8 @@ async def serving(dom: App, auth: Auth | None, *, carried_session: str | None = 
         auth.sessions = StoreSessions(dom.store, auth.dev_token)
         if carried_session:
             await auth.sessions.adopt(carried_session)
+    if not APP_INDEX.is_file():
+        log.warning("%s Until then /app shows only that.", NOT_BUILT)
     server = DashboardServer(uvicorn.Config(
         create_app(
             dom, auth, hosts=dashboard_hosts(settings.port, settings.public_url) if auth.token_only else None, login_home=dom.config.home,

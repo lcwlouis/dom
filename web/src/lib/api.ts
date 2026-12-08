@@ -285,6 +285,7 @@ export type Permissions = {
   profile_photo_every_days: ProfileInterval;
   reply_controls: ReplyControls;
   jobs_limits: JobsLimits;
+  between_chats_pings: "off" | "shadow" | "on";
 };
 
 /** GET/POST /api/studio/limits (dom/web/studio_settings.py): `[studio.limits]` and what is left in the owner's DM. */
@@ -602,9 +603,43 @@ export type Reminder = {
   undeliverable: boolean;
   text: string;
   created_at: string;
+  /** A done or cancelled one-off whose time has passed: it comes back only with a new time. */
+  needs_time: boolean;
 };
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
 export type RemindersData = { linked?: string | null; reminders: Reminder[] };
+/** One row of the Between chats log: something Dom noticed or did between his chats. `shadow`: only logged, never done. */
+export type BetweenItem = {
+  id: number;
+  kind: "ask" | "follow_up" | "news";
+  what: string;
+  who: string;
+  source: string;
+  source_scope: "group" | "friend_dm";
+  chat_id: number;
+  pass_on: boolean;
+  source_msg_id: number | null;
+  target: string;
+  why: string;
+  state: "open" | "acting" | "waiting" | "done" | "dropped" | "expired";
+  state_label: string;
+  drop_reason: string | null;
+  shadow: boolean;
+  at: string;
+  updated_at: string;
+  deliveries: {
+    id: number;
+    kind: string;
+    status: string;
+    drop_reason: string | null;
+    at: string;
+    to: string;
+    unsent_at: string | null;
+    may_unsend: boolean;
+  }[];
+};
+export type BetweenRule = { id: number; text: string; source: "words" | "button" | "dashboard"; at: string };
+export type BetweenChatsData = { pings: "off" | "shadow" | "on"; rules: BetweenRule[]; items: BetweenItem[] };
 export type JobRunState =
   | "generating"
   | "deferred"
@@ -881,6 +916,19 @@ export type PluginReview = {
   panels: { id: string; title: string }[];
   documents: { path: string; removed: boolean; text: string; changes: string[] }[];
   notices: { network: string; storage: string };
+  /** The build that made this version (dom/web/api_system.py _build), or null for a plugin that was not built. */
+  build: PluginBuild | null;
+  update_note: string | null; // set for an update: the approved version it replaces is off while it waits
+  /** A network plugin's live checks (dom/web/api_system.py _live): Approve waits for one that passed. Null offline. */
+  live: { tries: number; left: number; passed: boolean; result: Trial | null } | null;
+};
+export type PluginBuild = {
+  task: string;
+  project: string;
+  commit: string;
+  lines: string[];
+  files_path: string | null;
+  tests: { path: string; text: string }[];
 };
 export type PanelResult = {
   plugin: string;

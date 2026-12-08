@@ -28,6 +28,7 @@ from dom.onboarding.engine import SetupError
 from dom.onboarding.modules import CLI_MODULES
 from dom.onboarding.steps.credentials import prepare_home
 from dom.desktop import network as desktop_network
+from dom.plugins import container_runner
 from dom.embedding import routed_embedding_client
 from dom.home import Home, init_home
 from dom.gifs import GifSearch
@@ -580,15 +581,28 @@ def main(argv: list[str] | None = None) -> int:
         try:
             config = load_config(args.home)
             if args.command == "desktop-setup":
-                print(
-                    f"Ensure the Docker bridge {config.desktop.network!r} uses {config.desktop.subnet} "
-                    f"and install {desktop_network.CHAIN} firewall rules in DOCKER-USER and INPUT.",
-                    flush=True,
-                )
+                settings = config.desktop
+                in_vm = desktop_network.in_vm()  # Docker Desktop: iptables in its VM, not here
+                # The plugin bridge only where plugins would run in containers: never on a host with Bubblewrap.
+                plugins = container_runner.uses_containers(config.home)
+                script = config.home / "desktop-firewall.sh"
+                chains = desktop_network.CHAIN + (f" and {desktop_network.PLUGIN_CHAIN}" if plugins else "")
+                then = (f"write the {chains} firewall rules for Docker Desktop's VM to {script}" if in_vm else
+                        f"install the {chains} firewall rules in DOCKER-USER and INPUT")
+                bridges = f"{settings.network!r} ({settings.subnet})" + (
+                    f" and {settings.plugin_network!r} ({settings.plugin_subnet}, inter-container traffic off)"
+                    if plugins else "")
+                print(f"Ensure the Docker bridge{'s' if plugins else ''} {bridges}, and {then}.", flush=True)
                 if not args.yes:
                     print("Dry run. Add --yes to apply the network and firewall changes.")
                     return 0
-                desktop_network.setup(config)
+                if in_vm:
+                    desktop_network.create_bridges(config, plugins=plugins)
+                    script.write_text(desktop_network.firewall_script(config, plugins))
+                    print(f"Wrote {script}. Apply it inside Docker's VM, on every VM start: "
+                          "docs/guides/desktop.md#docker-desktop-on-a-mac")
+                else:
+                    desktop_network.setup(config, plugins=plugins)
             else:
                 desktop_network.check(config, args.lan_address, args.lan_port, args.public_address)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:

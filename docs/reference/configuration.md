@@ -130,6 +130,8 @@ Init creates the tables below. Omitted triage, media and drafting tables use the
 | `desktop.profile_dir` | `""` | Local browser profile outside the instance home. Empty uses the sibling desktop-profile directory. A container named x keeps its profile in the same directory name plus -x. |
 | `desktop.network` | `"dom-desktop"` | Docker bridge name for local isolation. Every local container joins it. |
 | `desktop.subnet` | `"172.30.0.0/24"` | IPv4 CIDR of the desktop bridge. Choose a subnet separate from your LAN and other bridges. |
+| `desktop.plugin_network` | `"dom-plugins"` | Docker bridge for network plugins in the container runner (hosts without Bubblewrap). dom desktop-setup creates it with inter-container traffic off. |
+| `desktop.plugin_subnet` | `"172.30.1.0/24"` | IPv4 CIDR of the plugin bridge. It must not overlap subnet or your LAN. |
 | `desktop.port` | `18080` | Loopback host port for the default local container. Further containers take the next free ports. |
 | `desktop.max_steps` | `50` | Step budget (tool calls and model turns) of a desktop task the owner asked for. A task that runs out of steps or time is extended once without asking, then the owner is asked, up to three times this budget and 150 steps in all. Guest tasks follow this budget too while [desktop.guest] max_steps is unset. Dom's own tasks keep their planned budgets. |
 | `desktop.max_minutes` | `20` | Working-time budget, in minutes, of a desktop task the owner asked for; waiting for the owner does not count. The task is wrapped up shortly before it ends, and each extension adds a matching share. |
@@ -496,6 +498,14 @@ What chats you've turned on may know about what you're doing: one short sentence
 | `active_context.hold_seconds` | `30` | Seconds a new or more revealing line waits after its note reaches you before any chat sees it, so you can Undo it. |
 | `active_context.notify` | `"silent"` | Whether the note in your DM makes a sound. |
 | `active_context.jev_model` | `"typesafe/jev-1.14-20261014"` | The dated Jev build every activity-sharing check uses, with no fallbacks. Never the floating -latest alias. |
+
+## Between chats
+
+What Dom does across his chats on his own. Each part starts in `shadow`: Dom logs what he would have done on Today → Between chats and changes nothing else. See [Groups and friends](../guides/groups-and-friends.md#when-someone-asks-for-you).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `between_chats.pings` | `"shadow"` | When someone in a group or a friend's DM asks for you, Dom tells you in your DM and, in that chat, knows he did, so a second ask gets "I told him" instead of a second ping. off: only today's short alert when you are mentioned by your handle or replied to. shadow: the same alert, and Dom only logs what he would have done on the Between chats page. on: Dom does it. |
 
 See [Update and roll back](../guides/update-and-roll-back.md) for how `/update` and `dom deploy` switch releases.
 

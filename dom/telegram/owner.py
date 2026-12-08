@@ -206,6 +206,15 @@ def display_title(chat: dict, owner_id: int | None) -> str:
     return f"DM with {(name or ' '.join((chat.get('peer_name') or '').split()) or chat_id)[:50]}"
 
 
+def toast_title(chat: dict, owner_id: int | None) -> str:
+    """display_title inside an answer the owner reads, such as a dashboard toast: a chat with no name reads as a
+    neutral label, never as its raw id."""
+    title, chat_id = display_title(chat, owner_id), str(chat["chat_id"])
+    if title == chat_id[:60]:
+        return "a group with no name"
+    return "a friend's DM" if title == f"DM with {chat_id[:50]}" else title
+
+
 def _one_line(parts: list[str], limit: int = 400) -> str:
     text = ", ".join(parts)
     return text if len(text) <= limit else text[: limit - 1] + "…"
@@ -232,14 +241,14 @@ async def override_chat(
     chat = next((c for c in await app.store.list_approved_chats() if c["chat_id"] == str(resolved)), None)
     if chat is None or not await app.dispatch.override(resolved, command, before_catch_up=before_catch_up):
         return None
-    title = display_title(chat, app.owner_id)
+    title, shown = display_title(chat, app.owner_id), toast_title(chat, app.owner_id)
     if command == "/wake":
         await record_event(app, f"{who} woke Dom in {title}")
         if await app.dispatch.spend_paused(resolved):
-            return PresenceChange(f"Dom is up in {title}, but friends' chats are paused by a spend cap", True)
-        return PresenceChange(f"Dom is up in {title}")
+            return PresenceChange(f"Dom is up in {shown}, but friends' chats are paused by a spend cap", True)
+        return PresenceChange(f"Dom is up in {shown}")
     await record_event(app, f"{who} sent Dom to sleep in {title}")
-    return PresenceChange(f"Dom is asleep in {title}")
+    return PresenceChange(f"Dom is asleep in {shown}")
 
 
 LEAVABLE = ("approved", "pending_approval", "ignored")
@@ -261,7 +270,7 @@ async def leave_chat(app: App, chat_id: int, who: str) -> tuple[str, bool]:
         chat = await leavable_chat(app, resolved)
         if chat is None:
             return "unknown chat", False
-        title = display_title(chat, app.owner_id)
+        title, shown = display_title(chat, app.owner_id), toast_title(chat, app.owner_id)
         try:
             await retry_telegram(lambda: app.bot.leave_chat(resolved), sleep=app.sleep)
             result = f"Dom left {title}"
@@ -274,7 +283,7 @@ async def leave_chat(app: App, chat_id: int, who: str) -> tuple[str, bool]:
             return f"Couldn't leave: {message}", False
         await app.store.set_chat_auth_status(resolved, "left")
         await record_event(app, f"{who} tapped Leave on {title}: {result}")
-        return result, True
+        return result.replace(title, shown), True
 
 
 async def approved_chat(app: App, chat_id: int | str) -> dict | None:
@@ -296,32 +305,30 @@ async def fresh_start(app: App, chat_id: int, who: str, *, undo: bool = False) -
     if chat is None:
         return None
     resolved = int(chat["chat_id"])
-    title = display_title(chat, app.owner_id)
+    title, shown = display_title(chat, app.owner_id), toast_title(chat, app.owner_id)
     store = app.store
     if undo:
         if not await chat_window.undo_fresh(store, resolved):
-            return f"Nothing to undo in {title}."
+            return f"Nothing to undo in {shown}."
         await store.record_chat_event(resolved, FRESH_UNDONE_EVENT)
         await record_event(app, f"{who} undid the fresh start in {title}")
-        return f"Put the earlier messages back in {title}."
+        return f"Put the earlier messages back in {shown}."
     created_at = datetime.now(timezone.utc).isoformat()
     await record_event(app, f"{who} started {title} fresh")  # before the floor, so only Dom's own note is left in view
     first_id = await store.record_chat_event(resolved, FRESH_EVENT)
     await chat_window.start_fresh(store, resolved, first_id, created_at)
     async with pause_command_reply_recording():
         app.dispatch.request_memory_pass(resolved)  # what was never read into notes is read before it leaves the prompt
-    return f"Started {title} fresh. Nothing was deleted; /fresh undo puts it back."
+    return f"Started {shown} fresh. Nothing was deleted; /fresh undo puts it back."
 
 
 async def set_preset(app: App, chat: dict, name: str) -> str | None:
     preset = load_preset(app.home, name) if name else None
     if (name and preset is None) or not await app.store.set_chat_preset(chat["chat_id"], name):
         return None
-    title = display_title(chat, app.owner_id)
     label = preset.title if preset else "None"
-    message = f"Preset for {title}: {label}"
-    await record_event(app, message)
-    return message
+    await record_event(app, f"Preset for {display_title(chat, app.owner_id)}: {label}")
+    return f"Preset for {toast_title(chat, app.owner_id)}: {label}"
 
 
 async def set_traits(app: App, chat: dict, raw: dict[str, object]) -> str | None:
@@ -333,17 +340,15 @@ async def set_traits(app: App, chat: dict, raw: dict[str, object]) -> str | None
     if not await app.store.set_chat_traits(chat["chat_id"], traits.normalise(traits.decode(existing)) | cleaned):
         return None
     summary = ", ".join(f"{name} {round(value * 100)}%" for name, value in cleaned.items())
-    message = f"Traits for {display_title(chat, app.owner_id)}: {summary}"
-    await record_event(app, message)
-    return message
+    await record_event(app, f"Traits for {display_title(chat, app.owner_id)}: {summary}")
+    return f"Traits for {toast_title(chat, app.owner_id)}: {summary}"
 
 
 async def reset_traits(app: App, chat: dict) -> str | None:
     if not await app.store.set_chat_traits(chat["chat_id"], {}):
         return None
-    message = f"Traits for {display_title(chat, app.owner_id)}: reset to default"
-    await record_event(app, message)
-    return message
+    await record_event(app, f"Traits for {display_title(chat, app.owner_id)}: reset to default")
+    return f"Traits for {toast_title(chat, app.owner_id)}: reset to default"
 
 
 PENDING_DECISIONS = {"approve": "approved", "ignore": "ignored"}

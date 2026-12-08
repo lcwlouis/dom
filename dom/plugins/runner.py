@@ -292,6 +292,10 @@ def _seccomp(network: bool, machine: str | None = None) -> bytes:
 
 
 class PluginRunner:
+    """Plugins in Bubblewrap with a seccomp filter, on a Linux host that has it (the Pi)."""
+
+    kind = "Bubblewrap"
+
     def __init__(self, bwrap: str = "/usr/bin/bwrap", *, home: Path, store: Store | None = None):
         self.bwrap = Path(bwrap)
         self.home = home.resolve()
@@ -354,11 +358,21 @@ class PluginRunner:
             "--", str(executable), "-I", "-S", "-c", _BOOTSTRAP,
         ]
 
-    def self_test(self) -> bool:
+    def unavailable(self) -> str | None:
+        """Why this runner cannot work on this host at all, before any probe; None when it may."""
         if sys.platform != "linux" or not self.bwrap.is_file():
-            self.last_failure = f"Plugins need Linux and bubblewrap at {self.bwrap}."
+            return f"Plugins need Linux and bubblewrap at {self.bwrap}."
+        return None
+
+    def _probe_key(self) -> tuple:
+        """What a cached self-test result holds for: a change to any of it probes again."""
+        return (self.bwrap, self.home, sys.executable, sys.base_prefix)
+
+    def self_test(self) -> bool:
+        if reason := self.unavailable():
+            self.last_failure = reason
             return False
-        key = (self.bwrap, self.home, sys.executable, sys.base_prefix)
+        key = self._probe_key()
         with _PROBE_LOCK:
             cached = _PROBES.get(key)
             if cached is None or (not cached[0] and monotonic() - cached[2] >= FAILURE_RETRY_SECONDS):
@@ -382,21 +396,26 @@ class PluginRunner:
 
     def _probe_once(self, network: bool) -> str:
         with TemporaryDirectory(prefix="dom-plugin-probe-") as directory:
-            root = Path(directory)
-            sentinel = root / "private"
-            sentinel.write_text("test")
-            folder = root / "probe"
-            folder.mkdir()
-            (folder / "plugin.toml").write_text(
-                'name = "probe"\ndescription = "Isolation probe"\nversion = "1"\n'
-                f"network = {str(network).lower()}\n"
-                '[[tools]]\nname = "probe"\ndescription = "Check isolation"\nparameters = {type = "object"}\n'
-            )
-            (folder / "main.py").write_text(_PROBE_MAIN)
-            payload = json.dumps({
-                "tool": "probe", "args": {"path": str(sentinel), "home": str(self.home), "network": network},
-            })
-            return self._execute(read_plugin(folder), (payload + "\n").encode(), network)
+            plugin, payload = self._probe_plugin(Path(directory), network, _PROBE_MAIN)
+            return self._execute(plugin, payload, network)
+
+    def _probe_plugin(self, root: Path, network: bool, main: str, **args: object) -> tuple[Plugin, bytes]:
+        """The probe as a plugin in `root`, and its request: the probe tool gets a sentinel file's path and Dom's home,
+        which it must not see, whether it is online, and `args`."""
+        sentinel = root / "private"
+        sentinel.write_text("test")
+        folder = root / "probe"
+        folder.mkdir()
+        (folder / "plugin.toml").write_text(
+            'name = "probe"\ndescription = "Isolation probe"\nversion = "1"\n'
+            f"network = {str(network).lower()}\n"
+            '[[tools]]\nname = "probe"\ndescription = "Check isolation"\nparameters = {type = "object"}\n'
+        )
+        (folder / "main.py").write_text(main)
+        payload = json.dumps({
+            "tool": "probe", "args": {"path": str(sentinel), "home": str(self.home), "network": network, **args},
+        })
+        return read_plugin(folder), (payload + "\n").encode()
 
     def run(self, plugin_dir: Path, tool: str, args: dict, manifest: Manifest, *, approved_hash: str) -> str:
         return self.run_request(plugin_dir, {"tool": tool, "args": args}, manifest, approved_hash=approved_hash)
@@ -436,14 +455,18 @@ class PluginRunner:
         finally:
             _PROCESS.release()
 
-    def trial(self, snapshot: Plugin, sample: dict) -> dict:
-        """Run staged bytes offline with synthetic arguments and disposable empty state."""
+    def trial(self, snapshot: Plugin, sample: dict, *, network: bool = False) -> dict:
+        """Run staged bytes offline with synthetic arguments and disposable empty state. `network` is the owner's live
+        check of a reviewed network plugin (dom.plugins.registry.live_check): its self-test, online, with the same
+        limits and network guard as a live call."""
         if not self.self_test():
             raise PluginsUnavailable("Plugins are unavailable because the sandbox could not be verified.")
         if not _PROCESS.acquire(blocking=False):
             raise PluginBusy("plugin busy, try again")
         try:
             request = {**sample, "trial": True}
+            if network and snapshot.manifest.network:
+                return self._invoke(snapshot, request, True, structured=True)
             if snapshot.manifest.storage:
                 request["storage"] = None
                 return self._invoke(snapshot, request, False, structured=True, save_storage=lambda value: None)

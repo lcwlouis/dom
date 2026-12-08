@@ -23,14 +23,14 @@ from dom._version import VERSION
 from dom.briefs import LIMITS as BRIEF_LIMITS, write_brief
 from dom.cross_chat import MAX_REASON, MAX_TEXT
 from dom.desktop.receipts import describe_task, shown_status
-from dom.guard import check_local_private_text
+from dom.guard import check_local_private_text, check_url_private_text
 
 from dom.home import Home
 from dom.models import Scope
 from dom.notice import shorten
 from dom.presence import Habits, Presence
 from dom.scheduled import JobSpec, job_validation_message, schedule_label
-from dom.search import SearchClient, SearchRouter
+from dom.search import NoResults, SearchClient, SearchRouter
 from dom.skills import BODY_LIMIT, NAME_LIMIT, skills_list, view_text
 from dom.store import Store
 from dom.telegram.executor import FloodBudget, FloodBudgetExhausted, retry_telegram
@@ -687,6 +687,8 @@ def _web_search_tool(client: SearchClient | SearchRouter) -> Tool:
             return "search failed: request timed out"
         except httpx.HTTPStatusError as exc:
             return f"search failed: HTTP {exc.response.status_code}"
+        except NoResults:
+            return "search failed: no results came back, and no other search provider answered"
         except Exception as exc:
             return f"search failed: {type(exc).__name__}"
 
@@ -704,12 +706,17 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
         return "error: desktop tasks are available only in the owner's DM"
     try:
         build = projects.build_spec(args)
-    except projects.ProjectError as exc:
+        if build is not None and build.get("samples") and ctx.app is not None:  # checked again before each fetch
+            await asyncio.to_thread(check_url_private_text, ctx.app.config, ctx.app.home, build["samples"])
+    except (projects.ProjectError, ValueError) as exc:
         return f"error: Not started and not queued: {exc}."
     if build is not None and ctx.app is not None and not ctx.app.config.desktop.builds.enabled:
         return "error: Not started and not queued: builds are turned off ([desktop.builds] enabled = false). Tell the owner."
     if ctx.tainted:  # outside content may have asked for this task: it waits for the owner's Approve
         return await _hold_desktop_task(args, ctx, build)
+    drift = None  # read before the build starts changing the project
+    if build is not None and ctx.app is not None:
+        drift = await asyncio.to_thread(projects.plugin_drift, ctx.app.home.root, build)
     try:
         task_id = await ctx.desktop.enqueue(ctx.chat_id, args.get("brief"), args.get("container"), build=build)
     except ValueError as exc:  # nothing waits for a slot, so say so: the model once told the owner it was "on the waiting list"
@@ -717,6 +724,8 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     started = {"id": await ctx.store.public_id("d", task_id), "status": "pending"}
     if build is not None:
         started["project"] = projects.rel(build["kind"], build["name"])
+        if drift:
+            started["note"] = drift
     return json.dumps(started)
 
 
@@ -761,7 +770,10 @@ START_DESKTOP_TASK = Tool(
         "projects/owner/ on the desktop); for a new project also why (one line), and test_command and/or run_command with "
         "port (3000-5899). checks says what must pass for it to be done: build_test (default), build_run or "
         "build_test_run. No packages can be installed. When it ends, your own code checks it and writes a receipt; say "
-        "built, tests pass or it runs only when the receipt does, and that it is still running while it runs."
+        "built, tests pass or it runs only when the receipt does, and that it is still running while it runs. "
+        "A plugin build: give plugin (its name: lowercase letters, digits and underscores) and, the first time, why; "
+        "the project is plugin-<name> with the _ as -, its commands and checks are fixed (give no test_command, "
+        "run_command, port or checks), and it is done only when its tests pass and your plugin check passes."
     ),
     schema={"type": "object", "properties": {
         "brief": {"type": "string", "maxLength": 2000},
@@ -772,6 +784,7 @@ START_DESKTOP_TASK = Tool(
         "run_command": {"type": "string", "maxLength": projects.COMMAND_LIMIT},
         "port": {"type": "integer", "minimum": projects.PORTS.start, "maximum": projects.PORTS.stop - 1},
         "checks": {"type": "string", "enum": list(projects.CHECKS)},
+        "plugin": {"type": "string", "maxLength": 32},
     }, "required": ["brief"]},
     handler=_start_desktop_task, scopes={"owner_dm"}, live=True,
 )
@@ -1300,14 +1313,52 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
         scene=str(args.get("scene") or ""),
         undo=ctx.reply_turn, held=ctx.tainted,
         owner_texts=ctx.owner_texts if ctx.owner_texts_unread and ctx.sender_id == ctx.owner_id else None,
-        sent_as_asked=ctx.taint.sent_as_asked,
+        sent_as_asked=ctx.taint.sent_as_asked, ask=args.get("ask"),
     )
+
+
+async def _between_chats(args: dict, ctx: TurnCtx) -> str:
+    if ctx.app is None or not ctx.is_owner_dm() or ctx.sender_id != ctx.owner_id:
+        return "Only the owner can change what you carry between chats."
+    if ctx.tainted and args.get("action") in ("add", "remove"):  # outside content may have asked for this
+        return (
+            "error: Not changed: you read outside content in this turn, so only the owner changes these rules. Tell "
+            "him he can say it again in a new message, or change them on the Between chats page."
+        )
+    return await ctx.app.dispatch.cross_chat.rule(args)
+
+
+BETWEEN_CHATS = Tool(
+    name="between_chats",
+    description=(
+        "Save, list or remove the owner's rules about what you carry between his chats: pinging him in this DM when "
+        "someone elsewhere asks for him, and passing his answers back. Save one whenever he tells you to stop, or that "
+        "something is fine (\"stop pinging me from the book club\", \"don't ping me about memes\"), before you say you "
+        "will. Without a description a rule is a switch kept exactly; with one (\"memes\") it is a lesson you weigh."
+    ),
+    schema={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["add", "list", "remove"]},
+            "effect": {"type": "string", "enum": ["never", "ask", "free"], "description": "add: never, ask him first, or fine"},
+            "about": {"type": "string", "enum": ["pings", "everything"], "description": "add: what it covers (default pings)"},
+            "chat": {"type": "string", "description": "add: the one chat it is about, by title or ID"},
+            "person": {"type": "string", "description": "add: the one person it is about, by name or handle"},
+            "description": {"type": "string", "maxLength": 300, "description": "add: what kind of thing, in his words"},
+            "id": {"type": "integer", "description": "remove: the rule's number"},
+        },
+        "required": ["action"],
+        "additionalProperties": False,
+    },
+    scopes={"owner_dm"},
+    handler=_between_chats,
+)
 
 
 async def _tell_owner(args: dict, ctx: TurnCtx) -> str:
     if ctx.app is None or ctx.scope not in ("group", "friend_dm") or ctx.chat_id == ctx.owner_id:
         return "This is only for contacting the owner from another conversation."
-    return await ctx.app.dispatch.cross_chat.tell_owner(ctx.chat_id, args.get("text"), args.get("reason"))
+    return await ctx.app.dispatch.cross_chat.tell_owner(ctx.chat_id, ctx.scope, args.get("text"), args.get("reason"))
 
 
 _DELIVERY_FIELDS = {
@@ -1333,6 +1384,7 @@ MESSAGE_CHAT = Tool(
             "voice": {"type": "boolean", "description": "Send as a voice note instead of plain text (uses Studio TTS)"},
             "video_note": {"type": "boolean", "description": "Send as a round video note / telebubble (uses Studio video)"},
             "scene": {"type": "string", "maxLength": 200, "description": "Optional scene description when video_note=true"},
+            "ask": {"type": "integer", "description": "When this passes on the owner's answer to an ask, its number"},
             **_DELIVERY_FIELDS,
         },
         "required": ["chat", "text", "reason"],
@@ -1480,6 +1532,8 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         owner_only.extend((PROPOSE_MEMORY_EDIT_TOOL, MEMORY_CHECKUP_TOOL))
     if app.config.jobs.enabled:
         owner_only.extend((PROPOSE_JOB_TOOL, JOBS_TOOL))
+    if app.config.between_chats.pings != "off":  # a setting too: rules matter only while pings are watched
+        owner_only.append(BETWEEN_CHATS)
     if app.config.studio.event_day_max_multiplier > 1 and any(
         getattr(app.config.studio, switch) for switch in ("voice", "video_notes", "images", "special")
     ):

@@ -62,7 +62,10 @@ until explicitly restored) or delete it. To schedule a reminder, ask Dom in your
 "remind me to stretch at 9pm". A task such as "to stretch" or timing such as "at 9pm" marks it
 as a scheduling request. If the tool hasn't succeeded, Dom gets one more chance to schedule the
 reminder or ask for missing details. Check, cancel or delete reminders on the dashboard's Reminders page or via
-`/reminders`. Finished desktop tasks,
+`/reminders`. The page groups them as upcoming, repeating, done and cancelled; you can select several to cancel,
+reinstate or delete them at once, and reinstate a done or cancelled one. A reinstated reminder keeps its time when that
+is still ahead, a repeating one picks up at its next time, and a one-off whose time has passed asks you for a new one.
+A reminder Dom held for your review stays with its card under Waiting for you. Finished desktop tasks,
 finished self-directed tasks (with their saved screenshots) and settled
 approval cards can be deleted from their dashboard pages and via `/tasks`,
 `/ownwork` and `/proposals`. Every delete moves the item's files and writes its

@@ -244,8 +244,6 @@ async def test_goal_checkin_respects_rhythm_and_opener_daily_limit(make_app):
 
 async def test_goals_owner_only_api(make_app, browser):
     app = make_app()
-    now = app.dispatch.now()
-    rid = await app.store.public_id("r", await app.dispatch.reminders.create((now + timedelta(hours=5)).replace(tzinfo=None).isoformat(), "Check budget"))
 
     async with browser(app) as client:
         # Auth and same-origin JSON required
@@ -262,23 +260,16 @@ async def test_goals_owner_only_api(make_app, browser):
         assert data["ok"] is True
         gid = data["goal"]["id"]
 
-        # Read list & detail
+        # Read the list
         listing = (await client.get("/api/goals")).json()
         assert len(listing["goals"]) == 1
         assert set(listing["categories"]) == {c for c in CATEGORIES if c}
         assert set(listing["rhythms"]) == {r for r in RHYTHMS if r}
         assert listing["statuses"] == list(STATUSES)
+        assert listing["goals"][0]["text"] == "Save 20% of income"
 
-        detail = (await client.get(f"/api/goals/{gid}")).json()["goal"]
-        assert detail["text"] == "Save 20% of income"
-
-        # Update + progress note + link/unlink reminder + status change
+        # Update + status change
         assert (await client.post("/api/goals/update", json={"id": gid, "text": "Save 25%", "clear_target_date": True}, headers=JSON)).json()["goal"]["target_date"] is None
-        assert (await client.post("/api/goals/note", json={"id": gid, "note": "Hit 22% in Jan"}, headers=JSON)).json()["goal"]["progress_note"] == "Hit 22% in Jan"
-        linked = (await client.post("/api/goals/link-reminder", json={"goal_id": gid, "reminder_id": rid}, headers=JSON)).json()["goal"]
-        assert [x["id"] for x in linked["reminders"]] == [rid]
-        unlinked = (await client.post("/api/goals/unlink-reminder", json={"goal_id": gid, "reminder_id": rid}, headers=JSON)).json()["goal"]
-        assert unlinked["reminders"] == []
         assert (await client.post("/api/goals/status", json={"id": gid, "status": "done", "note": "Reached!"}, headers=JSON)).json()["goal"]["status"] == "done"
 
         # Status filter
@@ -288,9 +279,22 @@ async def test_goals_owner_only_api(make_app, browser):
         # Home shows active count
         assert (await client.get("/api/home")).json()["goals"] == {"active_count": 0}
 
-        # Delete
-        created_at = detail["created_at"]
-        assert (await client.post("/api/goals/delete", json={"id": gid, "expected": "stale"}, headers=JSON)).status_code == 409
-        deleted = await client.post("/api/goals/delete", json={"id": gid, "expected": created_at}, headers=JSON)
-        assert deleted.status_code == 200 and deleted.json()["goals"] == []
-        assert (await client.get(f"/api/goals/{gid}")).status_code == 404
+
+async def test_the_unused_goal_routes_are_gone(make_app, browser):
+    """The dashboard reads the list and creates, updates and sets the status of a goal. Notes, reminder links and
+    deleting are Dom's `goals` tool; a single goal is read from the list."""
+    from dom.web.api_goals import JSON_POSTS
+
+    assert JSON_POSTS == {"/api/goals/create", "/api/goals/update", "/api/goals/status"}
+    app = make_app()
+    goal = await app.goals.create("Read more")
+    async with browser(app) as client:
+        assert (await client.get(f"/api/goals/{goal['public_id']}")).status_code == 404
+        for name, body in (
+            ("note", {"id": goal["public_id"], "note": "x"}), ("delete", {"id": goal["public_id"], "expected": "x"}),
+            ("link-reminder", {"goal_id": goal["public_id"], "reminder_id": "r000000000000000"}),
+            ("unlink-reminder", {"goal_id": goal["public_id"], "reminder_id": "r000000000000000"}),
+        ):
+            assert (await client.post(f"/api/goals/{name}", json=body, headers=JSON)).status_code in (403, 404, 405), name  # the guard refuses a POST nobody lists
+        [kept] = (await client.get("/api/goals")).json()["goals"]
+        assert kept["text"] == "Read more" and kept["progress_note"] == ""

@@ -88,10 +88,41 @@
     <Card.Content class="grid gap-4">
       <p class="text-sm text-muted-foreground">SHA-256 <span class="font-mono break-all">{item.hash}</span></p>
       <Notices network={item.network} storage={item.storage} notices={item.notices} storageOff />
+      {#if item.update_note}
+        <p class="text-sm">{item.update_note}</p>
+      {/if}
       {#if item.surfaces_changed}
         <p class="flex items-start gap-2 text-sm text-amber"><TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />Declared commands, panels, tools, network access or storage changed since the approved version.</p>
       {/if}
+      {#if item.build}
+        <section aria-labelledby="r-build" class="grid gap-1 text-sm">
+          <h2 id="r-build" class="kicker">Build</h2>
+          <p class="break-words">Built in <span class="font-mono">#{item.build.task}</span> · tests pass · trial passed</p>
+          <p class="break-words text-muted-foreground">
+            Commit <span class="font-mono break-all">{item.build.commit.slice(0, 12)}</span> of
+            {#if item.build.files_path}<a href={item.build.files_path} class="font-mono text-signal-strong underline-offset-4 hover:underline">projects/{item.build.project}</a>{:else}<span class="font-mono">projects/{item.build.project}</span>{/if}
+          </p>
+          {#if item.build.lines.length}
+            <details>
+              <summary class="cursor-pointer text-muted-foreground">Receipt, checked by Dom's code</summary>
+              <ul class="mt-1 grid gap-0.5 break-words">{#each item.build.lines as line, index (index)}<li>{line}</li>{/each}</ul>
+            </details>
+          {/if}
+        </section>
+      {/if}
       <TrialNote trial={item.test_run} pending={item.status !== "disabled"} />
+      {#if item.live}
+        <section aria-labelledby="r-live" class="grid gap-1 text-sm">
+          <h2 id="r-live" class="kicker">Live check</h2>
+          <p class="text-muted-foreground">Its build had no internet, so its tests ran on saved pages. Approve waits until its self-test passes once with the internet on, after you read the code. {item.live.left} of {item.live.tries + item.live.left} tries left.</p>
+          {#if item.live.result}
+            <details open={item.live.result.failed} class="rounded-lg border bg-raised/50 px-3 py-2">
+              <summary class="cursor-pointer font-medium {item.live.result.failed ? 'text-coral' : ''}">Live check {item.live.result.failed ? "failed" : "passed"} · {item.live.result.label} · {item.live.result.elapsed_ms} ms</summary>
+              <p class="mt-2 font-mono text-[0.8rem] break-words whitespace-pre-wrap text-muted-foreground">{item.live.result.detail}</p>
+            </details>
+          {/if}
+        </section>
+      {/if}
 
       <section aria-labelledby="r-tools" class="grid gap-1 text-sm">
         <h2 id="r-tools" class="kicker">Tools</h2>
@@ -119,9 +150,31 @@
         </section>
       {/each}
 
+      {#if item.build?.tests.length}
+        <details aria-label="Tests, not shipped" class="grid gap-2 rounded-lg border p-3">
+          <summary class="cursor-pointer text-sm font-semibold">Tests · not shipped ({item.build.tests.length})</summary>
+          <p class="mt-2 text-sm text-muted-foreground">The build's tests passed in Dom's check container. They stay in the project and are not part of the plugin you approve.</p>
+          {#each item.build.tests as file (file.path)}
+            <section aria-label={`Test ${file.path}`} class="mt-2 grid gap-2">
+              <h3 class="font-mono text-sm font-semibold">{file.path} · Not shipped</h3>
+              {#if file.text}
+                <Code text={file.text} path={file.path} focusable class="max-h-96 overflow-auto rounded-lg border bg-raised/50 p-3 text-[0.8rem] break-words whitespace-pre-wrap" />
+              {:else}
+                <p class="text-sm text-muted-foreground">Too long to show here; it is in the project.</p>
+              {/if}
+            </section>
+          {/each}
+        </details>
+      {/if}
+
       <div class="flex flex-wrap gap-2 border-t pt-4">
         {#if item.status === "pending"}
-          {#if item.reviewed}
+          {#if item.reviewed && item.live && !item.live.passed}
+            <Button disabled={busy || item.live.left === 0} onclick={() => act("/api/system/plugins/live", same, false)}>Try it live</Button>
+            {#if item.live.result?.failed}
+              <Button variant="outline" disabled={busy} onclick={() => act("/api/system/plugins/fix", same, false)}>Ask Dom to fix</Button>
+            {/if}
+          {:else if item.reviewed}
             <Button disabled={busy} onclick={() => act("/api/system/plugins/decide", { ...same, decision: "approve" }, true)}>Approve</Button>
           {:else}
             <Button disabled={busy} onclick={() => act("/api/system/plugins/reviewed", same, false)}>I've read this code</Button>

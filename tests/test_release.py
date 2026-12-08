@@ -34,7 +34,11 @@ def repo(tmp_path):
     git(source, "commit", "-qm", "first")
     git(source, "tag", "v0.9.0")
     (source / "marker.txt").write_text("v0.10.0\n")
-    git(source, "commit", "-qam", "second")
+    bundle = source / release.DASHBOARD
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text("<!doctype html>")  # a release tag carries the built dashboard
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "second")
     git(source, "tag", "-am", "release", "v0.10.0")  # annotated: the commit is the tag's target
     for name in ("v0.11.0-rc1", "extra", "release-v0.20.0", "v1.0"):
         git(source, "tag", name)
@@ -237,6 +241,19 @@ def test_staging_failure_never_stops_the_bot(repo, layout):
     assert not result.ok and "uv sync" in result.message
     assert systemd.calls == [] and lay.app.resolve() == lay.releases / "c0ffee0"
     assert not (lay.releases / "v0.10.0").exists()
+
+
+def test_a_tag_without_the_built_dashboard_is_refused_before_the_bot_stops(repo, layout):
+    lay, home = layout
+    git(repo, "rm", "-q", release.DASHBOARD)
+    git(repo, "commit", "-qm", "main never carries the build")
+    git(repo, "tag", "-am", "release", "v0.12.0")
+    systemd = FakeSystemd(lay, home)
+    synced = []
+    result = release.deploy(lay, home, repo.as_uri(), "v0.12.0", sync=synced.append, systemctl=systemd)
+    assert not result.ok and "no built dashboard" in result.message and "kept running c0ffee0" in result.message
+    assert systemd.calls == [] and synced == [] and lay.app.resolve() == lay.releases / "c0ffee0"
+    assert not (lay.releases / "v0.12.0").exists()
 
 
 def test_backup_failure_restarts_the_current_release_without_switching(repo, layout):

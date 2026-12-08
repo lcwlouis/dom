@@ -147,6 +147,7 @@ async def test_turn_timing_bar_and_call_details_are_owner_only(make_app, browser
     ("memory_fact", "import:muse", "Memory imported from Muse"),
     ("skill", "desktop", "Skill proposed after a desktop task"),
     ("plugin", "draft_plugin", "Plugin draft"),
+    ("plugin", "build", "Plugin made by a build"),
 ])
 def test_proposal_labels_are_sentences(kind, source, label):
     from dom.web.shared import _proposal_label

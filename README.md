@@ -65,8 +65,11 @@ follow [Run Dom on a Raspberry Pi](docs/guides/raspberry-pi.md).
    ```sh
    git clone https://github.com/lcwlouis/dom.git
    cd dom
+   git checkout "$(git tag --list --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"   # the newest release
    uv sync --frozen
    ```
+
+   Install from a release tag: only tags carry the built dashboard, `main` does not.
 
 3. **Set it up.** This makes a home folder for Dom's settings and memory, takes your keys, checks each one and starts
    Dom:

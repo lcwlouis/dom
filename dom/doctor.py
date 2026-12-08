@@ -7,7 +7,6 @@ import ipaddress
 import json
 import logging
 import math
-import os
 import re
 import shutil
 import sqlite3
@@ -26,7 +25,7 @@ import httpx
 from pydantic import BaseModel
 
 from dom.backup import ARCHIVE_NAME
-from dom.config import Config, DesktopConfig, ProviderEndpoint, validate_config
+from dom.config import Config, DesktopConfig, ProviderEndpoint, WebConfig, validate_config
 from dom import service, video_links, workspace
 from dom.desktop.sandbox import desktop_profile_path, valid_remote_url
 from dom.embedding import EmbeddingProvider
@@ -34,12 +33,14 @@ from dom.home import LIMITS, MAX_SOUL, Home
 from dom.jev import JevClient, JevUnavailable
 from dom.adapters import adapter_for
 from dom.llm import MissingProviderKey
+from dom.plugins.container_runner import ContainerRunner, choose as choose_runner
 from dom.plugins.runner import PluginRunner
 from dom.search import SearchClient, search_provider_available, search_provider_kind
 from dom.selfwork import GUARD_KEY
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
 from dom.store.store import ERA_SUSPECT, TARGET_VERSION
 from dom.usage import UsageRecorder, provider_address
+from dom import web as dashboard
 from dom.web.auth import Auth
 
 Status = Literal["ok", "warn", "fail"]
@@ -56,8 +57,25 @@ class Check:
     detail: str
 
 
-def bwrap_available(runner: PluginRunner) -> bool:
-    return sys.platform == "linux" and runner.bwrap.is_file() and os.access(runner.bwrap, os.X_OK)
+def _plugin_runner(runner: PluginRunner) -> list[Check]:
+    """Which runner plugins use here (container_runner.choose), and whether its isolation self-test passes."""
+    if reason := runner.unavailable():
+        return [Check("warn", "plugin runner", "bwrap", "plugins", f"{reason} Install bubblewrap on Linux, or Docker, to enable plugins."),
+                Check("warn", "plugin sandbox", "plugin.sandbox", "plugins", "Install a plugin runner before the isolation self-test.")]
+    if isinstance(runner, ContainerRunner):
+        found = Check("ok", "plugin runner", "bwrap", "plugins", "Containers: no Bubblewrap here, so each plugin call runs in a fresh, "
+                      "locked-down Docker container from a pinned image.")
+    else:
+        found = Check("ok", "plugin runner", "bwrap", "plugins", "Bubblewrap.")
+    if not runner.self_test():
+        return [found, Check("warn", "plugin sandbox", "plugin.sandbox", "plugins", f"Isolation self-test failed ({runner.kind}): {runner.last_failure}")]
+    checks = [found, Check("ok", "plugin sandbox", "plugin.sandbox", "plugins", f"Isolation self-test passed ({runner.kind}).")]
+    if isinstance(runner, ContainerRunner):  # Bubblewrap's self-test already covers the network
+        if reason := runner.network_ready():
+            checks.append(Check("warn", "network plugins", "plugin.sandbox", "plugins", f"Off: {reason}. Offline plugins still work."))
+        else:
+            checks.append(Check("ok", "network plugins", "plugin.sandbox", "plugins", "The plugin network reaches the internet but not the LAN."))
+    return checks
 
 
 def _soul(home: Home) -> Check:
@@ -412,7 +430,13 @@ def _config_checks(config: Config) -> list[Check]:
             web = Check("ok", "web", "web", "dashboard", "Dashboard authentication settings are valid.")
     else:
         web = Check("ok", "web", "web", "dashboard", "Disabled.")
-    return [owner, zone, web, _desktop(config)]
+    return [owner, zone, web, *([_dashboard()] if config.web.enabled else []), _desktop(config)]
+
+
+def _dashboard() -> Check:
+    if dashboard.APP_INDEX.is_file():
+        return Check("ok", "dashboard", "dashboard", "dashboard", "The app is built.")
+    return Check("warn", "dashboard", "dashboard", "dashboard", dashboard.NOT_BUILT)
 
 
 async def _telegram_call(http: httpx.AsyncClient, token: str, method: str, data: dict):
@@ -672,16 +696,10 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
     if wanted("jobs") and config is not None and not misplaced_key:
         checks.extend((*_jobs_setup(config), *_scheduled_jobs(config, home)))
     if wanted("plugins"):
-        runner = PluginRunner(home=home)
-        if bwrap_available(runner):
-            checks.append(Check("ok", "bwrap", "bwrap", "plugins", "Bubblewrap is available."))
-            checks.append(
-                Check("ok", "plugin sandbox", "plugin.sandbox", "plugins", "Isolation self-test passed.") if runner.self_test()
-                else Check("warn", "plugin sandbox", "plugin.sandbox", "plugins", "Isolation self-test failed. Check bubblewrap and Linux namespace support.")
-            )
-        else:
-            checks.append(Check("warn", "bwrap", "bwrap", "plugins", "Install bubblewrap on Linux to enable plugins."))
-            checks.append(Check("warn", "plugin sandbox", "plugin.sandbox", "plugins", "Install bubblewrap before running the isolation self-test."))
+        checks.extend(_plugin_runner(choose_runner(
+            home, None, config.desktop if config is not None else DesktopConfig(),
+            config.web.port if config is not None else WebConfig().port,
+        )))
     if online and config is not None and not misplaced_key:
         try:
             checks.extend(asyncio.run(_online(config, modules=modules)))
@@ -694,7 +712,7 @@ TROUBLESHOOTING = "docs/guides/troubleshooting.md"
 # Every check id that docs/guides/troubleshooting.md has a section for. `openrouter.spend` and `models` are families:
 # one section covers `openrouter.spend.<variable>` and every `models.<role>` without a section of its own.
 DOCUMENTED_IDS = frozenset({
-    "backups", "bwrap", "config", "config.unknown", "database", "desktop", "disk", "gifs", "google.client",
+    "backups", "bwrap", "config", "config.unknown", "dashboard", "database", "desktop", "disk", "gifs", "google.client",
     "google.connected", "home", "jobs.budget", "jobs.paused", "jobs.prereq", "jobs.search", "memory", "models",
     "models.chat", "models.search", "models.triage", "online", "openrouter.spend", "owner", "plugin.sandbox",
     "secrets", "self-work", "service.oom-policy", "soul", "studio", "stt", "t3", "telegram.bot-change",

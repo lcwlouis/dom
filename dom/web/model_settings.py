@@ -79,7 +79,7 @@ from dom.embedding import EmbeddingProvider
 from dom.jev import DEFAULT_BASE_URL as DECISIONS_BASE_URL, JevClient, JevUnavailable
 from dom.llm import ChatClient, FallbackClient, MissingProviderKey, ProviderBudgetError, openrouter_host
 from dom.provider_budget import budget_line
-from dom.search import PROVIDER_INFO, SearchClient, search_provider_kind
+from dom.search import PROVIDER_INFO, NoResults, SearchClient, SearchOutcome, search_provider_kind
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
 from dom.usage import ModelCallSkipped, is_local_url, model_request, on_own_network, provider_address, unroutable_address
 from dom.studio.policy import switch_servable
@@ -98,12 +98,14 @@ PROFILE_INTERVAL_PATH = PERMISSIONS_PATH + "/profile-interval"
 PROFILE_INTERVAL = ("studio", "profile_photo_every_days")
 REPLY_CONTROLS_PATH = PERMISSIONS_PATH + "/reply-controls"
 JOBS_LIMITS_PATH = PERMISSIONS_PATH + "/jobs"
+PINGS_PATH = PERMISSIONS_PATH + "/between-chats"
+PINGS = ("between_chats", "pings")
 MAX_JOB_SPEND_USD = 100_000.0
 MAX_JOB_ACTIVE_LIMIT = 1_000
 # Serialises the dashboard's config.toml writes, which run in a thread.
 _CONFIG_WRITE = asyncio.Lock()
 JSON_POSTS = {
-    API_PATH, API_PATH + "/test", PERMISSIONS_PATH, DESKTOP_STEPS_PATH, PROFILE_INTERVAL_PATH, REPLY_CONTROLS_PATH,
+    API_PATH, API_PATH + "/test", PERMISSIONS_PATH, DESKTOP_STEPS_PATH, PROFILE_INTERVAL_PATH, REPLY_CONTROLS_PATH, PINGS_PATH,
     JOBS_LIMITS_PATH,
 }
 MAX_BODY = 32 * 1024
@@ -1133,6 +1135,13 @@ class Permissions(BaseModel):
     profile_photo_every_days: Literal[1, 7, 14, 30]
     reply_controls: ReplyControlsView
     jobs_limits: JobsLimitsView
+    between_chats_pings: Literal["off", "shadow", "on"]
+
+
+class PingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=REVISION)
+    pings: Literal["off", "shadow", "on"]
 
 
 class ProfileIntervalUpdate(BaseModel):
@@ -1248,10 +1257,11 @@ def _permissions(snapshot: Snapshot) -> Permissions:
             run_usd=config.jobs.run_usd,
             active_limit=config.jobs.active_limit,
         ),
+        between_chats_pings=config.between_chats.pings,
     )
 
 
-def _with_permission(config: Config, path: tuple[str, ...], value: bool | int) -> Config:
+def _with_permission(config: Config, path: tuple[str, ...], value: bool | int | str) -> Config:
     """A copy of the running config with one setting changed; everything else stays as it runs now."""
     key, *rest = path
     if not rest:
@@ -1289,7 +1299,7 @@ async def update_permission(request: Request) -> Permissions:
 
 
 async def _save_now(
-    app: App, revision: str, path: tuple[str, ...], value: bool | int,
+    app: App, revision: str, path: tuple[str, ...], value: bool | int | str,
     check: Callable[[Config], None] | None = None, after: Callable[[bool], Awaitable[None]] | None = None,
 ) -> Snapshot:
     """Save one setting to config.toml and the running config, or to neither: one config write at a time, the disk
@@ -1314,6 +1324,15 @@ async def update_profile_interval(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, ProfileIntervalUpdate)
     saved = await _save_now(app, update.revision, PROFILE_INTERVAL, update.days)
+    return await asyncio.to_thread(_permissions, saved)
+
+
+@router.post(PINGS_PATH)
+async def update_pings(request: Request) -> Permissions:
+    """Pings between chats: off, shadow or on (cross-chat initiative §5.5). Read on every use, so a save applies at once."""
+    app = owner_app(request)
+    update = await _input(request, PingsUpdate)
+    saved = await _save_now(app, update.revision, PINGS, update.pings)
     return await asyncio.to_thread(_permissions, saved)
 
 
@@ -1401,7 +1420,7 @@ async def save_values(
 
 
 def _save_setting(
-    home: Path, revision: str, path: tuple[str, ...], setting: bool | int,
+    home: Path, revision: str, path: tuple[str, ...], setting: bool | int | str,
     check: Callable[[Config], None] | None = None,
 ) -> Snapshot:
     current = _snapshot(home)
@@ -1474,7 +1493,10 @@ async def _probe_search(
         client = SearchClient(validated, key, http, usage=app.dispatch.usage)
         async with asyncio.timeout(TEST_TIMEOUT):
             with model_request("search", None, allowed):
-                outcome = await client.search_with_meta("test", fallback=fallback, timeout=TEST_TIMEOUT)
+                try:
+                    outcome = await client.search_with_meta("test", fallback=fallback, timeout=TEST_TIMEOUT)
+                except NoResults:  # reachable and speaking JSON, which is what this tests: flaky engines never block a save
+                    outcome = SearchOutcome("", client.provider, client.label, client.address, result_count=0)
         detail = (
             f"Answered by {outcome.label} ({outcome.result_count} results)"
             if outcome.result_count is not None

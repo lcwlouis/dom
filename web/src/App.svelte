@@ -11,6 +11,7 @@
   import { cn } from "$lib/utils";
   import Access from "./routes/Access.svelte";
   import Gallery from "./routes/Gallery.svelte";
+  import BetweenChats from "./routes/BetweenChats.svelte";
   import Briefs from "./routes/Briefs.svelte";
   import Chat from "./routes/Chat.svelte";
   import Chats from "./routes/Chats.svelte";
@@ -170,6 +171,8 @@
           <Jobs destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "files"}
           <Files destination={where.destination} tab={where.tab} />
+        {:else if where.tab?.id === "between"}
+          <BetweenChats destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "briefs"}
           <Briefs destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "plugins" && review.length === 2}

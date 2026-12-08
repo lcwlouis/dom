@@ -17,8 +17,13 @@ BotFather and create the account.
 ```sh
 git clone https://github.com/lcwlouis/dom.git
 cd dom
+git checkout "$(git tag --list --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
 uv sync --frozen
 ```
+
+Install from a release tag like this, not from `main`: a release tag carries the built dashboard, and `main` holds only
+its sources. Git says you are in "detached HEAD" state; that is expected. To run a checkout of `main` anyway, build the
+dashboard first, as in [Contributing](../../CONTRIBUTING.md#set-up-a-checkout).
 
 ## Set up Dom
 
