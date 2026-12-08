@@ -112,6 +112,15 @@ QUESTIONS: dict[str, dict] = {
             "Do the owner's new messages ask Dom to add, start or track a goal, a task or a to-do?" + _NOT_A_REQUEST
         ),
     },
+    "plugin_pitches": {
+        "type": "choice",
+        "criteria": _YES_NO,
+        "instructions": (
+            "Do the owner's new messages ask Dom to stop, or to start again, offering to build plugins for him (Dom's "
+            "plugin pitches)? Saying no to one pitch is not this; asking to stop them all, or turn them back on, is."
+            + _NOT_A_REQUEST
+        ),
+    },
 }
 
 

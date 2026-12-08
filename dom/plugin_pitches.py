@@ -12,7 +12,10 @@ A pitch is a noticing of kind `plugin`, made in the nightly noticings pass:
 - Pace: one pitch a week and one open at a time, none while the owner is away (no message from him for three days)
   and none while builds are off.
 
-Pitches run in shadow for now: a pitch that would have been made is kept as a `shadow` row and nothing is sent.
+The pitch goes out as the day's noticing card, with Build it, Not now and Not that. Build it is the owner's start
+approval: Dom's code starts the plugin build (spec §3), and the plugin card afterwards is the second gate. Not now puts
+it off for 30 days; Not that declines it for 180 days and Jev is told so. The `[plugins] pitches` switch (Settings, or
+"stop pitching plugins" in words) is read here, so no pitch is made or sent while it is off.
 """
 
 from __future__ import annotations
@@ -36,7 +39,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 KIND = "plugin"
-MODE = "shadow"  # "shadow" keeps the pitch as a row and sends nothing
 EVIDENCE_DAYS = 14
 EVIDENCE_ROWS = 200  # owner-DM rows read for checking the cited ids
 EVIDENCE_SHOWN = 60  # of them, the older ones shown to the noticings call
@@ -94,6 +96,19 @@ class Evidence:
     refused: dict[str, int] = field(default_factory=dict)
 
 
+def enabled(app: App) -> bool:
+    """Pitches are on (`[plugins] pitches`) and could be acted on: builds are on and there is a desktop."""
+    return bool(app.config.plugins.pitches and app.config.desktop.builds.enabled and app.desktop_worker is not None)
+
+
+def card_text(row: dict) -> str:
+    """What the pitch's card says: Dom's pitch, then exactly what Build it would start (the plugin's name and brief),
+    since the tap is the start approval."""
+    body = payload(row)
+    what = f"I'd build the plugin {body.get('name', '?')}: {body.get('brief', '')}".strip()
+    return f"{(row.get('body') or row.get('title') or '').strip()}\n\n{what}"
+
+
 def _local_day(stamp: str, tz: ZoneInfo) -> str:
     when = datetime.fromisoformat(stamp)
     if when.tzinfo is None:
@@ -105,9 +120,10 @@ async def ready(app: App, now: datetime, tonight_start: datetime) -> Evidence | 
     """The evidence for tonight's pitch, or None when no pitch may be made tonight: no owner or Jev, builds off, the
     owner away, a pitch open or one made this week."""
     owner = app.owner_id
-    if owner is None or app.dispatch.jev is None or not app.config.desktop.builds.enabled:
+    if owner is None or app.dispatch.jev is None or not enabled(app):
         return None
     now = now.astimezone(timezone.utc)
+    await app.store.expire_plugin_pitches((now - WEEK).isoformat(), now.isoformat())  # a pitch left a week is over
     week = (now - WEEK).isoformat()
     if any(row["status"] == "pending" or row["created_at"] >= week for row in await app.store.plugin_pitches_since(week)):
         return None
@@ -295,6 +311,8 @@ async def consider(app: App, raw: object, evidence: Evidence | None, day: str, n
         log.info("plugin pitch for %s stopped by code: %s", gap.name, reason)
         return None
     confidence = await decide(app, gap, evidence, now, tz)
+    if not enabled(app):  # switched off while Jev was asked
+        return None
     if confidence is None or confidence < PITCH_MIN:
         log.info("plugin pitch for %s not made: Jev %s", gap.name, "unsure" if confidence is not None else "unavailable")
         return None
@@ -309,8 +327,50 @@ async def consider(app: App, raw: object, evidence: Evidence | None, day: str, n
         "source_chat_id": str(app.owner_id), "source_msg_id": int(latest["msg_id"]),
     }
     row = await app.store.create_plugin_pitch(
-        day, item, now.astimezone(timezone.utc).isoformat(), MODE, (now - WEEK).astimezone(timezone.utc).isoformat(),
+        day, item, now.astimezone(timezone.utc).isoformat(), "pending", (now - WEEK).astimezone(timezone.utc).isoformat(),
     )
     if row is not None:
-        log.info("plugin pitch for %s %s", gap.name, "kept in shadow" if MODE == "shadow" else "made")
+        log.info("plugin pitch for %s made", gap.name)
     return row
+
+
+async def set_switch(app: App, on: bool) -> None:
+    """Save `[plugins] pitches` to config.toml and the running config, as the Settings switch does. Raises when the
+    file can't be read or written."""
+    from dom.web.model_settings import _save_now, _snapshot
+
+    snapshot = await asyncio.to_thread(_snapshot, app.config.home)
+    await _save_now(app, snapshot.revision, ("plugins", "pitches"), on)
+
+
+def payload(row: dict) -> dict:
+    try:
+        value = json.loads(row.get("action_payload_json") or "{}")
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+async def start_build(app: App, row: dict, claim) -> str:
+    """Build it: start the plugin build the pitch describes, as `draft_plugin` would, with the owner's tap as the start
+    approval. `claim` takes the pitch (pending → accepted) and returns an error or None; it is called only once the
+    desktop can start the build, so a busy desktop leaves the pitch waiting. Returns what to tell the owner. Raises
+    ValueError with the reason it could not start."""
+    from dom.guard import check_local_private_text
+
+    if not app.config.desktop.builds.enabled or app.desktop_worker is None:
+        raise ValueError("builds are off here, so I can't make a plugin now")
+    body = payload(row)
+    name = projects.check_plugin(body.get("name"))
+    brief = _text(body.get("brief"), BRIEF_CHARS)
+    if not brief:
+        raise ValueError("the pitch has no brief")
+    existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, projects.plugin_project(name))
+    task: dict = {"brief": f"Make the plugin {name}. {brief}", "plugin": name}
+    if existing is None:
+        task["why"] = " ".join(str(body.get("gap") or brief).split())[:projects.WHY_LIMIT]
+    check_local_private_text(app.config, app.home, [name, brief, task.get("why", "")])
+    build = projects.build_spec(task)
+    task_id = await app.desktop_worker.enqueue(app.owner_id, task["brief"], None, claim=claim, build=build)
+    ref = await app.store.public_id("d", task_id)
+    return f"Started building the plugin {name} (#{ref}). When it's done and checks out, its card waits for your review."

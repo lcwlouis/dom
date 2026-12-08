@@ -32,7 +32,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom import goals as goals_mod
 from dom import public_id
-from dom import notes, plugin_pitches, reflection, selfwork
+from dom import notes, plugin_pitches, projects, reflection, selfwork
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
@@ -353,7 +353,13 @@ def _read_r13_notes(home: Home, owner_id: int, approved_group_ids: set[str]) -> 
     return "\n\n".join(sections)[:6000], group_lines
 
 
-def card_markup(public_id: str) -> InlineKeyboardMarkup:
+def card_markup(public_id: str, kind: str = "") -> InlineKeyboardMarkup:
+    if kind == plugin_pitches.KIND:  # a plugin pitch: Build it starts the build; Not that declines it for good
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Build it", callback_data=f"notice:do:{public_id}"),
+            InlineKeyboardButton(text="Not now", callback_data=f"notice:no:{public_id}"),
+            InlineKeyboardButton(text="Not that", callback_data=f"notice:never:{public_id}"),
+        ]])
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="Let's do it", callback_data=f"notice:do:{public_id}"),
         InlineKeyboardButton(text="Not now", callback_data=f"notice:no:{public_id}"),
@@ -362,6 +368,8 @@ def card_markup(public_id: str) -> InlineKeyboardMarkup:
 
 def format_card(row: dict) -> str:
     """Friend-voice Telegram message for a noticing opener."""
+    if row.get("kind") == plugin_pitches.KIND:
+        return plugin_pitches.card_text(row)
     body = (row.get("body") or "").strip()
     title = (row.get("title") or "").strip()
     return body or title
@@ -405,7 +413,10 @@ class Noticings:
     async def pending(self, limit: int = 20) -> list[dict]:
         if self.app.owner_id is None:
             return []
-        return await self.app.store.pending_noticings(limit=limit)
+        rows = await self.app.store.pending_noticings(limit=limit)
+        if plugin_pitches.enabled(self.app):
+            return rows
+        return [row for row in rows if row["kind"] != plugin_pitches.KIND]  # held back while pitches are off
 
     async def get(self, noticing_id: int) -> dict | None:
         if self.app.owner_id is None:
@@ -421,7 +432,7 @@ class Noticings:
             return None
         # Only the last two nights' noticings: an old "deadline" one is stale news.
         since = (now.astimezone(self._tz).date() - timedelta(days=2)).isoformat()
-        return await self.app.store.next_unsent_noticing(since)
+        return await self.app.store.next_unsent_noticing(since, plugin=plugin_pitches.enabled(self.app))
 
     async def mark_opener_sent(self, noticing_id: int, now: datetime, msg_id: int) -> bool:
         return await self.app.store.mark_noticing_opener_sent(
@@ -667,6 +678,9 @@ class Noticings:
                 await self._settle_card(row.get("opener_msg_id"), "Not now")
             return True, "Dismissed.", row
 
+        pending = await app.store.get_noticing(noticing_id)
+        if pending is not None and pending["kind"] == plugin_pitches.KIND:
+            return await self._build(pending, now, settle_telegram)
         row = await app.store.decide_noticing(noticing_id, "accepted", "On it", now)
         if row is None:
             return False, "Already handled.", None
@@ -681,6 +695,55 @@ class Noticings:
         await app.store.update_noticing_outcome(noticing_id, outcome[:MAX_OUTCOME])
         updated = await app.store.get_noticing(noticing_id) or {**row, "outcome": outcome[:MAX_OUTCOME]}
         return True, outcome, updated
+
+    async def decline(self, noticing_id: int, *, settle_telegram: bool = True) -> tuple[bool, str, dict | None]:
+        """"Not that" on a plugin pitch: declined, and a like pitch is passed to Jev as declined for 180 days."""
+        app = self.app
+        if app.owner_id is None:
+            return False, "There is no owner.", None
+        pending = await app.store.get_noticing(noticing_id)
+        if pending is None or pending["kind"] != plugin_pitches.KIND:
+            return False, "Already handled.", None
+        row = await app.store.decide_noticing(noticing_id, "declined", "Not that", self._now().isoformat())
+        if row is None:
+            return False, "Already handled.", None
+        await app.store.record_owner_event(f"Owner said 'Not that' to plugin pitch #{row['public_id']}: {row['title']}")
+        if settle_telegram:
+            await self._settle_card(row.get("opener_msg_id"), "Not that")
+        return True, "Got it, I won't pitch that again.", row
+
+    async def _build(self, pending: dict, now: str, settle_telegram: bool) -> tuple[bool, str, dict | None]:
+        """Build it on a plugin pitch: the tap is the start approval. The pitch is taken only once the desktop can
+        start the build, so a busy desktop leaves it waiting and two taps start one build."""
+        app = self.app
+        noticing_id = pending["id"]
+        if pending["status"] != "pending":
+            return False, "Already handled.", None
+        claimed: dict | None = None
+
+        async def claim() -> str | None:
+            nonlocal claimed
+            claimed = await app.store.decide_noticing(noticing_id, "accepted", "Build started", now)
+            return None if claimed is not None else "already handled"
+
+        try:
+            message = await plugin_pitches.start_build(app, pending, claim)
+        except Exception as error:
+            known = isinstance(error, (ValueError, projects.ProjectError))
+            if not known:
+                log.exception("plugin pitch #%s: the build could not start", pending["public_id"])
+            if claimed is None and str(error) == "already handled":
+                return False, "Already handled.", None
+            reason = str(error) if known else f"something went wrong ({type(error).__name__})"
+            if claimed is not None:  # taken, but nothing started: give it back, to tap again later
+                await app.store.reopen_noticing(noticing_id, "")
+            return False, f"Not started: {reason}"[:200], await app.store.get_noticing(noticing_id)
+        await app.store.update_noticing_outcome(noticing_id, message[:MAX_OUTCOME])
+        await app.store.record_owner_event(f"Owner said 'Build it' to plugin pitch #{pending['public_id']}: {pending['title']}")
+        if settle_telegram:
+            await self._settle_card((claimed or pending).get("opener_msg_id"), "✅ Build it")
+        await self._notify_owner_dm(message)
+        return True, message[:200], await app.store.get_noticing(noticing_id)
 
     async def _execute(self, row: dict) -> str:
         app = self.app

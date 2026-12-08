@@ -1514,12 +1514,21 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         item_id = await app.store.resolve("n", raw_id)
         if item_id is None:
             await _toast(app, query, OUT_OF_DATE)
-        elif decision in ("do", "no"):
+        elif decision in ("do", "no", "never"):
             accept = decision == "do"
-            ok, message, _ = await app.noticings.decide(item_id, accept=accept, settle_telegram=False)
+            row = await app.store.get_noticing(item_id)
+            pitch = row is not None and row["kind"] == "plugin"
+            if decision == "never":
+                ok, message, after = await app.noticings.decline(item_id, settle_telegram=False)
+            else:
+                ok, message, after = await app.noticings.decide(item_id, accept=accept, settle_telegram=False)
+            if not ok and after is not None and after["status"] == "pending":  # nothing started yet: the card stays
+                await _toast(app, query, message)
+                return
             await _toast(app, query, message if ok else "already handled")
             if ok:
-                await _settle_confirm(app, query, "✅ Let's do it" if accept else "Not now")
+                done = {"never": "Not that", "no": "Not now", "do": "✅ Build it" if pitch else "✅ Let's do it"}
+                await _settle_confirm(app, query, done[decision])
             else:
                 await _settle_confirm(app, query, "Already handled")
         return

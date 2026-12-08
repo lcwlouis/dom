@@ -74,6 +74,9 @@ day_usd = 0.30  # all jobs and previews per day (0 blocks every run, or "unlimit
 run_usd = 0.10  # one scheduled slot or preview, or "unlimited"
 active_limit = 10  # active jobs, or "unlimited"
 
+[plugins]
+pitches = true  # Dom may offer, at most once a week in your DM, to build a plugin for something he keeps being unable to do
+
 [self_work]
 enabled = true  # Dom plans up to three small tasks of his own at night; they run only in a local desktop behind a verified LAN guard
 delay_hours = 3  # announced in your DM and on the dashboard this long before any of them may start; cancel any there

@@ -1034,6 +1034,9 @@ PERMISSIONS = (
     Permission("jobs", ("jobs", "enabled"), "Scheduled jobs",
                "Run owner-approved scheduled jobs in your DM. Each job can search fixed queries and send one screened "
                "text message; it cannot run tools or message other chats."),
+    Permission("plugin_pitches", ("plugins", "pitches"), "Pitch plugins",
+               "At most once a week, Dom may offer in your DM to build a plugin for something you keep asking him for "
+               "that he can't do. He builds nothing until you tap Build it, and the plugin still waits for your review."),
     Permission("openers_groups", ("openers", "groups"), "Start conversations in groups",
                "Dom may message first in approved groups after three quiet hours."),
     Permission("openers_friends", ("openers", "friends"), "Start conversations in friends’ DMs",
@@ -1077,7 +1080,7 @@ STUDIO_NEEDS = {
     "profile_photo_follows_preset": "Set up the local studio first: the profile photo uses its portraits.",
 }
 PermissionId = Literal[
-    "memory_self_edit", "cross_chat_auto_send", "openers", "assistant", "jobs", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
+    "memory_self_edit", "cross_chat_auto_send", "openers", "assistant", "jobs", "plugin_pitches", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
     "workspace_share", "leak_check", "studio_voice", "studio_video", "studio_images", "studio_special", "studio_profile",
     "acp_codex", "acp_claude", "acp_antigravity",
 ]
