@@ -21,7 +21,8 @@ The steps, in order:
 
 1. Fetch the release tags into `~/dom/repo.git` and check that the tag exists
    (and, for `/update`, still points at the commit you were shown).
-2. Unpack the tag into `releases/vX.Y.Z` with `git archive` and run
+2. Unpack the tag into `releases/vX.Y.Z` with `git archive`, check that it
+   has the built dashboard (`dom/web/static/app/index.html`), and run
    `uv sync --frozen --no-dev` there. Dom keeps running meanwhile. If this
    fails, nothing else changes.
 3. Stop `dom.service` and run `dom backup` on the instance home. If the backup

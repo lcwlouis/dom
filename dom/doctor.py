@@ -38,6 +38,7 @@ from dom.search import SearchClient, search_provider_available, search_provider_
 from dom.selfwork import GUARD_KEY
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
 from dom.store.store import ERA_SUSPECT, TARGET_VERSION
+from dom import web as dashboard
 from dom.web.auth import Auth
 
 Status = Literal["ok", "warn", "fail"]
@@ -378,7 +379,13 @@ def _config_checks(config: Config) -> list[Check]:
             web = Check("ok", "web", "Dashboard authentication settings are valid.")
     else:
         web = Check("ok", "web", "Disabled.")
-    return [owner, zone, web, _desktop(config)]
+    return [owner, zone, web, *([_dashboard()] if config.web.enabled else []), _desktop(config)]
+
+
+def _dashboard() -> Check:
+    if dashboard.APP_INDEX.is_file():
+        return Check("ok", "dashboard", "The app is built.")
+    return Check("warn", "dashboard", dashboard.NOT_BUILT)
 
 
 async def _telegram(http: httpx.AsyncClient, token: str, owner: int | None) -> list[Check]:

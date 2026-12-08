@@ -39,7 +39,8 @@ Maintainers [cut releases from tags](../../CONTRIBUTING.md#cut-a-release). See [
 ## Stage the first release
 
 Clone into a separate directory, such as `~/dom-source`, because `~/dom` holds the installed service.
-Choose a release tag and replace `vX.Y.Z` below. Use [the update guide](update-and-roll-back.md) for subsequent releases.
+Choose a release tag and replace `vX.Y.Z` below. Deploy only release tags: each carries the built dashboard
+in a commit of its own, and a branch such as `main` does not, so the Pi never needs Node. Use [the update guide](update-and-roll-back.md) for subsequent releases.
 
 ```sh
 git clone https://github.com/lcwlouis/dom.git ~/dom-source

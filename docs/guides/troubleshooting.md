@@ -13,6 +13,16 @@ Online probes can incur usage.
 | Backups | Run `dom backup <home>` after the database exists. [Back up and restore](back-up-and-restore.md). |
 | Plugin sandbox | To run plugins, install Bubblewrap on Linux with unprivileged user namespace support. This warning is expected on macOS. [Plugin tutorial](../plugins/README.md). |
 
+## Dashboard not built
+
+The dashboard shows only "Dashboard not built", and `dom doctor` warns about it, when Dom runs from a checkout of
+`main`: release tags carry the built dashboard, `main` holds only its sources. Check out a release tag, or build it
+once with the Node version in `web/.nvmrc` and reload the page.
+
+```sh
+cd web && npm ci && npm run build
+```
+
 ## Dom stays silent
 
 Check that the process is running and the token belongs to the bot you are messaging. Run one polling process
