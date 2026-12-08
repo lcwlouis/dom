@@ -106,7 +106,7 @@ test.describe("reminders: reinstate and the bulk actions", () => {
     await expect(dialog.getByText("Its time has passed")).toBeVisible();
     const confirm = dialog.getByRole("button", { name: "Reinstate reminder" });
     await expect(confirm).toBeDisabled();
-    await page.screenshot({ path: info.outputPath("reminders-new-time.png") });
+    await page.screenshot({ path: info.outputPath("reminders-new-time.png"), animations: "disabled" }); // the dialog's fade-in, finished
     await dialog.getByLabel("New time").fill("2026-11-27T09:30");
     await confirm.click();
     await expect(dialog).toBeHidden();
@@ -126,6 +126,7 @@ test.describe("reminders: reinstate and the bulk actions", () => {
 
   test("select several, then reinstate only what can come back as it was", async ({ page }, info) => {
     const writes = await remindersFixture(page);
+    await page.setViewportSize({ width: 1280, height: 1250 }); // the whole list in one shot: a full-page capture misplaces the sticky toolbar
     await page.goto("/app/work/reminders");
     for (const text of ["Check train times", "Call the bank", "Book the dentist", "Stretch"]) {
       await item(page, text).getByRole("checkbox").check();
@@ -135,7 +136,7 @@ test.describe("reminders: reinstate and the bulk actions", () => {
     await expect(toolbar(page).getByRole("button", { name: "Cancel 1 reminder selected" })).toBeEnabled();
     const reinstate = toolbar(page).getByRole("button", { name: "Reinstate 2 reminders selected" });
     await expect(toolbar(page).getByRole("button", { name: "Delete 4 reminders selected" })).toBeEnabled();
-    await page.screenshot({ path: info.outputPath("reminders-selected.png"), fullPage: true });
+    await page.screenshot({ path: info.outputPath("reminders-selected.png") });
     await reinstate.click();
     const dialog = page.getByRole("alertdialog");
     await expect(dialog.getByText("needs a new time, so reinstate it by itself")).toBeVisible();
