@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from datetime import date, datetime, timedelta, timezone
+import calendar
+import re
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING, Any
 
 from dom.memory import db, engine
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 MAX_ASKS = 3
+_MONTH = re.compile(r"\d{4}-\d{2}")
 ASK_REASON = "Always in mind is over its budget; Dom would like to move this to Recalled when needed"
 
 
@@ -43,85 +46,137 @@ def hot_tokens(conn: sqlite3.Connection) -> int:
 
 
 def age_plans(conn: sqlite3.Connection, today: date) -> int:
-    """Plans whose end day has passed: Past, out of Always in mind. Returns how many."""
+    """Plans whose end day has passed: Past, out of Always in mind. Returns how many. Not a `locked` plan, and not
+    one the owner brought back by undoing its aging while its date is still the same (M3: he said no). A month
+    (`2026-11`) ends on its last day; a date Dom can't read is left alone and logged."""
     rows = conn.execute(
-        "SELECT id, valid_until FROM memory_facts WHERE status = 'current' AND valid_until IS NOT NULL "
-        "AND valid_until < ? ORDER BY id",
-        (today.isoformat(),),
+        "SELECT f.id, f.valid_until FROM memory_facts f WHERE f.status = 'current' AND f.kind = 'plan' "
+        "AND f.valid_until IS NOT NULL AND f.demote_policy != 'locked' AND NOT EXISTS ("
+        "  SELECT 1 FROM memory_events e WHERE e.fact_id = f.id AND e.op = 'age_out' "
+        "  AND e.undone_by_unit_id IS NOT NULL AND json_extract(e.before_json, '$.valid_until') = f.valid_until"
+        ") ORDER BY f.id",
     ).fetchall()
-    rows = [(fid, until) for fid, until in rows if _date(until) is not None and _date(until) < today]
-    if not rows:
+    due = []
+    for fact_id, until in rows:
+        end = _end_day(until)
+        if end is None:
+            log.warning("layered memory: fact %s has an end date Dom can't read; left as it is", fact_id)
+        elif end < today:
+            due.append((fact_id, until))
+    if not due:
         return 0
     unit = engine.open_unit(conn, "date_age", "Plans whose day has passed")
-    for fact_id, until in rows:
+    for fact_id, until in due:
         unit.age_out(fact_id, reason=f"Date passed ({until}); moved to Past plans")
     engine.drop_if_empty(unit)
-    return len(rows)
+    return len(due)
 
 
-def _date(value: str) -> date | None:
+def _end_day(value: str) -> date | None:
+    """The last day a `valid_until` covers: a day as it is, a month to its last day."""
     try:
         return date.fromisoformat(value[:10])
     except (TypeError, ValueError):
+        pass
+    if isinstance(value, str) and _MONTH.fullmatch(value):
+        year, month = int(value[:4]), int(value[5:7])
+        if 1 <= month <= 12:
+            return date(year, month, calendar.monthrange(year, month)[1])
+    return None
+
+
+def _when(stamp: str | None) -> datetime | None:
+    """A stored time as an aware datetime (a naive one is UTC), or None when it can't be read."""
+    if not stamp:
         return None
+    try:
+        at = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
 
 
 def _staleness(fact: dict[str, Any]) -> tuple:
     """Least used first: the oldest last use, then fewer uses, then Dom's own inferences before what someone said."""
-    return (fact["last_used_at"] or fact["created_at"] or "", fact["use_count"], fact["voice"] != "inferred", fact["id"])
+    at = _when(fact["last_used_at"] or fact["created_at"])
+    return (at or datetime.min.replace(tzinfo=timezone.utc), fact["use_count"], fact["voice"] != "inferred", fact["id"])
 
 
-def _since(fact: dict[str, Any]) -> str:
-    stamp = fact["last_used_at"] or fact["created_at"] or ""
-    try:
-        at = datetime.fromisoformat(stamp)
-    except ValueError:
+def _since(fact: dict[str, Any], now: datetime, zone: tzinfo | None = None) -> str:
+    """The move's reason, in the owner's own days; the year only when it isn't this one."""
+    at = _when(fact["last_used_at"] or fact["created_at"])
+    if at is None:
         return "Not mentioned in a while; still recalled when relevant"
-    return f"Not mentioned since {at.day} {at:%B}; still recalled when relevant"
+    local, today = at.astimezone(zone or timezone.utc), now.astimezone(zone or timezone.utc)
+    day = f"{local.day} {local:%B}" + (f" {local.year}" if local.year != today.year else "")
+    return f"Not mentioned since {day}; still recalled when relevant"
 
 
-def demote(conn: sqlite3.Connection, budget: int, now: datetime) -> tuple[int, int]:
-    """Bring Always in mind under `budget`: moves of `auto` facts, then cards for `ask` facts. Returns (moved,
-    asked)."""
+def demote(conn: sqlite3.Connection, budget: int, now: datetime, zone: tzinfo | None = None) -> tuple[int, int]:
+    """Bring Always in mind under `budget`: moves of `auto` facts, then cards for `ask` facts, all in one
+    `auto_demote` unit the owner reviews and undoes as one. Returns (moved, asked)."""
     facts = hot_facts(conn)
     total = sum(tokens(f["text"]) for f in facts)
-    if total <= budget:
-        return 0, 0
-    moved = 0
     unit: engine.Unit | None = None
-    for fact in sorted((f for f in facts if f["demote_policy"] == "auto"), key=_staleness):
-        if total <= budget:
-            break
+
+    def the_unit() -> engine.Unit:
+        nonlocal unit
         if unit is None:
             unit = engine.open_unit(conn, "auto_demote", "Overnight: kept Always in mind short",
                                     reason=f"Always in mind was {total} of {budget} tokens")
-        unit.set_layer(fact["id"], "warm", reason=_since(fact))
+        return unit
+
+    _close_stale_cards(conn, the_unit)
+    if total <= budget:
+        return 0, 0
+    moved = 0
+    for fact in sorted((f for f in facts if f["demote_policy"] == "auto"), key=_staleness):
+        if total <= budget:
+            break
+        the_unit().set_layer(fact["id"], "warm", reason=_since(fact, now, zone))
         total -= tokens(fact["text"])
         moved += 1
     asked = 0
     if total > budget:
-        asked = _ask(conn, [f for f in facts if f["demote_policy"] == "ask"], now)
+        asked = _ask(conn, [f for f in facts if f["demote_policy"] == "ask"], now, the_unit)
     return moved, asked
 
 
-def _ask(conn: sqlite3.Connection, candidates: list[dict[str, Any]], now: datetime) -> int:
-    open_cards = {row[0] for row in conn.execute(
-        "SELECT target_fact_id FROM memory_inbox WHERE kind = 'demote_ask' AND state = 'needs_owner'",
-    )}
-    room = MAX_ASKS - len(open_cards)
+def _open_cards(conn: sqlite3.Connection) -> list[tuple[int, int | None]]:
+    return [(int(r[0]), r[1]) for r in conn.execute(
+        "SELECT id, target_fact_id FROM memory_inbox WHERE kind = 'demote_ask' AND state = 'needs_owner' ORDER BY id",
+    )]
+
+
+def _close_stale_cards(conn: sqlite3.Connection, the_unit) -> int:
+    """Close each open ask card that no longer applies (its fact gone, already out of Always in mind, no longer
+    current, or no longer an `ask` fact), so it doesn't hold one of the three slots."""
+    closed = 0
+    for card, target in _open_cards(conn):
+        fact = db.fact_row(conn, target) if target is not None else None
+        if fact is None or fact["layer"] != "hot" or fact["status"] != "current" or fact["demote_policy"] != "ask":
+            the_unit().inbox_resolve(card, "dismissed")
+            closed += 1
+    return closed
+
+
+def _ask(conn: sqlite3.Connection, candidates: list[dict[str, Any]], now: datetime, the_unit) -> int:
+    cards = _open_cards(conn)
+    room = MAX_ASKS - len(cards)
     if room <= 0:
         return 0
-    stamp = now.astimezone(timezone.utc).isoformat()
-    due = [f for f in candidates if f["id"] not in open_cards
-           and (not f["demote_ask_snoozed_until"] or f["demote_ask_snoozed_until"] <= stamp)]
+    asked_about = {target for _, target in cards}
+    due = [f for f in candidates if f["id"] not in asked_about and _snooze_over(f, now)]
     chosen = sorted(due, key=_staleness)[:room]
-    if not chosen:
-        return 0
-    unit = engine.open_unit(conn, "auto_demote", "Overnight: asked before moving facts you kept")
     for fact in chosen:
-        unit.inbox_create("demote_ask", fact["text"], ASK_REASON, target_fact_id=fact["id"],
-                          candidate_entity_id=fact["about_entity_id"])
+        the_unit().inbox_create("demote_ask", fact["text"], ASK_REASON, target_fact_id=fact["id"],
+                                candidate_entity_id=fact["about_entity_id"])
     return len(chosen)
+
+
+def _snooze_over(fact: dict[str, Any], now: datetime) -> bool:
+    until = _when(fact["demote_ask_snoozed_until"])
+    return until is None or until <= now
 
 
 SNOOZE = timedelta(days=30)
@@ -134,32 +189,38 @@ def answer_ask(conn: sqlite3.Connection, inbox_id: int, move: bool, now: datetim
     if item is None or item["kind"] != "demote_ask" or item["state"] != "needs_owner":
         raise engine.Refused("not_an_open_ask")
     unit = engine.open_unit(conn, "owner", "Moved down, as you said" if move else "Kept in mind")
-    if item["target_fact_id"] is not None and db.fact_row(conn, item["target_fact_id"]) is not None:
+    fact = db.fact_row(conn, item["target_fact_id"]) if item["target_fact_id"] is not None else None
+    if fact is not None:
         if move:
-            unit.set_layer(item["target_fact_id"], "warm", reason="You said Dom may move it")
+            if fact["layer"] == "hot" and fact["status"] == "current":  # otherwise it has moved already
+                unit.set_layer(fact["id"], "warm", reason="You said Dom may move it")
         else:
             until = (now.astimezone(timezone.utc) + SNOOZE).isoformat()
-            unit.set_policy(item["target_fact_id"], "ask", snoozed_until=until,
+            policy = "locked" if fact["demote_policy"] == "locked" else "ask"  # never lower a lock
+            unit.set_policy(fact["id"], policy, snoozed_until=until,
                             reason="You kept it in mind; Dom won't ask again for a month")
     unit.inbox_resolve(inbox_id, "resolved" if move else "dismissed")
     return unit.id
 
 
-def upkeep(conn: sqlite3.Connection, today: date, budget: int, now: datetime) -> dict[str, int]:
+def upkeep(
+    conn: sqlite3.Connection, today: date, budget: int, now: datetime, zone: tzinfo | None = None,
+) -> dict[str, int]:
     aged = age_plans(conn, today)
-    moved, asked = demote(conn, budget, now)
+    moved, asked = demote(conn, budget, now, zone)
     return {"aged": aged, "moved": moved, "asked": asked}
 
 
 async def run(app: App) -> None:
     """The nightly job (registered by `dom.memory.service.start` while layered memory is on)."""
     from dom.memory.service import ready
-    from dom.owner_time import owner_today
+    from dom.owner_time import owner_today, owner_zone
 
     if not await ready(app):
         return
     result = await app.store.pac_tx(
         upkeep, owner_today(app), app.config.memory.always_in_mind_tokens, app.dispatch.now(),
+        owner_zone(app.config),
     )
     if any(result.values()):
         log.info("layered memory upkeep: %(aged)d plans aged, %(moved)d moved down, %(asked)d asked", result)

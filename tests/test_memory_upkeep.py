@@ -125,3 +125,111 @@ async def test_the_nightly_job_is_registered_only_with_layered_memory(make_app):
     await service.start(app)
     assert "layered-memory" in app.dispatch.jobs._jobs
     await demotion.run(app)  # nothing to do, nothing raised
+
+
+# ---- review findings (PR #295) ---------------------------------------------------------------------------------
+
+
+def test_a_plan_the_owner_brought_back_is_not_aged_again_until_its_date_changes(store):
+    plan = add(store, "Trip to Japan", used=NOW, until="2026-12-01")
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW))
+    unit = store._conn.execute("SELECT id FROM memory_change_units WHERE actor = 'date_age'").fetchone()[0]
+    tx(store, lambda c: engine.undo_unit(c, unit))
+    assert row(store, plan)["status"] == "current"
+    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW))["aged"] == 0
+    tx(store, lambda c: engine.open_unit(c, "owner", "new date")._update(
+        plan, "correct", {"valid_until": "2026-12-05"}, "Changed: {text}", ""))
+    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW))["aged"] == 1
+
+
+def test_only_plans_age_and_odd_dates_are_read_or_left_alone(store):
+    def seed(conn):
+        unit = engine.open_unit(conn, "owner", "seed")
+        page = db.owner_entity(conn, OWNER)
+        ids = {}
+        for text, kind, until in (("Likes tea till winter", "preference", "2026-12-01"),
+                                  ("Exams in November", "plan", "2026-11"),
+                                  ("Exams in December", "plan", "2026-12"),
+                                  ("Some day", "plan", "soon")):
+            ids[text] = unit.add(page, text, voice="said", source_kind="owner", layer="hot", kind=kind,
+                                 valid_until=until)
+        return ids
+    ids = tx(store, seed)
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW))
+    assert row(store, ids["Likes tea till winter"])["status"] == "current"
+    assert row(store, ids["Exams in November"])["status"] == "past"  # a month ends on its last day
+    assert row(store, ids["Exams in December"])["status"] == "current"
+    assert row(store, ids["Some day"])["status"] == "current"
+
+
+def test_a_locked_plan_never_ages_on_its_own(store):
+    plan = add(store, "Wedding anniversary", used=NOW, until="2026-12-01", policy="locked")
+    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10_000, NOW))["aged"] == 0
+    assert row(store, plan)["status"] == "current"
+
+
+def test_cards_that_no_longer_apply_are_closed_and_free_their_slot(store):
+    old = [add(store, f"Old kept fact {n} " + "x" * 80, used=NOW - timedelta(days=90 - n), policy="ask") for n in range(3)]
+    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10, NOW))["asked"] == 3
+    for fact_id in old:  # the owner moves them down by hand
+        tx(store, lambda c, f=fact_id: engine.open_unit(c, "owner", "by hand").set_layer(f, "warm"))
+    new = [add(store, f"New kept fact {n} " + "y" * 80, used=NOW - timedelta(days=50 - n), policy="ask") for n in range(2)]
+    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10, NOW))["asked"] == 2
+    open_targets = {r[0] for r in store._conn.execute(
+        "SELECT target_fact_id FROM memory_inbox WHERE kind = 'demote_ask' AND state = 'needs_owner'")}
+    assert open_targets == set(new)
+
+
+def test_move_it_on_a_card_for_a_fact_already_moved_only_closes_the_card(store):
+    fact = add(store, "Kept fact " + "z" * 80, used=NOW, policy="ask")
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10, NOW))
+    card = store._conn.execute("SELECT id FROM memory_inbox WHERE kind = 'demote_ask'").fetchone()[0]
+    tx(store, lambda c: engine.open_unit(c, "owner", "archive").set_layer(fact, "cold"))
+    tx(store, lambda c: demotion.answer_ask(c, card, True, NOW))
+    assert row(store, fact)["layer"] == "cold"
+    assert store._conn.execute("SELECT state FROM memory_inbox WHERE id = ?", (card,)).fetchone()[0] == "resolved"
+
+
+def test_a_locked_fact_stays_locked(store):
+    fact = add(store, "Kept fact " + "z" * 80, used=NOW, policy="ask")
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10, NOW))
+    card = store._conn.execute("SELECT id FROM memory_inbox WHERE kind = 'demote_ask'").fetchone()[0]
+    tx(store, lambda c: engine.open_unit(c, "owner", "lock").set_policy(fact, "locked"))
+    tx(store, lambda c: demotion.answer_ask(c, card, False, NOW))
+    assert row(store, fact)["demote_policy"] == "locked"
+    moved = add(store, "Movable " + "m" * 80, used=NOW - timedelta(days=100))
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10, NOW))
+    unit = store._conn.execute("SELECT unit_id FROM memory_events WHERE op = 'demote' AND fact_id = ?", (moved,)).fetchone()[0]
+    tx(store, lambda c: engine.open_unit(c, "owner", "lock").set_policy(moved, "locked"))
+    tx(store, lambda c: engine.undo_unit(c, unit, partial=True))
+    assert row(store, moved)["demote_policy"] == "locked"
+
+
+def test_a_snooze_with_another_offset_is_compared_as_a_time(store):
+    fact = add(store, "Kept fact " + "z" * 80, used=NOW, policy="ask")
+    store._conn.execute("UPDATE memory_facts SET demote_ask_snoozed_until = '2026-12-09T09:00:00+08:00' WHERE id = ?",
+                        (fact,))  # 01:00 UTC, an hour before NOW
+    assert tx(store, lambda c: demotion.upkeep(c, TODAY, 10, NOW))["asked"] == 1
+
+
+def test_the_reason_uses_the_owners_day_and_an_old_year(store):
+    from zoneinfo import ZoneInfo
+
+    late = {"last_used_at": "2026-11-09T23:30:00+00:00", "created_at": ""}
+    assert demotion._since(late, NOW, ZoneInfo("Asia/Singapore")) == (
+        "Not mentioned since 10 November; still recalled when relevant")
+    old = {"last_used_at": "2024-11-09T10:00:00+00:00", "created_at": ""}
+    assert "9 November 2024" in demotion._since(old, NOW, ZoneInfo("UTC"))
+
+
+def test_confirming_a_fact_counts_as_using_it(store):
+    fact = add(store, "Allergic to peanuts", used=NOW - timedelta(days=60))
+    tx(store, lambda c: engine.open_unit(c, "owner", "yes").confirm(fact))
+    assert row(store, fact)["last_used_at"] > (NOW - timedelta(days=1)).isoformat()
+
+
+def test_one_night_is_one_reviewable_unit(store):
+    add(store, "Kept fact " + "z" * 80, used=NOW, policy="ask")
+    add(store, "Movable " + "m" * 80, used=NOW - timedelta(days=100))
+    tx(store, lambda c: demotion.upkeep(c, TODAY, 10, NOW))
+    assert store._conn.execute("SELECT COUNT(*) FROM memory_change_units WHERE actor = 'auto_demote'").fetchone()[0] == 1
