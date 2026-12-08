@@ -546,6 +546,66 @@ beyond the models listed above.
 - **Notes to the owner.** In a group or a friend's DM, Dom can send the owner a
   note in the owner DM. Notes are rate-limited and never come from the owner's
   own messages.
+- **Asks Dom remembers.** With `[between_chats] pings` on, each alert or note is
+  also kept for 24 hours as an *ask* in `state.db` (table `mind`): who asked
+  (a Telegram user ID, never a name), in which chat, the message it rests on,
+  and, for a note, its first line in Dom's words. The chat where it was asked
+  sees only its own asks, so Dom can say he already told you instead of pinging
+  you twice; your DM sees every chat's asks. No other chat sees any of it. An
+  ask closes when you write in that group yourself. In `shadow` (the default)
+  the ask is only logged, with "would have", and no chat sees it. The **Between
+  chats** page under Today lists them. Rows are kept 30 days.
+- **Noticing an ask without a mention.** With pings on or in shadow, the Jev
+  call that already judges each new message in a group or a friend's DM also
+  gets your names and handle and answers one more question: is someone trying
+  to reach you? Only a confident yes (0.8) pings you, and talking about you is
+  not asking for you. A bare reply to one of your messages pings you unless Jev
+  is sure nobody is asking. While Dom is asleep in a chat, one small Jev call
+  asks only that, and only for a message that names you. Without Jev (no key,
+  an outage or the spend cap) the old rules apply: a mention or a reply alerts.
+- **Pings in Dom's words.** With pings on, Dom writes each ping himself, in one
+  small call to the chat model with no tools: it gets his persona card and the
+  last three messages of each asking chat, marked as data, and nothing from your
+  DM or private notes. Its text goes only to your DM. Pings within two minutes
+  go as one message; while your activity line says you are away, they wait for
+  the time you gave and arrive together; an urgent one goes at once. When the
+  call may not run or its answer is not one short plain text, the fixed alert
+  goes instead. In shadow the fixed alert goes and the text Dom would have sent
+  is kept in the Between chats log.
+  When one ping covers asks from more than one chat, Dom's own history in your
+  DM keeps each ask's fixed line, not his words, so a later turn there never
+  reads one chat's ask while writing to another.
+- **Your answer, back to the asking chat.** With pings on, when you reply to a
+  ping, or Jev says (0.8 or more) that your new message answers one of the asks
+  you were told about, Dom's turn is told which ask; he passes your answer on
+  with the usual 30-second preview, or asks you first. For that check Jev gets
+  only your own new messages and, for each ask waiting on you, who asked, where,
+  and the ping Dom sent you; when one message told you of several asks, each
+  ask is shown with its own gist, never the whole message, a reply to it is
+  taken as the answer to one of them only when Jev says which, and that answer
+  goes on a card. When it is about to go out (for a voice or video note, again
+  right before it is sent), a passed-on answer is dropped if the ask has closed
+  (you answered there yourself) or expired, or the message it answers was
+  deleted or changed; an answer to a message Dom has no copy of always waits
+  for your card. After a send the preview offers **Unsend** for 48
+  hours (Telegram's limit): it deletes Dom's message in that chat and hides it
+  from his own history there; people may already have read it. In shadow Dom
+  only logs that your message would have been taken as the answer.
+- **Your rules.** What you tell Dom about pings and passing things on ("stop
+  pinging me from the book club") is kept in `state.db` (table `mind_rules`):
+  the chat or person (Telegram IDs), never / ask me first / fine, and, when you
+  gave reasons, your words. A plain rule is enforced in code. Words that say
+  not to ping you are given only to the Jev question that judges whether
+  someone in that chat (or that person) is asking for you; a ping they may
+  cover, even a mention or Dom's own note, goes only when Jev is sure someone
+  still wants you, and never without Jev. Other words only make Dom ask you
+  before passing an answer on. A rule naming a chat or a person holds for
+  every message Dom drafts to it, an answer or not: a rule about everything
+  that says never refuses it, any other makes it wait for your card. A rule
+  saved while a message waits to go stops it. A turn that read outside
+  content cannot change the rules. Each chat's switch (**Things said here may be passed on**,
+  on the Between chats page) keeps that chat's asks out of the ping writer:
+  its pings go as the fixed line. Rules are listed and removed on that page.
 - **Messages to other chats.** Text Dom drafts in the owner DM for another chat
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,

@@ -2,6 +2,14 @@
 
 Choose providers for Dom’s chat replies, background work and optional features. See the [provider reference](../reference/providers.md) for capabilities.
 
+## Set it up
+
+**Settings → Setup → Models**, or `dom setup <home> models`, takes your OpenRouter key, lets you pick the chat provider
+and tests chat and Jev with one short call each. The chat provider is OpenRouter (zero data retention, the default), a
+server on your network, or another listed provider. **Settings → Setup → Search**, or `dom setup <home> search`, sets
+web search: OpenRouter (the default) or a provider such as SearXNG, Tavily or Firecrawl. Outside Dom you only create the
+key (an OpenRouter credit limit on it is a good second safety net) or start your local server first.
+
 ## Local or cloud models
 
 The starter configuration uses OpenRouter for chat, media, `[models.drafting]`,

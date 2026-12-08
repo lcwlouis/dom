@@ -7,6 +7,14 @@ owner-only: none of it exists in a group or a friend's DM. The one thing a frien
 approval card, and Dom never sends mail: there is no send in the code. Dom never writes to the owner's own calendars, and
 Drive access covers files created by Dom or handed over by the owner.
 
+## Set it up
+
+Dom needs your own Google OAuth client, and making it is the part outside Dom: follow
+[Create the OAuth client](#create-the-oauth-client-once) in the Google Cloud console. Then add its ID and secret with
+**Settings → Setup → Google** or `dom setup <home> google`. The terminal prints the exact redirect URI to allow, and the dashboard shows it on Services → Google. It needs the
+dashboard's `web.public_url` (https). The dashboard accepts the client only while Google isn't connected: disconnect
+first to change it. Finish with **Connect Google** in Settings → Services → Google.
+
 ## What Dom can do
 
 | Switch (Settings → Services → Google) | Scope | Dom can |

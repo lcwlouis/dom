@@ -95,7 +95,7 @@ def test_an_inline_row_loses_nothing(old, new):
 
 
 async def test_the_card_sends_note_text_as_it_is_and_the_dashboard_gets_the_same_rows(make_app, browser):
-    """The card is one `pre` entity with no parse mode, so `<`, `&` and tags need no escaping and nothing is tappable."""
+    """The card is two `pre` entities with no parse mode, so `<`, `&` and tags need no escaping and nothing is tappable."""
     app = make_app()
     _enable_self_edit(app)
     put(app.home, NOTE, "- Writes <b>notes</b> & lists on paper")
@@ -103,10 +103,11 @@ async def test_the_card_sends_note_text_as_it_is_and_the_dashboard_gets_the_same
         "memory_edit", "", {"file": NOTE, "op": "replace", "old": "paper", "text": "card", "reason": "Now on card"}, "chat",
     )
     (sent,) = app.bot.of("send", OWNER)
-    assert "~- Writes <b>notes</b> & lists on [-paper-]{+card+}" in sent[2].split("\n")
+    assert "Changing: paper → card" in sent[2].split("\n")
+    assert "+- Writes <b>notes</b> & lists on card" in sent[2].split("\n")
     assert "parse_mode" not in sent[3]
-    (entity,) = sent[3]["entities"]
-    assert entity.type == "pre" and entity.length == len(sent[2].encode("utf-16-le")) // 2
+    plain, diff = sent[3]["entities"]
+    assert (plain.type, diff.type) == ("pre", "pre") and diff.offset + diff.length == len(sent[2].encode("utf-16-le")) // 2
 
     expected = {"words": [("=", "- Writes <b>notes</b> & lists on "), ("-", "paper"), ("+", "card")]}
     (card,) = (await _proposals(app))["cards"]
