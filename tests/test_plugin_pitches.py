@@ -23,6 +23,25 @@ async def add_msg(app, chat_id, text, msg_id, *, role="user", sender=None, delta
     ))
 
 
+class FakeDesktop:
+    def __init__(self, busy=None):
+        self.busy, self.calls = busy, []
+
+    def available(self):
+        return True
+
+    async def close(self):
+        pass
+
+    async def enqueue(self, chat_id, brief, container=None, *, claim=None, build=None):
+        if self.busy:
+            raise ValueError(self.busy)
+        if claim is not None and (reason := await claim()):
+            raise ValueError(reason)
+        self.calls.append((chat_id, brief, build))
+        return 7
+
+
 class PitchJev:
     """A Jev that answers the pitch question with `choice` at `confidence`, or fails."""
 
@@ -48,8 +67,10 @@ def gap(msg_ids, *, name="bus_times", network=True):
     }
 
 
-async def run_night(app, reply: dict, jev=None):
+async def run_night(app, reply: dict, jev=None, desktop=True):
     """One noticings pass whose model call answers `reply`; returns the request it was sent."""
+    if desktop and app.desktop_worker is None:
+        app.desktop_worker = FakeDesktop()
     if jev is not None:
         app.jev = app.dispatch.jev = jev
     seen = []
@@ -184,7 +205,7 @@ async def test_a_pitch_this_week_means_none_tonight(make_app):
     assert await app.store.create_plugin_pitch("d", item, app.dispatch.now().isoformat(), "pending", week_start) is None
 
 
-@pytest.mark.parametrize("case", ["builds_off", "away", "no_jev"])
+@pytest.mark.parametrize("case", ["builds_off", "away", "no_jev", "no_desktop"])
 async def test_builds_off_away_or_no_jev_mean_no_pitch_is_asked_for(make_app, case):
     app = make_app()
     if case == "builds_off":
@@ -196,7 +217,8 @@ async def test_builds_off_away_or_no_jev_mean_no_pitch_is_asked_for(make_app, ca
         await app.goals.create("Something to reflect on")
     else:
         await two_days(app)
-    requests = await run_night(app, {"plugin_gap": gap([201, 301])}, None if case == "no_jev" else PitchJev())
+    requests = await run_night(app, {"plugin_gap": gap([201, 301])}, None if case == "no_jev" else PitchJev(),
+                               desktop=case != "no_desktop")
     assert '"plugin_gap"' not in requests[0]["messages"][0]["content"] and await rows(app) == []
 
 
@@ -267,25 +289,6 @@ async def test_a_pitch_that_echoes_a_group_line_is_never_made(make_app):
 
 # ---- live pitches (PR 7) -------------------------------------------------------------------------------------------
 
-class FakeDesktop:
-    def __init__(self, busy=None):
-        self.busy, self.calls = busy, []
-
-    def available(self):
-        return True
-
-    async def close(self):
-        pass
-
-    async def enqueue(self, chat_id, brief, container=None, *, claim=None, build=None):
-        if self.busy:
-            raise ValueError(self.busy)
-        if claim is not None and (reason := await claim()):
-            raise ValueError(reason)
-        self.calls.append((chat_id, brief, build))
-        return 7
-
-
 async def pitched(app):
     await two_days(app)
     await run_night(app, {"plugin_gap": gap([201, 301])}, PitchJev())
@@ -317,7 +320,6 @@ async def test_build_it_starts_the_plugin_build_once(make_app):
     from dom.telegram.handlers import handle_callback
 
     app = make_app()
-    app.desktop_worker = FakeDesktop()
     row = await pitched(app)
     await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
     [(chat_id, brief, build)] = app.desktop_worker.calls
@@ -337,8 +339,8 @@ async def test_a_busy_desktop_leaves_the_pitch_waiting(make_app):
     from dom.telegram.handlers import handle_callback
 
     app = make_app()
-    app.desktop_worker = FakeDesktop(busy="I'm already on something")
     row = await pitched(app)
+    app.desktop_worker.busy = "I'm already on something"
     await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
     assert (await app.store.get_noticing(row["id"]))["status"] == "pending"
     assert any(call[0] == "answer" and "Not started" in (call[2] or "") for call in app.bot.calls)
@@ -427,3 +429,71 @@ async def test_the_dashboard_offers_build_it_not_now_and_not_that(make_app, brow
                                      json={"id": row["public_id"], "decision": "decline"})
         assert response.status_code == 200 and response.json()["ok"] is True
     assert (await app.store.get_noticing(row["id"]))["status"] == "declined"
+
+
+async def test_the_card_shows_what_build_it_starts(make_app):
+    from dom.noticings import format_card
+
+    app = make_app()
+    row = await pitched(app)
+    text = format_card(row)
+    assert text.startswith("You've asked me for bus times twice")
+    assert "I'd build the plugin bus_times: Show the next arrivals at a bus stop" in text
+
+
+async def test_a_failure_after_the_claim_gives_the_pitch_back(make_app):
+    from dom.telegram.handlers import handle_callback
+
+    app = make_app()
+    row = await pitched(app)
+
+    async def broken(chat_id, brief, container=None, *, claim=None, build=None):
+        assert await claim() is None
+        raise OSError("disk full")
+
+    app.desktop_worker.enqueue = broken
+    await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
+    assert (await app.store.get_noticing(row["id"]))["status"] == "pending"
+    assert any(call[0] == "answer" and "Not started" in (call[2] or "") for call in app.bot.calls)
+    assert not [call for call in app.bot.calls if call[0] == "markup"]  # the card keeps its buttons
+
+
+async def test_private_notes_in_the_why_stop_the_build(make_app):
+    app = make_app()
+    row = await pitched(app)
+    (app.home.root / "private").mkdir(exist_ok=True)
+    (app.home.root / "private" / "NOTES.md").write_text("- Bus times for the 12 from Clementi\n")
+    ok, message, after = await app.noticings.decide(row["id"], accept=True)
+    assert not ok and "private notes" in message and after["status"] == "pending"
+    assert app.desktop_worker.calls == []
+
+
+async def test_a_pitch_left_a_week_expires_and_frees_the_next(make_app):
+    app = make_app()
+    row = await pitched(app)
+    await app.store._run(app.store._conn.execute, "UPDATE noticings SET created_at = ? WHERE id = ?",
+                         ((app.dispatch.now() - timedelta(days=8)).isoformat(), row["id"]))
+    await app.store.kv_set_many({"job:reflection:noticings:last": ""})
+    await run_night(app, {"plugin_gap": gap([201, 301], name="bus_stops")}, PitchJev())
+    assert (await app.store.get_noticing(row["id"]))["status"] == "dismissed"
+    assert [r["status"] for r in await rows(app)] == ["pending", "dismissed"]
+
+
+async def test_never_on_an_ordinary_noticing_does_nothing(make_app):
+    app = make_app()
+    [row] = await app.store.create_noticings("d", [{
+        "kind": "idea", "title": "Other", "body": "Something else", "action_kind": "chat", "action_payload_json": "{}",
+        "source_kind": "memory", "source_chat_id": None, "source_msg_id": None, "source_label": "Memory",
+    }], app.dispatch.now().isoformat())
+    ok, _, _ = await app.noticings.decline(row["id"])
+    assert not ok and (await app.store.get_noticing(row["id"]))["status"] == "pending"
+
+
+@pytest.mark.parametrize("text", [
+    "don't suggest plugin changes to the code", "do not offer to install plugins in vscode", "stop suggesting that plugin",
+    "don't offer me a plugin for chrome", "don't suggest the jetbrains plugin", "stop suggesting plugins for vscode",
+])
+def test_the_fallback_only_hears_the_pitches_themselves(text):
+    from dom.actions import requested_actions
+
+    assert "plugin_pitches" not in [action.kind for action in requested_actions(text)]

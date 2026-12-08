@@ -98,6 +98,8 @@ async def _pitches(args: dict, ctx: TurnCtx) -> str:
     except Exception as error:  # the file could not be read or written: say so, never "done"
         log.warning("could not save the plugin pitches switch: %s", type(error).__name__)
         return "error: Not saved: config.toml could not be changed. Tell the owner to use Settings → Pitch plugins."
+    if on and not plugin_pitches.enabled(app):
+        return "Saved: plugin pitches are on, but none will come while builds are off here. Tell the owner."
     return "Saved: plugin pitches are on." if on else "Saved: plugin pitches are off. No more plugin pitches until he turns them back on."
 
 

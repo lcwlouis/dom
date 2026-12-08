@@ -97,8 +97,16 @@ class Evidence:
 
 
 def enabled(app: App) -> bool:
-    """Pitches are on (`[plugins] pitches`) and could be acted on: builds are on."""
-    return app.config.plugins.pitches and app.config.desktop.builds.enabled
+    """Pitches are on (`[plugins] pitches`) and could be acted on: builds are on and there is a desktop."""
+    return bool(app.config.plugins.pitches and app.config.desktop.builds.enabled and app.desktop_worker is not None)
+
+
+def card_text(row: dict) -> str:
+    """What the pitch's card says: Dom's pitch, then exactly what Build it would start (the plugin's name and brief),
+    since the tap is the start approval."""
+    body = payload(row)
+    what = f"I'd build the plugin {body.get('name', '?')}: {body.get('brief', '')}".strip()
+    return f"{(row.get('body') or row.get('title') or '').strip()}\n\n{what}"
 
 
 def _local_day(stamp: str, tz: ZoneInfo) -> str:
@@ -115,6 +123,7 @@ async def ready(app: App, now: datetime, tonight_start: datetime) -> Evidence | 
     if owner is None or app.dispatch.jev is None or not enabled(app):
         return None
     now = now.astimezone(timezone.utc)
+    await app.store.expire_plugin_pitches((now - WEEK).isoformat(), now.isoformat())  # a pitch left a week is over
     week = (now - WEEK).isoformat()
     if any(row["status"] == "pending" or row["created_at"] >= week for row in await app.store.plugin_pitches_since(week)):
         return None
@@ -302,6 +311,8 @@ async def consider(app: App, raw: object, evidence: Evidence | None, day: str, n
         log.info("plugin pitch for %s stopped by code: %s", gap.name, reason)
         return None
     confidence = await decide(app, gap, evidence, now, tz)
+    if not enabled(app):  # switched off while Jev was asked
+        return None
     if confidence is None or confidence < PITCH_MIN:
         log.info("plugin pitch for %s not made: Jev %s", gap.name, "unsure" if confidence is not None else "unavailable")
         return None
@@ -354,11 +365,11 @@ async def start_build(app: App, row: dict, claim) -> str:
     brief = _text(body.get("brief"), BRIEF_CHARS)
     if not brief:
         raise ValueError("the pitch has no brief")
-    check_local_private_text(app.config, app.home, [name, brief])
     existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, projects.plugin_project(name))
     task: dict = {"brief": f"Make the plugin {name}. {brief}", "plugin": name}
     if existing is None:
         task["why"] = " ".join(str(body.get("gap") or brief).split())[:projects.WHY_LIMIT]
+    check_local_private_text(app.config, app.home, [name, brief, task.get("why", "")])
     build = projects.build_spec(task)
     task_id = await app.desktop_worker.enqueue(app.owner_id, task["brief"], None, claim=claim, build=build)
     ref = await app.store.public_id("d", task_id)

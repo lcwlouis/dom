@@ -6008,6 +6008,21 @@ class Store:
             (since, since),
         )])
 
+    async def expire_plugin_pitches(self, before: str, at: str) -> int:
+        """Plugin pitches still waiting that were made before `before` are put off, as a "Not now" would."""
+        return await self._run(lambda: self._conn.execute(
+            "UPDATE noticings SET status = 'dismissed', outcome = 'Expired', decided_at = ? "
+            "WHERE kind = 'plugin' AND status = 'pending' AND julianday(created_at) < julianday(?)",
+            (at, before),
+        ).rowcount)
+
+    async def reopen_noticing(self, noticing_id: int, outcome: str) -> None:
+        """Give back a claimed noticing whose action did not start: pending again, to tap later."""
+        await self._run(lambda: self._conn.execute(
+            "UPDATE noticings SET status = 'pending', outcome = ?, decided_at = NULL WHERE id = ? AND status = 'accepted'",
+            (outcome, noticing_id),
+        ))
+
     async def plugin_pitches_open(self) -> list[dict[str, Any]]:
         """Plugin pitches waiting for the owner."""
         return await self._run(lambda: [dict(row) for row in self._conn.execute(

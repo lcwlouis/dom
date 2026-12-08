@@ -1507,10 +1507,10 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             row = await app.store.get_noticing(item_id)
             pitch = row is not None and row["kind"] == "plugin"
             if decision == "never":
-                ok, message, _ = await app.noticings.decline(item_id, settle_telegram=False)
+                ok, message, after = await app.noticings.decline(item_id, settle_telegram=False)
             else:
-                ok, message, _ = await app.noticings.decide(item_id, accept=accept, settle_telegram=False)
-            if not ok and message.startswith("Not started"):  # the build could not start yet: the card stays
+                ok, message, after = await app.noticings.decide(item_id, accept=accept, settle_telegram=False)
+            if not ok and after is not None and after["status"] == "pending":  # nothing started yet: the card stays
                 await _toast(app, query, message)
                 return
             await _toast(app, query, message if ok else "already handled")

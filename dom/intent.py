@@ -102,7 +102,8 @@ QUESTIONS: dict[str, dict] = {
         "instructions": (
             "Do the owner's new messages ask Dom to add, start or track a goal, a task or a to-do?" + _NOT_A_REQUEST
         ),
-    },    "plugin_pitches": {
+    },
+    "plugin_pitches": {
         "type": "choice",
         "criteria": _YES_NO,
         "instructions": (

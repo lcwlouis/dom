@@ -368,6 +368,8 @@ def card_markup(public_id: str, kind: str = "") -> InlineKeyboardMarkup:
 
 def format_card(row: dict) -> str:
     """Friend-voice Telegram message for a noticing opener."""
+    if row.get("kind") == plugin_pitches.KIND:
+        return plugin_pitches.card_text(row)
     body = (row.get("body") or "").strip()
     title = (row.get("title") or "").strip()
     return body or title
@@ -411,7 +413,10 @@ class Noticings:
     async def pending(self, limit: int = 20) -> list[dict]:
         if self.app.owner_id is None:
             return []
-        return await self.app.store.pending_noticings(limit=limit)
+        rows = await self.app.store.pending_noticings(limit=limit)
+        if plugin_pitches.enabled(self.app):
+            return rows
+        return [row for row in rows if row["kind"] != plugin_pitches.KIND]  # held back while pitches are off
 
     async def get(self, noticing_id: int) -> dict | None:
         if self.app.owner_id is None:
@@ -723,15 +728,16 @@ class Noticings:
 
         try:
             message = await plugin_pitches.start_build(app, pending, claim)
-        except (ValueError, projects.ProjectError) as error:
-            if claimed is None:
-                if str(error) == "already handled":
-                    return False, "Already handled.", None
-                return False, f"Not started: {error}"[:200], pending  # the pitch stays, to tap again later
-            message = f"Couldn't start the build: {error}"[:MAX_OUTCOME]
-            await self._notify_owner_dm(message)
-            await app.store.update_noticing_outcome(noticing_id, message)
-            return True, message[:200], await app.store.get_noticing(noticing_id)
+        except Exception as error:
+            known = isinstance(error, (ValueError, projects.ProjectError))
+            if not known:
+                log.exception("plugin pitch #%s: the build could not start", pending["public_id"])
+            if claimed is None and str(error) == "already handled":
+                return False, "Already handled.", None
+            reason = str(error) if known else f"something went wrong ({type(error).__name__})"
+            if claimed is not None:  # taken, but nothing started: give it back, to tap again later
+                await app.store.reopen_noticing(noticing_id, "")
+            return False, f"Not started: {reason}"[:200], await app.store.get_noticing(noticing_id)
         await app.store.update_noticing_outcome(noticing_id, message[:MAX_OUTCOME])
         await app.store.record_owner_event(f"Owner said 'Build it' to plugin pitch #{pending['public_id']}: {pending['title']}")
         if settle_telegram:

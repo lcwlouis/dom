@@ -23,8 +23,8 @@
   async function decide(id: string, decision: "accept" | "dismiss" | "decline") {
     deciding = id;
     try {
-      const result = await send<NoticingsData & { ok: boolean; message: string }>("/api/noticings/decide", { id, decision });
-      if (result.ok || !result.message.startsWith("Not started")) gone = [...gone, id]; // a build that couldn't start yet stays
+      const result = await send<NoticingsData & { ok: boolean; message: string; noticing: { status: string } | null }>("/api/noticings/decide", { id, decision });
+      if (result.noticing?.status !== "pending") gone = [...gone, id]; // a build that couldn't start yet stays
       toast.show(result.ok ? "ok" : "error", result.message || (decision === "accept" ? "Dom's on it." : "Let go."));
       onchange?.();
     } catch {
