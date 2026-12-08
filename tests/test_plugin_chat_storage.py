@@ -87,3 +87,21 @@ async def test_calls_get_the_storage_of_the_chat_they_came_from(make_app, monkey
         _, config = await opened_share(http, init_data(share, FRIEND))
         assert (await call(http, config, {"tool": "count"})).json()["ok"] is True
     assert chats[-1] == GROUP
+
+
+async def test_forgetting_a_chat_forgets_its_plugin_storage_and_shares(tmp_path):
+    store = Store(tmp_path, owner_id=1)
+    try:
+        await store.stage_plugins([("tally", "h1", '{"storage": true}')])
+        await store.set_plugin_status("tally", "h1", "approved")
+        store.write_plugin_storage("tally", "h1", '{"votes": 2}', chat=-100)
+        store.write_plugin_storage("tally", "h1", '{"votes": 5}', chat=-200)
+        await store.create_plugin_share("s1", "tally", -100, "group", "dom", "2026-12-08T00:00:00+00:00",
+                                        "2026-12-15T00:00:00+00:00", live_limit=5)
+        await store.set_chat_auth_status("-100", "left")
+        assert await store.forget_chat(-100)
+        assert store.read_plugin_storage("tally", "h1", chat=-100) is None
+        assert store.read_plugin_storage("tally", "h1", chat=-200) == '{"votes": 5}'
+        assert await store.plugin_share("s1") is None
+    finally:
+        store.close()

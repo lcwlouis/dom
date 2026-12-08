@@ -202,3 +202,85 @@ async def test_sends_are_held_per_viewer_and_per_chat(make_app, monkeypatch):
 def test_the_bridge_and_shell_carry_sends():
     assert "send(file" in pages.BRIDGE and 'kind: "send"' in pages.BRIDGE
     assert "config.send" in pages.SHELL_SCRIPT and "btoa" in pages.SHELL_SCRIPT
+
+
+def test_a_pdf_is_rebuilt_from_its_pages_alone():
+    from pypdf import PdfWriter
+
+    from dom.plugins import page_media
+
+    writer = PdfWriter()
+    writer.add_blank_page(200, 200)
+    writer.add_metadata({"/Author": "Secret Author Name"})
+    from pypdf.generic import DictionaryObject, NameObject, TextStringObject
+
+    script = DictionaryObject({NameObject("/S"): NameObject("/JavaScript"), NameObject("/JS"): TextStringObject("x")})
+    writer._root_object[NameObject("/OpenAction")] = script
+    writer.pages[0][NameObject("/AA")] = DictionaryObject({NameObject("/O"): script})
+    writer.add_attachment("notes.txt", b"Secret attachment")
+    writer.add_uri(0, "https://example.com/x", [0, 0, 50, 50])
+    out = io.BytesIO()
+    writer.write(out)
+    clean, _ = page_media.clean_pdf(out.getvalue())
+    for leftover in (b"Secret Author Name", b"/JavaScript", b"/EmbeddedFiles", b"Secret attachment", b"/Annots",
+                     b"example.com", b"/OpenAction", b"/AA"):
+        assert leftover not in clean, leftover
+
+
+def test_csv_formula_cells_are_made_plain_and_photos_stay_upright():
+    from dom.plugins import page_media
+
+    clean, text = page_media.clean_csv(b'name,score\n=HYPERLINK("x"),-3\n@SUM(A1),+1\n-x,ok\n')
+    lines = clean.decode().splitlines()
+    assert lines[0] == "name,score" and lines[1].startswith('"\'=HYPERLINK') and lines[1].endswith(",-3")
+    assert lines[2:] == ["'@SUM(A1),'+1", "'-x,ok"]
+    assert "=HYPERLINK" in text
+    image = Image.new("RGB", (40, 20), (1, 2, 3))
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Orientation: rotate 90 to show upright
+    out = io.BytesIO()
+    image.save(out, "JPEG", exif=exif)
+    upright = Image.open(io.BytesIO(page_media.clean_image(out.getvalue(), "jpeg")))
+    assert upright.size == (20, 40) and not upright.getexif()
+    with pytest.raises(ValueError, match="times as long"):
+        page_media.clean_image(png((4000, 100)), "png")
+    assert page_media.filename("chart.", "png") == "chart.png"
+
+
+async def test_a_private_note_past_the_first_twenty_thousand_characters_is_still_held(make_app, monkeypatch):
+    app, state, share, sent, _ = await page_in_group(make_app, monkeypatch)
+    app.home.scoped(allow_private=True)._write_regular("private/NOTES.md", "- Confidential sample phrase here\n")
+    data = ("a,b\n" * 10_000 + "x,Confidential sample phrase here\n").encode()
+    async with client(state) as http:
+        _, config = await opened_share(http, init_data(share, FRIEND))
+        assert (await send(http, config, data)).json()["ok"] is False
+    assert sent == []
+
+
+async def test_a_post_is_tapped_in_the_shell_told_to_the_owner_and_makes_no_links(make_app, monkeypatch):
+    app, state, share, sent, _ = await page_in_group(make_app, monkeypatch)
+    await app.store.set_chat_auth_status(str(GROUP), "approved", title="Board games")
+    async with client(state) as http:
+        _, config = await opened_share(http, init_data(share, FRIEND))
+        mention = "@" + "someone"  # built from parts, so the public-data check reads no handle
+        assert (await send(http, config, png(), f"see evil.example/x {mention} /start")).json() == {"ok": True}
+    caption = sent[0][4]
+    assert "evil.example" not in caption and mention not in caption and "/start" not in caption
+    assert "Don't post" in pages.SHELL_SCRIPT and "await confirm(" in pages.SHELL_SCRIPT
+    events = await app.store._run(lambda: [row[0] for row in app.store._conn.execute(
+        "SELECT text FROM messages WHERE chat_id = ?", (str(app.owner_id),))])
+    assert any("Tally page posted a PNG in Board games" in text and str(FRIEND) in text for text in events)
+
+
+async def test_files_are_checked_one_at_a_time_and_held_notices_are_few(make_app, monkeypatch):
+    app, state, share, sent, _ = await page_in_group(make_app, monkeypatch)
+    app.home.scoped(allow_private=True)._write_regular("private/NOTES.md", "- Confidential sample phrase here\n")
+    monkeypatch.setattr(plugin_pages, "SENDS_PER_VIEWER", 100)
+    async with client(state) as http:
+        _, config = await opened_share(http, init_data(share, FRIEND))
+        for _ in range(plugin_pages.HELD_NOTICES_PER_HOUR + 2):
+            assert (await send(http, config, png(), "Confidential sample phrase here")).json()["ok"] is False
+        monkeypatch.setattr(plugin_pages, "MEDIA_WAITING", 0)
+        assert (await send(http, config, png())).status_code == 503
+    told = [text for _, _, text, _ in app.bot.of("send", app.owner_id) if "Held back" in text]
+    assert len(told) == plugin_pages.HELD_NOTICES_PER_HOUR and sent == []

@@ -188,6 +188,43 @@ SHELL_SCRIPT = """(() => {
   const config = JSON.parse(document.getElementById("dom-config").textContent);
   const frame = document.getElementById("dom-page");
   const reply = (message) => frame.contentWindow.postMessage({ dom: 1, ...message }, "*");
+  // Nothing is posted without the viewer's own tap here, in Dom's shell, where the page can't reach.
+  let asking = null;
+  const confirm = (bytes, binary, caption) => new Promise((done) => {
+    if (asking) { done(false); return; }
+    const bar = document.createElement("div");
+    bar.setAttribute("role", "dialog");
+    bar.setAttribute("aria-label", "Post to the chat");
+    bar.style.cssText = "position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #888;padding:12px;"
+      + "font:16px system-ui,sans-serif;color:#111;display:grid;gap:8px;z-index:1";
+    const say = document.createElement("p");
+    say.style.margin = "0";
+    say.textContent = "Post this in the chat?" + (caption ? " “" + caption + "”" : "");
+    bar.append(say);
+    const kind = bytes[0] === 0x89 ? "image/png" : bytes[0] === 0xff ? "image/jpeg" : "";
+    if (kind) {
+      const image = document.createElement("img");
+      image.alt = "What will be posted";
+      image.src = "data:" + kind + ";base64," + btoa(binary);
+      image.style.cssText = "max-height:160px;max-width:100%;object-fit:contain;justify-self:start";
+      bar.append(image);
+    }
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:8px";
+    const finish = (answer) => { bar.remove(); asking = null; done(answer); };
+    for (const [label, answer] of [["Post", true], ["Don't post", false]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.style.cssText = "font:inherit;padding:8px 16px;min-height:44px";
+      button.addEventListener("click", () => finish(answer));
+      row.append(button);
+    }
+    bar.append(row);
+    asking = bar;
+    document.body.append(bar);
+    row.firstChild.focus();
+  });
   const send = async (message) => {  // into the page's own chat: the request names no chat
     if (!config.send) return { ok: false, error: "This page can't post into the chat." };
     if (!(message.data instanceof ArrayBuffer) || message.data.byteLength > 2 * 1024 * 1024) {
@@ -196,6 +233,7 @@ SHELL_SCRIPT = """(() => {
     const bytes = new Uint8Array(message.data);
     let binary = "";
     for (let at = 0; at < bytes.length; at += 32768) binary += String.fromCharCode.apply(null, bytes.subarray(at, at + 32768));
+    if (!(await confirm(bytes, binary, String(message.caption)))) return { ok: false, error: "Not posted." };
     try {
       const response = await fetch(config.send, {
         method: "POST", credentials: "omit", cache: "no-store",

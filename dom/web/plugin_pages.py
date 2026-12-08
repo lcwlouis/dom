@@ -54,6 +54,7 @@ from dom import guard
 from dom.plugins import page_media, pages
 from dom.plugins.manifest import Plugin
 from dom.plugins.tools import run_tool
+from dom.plugins.trial import LINK_PUNCTUATION
 from dom.tools import TurnCtx
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
@@ -76,6 +77,9 @@ SENDS_PER_VIEWER = 3
 SEND_VIEWER_SECONDS = 600
 SENDS_PER_CHAT = 10
 SEND_CHAT_SECONDS = 3600
+LEAK_TEXT = 20_000  # characters of a file's text Jev reads; the private-text check reads all of it
+MEDIA_WAITING = 4  # files waiting to be checked (one at a time) before more are turned away as busy
+HELD_NOTICES_PER_HOUR = 3  # per chat: more held posts are logged, not each told to the owner
 LIVE_SHARES_PER_CHAT = 5
 SHARE_DAYS = 7
 INIT_DATA_SECONDS = 600  # how old a Telegram sign-in may be
@@ -96,6 +100,10 @@ HEADERS = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), "
                           "display-capture=(), clipboard-read=(), publickey-credentials-get=()",
 }
+
+
+class BusyError(Exception):
+    """Too many files are waiting to be checked."""
 
 
 @dataclass
@@ -137,6 +145,8 @@ class Pages:
         self.seen: dict[str, float] = {}  # sign-ins already used, by hash: each open needs a fresh one from Telegram
         self._viewer_key: bytes | None = None
         self._key_lock = asyncio.Lock()
+        self._media = asyncio.Semaphore(1)  # a PDF can take seconds and hundreds of MB to read: one at a time
+        self._media_waiting = 0
 
     @property
     def origin(self) -> str | None:
@@ -412,21 +422,36 @@ class Pages:
             return 400, {"ok": False, "error": "The file didn't arrive whole."}
         if len(raw) > SEND_BYTES:
             return 413, {"ok": False, "error": "Files can be at most 2 MB."}
-        if (self._over(("viewer sends", session.plugin, session.viewer["id"]), SENDS_PER_VIEWER, SEND_VIEWER_SECONDS)
-                or self._over(("chat sends", session.chat_id), SENDS_PER_CHAT, SEND_CHAT_SECONDS)):
-            return 429, {"ok": False, "error": "Too many posts from this page just now. Try again later."}
+        busy = (429, {"ok": False, "error": "Too many posts from this page just now. Try again later."})
+        if self._over(("viewer sends", session.plugin, session.viewer["id"]), SENDS_PER_VIEWER, SEND_VIEWER_SECONDS):
+            return busy
         try:
-            media = await asyncio.to_thread(page_media.prepare_send, raw, name)
+            media = await self.checked(page_media.prepare_send, raw, name)
         except ValueError as error:
             return 415, {"ok": False, "error": str(error)}
+        except BusyError:
+            return 503, {"ok": False, "busy": True, "error": "Dom is busy checking other files. Try again soon."}
         title = plugin.manifest.page.title
         if await self._held(session, title, caption, media.text):
             return 200, {"ok": False, "error": "Not posted: it looked like it held private information."}
+        if self._over(("chat sends", session.chat_id), SENDS_PER_CHAT, SEND_CHAT_SECONDS):  # only posts that would go
+            return busy
         return await self._post(session, title, caption, media)
 
+    async def checked(self, check, *args):
+        """Run a file check in a thread, one at a time; BusyError when too many are already waiting."""
+        if self._media_waiting >= MEDIA_WAITING:
+            raise BusyError
+        self._media_waiting += 1
+        try:
+            async with self._media:
+                return await asyncio.to_thread(check, *args)
+        finally:
+            self._media_waiting -= 1
+
     async def _held(self, session: Session, title: str, caption: str, text: str) -> bool:
-        """Whether a send must not go out: never in the owner's own DM; elsewhere, a private note in the caption or the
-        file's text, or a leak score at the cutoff, or no score at all (this path fails closed)."""
+        """Whether a send must not go out: never in the owner's own DM; elsewhere, a private note anywhere in the
+        caption or the file's text, or, while the leak check is on, a score at the cutoff or no score at all."""
         if session.scope == "owner_dm":
             return False
         app, texts = self.app, [item for item in (caption, text) if item]
@@ -447,7 +472,8 @@ class Pages:
                 try:
                     with model_request("guard", session.chat_id, allowed):
                         await check_model_allowed()
-                        score = await guard.chat_leak_score(app, app.jev, session.chat_id, "\n".join(texts))
+                        score = await guard.chat_leak_score(app, app.jev, session.chat_id,
+                                                            "\n".join(texts)[:LEAK_TEXT])
                 except ModelCallSkipped:
                     score = None
                 except Exception as error:  # an unanswered check holds it, as a missing score does
@@ -456,7 +482,10 @@ class Pages:
                 held = score is None or score >= app.config.leak_cutoff
         if held:
             chat = (await app.store.get_chat_auth_status(str(session.chat_id)))["title"] or str(session.chat_id)
-            await guard.notify_held(app, f"Held back a file the {title} page tried to post in {chat}\n\n{caption}")
+            if self._over(("held notices", session.chat_id), HELD_NOTICES_PER_HOUR, 3600):
+                log.warning("plugin pages: held another post from the %s page in chat %s", title, session.chat_id)
+            else:
+                await guard.notify_held(app, f"Held back a file the {title} page tried to post in {chat}\n\n{caption}")
         return held
 
     async def _post(self, session: Session, title: str, caption: str, media) -> tuple[int, dict]:
@@ -465,7 +494,10 @@ class Pages:
         from dom.telegram.executor import FloodBudget, retry_telegram
 
         app = self.app
-        text = f"{caption}\nFrom the {title} page" if caption else f"From the {title} page"  # the viewer isn't named
+        # The chat isn't told who asked (spec §7: the viewer isn't named), and the caption makes no links, mentions or
+        # commands; the owner's activity says who, since a member could post through a page's session by hand.
+        caption = caption.translate(LINK_PUNCTUATION)
+        text = f"{caption}\nFrom the {title} page" if caption else f"From the {title} page"
         upload = BufferedInputFile(media.data, filename=media.filename)
         method = app.bot.send_photo if media.kind in page_media.IMAGES else app.bot.send_document
         try:
@@ -474,6 +506,9 @@ class Pages:
         except Exception as error:
             log.warning("plugin pages: a page's post to chat %s failed: %s", session.chat_id, type(error).__name__)
             return 502, {"ok": False, "error": "Not posted: Telegram didn't take it. Try again later."}
+        chat = (await app.store.get_chat_auth_status(str(session.chat_id)))["title"] or str(session.chat_id)
+        who = (await app.store.people_names()).get(str(session.sender_id)) or f"user {session.sender_id}"
+        await app.store.record_owner_event(f"The {title} page posted a {media.kind.upper()} in {chat} for {who}")
         return 200, {"ok": True}
 
     async def call(self, token: str, tool_name: object, args: object) -> tuple[int, dict]:

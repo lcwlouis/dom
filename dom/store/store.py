@@ -1295,6 +1295,10 @@ class Store:
             conn.execute("DELETE FROM chat_topic_reads WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM booking_offers WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM video_watched WHERE chat_id = ?", (chat_id,))
+            # Plugin pages: the chat's storage partitions and shares go with it, under every id it had.
+            chats = ",".join("?" * len(aliases))
+            conn.execute(f"DELETE FROM plugin_chat_storage WHERE chat_id IN ({chats})", aliases)
+            conn.execute(f"DELETE FROM plugin_shares WHERE chat_id IN ({chats})", aliases)
             # Activity sharing: the chat's heard rows and their reply links go; masked replies stay masked (PAC §8).
             ids = [int(a) for a in aliases if re.fullmatch(r"-?\d+", a)]
             if ids:
