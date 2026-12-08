@@ -43,6 +43,9 @@ def repo(tmp_path, monkeypatch):
     git(root, "init", "-q", "-b", "main")
     git(root, "add", ".")
     git(root, "commit", "-qm", "Release 0.10.0")
+    git(tmp_path, "init", "-q", "--bare", "origin.git")
+    git(root, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    git(root, "push", "-q", "origin", "main")  # the release pull request is merged
     monkeypatch.setattr(bundler, "node_version", lambda web: NODE)
     monkeypatch.setattr(bundler, "build", fake_build)
     return root
@@ -96,6 +99,23 @@ def test_a_commit_that_already_carries_a_build_is_refused(repo, monkeypatch):
     monkeypatch.setattr(bundler, "build", lambda web: pytest.fail("bundled a bundle commit"))
     with pytest.raises(bundler.ReleaseError, match="already tracks"):
         bundler.release(repo, "0.10.0")
+
+
+def test_a_release_commit_not_yet_on_origin_main_is_refused(repo, monkeypatch):
+    monkeypatch.setattr(bundler, "build", lambda web: pytest.fail("built an unmerged commit"))
+    git(repo, "switch", "-q", "-c", "release-0.10.0")
+    (repo / "notes.md").write_text("on the release branch only")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "not merged")
+    with pytest.raises(bundler.ReleaseError, match="not on origin/main"):
+        bundler.release(repo, "0.10.0")
+
+
+def test_a_missing_node_is_a_plain_error(repo, monkeypatch):
+    monkeypatch.undo()  # the real node_version, with no node on PATH
+    monkeypatch.setenv("PATH", "/nonexistent")
+    with pytest.raises(bundler.ReleaseError, match="could not run node"):
+        bundler.node_version(repo / "web")
 
 
 def test_the_node_version_must_match_nvmrc(repo, monkeypatch):

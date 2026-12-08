@@ -24,7 +24,8 @@ The steps, in order:
 2. Unpack the tag into `releases/vX.Y.Z` with `git archive`, check that it
    has the built dashboard (`dom/web/static/app/index.html`), and run
    `uv sync --frozen --no-dev` there. Dom keeps running meanwhile. If this
-   fails, nothing else changes.
+   fails, nothing else changes. Tags before v0.8.2 have no built dashboard, so
+   `dom deploy` refuses them.
 3. Stop `dom.service` and run `dom backup` on the instance home. If the backup
    fails, the current release starts again and the update stops.
 4. Repoint `app` to the new release (a new symlink renamed over the old one)

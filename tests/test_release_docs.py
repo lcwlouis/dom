@@ -86,7 +86,8 @@ def test_contributing_explains_cutting_a_release_from_a_tag():
         assert step in guide
     # main has no dashboard build, so new installs start from the newest release tag.
     for start in (ROOT / "README.md", ROOT / "docs/getting-started/quick-start.md"):
-        assert "git checkout \"$(git tag --list 'v*.*.*' --sort=-v:refname | head -n 1)\"" in start.read_text(), start
+        assert "git checkout \"$(git tag --list --sort=-v:refname | grep -Ex 'v[0-9]+\\.[0-9]+\\.[0-9]+' | head -n 1)\"" \
+            in start.read_text(), start
     assert "changelog.d/" in guide and "## [Unreleased]" not in guide
     assert "Deploy from tags" in guide
     pi = (ROOT / "docs/guides/raspberry-pi.md").read_text()

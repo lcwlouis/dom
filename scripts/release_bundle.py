@@ -6,8 +6,8 @@
 with `git archive` and never runs Node, so the tag must point at a commit that has the build. Run this on the release
 commit of `main` (the release pull request's merge commit), from a clean checkout:
 
-1. It checks the checkout is clean, `pyproject.toml` and `CHANGELOG.md` are at X.Y.Z, the commit holds no build yet,
-   the tag `vX.Y.Z` is free, and `node --version` matches `web/.nvmrc`.
+1. It checks the checkout is clean, `pyproject.toml` and `CHANGELOG.md` are at X.Y.Z, the commit is on `origin/main`
+   and holds no build yet, the tag `vX.Y.Z` is free, and `node --version` matches `web/.nvmrc`.
 2. It runs `npm ci` and `npm run build` in `web/`.
 3. It commits `dom/web/static/app/` on top of HEAD through a scratch index, so no branch moves and the commit never
    reaches `main`, checks that the commit changes nothing else, and tags it `vX.Y.Z` (annotated). Nothing is pushed.
@@ -44,7 +44,10 @@ def git(root: Path, *args: str, env: dict[str, str] | None = None) -> str:
 
 
 def node_version(web: Path) -> str:
-    return subprocess.run(["node", "--version"], cwd=web, check=True, capture_output=True, text=True).stdout.strip()
+    try:
+        return subprocess.run(["node", "--version"], cwd=web, check=True, capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ReleaseError(f"could not run node --version ({error})") from None
 
 
 def build(web: Path) -> None:
@@ -67,6 +70,9 @@ def preflight(root: Path, version: str) -> str:
         raise ReleaseError(f"CHANGELOG.md has no [{version}] section: join the fragments first")
     if git(root, "ls-tree", "-r", "--name-only", "HEAD", "--", BUNDLE):
         raise ReleaseError(f"HEAD already tracks {BUNDLE}: it is a bundle commit, or main carries a build")
+    git(root, "fetch", "--quiet", "origin", "main")
+    if subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"], cwd=root).returncode:
+        raise ReleaseError("HEAD is not on origin/main: merge the release pull request and run this on main")
     if subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"], cwd=root,
                       capture_output=True).returncode == 0:
         raise ReleaseError(f"the tag {tag} already exists")
